@@ -286,3 +286,169 @@ export async function startDocxServer(
 export function pathExists(path: string): boolean {
   return existsSync(path);
 }
+
+// ---------------------------------------------------------------------------
+// Generic real-application children
+// ---------------------------------------------------------------------------
+
+/** Options for one child server started in a caller-owned directory. */
+export interface ChildServerOptions {
+  /** The directory the child serves; the caller owns its removal. */
+  readonly directory: string;
+  /** The application entry to run; defaults to the real `src/index.ts`. */
+  readonly entry?: string;
+  /** Extra arguments before the standard `--port` and `--data-dir` arguments. */
+  readonly args?: readonly string[];
+  /** Seed the directory before the child starts. */
+  readonly seed?: (directory: string) => void | Promise<void>;
+}
+
+/**
+ * One running child server. It is spawned immediately; readiness and exit are
+ * observed independently so a test can start contenders and let one win.
+ */
+export interface ChildServer {
+  readonly directory: string;
+  readonly pid: number;
+  readonly port: number;
+  /** The announced origin once the child printed it, else null. */
+  origin(): string | null;
+  stdout(): string;
+  stderr(): string;
+  memoryBytes(): number;
+  exitInfo(): ChildExit | null;
+  /** Wait for the listening announcement and a successful `/health` probe. */
+  waitReady(timeoutMs?: number): Promise<string>;
+  /** Wait for the child to exit, returning its actual status or signal. */
+  waitExit(timeoutMs?: number): Promise<ChildExit>;
+  stop(): Promise<ChildExit>;
+  kill(): Promise<ChildExit>;
+  /** Reap a still-running child; the caller removes the directory. */
+  cleanup(): Promise<void>;
+}
+
+/**
+ * Start one real-application child over a caller-owned directory. Readiness is
+ * not awaited here, so two contenders can be started before either outcome is
+ * inspected. The child's stdout and stderr are kept whole for assertions.
+ */
+export async function startChildServer(options: ChildServerOptions): Promise<ChildServer> {
+  const directory = options.directory;
+  await options.seed?.(directory);
+  const port = await freePort();
+  const entry = options.entry ?? join(REPOSITORY, "src", "index.ts");
+  const extra = options.args ?? [];
+  const application = spawn(
+    process.execPath,
+    ["--experimental-strip-types", entry, ...extra, "--port", String(port), "--data-dir", directory],
+    { cwd: REPOSITORY, stdio: ["ignore", "pipe", "pipe"] },
+  );
+
+  let stdout = "";
+  let stderr = "";
+  let spawnError: Error | null = null;
+  let exitInfo: ChildExit | null = null;
+  application.stdout?.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString("utf8");
+  });
+  application.stderr?.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString("utf8");
+  });
+  application.on("error", (error) => {
+    spawnError = error;
+  });
+  const exitSignal = new AbortController();
+  const exitPromise = new Promise<ChildExit>((resolveExit) => {
+    application.once("exit", (code, signal) => {
+      exitInfo = { code, signal };
+      exitSignal.abort();
+      resolveExit(exitInfo);
+    });
+  });
+
+  function exitWithin(ms: number): Promise<ChildExit> {
+    if (exitInfo !== null) return Promise.resolve(exitInfo);
+    if (spawnError !== null) return Promise.reject(spawnError);
+    return new Promise<ChildExit>((resolveExit, rejectExit) => {
+      const timer = setTimeout(() => {
+        rejectExit(new Error(`the application child ${application.pid ?? "unknown"} did not exit within ${ms} ms`));
+      }, ms);
+      exitPromise.then((info) => {
+        clearTimeout(timer);
+        resolveExit(info);
+      });
+    });
+  }
+
+  async function terminate(signal: NodeJS.Signals): Promise<ChildExit> {
+    if (exitInfo !== null) return exitInfo;
+    if (spawnError !== null) throw spawnError;
+    try {
+      application.kill(signal);
+    } catch {
+      // The child may already have exited between the check and the signal.
+    }
+    return exitWithin(EXIT_TIMEOUT_MS);
+  }
+
+  let cleaned = false;
+  return {
+    directory,
+    pid: application.pid ?? 0,
+    port,
+    origin(): string | null {
+      return announcedOrigin(stdout, port);
+    },
+    stdout(): string {
+      return stdout;
+    },
+    stderr(): string {
+      return stderr;
+    },
+    memoryBytes(): number {
+      const status = readFileSync(`/proc/${application.pid}/status`, "utf8");
+      const match = /^VmHWM:\s+(\d+)\s+kB$/m.exec(status);
+      if (match === null) throw new Error(`the application child ${application.pid} reports no VmHWM`);
+      return Number(match[1]) * 1024;
+    },
+    exitInfo(): ChildExit | null {
+      return exitInfo;
+    },
+    async waitReady(timeoutMs: number = READY_TIMEOUT_MS): Promise<string> {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (spawnError !== null) {
+          const failure = spawnError as Error;
+          throw new Error(`the application child could not be started: ${failure.message}`);
+        }
+        if (exitInfo !== null) {
+          throw new Error(`the application child exited before readiness: ${JSON.stringify(exitInfo)}\n${stderr}`);
+        }
+        const origin = announcedOrigin(stdout, port);
+        if (origin !== null && (await healthReady(origin, deadline, exitSignal.signal))) return origin;
+        await delay(25);
+      }
+      throw new Error(
+        `the application child did not announce readiness and answer /health within ${timeoutMs} ms\n${stdout}${stderr}`,
+      );
+    },
+    waitExit(timeoutMs: number = EXIT_TIMEOUT_MS): Promise<ChildExit> {
+      return exitWithin(timeoutMs);
+    },
+    stop(): Promise<ChildExit> {
+      return terminate("SIGTERM");
+    },
+    kill(): Promise<ChildExit> {
+      return terminate("SIGKILL");
+    },
+    async cleanup(): Promise<void> {
+      if (cleaned) return;
+      try {
+        if (exitInfo === null) await terminate("SIGKILL");
+        cleaned = true;
+      } catch (error) {
+        throw new Error(`cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+  };
+}

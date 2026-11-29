@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import {
-  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -17,6 +16,7 @@ import {
   type Store,
   type WorkFilter,
 } from "../src/store.ts";
+import { acquireWorkspaceLock } from "../src/workspace-lock.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -33,8 +33,10 @@ function storePath(dir: string): string {
   return join(dir, "workspace.json");
 }
 
-function lockPath(dir: string): string {
-  return join(dir, "workspace.lock");
+/** Prove the folder socket name is free by acquiring and releasing it. */
+async function assertOwnershipReleased(dir: string): Promise<void> {
+  const lock = await acquireWorkspaceLock(dir);
+  await lock.close();
 }
 
 /** Create a client with two engagements, each with one project. */
@@ -884,7 +886,7 @@ describe("work persistence", () => {
       writeFileSync(storePath(dir), content, "utf8");
       await assert.rejects(openStore(dir), PersistenceError);
       assert.equal(readFileSync(storePath(dir), "utf8"), content);
-      assert.equal(existsSync(lockPath(dir)), false);
+      await assertOwnershipReleased(dir);
     }
 
     // An invalid legacy version 1 document is still refused.
@@ -901,7 +903,7 @@ describe("work persistence", () => {
       writeFileSync(storePath(dir), content, "utf8");
       await assert.rejects(openStore(dir), PersistenceError);
       assert.equal(readFileSync(storePath(dir), "utf8"), content);
-      assert.equal(existsSync(lockPath(dir)), false);
+      await assertOwnershipReleased(dir);
     }
 
     writeFileSync(

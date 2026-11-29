@@ -25,6 +25,7 @@ import {
   type FileSystem,
   type Store,
 } from "../src/store.ts";
+import { acquireWorkspaceLock } from "../src/workspace-lock.ts";
 import { openTranscriptStore, type TranscriptStore } from "../src/transcript-store.ts";
 import type { DocxParser } from "../src/transcript-docx.ts";
 import { ORIGINALS_DIRECTORY, type OriginalFileSystem } from "../src/transcript-files.ts";
@@ -45,6 +46,12 @@ function tempDir(): string {
 
 function storePath(dir: string): string {
   return join(dir, "workspace.json");
+}
+
+/** Prove the folder socket name is free by acquiring and releasing it. */
+async function assertOwnershipReleased(dir: string): Promise<void> {
+  const lock = await acquireWorkspaceLock(dir);
+  await lock.close();
 }
 
 function encoder(text: string): Uint8Array {
@@ -1105,7 +1112,10 @@ describe("transcript store: imports share the store queue with close", () => {
       }
       assert.equal(sawClosed, false, "close waits for the accepted import");
       assert.equal(committed, undefined, "the import has not committed yet");
-      assert.equal(existsSync(join(dir, "workspace.lock")), true, "close retains ownership");
+      await assert.rejects(acquireWorkspaceLock(dir), (error: unknown) => {
+        assert.equal((error as Error).name, "BusyStoreError");
+        return true;
+      });
       await assert.rejects(
         ts.importTranscript({ kind: "paste", text: PASTED_TEXT }, createFor(parents)),
         PersistenceError,
@@ -1125,7 +1135,7 @@ describe("transcript store: imports share the store queue with close", () => {
         1,
         "exactly one meeting create event",
       );
-      assert.equal(existsSync(join(dir, "workspace.lock")), false, "close released ownership");
+      await assertOwnershipReleased(dir);
     } finally {
       // Release the paused parser in every path, so a failed assertion never
       // strands the import or close.
@@ -1308,7 +1318,7 @@ describe("transcript store: validation, ancestry and lifecycle", () => {
       writeFileSync(storePath(dir), content, "utf8");
       await assert.rejects(openStore(dir), PersistenceError, "a document with a dangling engagement is refused");
       assert.equal(readFileSync(storePath(dir), "utf8"), content, "the refused document is left untouched");
-      assert.equal(existsSync(join(dir, "workspace.lock")), false, "lock released");
+      await assertOwnershipReleased(dir);
     } finally {
       await ts.close();
     }

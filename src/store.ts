@@ -9,6 +9,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   unlinkSync,
   writeSync,
@@ -60,6 +61,11 @@ import {
   type ActivityTargetKind,
 } from "./activity.ts";
 import { openOriginalStore, type OriginalFileSystem, type OriginalStore } from "./transcript-files.ts";
+import {
+  acquireWorkspaceLock,
+  type WorkspaceLock,
+  type WorkspaceLockOptions,
+} from "./workspace-lock.ts";
 import {
   canonicalIdentityOf,
   canonicalize,
@@ -124,7 +130,6 @@ const FLAGS_SCHEMA_VERSION = 4;
 /** Version 5 added the activity journal but predates the transcripts. */
 const JOURNAL_SCHEMA_VERSION = 5;
 const STORE_FILE = "workspace.json";
-const LOCK_FILE = "workspace.lock";
 const WORK_KEYS = ["tasks", "items", "meetings"] as const;
 const LEGACY_STATE_KEYS = [
   "schemaVersion",
@@ -331,6 +336,8 @@ export interface Snapshot {
 export interface FileSystem {
   existsSync(path: string): boolean;
   mkdirSync(path: string, options: { recursive: true }): void;
+  /** Resolve a directory to its canonical real path. */
+  realpathSync(path: string): string;
   /**
    * Read a file's text when the `"utf8"` encoding is given, or its exact bytes
    * when no encoding is given (for verifying an original file's content).
@@ -378,6 +385,12 @@ export interface StoreOptions {
    * store accepts. Only tests pass them.
    */
   originalsFs?: Partial<OriginalFileSystem>;
+  /**
+   * Overrides for the workspace ownership socket, so a test can fail the bind
+   * or the release through the interface the store accepts. Only tests pass
+   * them.
+   */
+  lock?: WorkspaceLockOptions;
   /**
    * The platform whose directory-durability rules apply; defaults to
    * `process.platform`. Only tests pass it, so they can exercise either the
@@ -520,6 +533,7 @@ function defaultFileSystem(platform: string): FileSystem {
   const fs: FileSystem = {
     existsSync,
     mkdirSync: (path, options) => mkdirSync(path, options),
+    realpathSync: (path) => realpathSync(path),
     readFileSync: ((path: string, encoding?: "utf8"): string | Uint8Array =>
     encoding === undefined
       ? new Uint8Array(readFileSync(path))
@@ -1622,7 +1636,6 @@ function closeDescriptorSync(
 
 /** Keep the operation failure as cause, attaching a cleanup failure to it. */
 function failureOr(cause: unknown, cleanup: unknown): unknown {
-  if (cause instanceof PersistenceError) return cause;
   if (cause instanceof Error) {
     try {
       (cause as Error & { cleanupCause?: unknown }).cleanupCause = cleanup;
@@ -1673,7 +1686,11 @@ export interface Store {
   listItems(filter: WorkFilter): readonly WorkItem[];
   /** Meetings of a client, optionally narrowed to one engagement or project. */
   listMeetings(filter: WorkFilter): readonly Meeting[];
-  /** Release ownership of the data directory; can be retried after failure. */
+  /**
+   * Stop admitting work, drain the queue and release ownership. The result is
+   * terminal: every call shares the first close outcome and never retries the
+   * socket release.
+   */
   close(): Promise<void>;
 }
 
@@ -1683,7 +1700,7 @@ class StoreImpl implements Store {
   private readonly now: () => Date;
   private readonly directory: string;
   private readonly storePath: string;
-  private readonly lockPath: string;
+  private readonly lock: WorkspaceLock;
   /**
    * The original-file store for this workspace, used to publish and verify
    * transcript originals before the metadata that names them is committed.
@@ -1691,7 +1708,7 @@ class StoreImpl implements Store {
   private readonly originals: OriginalStore;
   private queue: Promise<unknown> = Promise.resolve();
   private closed = false;
-  private lockReleased = false;
+  private closeResult: Promise<void> | null = null;
   /**
    * Set when a failed save could not restore the committed file and the store
    * therefore cannot tell whether disk and memory agree. All further mutations
@@ -1706,26 +1723,19 @@ class StoreImpl implements Store {
     directory: string,
     now: () => Date,
     originals: OriginalStore,
+    lock: WorkspaceLock,
   ) {
     this.state = state;
     this.fs = fs;
     this.now = now;
     this.directory = directory;
     this.storePath = join(directory, STORE_FILE);
-    this.lockPath = join(directory, LOCK_FILE);
     this.originals = originals;
+    this.lock = lock;
   }
 
   snapshot(): Snapshot {
     return snapshotOf(this.state);
-  }
-
-  /** Refuse an adapter read that did not return text where text is required. */
-  private requireText(value: string | Uint8Array, message: string): string {
-    if (typeof value !== "string") {
-      throw new PersistenceError(message);
-    }
-    return value;
   }
 
   /** True once the store has been closed or blocked. */
@@ -2362,35 +2372,17 @@ class StoreImpl implements Store {
     return selectWork(this.state.meetings, filter);
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    if (this.closeResult !== null) return this.closeResult;
+    // Stop admitting new work immediately. Operations already admitted keep
+    // running; the close waits for them before releasing the socket.
     this.closed = true;
     const pending = this.queue;
-    // Wait for queued mutations that were accepted before close. A failure in
-    // any of them is the caller's error, reported by that operation.
-    await pending.then(
-      () => undefined,
-      () => undefined,
+    this.closeResult = pending.then(
+      () => this.lock.close(),
+      () => this.lock.close(),
     );
-    if (this.lockReleased) return;
-    try {
-      try {
-        this.requireText(this.fs.readFileSync(this.lockPath, "utf8"), "Failed to release store ownership");
-      } catch (cause) {
-        if (isMissing(cause)) {
-          this.lockReleased = true;
-          return;
-        }
-        throw cause;
-      }
-      try {
-        this.fs.unlinkSync(this.lockPath);
-      } catch (cause) {
-        if (!isMissing(cause)) throw cause;
-      }
-      this.lockReleased = true;
-    } catch (cause) {
-      throw new PersistenceError("Failed to release store ownership", { cause });
-    }
+    return this.closeResult;
   }
 }
 
@@ -2408,74 +2400,15 @@ export async function openStore(
     // A copy without an injected directory flush still reaches the merged adapter.
     fs.fsyncDirectorySync = (path) => flushDirectorySync(fs, path, platform);
   }
-  const lockPath = join(directory, LOCK_FILE);
   const storePath = join(directory, STORE_FILE);
-  let lockCreated = false;
+  let lock: WorkspaceLock | null = null;
   try {
-    try {
-      fs.mkdirSync(directory, { recursive: true });
-    } catch (cause) {
-      throw new PersistenceError("Failed to create the store directory", { cause });
-    }
-
-    // Acquire the lock with an exclusive create. Only a successful open means
-    // the lock file is ours; an open failure (EEXIST, EMFILE, ...) may have
-    // touched nothing, so it must never remove a lock another writer owns.
-    let lockFd: number | null = null;
-    try {
-      lockFd = fs.openSync(lockPath, "wx");
-    } catch (cause) {
-      if (errorCode(cause) === "EEXIST") {
-        throw new BusyStoreError(
-          `Store directory ${JSON.stringify(directory)} is owned by another writer`,
-        );
-      }
-      throw new PersistenceError("Failed to acquire store ownership", { cause });
-    }
-    lockCreated = true;
-    try {
-      writeFully(fs, lockFd, JSON.stringify({ pid: process.pid }));
-      let lockClosed = false;
-      try {
-        closeInitialDescriptorSync(fs, lockFd);
-        lockClosed = true;
-      } catch (failure) {
-        throw failure;
-      }
-      // Keep ownership until close is confirmed; cleanup closes it again if not.
-      if (lockClosed) lockFd = null;
-    } catch (cause) {
-      // The exclusive create succeeded, so this partial lock is ours and must be
-      // removed before failing. Close any descriptor we still own only once its
-      // descriptor is known to be closed, then unlink.
-      let cleanupFailure: unknown;
-      if (lockFd !== null) {
-        const result = closeDescriptorSync(fs, lockFd);
-        // An EBADF after a reported close failure means cleanup already closed
-        // it; otherwise the descriptor may still be open and the file is kept.
-        if (result.closed) lockFd = null;
-        else cleanupFailure = result.failure;
-      }
-      if (lockFd === null) {
-        try {
-          fs.unlinkSync(lockPath);
-        } catch (cleanupCause) {
-          if (!isMissing(cleanupCause) && cleanupFailure === undefined) {
-            cleanupFailure = cleanupCause;
-          }
-        }
-      }
-      // The cleanup has been attempted; do not retry it in the outer catch and
-      // thereby hide the original, more specific error.
-      lockCreated = false;
-      if (cleanupFailure !== undefined) {
-        throw new PersistenceError(
-          "Failed to acquire store ownership and could not remove the partial lock",
-          { cause: failureOr(cause, cleanupFailure) },
-        );
-      }
-      throw new PersistenceError("Failed to acquire store ownership", { cause });
-    }
+    // Ownership is acquired before workspace.json is read, so a contender never
+    // observes or acts on data while another holder owns the folder.
+    lock = await acquireWorkspaceLock(directory, {
+      fs: options.lock?.fs === undefined ? fs : { ...fs, ...options.lock.fs },
+      ...(options.lock?.network === undefined ? {} : { network: options.lock.network }),
+    });
 
     const now = options.now ?? (() => new Date());
     if (typeof now !== "function") {
@@ -2502,18 +2435,17 @@ export async function openStore(
       platform,
       ...(options.originalsFs === undefined ? {} : { fs: options.originalsFs }),
     });
-    return new StoreImpl(state, fs, directory, now, originals);
+    return new StoreImpl(state, fs, directory, now, originals, lock);
   } catch (error) {
-    if (lockCreated) {
+    if (lock !== null) {
       try {
-        fs.unlinkSync(lockPath);
+        // The acquisition's socket is released once and never retried.
+        await lock.close();
       } catch (cleanupCause) {
-        if (!isMissing(cleanupCause)) {
-          throw new PersistenceError(
-            "Store initialization failed and its lock could not be released",
-            { cause: error },
-          );
-        }
+        throw new PersistenceError(
+          "Store initialization failed and its lock could not be released",
+          { cause: failureOr(error, cleanupCause) },
+        );
       }
     }
     throw error;

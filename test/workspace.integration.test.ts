@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { escapeHtml } from "../src/html.ts";
 import { startApplication, type Application } from "../src/index.ts";
-import { openStore } from "../src/store.ts";
+import { BusyStoreError, openStore, PersistenceError } from "../src/store.ts";
+import { openTranscriptStore } from "../src/transcript-store.ts";
+import { docxBytes } from "./fixtures/transcript-docx.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1013,5 +1015,74 @@ describe("workspace integration: linked overview and restart", () => {
     } finally {
       await app.close();
     }
+  });
+});
+
+describe("workspace ownership close lifecycle", () => {
+  it("row 5: close drains an admitted write and the old store cannot release its successor", async () => {
+    const dir = tempDir();
+    let release: () => void = () => {};
+    const paused = {
+      convertToHtml: () =>
+        new Promise<{ value: string }>((resolve) => {
+          release = () => resolve({ value: "<p>Alice: Paused import.</p>" });
+        }),
+    };
+    const old = await openTranscriptStore(dir, { docxParser: paused });
+    const client = await old.store.createClient({ name: "Owner" });
+    const engagement = await old.store.createEngagement({ clientId: client.id, name: "Eng" });
+    let admittedDone = false;
+    const admitted = old.importTranscript(
+      { kind: "file", bytes: docxBytes(["Paused import."]), filename: "paused.docx" },
+      {
+        create: {
+          clientId: client.id,
+          engagementId: engagement.id,
+          title: "Paused meeting",
+          date: "2026-01-01",
+        },
+      },
+    );
+    admitted.then(
+      () => {
+        admittedDone = true;
+      },
+      () => {
+        admittedDone = true;
+      },
+    );
+    const closing = old.close();
+    // The later write is refused immediately, while the admitted write is
+    // still paused and close is waiting for it.
+    await assert.rejects(
+      old.importTranscript({ kind: "paste", text: "Later." }, { meetingId: "meeting-1" }),
+      PersistenceError,
+    );
+    assert.equal(admittedDone, false, "the admitted write has not finished");
+    await assert.rejects(openStore(dir), BusyStoreError, "close retains ownership while draining");
+    release();
+    await Promise.all([admitted, closing]);
+    assert.equal(admittedDone, true);
+
+    // The successor sees the admitted write and only that write; closing the
+    // old store again returns its first outcome and never touches the successor.
+    const successor = await openTranscriptStore(dir);
+    try {
+      assert.equal(successor.transcripts().length, 1, "the admitted import is committed");
+      assert.equal(successor.store.snapshot().clients.length, 1, "the refused later write is absent");
+      assert.equal(
+        successor.store.snapshot().meetings.some((meeting) => meeting.title === "Paused meeting"),
+        true,
+      );
+      await assert.rejects(openStore(dir), BusyStoreError, "the successor excludes another opener");
+      await old.close();
+      await assert.rejects(openStore(dir), BusyStoreError, "the old close leaves the successor owning");
+      assert.equal(successor.transcripts().length, 1);
+      await assert.rejects(old.store.createClient({ name: "Late" }), PersistenceError);
+    } finally {
+      await successor.close();
+    }
+    const last = await openStore(dir);
+    await last.close();
   });
 });

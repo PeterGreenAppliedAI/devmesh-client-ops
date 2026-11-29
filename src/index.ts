@@ -36,7 +36,7 @@ import {
   type TranscriptImportRoute,
   type TranscriptImportRoutes,
 } from "./transcript-import-pages.ts";
-import { openStore, type Store } from "./store.ts";
+import { BusyStoreError, openStore, type Store } from "./store.ts";
 
 export function health(): { status: "ok" } {
   return { status: "ok" };
@@ -379,7 +379,11 @@ export async function startApplication(
   try {
     store = await dependencies.open(options.dataDirectory);
   } catch (error) {
-    throw new StartupError(`Cannot open the workspace store: ${describe(error)}`, { cause: error });
+    // Ownership diagnostics are shown plainly, without a generic wrapper.
+    const message = error instanceof BusyStoreError
+      ? error.message
+      : `Cannot open the workspace store: ${describe(error)}`;
+    throw new StartupError(message, { cause: error });
   }
 
   let server: StartedServer;

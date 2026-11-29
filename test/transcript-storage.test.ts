@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { openStore, PersistenceError, type Snapshot } from "../src/store.ts";
+import { acquireWorkspaceLock } from "../src/workspace-lock.ts";
 import { importPastedText, type ImportResult } from "../src/transcript.ts";
 import { importDocx } from "../src/transcript-docx.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
@@ -21,6 +22,12 @@ function tempDir(): string {
 
 function storePath(dir: string): string {
   return join(dir, "workspace.json");
+}
+
+/** Prove the folder socket name is free by acquiring and releasing it. */
+async function assertOwnershipReleased(dir: string): Promise<void> {
+  const lock = await acquireWorkspaceLock(dir);
+  await lock.close();
 }
 
 /** A pasted transcript core result; the text is the authority for its passages. */
@@ -126,7 +133,7 @@ async function assertRefused(dir: string, value: unknown, pattern?: RegExp): Pro
     return true;
   });
   assert.equal(readFileSync(storePath(dir), "utf8"), content, "stored file left untouched");
-  assert.equal(existsSync(join(dir, "workspace.lock")), false, "lock released");
+  await assertOwnershipReleased(dir);
 }
 
 /** Deep clone a document with an override, without sharing mutable arrays. */

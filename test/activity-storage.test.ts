@@ -24,6 +24,7 @@ import {
   type Snapshot,
   type Store,
 } from "../src/store.ts";
+import { acquireWorkspaceLock } from "../src/workspace-lock.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -40,8 +41,10 @@ function storePath(dir: string): string {
   return join(dir, "workspace.json");
 }
 
-function lockPath(dir: string): string {
-  return join(dir, "workspace.lock");
+/** Prove the folder socket name is free by acquiring and releasing it. */
+async function assertOwnershipReleased(dir: string): Promise<void> {
+  const lock = await acquireWorkspaceLock(dir);
+  await lock.close();
 }
 
 /** A stored document with one record of every target family. */
@@ -147,7 +150,7 @@ async function assertRefused(dir: string, value: unknown, pattern?: RegExp): Pro
     return true;
   });
   assert.equal(readFileSync(storePath(dir), "utf8"), content, "stored file left untouched");
-  assert.equal(existsSync(lockPath(dir)), false, "lock released");
+  await assertOwnershipReleased(dir);
 }
 
 /** Create a client in an otherwise empty workspace, for valid targets. */
@@ -293,7 +296,10 @@ describe("activity journal storage", () => {
       try {
         const snapshot = store.snapshot();
         assert.deepEqual(snapshot.activity, [], `schema ${(document as { schemaVersion: number }).schemaVersion} journal`);
-        assert.equal(existsSync(lockPath(dir)), true, "store holds its lock while open");
+        await assert.rejects(acquireWorkspaceLock(dir), (error: unknown) => {
+          assert.equal((error as Error).name, "BusyStoreError");
+          return true;
+        });
         // Opening never rewrites the file, so no history is invented on read.
         assert.equal(readFileSync(storePath(dir), "utf8"), content);
       } finally {
@@ -670,7 +676,7 @@ describe("activity journal storage", () => {
     writeFileSync(storePath(dir), content, "utf8");
     await assert.rejects(openStore(dir), PersistenceError);
     assert.equal(readFileSync(storePath(dir), "utf8"), content, "stored file left untouched");
-    assert.equal(existsSync(lockPath(dir)), false, "lock released");
+    await assertOwnershipReleased(dir);
     // A valid document whose journal is corrupt.
     for (const activity of [
       [event({ targetId: "client-9" })],

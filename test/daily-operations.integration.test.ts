@@ -48,6 +48,7 @@ import { registerRoutes } from "../src/index.ts";
 import { escapeHtml } from "../src/html.ts";
 import { localCalendarToday } from "../src/dashboard.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
+import { acquireWorkspaceLock } from "../src/workspace-lock.ts";
 import type { ActivityEvent } from "../src/activity.ts";
 
 // ---------------------------------------------------------------------------
@@ -1206,9 +1207,10 @@ describe("F2 daily operations integration", () => {
         await app.close();
       }
     } finally {
-      // Close whatever is still open; a closed store releases its lock file.
+      // Close whatever is still open; a closed store releases its socket name.
       await app.close();
-      assert.ok(!existsSyncCompat(dir, "workspace.lock"), "no lock is left behind");
+      const released = await acquireWorkspaceLock(dir);
+      await released.close();
     }
   });
 });
