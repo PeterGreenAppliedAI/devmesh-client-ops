@@ -610,7 +610,7 @@ function passagesPager(
   return (
     `<nav class="pager" aria-label="Passages pages">${previous}` +
     `<span class="page-number">Page ${page} of ${finalPage}</span>` +
-    `<span class="page-range">Passages ${firstRow}–${lastRow} of ${totalRows}</span>${next}</nav>`
+    `<span class="page-range">Rows ${firstRow}–${lastRow} of ${totalRows}</span>${next}</nav>`
   );
 }
 
@@ -627,7 +627,7 @@ function placeholderPager(read: TranscriptSourceRead, meetingId: string): string
     `<nav class="pager" aria-label="Passages pages">` +
     `<a rel="prev" href="${escapeHtml(href)}">Previous</a>` +
     `<span class="page-number">Page ${longest} of ${longest}</span>` +
-    `<span class="page-range">Passages ${longest}–${longest} of ${longest}</span>` +
+    `<span class="page-range">Rows ${longest}–${longest} of ${longest}</span>` +
     `<a rel="next" href="${escapeHtml(href)}">Next</a></nav>`
   );
 }

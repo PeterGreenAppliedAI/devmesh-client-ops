@@ -12,8 +12,8 @@
  */
 import assert from "node:assert/strict";
 import {
-  chmodSync,
   existsSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -22,8 +22,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { request as httpRequest } from "node:http";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { openStore } from "../../src/store.ts";
 import { passagesSection, sourcePageHref } from "../../src/transcript-source-pages.ts";
 import { transcriptService, type TranscriptSourceRead } from "../../src/transcript-store.ts";
@@ -31,7 +33,7 @@ import type { Passage } from "../../src/transcript.ts";
 import { layoutContextFor } from "../../src/layout.ts";
 import { renderPage } from "../../src/html.ts";
 import { get, sourceRows, splitLink, unescapeHtml } from "../fixtures/transcript-http.ts";
-import { startDocxServer, type DocxTestServer } from "./harness.ts";
+import { startChildServer, startDocxServer, type ChildServer, type DocxTestServer } from "./harness.ts";
 
 const PAGE_BYTE_LIMIT = 256 * 1024;
 const PAGE_ROW_LIMIT = 20;
@@ -292,7 +294,7 @@ interface PagerRange {
 
 /** The visible row range a paged document names beside its pager links. */
 function pagerRange(document: string): PagerRange | null {
-  const match = /<span class="page-range">Passages (\d+)–(\d+) of (\d+)<\/span>/.exec(document);
+  const match = /<span class="page-range">Rows (\d+)–(\d+) of (\d+)<\/span>/.exec(document);
   return match === null
     ? null
     : { first: Number(match[1]), last: Number(match[2]), total: Number(match[3]) };
@@ -427,6 +429,62 @@ function assertWorkspaceUnchanged(
 ): void {
   assert.deepEqual(after.workspace, before.workspace, "workspace.json is unchanged");
   assert.deepEqual(after.originals, before.originals, "the originals directory is unchanged");
+}
+
+// ---------------------------------------------------------------------------
+// A child whose original reads fail with EACCES
+// ---------------------------------------------------------------------------
+
+interface FaultServer {
+  readonly directory: string;
+  readonly origin: string;
+  cleanup(): Promise<void>;
+}
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FAULT_CHILD_ENTRY = join(HERE, "passages-fault-child.ts");
+
+/**
+ * Seed a caller-owned directory, then start the real application child whose
+ * original-file adapter refuses the hashes the seed designates with EACCES.
+ * The designated originals stay present as regular files.
+ */
+async function startFaultServer(
+  seed: (directory: string) => Promise<readonly string[]>,
+): Promise<FaultServer> {
+  const directory = mkdtempSync(join(tmpdir(), "passages-fault-"));
+  let child: ChildServer | null = null;
+  try {
+    const denied = await seed(directory);
+    child = await startChildServer({
+      directory,
+      entry: FAULT_CHILD_ENTRY,
+      args: denied.flatMap((hash) => ["--deny-original", hash]),
+    });
+    const origin = await child.waitReady();
+    return {
+      directory,
+      origin,
+      async cleanup() {
+        try {
+          await child?.cleanup();
+          rmSync(directory, { recursive: true, force: true });
+        } catch (error) {
+          throw new Error(`cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      },
+    };
+  } catch (error) {
+    try {
+      await child?.cleanup();
+      rmSync(directory, { recursive: true, force: true });
+    } catch (cleanupError) {
+      throw new Error(
+        `the fault child start failed (${error instanceof Error ? error.message : String(error)}); cleanup also failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
+      );
+    }
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -639,6 +697,27 @@ describe("system passages pages: one bounded range at a time", () => {
       cursor = candidate.displayEnd;
     }
     assert.equal(cursor, stored.range.end, "the displayed ranges cover the whole citation range");
+    // The one stored passage spans several pages of displayed rows, so a
+    // continuation page names visible row ordinals, not passage ordinals.
+    assert.ok(pages.length > 1, "the long passage continues on a later page");
+    const continuationPage = pages[1];
+    const firstOnContinuation = pages[0].rows.length + 1;
+    const expectedRange = {
+      first: firstOnContinuation,
+      last: firstOnContinuation + continuationPage.rows.length - 1,
+      total: rows.length,
+    };
+    assert.deepEqual(
+      pagerRange(continuationPage.document),
+      expectedRange,
+      "the continuation page names its visible row range",
+    );
+    assert.ok(
+      continuationPage.document.includes(
+        `<span class="page-range">Rows ${expectedRange.first}–${expectedRange.last} of ${expectedRange.total}</span>`,
+      ),
+      "the continuation page labels those ordinals as rows",
+    );
   });
 
   it("row 6: the 2 MiB source serves first, middle and final pages within size, row and timing limits", async (t) => {
@@ -686,9 +765,8 @@ describe("system passages pages: one bounded range at a time", () => {
           `passes ${TIMING_LIMIT_MS} ms: ${reply.elapsed <= TIMING_LIMIT_MS ? "yes" : "no"}`,
       );
     }
-    for (const { label, reply } of timed) {
-      assert.ok(reply.elapsed <= TIMING_LIMIT_MS, `${label} page GET took ${reply.elapsed.toFixed(1)} ms`);
-    }
+    // Size and content are hard assertions at every latency: validate all three
+    // timed replies before a slow request can short-circuit the checks.
     for (const { label, page, reply } of timed) {
       assert.equal(reply.status, 200, `${label} page is served`);
       const rows = renderedRows(reply.body);
@@ -696,6 +774,9 @@ describe("system passages pages: one bounded range at a time", () => {
       assert.ok(rows.length <= PAGE_ROW_LIMIT, `${label} page has ${rows.length} rows`);
       assert.ok(reply.bytes.byteLength <= PAGE_BYTE_LIMIT, `${label} page is ${reply.bytes.byteLength} bytes`);
       assert.deepEqual(rows, page.rows, `${label} timed reply matches the traversed page's complete row list`);
+    }
+    for (const { label, reply } of timed) {
+      assert.ok(reply.elapsed <= TIMING_LIMIT_MS, `${label} page GET took ${reply.elapsed.toFixed(1)} ms`);
     }
   });
 
@@ -842,14 +923,14 @@ describe("system passages pages: one bounded range at a time", () => {
 
 describe("system passages pages: foreign references", () => {
   it("row 8: missing, noncanonical or cross-meeting references answer 404 with no quotation", async () => {
-    let server: DocxTestServer | null = null;
+    let server: FaultServer | null = null;
     let firstMeeting = "";
     let foreignMeeting = "";
     let firstQuote = "";
     let foreignQuote = "";
     let foreignHash = "";
     try {
-      server = await startDocxServer(async (directory) => {
+      server = await startFaultServer(async (directory) => {
         const store = await openStore(directory);
         try {
           const client = await store.createClient({ name: "Synthetic Client" });
@@ -873,6 +954,7 @@ describe("system passages pages: foreign references", () => {
             }
           }
           assert.notEqual(foreignHash, "");
+          return [foreignHash];
         } finally {
           await store.close();
         }
@@ -881,13 +963,12 @@ describe("system passages pages: foreign references", () => {
       assert.notEqual(base, null);
       const firstRow = await onlySourceRow(base!, firstMeeting);
       const foreignRow = await onlySourceRow(base!, foreignMeeting);
-      // The foreign original is left in place as a regular file but made
-      // unreadable before any mismatched request, so a mistaken cross-meeting
-      // read would fail on its own file access rather than on a missing path.
+      // The foreign original is left in place as a regular file whose read the
+      // child refuses with EACCES, so a mistaken cross-meeting read would fail
+      // on its own file access rather than on a missing path.
       const foreignOriginal = join(server.directory, "originals", foreignHash);
-      assert.equal(statSync(foreignOriginal).isFile(), true, "the foreign original is a regular file");
-      chmodSync(foreignOriginal, 0o000);
       assert.equal(existsSync(foreignOriginal), true, "the unreadable foreign original still exists");
+      assert.equal(statSync(foreignOriginal).isFile(), true, "the foreign original is a regular file");
       const firstParts = firstRow.passages.split("/");
       const foreignParts = foreignRow.passages.split("/");
       const paths = [
@@ -918,16 +999,17 @@ describe("system passages pages: foreign references", () => {
 describe("system passages pages: a broken referenced original", () => {
   it("row 9: missing, unreadable, wrong-length and hash-failing originals answer a generic 500 with no quotation", async () => {
     interface BrokenCase {
+      readonly label: string;
       readonly meetingId: string;
       readonly filename: string;
       readonly text: string;
       readonly hash: string;
       readonly length: number;
     }
-    let server: DocxTestServer | null = null;
+    let server: FaultServer | null = null;
     const cases: BrokenCase[] = [];
     try {
-      server = await startDocxServer(async (directory) => {
+      server = await startFaultServer(async (directory) => {
         const store = await openStore(directory);
         try {
           const client = await store.createClient({ name: "Synthetic Client" });
@@ -953,8 +1035,11 @@ describe("system passages pages: a broken referenced original", () => {
               }
             }
             assert.notEqual(hash, "");
-            cases.push({ meetingId, filename: source.filename, text, hash, length });
+            cases.push({ label, meetingId, filename: source.filename, text, hash, length });
           }
+          const denied = cases.find((candidate) => candidate.label === "unreadable")?.hash;
+          assert.notEqual(denied, undefined, "the unreadable case has an original hash");
+          return [denied!];
         } finally {
           await store.close();
         }
@@ -965,9 +1050,8 @@ describe("system passages pages: a broken referenced original", () => {
       const [missing, unreadable, wrongLength, failingHash] = cases;
       rmSync(join(originals, missing.hash));
       const unreadableOriginal = join(originals, unreadable.hash);
-      assert.equal(statSync(unreadableOriginal).isFile(), true, "the unreadable original is a regular file");
-      chmodSync(unreadableOriginal, 0o000);
       assert.equal(existsSync(unreadableOriginal), true, "the unreadable original still exists");
+      assert.equal(statSync(unreadableOriginal).isFile(), true, "the unreadable original is a regular file");
       truncateSync(join(originals, wrongLength.hash), Math.max(1, Math.floor(wrongLength.length / 2)));
       writeFileSync(join(originals, failingHash.hash), Buffer.alloc(failingHash.length, 0x42));
       for (const broken of cases) {
