@@ -333,7 +333,8 @@ function displayMessage(message: string, fields: readonly FieldSpec[]): string {
       cleaned.includes(".") ||
       (firstWord && next !== undefined && /^(must|is|has|cannot|should|was|does)\b/.test(next)) ||
       followedByQuotedValue(parts, index) ||
-      namedInRequiredList(words, wordIndex - 1, labels);
+      namedInRequiredList(words, wordIndex - 1, labels) ||
+      namedInAlternativeList(words, wordIndex - 1);
     if (!reference) {
       rebuilt.push(word);
       continue;
@@ -374,6 +375,22 @@ function wordName(word: string): string {
   return word
     .slice(leading.length, word.length - trailing.length)
     .replace(/[[][0-9]+[]]/g, "");
+}
+
+/**
+ * True when a word names one of the controls a refusal's known "exactly one"
+ * wording offers as alternatives: the source controls of a transcript import
+ * (`Submit exactly one transcript: a nonempty paste or a selected file, never
+ * both and never neither`). The wording introduces a choice between controls,
+ * so a word after it that is one of the form's own control names is a
+ * reference. Ordinary prose outside that wording is left exactly as written.
+ */
+function namedInAlternativeList(words: readonly string[], index: number): boolean {
+  for (let candidate = index - 1; candidate >= 0; candidate -= 1) {
+    if (wordName(words[candidate]) !== "exactly") continue;
+    return wordName(words[candidate + 1] ?? "") === "one";
+  }
+  return false;
 }
 
 /** Wording that introduces the controls a refusal says the form needs. */

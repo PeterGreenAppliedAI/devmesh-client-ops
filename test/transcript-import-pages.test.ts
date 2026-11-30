@@ -425,6 +425,47 @@ function formOf(document: string): string {
   return form[0];
 }
 
+/** The form's summary alert, with its escaped text as rendered. */
+function alertOf(document: string): string {
+  const alert = /<div role="alert">([\s\S]*?)<\/div>/.exec(document);
+  assert.ok(alert !== null, "page has an alert");
+  return alert[1];
+}
+
+/** The unescaped message the control for `field` points at, when it is marked. */
+function inlineErrorOf(document: string, field: string): string | null {
+  const control = new RegExp(
+    `<(?<tag>input|textarea|select)[^>]*\\sid="field-${field}"[^>]*\\saria-invalid="true"[^>]*\\saria-describedby="(?<described>[^"]+)"`,
+  ).exec(document);
+  if (control === null || control.groups === undefined) return null;
+  const message = new RegExp(`<p id="${control.groups.described}">([\\s\\S]*?)<\\/p>`).exec(document);
+  return message === null ? null : unescapeHtml(message[1]);
+}
+
+/**
+ * Check the exactly-one-transcript refusal: the alert and the message beside
+ * the marked paste control both name the source alternatives with their form
+ * labels and keep the original reason.
+ */
+function assertSourceAlternatives(document: string, context: string): void {
+  const labels = [
+    "Paste transcript text (an alternative to the file below)",
+    "Or choose a transcript file (an alternative to the text above)",
+  ];
+  const reason = /exactly one transcript: a nonempty .* or a selected .*, never both and never neither/i;
+  const alert = alertOf(document);
+  for (const label of labels) {
+    assert.ok(alert.includes(escapeHtml(label)), `${context}: the alert names ${label}`);
+  }
+  assert.match(alert, reason, `${context}: the alert keeps the reason`);
+  const inline = inlineErrorOf(document, PASTE_CONTROL);
+  assert.ok(inline !== null, `${context}: the paste control is marked`);
+  for (const label of labels) {
+    assert.ok(inline.includes(label), `${context}: the inline message names ${label}`);
+  }
+  assert.match(inline, reason, `${context}: the inline message keeps the reason`);
+}
+
 /** Decode the five characters `escapeHtml` replaces, and nothing else (so a
  * numeric entity inside a submitted value survives unchanged). */
 function unescapeHtml(value: string): string {
@@ -1200,6 +1241,7 @@ describe("transcript import submissions", () => {
         const page = mainOf(reply.body);
         assert.match(page, /exactly one transcript/i);
         assert.match(page, /never both and never neither/);
+        assertSourceAlternatives(reply.body, attempt.title);
         // The corrected form is a native multipart form again, and its submitted
         // title is kept.
         assert.match(formOf(reply.body), /enctype="multipart\/form-data"/);
@@ -1224,6 +1266,7 @@ describe("transcript import submissions", () => {
       const rawPage = mainOf(rawNeither.body);
       assert.match(rawPage, /exactly one transcript/i);
       assert.match(rawPage, /never both and never neither/);
+      assertSourceAlternatives(rawNeither.body, "neither source control");
       assert.match(formOf(rawNeither.body), /enctype="multipart\/form-data"/);
       assert.ok(rawPage.includes('value="Nothing"'));
       assert.ok(rawPage.includes(escapeHtml(supportedFormatsText())));
