@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1084,5 +1084,62 @@ describe("workspace ownership close lifecycle", () => {
     }
     const last = await openStore(dir);
     await last.close();
+  });
+
+  it("keeps saves and originals in the acquired canonical folder after an alias redirect", async () => {
+    const root = tempDir();
+    const first = join(root, "first");
+    const other = join(root, "other");
+    mkdirSync(first, { recursive: true });
+    mkdirSync(other, { recursive: true });
+    const alias = join(root, "alias");
+    symlinkSync(first, alias);
+
+    const otherStore = await openStore(other);
+    try {
+      await otherStore.createClient({ name: "Other client" });
+    } finally {
+      await otherStore.close();
+    }
+    const otherBytes = readFileSync(join(other, "workspace.json"));
+
+    const ts = await openTranscriptStore(alias);
+    let firstSha: string | undefined;
+    let secondSha: string | undefined;
+    try {
+      const client = await ts.store.createClient({ name: "Owner" });
+      const engagement = await ts.store.createEngagement({ clientId: client.id, name: "Eng" });
+      const firstImport = await ts.importTranscript(
+        { kind: "file", bytes: new TextEncoder().encode("Alice: first synthetic original."), filename: "first.txt" },
+        { create: { clientId: client.id, engagementId: engagement.id, title: "First meeting", date: "2026-01-01" } },
+      );
+      firstSha = firstImport.transcript.sources[0].originalSha256;
+      assert.ok(firstSha !== undefined);
+      assert.equal(existsSync(join(first, "originals", firstSha)), true, "the first original stayed in the first folder");
+
+      // Redirect the alias after the store acquired the first folder.
+      rmSync(alias);
+      symlinkSync(other, alias);
+      const secondImport = await ts.importTranscript(
+        { kind: "file", bytes: new TextEncoder().encode("Bob: second synthetic original."), filename: "second.txt" },
+        { create: { clientId: client.id, engagementId: engagement.id, title: "Second meeting", date: "2026-01-02" } },
+      );
+      secondSha = secondImport.transcript.sources[0].originalSha256;
+      assert.ok(secondSha !== undefined);
+    } finally {
+      await ts.close();
+    }
+
+    assert.equal(existsSync(join(first, "originals", firstSha!)), true, "the first original remains");
+    assert.equal(existsSync(join(first, "originals", secondSha!)), true, "the later original landed in the first folder");
+    assert.equal(existsSync(join(other, "originals")), false, "the redirected alias target received no original");
+    assert.deepEqual(readFileSync(join(other, "workspace.json")), otherBytes, "the redirected alias target is untouched");
+
+    const reopened = await openStore(first);
+    try {
+      assert.equal(reopened.snapshot().transcripts?.length, 2, "both imports are in the first folder's document");
+    } finally {
+      await reopened.close();
+    }
   });
 });

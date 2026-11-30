@@ -55,6 +55,12 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
 }
 
+/**
+ * Ports handed to children in this process. Keeping them distinct prevents a
+ * freshly released ephemeral port from being handed to two contenders.
+ */
+const assignedPorts = new Set<number>();
+
 /** Reserve one loopback port, then release it for the child to bind. */
 function freePort(): Promise<number> {
   return new Promise((resolvePort, rejectPort) => {
@@ -69,6 +75,16 @@ function freePort(): Promise<number> {
       });
     });
   });
+}
+
+/** Reserve a port that no other child in this process has used. */
+async function uniqueFreePort(): Promise<number> {
+  for (;;) {
+    const port = await freePort();
+    if (assignedPorts.has(port)) continue;
+    assignedPorts.add(port);
+    return port;
+  }
 }
 
 /** The child's own complete announcement line for the selected port, or null. */
@@ -172,7 +188,8 @@ export async function startDocxServer(
 
   try {
     await seed?.(directory);
-    const port = await freePort();
+    const port = await uniqueFreePort();
+    const launchedAt = performance.now();
     const application = spawn(
       process.execPath,
       ["--experimental-strip-types", join(REPOSITORY, "src", "index.ts"), "--port", String(port), "--data-dir", directory],
@@ -317,6 +334,12 @@ export interface ChildServer {
   stderr(): string;
   memoryBytes(): number;
   exitInfo(): ChildExit | null;
+  /**
+   * Milliseconds from spawning this child to the first successful `/health`
+   * response, or null before that response. The interval excludes port
+   * reservation and seeding, which happen before the process exists.
+   */
+  startupMs(): number | null;
   /** Wait for the listening announcement and a successful `/health` probe. */
   waitReady(timeoutMs?: number): Promise<string>;
   /** Wait for the child to exit, returning its actual status or signal. */
@@ -335,9 +358,10 @@ export interface ChildServer {
 export async function startChildServer(options: ChildServerOptions): Promise<ChildServer> {
   const directory = options.directory;
   await options.seed?.(directory);
-  const port = await freePort();
+  const port = await uniqueFreePort();
   const entry = options.entry ?? join(REPOSITORY, "src", "index.ts");
   const extra = options.args ?? [];
+  const launchedAt = performance.now();
   const application = spawn(
     process.execPath,
     ["--experimental-strip-types", entry, ...extra, "--port", String(port), "--data-dir", directory],
@@ -348,6 +372,7 @@ export async function startChildServer(options: ChildServerOptions): Promise<Chi
   let stderr = "";
   let spawnError: Error | null = null;
   let exitInfo: ChildExit | null = null;
+  let readyAt: number | null = null;
   application.stdout?.on("data", (chunk: Buffer) => {
     stdout += chunk.toString("utf8");
   });
@@ -414,6 +439,9 @@ export async function startChildServer(options: ChildServerOptions): Promise<Chi
     exitInfo(): ChildExit | null {
       return exitInfo;
     },
+    startupMs(): number | null {
+      return readyAt === null ? null : readyAt - launchedAt;
+    },
     async waitReady(timeoutMs: number = READY_TIMEOUT_MS): Promise<string> {
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
@@ -425,7 +453,10 @@ export async function startChildServer(options: ChildServerOptions): Promise<Chi
           throw new Error(`the application child exited before readiness: ${JSON.stringify(exitInfo)}\n${stderr}`);
         }
         const origin = announcedOrigin(stdout, port);
-        if (origin !== null && (await healthReady(origin, deadline, exitSignal.signal))) return origin;
+        if (origin !== null && (await healthReady(origin, deadline, exitSignal.signal))) {
+          if (readyAt === null) readyAt = performance.now();
+          return origin;
+        }
         await delay(25);
       }
       throw new Error(

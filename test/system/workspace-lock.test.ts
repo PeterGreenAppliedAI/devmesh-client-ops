@@ -203,42 +203,66 @@ describe("system workspace ownership", () => {
     mkdirSync(dir, { recursive: true });
     const alias = join(root, "alias");
     symlinkSync(dir, alias);
-    const first = await startChildServer({ directory: dir });
-    let second: ChildServer | null = null;
-    try {
-      const firstOrigin = await first.waitReady();
-      assert.match(first.stdout(), /^Listening on http:\/\/127\.0\.0\.1:\d+$/m);
-      second = await startChildServer({ directory: alias });
-      const refusedExit = await second.waitExit();
-      assert.equal(refusedExit.code, 1, second.stderr());
-      assert.equal(second.origin(), null, "the symlink contender never listens");
-      assert.match(second.stderr(), /Error: This workspace is already open\./);
-      assert.equal(existsSync(join(dir, "workspace.lock")), false, "the winner creates no lock file");
-      assert.equal(existsSync(join(alias, "workspace.lock")), false, "the loser creates no lock file");
-      assert.equal((await get(firstOrigin, "/health")).status, 200, "the winner serves health");
-      await second.cleanup();
-      second = null;
 
-      // The holder exits; its socket name is released for an ordinary bind.
-      await first.kill();
-      const successor = await startChildServer({ directory: alias });
+    // Both contenders are spawned on distinct ports before either result is
+    // awaited; either one may win, and the other must refuse ownership.
+    const contend = async (): Promise<{ winner: ChildServer; loser: ChildServer; origin: string }> => {
+      const first = await startChildServer({ directory: dir });
+      const second = await startChildServer({ directory: alias });
       try {
-        const successorOrigin = await successor.waitReady();
-        assert.equal((await get(successorOrigin, "/health")).status, 200);
-        const contender = await startChildServer({ directory: dir });
-        try {
-          const exit = await contender.waitExit();
-          assert.equal(exit.code, 1, contender.stderr());
-          assert.match(contender.stderr(), /Error: This workspace is already open\./);
-        } finally {
-          await contender.cleanup();
-        }
-      } finally {
-        await successor.cleanup();
+        const [firstReady, secondReady] = await Promise.allSettled([
+          first.waitReady(),
+          second.waitReady(),
+        ]);
+        const winners: ChildServer[] = [];
+        if (firstReady.status === "fulfilled") winners.push(first);
+        if (secondReady.status === "fulfilled") winners.push(second);
+        assert.equal(
+          winners.length,
+          1,
+          `exactly one contender owns the folder; first=${firstReady.status} second=${secondReady.status}\n${first.stdout()}${first.stderr()}\n${second.stdout()}${second.stderr()}`,
+        );
+        const winner = winners[0]!;
+        const loser = winner === first ? second : first;
+        const origin = firstReady.status === "fulfilled"
+          ? firstReady.value
+          : secondReady.status === "fulfilled"
+            ? secondReady.value
+            : "";
+        assert.match(winner.stdout(), /^Listening on http:\/\/127\.0\.0\.1:\d+$/m, "the winner announces its URL");
+        assert.equal((await get(origin, "/health")).status, 200, "the winner serves health");
+        assert.equal(loser.origin(), null, "the loser never announces an origin");
+        assert.equal(loser.stdout().includes("Listening on"), false, "the loser prints no listening URL");
+        const refusedExit = await loser.waitExit();
+        assert.equal(refusedExit.code, 1, loser.stderr());
+        assert.match(loser.stderr(), /Error: This workspace is already open\./);
+        assert.equal(existsSync(join(dir, "workspace.lock")), false, "the winner creates no lock file");
+        assert.equal(existsSync(join(alias, "workspace.lock")), false, "the loser creates no lock file");
+        return { winner, loser, origin };
+      } catch (error) {
+        await first.cleanup();
+        await second.cleanup();
+        throw error;
       }
+    };
+
+    const firstRound = await contend();
+    try {
+      assert.equal((await get(firstRound.origin, "/health")).status, 200);
+      // Reaping the winner releases the socket name for an ordinary bind.
+      const killed = await firstRound.winner.kill();
+      assert.equal(killed.signal, "SIGKILL");
     } finally {
-      await second?.cleanup();
-      await first.cleanup();
+      await firstRound.winner.cleanup();
+      await firstRound.loser.cleanup();
+    }
+
+    const secondRound = await contend();
+    try {
+      assert.equal((await get(secondRound.origin, "/health")).status, 200);
+    } finally {
+      await secondRound.winner.cleanup();
+      await secondRound.loser.cleanup();
     }
   });
 
@@ -257,13 +281,15 @@ describe("system workspace ownership", () => {
       const firstBytes = readFileSync(workspacePath(dir));
       const firstSaved = JSON.parse(firstBytes.toString("utf8"));
       const form = parseForm((await get(origin, "/clients/new")).body);
-      const secondRequest = submit(origin, "/clients/new", form, { name: "Second save" }).then(
-        (reply) => reply,
-        (error: unknown) => error,
+      const secondOutcome = submit(origin, "/clients/new", form, { name: "Second save" }).then(
+        (reply) => ({ reply }),
+        (error: unknown) => ({ error }),
       );
       await waitForText(writer, "PAUSED");
-      await writer.kill();
-      await secondRequest;
+      const killed = await writer.kill();
+      assert.equal(killed.signal, "SIGKILL", "the paused writer was killed");
+      const outcome = await secondOutcome;
+      assert.equal("reply" in outcome, false, "the killed writer never acknowledged the second save");
 
       assert.deepEqual(readFileSync(workspacePath(dir)), firstBytes, "the unrenamed second save leaves the file untouched");
       assert.equal(firstSaved.clients.length, 2, "the seeded client and the first save are present");
@@ -276,11 +302,10 @@ describe("system workspace ownership", () => {
         "the referenced original is intact",
       );
 
-      const launched = performance.now();
       restarted = await startChildServer({ directory: dir });
       const readyOrigin = await restarted.waitReady(5_000);
-      const elapsed = performance.now() - launched;
-      assert.ok(elapsed < 5_000, `restart health took ${elapsed.toFixed(0)} ms`);
+      const elapsed = restarted.startupMs();
+      assert.ok(elapsed !== null && elapsed < 5_000, `restart health took ${elapsed?.toFixed(0) ?? "an unknown time"} ms`);
       assert.equal((await get(readyOrigin, "/health")).status, 200);
       assert.deepEqual(readFileSync(workspacePath(dir)), firstBytes, "restart leaves the first save unchanged");
       assert.deepEqual(JSON.parse(readFileSync(workspacePath(dir), "utf8")), firstSaved);
@@ -310,28 +335,44 @@ describe("system workspace ownership", () => {
       const origin = await writer.waitReady();
       await postClient(origin, "First save");
       const firstBytes = readFileSync(workspacePath(dir));
+      const firstSaved = JSON.parse(firstBytes.toString("utf8"));
       const form = parseForm((await get(origin, "/clients/new")).body);
-      const secondRequest = submit(origin, "/clients/new", form, { name: "Second save" }).then(
-        (reply) => reply,
-        (error: unknown) => error,
+      const secondOutcome = submit(origin, "/clients/new", form, { name: "Second save" }).then(
+        (reply) => ({ reply }),
+        (error: unknown) => ({ error }),
       );
       await waitForText(writer, "PAUSED");
-      await writer.kill();
-      await secondRequest;
+      const killed = await writer.kill();
+      assert.equal(killed.signal, "SIGKILL", "the writer was killed after the second rename");
+      const outcome = await secondOutcome;
+      assert.equal("reply" in outcome, false, "the killed writer never acknowledged the second save");
 
       const committedBytes = readFileSync(workspacePath(dir));
       assert.notDeepEqual(committedBytes, firstBytes, "the second save has replaced the workspace file");
       const committed = JSON.parse(committedBytes.toString("utf8"));
       const secondClient = committed.clients.find((client: { name: string }) => client.name === "Second save");
       assert.ok(secondClient !== undefined, "the second transaction is in the file");
+      assert.equal(committed.clients.length, firstSaved.clients.length + 1, "exactly one record was added");
+      for (const client of firstSaved.clients) {
+        const kept = committed.clients.find((candidate: { id: string }) => candidate.id === client.id);
+        assert.deepEqual(kept, client, "previously committed records are unchanged");
+      }
+      assert.deepEqual(committed.transcripts, firstSaved.transcripts, "transcript metadata is unchanged");
+      assert.equal(committed.nextIds.clients, firstSaved.nextIds.clients + 1, "the client counter advanced once");
+      assert.equal(committed.nextActivityId, firstSaved.nextActivityId + 1, "the journal counter advanced once");
+      assert.equal(committed.activity.length, firstSaved.activity.length + 1, "exactly one event was added");
+      const secondEvent = committed.activity.at(-1);
+      assert.equal(secondEvent.id, firstSaved.nextActivityId, "the second event used the next journal id");
+      assert.equal(secondEvent.action, "create");
+      assert.equal(secondEvent.targetKind, "client");
+      assert.equal(secondEvent.targetId, secondClient.id);
       assert.equal(committed.transcripts.length, 1);
       assert.equal(committed.transcripts[0].sources[0].originalSha256, seeded.sha256);
 
-      const launched = performance.now();
       restarted = await startChildServer({ directory: dir });
       const readyOrigin = await restarted.waitReady(5_000);
-      const elapsed = performance.now() - launched;
-      assert.ok(elapsed < 5_000, `restart health took ${elapsed.toFixed(0)} ms`);
+      const elapsed = restarted.startupMs();
+      assert.ok(elapsed !== null && elapsed < 5_000, `restart health took ${elapsed?.toFixed(0) ?? "an unknown time"} ms`);
       assert.equal((await get(readyOrigin, "/health")).status, 200);
       assert.deepEqual(readFileSync(workspacePath(dir)), committedBytes, "restart reads without rewriting");
       const page = await get(readyOrigin, `/clients/${encodeURIComponent(secondClient.id)}`);
@@ -378,6 +419,42 @@ describe("system workspace ownership", () => {
       assert.equal((await get(origin, "/health")).status, 200);
     } finally {
       await held.cleanup();
+    }
+  });
+
+  it("row 6: injected directory, path and bind failures refuse startup and clear on retry", async () => {
+    const dir = tempDir();
+    const setup = await openStore(dir);
+    try {
+      await setup.createClient({ name: "Existing client" });
+    } finally {
+      await setup.close();
+    }
+    const before = fileSnapshot(dir);
+    for (const fault of ["mkdir", "realpath", "bind"] as const) {
+      const refused = await startChildServer({
+        directory: dir,
+        entry: SAVE_CHILD,
+        args: ["--fault", fault],
+      });
+      try {
+        const exit = await refused.waitExit();
+        assert.equal(exit.code, 1, `${fault}: ${refused.stderr()}`);
+        assert.equal(refused.origin(), null, `${fault}: the refused startup never listens`);
+        assert.equal(refused.stdout().includes("Listening on"), false, `${fault}: no listening URL is printed`);
+        assert.match(refused.stderr(), /Cannot open the workspace store/, `${fault}: startup reports the failure`);
+        assert.deepEqual(fileSnapshot(dir), before, `${fault}: existing data survives byte for byte`);
+      } finally {
+        await refused.cleanup();
+      }
+
+      const holder = await startChildServer({ directory: dir, entry: SAVE_CHILD });
+      try {
+        const origin = await holder.waitReady();
+        assert.equal((await get(origin, "/health")).status, 200, `${fault}: the cleared fault opens the same folder`);
+      } finally {
+        await holder.cleanup();
+      }
     }
   });
 });

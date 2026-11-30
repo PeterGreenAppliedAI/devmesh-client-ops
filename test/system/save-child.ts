@@ -15,10 +15,16 @@ import { startServer } from "../../src/server.ts";
 import { openStore, type FileSystem } from "../../src/store.ts";
 
 type PausePoint = "before" | "after";
+type Fault = "mkdir" | "realpath" | "bind";
 
-function parsePause(args: readonly string[]): { pause: PausePoint | null; rest: string[] } {
+function parseArguments(args: readonly string[]): {
+  pause: PausePoint | null;
+  fault: Fault | null;
+  rest: string[];
+} {
   const rest: string[] = [];
   let pause: PausePoint | null = null;
+  let fault: Fault | null = null;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--pause") {
@@ -28,21 +34,40 @@ function parsePause(args: readonly string[]): { pause: PausePoint | null; rest: 
       }
       pause = value;
       index += 1;
+    } else if (arg === "--fault") {
+      const value = args[index + 1];
+      if (value !== "mkdir" && value !== "realpath" && value !== "bind") {
+        throw new Error("--fault must be followed by mkdir, realpath or bind");
+      }
+      fault = value;
+      index += 1;
     } else {
       rest.push(arg);
     }
   }
-  return { pause, rest };
+  return { pause, fault, rest };
 }
 
-/** Block the save's thread until the parent kills it or the safety timeout ends. */
+/**
+ * Block the save's thread until the parent kills it. An expired pause is an
+ * explicit failure, never a quiet success that would let the test continue.
+ */
 function pause(): void {
   process.stdout.write("PAUSED\n");
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+  const wait = Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+  if (wait === "timed-out") {
+    throw new Error("the save pause expired before the test killed the child");
+  }
+}
+
+function fsError(code: string): NodeJS.ErrnoException {
+  const error: NodeJS.ErrnoException = new Error(`simulated ${code}`);
+  error.code = code;
+  return error;
 }
 
 async function run(): Promise<void> {
-  const { pause: pauseAt, rest } = parsePause(process.argv.slice(2));
+  const { pause: pauseAt, fault, rest } = parseArguments(process.argv.slice(2));
   let renames = 0;
   const dependencies: ApplicationDependencies = {
     async open(directory) {
@@ -61,7 +86,25 @@ async function run(): Promise<void> {
           realRenameSync(oldPath, newPath);
         },
       };
-      return openStore(directory, { fs });
+      if (fault === "mkdir") {
+        fs.mkdirSync = () => {
+          throw fsError("EIO");
+        };
+      } else if (fault === "realpath") {
+        fs.realpathSync = () => {
+          throw fsError("EIO");
+        };
+      }
+      const lock = fault === "bind"
+        ? {
+            network: {
+              listen: async () => {
+                throw fsError("EIO");
+              },
+            },
+          }
+        : undefined;
+      return openStore(directory, lock === undefined ? { fs } : { fs, lock });
     },
     start: (options) => startServer(options),
   };

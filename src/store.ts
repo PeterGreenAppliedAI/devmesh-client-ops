@@ -1634,16 +1634,26 @@ function closeDescriptorSync(
   }
 }
 
-/** Keep the operation failure as cause, attaching a cleanup failure to it. */
-function failureOr(cause: unknown, cleanup: unknown): unknown {
-  if (cause instanceof Error) {
-    try {
-      (cause as Error & { cleanupCause?: unknown }).cleanupCause = cleanup;
-    } catch {
-      // The cause may not accept extra properties; it is still reported.
-    }
+/**
+ * An implementation-owned failure that retains both the operation failure and
+ * the cleanup failure that followed it. The original failures are never
+ * mutated, so a frozen error or a non-Error throw is preserved intact.
+ */
+class CombinedFailure extends Error {
+  readonly operation: unknown;
+  readonly cleanup: unknown;
+
+  constructor(operation: unknown, cleanup: unknown) {
+    super("The operation failed and its cleanup also failed");
+    this.name = "CombinedFailure";
+    this.operation = operation;
+    this.cleanup = cleanup;
   }
-  return cause;
+}
+
+/** Keep both the operation failure and the cleanup failure as one owned error. */
+function failureOr(cause: unknown, cleanup: unknown): unknown {
+  return new CombinedFailure(cause, cleanup);
 }
 
 export interface Store {
@@ -2400,7 +2410,6 @@ export async function openStore(
     // A copy without an injected directory flush still reaches the merged adapter.
     fs.fsyncDirectorySync = (path) => flushDirectorySync(fs, path, platform);
   }
-  const storePath = join(directory, STORE_FILE);
   let lock: WorkspaceLock | null = null;
   try {
     // Ownership is acquired before workspace.json is read, so a contender never
@@ -2409,6 +2418,12 @@ export async function openStore(
       fs: options.lock?.fs === undefined ? fs : { ...fs, ...options.lock.fs },
       ...(options.lock?.network === undefined ? {} : { network: options.lock.network }),
     });
+
+    // Every path below uses the canonical folder that the socket actually
+    // named, never the caller's spelling. If an alias is redirected after this
+    // point, an ordinary save still stays inside the folder this holder owns.
+    const canonicalDirectory = lock.canonicalDirectory;
+    const storePath = join(canonicalDirectory, STORE_FILE);
 
     const now = options.now ?? (() => new Date());
     if (typeof now !== "function") {
@@ -2429,13 +2444,14 @@ export async function openStore(
       }
       state = parseState(text);
     }
-    // The original store shares the workspace directory and, on POSIX, its
-    // directory-durability rules; it never reads or writes workspace.json.
-    const originals = openOriginalStore(directory, {
+    // The original store shares the canonical workspace directory and, on
+    // POSIX, its directory-durability rules; it never reads or writes
+    // workspace.json.
+    const originals = openOriginalStore(canonicalDirectory, {
       platform,
       ...(options.originalsFs === undefined ? {} : { fs: options.originalsFs }),
     });
-    return new StoreImpl(state, fs, directory, now, originals, lock);
+    return new StoreImpl(state, fs, canonicalDirectory, now, originals, lock);
   } catch (error) {
     if (lock !== null) {
       try {

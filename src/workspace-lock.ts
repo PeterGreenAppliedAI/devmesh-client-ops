@@ -14,7 +14,7 @@
  */
 import { createServer, type Server } from "node:net";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { BusyStoreError, PersistenceError } from "./model.ts";
 
@@ -27,6 +27,8 @@ export const LEGACY_LOCK_FILE = "workspace.lock";
 /** The subset of the file system used while acquiring ownership. */
 export interface WorkspaceLockFileSystem {
   existsSync(path: string): boolean;
+  /** Inspect a directory entry without following it, so a dangling link counts. */
+  lstatSync(path: string): void;
   mkdirSync(path: string, options: { recursive: true }): void;
   realpathSync(path: string): string;
 }
@@ -70,16 +72,35 @@ function socketErrorCode(cause: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
-/** Keep the acquisition failure while attaching any cleanup failure to it. */
-function withCleanup(cause: unknown, cleanup: unknown): unknown {
-  if (cause instanceof Error) {
-    try {
-      (cause as Error & { cleanupCause?: unknown }).cleanupCause = cleanup;
-    } catch {
-      // The cause may not accept extra properties; it is still reported.
-    }
+/**
+ * An implementation-owned failure that retains both the operation failure and
+ * the cleanup failure that followed it. The original failures are never
+ * mutated, so a frozen error or a non-Error throw is preserved intact.
+ */
+class CombinedWorkspaceFailure extends Error {
+  readonly operation: unknown;
+  readonly cleanup: unknown;
+
+  constructor(operation: unknown, cleanup: unknown) {
+    super("Workspace ownership failed and its cleanup also failed");
+    this.name = "CombinedWorkspaceFailure";
+    this.operation = operation;
+    this.cleanup = cleanup;
   }
-  return cause;
+}
+
+/**
+ * True when a legacy lock entry exists. Only ENOENT means absence; any other
+ * inspection failure is a persistence failure, never a free folder.
+ */
+function legacyEntryExists(fs: WorkspaceLockFileSystem, path: string): boolean {
+  try {
+    fs.lstatSync(path);
+    return true;
+  } catch (cause) {
+    if (socketErrorCode(cause) === "ENOENT") return false;
+    throw new PersistenceError("Failed to inspect the legacy workspace.lock entry", { cause });
+  }
 }
 
 function listenOn(server: Server, address: string): Promise<void> {
@@ -143,7 +164,10 @@ class WorkspaceLockImpl implements WorkspaceLock {
 
   close(): Promise<void> {
     if (this.closeResult !== null) return this.closeResult;
-    this.closeResult = this.network.close(this.server).then(
+    // Cache before invoking the adapter. A synchronous throw and a rejected
+    // promise are classified alike, and no later call invokes the adapter again.
+    const release = Promise.resolve().then(() => this.network.close(this.server));
+    this.closeResult = release.then(
       () => undefined,
       (cause: unknown) => {
         if (cause instanceof PersistenceError) throw cause;
@@ -166,6 +190,7 @@ export async function acquireWorkspaceLock(
 ): Promise<WorkspaceLock> {
   const fs: WorkspaceLockFileSystem = {
     existsSync,
+    lstatSync: (path) => lstatSync(path),
     mkdirSync: (path, options) => mkdirSync(path, options),
     realpathSync: (path) => realpathSync(path),
     ...options.fs,
@@ -194,35 +219,42 @@ export async function acquireWorkspaceLock(
   }
 
   // A legacy entry blocks startup by its presence alone. It is left exactly as
-  // it is, whatever it contains.
-  if (fs.existsSync(join(canonicalDirectory, LEGACY_LOCK_FILE))) {
+  // it is, whatever it contains, including a dangling symbolic link.
+  if (legacyEntryExists(fs, join(canonicalDirectory, LEGACY_LOCK_FILE))) {
     throw new BusyStoreError(
       "This workspace is already open: a legacy workspace.lock entry is present.",
     );
   }
 
   const address = workspaceSocketAddress(canonicalDirectory);
-  const server = network.createServer();
+  let server: Server;
+  try {
+    server = network.createServer();
+  } catch (cause) {
+    throw new PersistenceError("Failed to create the ownership socket", { cause });
+  }
   try {
     await network.listen(server, address);
   } catch (cause) {
     // A real failed bind leaves the name free, but an injected implementation
-    // may report failure after binding. Release that socket once, never retry.
+    // may report failure after binding. Classify contention from the state
+    // before cleanup, then release that socket once and never retry.
+    const wasListening = server.listening;
     let cleanupFailure: unknown;
-    if (server.listening) {
+    if (wasListening) {
       try {
         await network.close(server);
       } catch (cleanupCause) {
         cleanupFailure = cleanupCause;
       }
     }
-    if (socketErrorCode(cause) === "EADDRINUSE" && !server.listening) {
+    if (socketErrorCode(cause) === "EADDRINUSE" && !wasListening) {
       throw new BusyStoreError("This workspace is already open.");
     }
     if (cleanupFailure !== undefined) {
       throw new PersistenceError(
         "Failed to acquire store ownership and could not release it",
-        { cause: withCleanup(cause, cleanupFailure) },
+        { cause: new CombinedWorkspaceFailure(cause, cleanupFailure) },
       );
     }
     throw new PersistenceError("Failed to acquire store ownership", { cause });
