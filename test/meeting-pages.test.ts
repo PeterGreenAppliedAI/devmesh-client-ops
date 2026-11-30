@@ -675,7 +675,7 @@ describe("meeting pages: creation", () => {
       });
       assert.equal(tamperedCreate.status, 400);
       assert.match(tamperedCreate.body, /role="alert"/);
-      assert.match(tamperedCreate.body, /does not belong to engagementId/);
+      assert.match(tamperedCreate.body, /does not belong to Engagement/);
       // Submitted values and the rejected project stay on the form.
       const corrected = parseForm(tamperedCreate.body);
       assert.equal(corrected.action, `/engagements/${h.engagement.id}/meetings/new`);
@@ -809,7 +809,7 @@ describe("meeting pages: creation", () => {
       });
       assert.equal(projectAndParentTamper.status, 400);
       assert.match(projectAndParentTamper.body, /not the parent engagement of this form/);
-      assert.doesNotMatch(projectAndParentTamper.body, /does not belong to engagementId/);
+      assert.doesNotMatch(projectAndParentTamper.body, /does not belong to Engagement/);
       assert.equal(JSON.stringify(server.store.snapshot()), afterParentFix);
 
       // The stored parent ids are still derived from the URL, never the form,
@@ -1102,7 +1102,7 @@ describe("meeting pages: editing", () => {
         },
       });
       assert.equal(unassignableEdit.status, 400);
-      assert.match(unassignableEdit.body, /does not belong to engagementId/);
+      assert.match(unassignableEdit.body, /does not belong to Engagement/);
       assert.equal((unassignableEdit.body.match(/aria-invalid="true"/g) ?? []).length, 0);
       assert.doesNotMatch(unassignableEdit.body, /id="field-projectId"[^>]*aria-invalid/);
       assert.match(

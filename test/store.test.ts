@@ -8,8 +8,10 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync as renameSyncImpl,
   rmSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -24,6 +26,10 @@ import {
   ValidationError,
   type Store,
 } from "../src/store.ts";
+import {
+  acquireWorkspaceLock,
+  defaultWorkspaceLockNetwork,
+} from "../src/workspace-lock.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -57,8 +63,6 @@ interface FailOn {
   closeSync?: (fd: number, isTemp: boolean) => boolean;
   /** Error code reported when `closeSync` fails; defaults to EBADF. */
   closeSyncCode?: string;
-  /** Fail the write after the exclusive create has already produced a file. */
-  createThenFailWriteLock?: (path: string) => boolean;
   renameSync?: (path: string) => boolean;
   readFileSync?: (path: string) => boolean;
   unlinkSync?: (path: string) => boolean;
@@ -132,13 +136,6 @@ function failingFs(failOn: FailOn) {
     },
     writeSync: (fd: number, data: Uint8Array) => {
       if (failOn.writeSync?.(fd, isTemp(fd), pathOf(fd))) throw fsError("EIO");
-      if (
-        failOn.createThenFailWriteLock &&
-        pathOf(fd).split(/[\\/]/).at(-1) === "workspace.lock" &&
-        failOn.createThenFailWriteLock(pathOf(fd))
-      ) {
-        throw fsError("EIO");
-      }
       // Track the descriptor's position so writes honor the store's byte offset.
       const offset = written.get(fd) ?? 0;
       const bytes = writeSync(fd, data, 0, data.length, null);
@@ -200,6 +197,12 @@ const alwaysMissing = () => true;
 
 function lockPath(dir: string): string {
   return join(dir, "workspace.lock");
+}
+
+/** Prove the folder's socket name is free by acquiring and releasing it. */
+async function assertOwnershipReleased(dir: string): Promise<void> {
+  const lock = await acquireWorkspaceLock(dir);
+  await lock.close();
 }
 
 function storePath(dir: string): string {
@@ -577,8 +580,8 @@ describe("persistence", () => {
     } finally {
       await store.close();
     }
-    // Lock is released on close, so a new writer may open the directory.
-    assert.equal(existsSync(lockPath(dir)), false);
+    // Ownership is released on close, so a new writer may open the directory.
+    await assertOwnershipReleased(dir);
 
     const reopened = await openStore(dir);
     try {
@@ -649,7 +652,7 @@ describe("persistence", () => {
     await assert.rejects(openStore(dir), PersistenceError);
     assert.equal(readFileSync(storePath(dir), "utf8"), "{ not json");
     // Ownership was released after failed initialization.
-    assert.equal(existsSync(lockPath(dir)), false);
+    await assertOwnershipReleased(dir);
 
     writeFileSync(
       storePath(dir),
@@ -665,7 +668,7 @@ describe("persistence", () => {
     const before = readFileSync(storePath(dir), "utf8");
     await assert.rejects(openStore(dir), PersistenceError);
     assert.equal(readFileSync(storePath(dir), "utf8"), before);
-    assert.equal(existsSync(lockPath(dir)), false);
+    await assertOwnershipReleased(dir);
   });
 
   it("refuses unsupported schema versions without overwriting them", async () => {
@@ -678,7 +681,7 @@ describe("persistence", () => {
       return true;
     });
     assert.equal(readFileSync(storePath(dir), "utf8"), content);
-    assert.equal(existsSync(lockPath(dir)), false);
+    await assertOwnershipReleased(dir);
   });
 
   it("refuses unexpected stored fields and collections without overwriting them", async () => {
@@ -701,7 +704,7 @@ describe("persistence", () => {
       writeFileSync(storePath(dir), content, "utf8");
       await assert.rejects(openStore(dir), PersistenceError);
       assert.equal(readFileSync(storePath(dir), "utf8"), content);
-      assert.equal(existsSync(lockPath(dir)), false);
+      await assertOwnershipReleased(dir);
     }
   });
 
@@ -750,7 +753,7 @@ describe("persistence", () => {
       writeFileSync(storePath(dir), content, "utf8");
       await assert.rejects(openStore(dir), PersistenceError);
       assert.equal(readFileSync(storePath(dir), "utf8"), content);
-      assert.equal(existsSync(lockPath(dir)), false);
+      await assertOwnershipReleased(dir);
     }
     // A consistent snapshot with a counter above the used id is accepted.
     const content = JSON.stringify(cases.at(-1));
@@ -776,7 +779,7 @@ describe("persistence", () => {
     writeFileSync(storePath(dir), content, "utf8");
     await assert.rejects(openStore(dir), PersistenceError);
     assert.equal(readFileSync(storePath(dir), "utf8"), content);
-    assert.equal(existsSync(lockPath(dir)), false);
+    await assertOwnershipReleased(dir);
   });
 
   it("persists a counter the loader accepts after allocating at the boundary", async () => {
@@ -820,17 +823,59 @@ describe("persistence", () => {
 
   it("refuses a second writer and permits reopening after close", async () => {
     const dir = tempDir();
+    const alias = join(tempDir(), "alias");
+    symlinkSync(dir, alias);
     const first = await openStore(dir);
     try {
       await assert.rejects(openStore(dir), BusyStoreError);
-      // The losing opener must not remove the owner's lock.
-      assert.equal(existsSync(lockPath(dir)), true);
+      // The same folder reached through a symlink contends for the same name.
+      await assert.rejects(openStore(alias), BusyStoreError);
+      // A socket holder creates no lock file.
+      assert.equal(existsSync(lockPath(dir)), false);
     } finally {
       await first.close();
     }
-    const second = await openStore(dir);
+    const second = await openStore(alias);
     await second.close();
-    assert.equal(existsSync(lockPath(dir)), false);
+    await assertOwnershipReleased(dir);
+  });
+
+  it("saves to the canonical folder when an alias is redirected after open", async () => {
+    const root = tempDir();
+    const first = join(root, "first");
+    const other = join(root, "other");
+    mkdirSyncImpl(first, { recursive: true });
+    mkdirSyncImpl(other, { recursive: true });
+    const alias = join(root, "alias");
+    symlinkSync(first, alias);
+
+    const otherStore = await openStore(other);
+    try {
+      await otherStore.createClient({ name: "Other client" });
+    } finally {
+      await otherStore.close();
+    }
+    const otherBytes = readFileSync(storePath(other));
+
+    const store = await openStore(alias);
+    try {
+      await store.createClient({ name: "First client" });
+      // Redirect the alias to another folder after acquisition. The held
+      // socket still names the first folder, so every save must stay there.
+      rmSync(alias);
+      symlinkSync(other, alias);
+      await store.createClient({ name: "First later" });
+    } finally {
+      await store.close();
+    }
+
+    assert.deepEqual(readFileSync(storePath(other)), otherBytes, "the redirected alias target is untouched");
+    const saved = JSON.parse(readFileSync(storePath(first), "utf8"));
+    assert.deepEqual(
+      saved.clients.map((client: { name: string }) => client.name),
+      ["First client", "First later"],
+      "both saves landed in the folder whose socket was acquired",
+    );
   });
 });
 
@@ -909,8 +954,7 @@ describe("failures", () => {
       assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith(".tmp")), []);
     } finally {
       failRename = false;
-      await renameFailing.unlinkSync(lockPath(dir));
-      await openStore(dir).then((s) => s.close());
+      await first.close();
     }
 
     // A directory flush failure is reported after the rename has already
@@ -947,11 +991,13 @@ describe("failures", () => {
       assert.equal(persisted.name, "AfterFlush");
       assert.equal(second.snapshot().clients[0].name, "AfterFlush");
     } finally {
-      await flushFailing.unlinkSync(lockPath(dir));
-      await openStore(dir).then(async (s) => {
-        assert.equal(s.snapshot().clients[0].name, "AfterFlush");
-        await s.close();
-      });
+      await second.close();
+    }
+    const afterFlush = await openStore(dir);
+    try {
+      assert.equal(afterFlush.snapshot().clients[0].name, "AfterFlush");
+    } finally {
+      await afterFlush.close();
     }
   });
 
@@ -1059,7 +1105,7 @@ describe("failures", () => {
     } finally {
       // A blocked store can still release its ownership so it can be reopened.
       await store.close();
-      assert.equal(existsSync(lockPath(dir)), false);
+      await assertOwnershipReleased(dir);
     }
 
     // Reopening reads whatever the disk holds; the restored previous state was
@@ -1126,7 +1172,7 @@ describe("failures", () => {
     fsync: number;
     /** Closes of a directory descriptor. */
     close: number;
-    /** Flushes of non-directory descriptors (temporary and lock files). */
+    /** Flushes of non-directory descriptors (temporary save files). */
     fileFsync: number;
   }
 
@@ -1321,7 +1367,7 @@ describe("failures", () => {
     // The observer counts every operation the store makes after opening and
     // fails the named directory operations. It classifies an operation as the
     // directory's or a file's through the handle's path, so the store's
-    // temporary file and lock file are never mistaken for the directory.
+    // temporary save file is never mistaken for the directory.
     const adapter = failingFs({});
     const observer = observeDirectoryOps(adapter, failOn);
     const { ops } = observer;
@@ -1330,6 +1376,16 @@ describe("failures", () => {
     // performs no save of its own.
     Object.assign(ops, { open: 0, fsync: 0, close: 0, fileFsync: 0 });
     return { dir, committed, adapter, ops, observer, store };
+  }
+
+  /** Find the failing operation's code inside an owned combined failure. */
+  function errorCodeIn(value: unknown): string | undefined {
+    if (typeof value !== "object" || value === null) return undefined;
+    const record = value as { code?: unknown; operation?: unknown; cause?: unknown };
+    if (typeof record.code === "string") return record.code;
+    if (record.operation !== undefined) return errorCodeIn(record.operation);
+    if (record.cause !== undefined) return errorCodeIn(record.cause);
+    return undefined;
   }
 
   /**
@@ -1345,8 +1401,8 @@ describe("failures", () => {
     const { dir, committed, store } = opened;
     await assert.rejects(store.createClient({ name: "Rejected" }), (error: unknown) => {
       assert.ok(error instanceof PersistenceError);
-      const cause = (error as { cause?: NodeJS.ErrnoException }).cause;
-      assert.equal(cause?.code, code);
+      const cause = (error as { cause?: unknown }).cause;
+      assert.equal(errorCodeIn(cause), code);
       return true;
     });
     assert.deepEqual(store.snapshot().clients.map((client) => client.name), ["Acme"]);
@@ -1417,13 +1473,13 @@ describe("failures", () => {
     assert.ok(reported);
     // The flush error is reported, with the close error attached as its
     // cleanup context; the close error never replaces the flush error.
-    const cause = (reported as { cause?: Error & { cause?: unknown } }).cause;
-    assert.ok(cause instanceof PersistenceError);
-    assert.match(cause.message, /could not close/i);
-    const flush = cause.cause as NodeJS.ErrnoException & { cleanupCause?: unknown };
-    assert.equal(flush?.code, "EIO");
-    const context = flush.cleanupCause as NodeJS.ErrnoException;
-    assert.equal(context?.code, "EINVAL");
+    const outer = (reported as { cause?: { operation?: unknown } }).cause;
+    const flushError = outer?.operation;
+    assert.ok(flushError instanceof PersistenceError);
+    assert.match(flushError.message, /could not close/i);
+    const combined = flushError.cause as { operation?: NodeJS.ErrnoException; cleanup?: NodeJS.ErrnoException };
+    assert.equal(combined.operation?.code, "EIO");
+    assert.equal(combined.cleanup?.code, "EINVAL");
     assert.deepEqual(opened.store.snapshot().clients.map((client) => client.name), ["Acme"]);
     assert.equal(readFileSync(storePath(opened.dir), "utf8"), opened.committed);
     assert.deepEqual(readdirSync(opened.dir).filter((name) => name.endsWith(".tmp")), []);
@@ -1564,6 +1620,41 @@ describe("failures", () => {
     }
   });
 
+  it("reports an initial temporary-file close failure instead of acknowledging a fresh save", async () => {
+    const dir = tempDir();
+    let failClose = true;
+    const failing = failingFs({
+      closeSync: (_fd, temp) => failClose && temp,
+      closeSyncCode: "EBADF",
+    });
+    const store = await openStore(dir, { fs: failing });
+    try {
+      await assert.rejects(store.createClient({ name: "Acme" }), (error: unknown) => {
+        assert.ok(error instanceof PersistenceError);
+        assert.equal((error.cause as NodeJS.ErrnoException).code, "EBADF");
+        return true;
+      });
+      assert.equal(store.snapshot().clients.length, 0);
+      assert.equal(existsSync(storePath(dir)), false, "the rejected first save committed no file");
+      assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith(".tmp")), [], "no temporary file remains");
+
+      failClose = false;
+      const created = await store.createClient({ name: "Acme" });
+      assert.equal(created.name, "Acme");
+      assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith(".tmp")), []);
+    } finally {
+      failClose = false;
+      await store.close();
+    }
+    const reopened = await openStore(dir);
+    try {
+      assert.equal(reopened.snapshot().clients.length, 1);
+      assert.equal(reopened.snapshot().clients[0].name, "Acme");
+    } finally {
+      await reopened.close();
+    }
+  });
+
   it("removes the temporary file when writing or closing it fails", async () => {
     const dir = tempDir();
     let failWrite = true;
@@ -1620,154 +1711,325 @@ describe("failures", () => {
       });
       assert.equal(store.snapshot().clients.length, 0);
     } finally {
-      await failing.unlinkSync(lockPath(dir));
-      await openStore(dir).then((s) => s.close());
+      await store.close();
     }
+    const reopened = await openStore(dir);
+    await reopened.close();
   });
 
-  it("removes the lock when creating the lock succeeds but writing it fails", async () => {
+  it("refuses a legacy workspace.lock entry by presence and leaves it untouched", async () => {
     const dir = tempDir();
-    let failedOnce = false;
-    const failing = failingFs({
-      createThenFailWriteLock: (path) => {
-        if (!failedOnce && path.endsWith("workspace.lock")) {
-          failedOnce = true;
-          return true;
-        }
-        return false;
-      },
-    });
-    await assert.rejects(openStore(dir, { fs: failing }), PersistenceError);
-    assert.equal(failedOnce, true);
-    // The half-written lock was removed before failing.
-    assert.equal(existsSync(lockPath(dir)), false);
+    const legacy = lockPath(dir);
+    for (const contents of [JSON.stringify({ pid: 123 }), "not a lock", ""]) {
+      writeFileSync(legacy, contents, "utf8");
+      const before = readFileSync(legacy);
+      await assert.rejects(openStore(dir), (error: unknown) => {
+        assert.ok(error instanceof BusyStoreError);
+        assert.match(error.message, /legacy/i);
+        assert.match(error.message, /workspace\.lock/);
+        return true;
+      });
+      assert.deepEqual(readFileSync(legacy), before, "the legacy entry is untouched");
+    }
+    // Removing the entry clears the refusal; a new holder can open the folder.
+    rmSync(legacy, { force: true });
     const store = await openStore(dir);
     await store.close();
   });
 
-  it("reports a lock-write cleanup failure instead of hiding it", async () => {
+  it("refuses a dangling legacy workspace.lock symlink by presence and leaves it untouched", async () => {
     const dir = tempDir();
-    const failing = failingFs({
-      createThenFailWriteLock: (path) => path.endsWith("workspace.lock"),
-      unlinkSync: (path) => path.endsWith("workspace.lock"),
-    });
-    await assert.rejects(openStore(dir, { fs: failing }), (error: unknown) => {
-      assert.ok(error instanceof PersistenceError);
-      assert.match(error.message, /partial lock/i);
+    const legacy = lockPath(dir);
+    const target = join(dir, "legacy-target-that-does-not-exist");
+    symlinkSync(target, legacy);
+    const before = readlinkSync(legacy);
+    await assert.rejects(openStore(dir), (error: unknown) => {
+      assert.ok(error instanceof BusyStoreError);
+      assert.match(error.message, /legacy/i);
+      assert.match(error.message, /workspace\.lock/);
       return true;
     });
+    assert.equal(readlinkSync(legacy), before, "the dangling legacy link is untouched");
+    assert.equal(existsSync(target), false, "the link target is not created");
+    // Removing the entry clears the refusal; a new holder can open the folder.
+    rmSync(legacy, { force: true });
+    const store = await openStore(dir);
+    await store.close();
   });
 
-  it("does not remove another writer's lock when its own lock open fails", async () => {
+  it("reports a legacy-entry inspection failure as a persistence error and can reopen", async () => {
     const dir = tempDir();
-    // Another writer owns the directory and its lock file is present.
-    const owner = await openStore(dir);
-    const ownerLock = readFileSync(lockPath(dir), "utf8");
+    const setup = await openStore(dir);
     try {
-      // This opener fails before acquisition (as EMFILE could), so it never
-      // owns the lock and must leave the existing one untouched.
-      const failing = failingFs({
-        openSync: (path) => (path.endsWith("workspace.lock") ? "before" : false),
-      });
-      await assert.rejects(openStore(dir, { fs: failing }), PersistenceError);
-      assert.equal(readFileSync(lockPath(dir), "utf8"), ownerLock);
-      // The owner is still the sole writer.
-      await assert.rejects(openStore(dir), BusyStoreError);
+      await setup.createClient({ name: "Acme" });
     } finally {
-      await owner.close();
+      await setup.close();
     }
-  });
-
-  it("reports an initial temporary-file close failure instead of acknowledging a save", async () => {
-    const dir = tempDir();
-    let failInitialClose = true;
-    // The adapter really closes the descriptor but reports EBADF, as if the
-    // descriptor were already gone. On the successful persistence path this is
-    // a genuine failure that must be reported, not treated as released.
-    const failing = failingFs({
-      closeSync: (_fd, temp) => failInitialClose && temp,
-    });
-    const store = await openStore(dir, { fs: failing });
-    try {
-      await assert.rejects(store.createClient({ name: "Acme" }), PersistenceError);
-      assert.equal(store.snapshot().clients.length, 0);
-      assert.equal(existsSync(storePath(dir)), false);
-      assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith(".tmp")), []);
-      failInitialClose = false;
-      const created = await store.createClient({ name: "Acme" });
-      assert.equal(created.name, "Acme");
-    } finally {
-      await store.close();
-    }
+    const before = readFileSync(storePath(dir), "utf8");
+    await assert.rejects(
+      openStore(dir, {
+        lock: {
+          fs: {
+            lstatSync: () => {
+              throw fsError("EIO");
+            },
+          },
+        },
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof PersistenceError);
+        assert.equal(error instanceof BusyStoreError, false, "an inspection failure is not a busy workspace");
+        return true;
+      },
+    );
+    assert.equal(readFileSync(storePath(dir), "utf8"), before, "existing data survives the failed inspection");
     const reopened = await openStore(dir);
     try {
-      assert.equal(reopened.snapshot().clients.length, 1);
+      assert.equal(reopened.snapshot().clients[0].name, "Acme");
     } finally {
       await reopened.close();
     }
   });
 
-  it("fails initialization when closing the acquired lock descriptor fails", async () => {
+  it("reports a socket bind failure as a persistence error and can reopen once cleared", async () => {
     const dir = tempDir();
-    // Closing the lock descriptor on the successful acquisition path reports
-    // EBADF; initialization must fail and release the lock rather than treating
-    // the descriptor as already closed.
-    const failing = failingFs({
-      closeSync: (_fd, temp) => !temp,
-    });
-    await assert.rejects(openStore(dir, { fs: failing }), PersistenceError);
-    assert.equal(existsSync(lockPath(dir)), false);
+    const setup = await openStore(dir);
+    try {
+      await setup.createClient({ name: "Acme" });
+    } finally {
+      await setup.close();
+    }
+    const before = readFileSync(storePath(dir), "utf8");
+    const failing = {
+      listen: async () => {
+        throw fsError("EIO");
+      },
+    };
+    await assert.rejects(openStore(dir, { lock: { network: failing } }), PersistenceError);
+    assert.equal(readFileSync(storePath(dir), "utf8"), before, "existing data survives");
+    const reopened = await openStore(dir);
+    try {
+      assert.equal(reopened.snapshot().clients[0].name, "Acme");
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  it("releases a socket that a failing bind reported after it was bound", async () => {
+    const dir = tempDir();
+    const real = defaultWorkspaceLockNetwork();
+    const failing = {
+      listen: async (server: Parameters<typeof real.listen>[0], address: string) => {
+        await real.listen(server, address);
+        throw fsError("EIO");
+      },
+    };
+    await assert.rejects(openStore(dir, { lock: { network: failing } }), PersistenceError);
+    // The name is free after the single cleanup, so a new holder can open.
     const store = await openStore(dir);
     await store.close();
   });
 
-  it("reports a lock release failure on close and allows retrying close", async () => {
+  it("reports a socket-construction failure as a persistence error and can reopen", async () => {
     const dir = tempDir();
-    let failUnlink = true;
-    const failing = failingFs({
-      unlinkSync: (path) => failUnlink && path.endsWith("workspace.lock"),
-    });
-    const store = await openStore(dir, { fs: failing });
+    const setup = await openStore(dir);
     try {
-      await assert.rejects(store.close(), PersistenceError);
-      failUnlink = false;
-      await store.close();
-      await store.close();
+      await setup.createClient({ name: "Acme" });
     } finally {
-      failUnlink = false;
-      if (existsSync(lockPath(dir))) await failing.unlinkSync(lockPath(dir));
+      await setup.close();
     }
-    assert.equal(existsSync(lockPath(dir)), false);
+    const before = readFileSync(storePath(dir), "utf8");
+    const failing = {
+      createServer: () => {
+        throw fsError("EIO");
+      },
+    };
+    await assert.rejects(openStore(dir, { lock: { network: failing } }), (error: unknown) => {
+      assert.ok(error instanceof PersistenceError);
+      assert.equal((error.cause as NodeJS.ErrnoException).code, "EIO");
+      return true;
+    });
+    assert.equal(readFileSync(storePath(dir), "utf8"), before, "existing data survives");
     const reopened = await openStore(dir);
-    await reopened.close();
+    try {
+      assert.equal(reopened.snapshot().clients[0].name, "Acme");
+    } finally {
+      await reopened.close();
+    }
   });
 
-  it("reports a lock read failure on close and allows retrying close", async () => {
+  it("reports a partial bind and its release failure instead of a busy workspace", async () => {
     const dir = tempDir();
-    let failRead = true;
-    const failing = failingFs({
-      readFileSync: (path) => failRead && path.endsWith("workspace.lock"),
+    const real = defaultWorkspaceLockNetwork();
+    const failing = {
+      listen: async (server: Parameters<typeof real.listen>[0], address: string) => {
+        await real.listen(server, address);
+        throw fsError("EIO");
+      },
+      close: async (server: Parameters<typeof real.close>[0]) => {
+        await real.close(server);
+        throw new Error("simulated cleanup failure");
+      },
+    };
+    await assert.rejects(openStore(dir, { lock: { network: failing } }), (error: unknown) => {
+      assert.ok(error instanceof PersistenceError);
+      assert.equal(error instanceof BusyStoreError, false, "a released partial bind is not a busy workspace");
+      const combined = (error as { cause?: { operation?: NodeJS.ErrnoException; cleanup?: Error } }).cause;
+      assert.equal(combined?.operation?.code, "EIO");
+      assert.match(String(combined?.cleanup?.message), /simulated cleanup failure/);
+      return true;
     });
-    const store = await openStore(dir, { fs: failing });
-    try {
-      await assert.rejects(store.close(), PersistenceError);
-      failRead = false;
-      await store.close();
-    } finally {
-      failRead = false;
-      if (existsSync(lockPath(dir))) await failing.unlinkSync(lockPath(dir));
-    }
-    assert.equal(existsSync(lockPath(dir)), false);
-    const reopened = await openStore(dir);
-    await reopened.close();
+    // The cleanup really closed the socket, so the name is free for a new holder.
+    const store = await openStore(dir);
+    await store.close();
   });
 
-  it("treats a missing lock on close as success", async () => {
+  it("retains a reasonless release failure after a post-bind EADDRINUSE", async () => {
     const dir = tempDir();
-    const failing = failingFs({ readFileSync: alwaysMissing });
-    const store = await openStore(dir, { fs: failing });
+    const real = defaultWorkspaceLockNetwork();
+    const failing = {
+      listen: async (server: Parameters<typeof real.listen>[0], address: string) => {
+        await real.listen(server, address);
+        throw fsError("EADDRINUSE");
+      },
+      close: async (server: Parameters<typeof real.close>[0]) => {
+        await real.close(server);
+        return Promise.reject();
+      },
+    };
+    await assert.rejects(openStore(dir, { lock: { network: failing } }), (error: unknown) => {
+      assert.ok(error instanceof PersistenceError);
+      assert.equal(error instanceof BusyStoreError, false, "a released partial bind is not a busy workspace");
+      const combined = (error as { cause?: { operation?: NodeJS.ErrnoException; cleanup?: unknown } }).cause;
+      assert.ok(combined !== undefined, "the close rejection is retained as a combined failure");
+      assert.equal(combined?.operation?.code, "EADDRINUSE");
+      assert.equal(combined?.cleanup, undefined, "the reasonless rejection has no cleanup reason");
+      return true;
+    });
+    // The cleanup really closed the socket, so the name is free for a new holder.
+    const store = await openStore(dir);
     await store.close();
+  });
+
+  it("retains frozen and non-Error failures in an owned combined failure", async () => {
+    const dir = tempDir();
+    const real = defaultWorkspaceLockNetwork();
+    const frozen = Object.freeze(fsError("EIO"));
+    const failing = {
+      listen: async (server: Parameters<typeof real.listen>[0], address: string) => {
+        await real.listen(server, address);
+        throw frozen;
+      },
+      close: async (server: Parameters<typeof real.close>[0]) => {
+        await real.close(server);
+        throw "simulated cleanup text";
+      },
+    };
+    await assert.rejects(openStore(dir, { lock: { network: failing } }), (error: unknown) => {
+      assert.ok(error instanceof PersistenceError);
+      const combined = (error as { cause?: { operation?: unknown; cleanup?: unknown } }).cause;
+      assert.equal(combined?.operation, frozen, "the frozen operation failure is preserved unchanged");
+      assert.equal(combined?.cleanup, "simulated cleanup text", "the non-Error cleanup failure is preserved");
+      return true;
+    });
+    const store = await openStore(dir);
     await store.close();
+  });
+
+  it("reports a path-resolution failure as a persistence error and can reopen", async () => {
+    const dir = tempDir();
+    const failing = failingFs({});
+    (failing as unknown as { realpathSync: (path: string) => string }).realpathSync = () => {
+      throw fsError("EIO");
+    };
+    await assert.rejects(openStore(dir, { fs: failing }), PersistenceError);
+    const store = await openStore(dir);
+    await store.close();
+  });
+
+  it("shares one terminal close result across simultaneous callers", async () => {
+    const dir = tempDir();
+    const store = await openStore(dir);
+    const first = store.close();
+    const second = store.close();
+    assert.equal(first, second, "both callers receive the same close promise");
+    await Promise.all([first, second]);
+    await assertOwnershipReleased(dir);
+  });
+
+  it("reports a release failure after closing and never retries it", async () => {
+    const dir = tempDir();
+    const network = defaultWorkspaceLockNetwork();
+    let closes = 0;
+    const failing = {
+      close: async (server: Parameters<typeof network.close>[0]) => {
+        closes += 1;
+        await network.close(server);
+        throw new Error("simulated release failure after close");
+      },
+    };
+    const old = await openStore(dir, { lock: { network: failing } });
+    const first = old.close();
+    let firstError: unknown;
+    await assert.rejects(first, (error: unknown) => {
+      firstError = error;
+      assert.ok(error instanceof PersistenceError);
+      assert.match(error.message, /release store ownership/i);
+      return true;
+    });
+    // The socket really closed, so a successor takes the folder and excludes
+    // every further contender.
+    const successor = await openStore(dir);
+    try {
+      await assert.rejects(openStore(dir), BusyStoreError);
+      await assert.rejects(old.createClient({ name: "Late" }), PersistenceError);
+      const again = old.close();
+      await assert.rejects(again, (error: unknown) => error === firstError, "close repeats the first rejection");
+    } finally {
+      await successor.close();
+    }
+    assert.equal(closes, 1, "the failed release was attempted once");
+  });
+
+  it("reports a synchronous release failure after closing and never retries it", async () => {
+    const dir = tempDir();
+    const network = defaultWorkspaceLockNetwork();
+    let closes = 0;
+    let closeCompletion: Promise<void> | null = null;
+    const failing = {
+      close: (server: Parameters<typeof network.close>[0]) => {
+        closes += 1;
+        closeCompletion = network.close(server);
+        // The real close is already under way; the adapter then throws before
+        // returning, so the lock must classify the synchronous failure too.
+        throw new Error("simulated synchronous release failure");
+      },
+    };
+    const old = await openStore(dir, { lock: { network: failing } });
+    const first = old.close();
+    let firstError: unknown;
+    await assert.rejects(first, (error: unknown) => {
+      firstError = error;
+      assert.ok(error instanceof PersistenceError);
+      assert.match(error.message, /release store ownership/i);
+      assert.match(String((error.cause as Error).message), /simulated synchronous release failure/);
+      return true;
+    });
+    assert.ok(closeCompletion !== null);
+    await closeCompletion;
+    // The socket really closed, so a successor takes the folder and excludes
+    // every further contender even after the old store is closed again.
+    const successor = await openStore(dir);
+    try {
+      await assert.rejects(openStore(dir), BusyStoreError);
+      await assert.rejects(old.createClient({ name: "Late" }), PersistenceError);
+      const again = old.close();
+      await assert.rejects(again, (error: unknown) => error === firstError, "close repeats the first rejection");
+      await assert.rejects(openStore(dir), BusyStoreError, "the repeated close leaves the successor owning");
+    } finally {
+      await successor.close();
+    }
+    assert.equal(closes, 1, "the failed release was attempted once");
   });
 
   it("rejects operations after close", async () => {
@@ -1796,7 +2058,7 @@ describe("failures", () => {
       nextIds: {},
     }), "utf8");
     await assert.rejects(openStore(dir, { fs: failing }), PersistenceError);
-    assert.equal(existsSync(lockPath(dir)), false);
+    await assertOwnershipReleased(dir);
     const reopened = await openStore(dir);
     await reopened.close();
   });
@@ -1870,18 +2132,41 @@ describe("failures", () => {
     }
   });
 
-  it("reports a lock cleanup failure when initialization fails later", async () => {
+  it("reports a startup cleanup failure alongside its triggering error", async () => {
     const dir = tempDir();
-    writeFileSync(storePath(dir), "{ not json", "utf8");
-    const failing = failingFs({
-      unlinkSync: (path) => path.endsWith("workspace.lock"),
-    });
-    await assert.rejects(openStore(dir, { fs: failing }), (error: unknown) => {
+    const content = "{ not json";
+    writeFileSync(storePath(dir), content, "utf8");
+    const network = defaultWorkspaceLockNetwork();
+    let closes = 0;
+    const failing = {
+      close: async (server: Parameters<typeof network.close>[0]) => {
+        closes += 1;
+        await network.close(server);
+        throw new Error("simulated release failure");
+      },
+    };
+    await assert.rejects(openStore(dir, { lock: { network: failing } }), (error: unknown) => {
       assert.ok(error instanceof PersistenceError);
       assert.match(error.message, /lock could not be released/i);
+      const combined = error.cause as { operation?: Error; cleanup?: Error & { cause?: Error } };
+      assert.match(String(combined.operation?.message), /not valid JSON/i);
+      const cleanup = combined.cleanup;
+      assert.match(String(cleanup?.message), /Failed to release store ownership/);
+      assert.match(String(cleanup?.cause?.message), /simulated release failure/);
       return true;
     });
-    assert.equal(existsSync(lockPath(dir)), true);
-    rmSync(lockPath(dir), { force: true });
+    assert.equal(closes, 1, "the startup cleanup release was attempted once");
+    assert.equal(readFileSync(storePath(dir), "utf8"), content, "the refused document is untouched");
+    // The socket was really closed; correcting the document lets a new holder in.
+    writeFileSync(storePath(dir), JSON.stringify({
+      schemaVersion: 1,
+      clients: [],
+      engagements: [],
+      projects: [],
+      nextIds: {},
+    }), "utf8");
+    const reopened = await openStore(dir);
+    await reopened.close();
   });
+
 });

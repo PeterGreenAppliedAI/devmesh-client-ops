@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import {
-  existsSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -28,6 +27,7 @@ import {
   type Store,
   type StoreOptions,
 } from "../src/store.ts";
+import { acquireWorkspaceLock } from "../src/workspace-lock.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -42,6 +42,12 @@ function tempDir(): string {
 
 function storePath(dir: string): string {
   return join(dir, "workspace.json");
+}
+
+/** Prove the folder socket name is free by acquiring and releasing it. */
+async function assertOwnershipReleased(dir: string): Promise<void> {
+  const lock = await acquireWorkspaceLock(dir);
+  await lock.close();
 }
 
 /** A fixed clock for activity events: one canonical instant for every call. */
@@ -678,7 +684,7 @@ describe("archival flags", () => {
       writeFileSync(storePath(dir), content, "utf8");
       await assert.rejects(openArchiveStore(dir), PersistenceError);
       assert.equal(readFileSync(storePath(dir), "utf8"), content, "data left untouched");
-      assert.equal(existsSync(join(dir, "workspace.lock")), false, "lock released");
+      await assertOwnershipReleased(dir);
     }
 
     // A valid schema 4 document with flags opens.

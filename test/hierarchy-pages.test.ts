@@ -1136,19 +1136,19 @@ describe("hierarchy pages", () => {
           path: `/clients/${client.id}/edit`,
           fields: { name: "   " },
           expected: { field: "name" },
-          message: /client.name must be nonblank/,
+          message: /Name must be nonblank/,
         },
         {
           path: `/engagements/${engagement.id}/edit`,
           fields: { status: "nope" },
           expected: { field: "status" },
-          message: /engagement.status must be one of planned, active, on_hold, completed/,
+          message: /Status must be one of planned, active, on_hold, completed/,
         },
         {
           path: `/projects/${project.id}/edit`,
           fields: { status: "" },
           expected: { field: "status" },
-          message: /project.status must be one of planned, active, on_hold, completed/,
+          message: /Status must be one of planned, active, on_hold, completed/,
         },
       ] as const;
       for (const item of inline) {

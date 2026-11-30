@@ -273,6 +273,16 @@ function valueAttribute(attrs: string): string {
   return value === null ? "" : unescapeHtml(value[1]);
 }
 
+/**
+ * The text a browser reads from a textarea. The HTML parser normalizes CRLF and
+ * lone CR to LF and discards exactly one initial LF after the opening tag, so a
+ * submitted leading line break needs one extra LF in the markup to survive.
+ */
+function textareaValue(inner: string): string {
+  const normalized = inner.replace(/\r\n?/g, "\n");
+  return unescapeHtml(normalized.startsWith("\n") ? normalized.slice(1) : normalized);
+}
+
 /** The option a select shows as selected, or its first option when none is selected. */
 function selectedValue(inner: string): string {
   const options = [...inner.matchAll(/<option value="([^"]*)"/g)].map((option) => unescapeHtml(option[1]));
@@ -295,7 +305,7 @@ function controls(form: string): Control[] {
     const type = /\stype="([^"]+)"/.exec(attrs);
     const kind = tag === "textarea" ? "textarea" : tag === "select" ? "select" : type !== null && type[1] === "file" ? "file" : "input";
     const value =
-      kind === "textarea" ? unescapeHtml(inner) : kind === "select" ? selectedValue(inner) : valueAttribute(attrs);
+      kind === "textarea" ? textareaValue(inner) : kind === "select" ? selectedValue(inner) : valueAttribute(attrs);
     found.push({
       name: unescapeHtml(name[1]),
       kind,
@@ -423,6 +433,47 @@ function formOf(document: string): string {
   const form = /<form[^>]*>([\s\S]*?)<\/form>/.exec(document);
   assert.ok(form !== null, "page has a form");
   return form[0];
+}
+
+/** The form's summary alert, with its escaped text as rendered. */
+function alertOf(document: string): string {
+  const alert = /<div role="alert">([\s\S]*?)<\/div>/.exec(document);
+  assert.ok(alert !== null, "page has an alert");
+  return alert[1];
+}
+
+/** The unescaped message the control for `field` points at, when it is marked. */
+function inlineErrorOf(document: string, field: string): string | null {
+  const control = new RegExp(
+    `<(?<tag>input|textarea|select)[^>]*\\sid="field-${field}"[^>]*\\saria-invalid="true"[^>]*\\saria-describedby="(?<described>[^"]+)"`,
+  ).exec(document);
+  if (control === null || control.groups === undefined) return null;
+  const message = new RegExp(`<p id="${control.groups.described}">([\\s\\S]*?)<\\/p>`).exec(document);
+  return message === null ? null : unescapeHtml(message[1]);
+}
+
+/**
+ * Check the exactly-one-transcript refusal: the alert and the message beside
+ * the marked paste control both name the source alternatives with their form
+ * labels and keep the original reason.
+ */
+function assertSourceAlternatives(document: string, context: string): void {
+  const labels = [
+    "Paste transcript text (an alternative to the file below)",
+    "Or choose a transcript file (an alternative to the text above)",
+  ];
+  const reason = /exactly one transcript: a nonempty .* or a selected .*, never both and never neither/i;
+  const alert = alertOf(document);
+  for (const label of labels) {
+    assert.ok(alert.includes(escapeHtml(label)), `${context}: the alert names ${label}`);
+  }
+  assert.match(alert, reason, `${context}: the alert keeps the reason`);
+  const inline = inlineErrorOf(document, PASTE_CONTROL);
+  assert.ok(inline !== null, `${context}: the paste control is marked`);
+  for (const label of labels) {
+    assert.ok(inline.includes(label), `${context}: the inline message names ${label}`);
+  }
+  assert.match(inline, reason, `${context}: the inline message keeps the reason`);
 }
 
 /** Decode the five characters `escapeHtml` replaces, and nothing else (so a
@@ -1172,6 +1223,7 @@ describe("transcript import submissions", () => {
     try {
       const before = counts(server.store);
       const path = engagementImportHref(server.engagementId);
+      const bothPaste = "\r\nPasted words.\r\nSecond line.";
       const cases: { readonly title: string; readonly entries: ReadonlyMap<string, string | { readonly filename: string; readonly body: string }> }[] = [
         // Both a nonempty paste and a selected file.
         {
@@ -1179,7 +1231,7 @@ describe("transcript import submissions", () => {
           entries: new Map<string, string | { readonly filename: string; readonly body: string }>([
             ["title", "Both"],
             ["date", "2026-04-01"],
-            [PASTE_CONTROL, "Pasted words."],
+            [PASTE_CONTROL, bothPaste],
             [FILE_CONTROL, { filename: "also.txt", body: "File words." }],
           ]),
         },
@@ -1200,6 +1252,14 @@ describe("transcript import submissions", () => {
         const page = mainOf(reply.body);
         assert.match(page, /exactly one transcript/i);
         assert.match(page, /never both and never neither/);
+        assertSourceAlternatives(reply.body, attempt.title);
+        if (attempt.title === "Both") {
+          // The corrected paste keeps the submitted leading line break and
+          // line endings, so retrying sends the same text the user typed.
+          const paste = controls(formOf(reply.body)).find((control) => control.name === PASTE_CONTROL);
+          assert.ok(paste !== undefined, "the corrected form carries the paste control");
+          assert.equal(paste.value, bothPaste.replace(/\r\n?/g, "\n"), "the corrected paste keeps the submitted text");
+        }
         // The corrected form is a native multipart form again, and its submitted
         // title is kept.
         assert.match(formOf(reply.body), /enctype="multipart\/form-data"/);
@@ -1224,6 +1284,7 @@ describe("transcript import submissions", () => {
       const rawPage = mainOf(rawNeither.body);
       assert.match(rawPage, /exactly one transcript/i);
       assert.match(rawPage, /never both and never neither/);
+      assertSourceAlternatives(rawNeither.body, "neither source control");
       assert.match(formOf(rawNeither.body), /enctype="multipart\/form-data"/);
       assert.ok(rawPage.includes('value="Nothing"'));
       assert.ok(rawPage.includes(escapeHtml(supportedFormatsText())));
@@ -1265,7 +1326,7 @@ describe("transcript import submissions", () => {
         ]),
       )).reply;
       assert.equal(noTitle.status, 400);
-      assert.match(mainOf(noTitle.body), /title must be a nonblank string/);
+      assert.match(mainOf(noTitle.body), /Title must be a nonblank string/);
       assert.deepEqual(counts(server.store), before);
       // A submission that omits the title control entirely is refused as a
       // missing meeting field, with the original guidance and no write.
@@ -1280,7 +1341,15 @@ describe("transcript import submissions", () => {
         ]),
       );
       assert.equal(omittedTitle.status, 400);
-      assert.match(mainOf(omittedTitle.body), /needs a title and a date/);
+      // The missing required controls are named with the form's displayed labels,
+      // in the summary alert and beside the control the refusal is associated with.
+      const omittedMain = mainOf(omittedTitle.body);
+      assert.match(omittedMain, /needs a Title and a Date/);
+      assert.doesNotMatch(omittedMain, /needs a title and a date/);
+      assert.match(
+        omittedMain,
+        /<p id="field-title-error">creating a meeting needs a Title and a Date<\/p>/,
+      );
       assert.deepEqual(counts(server.store), before);
     } finally {
       await server.close();

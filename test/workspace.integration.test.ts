@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { escapeHtml } from "../src/html.ts";
 import { startApplication, type Application } from "../src/index.ts";
-import { openStore } from "../src/store.ts";
+import { BusyStoreError, openStore, PersistenceError } from "../src/store.ts";
+import { openTranscriptStore } from "../src/transcript-store.ts";
+import { docxBytes } from "./fixtures/transcript-docx.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1012,6 +1014,132 @@ describe("workspace integration: linked overview and restart", () => {
       assert.ok(!otherOverview.body.includes(`href="/items/${ids.items[0]}"`));
     } finally {
       await app.close();
+    }
+  });
+});
+
+describe("workspace ownership close lifecycle", () => {
+  it("row 5: close drains an admitted write and the old store cannot release its successor", async () => {
+    const dir = tempDir();
+    let release: () => void = () => {};
+    const paused = {
+      convertToHtml: () =>
+        new Promise<{ value: string }>((resolve) => {
+          release = () => resolve({ value: "<p>Alice: Paused import.</p>" });
+        }),
+    };
+    const old = await openTranscriptStore(dir, { docxParser: paused });
+    const client = await old.store.createClient({ name: "Owner" });
+    const engagement = await old.store.createEngagement({ clientId: client.id, name: "Eng" });
+    let admittedDone = false;
+    const admitted = old.importTranscript(
+      { kind: "file", bytes: docxBytes(["Paused import."]), filename: "paused.docx" },
+      {
+        create: {
+          clientId: client.id,
+          engagementId: engagement.id,
+          title: "Paused meeting",
+          date: "2026-01-01",
+        },
+      },
+    );
+    admitted.then(
+      () => {
+        admittedDone = true;
+      },
+      () => {
+        admittedDone = true;
+      },
+    );
+    const closing = old.close();
+    // The later write is refused immediately, while the admitted write is
+    // still paused and close is waiting for it.
+    await assert.rejects(
+      old.importTranscript({ kind: "paste", text: "Later." }, { meetingId: "meeting-1" }),
+      PersistenceError,
+    );
+    assert.equal(admittedDone, false, "the admitted write has not finished");
+    await assert.rejects(openStore(dir), BusyStoreError, "close retains ownership while draining");
+    release();
+    await Promise.all([admitted, closing]);
+    assert.equal(admittedDone, true);
+
+    // The successor sees the admitted write and only that write; closing the
+    // old store again returns its first outcome and never touches the successor.
+    const successor = await openTranscriptStore(dir);
+    try {
+      assert.equal(successor.transcripts().length, 1, "the admitted import is committed");
+      assert.equal(successor.store.snapshot().clients.length, 1, "the refused later write is absent");
+      assert.equal(
+        successor.store.snapshot().meetings.some((meeting) => meeting.title === "Paused meeting"),
+        true,
+      );
+      await assert.rejects(openStore(dir), BusyStoreError, "the successor excludes another opener");
+      await old.close();
+      await assert.rejects(openStore(dir), BusyStoreError, "the old close leaves the successor owning");
+      assert.equal(successor.transcripts().length, 1);
+      await assert.rejects(old.store.createClient({ name: "Late" }), PersistenceError);
+    } finally {
+      await successor.close();
+    }
+    const last = await openStore(dir);
+    await last.close();
+  });
+
+  it("keeps saves and originals in the acquired canonical folder after an alias redirect", async () => {
+    const root = tempDir();
+    const first = join(root, "first");
+    const other = join(root, "other");
+    mkdirSync(first, { recursive: true });
+    mkdirSync(other, { recursive: true });
+    const alias = join(root, "alias");
+    symlinkSync(first, alias);
+
+    const otherStore = await openStore(other);
+    try {
+      await otherStore.createClient({ name: "Other client" });
+    } finally {
+      await otherStore.close();
+    }
+    const otherBytes = readFileSync(join(other, "workspace.json"));
+
+    const ts = await openTranscriptStore(alias);
+    let firstSha: string | undefined;
+    let secondSha: string | undefined;
+    try {
+      const client = await ts.store.createClient({ name: "Owner" });
+      const engagement = await ts.store.createEngagement({ clientId: client.id, name: "Eng" });
+      const firstImport = await ts.importTranscript(
+        { kind: "file", bytes: new TextEncoder().encode("Alice: first synthetic original."), filename: "first.txt" },
+        { create: { clientId: client.id, engagementId: engagement.id, title: "First meeting", date: "2026-01-01" } },
+      );
+      firstSha = firstImport.transcript.sources[0].originalSha256;
+      assert.ok(firstSha !== undefined);
+      assert.equal(existsSync(join(first, "originals", firstSha)), true, "the first original stayed in the first folder");
+
+      // Redirect the alias after the store acquired the first folder.
+      rmSync(alias);
+      symlinkSync(other, alias);
+      const secondImport = await ts.importTranscript(
+        { kind: "file", bytes: new TextEncoder().encode("Bob: second synthetic original."), filename: "second.txt" },
+        { create: { clientId: client.id, engagementId: engagement.id, title: "Second meeting", date: "2026-01-02" } },
+      );
+      secondSha = secondImport.transcript.sources[0].originalSha256;
+      assert.ok(secondSha !== undefined);
+    } finally {
+      await ts.close();
+    }
+
+    assert.equal(existsSync(join(first, "originals", firstSha!)), true, "the first original remains");
+    assert.equal(existsSync(join(first, "originals", secondSha!)), true, "the later original landed in the first folder");
+    assert.equal(existsSync(join(other, "originals")), false, "the redirected alias target received no original");
+    assert.deepEqual(readFileSync(join(other, "workspace.json")), otherBytes, "the redirected alias target is untouched");
+
+    const reopened = await openStore(first);
+    try {
+      assert.equal(reopened.snapshot().transcripts?.length, 2, "both imports are in the first folder's document");
+    } finally {
+      await reopened.close();
     }
   });
 });

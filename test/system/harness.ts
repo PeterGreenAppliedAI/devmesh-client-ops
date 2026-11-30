@@ -55,6 +55,12 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
 }
 
+/**
+ * Ports handed to children in this process. Keeping them distinct prevents a
+ * freshly released ephemeral port from being handed to two contenders.
+ */
+const assignedPorts = new Set<number>();
+
 /** Reserve one loopback port, then release it for the child to bind. */
 function freePort(): Promise<number> {
   return new Promise((resolvePort, rejectPort) => {
@@ -69,6 +75,16 @@ function freePort(): Promise<number> {
       });
     });
   });
+}
+
+/** Reserve a port that no other child in this process has used. */
+async function uniqueFreePort(): Promise<number> {
+  for (;;) {
+    const port = await freePort();
+    if (assignedPorts.has(port)) continue;
+    assignedPorts.add(port);
+    return port;
+  }
 }
 
 /** The child's own complete announcement line for the selected port, or null. */
@@ -172,7 +188,8 @@ export async function startDocxServer(
 
   try {
     await seed?.(directory);
-    const port = await freePort();
+    const port = await uniqueFreePort();
+    const launchedAt = performance.now();
     const application = spawn(
       process.execPath,
       ["--experimental-strip-types", join(REPOSITORY, "src", "index.ts"), "--port", String(port), "--data-dir", directory],
@@ -285,4 +302,220 @@ export async function startDocxServer(
 /** True when a path exists, for tests that snapshot an originals directory. */
 export function pathExists(path: string): boolean {
   return existsSync(path);
+}
+
+// ---------------------------------------------------------------------------
+// Generic real-application children
+// ---------------------------------------------------------------------------
+
+/** Options for one child server started in a caller-owned directory. */
+export interface ChildServerOptions {
+  /** The directory the child serves; the caller owns its removal. */
+  readonly directory: string;
+  /** The application entry to run; defaults to the real `src/index.ts`. */
+  readonly entry?: string;
+  /** Extra arguments before the standard `--port` and `--data-dir` arguments. */
+  readonly args?: readonly string[];
+  /** Seed the directory before the child starts. */
+  readonly seed?: (directory: string) => void | Promise<void>;
+}
+
+/**
+ * One running child server. It is spawned immediately; readiness and exit are
+ * observed independently so a test can start contenders and let one win.
+ */
+export interface ChildServer {
+  readonly directory: string;
+  readonly pid: number;
+  readonly port: number;
+  /** The announced origin once the child printed it, else null. */
+  origin(): string | null;
+  stdout(): string;
+  stderr(): string;
+  memoryBytes(): number;
+  exitInfo(): ChildExit | null;
+  /**
+   * Milliseconds from spawning this child to the first successful `/health`
+   * response, or null before that response. The interval excludes port
+   * reservation and seeding, which happen before the process exists.
+   */
+  startupMs(): number | null;
+  /** Wait for the listening announcement and a successful `/health` probe. */
+  waitReady(timeoutMs?: number): Promise<string>;
+  /** Wait for the child to exit, returning its actual status or signal. */
+  waitExit(timeoutMs?: number): Promise<ChildExit>;
+  stop(): Promise<ChildExit>;
+  kill(): Promise<ChildExit>;
+  /** Reap a still-running child; the caller removes the directory. */
+  cleanup(): Promise<void>;
+}
+
+/**
+ * Start one real-application child over a caller-owned directory. Readiness is
+ * not awaited here, so two contenders can be started before either outcome is
+ * inspected. The child's stdout and stderr are kept whole for assertions.
+ */
+export async function startChildServer(options: ChildServerOptions): Promise<ChildServer> {
+  const directory = options.directory;
+  await options.seed?.(directory);
+  const port = await uniqueFreePort();
+  const entry = options.entry ?? join(REPOSITORY, "src", "index.ts");
+  const extra = options.args ?? [];
+  const launchedAt = performance.now();
+  const application = spawn(
+    process.execPath,
+    ["--experimental-strip-types", entry, ...extra, "--port", String(port), "--data-dir", directory],
+    { cwd: REPOSITORY, stdio: ["ignore", "pipe", "pipe"] },
+  );
+
+  let stdout = "";
+  let stderr = "";
+  let spawnError: Error | null = null;
+  let exitInfo: ChildExit | null = null;
+  let readyAt: number | null = null;
+  application.stdout?.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString("utf8");
+  });
+  application.stderr?.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString("utf8");
+  });
+  application.on("error", (error) => {
+    spawnError = error;
+  });
+  // A piped child can exit while its final output is still buffered. Readiness
+  // and exit checks that inspect the captured output wait for both pipes to
+  // close, not merely for the process to exit.
+  let remainingOutputs = 0;
+  const outputClosed = new Promise<void>((resolveOutput) => {
+    const closeOne = (): void => {
+      remainingOutputs -= 1;
+      if (remainingOutputs === 0) resolveOutput();
+    };
+    if (application.stdout !== null) {
+      remainingOutputs += 1;
+      application.stdout.once("close", closeOne);
+    }
+    if (application.stderr !== null) {
+      remainingOutputs += 1;
+      application.stderr.once("close", closeOne);
+    }
+    if (remainingOutputs === 0) resolveOutput();
+  });
+  const exitSignal = new AbortController();
+  const exitPromise = new Promise<ChildExit>((resolveExit) => {
+    application.once("exit", (code, signal) => {
+      exitInfo = { code, signal };
+      exitSignal.abort();
+      resolveExit(exitInfo);
+    });
+  });
+
+  function exitWithin(ms: number): Promise<ChildExit> {
+    if (exitInfo !== null) return Promise.resolve(exitInfo);
+    if (spawnError !== null) return Promise.reject(spawnError);
+    return new Promise<ChildExit>((resolveExit, rejectExit) => {
+      const timer = setTimeout(() => {
+        rejectExit(new Error(`the application child ${application.pid ?? "unknown"} did not exit within ${ms} ms`));
+      }, ms);
+      exitPromise.then((info) => {
+        clearTimeout(timer);
+        resolveExit(info);
+      });
+    });
+  }
+
+  async function terminate(signal: NodeJS.Signals): Promise<ChildExit> {
+    if (exitInfo !== null) return exitInfo;
+    if (spawnError !== null) throw spawnError;
+    try {
+      application.kill(signal);
+    } catch {
+      // The child may already have exited between the check and the signal.
+    }
+    return exitWithin(EXIT_TIMEOUT_MS);
+  }
+
+  let cleaned = false;
+  return {
+    directory,
+    pid: application.pid ?? 0,
+    port,
+    origin(): string | null {
+      return announcedOrigin(stdout, port);
+    },
+    stdout(): string {
+      return stdout;
+    },
+    stderr(): string {
+      return stderr;
+    },
+    memoryBytes(): number {
+      const status = readFileSync(`/proc/${application.pid}/status`, "utf8");
+      const match = /^VmHWM:\s+(\d+)\s+kB$/m.exec(status);
+      if (match === null) throw new Error(`the application child ${application.pid} reports no VmHWM`);
+      return Number(match[1]) * 1024;
+    },
+    exitInfo(): ChildExit | null {
+      return exitInfo;
+    },
+    startupMs(): number | null {
+      return readyAt === null ? null : readyAt - launchedAt;
+    },
+    async waitReady(timeoutMs: number = READY_TIMEOUT_MS): Promise<string> {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (spawnError !== null) {
+          const failure = spawnError as Error;
+          throw new Error(`the application child could not be started: ${failure.message}`);
+        }
+        if (exitInfo !== null) {
+          throw new Error(`the application child exited before readiness: ${JSON.stringify(exitInfo)}\n${stderr}`);
+        }
+        const origin = announcedOrigin(stdout, port);
+        if (origin !== null && (await healthReady(origin, deadline, exitSignal.signal))) {
+          if (readyAt === null) readyAt = performance.now();
+          return origin;
+        }
+        await delay(25);
+      }
+      throw new Error(
+        `the application child did not announce readiness and answer /health within ${timeoutMs} ms\n${stdout}${stderr}`,
+      );
+    },
+    async waitExit(timeoutMs: number = EXIT_TIMEOUT_MS): Promise<ChildExit> {
+      const info = await exitWithin(timeoutMs);
+      let timer: NodeJS.Timeout | null = null;
+      try {
+        await Promise.race([
+          outputClosed,
+          new Promise<never>((_resolveOutput, rejectOutput) => {
+            timer = setTimeout(
+              () => rejectOutput(new Error(
+                `the application child ${application.pid ?? "unknown"} left its output streams open for ${timeoutMs} ms`,
+              )),
+              timeoutMs,
+            );
+          }),
+        ]);
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+      return info;
+    },
+    stop(): Promise<ChildExit> {
+      return terminate("SIGTERM");
+    },
+    kill(): Promise<ChildExit> {
+      return terminate("SIGKILL");
+    },
+    async cleanup(): Promise<void> {
+      if (cleaned) return;
+      try {
+        if (exitInfo === null) await terminate("SIGKILL");
+        cleaned = true;
+      } catch (error) {
+        throw new Error(`cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+  };
 }

@@ -630,7 +630,7 @@ describe("board movement refusals", () => {
       assert.equal(reply.status, 400);
       assert.equal(reply.headers["cache-control"], "no-store");
       assert.match(reply.body, /role="alert"/);
-      assert.match(reply.body, /task\.status must be one of open, in_progress, waiting, done/);
+      assert.match(reply.body, /Status must be one of open, in_progress, waiting, done/);
       // The submitted status and the validated scope are kept on the form.
       assert.match(reply.body, /<option value="paused" selected>paused \(not a valid choice\)<\/option>/);
       const form = parseForm(reply.body);

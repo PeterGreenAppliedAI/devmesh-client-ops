@@ -36,7 +36,7 @@ import {
   type TranscriptImportRoute,
   type TranscriptImportRoutes,
 } from "./transcript-import-pages.ts";
-import { openStore, type Store } from "./store.ts";
+import { BusyStoreError, openStore, type Store } from "./store.ts";
 
 export function health(): { status: "ok" } {
   return { status: "ok" };
@@ -135,12 +135,19 @@ export interface HierarchyPathMatch {
   readonly pattern: HierarchyPath | WorkPath | MeetingPath | ArchivePath | KanbanPath | TranscriptImportPath | "/archived";
   readonly id: string;
   /**
-   * Set only for a matched transcript source path: its view and raw segment
-   * ids. Such a match carries the fixed `/meetings/:id` pattern beside it, so
-   * the source path never falls into the hierarchy lookup; the `route` lookup
-   * reads this field to find the source view's GET slot.
+   * Set only for a matched transcript source path: its view, raw segment ids
+   * and, for the passages view, the requested page. Such a match carries the
+   * fixed `/meetings/:id` pattern beside it, so the source path never falls into
+   * the hierarchy lookup; the `route` lookup reads this field to find the source
+   * view's GET slot and carry the page to its handler.
    */
-  readonly source?: { readonly view: SourceView; readonly meetingId: string; readonly transcriptId: string; readonly sourceId: string };
+  readonly source?: {
+    readonly view: SourceView;
+    readonly meetingId: string;
+    readonly transcriptId: string;
+    readonly sourceId: string;
+    readonly page?: number;
+  };
 }
 
 /**
@@ -320,12 +327,23 @@ function adaptRoute(route: HierarchyRoute | WorkRoute | MeetingRoute | ArchiveRo
  */
 function adaptSourceRoute(
   route: TranscriptSourceRoute,
-  source: { readonly meetingId: string; readonly transcriptId: string; readonly sourceId: string },
+  source: {
+    readonly meetingId: string;
+    readonly transcriptId: string;
+    readonly sourceId: string;
+    readonly page?: number;
+  },
 ): Route {
   return {
     method: route.method,
     render: (request: RouteRequest) =>
-      route.render({ method: "GET", meetingId: source.meetingId, transcriptId: source.transcriptId, sourceId: source.sourceId }),
+      route.render({
+        method: "GET",
+        meetingId: source.meetingId,
+        transcriptId: source.transcriptId,
+        sourceId: source.sourceId,
+        ...(source.page === undefined ? {} : { page: source.page }),
+      }),
   };
 }
 
@@ -379,7 +397,11 @@ export async function startApplication(
   try {
     store = await dependencies.open(options.dataDirectory);
   } catch (error) {
-    throw new StartupError(`Cannot open the workspace store: ${describe(error)}`, { cause: error });
+    // Ownership diagnostics are shown plainly, without a generic wrapper.
+    const message = error instanceof BusyStoreError
+      ? error.message
+      : `Cannot open the workspace store: ${describe(error)}`;
+    throw new StartupError(message, { cause: error });
   }
 
   let server: StartedServer;

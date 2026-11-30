@@ -241,14 +241,257 @@ export interface FieldSpec {
  * identity or parent problems that have no control of their own. When the form
  * has no field problems it carries the form's own message.
  */
-export function renderFormSummary(summary: string, errors: readonly FieldError[] = []): string {
-  const parts: string[] = [summary];
-  for (const error of errors) parts.push(error.message);
-  return `<div role="alert"><p>${escapeHtml(summary)}</p>${
+export function renderFormSummary(
+  summary: string,
+  errors: readonly FieldError[] = [],
+  fields: readonly FieldSpec[] = [],
+): string {
+  const shown = displayMessages(fields);
+  const shownSummary = shown(summary);
+  return `<div role="alert"><p>${escapeHtml(shownSummary)}</p>${
     errors.length === 0
       ? ""
-      : `<ul>${errors.map((error) => `<li>${escapeHtml(error.message)}</li>`).join("")}</ul>`
+      : `<ul>${errors.map((error) => `<li>${escapeHtml(shown(error.message))}</li>`).join("")}</ul>`
   }</div>`;
+}
+
+/** Translate a refusal message for display with the form's own field labels. */
+function displayMessages(
+  fields: readonly FieldSpec[],
+): (message: string) => string {
+  return (message) => displayMessage(message, fields);
+}
+
+/**
+ * A refusal message with its field references replaced by the form's own
+ * labels. Only the text outside quoted values is read, so a submitted value
+ * that contains a field-like word (a parent quoting `projectId`, a title
+ * quoting `title`) is preserved exactly. A reference is a qualified field name
+ * (`task.dueDate`) or a bare control name (`projectId`); an incidental bare
+ * `id` is ordinary text (`No project with id "p"`) and is left alone. Hidden
+ * controls are translated too, so their problems keep their place in the
+ * summary rather than becoming a visible control's inline message.
+ */
+function displayMessage(message: string, fields: readonly FieldSpec[]): string {
+  const labels = new Map<string, string>();
+  for (const field of fields) labels.set(field.name, field.label);
+  const parts = splitMessageParts(message);
+  const words = parts.filter((part) => part.word).map((part) => part.text);
+  const rebuilt: string[] = [];
+  let wordIndex = 0;
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index];
+    if (!part.word) {
+      rebuilt.push(part.text);
+      continue;
+    }
+    const word = part.text;
+    const firstWord = wordIndex === 0;
+    const next = words[wordIndex + 1];
+    wordIndex += 1;
+    // A stored message may name a field through a record path split across
+    // words (`work item.state`, `transcript target.create.title`). The
+    // record-family word is not part of the label, so it is dropped with its
+    // following space.
+    if (
+      RECORD_PREFIXES.has(word) &&
+      next !== undefined &&
+      next.includes(".")
+    ) {
+      if (
+        index + 1 < parts.length &&
+        !parts[index + 1].word &&
+        /^\s+$/.test(parts[index + 1].text)
+      ) {
+        index += 1;
+      }
+      continue;
+    }
+    const leading = /^[^A-Za-z0-9_]*/.exec(word)?.[0] ?? "";
+    const trailing = /[^A-Za-z0-9_\]]*$/.exec(word)?.[0] ?? "";
+    const core = word.slice(leading.length, word.length - trailing.length);
+    const cleaned = core.replace(/[[][0-9]+[]]/g, "");
+    if (
+      core === "" ||
+      cleaned === "" ||
+      (!cleaned.includes(".") && cleaned === "id")
+    ) {
+      rebuilt.push(word);
+      continue;
+    }
+    const name = cleaned.includes(".")
+      ? cleaned.slice(cleaned.lastIndexOf(".") + 1)
+      : cleaned;
+    // A qualified field name is always a reference. A bare control name is a
+    // reference only where it introduces the problem: as the message's first
+    // word before its reason, immediately before a quoted value, or in the
+    // store's known missing-field wording that lists the controls a form needs
+    // (`creating a meeting needs a title and a date`). A bare word that merely
+    // appears in ordinary prose (the "date" at the end of a date reason,
+    // "file" in import guidance) is left exactly as written.
+    const reference =
+      cleaned.includes(".") ||
+      (firstWord && next !== undefined && /^(must|is|has|cannot|should|was|does)\b/.test(next)) ||
+      followedByQuotedValue(parts, index) ||
+      namedInRequiredList(words, wordIndex - 1, labels) ||
+      namedInAlternativeList(words, wordIndex - 1);
+    if (!reference) {
+      rebuilt.push(word);
+      continue;
+    }
+    const label = labels.get(name);
+    rebuilt.push(label === undefined ? word : `${leading}${label}${trailing}`);
+  }
+  return rebuilt.join("");
+}
+
+/**
+ * True when a word names one of the controls a refusal's known missing-field
+ * wording lists: a list introduced by `needs`, `requires`, `missing` or
+ * `without`, whose items may be separated by articles, `and`/`or`, descriptive
+ * words and other listed controls (`needs a title and a date`). Only a word
+ * that is one of the form's own control names is a reference; ordinary prose
+ * after the introducer ends the list.
+ */
+function namedInRequiredList(
+  words: readonly string[],
+  index: number,
+  labels: ReadonlyMap<string, string>,
+): boolean {
+  for (let candidate = index - 1; candidate >= 0; candidate -= 1) {
+    const name = wordName(words[candidate]);
+    if (REQUIRED_LIST_INTRODUCERS.has(name)) return true;
+    if (REQUIRED_LIST_FILLERS.has(name)) continue;
+    if (labels.has(name)) continue;
+    return false;
+  }
+  return false;
+}
+
+/** The bare field name a message word carries, without punctuation or padding. */
+function wordName(word: string): string {
+  const leading = /^[^A-Za-z0-9_]*/.exec(word)?.[0] ?? "";
+  const trailing = /[^A-Za-z0-9_\]]*$/.exec(word)?.[0] ?? "";
+  return word
+    .slice(leading.length, word.length - trailing.length)
+    .replace(/[[][0-9]+[]]/g, "");
+}
+
+/**
+ * True when a word names one of the controls a refusal's known "exactly one"
+ * wording offers as alternatives: the source controls of a transcript import
+ * (`Submit exactly one transcript: a nonempty paste or a selected file, never
+ * both and never neither`). The wording introduces a choice between controls,
+ * so a word after it that is one of the form's own control names is a
+ * reference. Ordinary prose outside that wording is left exactly as written.
+ */
+function namedInAlternativeList(words: readonly string[], index: number): boolean {
+  for (let candidate = index - 1; candidate >= 0; candidate -= 1) {
+    if (wordName(words[candidate]) !== "exactly") continue;
+    return wordName(words[candidate + 1] ?? "") === "one";
+  }
+  return false;
+}
+
+/** Wording that introduces the controls a refusal says the form needs. */
+const REQUIRED_LIST_INTRODUCERS: ReadonlySet<string> = new Set([
+  "needs",
+  "requires",
+  "missing",
+  "without",
+]);
+
+/** Wording that may sit between an introducer and the controls it lists. */
+const REQUIRED_LIST_FILLERS: ReadonlySet<string> = new Set([
+  "a",
+  "an",
+  "the",
+  "and",
+  "or",
+  "real",
+  "valid",
+  "nonblank",
+  "nonempty",
+  "positive",
+]);
+
+/** True when the next non-whitespace text after a word opens a quoted value. */
+function followedByQuotedValue(parts: readonly MessagePart[], index: number): boolean {
+  for (let candidate = index + 1; candidate < parts.length; candidate += 1) {
+    const part = parts[candidate];
+    if (part.word) return false;
+    if (/^\s*$/.test(part.text)) continue;
+    return /^["'`]/.test(part.text);
+  }
+  return false;
+}
+
+/** Record-family words that may precede a dotted field path. */
+const RECORD_PREFIXES: ReadonlySet<string> = new Set([
+  "client",
+  "engagement",
+  "item",
+  "meeting",
+  "project",
+  "task",
+  "transcript",
+  "work",
+]);
+
+/** One piece of a refusal message: a word outside quotes, or literal text. */
+interface MessagePart {
+  readonly text: string;
+  readonly word: boolean;
+}
+
+/**
+ * Split a message into its words outside every complete quoted value and the
+ * literal text between them, so quoted values and punctuation are preserved
+ * exactly. A quoted value opens at a quote character that begins a word and
+ * runs until the next same quote; an escaped quote belongs to the value and
+ * does not close it. A quote inside a word (such as an apostrophe) is not a
+ * value opener.
+ */
+function splitMessageParts(message: string): MessagePart[] {
+  const parts: MessagePart[] = [];
+  let word = "";
+  let quote: string | null = null;
+  const flush = (): void => {
+    if (word === "") return;
+    parts.push({ text: word, word: true });
+    word = "";
+  };
+  for (let index = 0; index < message.length; index += 1) {
+    const char = message[index];
+    if (quote !== null) {
+      if (char === "\\" && message[index + 1] === quote) {
+        parts.push({ text: char + quote, word: false });
+        index += 1;
+        continue;
+      }
+      parts.push({ text: char, word: false });
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === "\"" || char === "'" || char === "`") {
+      if (word === "") {
+        flush();
+        quote = char;
+        parts.push({ text: char, word: false });
+        continue;
+      }
+      word += char;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      flush();
+      parts.push({ text: char, word: false });
+      continue;
+    }
+    word += char;
+  }
+  flush();
+  return parts;
 }
 
 /**
@@ -562,9 +805,10 @@ export function renderForm(options: {
 }): string {
   const values = options.values ?? {};
   const errors = options.errors ?? [];
+  const shown = displayMessages(options.fields);
   const parts: string[] = [];
   if (options.summary !== undefined) {
-    parts.push(renderFormSummary(options.summary, errors));
+    parts.push(renderFormSummary(options.summary, errors, options.fields));
   }
   const enctype = options.enctype === undefined ? "" : ` enctype="${escapeHtml(options.enctype)}"`;
   parts.push(`<form method="post" action="${escapeHtml(options.action)}"${enctype}>`);
@@ -592,8 +836,12 @@ export function renderForm(options: {
       error === undefined ? "" : ` aria-invalid="true" aria-describedby="${errorId}"`;
     const required = field.required ? " required" : "";
     if (field.type === "textarea") {
+      // The HTML parser discards one line feed immediately after the opening
+      // tag, so a value starting with CR or LF needs an extra literal LF for
+      // the user's first line break to survive a re-render.
+      const leadingLineFeed = value.startsWith("\r") || value.startsWith("\n") ? "\n" : "";
       parts.push(
-        `<textarea id="${id}" name="${escapeHtml(field.name)}"${required}${invalid}>${escapeHtml(value)}</textarea>`,
+        `<textarea id="${id}" name="${escapeHtml(field.name)}"${required}${invalid}>${leadingLineFeed}${escapeHtml(value)}</textarea>`,
       );
     } else if (field.type === "select") {
       const options = field.options ?? [];
@@ -630,7 +878,7 @@ export function renderForm(options: {
       );
     }
     if (error !== undefined) {
-      parts.push(`<p id="${errorId}">${escapeHtml(error.message)}</p>`);
+      parts.push(`<p id="${errorId}">${escapeHtml(shown(error.message))}</p>`);
     }
     parts.push(`</div>`);
   }
