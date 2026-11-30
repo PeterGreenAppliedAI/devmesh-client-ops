@@ -393,8 +393,8 @@ interface PassageRow {
   /** 1 for a whole passage or its first part; later parts are continuations. */
   readonly partIndex: number;
   readonly anchor: string;
-  /** The row's UTF-8 size with the longest page link, an upper bound for packing. */
-  readonly maxBytes: number;
+  /** The row's exact UTF-8 size with the link used to measure it. */
+  readonly bytes: number;
 }
 
 /**
@@ -467,24 +467,20 @@ function passageRowHtml(
 }
 
 /**
- * Split the verified passages into displayed rows that each fit `rowBudget`
+ * Split the verified passages into measured rows that each fit `rowBudget`
  * UTF-8 bytes, at Unicode code point boundaries. A short passage is one row; a
  * long one is cut into continuations, each keeping the same stored passage id,
  * citation range and original location while carrying its own displayed range
- * and anchor. The text is measured after escaping, so HTML-sensitive characters
- * are charged for their expanded size and no quoted character is lost.
+ * and anchor. The fixed markup and the escaped code-point costs are measured
+ * without rendering the quotation text; only a selected page later renders its
+ * text. `linkHref` is the link the rows will carry on the page being measured,
+ * so the actual base-URL bookmark size decides a one-page fit.
  */
 function buildPassageRows(
   read: TranscriptSourceRead,
-  meetingId: string,
+  linkHref: string,
   rowBudget: number,
 ): readonly PassageRow[] {
-  const placeholderHref = sourcePageHref(
-    meetingId,
-    read.transcriptId,
-    read.sourceId,
-    Number(PAGE_NUMBER_PLACEHOLDER),
-  );
   const rows: PassageRow[] = [];
   for (const passage of read.passages) {
     const baseAnchor = passageAnchorId(read.sourceId, passage.id);
@@ -504,7 +500,7 @@ function buildPassageRows(
         passage.range.end,
         partIndex,
         anchor,
-        placeholderHref,
+        linkHref,
       );
       const textAllowance = rowBudget - Buffer.byteLength(fixed, "utf8");
       let relativeEnd = relativeStart;
@@ -517,52 +513,40 @@ function buildPassageRows(
         escapedBytes += cost;
         relativeEnd += width;
       }
+      // The exact row size is the fixed markup with its actual displayed range
+      // plus the escaped text cost, so no quotation text is rendered here.
+      let end = sourceStart + relativeEnd;
+      let bytes =
+        Buffer.byteLength(
+          passageRowHtml(passage, read.format, "", start, end, partIndex, anchor, linkHref),
+          "utf8",
+        ) + escapedBytes;
       // The fixed measurement above should already bound the row. If a stored
       // passage id or source id makes the metadata unusually large, shorten the
       // text further without ever splitting a surrogate pair.
-      let text = passage.text.slice(relativeStart, relativeEnd);
-      let html = passageRowHtml(
-        passage,
-        read.format,
-        text,
-        start,
-        sourceStart + relativeEnd,
-        partIndex,
-        anchor,
-        placeholderHref,
-      );
-      let bytes = Buffer.byteLength(html, "utf8");
       while (bytes > rowBudget && relativeEnd - relativeStart > 1) {
-        let end = relativeEnd - 1;
-        if (
-          end > relativeStart &&
-          isLowSurrogate(passage.text.charCodeAt(end)) &&
-          isHighSurrogate(passage.text.charCodeAt(end - 1))
-        ) {
-          end -= 1;
-        }
-        if (end <= relativeStart) break;
-        relativeEnd = end;
-        text = passage.text.slice(relativeStart, relativeEnd);
-        html = passageRowHtml(
-          passage,
-          read.format,
-          text,
-          start,
-          sourceStart + relativeEnd,
-          partIndex,
-          anchor,
-          placeholderHref,
-        );
-        bytes = Buffer.byteLength(html, "utf8");
+        const lastStart =
+          isLowSurrogate(passage.text.charCodeAt(relativeEnd - 1)) &&
+          isHighSurrogate(passage.text.charCodeAt(relativeEnd - 2))
+            ? relativeEnd - 2
+            : relativeEnd - 1;
+        if (lastStart <= relativeStart) break;
+        escapedBytes -= escapedByteLength(passage.text.codePointAt(lastStart) ?? 0);
+        relativeEnd = lastStart;
+        end = sourceStart + relativeEnd;
+        bytes =
+          Buffer.byteLength(
+            passageRowHtml(passage, read.format, "", start, end, partIndex, anchor, linkHref),
+            "utf8",
+          ) + escapedBytes;
       }
       rows.push({
         passage,
         start,
-        end: sourceStart + relativeEnd,
+        end,
         partIndex,
         anchor,
-        maxBytes: bytes,
+        bytes,
       });
       relativeStart = relativeEnd;
       partIndex += 1;
@@ -582,14 +566,14 @@ function paginateRows(
   for (const row of rows) {
     if (
       pageRows.length > 0 &&
-      (pageRows.length >= PASSAGES_PAGE_MAX_ROWS || pageBytes + row.maxBytes > rowBudget)
+      (pageRows.length >= PASSAGES_PAGE_MAX_ROWS || pageBytes + row.bytes > rowBudget)
     ) {
       pages.push(pageRows);
       pageRows = [];
       pageBytes = 0;
     }
     pageRows.push(row);
-    pageBytes += row.maxBytes;
+    pageBytes += row.bytes;
   }
   if (pageRows.length > 0) pages.push(pageRows);
   if (pages.length === 0) pages.push([]);
@@ -610,6 +594,9 @@ function passagesPager(
   meetingId: string,
   page: number,
   finalPage: number,
+  firstRow: number,
+  lastRow: number,
+  totalRows: number,
 ): string {
   if (finalPage <= 1) return "";
   const previous =
@@ -622,7 +609,8 @@ function passagesPager(
       : "";
   return (
     `<nav class="pager" aria-label="Passages pages">${previous}` +
-    `<span class="page-number">Page ${page} of ${finalPage}</span>${next}</nav>`
+    `<span class="page-number">Page ${page} of ${finalPage}</span>` +
+    `<span class="page-range">Passages ${firstRow}–${lastRow} of ${totalRows}</span>${next}</nav>`
   );
 }
 
@@ -634,10 +622,12 @@ function placeholderPager(read: TranscriptSourceRead, meetingId: string): string
     read.sourceId,
     Number(PAGE_NUMBER_PLACEHOLDER),
   );
+  const longest = PAGE_NUMBER_PLACEHOLDER;
   return (
     `<nav class="pager" aria-label="Passages pages">` +
     `<a rel="prev" href="${escapeHtml(href)}">Previous</a>` +
-    `<span class="page-number">Page ${PAGE_NUMBER_PLACEHOLDER} of ${PAGE_NUMBER_PLACEHOLDER}</span>` +
+    `<span class="page-number">Page ${longest} of ${longest}</span>` +
+    `<span class="page-range">Passages ${longest}–${longest} of ${longest}</span>` +
     `<a rel="next" href="${escapeHtml(href)}">Next</a></nav>`
   );
 }
@@ -648,8 +638,11 @@ function passagesBody(
   rows: readonly PassageRow[],
   page: number,
   finalPage: number,
+  firstRow: number,
+  totalRows: number,
 ): string {
   const linkHref = sourcePageHref(meetingId, read.transcriptId, read.sourceId, page);
+  const listStart = firstRow === 1 ? "" : ` start="${firstRow}"`;
   const items = rows
     .map((row) => {
       const text = row.passage.text.slice(
@@ -670,8 +663,8 @@ function passagesBody(
     .join("");
   return [
     passagesHeader(read, meetingId),
-    `<ol class="passage-list">${items}</ol>`,
-    passagesPager(read, meetingId, page, finalPage),
+    `<ol class="passage-list"${listStart}>${items}</ol>`,
+    passagesPager(read, meetingId, page, finalPage, firstRow, firstRow + rows.length - 1, totalRows),
   ]
     .filter((part) => part !== "")
     .join("\n");
@@ -684,12 +677,13 @@ function pageByteLength(title: string, body: string, layout?: LayoutContext): nu
 
 /**
  * Render one bounded page of a source's passages. Page one is served at the
- * existing passages URL; later pages are `/page/N`. The rows are selected before
- * rendering: one page holds at most 20 rows and the complete document, including
- * the shared layout, pager and source header, stays within 256 KiB of UTF-8.
- * A passage longer than the allowance is split at code point boundaries into
- * continuations that preserve every quoted character. A page outside the final
- * page, or an invalid page number, names no record.
+ * existing passages URL; later pages are `/page/N`. The rows are measured and
+ * selected before any quotation text is rendered: one page holds at most 20
+ * rows and the complete document, including the shared layout, pager, visible
+ * row range and source header, stays within 256 KiB of UTF-8. A passage longer
+ * than the allowance is split at code point boundaries into continuations that
+ * preserve every quoted character. A page outside the final page, or an invalid
+ * page number, names no record.
  */
 export function passagesSection(
   read: TranscriptSourceRead,
@@ -707,44 +701,56 @@ export function passagesSection(
   }
   const title = "Passages";
 
-  // First test the whole source against a one-page document with no pager, so
-  // a source that genuinely fits keeps its single, unlinked page.
+  // First test the whole source against a one-page document with no pager, using
+  // the actual page-one base URL for every bookmark. An exactly fitting source
+  // therefore keeps its single, unlinked page.
+  const onePageLink = sourcePageHref(read.meetingId, read.transcriptId, read.sourceId, 1);
   const onePageBody = [passagesHeader(read, meetingId), `<ol class="passage-list"></ol>`].join("\n");
   const onePageBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, onePageBody, options.layout);
   if (onePageBudget > 0) {
-    const rows = buildPassageRows(read, meetingId, onePageBudget);
-    const used = rows.reduce((total, row) => total + row.maxBytes, 0);
+    const rows = buildPassageRows(read, onePageLink, onePageBudget);
+    const used = rows.reduce((total, row) => total + row.bytes, 0);
     if (rows.length <= PASSAGES_PAGE_MAX_ROWS && used <= onePageBudget) {
       if (page > 1) throw new MissingRecordError("No page for that path");
       return {
         title,
-        body: passagesBody(read, meetingId, rows, 1, 1),
+        body: passagesBody(read, meetingId, rows, 1, 1, 1, rows.length),
         page: 1,
         finalPage: 1,
       };
     }
   }
 
-  // A paged source is measured against a pager carrying both links and the
-  // longest page-number spelling, so every real page's fixed chrome is bounded.
+  // A paged source is measured against a pager carrying both links, the longest
+  // page-number spelling and the longest visible row range, so every real page's
+  // fixed chrome is bounded. Rows use the longest bookmark link while they are
+  // selected, so a real page link can only make the document smaller.
+  const placeholderLink = sourcePageHref(
+    meetingId,
+    read.transcriptId,
+    read.sourceId,
+    Number(PAGE_NUMBER_PLACEHOLDER),
+  );
   const pagedBaseBody = [
     passagesHeader(read, meetingId),
-    `<ol class="passage-list"></ol>`,
+    `<ol class="passage-list" start="${PAGE_NUMBER_PLACEHOLDER}"></ol>`,
     placeholderPager(read, meetingId),
   ].join("\n");
   const rowBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, pagedBaseBody, options.layout);
   if (rowBudget <= 0) {
     throw new Error("The passages page cannot fit its shared layout within the page limit");
   }
-  const rows = buildPassageRows(read, meetingId, rowBudget);
+  const rows = buildPassageRows(read, placeholderLink, rowBudget);
   const pages = paginateRows(rows, rowBudget);
   const finalPage = pages.length;
   if (page > finalPage) {
     throw new MissingRecordError(`No page ${page} of ${finalPage} for that source`);
   }
+  let firstRow = 1;
+  for (let index = 0; index < page - 1; index += 1) firstRow += pages[index]?.length ?? 0;
   return {
     title,
-    body: passagesBody(read, meetingId, pages[page - 1] ?? [], page, finalPage),
+    body: passagesBody(read, meetingId, pages[page - 1] ?? [], page, finalPage, firstRow, rows.length),
     page,
     finalPage,
   };
