@@ -886,6 +886,7 @@ describe("activity journal storage", () => {
     const retained = journalOf(ACTIVITY_RETENTION_LIMIT);
     // Every fault is in the first entry that the retained window would drop.
     for (const activity of [
+      [event({ id: 6000, at: "not-a-timestamp" }), ...retained],
       [event({ id: 6000, targetId: "client-9" }), ...retained],
       [event({ id: 1 }), ...retained],
     ]) {
@@ -1046,6 +1047,49 @@ describe("activity journal storage", () => {
     assert.equal(saved.activity[saved.activity.length - 1]?.id, journal.length + 1);
     assert.equal(saved.nextActivityId, journal.length + 2);
     assert.equal(saved.transcripts.length, 1);
+  });
+
+  it("publishes no draft record when validation or allocation fails at the limit", async () => {
+    const dir = tempDir();
+    const journal = journalOf(ACTIVITY_RETENTION_LIMIT);
+    const content = JSON.stringify(
+      documentWithEveryFamily({ activity: journal, nextActivityId: journal.length + 1 }),
+    );
+    writeFileSync(storePath(dir), content, "utf8");
+    const store = await openStore(dir, { now: clock() });
+    try {
+      // A validation refusal at the cap publishes neither the record change nor
+      // an eviction, and leaves the stored document untouched.
+      await assert.rejects(store.updateClient("client-1", { name: "   " }), ValidationError);
+      assert.deepEqual(store.snapshot().activity, journal);
+      assert.equal(store.snapshot().clients[0].name, "Acme");
+      assert.equal(readFileSync(storePath(dir), "utf8"), content);
+    } finally {
+      await store.close();
+    }
+
+    const exhaustedDir = tempDir();
+    const exhaustedContent = JSON.stringify(
+      documentWithEveryFamily({
+        activity: journal,
+        nextActivityId: Number.MAX_SAFE_INTEGER,
+      }),
+    );
+    writeFileSync(storePath(exhaustedDir), exhaustedContent, "utf8");
+    const exhausted = await openStore(exhaustedDir, { now: clock() });
+    try {
+      // An exhausted counter refuses the whole effective mutation before any
+      // write: no event, no eviction and no counter advance is published.
+      await assert.rejects(
+        exhausted.updateClient("client-1", { name: "Renamed" }),
+        PersistenceError,
+      );
+      assert.deepEqual(exhausted.snapshot().activity, journal);
+      assert.equal(exhausted.snapshot().clients[0].name, "Acme");
+      assert.equal(readFileSync(storePath(exhaustedDir), "utf8"), exhaustedContent);
+    } finally {
+      await exhausted.close();
+    }
   });
 
   it("publishes no event or eviction when the clock fails at the limit", async () => {
