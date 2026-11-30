@@ -273,6 +273,16 @@ function valueAttribute(attrs: string): string {
   return value === null ? "" : unescapeHtml(value[1]);
 }
 
+/**
+ * The text a browser reads from a textarea. The HTML parser normalizes CRLF and
+ * lone CR to LF and discards exactly one initial LF after the opening tag, so a
+ * submitted leading line break needs one extra LF in the markup to survive.
+ */
+function textareaValue(inner: string): string {
+  const normalized = inner.replace(/\r\n?/g, "\n");
+  return unescapeHtml(normalized.startsWith("\n") ? normalized.slice(1) : normalized);
+}
+
 /** The option a select shows as selected, or its first option when none is selected. */
 function selectedValue(inner: string): string {
   const options = [...inner.matchAll(/<option value="([^"]*)"/g)].map((option) => unescapeHtml(option[1]));
@@ -295,7 +305,7 @@ function controls(form: string): Control[] {
     const type = /\stype="([^"]+)"/.exec(attrs);
     const kind = tag === "textarea" ? "textarea" : tag === "select" ? "select" : type !== null && type[1] === "file" ? "file" : "input";
     const value =
-      kind === "textarea" ? unescapeHtml(inner) : kind === "select" ? selectedValue(inner) : valueAttribute(attrs);
+      kind === "textarea" ? textareaValue(inner) : kind === "select" ? selectedValue(inner) : valueAttribute(attrs);
     found.push({
       name: unescapeHtml(name[1]),
       kind,
@@ -1213,6 +1223,7 @@ describe("transcript import submissions", () => {
     try {
       const before = counts(server.store);
       const path = engagementImportHref(server.engagementId);
+      const bothPaste = "\r\nPasted words.\r\nSecond line.";
       const cases: { readonly title: string; readonly entries: ReadonlyMap<string, string | { readonly filename: string; readonly body: string }> }[] = [
         // Both a nonempty paste and a selected file.
         {
@@ -1220,7 +1231,7 @@ describe("transcript import submissions", () => {
           entries: new Map<string, string | { readonly filename: string; readonly body: string }>([
             ["title", "Both"],
             ["date", "2026-04-01"],
-            [PASTE_CONTROL, "Pasted words."],
+            [PASTE_CONTROL, bothPaste],
             [FILE_CONTROL, { filename: "also.txt", body: "File words." }],
           ]),
         },
@@ -1242,6 +1253,13 @@ describe("transcript import submissions", () => {
         assert.match(page, /exactly one transcript/i);
         assert.match(page, /never both and never neither/);
         assertSourceAlternatives(reply.body, attempt.title);
+        if (attempt.title === "Both") {
+          // The corrected paste keeps the submitted leading line break and
+          // line endings, so retrying sends the same text the user typed.
+          const paste = controls(formOf(reply.body)).find((control) => control.name === PASTE_CONTROL);
+          assert.ok(paste !== undefined, "the corrected form carries the paste control");
+          assert.equal(paste.value, bothPaste.replace(/\r\n?/g, "\n"), "the corrected paste keeps the submitted text");
+        }
         // The corrected form is a native multipart form again, and its submitted
         // title is kept.
         assert.match(formOf(reply.body), /enctype="multipart\/form-data"/);

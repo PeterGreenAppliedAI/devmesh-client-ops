@@ -836,8 +836,12 @@ export function renderForm(options: {
       error === undefined ? "" : ` aria-invalid="true" aria-describedby="${errorId}"`;
     const required = field.required ? " required" : "";
     if (field.type === "textarea") {
+      // The HTML parser discards one line feed immediately after the opening
+      // tag, so a value starting with CR or LF needs an extra literal LF for
+      // the user's first line break to survive a re-render.
+      const leadingLineFeed = value.startsWith("\r") || value.startsWith("\n") ? "\n" : "";
       parts.push(
-        `<textarea id="${id}" name="${escapeHtml(field.name)}"${required}${invalid}>${escapeHtml(value)}</textarea>`,
+        `<textarea id="${id}" name="${escapeHtml(field.name)}"${required}${invalid}>${leadingLineFeed}${escapeHtml(value)}</textarea>`,
       );
     } else if (field.type === "select") {
       const options = field.options ?? [];
