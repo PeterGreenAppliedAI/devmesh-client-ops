@@ -255,27 +255,10 @@ export function renderFormSummary(
   }</div>`;
 }
 
-/**
- * Whether a form's validation messages are shown with its own field labels.
- *
- * Task and work-item forms are the forms whose messages use a record-qualified
- * field reference (`task.dueDate`, `item.state`) for a visible control. Those
- * messages are rendered as the control's own label and reason. Other forms keep
- * their existing wording, including the hierarchy, meeting, board and import
- * forms whose messages are already read by their own contracts.
- */
-function usesDisplayLabels(fields: readonly FieldSpec[]): boolean {
-  const visible = new Set(
-    fields.filter((field) => field.hidden !== true).map((field) => field.name),
-  );
-  return visible.has("dueDate") || (visible.has("kind") && visible.has("state"));
-}
-
-/** Translate a refusal message for display, when the form uses its labels. */
+/** Translate a refusal message for display with the form's own field labels. */
 function displayMessages(
   fields: readonly FieldSpec[],
 ): (message: string) => string {
-  if (!usesDisplayLabels(fields)) return (message) => message;
   return (message) => displayMessage(message, fields);
 }
 
@@ -303,14 +286,17 @@ function displayMessage(message: string, fields: readonly FieldSpec[]): string {
       continue;
     }
     const word = part.text;
+    const firstWord = wordIndex === 0;
     const next = words[wordIndex + 1];
     wordIndex += 1;
-    // A work item's store message writes `work item.state`; the record-family
-    // word is not part of the label, so it is dropped with its following space.
+    // A stored message may name a field through a record path split across
+    // words (`work item.state`, `transcript target.create.title`). The
+    // record-family word is not part of the label, so it is dropped with its
+    // following space.
     if (
-      word === "work" &&
+      RECORD_PREFIXES.has(word) &&
       next !== undefined &&
-      next.replace(/^[^A-Za-z0-9_]*/, "").startsWith("item.")
+      next.includes(".")
     ) {
       if (
         index + 1 < parts.length &&
@@ -336,11 +322,47 @@ function displayMessage(message: string, fields: readonly FieldSpec[]): string {
     const name = cleaned.includes(".")
       ? cleaned.slice(cleaned.lastIndexOf(".") + 1)
       : cleaned;
+    // A qualified field name is always a reference. A bare control name is a
+    // reference only where it introduces the problem: as the message's first
+    // word before its reason, or immediately before a quoted value. A bare
+    // word that merely appears in ordinary prose (the "date" at the end of a
+    // date reason, "file" in import guidance) is left exactly as written.
+    const reference =
+      cleaned.includes(".") ||
+      (firstWord && next !== undefined && /^(must|is|has|cannot|should|was|does)\b/.test(next)) ||
+      followedByQuotedValue(parts, index);
+    if (!reference) {
+      rebuilt.push(word);
+      continue;
+    }
     const label = labels.get(name);
     rebuilt.push(label === undefined ? word : `${leading}${label}${trailing}`);
   }
   return rebuilt.join("");
 }
+
+/** True when the next non-whitespace text after a word opens a quoted value. */
+function followedByQuotedValue(parts: readonly MessagePart[], index: number): boolean {
+  for (let candidate = index + 1; candidate < parts.length; candidate += 1) {
+    const part = parts[candidate];
+    if (part.word) return false;
+    if (/^\s*$/.test(part.text)) continue;
+    return /^["'`]/.test(part.text);
+  }
+  return false;
+}
+
+/** Record-family words that may precede a dotted field path. */
+const RECORD_PREFIXES: ReadonlySet<string> = new Set([
+  "client",
+  "engagement",
+  "item",
+  "meeting",
+  "project",
+  "task",
+  "transcript",
+  "work",
+]);
 
 /** One piece of a refusal message: a word outside quotes, or literal text. */
 interface MessagePart {

@@ -1265,7 +1265,7 @@ describe("transcript import submissions", () => {
         ]),
       )).reply;
       assert.equal(noTitle.status, 400);
-      assert.match(mainOf(noTitle.body), /title must be a nonblank string/);
+      assert.match(mainOf(noTitle.body), /Title must be a nonblank string/);
       assert.deepEqual(counts(server.store), before);
       // A submission that omits the title control entirely is refused as a
       // missing meeting field, with the original guidance and no write.
