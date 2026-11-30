@@ -1280,7 +1280,15 @@ describe("transcript import submissions", () => {
         ]),
       );
       assert.equal(omittedTitle.status, 400);
-      assert.match(mainOf(omittedTitle.body), /needs a title and a date/);
+      // The missing required controls are named with the form's displayed labels,
+      // in the summary alert and beside the control the refusal is associated with.
+      const omittedMain = mainOf(omittedTitle.body);
+      assert.match(omittedMain, /needs a Title and a Date/);
+      assert.doesNotMatch(omittedMain, /needs a title and a date/);
+      assert.match(
+        omittedMain,
+        /<p id="field-title-error">creating a meeting needs a Title and a Date<\/p>/,
+      );
       assert.deepEqual(counts(server.store), before);
     } finally {
       await server.close();

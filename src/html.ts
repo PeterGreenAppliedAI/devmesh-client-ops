@@ -324,13 +324,16 @@ function displayMessage(message: string, fields: readonly FieldSpec[]): string {
       : cleaned;
     // A qualified field name is always a reference. A bare control name is a
     // reference only where it introduces the problem: as the message's first
-    // word before its reason, or immediately before a quoted value. A bare
-    // word that merely appears in ordinary prose (the "date" at the end of a
-    // date reason, "file" in import guidance) is left exactly as written.
+    // word before its reason, immediately before a quoted value, or in the
+    // store's known missing-field wording that lists the controls a form needs
+    // (`creating a meeting needs a title and a date`). A bare word that merely
+    // appears in ordinary prose (the "date" at the end of a date reason,
+    // "file" in import guidance) is left exactly as written.
     const reference =
       cleaned.includes(".") ||
       (firstWord && next !== undefined && /^(must|is|has|cannot|should|was|does)\b/.test(next)) ||
-      followedByQuotedValue(parts, index);
+      followedByQuotedValue(parts, index) ||
+      namedInRequiredList(words, wordIndex - 1, labels);
     if (!reference) {
       rebuilt.push(word);
       continue;
@@ -340,6 +343,60 @@ function displayMessage(message: string, fields: readonly FieldSpec[]): string {
   }
   return rebuilt.join("");
 }
+
+/**
+ * True when a word names one of the controls a refusal's known missing-field
+ * wording lists: a list introduced by `needs`, `requires`, `missing` or
+ * `without`, whose items may be separated by articles, `and`/`or`, descriptive
+ * words and other listed controls (`needs a title and a date`). Only a word
+ * that is one of the form's own control names is a reference; ordinary prose
+ * after the introducer ends the list.
+ */
+function namedInRequiredList(
+  words: readonly string[],
+  index: number,
+  labels: ReadonlyMap<string, string>,
+): boolean {
+  for (let candidate = index - 1; candidate >= 0; candidate -= 1) {
+    const name = wordName(words[candidate]);
+    if (REQUIRED_LIST_INTRODUCERS.has(name)) return true;
+    if (REQUIRED_LIST_FILLERS.has(name)) continue;
+    if (labels.has(name)) continue;
+    return false;
+  }
+  return false;
+}
+
+/** The bare field name a message word carries, without punctuation or padding. */
+function wordName(word: string): string {
+  const leading = /^[^A-Za-z0-9_]*/.exec(word)?.[0] ?? "";
+  const trailing = /[^A-Za-z0-9_\]]*$/.exec(word)?.[0] ?? "";
+  return word
+    .slice(leading.length, word.length - trailing.length)
+    .replace(/[[][0-9]+[]]/g, "");
+}
+
+/** Wording that introduces the controls a refusal says the form needs. */
+const REQUIRED_LIST_INTRODUCERS: ReadonlySet<string> = new Set([
+  "needs",
+  "requires",
+  "missing",
+  "without",
+]);
+
+/** Wording that may sit between an introducer and the controls it lists. */
+const REQUIRED_LIST_FILLERS: ReadonlySet<string> = new Set([
+  "a",
+  "an",
+  "the",
+  "and",
+  "or",
+  "real",
+  "valid",
+  "nonblank",
+  "nonempty",
+  "positive",
+]);
 
 /** True when the next non-whitespace text after a word opens a quoted value. */
 function followedByQuotedValue(parts: readonly MessagePart[], index: number): boolean {
