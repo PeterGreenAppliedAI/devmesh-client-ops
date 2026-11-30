@@ -257,6 +257,24 @@ export function parseActivity(
   return { activity: deepFreeze(clone(events)), nextActivityId };
 }
 
+/** The number of journal events a committed workspace retains. */
+export const ACTIVITY_RETENTION_LIMIT = 5000;
+
+/**
+ * The journal prefix a snapshot or a saved document exposes: the last
+ * `ACTIVITY_RETENTION_LIMIT` events in their stored array order. Validation
+ * always reads the whole journal first; this helper only selects which
+ * already-validated events are exposed or written. An array at or below the
+ * limit is returned unchanged, so a short journal keeps every event.
+ */
+export function retainedActivity(
+  events: readonly ActivityEvent[],
+): readonly ActivityEvent[] {
+  return events.length <= ACTIVITY_RETENTION_LIMIT
+    ? events
+    : events.slice(events.length - ACTIVITY_RETENTION_LIMIT);
+}
+
 /**
  * Allocate the next journal event id and advance the counter. Allocation needs
  * room to advance: a counter at the safe-integer ceiling cannot produce a

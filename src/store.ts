@@ -56,6 +56,7 @@ import {
   allocateActivityId,
   parseActivity,
   parseActivityEvent,
+  retainedActivity,
   type ActivityAction,
   type ActivityEvent,
   type ActivityTargetKind,
@@ -88,9 +89,11 @@ export type {
 } from "./activity.ts";
 export {
   ACTIVITY_ACTIONS,
+  ACTIVITY_RETENTION_LIMIT,
   ACTIVITY_TARGET_KINDS,
   parseActivityEvent,
   RECENT_ACTIVITY_LIMIT,
+  retainedActivity,
   selectRecentActivity,
 } from "./activity.ts";
 
@@ -1240,7 +1243,10 @@ function snapshotOf(state: State): Snapshot {
     tasks: clone(state.tasks),
     items: clone(state.items),
     meetings: clone(state.meetings),
-    activity: clone(state.activity),
+    // A snapshot exposes only the retained journal. The loaded state keeps the
+    // whole validated history until a successful save writes the bounded
+    // journal, so a failed save can roll back to the previous disk contents.
+    activity: clone(retainedActivity(state.activity)),
     transcripts: clone(state.transcripts),
   });
 }
@@ -1891,6 +1897,13 @@ class StoreImpl implements Store {
    * fully successful write is acknowledged and published.
    */
   private async persist(next: State): Promise<void> {
+    // A committed document keeps only the retained journal. The draft is
+    // bounded here, immediately before the atomic replacement, so every save
+    // (an event-earning mutation, a no-op or a transcript commit) publishes the
+    // same window. Until this write succeeds the committed state still holds
+    // the whole validated history, so a failed save can restore the previous
+    // file, older prefix included.
+    next.activity = [...retainedActivity(next.activity)];
     let replaced = false;
     try {
       replaced = this.replaceFile(next);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   existsSync,
+  fsyncSync as fsyncSyncImpl,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -12,6 +13,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import {
   ACTIVITY_ACTIONS,
+  ACTIVITY_RETENTION_LIMIT,
   ACTIVITY_TARGET_KINDS,
   allocateActivityId,
   parseActivityEvent,
@@ -24,6 +26,7 @@ import {
   type Snapshot,
   type Store,
 } from "../src/store.ts";
+import { transcriptService } from "../src/transcript-store.ts";
 import { acquireWorkspaceLock } from "../src/workspace-lock.ts";
 
 const roots: string[] = [];
@@ -130,6 +133,13 @@ function event(overrides: Record<string, unknown> = {}): ActivityEvent {
     targetId: "client-1",
     ...overrides,
   } as ActivityEvent;
+}
+
+/** A journal of `count` valid client events with ascending ids from `start`. */
+function journalOf(count: number, start = 1): ActivityEvent[] {
+  const events: ActivityEvent[] = [];
+  for (let id = start; id < start + count; id += 1) events.push(event({ id }));
+  return events;
 }
 
 /** The instant the fixed clock used by these tests returns. */
@@ -735,6 +745,326 @@ describe("activity journal storage", () => {
     const store = await openStore(tempDir());
     try {
       assert.deepEqual(store.snapshot().activity, []);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("appends one event with the next id below the retention limit", async () => {
+    const dir = tempDir();
+    const count = ACTIVITY_RETENTION_LIMIT - 1;
+    const journal = journalOf(count);
+    writeFileSync(
+      storePath(dir),
+      JSON.stringify(documentWithEveryFamily({ activity: journal, nextActivityId: count + 1 })),
+      "utf8",
+    );
+    const store = await openStore(dir, { now: clock() });
+    try {
+      assert.deepEqual(store.snapshot().activity, journal);
+      await store.updateClient("client-1", { name: "Renamed" });
+      const grown = store.snapshot().activity!;
+      assert.equal(grown.length, count + 1);
+      assert.deepEqual(grown.slice(0, count), journal);
+      assert.deepEqual(
+        grown.at(-1),
+        event({ id: count + 1, action: "edit", targetKind: "client", targetId: "client-1" }),
+      );
+      assert.equal(store.snapshot().clients[0].name, "Renamed");
+    } finally {
+      await store.close();
+    }
+    const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
+    assert.equal(saved.activity.length, count + 1);
+    assert.deepEqual(saved.activity.slice(0, count), journal);
+    assert.equal(saved.nextActivityId, count + 2);
+  });
+
+  it("rolls off only the oldest event at the limit and advances the counter once", async () => {
+    const dir = tempDir();
+    const journal = journalOf(ACTIVITY_RETENTION_LIMIT);
+    writeFileSync(
+      storePath(dir),
+      JSON.stringify(documentWithEveryFamily({ activity: journal, nextActivityId: journal.length + 1 })),
+      "utf8",
+    );
+    const store = await openStore(dir, { now: clock() });
+    try {
+      assert.deepEqual(store.snapshot().activity, journal);
+      await store.updateClient("client-1", { name: "Renamed" });
+      const retained = store.snapshot().activity!;
+      assert.equal(retained.length, ACTIVITY_RETENTION_LIMIT);
+      assert.deepEqual(retained.slice(0, -1), journal.slice(1));
+      assert.deepEqual(
+        retained.at(-1),
+        event({ id: journal.length + 1, action: "edit", targetKind: "client", targetId: "client-1" }),
+      );
+      assert.equal(store.snapshot().clients[0].name, "Renamed");
+    } finally {
+      await store.close();
+    }
+    const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
+    assert.equal(saved.activity.length, ACTIVITY_RETENTION_LIMIT);
+    assert.deepEqual(saved.activity.slice(0, -1), journal.slice(1));
+    assert.equal(saved.activity[saved.activity.length - 1]?.id, journal.length + 1);
+    assert.equal(saved.nextActivityId, journal.length + 2);
+
+    const reopened = await openStore(dir);
+    try {
+      assert.deepEqual(reopened.snapshot().activity, saved.activity);
+      assert.equal(reopened.snapshot().clients[0].name, "Renamed");
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  it("keeps the retained events and counter intact on a read and a no-op save at the limit", async () => {
+    const dir = tempDir();
+    const journal = journalOf(ACTIVITY_RETENTION_LIMIT);
+    const content = JSON.stringify(
+      documentWithEveryFamily({ activity: journal, nextActivityId: journal.length + 1 }),
+    );
+    writeFileSync(storePath(dir), content, "utf8");
+    const store = await openStore(dir, { now: clock() });
+    try {
+      assert.deepEqual(store.snapshot().activity, journal);
+      // A no-op archive request saves the same retained journal and allocates
+      // nothing.
+      await store.setArchived("client", "client-1", false);
+      assert.deepEqual(store.snapshot().activity, journal);
+    } finally {
+      await store.close();
+    }
+    const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
+    assert.deepEqual(saved.activity, journal);
+    assert.equal(saved.nextActivityId, journal.length + 1);
+  });
+
+  it("opens and saves an older over-cap journal by array position, keeping the new event", async () => {
+    const dir = tempDir();
+    const journal = journalOf(ACTIVITY_RETENTION_LIMIT + 100).reverse();
+    const content = JSON.stringify(
+      documentWithEveryFamily({ activity: journal, nextActivityId: journal[0].id + 1 }),
+    );
+    writeFileSync(storePath(dir), content, "utf8");
+    const store = await openStore(dir, { now: clock() });
+    try {
+      const retained = journal.slice(100);
+      assert.deepEqual(store.snapshot().activity, retained);
+      // Opening never rewrites the file, including the prefix retention would
+      // discard on a later save.
+      assert.equal(readFileSync(storePath(dir), "utf8"), content);
+
+      // A no-op save persists the last 5,000 in their stored array order.
+      await store.setArchived("client", "client-1", false);
+      assert.deepEqual(store.snapshot().activity, retained);
+      assert.deepEqual(
+        JSON.parse(readFileSync(storePath(dir), "utf8")).activity,
+        retained,
+      );
+
+      // An effective edit appends its event and keeps the newest window.
+      await store.updateClient("client-1", { name: "Renamed" });
+      const nextEvent = event({
+        id: journal[0].id + 1,
+        action: "edit",
+        targetKind: "client",
+        targetId: "client-1",
+      });
+      const expected = [...journal.slice(101), nextEvent];
+      assert.deepEqual(store.snapshot().activity, expected);
+      const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
+      assert.deepEqual(saved.activity, expected);
+      assert.equal(saved.nextActivityId, journal[0].id + 2);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("refuses a fault in the retained prefix or a counter that only the full journal fails", async () => {
+    const dir = tempDir();
+    const retained = journalOf(ACTIVITY_RETENTION_LIMIT);
+    // Every fault is in the first entry that the retained window would drop.
+    for (const activity of [
+      [event({ id: 6000, targetId: "client-9" }), ...retained],
+      [event({ id: 1 }), ...retained],
+    ]) {
+      await assertRefused(
+        dir,
+        documentWithEveryFamily({ activity, nextActivityId: 6001 }),
+      );
+    }
+    // The counter is below the highest id only in the discarded prefix, so
+    // checking the exposed window alone would wrongly accept it.
+    await assertRefused(
+      dir,
+      documentWithEveryFamily({
+        activity: [event({ id: 6000 }), ...retained],
+        nextActivityId: 5001,
+      }),
+      /Stored activity journal is invalid/,
+    );
+  });
+
+  it("rolls a failed save back to the full previous disk history", async () => {
+    const dir = tempDir();
+    const journal = journalOf(ACTIVITY_RETENTION_LIMIT + 100);
+    const content = JSON.stringify(
+      documentWithEveryFamily({ activity: journal, nextActivityId: journal.length + 1 }),
+    );
+    writeFileSync(storePath(dir), content, "utf8");
+    let flushes = 0;
+    const store = await openStore(dir, {
+      platform: "linux",
+      now: clock(),
+      fs: {
+        fsyncSync: (fd: number) => {
+          flushes += 1;
+          // The temporary file is flushed first; the directory flush after the
+          // atomic replacement is the second call and fails once.
+          if (flushes === 2) throw new Error("simulated directory flush failure");
+          fsyncSyncImpl(fd);
+        },
+      },
+    });
+    try {
+      await assert.rejects(store.updateClient("client-1", { name: "Rejected" }), PersistenceError);
+      assert.deepEqual(store.snapshot().activity, journal.slice(100));
+      assert.equal(store.snapshot().clients[0].name, "Acme");
+      // The rollback restored the whole previous document, including its
+      // prefix; only the file's serialization may differ.
+      assert.deepEqual(JSON.parse(readFileSync(storePath(dir), "utf8")), JSON.parse(content));
+
+      // A later save builds on the restored full history and writes the newest
+      // window with its own event.
+      await store.updateClient("client-1", { name: "Saved" });
+      const nextEvent = event({
+        id: journal.length + 1,
+        action: "edit",
+        targetKind: "client",
+        targetId: "client-1",
+      });
+      const expected = [...journal.slice(101), nextEvent];
+      assert.deepEqual(store.snapshot().activity, expected);
+      assert.deepEqual(
+        JSON.parse(readFileSync(storePath(dir), "utf8")).activity,
+        expected,
+      );
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("blocks further writes when the rollback itself cannot be made durable", async () => {
+    const dir = tempDir();
+    const journal = journalOf(ACTIVITY_RETENTION_LIMIT + 100);
+    const content = JSON.stringify(
+      documentWithEveryFamily({ activity: journal, nextActivityId: journal.length + 1 }),
+    );
+    writeFileSync(storePath(dir), content, "utf8");
+    let flushes = 0;
+    const store = await openStore(dir, {
+      platform: "linux",
+      now: clock(),
+      fs: {
+        fsyncSync: (fd: number) => {
+          flushes += 1;
+          // The rejected save's directory flush and the rollback's own
+          // directory flush both fail.
+          if (flushes === 2 || flushes === 4) throw new Error("simulated directory flush failure");
+          fsyncSyncImpl(fd);
+        },
+      },
+    });
+    try {
+      await assert.rejects(store.updateClient("client-1", { name: "Rejected" }), (error: unknown) => {
+        assert.ok(error instanceof PersistenceError);
+        assert.match(error.message, /could not restore the previous state/i);
+        return true;
+      });
+      assert.deepEqual(store.snapshot().activity, journal.slice(100));
+      assert.equal(store.snapshot().clients[0].name, "Acme");
+      await assert.rejects(store.updateClient("client-1", { name: "Later" }), PersistenceError);
+      await assert.rejects(store.createClient({ name: "Later" }), PersistenceError);
+      assert.deepEqual(store.snapshot().activity, journal.slice(100));
+      assert.equal(store.snapshot().clients[0].name, "Acme");
+    } finally {
+      await store.close();
+    }
+    // The rollback wrote the previous full document back before its flush
+    // failed, so reopening reads that history without a failed draft; only the
+    // file's serialization may differ.
+    assert.deepEqual(JSON.parse(readFileSync(storePath(dir), "utf8")), JSON.parse(content));
+    const reopened = await openStore(dir);
+    try {
+      assert.deepEqual(reopened.snapshot().activity, journal.slice(100));
+      assert.equal(reopened.snapshot().clients[0].name, "Acme");
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  it("keeps an event-earning transcript commit and a repeated import at the limit", async () => {
+    const dir = tempDir();
+    const journal = journalOf(ACTIVITY_RETENTION_LIMIT);
+    writeFileSync(
+      storePath(dir),
+      JSON.stringify(documentWithEveryFamily({ activity: journal, nextActivityId: journal.length + 1 })),
+      "utf8",
+    );
+    const store = await openStore(dir, { now: clock() });
+    try {
+      const service = transcriptService(store);
+      const input = { kind: "paste" as const, text: "Hello from the transcript" };
+      const imported = await service.importTranscript(input, { meetingId: "meeting-1" });
+      const retained = store.snapshot().activity!;
+      assert.equal(retained.length, ACTIVITY_RETENTION_LIMIT);
+      assert.deepEqual(retained.slice(0, -1), journal.slice(1));
+      assert.deepEqual(
+        retained.at(-1),
+        event({
+          id: journal.length + 1,
+          action: "edit",
+          targetKind: "meeting",
+          targetId: "meeting-1",
+        }),
+      );
+      assert.equal(store.snapshot().transcripts?.length, 1);
+      assert.equal(imported.transcript.id, store.snapshot().transcripts?.[0]?.id);
+
+      // Repeating the exact import changes nothing: no event, no eviction and
+      // no counter advance.
+      await service.importTranscript(input, { meetingId: "meeting-1" });
+      assert.deepEqual(store.snapshot().activity, retained);
+      assert.equal(store.snapshot().transcripts?.length, 1);
+    } finally {
+      await store.close();
+    }
+    const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
+    assert.equal(saved.activity.length, ACTIVITY_RETENTION_LIMIT);
+    assert.deepEqual(saved.activity.slice(0, -1), journal.slice(1));
+    assert.equal(saved.activity[saved.activity.length - 1]?.id, journal.length + 1);
+    assert.equal(saved.nextActivityId, journal.length + 2);
+    assert.equal(saved.transcripts.length, 1);
+  });
+
+  it("publishes no event or eviction when the clock fails at the limit", async () => {
+    const dir = tempDir();
+    const journal = journalOf(ACTIVITY_RETENTION_LIMIT);
+    const content = JSON.stringify(
+      documentWithEveryFamily({ activity: journal, nextActivityId: journal.length + 1 }),
+    );
+    writeFileSync(storePath(dir), content, "utf8");
+    const store = await openStore(dir, {
+      now: () => {
+        throw new Error("simulated clock failure");
+      },
+    });
+    try {
+      await assert.rejects(store.updateClient("client-1", { name: "Rejected" }), PersistenceError);
+      assert.deepEqual(store.snapshot().activity, journal);
+      assert.equal(store.snapshot().clients[0].name, "Acme");
+      assert.equal(readFileSync(storePath(dir), "utf8"), content);
     } finally {
       await store.close();
     }

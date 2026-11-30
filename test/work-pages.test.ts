@@ -445,7 +445,7 @@ describe("work pages: tasks", () => {
       assert.equal(tamperedCreate.status, 400);
       assert.match(String(tamperedCreate.headers["content-type"]), /^text\/html/);
       assert.match(tamperedCreate.body, /role="alert"/);
-      assert.match(tamperedCreate.body, /does not belong to engagementId/);
+      assert.match(tamperedCreate.body, /does not belong to Engagement/);
       // The submitted values and the rejected project stay on the form.
       const corrected = parseForm(tamperedCreate.body);
       assert.equal(corrected.action, `/engagements/${h.engagement.id}/tasks/new`);
@@ -547,12 +547,12 @@ describe("work pages: tasks", () => {
       assert.match(invalid.body, /<option value="active" selected>active \(not a valid choice\)<\/option>/);
       // Fail-fast validation names the first problem, the blank title, and that
       // visible control is marked invalid with its own message.
-      assert.match(invalid.body, /task\.title must be nonblank/);
+      assert.match(invalid.body, /Title must be nonblank/);
       assert.match(
         invalid.body,
         /<input type="text" id="field-title" name="title" value="   " required aria-invalid="true" aria-describedby="field-title-error">/,
       );
-      assert.match(invalid.body, /<p id="field-title-error">task\.title must be nonblank<\/p>/);
+      assert.match(invalid.body, /<p id="field-title-error">Title must be nonblank<\/p>/);
 
       // Correct the title and resubmit the rendered form; it redirects.
       form.controls.set("title", "Fixed");
@@ -584,21 +584,21 @@ describe("work pages: tasks", () => {
           { title: "T", status: "active", priority: "high", owner: "", dueDate: "", context: "", projectId: "" },
           "status",
           "select",
-          /task\.status must be one of/,
+          /Status must be one of/,
         ],
         [
           `/engagements/${h.engagement.id}/tasks/new`,
           { title: "T", status: "open", priority: "high", owner: "", dueDate: "not-a-date", context: "", projectId: "" },
           "dueDate",
           "input",
-          /task\.dueDate must be a YYYY-MM-DD date/,
+          /Due date must be a YYYY-MM-DD date/,
         ],
         [
           `/engagements/${h.engagement.id}/items/new`,
           { kind: "question", title: "I", context: "", state: "closed-ish", projectId: "" },
           "state",
           "select",
-          /item\.state must be one of/,
+          /State must be one of/,
         ],
       ] as const) {
         const before = JSON.stringify(server.store.snapshot());
@@ -1270,7 +1270,7 @@ describe("work pages: tasks", () => {
         },
       });
       assert.equal(unassignable.status, 400);
-      assert.match(unassignable.body, /does not belong to engagementId/);
+      assert.match(unassignable.body, /does not belong to Engagement/);
       assert.equal((unassignable.body.match(/aria-invalid="true"/g) ?? []).length, 0);
       assert.doesNotMatch(unassignable.body, /id="field-projectId"[^>]*aria-invalid/);
       assert.doesNotMatch(unassignable.body, /<p id=|<ul><li>[^<]*<\/li><\/ul>/);
@@ -2028,7 +2028,7 @@ describe("work pages: work items", () => {
         },
       });
       assert.equal(tampered.status, 400);
-      assert.match(tampered.body, /does not belong to engagementId/);
+      assert.match(tampered.body, /does not belong to Engagement/);
       const form = parseForm(tampered.body);
       assert.equal(form.controls.get("title"), "Tampered");
       assert.equal(form.controls.get("context"), "keep");
@@ -2097,7 +2097,7 @@ describe("work pages: work items", () => {
         form: { id: item.id, projectId: h.siblingProject.id },
       });
       assert.equal(cross.status, 400);
-      assert.match(cross.body, /does not belong to engagementId/);
+      assert.match(cross.body, /does not belong to Engagement/);
       assert.equal(JSON.stringify(server.store.snapshot()), before);
 
       const cleared = await send(server.origin, {
@@ -2212,7 +2212,7 @@ describe("work pages: project-scoped creation", () => {
         },
       });
       assert.equal(crossProject.status, 400);
-      assert.match(crossProject.body, /does not belong to engagementId/);
+      assert.match(crossProject.body, /does not belong to Engagement/);
       assert.equal(JSON.stringify(server.store.snapshot()), beforeCross);
       // The correction form posts to the URL project's engagement and keeps the
       // submitted values, showing the rejected project selected. The message
@@ -2226,7 +2226,7 @@ describe("work pages: project-scoped creation", () => {
       assert.match(crossProject.body, new RegExp(`<option value="${h.siblingProject.id}" selected>`));
       assert.equal((crossProject.body.match(/aria-invalid="true"/g) ?? []).length, 0);
       assert.doesNotMatch(crossProject.body, /id="field-projectId"[^>]*aria-invalid/);
-      assert.match(crossProject.body, /role="alert"><p>projectId [^<]*does not belong to engagementId[^<]*<\/p>/);
+      assert.match(crossProject.body, /role="alert"><p>Project [^<]*does not belong to Engagement[^<]*<\/p>/);
 
       // A nonexistent URL project is not found, and nothing is written.
       const beforeMissing = JSON.stringify(server.store.snapshot());

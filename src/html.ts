@@ -241,14 +241,161 @@ export interface FieldSpec {
  * identity or parent problems that have no control of their own. When the form
  * has no field problems it carries the form's own message.
  */
-export function renderFormSummary(summary: string, errors: readonly FieldError[] = []): string {
-  const parts: string[] = [summary];
-  for (const error of errors) parts.push(error.message);
-  return `<div role="alert"><p>${escapeHtml(summary)}</p>${
+export function renderFormSummary(
+  summary: string,
+  errors: readonly FieldError[] = [],
+  fields: readonly FieldSpec[] = [],
+): string {
+  const shown = displayMessages(fields);
+  const shownSummary = shown(summary);
+  return `<div role="alert"><p>${escapeHtml(shownSummary)}</p>${
     errors.length === 0
       ? ""
-      : `<ul>${errors.map((error) => `<li>${escapeHtml(error.message)}</li>`).join("")}</ul>`
+      : `<ul>${errors.map((error) => `<li>${escapeHtml(shown(error.message))}</li>`).join("")}</ul>`
   }</div>`;
+}
+
+/**
+ * Whether a form's validation messages are shown with its own field labels.
+ *
+ * Task and work-item forms are the forms whose messages use a record-qualified
+ * field reference (`task.dueDate`, `item.state`) for a visible control. Those
+ * messages are rendered as the control's own label and reason. Other forms keep
+ * their existing wording, including the hierarchy, meeting, board and import
+ * forms whose messages are already read by their own contracts.
+ */
+function usesDisplayLabels(fields: readonly FieldSpec[]): boolean {
+  const visible = new Set(
+    fields.filter((field) => field.hidden !== true).map((field) => field.name),
+  );
+  return visible.has("dueDate") || (visible.has("kind") && visible.has("state"));
+}
+
+/** Translate a refusal message for display, when the form uses its labels. */
+function displayMessages(
+  fields: readonly FieldSpec[],
+): (message: string) => string {
+  if (!usesDisplayLabels(fields)) return (message) => message;
+  return (message) => displayMessage(message, fields);
+}
+
+/**
+ * A refusal message with its field references replaced by the form's own
+ * labels. Only the text outside quoted values is read, so a submitted value
+ * that contains a field-like word (a parent quoting `projectId`, a title
+ * quoting `title`) is preserved exactly. A reference is a qualified field name
+ * (`task.dueDate`) or a bare control name (`projectId`); an incidental bare
+ * `id` is ordinary text (`No project with id "p"`) and is left alone. Hidden
+ * controls are translated too, so their problems keep their place in the
+ * summary rather than becoming a visible control's inline message.
+ */
+function displayMessage(message: string, fields: readonly FieldSpec[]): string {
+  const labels = new Map<string, string>();
+  for (const field of fields) labels.set(field.name, field.label);
+  const parts = splitMessageParts(message);
+  const words = parts.filter((part) => part.word).map((part) => part.text);
+  const rebuilt: string[] = [];
+  let wordIndex = 0;
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index];
+    if (!part.word) {
+      rebuilt.push(part.text);
+      continue;
+    }
+    const word = part.text;
+    const next = words[wordIndex + 1];
+    wordIndex += 1;
+    // A work item's store message writes `work item.state`; the record-family
+    // word is not part of the label, so it is dropped with its following space.
+    if (
+      word === "work" &&
+      next !== undefined &&
+      next.replace(/^[^A-Za-z0-9_]*/, "").startsWith("item.")
+    ) {
+      if (
+        index + 1 < parts.length &&
+        !parts[index + 1].word &&
+        /^\s+$/.test(parts[index + 1].text)
+      ) {
+        index += 1;
+      }
+      continue;
+    }
+    const leading = /^[^A-Za-z0-9_]*/.exec(word)?.[0] ?? "";
+    const trailing = /[^A-Za-z0-9_\]]*$/.exec(word)?.[0] ?? "";
+    const core = word.slice(leading.length, word.length - trailing.length);
+    const cleaned = core.replace(/[[][0-9]+[]]/g, "");
+    if (
+      core === "" ||
+      cleaned === "" ||
+      (!cleaned.includes(".") && cleaned === "id")
+    ) {
+      rebuilt.push(word);
+      continue;
+    }
+    const name = cleaned.includes(".")
+      ? cleaned.slice(cleaned.lastIndexOf(".") + 1)
+      : cleaned;
+    const label = labels.get(name);
+    rebuilt.push(label === undefined ? word : `${leading}${label}${trailing}`);
+  }
+  return rebuilt.join("");
+}
+
+/** One piece of a refusal message: a word outside quotes, or literal text. */
+interface MessagePart {
+  readonly text: string;
+  readonly word: boolean;
+}
+
+/**
+ * Split a message into its words outside every complete quoted value and the
+ * literal text between them, so quoted values and punctuation are preserved
+ * exactly. A quoted value opens at a quote character that begins a word and
+ * runs until the next same quote; an escaped quote belongs to the value and
+ * does not close it. A quote inside a word (such as an apostrophe) is not a
+ * value opener.
+ */
+function splitMessageParts(message: string): MessagePart[] {
+  const parts: MessagePart[] = [];
+  let word = "";
+  let quote: string | null = null;
+  const flush = (): void => {
+    if (word === "") return;
+    parts.push({ text: word, word: true });
+    word = "";
+  };
+  for (let index = 0; index < message.length; index += 1) {
+    const char = message[index];
+    if (quote !== null) {
+      if (char === "\\" && message[index + 1] === quote) {
+        parts.push({ text: char + quote, word: false });
+        index += 1;
+        continue;
+      }
+      parts.push({ text: char, word: false });
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === "\"" || char === "'" || char === "`") {
+      if (word === "") {
+        flush();
+        quote = char;
+        parts.push({ text: char, word: false });
+        continue;
+      }
+      word += char;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      flush();
+      parts.push({ text: char, word: false });
+      continue;
+    }
+    word += char;
+  }
+  flush();
+  return parts;
 }
 
 /**
@@ -562,9 +709,10 @@ export function renderForm(options: {
 }): string {
   const values = options.values ?? {};
   const errors = options.errors ?? [];
+  const shown = displayMessages(options.fields);
   const parts: string[] = [];
   if (options.summary !== undefined) {
-    parts.push(renderFormSummary(options.summary, errors));
+    parts.push(renderFormSummary(options.summary, errors, options.fields));
   }
   const enctype = options.enctype === undefined ? "" : ` enctype="${escapeHtml(options.enctype)}"`;
   parts.push(`<form method="post" action="${escapeHtml(options.action)}"${enctype}>`);
@@ -630,7 +778,7 @@ export function renderForm(options: {
       );
     }
     if (error !== undefined) {
-      parts.push(`<p id="${errorId}">${escapeHtml(error.message)}</p>`);
+      parts.push(`<p id="${errorId}">${escapeHtml(shown(error.message))}</p>`);
     }
     parts.push(`</div>`);
   }
