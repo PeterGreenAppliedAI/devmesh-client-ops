@@ -368,6 +368,14 @@ describe("system workspace ownership", () => {
       assert.equal(secondEvent.targetId, secondClient.id);
       assert.equal(committed.transcripts.length, 1);
       assert.equal(committed.transcripts[0].sources[0].originalSha256, seeded.sha256);
+      // The whole saved document must be the first-save baseline plus exactly
+      // the new client, its create event and the two counter increments.
+      const expected = JSON.parse(JSON.stringify(firstSaved));
+      expected.clients.push(secondClient);
+      expected.activity.push(secondEvent);
+      expected.nextIds.clients = firstSaved.nextIds.clients + 1;
+      expected.nextActivityId = firstSaved.nextActivityId + 1;
+      assert.deepEqual(committed, expected, "the second save changes nothing already committed");
 
       restarted = await startChildServer({ directory: dir });
       const readyOrigin = await restarted.waitReady(5_000);

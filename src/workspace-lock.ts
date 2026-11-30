@@ -240,22 +240,20 @@ export async function acquireWorkspaceLock(
     // may report failure after binding. Classify contention from the state
     // before cleanup, then release that socket once and never retry.
     const wasListening = server.listening;
-    let cleanupFailure: unknown;
     if (wasListening) {
       try {
         await network.close(server);
       } catch (cleanupCause) {
-        cleanupFailure = cleanupCause;
+        // Construct the combined failure here, inside the catch, so even a
+        // reasonless rejection is retained rather than mistaken for no failure.
+        throw new PersistenceError(
+          "Failed to acquire store ownership and could not release it",
+          { cause: new CombinedWorkspaceFailure(cause, cleanupCause) },
+        );
       }
     }
     if (socketErrorCode(cause) === "EADDRINUSE" && !wasListening) {
       throw new BusyStoreError("This workspace is already open.");
-    }
-    if (cleanupFailure !== undefined) {
-      throw new PersistenceError(
-        "Failed to acquire store ownership and could not release it",
-        { cause: new CombinedWorkspaceFailure(cause, cleanupFailure) },
-      );
     }
     throw new PersistenceError("Failed to acquire store ownership", { cause });
   }

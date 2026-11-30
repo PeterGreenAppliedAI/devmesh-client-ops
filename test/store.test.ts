@@ -1625,13 +1625,13 @@ describe("failures", () => {
     let failClose = true;
     const failing = failingFs({
       closeSync: (_fd, temp) => failClose && temp,
-      closeSyncCode: "EIO",
+      closeSyncCode: "EBADF",
     });
     const store = await openStore(dir, { fs: failing });
     try {
       await assert.rejects(store.createClient({ name: "Acme" }), (error: unknown) => {
         assert.ok(error instanceof PersistenceError);
-        assert.equal((error.cause as NodeJS.ErrnoException).code, "EIO");
+        assert.equal((error.cause as NodeJS.ErrnoException).code, "EBADF");
         return true;
       });
       assert.equal(store.snapshot().clients.length, 0);
@@ -1877,6 +1877,33 @@ describe("failures", () => {
       const combined = (error as { cause?: { operation?: NodeJS.ErrnoException; cleanup?: Error } }).cause;
       assert.equal(combined?.operation?.code, "EIO");
       assert.match(String(combined?.cleanup?.message), /simulated cleanup failure/);
+      return true;
+    });
+    // The cleanup really closed the socket, so the name is free for a new holder.
+    const store = await openStore(dir);
+    await store.close();
+  });
+
+  it("retains a reasonless release failure after a post-bind EADDRINUSE", async () => {
+    const dir = tempDir();
+    const real = defaultWorkspaceLockNetwork();
+    const failing = {
+      listen: async (server: Parameters<typeof real.listen>[0], address: string) => {
+        await real.listen(server, address);
+        throw fsError("EADDRINUSE");
+      },
+      close: async (server: Parameters<typeof real.close>[0]) => {
+        await real.close(server);
+        return Promise.reject();
+      },
+    };
+    await assert.rejects(openStore(dir, { lock: { network: failing } }), (error: unknown) => {
+      assert.ok(error instanceof PersistenceError);
+      assert.equal(error instanceof BusyStoreError, false, "a released partial bind is not a busy workspace");
+      const combined = (error as { cause?: { operation?: NodeJS.ErrnoException; cleanup?: unknown } }).cause;
+      assert.ok(combined !== undefined, "the close rejection is retained as a combined failure");
+      assert.equal(combined?.operation?.code, "EADDRINUSE");
+      assert.equal(combined?.cleanup, undefined, "the reasonless rejection has no cleanup reason");
       return true;
     });
     // The cleanup really closed the socket, so the name is free for a new holder.
