@@ -42,6 +42,7 @@
  * encoding is refused as a missing record.
  */
 import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { layoutContextFor, type LayoutContext } from "./layout.ts";
 import { MissingRecordError } from "./model.ts";
 import type { Snapshot, Store, Transcript, TranscriptSource } from "./store.ts";
 import { transcriptService, type TranscriptSourceRead, type TranscriptStore } from "./transcript-store.ts";
@@ -58,6 +59,19 @@ export type TranscriptSourcePath =
 
 /** The three exact view literals a source path may end with. */
 const SOURCE_VIEWS: readonly SourceView[] = Object.freeze(["original", "text", "passages"]);
+
+/** The most quotation rows one passages page shows. */
+export const PASSAGES_PAGE_MAX_ROWS = 20;
+
+/** The largest complete passages response, in UTF-8 bytes. */
+export const PASSAGES_PAGE_MAX_BYTES = 256 * 1024;
+
+/**
+ * A deliberately long page number, used only while measuring a page's fixed
+ * chrome. A real page number is never longer than the largest safe integer, so
+ * measuring the nav and indicator with this spelling is a safe upper bound.
+ */
+const PAGE_NUMBER_PLACEHOLDER = "9007199254740991";
 
 /**
  * Match a request path against the fixed source patterns and return the
@@ -77,6 +91,8 @@ export function matchTranscriptSourcePath(
   readonly meetingId: string;
   readonly transcriptId: string;
   readonly sourceId: string;
+  /** The requested passages page; absent for the original and text views. */
+  readonly page?: number;
 } | null {
   const pathname = path.split("?")[0];
   // A path must start with the separator; `split` then yields an empty first
@@ -84,19 +100,34 @@ export function matchTranscriptSourcePath(
   // silently discarded.
   if (!pathname.startsWith("/")) return null;
   const parts = pathname.split("/");
-  if (parts[0] !== "" || parts.length !== 8) return null;
+  if (parts[0] !== "" || (parts.length !== 8 && parts.length !== 10)) return null;
   if (parts.slice(1).some((part) => part === "")) return null;
   // `/meetings/:id/transcripts/:transcriptId/sources/:sourceId/:view`
   if (parts[1] !== "meetings" || parts[3] !== "transcripts" || parts[5] !== "sources") return null;
   const last = parts[7];
   if (!(SOURCE_VIEWS as readonly string[]).includes(last)) return null;
   const view = last as SourceView;
+  let page: number | undefined;
+  if (parts.length === 10) {
+    // Only the passages view has pages: `/.../passages/page/N`. The page number
+    // is a plain, canonical ASCII decimal with no sign, leading zero or
+    // percent-encoding, and it must fit JavaScript's safe integer range.
+    if (view !== "passages" || parts[8] !== "page") return null;
+    const rawPage = parts[9];
+    if (!/^[1-9][0-9]*$/.test(rawPage)) return null;
+    const parsed = Number(rawPage);
+    if (!Number.isSafeInteger(parsed)) return null;
+    page = parsed;
+  } else if (view === "passages") {
+    page = 1;
+  }
   return {
     pattern: `/meetings/:id/transcripts/:transcriptId/sources/:sourceId/${view}`,
     view,
     meetingId: parts[2],
     transcriptId: parts[4],
     sourceId: parts[6],
+    ...(page === undefined ? {} : { page }),
   };
 }
 
@@ -191,6 +222,24 @@ export function sourceHref(
     `/transcripts/${recordSegment(transcriptId)}` +
     `/sources/${recordSegment(sourceId)}/${view}`
   );
+}
+
+/**
+ * The path of one passages page. Page one is the existing passages URL, so a
+ * generated link back to it never grows a `/page/1` suffix; later pages carry
+ * the canonical `/page/N` shape matched above.
+ */
+export function sourcePageHref(
+  meetingId: string,
+  transcriptId: string,
+  sourceId: string,
+  page: number,
+): string {
+  if (!Number.isSafeInteger(page) || page < 1) {
+    throw new MissingRecordError("No page for that path");
+  }
+  const base = sourceHref(meetingId, transcriptId, sourceId, "passages");
+  return page === 1 ? base : `${base}/page/${page}`;
 }
 
 /**
@@ -335,43 +384,369 @@ function passageLocationText(passage: Passage, format: TranscriptSource["format"
   return "";
 }
 
+/** One displayed quotation row: a whole passage or one of its continuations. */
+interface PassageRow {
+  readonly passage: Passage;
+  /** The displayed half-open range, as absolute UTF-16 offsets in the source. */
+  readonly start: number;
+  readonly end: number;
+  /** 1 for a whole passage or its first part; later parts are continuations. */
+  readonly partIndex: number;
+  readonly anchor: string;
+  /** The row's UTF-8 size with the longest page link, an upper bound for packing. */
+  readonly maxBytes: number;
+}
+
 /**
- * Render one source's passages in stored order. Each passage is a fragment
- * anchor keyed by its stored passage id, scoped to this source, with its exact
- * text escaped (quotes included), its half-open UTF-16 offsets and its stored
- * 1-based line and column. A recorded PDF page is named as a page; a DOCX
- * passage is labelled an extracted block, never an invented page or paragraph.
+ * The UTF-8 size one code point takes after `escapeHtml`: the exact length of
+ * the entity it is replaced with, or its own UTF-8 length. The entity lengths
+ * differ (`<` becomes four bytes, `"` six), so measuring them exactly avoids
+ * over- or under-filling a page.
+ */
+function escapedByteLength(code: number): number {
+  switch (code) {
+    case 34: // "
+      return 6; // &quot;
+    case 38: // &
+      return 5; // &amp;
+    case 39: // '
+      return 5; // &#39;
+    case 60: // <
+      return 4; // &lt;
+    case 62: // >
+      return 4; // &gt;
+    default:
+      break;
+  }
+  if (code <= 0x7f) return 1;
+  if (code <= 0x7ff) return 2;
+  if (code <= 0xffff) return 3;
+  return 4;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+/**
+ * Render one quotation row. The stored citation range and position are always
+ * shown; a split passage also shows its own displayed range and names each part
+ * after the first as a continuation. The fragment anchor is scoped to the
+ * source and passage, so a bookmark reaches exactly this displayed row.
+ */
+function passageRowHtml(
+  passage: Passage,
+  format: TranscriptSource["format"],
+  text: string,
+  start: number,
+  end: number,
+  partIndex: number,
+  anchor: string,
+  linkHref: string,
+): string {
+  const location = passageLocationText(passage, format);
+  const meta = [
+    `<span class="passage-id">passage ${escapeHtml(passage.id)}</span>`,
+    `<span class="offsets">offsets ${passage.range.start}–${passage.range.end} (UTF-16, start inclusive, end exclusive)</span>`,
+    `<span class="citation">citation range ${passage.range.start}–${passage.range.end}</span>`,
+    `<span class="displayed-range">displayed range ${start}–${end} (UTF-16, start inclusive, end exclusive)</span>`,
+    `<span class="position">line ${passage.location.line}, column ${passage.location.column}</span>`,
+    ...(location === "" ? [] : [`<span class="location">${escapeHtml(location)}</span>`]),
+    ...(partIndex === 1 ? [] : [`<span class="continuation">continuation ${partIndex}</span>`]),
+    `<a class="passage-link" href="${escapeHtml(`${linkHref}#${encodeURIComponent(anchor)}`)}">link to this passage</a>`,
+  ].join(" ");
+  return (
+    `<li class="passage" id="${escapeHtml(anchor)}">` +
+    `<p class="passage-text">${escapeHtml(text)}</p>` +
+    `<p class="passage-meta">${meta}</p></li>`
+  );
+}
+
+/**
+ * Split the verified passages into displayed rows that each fit `rowBudget`
+ * UTF-8 bytes, at Unicode code point boundaries. A short passage is one row; a
+ * long one is cut into continuations, each keeping the same stored passage id,
+ * citation range and original location while carrying its own displayed range
+ * and anchor. The text is measured after escaping, so HTML-sensitive characters
+ * are charged for their expanded size and no quoted character is lost.
+ */
+function buildPassageRows(
+  read: TranscriptSourceRead,
+  meetingId: string,
+  rowBudget: number,
+): readonly PassageRow[] {
+  const placeholderHref = sourcePageHref(
+    meetingId,
+    read.transcriptId,
+    read.sourceId,
+    Number(PAGE_NUMBER_PLACEHOLDER),
+  );
+  const rows: PassageRow[] = [];
+  for (const passage of read.passages) {
+    const baseAnchor = passageAnchorId(read.sourceId, passage.id);
+    const sourceStart = passage.range.start;
+    let relativeStart = 0;
+    let partIndex = 1;
+    while (relativeStart < passage.text.length) {
+      const start = sourceStart + relativeStart;
+      const anchor = partIndex === 1 ? baseAnchor : `${baseAnchor}--${start.toString(16)}`;
+      // Measure the fixed part of this row against the passage's largest end
+      // offset, so the actual (never longer) displayed range cannot grow it.
+      const fixed = passageRowHtml(
+        passage,
+        read.format,
+        "",
+        start,
+        passage.range.end,
+        partIndex,
+        anchor,
+        placeholderHref,
+      );
+      const textAllowance = rowBudget - Buffer.byteLength(fixed, "utf8");
+      let relativeEnd = relativeStart;
+      let escapedBytes = 0;
+      while (relativeEnd < passage.text.length) {
+        const code = passage.text.codePointAt(relativeEnd) ?? 0;
+        const width = code > 0xffff ? 2 : 1;
+        const cost = escapedByteLength(code);
+        if (relativeEnd > relativeStart && escapedBytes + cost > textAllowance) break;
+        escapedBytes += cost;
+        relativeEnd += width;
+      }
+      // The fixed measurement above should already bound the row. If a stored
+      // passage id or source id makes the metadata unusually large, shorten the
+      // text further without ever splitting a surrogate pair.
+      let text = passage.text.slice(relativeStart, relativeEnd);
+      let html = passageRowHtml(
+        passage,
+        read.format,
+        text,
+        start,
+        sourceStart + relativeEnd,
+        partIndex,
+        anchor,
+        placeholderHref,
+      );
+      let bytes = Buffer.byteLength(html, "utf8");
+      while (bytes > rowBudget && relativeEnd - relativeStart > 1) {
+        let end = relativeEnd - 1;
+        if (
+          end > relativeStart &&
+          isLowSurrogate(passage.text.charCodeAt(end)) &&
+          isHighSurrogate(passage.text.charCodeAt(end - 1))
+        ) {
+          end -= 1;
+        }
+        if (end <= relativeStart) break;
+        relativeEnd = end;
+        text = passage.text.slice(relativeStart, relativeEnd);
+        html = passageRowHtml(
+          passage,
+          read.format,
+          text,
+          start,
+          sourceStart + relativeEnd,
+          partIndex,
+          anchor,
+          placeholderHref,
+        );
+        bytes = Buffer.byteLength(html, "utf8");
+      }
+      rows.push({
+        passage,
+        start,
+        end: sourceStart + relativeEnd,
+        partIndex,
+        anchor,
+        maxBytes: bytes,
+      });
+      relativeStart = relativeEnd;
+      partIndex += 1;
+    }
+  }
+  return rows;
+}
+
+/** Greedily pack rows into pages of at most the row and byte allowances. */
+function paginateRows(
+  rows: readonly PassageRow[],
+  rowBudget: number,
+): readonly (readonly PassageRow[])[] {
+  const pages: PassageRow[][] = [];
+  let pageRows: PassageRow[] = [];
+  let pageBytes = 0;
+  for (const row of rows) {
+    if (
+      pageRows.length > 0 &&
+      (pageRows.length >= PASSAGES_PAGE_MAX_ROWS || pageBytes + row.maxBytes > rowBudget)
+    ) {
+      pages.push(pageRows);
+      pageRows = [];
+      pageBytes = 0;
+    }
+    pageRows.push(row);
+    pageBytes += row.maxBytes;
+  }
+  if (pageRows.length > 0) pages.push(pageRows);
+  if (pages.length === 0) pages.push([]);
+  return pages;
+}
+
+function passagesHeader(read: TranscriptSourceRead, meetingId: string): string {
+  const textHref = sourceHref(meetingId, read.transcriptId, read.sourceId, "text");
+  const originalHref = sourceHref(meetingId, read.transcriptId, read.sourceId, "original");
+  return [
+    `<p>Source: ${escapeHtml(read.filename)} (${escapeHtml(read.format)})</p>`,
+    `<p><a href="${escapeHtml(textHref)}">Extracted text</a> · <a href="${escapeHtml(originalHref)}">Download original</a></p>`,
+  ].join("\n");
+}
+
+function passagesPager(
+  read: TranscriptSourceRead,
+  meetingId: string,
+  page: number,
+  finalPage: number,
+): string {
+  if (finalPage <= 1) return "";
+  const previous =
+    page > 1
+      ? `<a rel="prev" href="${escapeHtml(sourcePageHref(meetingId, read.transcriptId, read.sourceId, page - 1))}">Previous</a>`
+      : "";
+  const next =
+    page < finalPage
+      ? `<a rel="next" href="${escapeHtml(sourcePageHref(meetingId, read.transcriptId, read.sourceId, page + 1))}">Next</a>`
+      : "";
+  return (
+    `<nav class="pager" aria-label="Passages pages">${previous}` +
+    `<span class="page-number">Page ${page} of ${finalPage}</span>${next}</nav>`
+  );
+}
+
+/** A deliberately maximal pager, used only while measuring a page's chrome. */
+function placeholderPager(read: TranscriptSourceRead, meetingId: string): string {
+  const href = sourcePageHref(
+    meetingId,
+    read.transcriptId,
+    read.sourceId,
+    Number(PAGE_NUMBER_PLACEHOLDER),
+  );
+  return (
+    `<nav class="pager" aria-label="Passages pages">` +
+    `<a rel="prev" href="${escapeHtml(href)}">Previous</a>` +
+    `<span class="page-number">Page ${PAGE_NUMBER_PLACEHOLDER} of ${PAGE_NUMBER_PLACEHOLDER}</span>` +
+    `<a rel="next" href="${escapeHtml(href)}">Next</a></nav>`
+  );
+}
+
+function passagesBody(
+  read: TranscriptSourceRead,
+  meetingId: string,
+  rows: readonly PassageRow[],
+  page: number,
+  finalPage: number,
+): string {
+  const linkHref = sourcePageHref(meetingId, read.transcriptId, read.sourceId, page);
+  const items = rows
+    .map((row) => {
+      const text = row.passage.text.slice(
+        row.start - row.passage.range.start,
+        row.end - row.passage.range.start,
+      );
+      return passageRowHtml(
+        row.passage,
+        read.format,
+        text,
+        row.start,
+        row.end,
+        row.partIndex,
+        row.anchor,
+        linkHref,
+      );
+    })
+    .join("");
+  return [
+    passagesHeader(read, meetingId),
+    `<ol class="passage-list">${items}</ol>`,
+    passagesPager(read, meetingId, page, finalPage),
+  ]
+    .filter((part) => part !== "")
+    .join("\n");
+}
+
+function pageByteLength(title: string, body: string, layout?: LayoutContext): number {
+  const page = layout === undefined ? renderPage(title, body) : renderPage(title, body, layout);
+  return Buffer.byteLength(page.html, "utf8");
+}
+
+/**
+ * Render one bounded page of a source's passages. Page one is served at the
+ * existing passages URL; later pages are `/page/N`. The rows are selected before
+ * rendering: one page holds at most 20 rows and the complete document, including
+ * the shared layout, pager and source header, stays within 256 KiB of UTF-8.
+ * A passage longer than the allowance is split at code point boundaries into
+ * continuations that preserve every quoted character. A page outside the final
+ * page, or an invalid page number, names no record.
  */
 export function passagesSection(
   read: TranscriptSourceRead,
   meetingId: string,
-): { readonly title: string; readonly body: string } {
-  const rows = read.passages.map((passage) => {
-    const anchorId = passageAnchorId(read.sourceId, passage.id);
-    const base = sourceHref(meetingId, read.transcriptId, read.sourceId, "passages");
-    const fragment = `${base}#${encodeURIComponent(anchorId)}`;
-    const location = passageLocationText(passage, read.format);
-    const meta = [
-      `<span class="offsets">offsets ${passage.range.start}–${passage.range.end} (UTF-16, start inclusive, end exclusive)</span>`,
-      `<span class="position">line ${passage.location.line}, column ${passage.location.column}</span>`,
-      ...(location === "" ? [] : [`<span class="location">${escapeHtml(location)}</span>`]),
-      `<a class="passage-link" href="${escapeHtml(fragment)}">link to this passage</a>`,
-    ].join(" ");
-    return (
-      `<li class="passage" id="${escapeHtml(anchorId)}">` +
-      `<p class="passage-text">${escapeHtml(passage.text)}</p>` +
-      `<p class="passage-meta">${meta}</p></li>`
-    );
-  });
-  const textHref = sourceHref(meetingId, read.transcriptId, read.sourceId, "text");
-  const originalHref = sourceHref(meetingId, read.transcriptId, read.sourceId, "original");
+  options: { readonly page?: number; readonly layout?: LayoutContext } = {},
+): {
+  readonly title: string;
+  readonly body: string;
+  readonly page: number;
+  readonly finalPage: number;
+} {
+  const page = options.page ?? 1;
+  if (!Number.isSafeInteger(page) || page < 1) {
+    throw new MissingRecordError("No page for that path");
+  }
+  const title = "Passages";
+
+  // First test the whole source against a one-page document with no pager, so
+  // a source that genuinely fits keeps its single, unlinked page.
+  const onePageBody = [passagesHeader(read, meetingId), `<ol class="passage-list"></ol>`].join("\n");
+  const onePageBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, onePageBody, options.layout);
+  if (onePageBudget > 0) {
+    const rows = buildPassageRows(read, meetingId, onePageBudget);
+    const used = rows.reduce((total, row) => total + row.maxBytes, 0);
+    if (rows.length <= PASSAGES_PAGE_MAX_ROWS && used <= onePageBudget) {
+      if (page > 1) throw new MissingRecordError("No page for that path");
+      return {
+        title,
+        body: passagesBody(read, meetingId, rows, 1, 1),
+        page: 1,
+        finalPage: 1,
+      };
+    }
+  }
+
+  // A paged source is measured against a pager carrying both links and the
+  // longest page-number spelling, so every real page's fixed chrome is bounded.
+  const pagedBaseBody = [
+    passagesHeader(read, meetingId),
+    `<ol class="passage-list"></ol>`,
+    placeholderPager(read, meetingId),
+  ].join("\n");
+  const rowBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, pagedBaseBody, options.layout);
+  if (rowBudget <= 0) {
+    throw new Error("The passages page cannot fit its shared layout within the page limit");
+  }
+  const rows = buildPassageRows(read, meetingId, rowBudget);
+  const pages = paginateRows(rows, rowBudget);
+  const finalPage = pages.length;
+  if (page > finalPage) {
+    throw new MissingRecordError(`No page ${page} of ${finalPage} for that source`);
+  }
   return {
-    title: "Passages",
-    body: [
-      `<p>Source: ${escapeHtml(read.filename)} (${escapeHtml(read.format)})</p>`,
-      `<p><a href="${escapeHtml(textHref)}">Extracted text</a> · <a href="${escapeHtml(originalHref)}">Download original</a></p>`,
-      `<ol class="passage-list">${rows.join("")}</ol>`,
-    ].join("\n"),
+    title,
+    body: passagesBody(read, meetingId, pages[page - 1] ?? [], page, finalPage),
+    page,
+    finalPage,
   };
 }
 
@@ -410,6 +785,8 @@ export interface TranscriptSourceRequest {
   readonly transcriptId: string;
   /** The still-encoded source id of the matched path. */
   readonly sourceId: string;
+  /** The requested passages page; page one when absent. */
+  readonly page?: number;
 }
 
 /** The binary original answer: exact bytes and a header-safe attachment name. */
@@ -446,8 +823,9 @@ export interface TranscriptSourceRoute {
  *
  * The text answer and the passages page are the shell's own shapes: a plain
  * text result keeps the shell's text Content-Type and no-store policy, and the
- * passages page is the existing `renderPage` helper's result, which the shell
- * wraps in its shared layout exactly like every other page.
+ * passages page is the existing `renderPage` helper's result, wrapped in the
+ * same shared layout the shell would have built. The page is selected with that
+ * layout's exact size accounted for before any row is rendered.
  */
 export function transcriptSourceRoutes(store: Store): TranscriptSourceRoutes {
   const snapshot = (): Snapshot => store.snapshot();
@@ -476,11 +854,19 @@ export function transcriptSourceRoutes(store: Store): TranscriptSourceRoutes {
         // sends it as plain text with its own Content-Type and no-store policy.
         return { status: 200, body: read.extractedText };
       }
-      const section = passagesSection(read, read.meetingId);
+      const pageNumber = request.page ?? 1;
+      // The layout is the same one the shell builds for this canonical page, so
+      // its exact UTF-8 size is available before the rows are selected. Page one
+      // keeps the existing passages URL; later pages use the canonical /page/N.
+      const layout = layoutContextFor(
+        sourcePageHref(read.meetingId, read.transcriptId, read.sourceId, pageNumber),
+        snapshot(),
+      );
+      const section = passagesSection(read, read.meetingId, { page: pageNumber, layout });
       // The existing `renderPage` helper's page and its own headers, with
       // `nosniff` added on this page only; the shell forwards page headers and
       // sets Content-Type and no-store itself.
-      const page = renderPage(section.title, section.body);
+      const page = renderPage(section.title, section.body, layout);
       return { ...page, headers: { ...page.headers, "X-Content-Type-Options": "nosniff" } };
     },
   });
