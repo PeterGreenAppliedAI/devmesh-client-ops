@@ -207,9 +207,11 @@ describe("system workspace ownership", () => {
     // Both contenders are spawned on distinct ports before either result is
     // awaited; either one may win, and the other must refuse ownership.
     const contend = async (): Promise<{ winner: ChildServer; loser: ChildServer; origin: string }> => {
-      const first = await startChildServer({ directory: dir });
-      const second = await startChildServer({ directory: alias });
+      let first: ChildServer | null = null;
+      let second: ChildServer | null = null;
       try {
+        first = await startChildServer({ directory: dir });
+        second = await startChildServer({ directory: alias });
         const [firstReady, secondReady] = await Promise.allSettled([
           first.waitReady(),
           second.waitReady(),
@@ -231,17 +233,17 @@ describe("system workspace ownership", () => {
             : "";
         assert.match(winner.stdout(), /^Listening on http:\/\/127\.0\.0\.1:\d+$/m, "the winner announces its URL");
         assert.equal((await get(origin, "/health")).status, 200, "the winner serves health");
-        assert.equal(loser.origin(), null, "the loser never announces an origin");
-        assert.equal(loser.stdout().includes("Listening on"), false, "the loser prints no listening URL");
         const refusedExit = await loser.waitExit();
         assert.equal(refusedExit.code, 1, loser.stderr());
+        assert.equal(loser.origin(), null, "the loser never announces an origin");
+        assert.equal(loser.stdout().includes("Listening on"), false, "the loser prints no listening URL");
         assert.match(loser.stderr(), /Error: This workspace is already open\./);
         assert.equal(existsSync(join(dir, "workspace.lock")), false, "the winner creates no lock file");
         assert.equal(existsSync(join(alias, "workspace.lock")), false, "the loser creates no lock file");
         return { winner, loser, origin };
       } catch (error) {
-        await first.cleanup();
-        await second.cleanup();
+        await first?.cleanup();
+        await second?.cleanup();
         throw error;
       }
     };

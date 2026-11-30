@@ -382,6 +382,25 @@ export async function startChildServer(options: ChildServerOptions): Promise<Chi
   application.on("error", (error) => {
     spawnError = error;
   });
+  // A piped child can exit while its final output is still buffered. Readiness
+  // and exit checks that inspect the captured output wait for both pipes to
+  // close, not merely for the process to exit.
+  let remainingOutputs = 0;
+  const outputClosed = new Promise<void>((resolveOutput) => {
+    const closeOne = (): void => {
+      remainingOutputs -= 1;
+      if (remainingOutputs === 0) resolveOutput();
+    };
+    if (application.stdout !== null) {
+      remainingOutputs += 1;
+      application.stdout.once("close", closeOne);
+    }
+    if (application.stderr !== null) {
+      remainingOutputs += 1;
+      application.stderr.once("close", closeOne);
+    }
+    if (remainingOutputs === 0) resolveOutput();
+  });
   const exitSignal = new AbortController();
   const exitPromise = new Promise<ChildExit>((resolveExit) => {
     application.once("exit", (code, signal) => {
@@ -463,8 +482,25 @@ export async function startChildServer(options: ChildServerOptions): Promise<Chi
         `the application child did not announce readiness and answer /health within ${timeoutMs} ms\n${stdout}${stderr}`,
       );
     },
-    waitExit(timeoutMs: number = EXIT_TIMEOUT_MS): Promise<ChildExit> {
-      return exitWithin(timeoutMs);
+    async waitExit(timeoutMs: number = EXIT_TIMEOUT_MS): Promise<ChildExit> {
+      const info = await exitWithin(timeoutMs);
+      let timer: NodeJS.Timeout | null = null;
+      try {
+        await Promise.race([
+          outputClosed,
+          new Promise<never>((_resolveOutput, rejectOutput) => {
+            timer = setTimeout(
+              () => rejectOutput(new Error(
+                `the application child ${application.pid ?? "unknown"} left its output streams open for ${timeoutMs} ms`,
+              )),
+              timeoutMs,
+            );
+          }),
+        ]);
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+      return info;
     },
     stop(): Promise<ChildExit> {
       return terminate("SIGTERM");
