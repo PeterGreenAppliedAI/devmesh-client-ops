@@ -242,9 +242,21 @@ describe("system workspace ownership", () => {
         assert.equal(existsSync(join(alias, "workspace.lock")), false, "the loser creates no lock file");
         return { winner, loser, origin };
       } catch (error) {
-        await first?.cleanup();
-        await second?.cleanup();
-        throw error;
+        const started = [first, second].filter(
+          (handle): handle is ChildServer => handle !== null,
+        );
+        const cleanupResults = await Promise.allSettled(started.map((handle) => handle.cleanup()));
+        const cleanupFailures = cleanupResults.filter(
+          (result): result is PromiseRejectedResult => result.status === "rejected",
+        );
+        if (cleanupFailures.length === 0) throw error;
+        const original = error instanceof Error ? error.message : String(error);
+        const cleanup = cleanupFailures
+          .map((failure) => failure.reason instanceof Error ? failure.reason.message : String(failure.reason))
+          .join("; ");
+        throw new Error(`contender setup failed (${original}); cleanup also failed: ${cleanup}`, {
+          cause: error,
+        });
       }
     };
 
