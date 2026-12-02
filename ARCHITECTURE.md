@@ -14,23 +14,23 @@ This document maps the source modules of the client operations service to their 
 
 ### Pages and HTML
 
-`src/html.ts` holds the shared HTML helpers: escaping, the document shell, and the small composition primitives every page uses, so no page hand-assembles markup.
+`src/html.ts` holds the shared HTML helpers: escaping, the document shell and form helpers, the form-error rendering, the internal redirect type, and the small composition primitives every page uses, so no page hand-assembles markup or invents its own redirect.
 
-`src/layout.ts` owns navigation: it builds the shared layout around page bodies and distinguishes path-based navigation (which section a request path belongs to) from snapshot-based navigation (which entities the current store snapshot can link to), so a page never guesses a link target that may not exist.
+`src/layout.ts` owns navigation and ancestry: it builds the shared layout around page bodies and distinguishes path-based navigation (which section a request path belongs to) from snapshot-based navigation (which entities the current store snapshot can link to), so a page never guesses a link target that may not exist, and it derives the ancestry breadcrumb from the request path together with the store snapshot.
 
 `src/dashboard.ts` selects which entities and summaries the dashboard shows from a snapshot and renders them, and it is the only module that decides that selection.
 
-`src/hierarchy-pages.ts` maps clients, engagements, and teams (the hierarchy records) to their list, new, and detail pages and to the create and update actions, including the internal redirect a successful POST hands back to the server.
+`src/hierarchy-pages.ts` owns the hierarchy route family: clients, engagements, and projects (the hierarchy records) get their list, new, and detail pages plus their create and update actions, and each successful POST hands an internal redirect back to the server. The registered clients create route is `clientsNew.post`, which validates the submitted form and calls `store.createClient`.
 
-`src/work-pages.ts` maps work items to their pages and to work creation and update actions. `src/meeting-pages.ts` maps meeting records to their pages and actions. `src/archive-pages.ts` maps archived and restore actions to the pages that offer them. `src/kanban-pages.ts` maps board rendering and the movement actions to the kanban record, so a movement posted from a page goes through the shared movement checks rather than page-local logic.
+`src/work-pages.ts` owns the tasks and work-item route family: work items get their pages and their creation and update actions. `src/meeting-pages.ts` owns the meetings route family: meeting records get their pages and actions. `src/archive-pages.ts` owns the archive, restore, and archived-records pages, mapping the archive and restore actions to the pages that offer them. `src/kanban-pages.ts` owns the board views and task moves, mapping board rendering and the movement actions to the kanban record, so a movement posted from a page goes through the shared movement checks rather than page-local logic.
 
 ### Records, work, and kanban
 
 `src/model.ts` defines the records, their invariants and validation, and the shared error types the pages and store raise and catch.
 
-`src/work.ts` is the work API surface: it re-exports the work-record types and operations so callers depend on the work module rather than reaching into storage.
+`src/work.ts` is the work API surface: it re-exports the work-related model and store APIs — the work-record types and the operations that act on them — so callers depend on the work module rather than reaching into storage.
 
-`src/kanban.ts` owns scoped board selection (which items belong to a board for a scope) and the shared movement checks that both direct and inherited moves must pass.
+`src/kanban.ts` selects scoped board groups from a snapshot (which items belong to a board for a scope) and shares the scope and movement checks it uses with the store, so both direct and inherited moves pass the same checks.
 
 `src/archive.ts` owns archive state and distinguishes direct archive state recorded on an entity from inherited archive state that follows from an archived parent.
 
@@ -38,11 +38,11 @@ This document maps the source modules of the client operations service to their 
 
 ### Storage
 
-`src/store.ts` owns the committed state and the snapshots handed to pages, a serialized queue through which every mutation runs, and the on-disk `workspace.json` contents. Every mutation is queued, applied to a draft copy of the state, validated, and only then made durable: written to a temporary file, fsynced, closed, atomically renamed over `workspace.json`, with the directory flushed on Linux, and only after that is the new committed state published to readers.
+`src/store.ts` owns the committed state and the snapshots handed to pages, a serialized queue through which every mutation runs, and the on-disk `workspace.json` contents. `workspace.json` persists exactly four categories: the records themselves (`clients`, `engagements`, `projects`, `tasks`, `items`, `meetings`), the counters (`nextIds`, `nextActivityId`), the transcript metadata (`transcripts`) that points at already-published originals, and the activity journal (`activity`). The immutable original bytes themselves are not in `workspace.json`; they live in `originals/`, the sibling directory in the owned data directory that holds the immutable bytes under their SHA-256 names. Every mutation is queued, applied to a draft copy of the state, validated, and only then made durable: written to a temporary file, fsynced, closed, atomically renamed over `workspace.json`, with the directory flushed on Linux, and only after that is the new committed state published to readers.
 
 `src/workspace-lock.ts` establishes canonical-directory ownership with a Linux abstract Unix-domain socket, so two processes cannot own the same workspace and locks do not survive as stale files after a crash.
 
-`src/transcript-files.ts` stores immutable originals under content-addressed SHA-256 names and verifies the bytes it wrote before reporting an original as published.
+`src/transcript-files.ts` owns the immutable originals: it stores them under content-addressed SHA-256 names in `originals/` (the location of the immutable bytes, beside `workspace.json` in the owned data directory) and verifies the bytes it wrote before reporting an original as published.
 
 ### Transcript submission and extraction
 
@@ -65,7 +65,7 @@ A fresh workspace is empty: `src/index.ts` opens a store with no clients, `regis
 1. The client sends `POST /clients/new` with `Host: 127.0.0.1:<port>` (an accepted loopback authority), a matching `Origin: http://127.0.0.1:<port>`, `Content-Type: application/x-www-form-urlencoded`, and body `name=Acme`.
 2. `src/server.ts` reads the single `Host` header, parses it, and finds it among the accepted loopback authorities; the supplied `Origin` equals that entry's origin, so neither `403` applies. `POST` is allowed and `Origin` is present, so the method and origin checks pass.
 3. `dispatch(routes, path, method)` selects the registered hierarchy POST route for `/clients/new`. It is not a multipart route, so `isFormContentType` accepts the declared type and `readForm` decodes `name=Acme` within `DEFAULT_MAX_BODY_BYTES`. The path is registered and the method matches, so the handler is invoked with the decoded form.
-4. The hierarchy page handler validates the form and calls `store.createClient`. That call is enqueued, so it runs alone against a draft of the committed state; the queue allocates the identifier `client-1`, validates the client through `src/model.ts`, and records both the client and its create event on the same draft.
+4. The registered `clientsNew.post` handler in `src/hierarchy-pages.ts` validates the submitted form and calls `store.createClient`. That call is enqueued, so it runs alone against a draft of the committed state; the queue allocates the identifier `client-1`, validates the client with `parseClient` from `src/model.ts`, and records both the client and its create event on the same draft.
 5. The store persists the draft: it writes a temporary file in the workspace directory, fsyncs it, closes it, atomically renames it over `workspace.json`, flushes the directory on Linux, and only then publishes the new committed state and releases the queue.
 6. The handler returns an internal redirect; `src/server.ts` writes it as `303` with `Location: /clients/client-1`.
 7. The follow-up `GET /clients/client-1` passes the same Host and origin checks, dispatches to the hierarchy detail GET route, which reads `store.snapshot()` (no queue, no I/O beyond the in-memory committed state), and answers `200` with HTML rendered in the shared layout from `src/html.ts` and `src/layout.ts`, containing `Acme`.
@@ -75,9 +75,9 @@ A fresh workspace is empty: `src/index.ts` opens a store with no clients, `regis
 A dependency is forbidden when **both** regexes of a rule match the edge. Each direct dependency is tested as an ordered pair of an importing file and an imported target.
 
 - `from` is tested against the repository-relative importing filename **including** `.ts` — for example `src/work.ts`.
-- `to` is tested against the resolved, extensionless repository path for a relative import (`./store.ts` becomes `src/store.ts`), or against the unchanged external package specifier for a bare import (`node:fs` stays `node:fs`, and subpaths are preserved exactly, e.g. `pdfjs-dist/legacy/build/pdf.mjs`).
+- `to` is tested against the resolved, extensionless repository path for a relative import — `./store.ts` imported from `src/work.ts` resolves to `src/store` — or against the unchanged external package specifier for a bare import (`node:fs` stays `node:fs`, and subpaths are preserved exactly, e.g. `pdfjs-dist/legacy/build/pdf.mjs`).
 
-So `src/work.ts` importing `./store.ts` is the edge `src/work.ts` → `src/store`, which no rule forbids, because only the storage, transcript-store, transcript-files, and workspace-lock modules are barred from UI and HTTP targets and `src/work.ts` is not one of them. `src/store.ts` importing `node:fs` is the edge `src/store.ts` → `node:fs`, which no rule forbids either: the filesystem-boundary rule exempts the store on its `from` side (`src/(?!(store|transcript-files|workspace-lock)[.]ts$)`), because owning direct filesystem access is exactly what the store is for, while every other module may still reach `node:fs` only if its `to` side fails to match `^(node:)?fs(/|$)`. A rule fires only when both of its regexes match, and the regexes are anchored, so a fragment that matches one side alone is not a violation.
+So `src/work.ts` importing `./store.ts` is the edge `src/work.ts` → `src/store`, which no rule forbids, because only the storage, transcript-store, transcript-files, and workspace-lock modules are barred from UI and HTTP targets and `src/work.ts` is not one of them. `src/store.ts` importing `node:fs` is the edge `src/store.ts` → `node:fs`, which no rule forbids either: the filesystem-boundary rule exempts the store on its `from` side (`src/(?!(store|transcript-files|workspace-lock)[.]ts$)`), because owning direct filesystem access is exactly what the store is for, while every other module may still reach `node:fs` only if its `to` side fails to match `^(node:)?fs(/|$)`. A rule fires only when both of its regexes match, so a fragment that matches one side alone is not a violation. Four of the five patterns are anchored with `^...$`; the exception is `model-leaf`'s `to` pattern `.+`, which is unanchored but still matches every target, so the leaf rule fires on every dependency of `src/model.ts`.
 
 Type-only dependencies count: `import type { Store } from "./store.ts"` is an edge like any other, and so are re-exports (`export type`, `export { ... } from`, `export * from`). The rules constrain what a module may depend on, not how it spells the dependency.
 
