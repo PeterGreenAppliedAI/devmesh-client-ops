@@ -1,0 +1,94 @@
+# Architecture
+
+## Description
+
+This document maps the source modules of the client operations service to their responsibilities and follows one client request from HTTP dispatch through durable storage to the rendered detail page. It is the entry point for anyone changing the code.
+
+**Maintenance.** Future factory jobs maintain the `Description` section: when a module's responsibility changes or a new module appears, the job that made the change updates the relevant role paragraph and the request trace. Only the spec writer changes the `Rules` section; no factory job may edit, add, reorder, or reword a rule object, and no job may add a second `rules` fence.
+
+### Startup and HTTP
+
+`src/index.ts` is the composition root and the only place the process wires the pieces together. It opens exactly one store on the chosen data directory, calls `registerRoutes(store)` to build the route table, and hands both the store and that route table to `startServer`. `startApplication` opens the store first and starts the listener second, so a failure at either step closes everything already opened and leaves no listener or descriptor behind; normal shutdown closes the listener and then the store.
+
+`src/server.ts` owns the listener and the whole request lifecycle. It binds the listener to an accepted loopback authority at the bound port. Before any route is looked up it applies its request checks: the single `Host` header must parse into one of the accepted loopback authorities, a supplied `Origin` must equal that authority's HTTP origin exactly (so a mixed `localhost`/`127.0.0.1` pair is refused), forwarded host and protocol headers are ignored, only `GET` and `POST` are allowed (`405` otherwise), and a `POST` without `Origin` is refused (`403`). It then selects the registered route with `dispatch(routes, path, method)`, and only after matching does it read the body: url-encoded forms go through the bounded `readForm` under `DEFAULT_MAX_BODY_BYTES` after `isFormContentType` accepts the declared type (`415` otherwise), while a route that opted into `bodyPolicy: "Multipart"` gets the bounded multipart reader and `decodeMultipart`. Bodies are refused from the declared length headers before any byte is buffered and are bounded again while arriving. An unregistered path or a wrong method is remembered during body checks and answered only after them (`404`/`405`); only when the body guards pass is the matched route's handler invoked with method, path, canonical origin, decoded form, and any decoded file. Response writing is centralised in `send`/`sendRouteResult`, which honour an already-settled request or a socket that another path owns. The two built-in routes are `appRoutes`: the home route renders the dashboard from `store.snapshot()` with the injected clock, and the health route renders `health().status` inside the shared page shell.
+
+### Pages and HTML
+
+`src/html.ts` holds the shared HTML helpers: escaping, the document shell, and the small composition primitives every page uses, so no page hand-assembles markup.
+
+`src/layout.ts` owns navigation: it builds the shared layout around page bodies and distinguishes path-based navigation (which section a request path belongs to) from snapshot-based navigation (which entities the current store snapshot can link to), so a page never guesses a link target that may not exist.
+
+`src/dashboard.ts` selects which entities and summaries the dashboard shows from a snapshot and renders them, and it is the only module that decides that selection.
+
+`src/hierarchy-pages.ts` maps clients, engagements, and teams (the hierarchy records) to their list, new, and detail pages and to the create and update actions, including the internal redirect a successful POST hands back to the server.
+
+`src/work-pages.ts` maps work items to their pages and to work creation and update actions. `src/meeting-pages.ts` maps meeting records to their pages and actions. `src/archive-pages.ts` maps archived and restore actions to the pages that offer them. `src/kanban-pages.ts` maps board rendering and the movement actions to the kanban record, so a movement posted from a page goes through the shared movement checks rather than page-local logic.
+
+### Records, work, and kanban
+
+`src/model.ts` defines the records, their invariants and validation, and the shared error types the pages and store raise and catch.
+
+`src/work.ts` is the work API surface: it re-exports the work-record types and operations so callers depend on the work module rather than reaching into storage.
+
+`src/kanban.ts` owns scoped board selection (which items belong to a board for a scope) and the shared movement checks that both direct and inherited moves must pass.
+
+`src/archive.ts` owns archive state and distinguishes direct archive state recorded on an entity from inherited archive state that follows from an archived parent.
+
+`src/activity.ts` owns the journal: it validates journal entries, applies retention to the journal it keeps, and derives recent activity for the dashboard.
+
+### Storage
+
+`src/store.ts` owns the committed state and the snapshots handed to pages, a serialized queue through which every mutation runs, and the on-disk `workspace.json` contents. Every mutation is queued, applied to a draft copy of the state, validated, and only then made durable: written to a temporary file, fsynced, closed, atomically renamed over `workspace.json`, with the directory flushed on Linux, and only after that is the new committed state published to readers.
+
+`src/workspace-lock.ts` establishes canonical-directory ownership with a Linux abstract Unix-domain socket, so two processes cannot own the same workspace and locks do not survive as stale files after a crash.
+
+`src/transcript-files.ts` stores immutable originals under content-addressed SHA-256 names and verifies the bytes it wrote before reporting an original as published.
+
+### Transcript submission and extraction
+
+`src/transcript-import-pages.ts` renders the submission forms and the submission pages that report import outcomes. `src/transcript-multipart.ts` decodes the bounded form fields and the single file of a multipart submission, refusing anything over the inclusive whole-body limit and returning prototype-less fields plus the file only after decoding succeeded. `src/transcript-import.ts` validates the shape of a submission and hands a well-formed one to the service.
+
+`src/transcript.ts` covers the submission kinds themselves: pasted text, UTF-8 TXT and Markdown files, canonical transcript identity, and the passages a transcript is split into.
+
+`src/docx-zip.ts` performs the ZIP preflight on a DOCX container before any parser sees it. `src/transcript-docx.ts` extracts transcript text from DOCX through Mammoth. `src/transcript-pdf.ts` extracts transcript text from PDF through PDF.js (`pdfjs-dist/legacy/build/pdf.mjs`).
+
+### Transcript persistence and reading
+
+`src/transcript-store.ts` coordinates those extractors and engagement-scoped deduplication through the open store's queue, so an import is one queued mutation: it publishes and verifies the immutable original first and only then commits the metadata that references it, which is why no committed record can point at bytes that failed verification.
+
+`src/transcript-source-pages.ts` serves the reading side: source views, passage views, and original-byte downloads, resolving a source through the store and streaming the verified original.
+
+### Worked trace: `POST /clients/new` in a fresh workspace
+
+A fresh workspace is empty: `src/index.ts` opens a store with no clients, `registerRoutes(store)` builds the route table including the hierarchy POST route for `/clients/new`, and `startServer` binds the loopback listener.
+
+1. The client sends `POST /clients/new` with `Host: 127.0.0.1:<port>` (an accepted loopback authority), a matching `Origin: http://127.0.0.1:<port>`, `Content-Type: application/x-www-form-urlencoded`, and body `name=Acme`.
+2. `src/server.ts` reads the single `Host` header, parses it, and finds it among the accepted loopback authorities; the supplied `Origin` equals that entry's origin, so neither `403` applies. `POST` is allowed and `Origin` is present, so the method and origin checks pass.
+3. `dispatch(routes, path, method)` selects the registered hierarchy POST route for `/clients/new`. It is not a multipart route, so `isFormContentType` accepts the declared type and `readForm` decodes `name=Acme` within `DEFAULT_MAX_BODY_BYTES`. The path is registered and the method matches, so the handler is invoked with the decoded form.
+4. The hierarchy page handler validates the form and calls `store.createClient`. That call is enqueued, so it runs alone against a draft of the committed state; the queue allocates the identifier `client-1`, validates the client through `src/model.ts`, and records both the client and its create event on the same draft.
+5. The store persists the draft: it writes a temporary file in the workspace directory, fsyncs it, closes it, atomically renames it over `workspace.json`, flushes the directory on Linux, and only then publishes the new committed state and releases the queue.
+6. The handler returns an internal redirect; `src/server.ts` writes it as `303` with `Location: /clients/client-1`.
+7. The follow-up `GET /clients/client-1` passes the same Host and origin checks, dispatches to the hierarchy detail GET route, which reads `store.snapshot()` (no queue, no I/O beyond the in-memory committed state), and answers `200` with HTML rendered in the shared layout from `src/html.ts` and `src/layout.ts`, containing `Acme`.
+
+## Rules
+
+A dependency is forbidden when **both** regexes of a rule match the edge. Each direct dependency is tested as an ordered pair of an importing file and an imported target.
+
+- `from` is tested against the repository-relative importing filename **including** `.ts` — for example `src/work.ts`.
+- `to` is tested against the resolved, extensionless repository path for a relative import (`./store.ts` becomes `src/store.ts`), or against the unchanged external package specifier for a bare import (`node:fs` stays `node:fs`, and subpaths are preserved exactly, e.g. `pdfjs-dist/legacy/build/pdf.mjs`).
+
+So `src/work.ts` importing `./store.ts` is the edge `src/work.ts` → `src/store`, which no rule forbids, because only the storage, transcript-store, transcript-files, and workspace-lock modules are barred from UI and HTTP targets and `src/work.ts` is not one of them. `src/store.ts` importing `node:fs` is the edge `src/store.ts` → `node:fs`, which no rule forbids either: the filesystem-boundary rule exempts the store on its `from` side (`src/(?!(store|transcript-files|workspace-lock)[.]ts$)`), because owning direct filesystem access is exactly what the store is for, while every other module may still reach `node:fs` only if its `to` side fails to match `^(node:)?fs(/|$)`. A rule fires only when both of its regexes match, and the regexes are anchored, so a fragment that matches one side alone is not a violation.
+
+Type-only dependencies count: `import type { Store } from "./store.ts"` is an edge like any other, and so are re-exports (`export type`, `export { ... } from`, `export * from`). The rules constrain what a module may depend on, not how it spells the dependency.
+
+The rules are copied unchanged from the specification:
+
+```rules
+[
+  {"name":"model-leaf","from":"^src/model[.]ts$","to":".+","reason":"Shared record definitions and validators stand alone."},
+  {"name":"storage-independent-of-ui","from":"^src/(store|transcript-store|transcript-files|workspace-lock)[.]ts$","to":"^src/([^/]+-pages|dashboard|html|layout|server|index)$","reason":"Persistence and workspace ownership are usable independently of pages, HTTP, and application startup."},
+  {"name":"filesystem-boundary","from":"^src/(?!(store|transcript-files|workspace-lock)[.]ts$).+[.]ts$","to":"^(node:)?fs(/|$)","reason":"The workspace store, original-file store, and workspace lock own direct filesystem access."},
+  {"name":"docx-parser-boundary","from":"^src/(?!transcript-docx[.]ts$).+[.]ts$","to":"^mammoth(/|$)","reason":"The DOCX adapter owns the dependency on Mammoth."},
+  {"name":"pdf-parser-boundary","from":"^src/(?!transcript-pdf[.]ts$).+[.]ts$","to":"^pdfjs-dist(/|$)","reason":"The PDF adapter owns the dependency on PDF.js."}
+]
+```
