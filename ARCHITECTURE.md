@@ -8,17 +8,17 @@ This document maps the source modules of the client operations service to their 
 
 ### Startup and HTTP
 
-`src/index.ts` is the composition root and the only place the process wires the pieces together. It opens exactly one store on the chosen data directory, calls `registerRoutes(store)` to build the route table, and hands both the store and that route table to `startServer`. `startApplication` opens the store first and starts the listener second, so a failure at either step closes everything already opened and leaves no listener or descriptor behind; normal shutdown closes the listener and then the store.
+`src/index.ts` owns the CLI and application lifecycle, and is the only place the process wires the pieces together. It opens exactly one store on the chosen data directory, calls `registerRoutes(store)` to build the route table, and hands both the store and that route table to `startServer`. `startApplication` opens the store first and starts the listener second, so a failure at either step closes everything already opened and leaves no listener or descriptor behind; normal shutdown closes the listener and then the store.
 
 `src/server.ts` owns the listener and the whole request lifecycle. It binds the listener to an accepted loopback authority at the bound port. Before any route is looked up it applies its request checks: the single `Host` header must parse into one of the accepted loopback authorities, a supplied `Origin` must equal that authority's HTTP origin exactly (so a mixed `localhost`/`127.0.0.1` pair is refused), forwarded host and protocol headers are ignored, only `GET` and `POST` are allowed (`405` otherwise), and a `POST` without `Origin` is refused (`403`). It then selects the registered route with `dispatch(routes, path, method)`, and only after matching does it read the body: url-encoded forms go through the bounded `readForm` under `DEFAULT_MAX_BODY_BYTES` after `isFormContentType` accepts the declared type (`415` otherwise), while a route that opted into `bodyPolicy: "Multipart"` gets the bounded multipart reader and `decodeMultipart`. Bodies are refused from the declared length headers before any byte is buffered and are bounded again while arriving. An unregistered path or a wrong method is remembered during body checks and answered only after them (`404`/`405`); only when the body guards pass is the matched route's handler invoked with method, path, canonical origin, decoded form, and any decoded file. Response writing is centralised in `send`/`sendRouteResult`, which honour an already-settled request or a socket that another path owns. The two built-in routes are `appRoutes`: the home route renders the dashboard from `store.snapshot()` with the injected clock, and the health route renders `health().status` inside the shared page shell.
 
 ### Pages and HTML
 
-`src/html.ts` holds the shared HTML helpers: escaping, the document shell and form helpers, the form-error rendering, the internal redirect type, and the small composition primitives every page uses, so no page hand-assembles markup or invents its own redirect.
+`src/html.ts` supplies escaping, the document shell and form helpers, form errors, the internal redirect type, and the small composition primitives every page uses, so no page hand-assembles markup or invents its own redirect.
 
 `src/layout.ts` owns navigation and ancestry: it builds the shared layout around page bodies and distinguishes path-based navigation (which section a request path belongs to) from snapshot-based navigation (which entities the current store snapshot can link to), so a page never guesses a link target that may not exist, and it derives the ancestry breadcrumb from the request path together with the store snapshot.
 
-`src/dashboard.ts` selects which entities and summaries the dashboard shows from a snapshot and renders them, and it is the only module that decides that selection.
+`src/dashboard.ts` selects and renders the home dashboard, choosing which entities and summaries it shows from a snapshot, and it is the only module that decides that selection.
 
 `src/hierarchy-pages.ts` owns the hierarchy route family: clients, engagements, and projects (the hierarchy records) get their list, new, and detail pages plus their create and update actions, and each successful POST hands an internal redirect back to the server. The registered clients create route is `clientsNew.post`, which validates the submitted form and calls `store.createClient`.
 
@@ -26,7 +26,7 @@ This document maps the source modules of the client operations service to their 
 
 ### Records, work, and kanban
 
-`src/model.ts` defines the records, their invariants and validation, and the shared error types the pages and store raise and catch.
+`src/model.ts` defines the record types, their invariants and validation, and the shared errors the pages and store raise and catch.
 
 `src/work.ts` is the work API surface: it re-exports the work-related model and store APIs — the work-record types and the operations that act on them — so callers depend on the work module rather than reaching into storage.
 
@@ -34,19 +34,19 @@ This document maps the source modules of the client operations service to their 
 
 `src/archive.ts` owns archive state and distinguishes direct archive state recorded on an entity from inherited archive state that follows from an archived parent.
 
-`src/activity.ts` owns the journal: it validates journal entries, applies retention to the journal it keeps, and derives recent activity for the dashboard.
+`src/activity.ts` owns the journal: it handles journal validation, retention of the journal it keeps, and recent-activity selection for the dashboard.
 
 ### Storage
 
 `src/store.ts` owns the committed state and the snapshots handed to pages, a serialized queue through which every mutation runs, and the on-disk `workspace.json` contents. `workspace.json` persists exactly four categories: the records themselves (`clients`, `engagements`, `projects`, `tasks`, `items`, `meetings`), the counters (`nextIds`, `nextActivityId`), the transcript metadata (`transcripts`) that points at already-published originals, and the activity journal (`activity`). The immutable original bytes themselves are not in `workspace.json`; they live in `originals/`, the sibling directory in the owned data directory that holds the immutable bytes under their SHA-256 names. Every mutation is queued, applied to a draft copy of the state, validated, and only then made durable: written to a temporary file, fsynced, closed, atomically renamed over `workspace.json`, with the directory flushed on Linux, and only after that is the new committed state published to readers.
 
-`src/workspace-lock.ts` establishes canonical-directory ownership with a Linux abstract Unix-domain socket, so two processes cannot own the same workspace and locks do not survive as stale files after a crash.
+`src/workspace-lock.ts` gives one writer ownership of the canonical workspace directory using a Linux abstract Unix-domain socket, so two processes cannot own the same workspace and locks do not survive as stale files after a crash.
 
 `src/transcript-files.ts` owns the immutable originals: it stores them under content-addressed SHA-256 names in `originals/` (the location of the immutable bytes, beside `workspace.json` in the owned data directory) and verifies the bytes it wrote before reporting an original as published.
 
 ### Transcript submission and extraction
 
-`src/transcript-import-pages.ts` renders the submission forms and the submission pages that report import outcomes. `src/transcript-multipart.ts` decodes the bounded form fields and the single file of a multipart submission, refusing anything over the inclusive whole-body limit and returning prototype-less fields plus the file only after decoding succeeded. `src/transcript-import.ts` validates the shape of a submission and hands a well-formed one to the service.
+`src/transcript-import-pages.ts` serves import forms and handles submissions, rendering the submission pages that report import outcomes. `src/transcript-multipart.ts` decodes the bounded form fields and the single file of a multipart submission, refusing anything over the inclusive whole-body limit and returning prototype-less fields plus the file only after decoding succeeded. `src/transcript-import.ts` validates the shape of a submission and hands a well-formed one to the service.
 
 `src/transcript.ts` covers the submission kinds themselves: pasted text, UTF-8 TXT and Markdown files, canonical transcript identity, and the passages a transcript is split into.
 
@@ -54,9 +54,9 @@ This document maps the source modules of the client operations service to their 
 
 ### Transcript persistence and reading
 
-`src/transcript-store.ts` coordinates those extractors and engagement-scoped deduplication through the open store's queue, so an import is one queued mutation: it publishes and verifies the immutable original first and only then commits the metadata that references it, which is why no committed record can point at bytes that failed verification.
+`src/transcript-store.ts` coordinates extraction, engagement-scoped deduplication, original-file publication, and metadata commits through the open workspace store's queue, so an import is one queued mutation: it publishes and verifies the immutable original first and only then commits the metadata that references it, which is why no committed record can point at bytes that failed verification.
 
-`src/transcript-source-pages.ts` serves the reading side: source views, passage views, and original-byte downloads, resolving a source through the store and streaming the verified original.
+`src/transcript-source-pages.ts` serves the reading side — source views, passages, and original-byte downloads — resolving a source through the store and streaming the verified original.
 
 ### Worked trace: `POST /clients/new` in a fresh workspace
 
