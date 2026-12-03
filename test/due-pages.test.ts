@@ -20,7 +20,7 @@ import { registerRoutes } from "../src/index.ts";
 import { escapeHtml } from "../src/html.ts";
 import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { unescapeHtml } from "./fixtures/transcript-http.ts";
+import { unescapeHtml, parseForm } from "./fixtures/transcript-http.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -39,7 +39,11 @@ interface Reply {
   readonly body: string;
 }
 
-/** Send one request over loopback HTTP with the canonical Host header. */
+/**
+ * Send one request over loopback HTTP with the canonical Host header. A GET
+ * target is used exactly as given (a submitted filter carries its own query);
+ * a POST sends the url-encoded form the page rendered.
+ */
 function send(
   base: string,
   options: { method?: string; path?: string; form?: Record<string, string> } = {},
@@ -161,41 +165,35 @@ function allNavs(body: string): { href: string; label: string; current: boolean 
   );
 }
 
-interface ParsedForm {
-  readonly action: string;
-  readonly controls: Map<string, string>;
-  readonly options: ReadonlyMap<string, readonly { value: string; label: string }[]>;
+/** The visible labels a rendered filter select offers, in order. */
+function optionLabels(document: string, name: string): string[] {
+  const select = new RegExp(`<select[^>]*name="${name}"[^>]*>([\\s\\S]*?)</select>`).exec(document);
+  assert.ok(select !== null, `the page renders the ${name} select`);
+  return [...select[1].matchAll(/<option value="([^"]*)"[^>]*>([\s\S]*?)<\/option>/g)].map((match) =>
+    unescapeHtml(match[2]),
+  );
 }
 
-/** A rendered GET form: its action, its control names and offered options. */
-function parseForm(document: string): ParsedForm {
-  const form = /<form[^>]*>([\s\S]*?)<\/form>/.exec(document);
-  assert.ok(form !== null, "the page has a form");
-  const action = /<form[^>]*\saction="([^"]*)"/.exec(form[0]);
-  assert.ok(action !== null, "the form has an action");
-  const controls = new Map<string, string>();
-  const offered = new Map<string, readonly { value: string; label: string }[]>();
-  for (const match of form[1].matchAll(/<select[^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
-    const options = [...match[2].matchAll(/<option value="([^"]*)"([^>]*)>([\s\S]*?)<\/option>/g)].map((o) => ({
-      value: unescapeHtml(o[1]),
-      label: unescapeHtml(o[3]),
-      selected: o[2].includes("selected"),
-    }));
-    offered.set(unescapeHtml(match[1]), options);
-    const chosen = options.find((o) => o.selected) ?? options[0];
-    controls.set(unescapeHtml(match[1]), chosen === undefined ? "" : chosen.value);
-  }
-  return { action: unescapeHtml(action[1]), controls, options: offered };
-}
-
-/** Submit the rendered filter form as a browser would: a GET to its action. */
+/**
+ * Submit the rendered filter form as a browser would: a GET to the form's own
+ * action, carrying each supplied control under its rendered name. The form is
+ * read by the repository's fixture parser, so a missing control, a value the
+ * select does not offer or an unexpected action fails the test rather than a
+ * hand-built query.
+ */
 function submitFilter(base: string, document: string, values: Record<string, string>): Promise<Reply> {
   const form = parseForm(document);
+  assert.equal(form.method, "get", "the filter form is a GET form");
   const query = new URLSearchParams();
   for (const [name, value] of Object.entries(values)) {
-    const options = form.options.get(name);
-    assert.ok(options !== undefined, `the form has the ${name} select`);
-    assert.ok(options.some((o) => o.value === value), `the ${name} select offers ${JSON.stringify(value)}`);
+    const control = form.controls.get(name);
+    assert.ok(control !== undefined, `the form has the ${name} control`);
+    assert.ok(control.enabled, `the ${name} control is usable`);
+    assert.equal(control.type, "select", `the ${name} control is a select`);
+    assert.ok(
+      (form.options.get(name) ?? []).includes(value),
+      `the ${name} select offers ${JSON.stringify(value)}`,
+    );
     query.set(name, value);
   }
   return send(base, { path: `${form.action}?${query.toString()}` });
@@ -366,19 +364,30 @@ describe("due: filters through the rendered form", () => {
       await seedFixture(app.store);
       const full = (await send(app.origin, { path: "/due" })).body;
       const form = parseForm(full);
+      assert.equal(form.method, "get", "the filter form is a GET form");
       assert.equal(form.action, "/due");
+      // The control names, offered values and the current selection all come
+      // from the fixture parser; only the visible option labels are asserted
+      // here, because they are what the consultant actually reads.
       const ownerOptions = form.options.get("owner") ?? [];
       const clientOptions = form.options.get("client") ?? [];
-      const owners = ownerOptions.map((o) => o.value);
-      assert.equal(owners.filter((value) => value === OWNER).length, 1, "one R option");
-      assert.equal(owners[0], "", "All owners comes first");
-      assert.deepEqual(clientOptions.map((o) => o.value), ["", "client-1", "client-2"], "active clients by stored id");
-      assert.deepEqual(clientOptions.slice(1).map((o) => o.label), ["Acme & Co", "Beta"]);
+      assert.deepEqual([...form.selects].sort(), ["client", "owner"], "both filter selects are named");
+      assert.equal(form.controls.get("owner")?.value, "", "no owner is selected at first");
+      assert.equal(form.controls.get("client")?.value, "", "no client is selected at first");
+      assert.equal(ownerOptions.filter((value) => value === OWNER).length, 1, "one R option");
+      assert.equal(ownerOptions[0], "", "All owners comes first");
+      assert.deepEqual(clientOptions, ["", "client-1", "client-2"], "active clients by stored id");
+      assert.deepEqual(optionLabels(full, "client"), [
+        "All clients",
+        "Acme & Co",
+        "Beta",
+      ], "clients are offered by name");
+      assert.deepEqual(optionLabels(full, "owner"), ["All owners", "R&D + Ops", "Sam"], "owners by stored string");
 
       const special = await submitFilter(app.origin, full, { owner: OWNER });
       assert.equal(special.status, 200, special.body);
       assert.deepEqual(groupsOf(special.body), { overdue: [10], dueSoon: [4, 1] });
-      assert.equal(parseForm(special.body).controls.get("owner"), OWNER, "the owner stays selected");
+      assert.equal(parseForm(special.body).controls.get("owner")?.value, OWNER, "the owner stays selected");
 
       const clientA = await submitFilter(app.origin, full, { client: "client-1" });
       assert.deepEqual(groupsOf(clientA.body), { overdue: [10], dueSoon: [3, 1] });
@@ -386,8 +395,8 @@ describe("due: filters through the rendered form", () => {
       const both = await submitFilter(app.origin, full, { owner: OWNER, client: "client-1" });
       assert.deepEqual(groupsOf(both.body), { overdue: [10], dueSoon: [1] });
       const bothForm = parseForm(both.body);
-      assert.equal(bothForm.controls.get("owner"), OWNER);
-      assert.equal(bothForm.controls.get("client"), "client-1");
+      assert.equal(bothForm.controls.get("owner")?.value, OWNER);
+      assert.equal(bothForm.controls.get("client")?.value, "client-1");
 
       const empty = await submitFilter(app.origin, full, { owner: "Sam", client: "client-1" });
       assert.equal(empty.status, 200, empty.body);
@@ -676,7 +685,7 @@ describe("due: the query boundary and request shape", () => {
       const doubled = await send(app.origin, { path: "/due??owner=missing" });
       assert.equal(doubled.status, 200, doubled.body);
       assert.deepEqual(groupsOf(doubled.body), { overdue: [13, 10, 2], dueSoon: [3, 4, 1] });
-      assert.equal(parseForm(doubled.body).controls.get("owner"), "", "no owner is selected");
+      assert.equal(parseForm(doubled.body).controls.get("owner")?.value, "", "no owner is selected");
     } finally {
       await app.close();
     }

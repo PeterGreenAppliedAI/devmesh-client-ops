@@ -13,7 +13,6 @@
  * All restores the full list, and the controls stay usable when a filter
  * matches nothing. The page offers no write action.
  */
-import { isEffectivelyArchived } from "./archive.ts";
 import {
   addCalendarDays,
   DUE_SOON_DAYS,
@@ -21,6 +20,7 @@ import {
   selectDueTasks,
 } from "./dashboard.ts";
 import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { layoutContextFor, type LayoutClient } from "./layout.ts";
 import type { Snapshot, Task } from "./store.ts";
 import { link, showValue } from "./work-pages.ts";
 
@@ -160,14 +160,11 @@ function option(value: string, label: string, selectedValue: string): string {
  * submit, no script, and both selects offering All first.
  */
 function renderFilterForm(
-  snapshot: Snapshot,
+  clients: readonly LayoutClient[],
   ownerOptions: readonly string[],
   owner: string,
   clientId: string,
 ): string {
-  const clients = snapshot.clients.filter(
-    (client) => !isEffectivelyArchived(snapshot, client),
-  );
   return [
     `<form method="get" action="/due" class="due-filter">`,
     `<h2>Filter</h2>`,
@@ -210,6 +207,10 @@ export function renderDuePage(
   query?: URLSearchParams,
 ): Page {
   const today = localCalendarToday(now);
+  // Due is a global page, so its layout context is the global `/due` one: the
+  // active clients the shared navigation lists are exactly the clients the
+  // filter offers, built once for the whole response.
+  const layout = layoutContextFor("/due", snapshot);
   const lastDueSoon = addCalendarDays(today, DUE_SOON_DAYS);
   const owner = query?.get("owner") ?? "";
   const clientId = query?.get("client") ?? "";
@@ -220,7 +221,7 @@ export function renderDuePage(
       : selectDueTasks(snapshot, today, { owner, clientId });
   const body = [
     `<p>Tasks needing attention as of ${escapeHtml(today)}.</p>`,
-    renderFilterForm(snapshot, ownerOptionsOf(unfiltered), owner, clientId),
+    renderFilterForm(layout.clients, ownerOptionsOf(unfiltered), owner, clientId),
     renderGroup(
       "Overdue",
       `Before ${today}`,
@@ -236,5 +237,5 @@ export function renderDuePage(
       "No tasks are due in this range for this filter.",
     ),
   ].join("\n");
-  return renderPage("Due", body);
+  return renderPage("Due", body, layout);
 }

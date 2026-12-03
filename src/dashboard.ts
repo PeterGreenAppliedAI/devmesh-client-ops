@@ -292,9 +292,10 @@ export function selectDashboard(
   snapshot: Snapshot,
   referenceDate: string,
 ): Dashboard {
-  if (!isCalendarDate(referenceDate)) {
-    throw new Error(`reference date must be a YYYY-MM-DD calendar date, got ${JSON.stringify(referenceDate)}`);
-  }
+  // The date sections are exactly the unfiltered Due selection, so the home
+  // counts and the Due page can never disagree about what needs attention. The
+  // selector validates the reference day itself, once, for both callers.
+  const due = selectDueTasks(snapshot, referenceDate);
   const state: ArchiveState = snapshot;
   const clients = byId(snapshot.clients);
   const engagements = byId(snapshot.engagements);
@@ -381,9 +382,6 @@ export function selectDashboard(
   };
 
   const visibleTasks = snapshot.tasks.filter((task) => !isEffectivelyArchived(state, task));
-  // The date sections are exactly the unfiltered Due selection, so the home
-  // counts and the Due page can never disagree about what needs attention.
-  const due = selectDueTasks(snapshot, referenceDate);
   const overdueTasks = due.overdue;
   const dueSoonTasks = due.dueSoon;
 
