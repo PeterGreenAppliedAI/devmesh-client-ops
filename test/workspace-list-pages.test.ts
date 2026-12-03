@@ -25,7 +25,7 @@ import {
   type Routes,
   type StartedServer,
 } from "../src/server.ts";
-import { renderWorkspaceListPage, visibleInWorkspace } from "../src/workspace-list-pages.ts";
+import { renderWorkspaceListPage } from "../src/workspace-list-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { escapeHtml } from "../src/html.ts";
 import { unescapeHtml } from "./fixtures/transcript-http.ts";
@@ -399,7 +399,7 @@ describe("workspace lists: the table, its rows and their links", () => {
         ["Draft <v2>", "Later"],
       );
       const draft = taskRows[0];
-      assert.deepEqual(textsOf(draft), ["Draft <v2>", "In progress", "Sam", "Tue 29 Feb 2028Due soon", "A & B"]);
+      assert.deepEqual(textsOf(draft), ["Draft <v2>", "In progress", "Sam", "Tue 29 Feb 2028 Due soon", "A & B"]);
       assert.match(draft[3], /<time datetime="2028-02-29">Tue 29 Feb 2028<\/time>/);
       assert.deepEqual(badgesOf(draft[1]), [{ label: "In progress", tone: "info" }]);
       assert.deepEqual(badgesOf(draft[3]), [{ label: "Due soon", tone: "warning" }]);
@@ -774,12 +774,16 @@ describe("workspace lists: ordering and headers", () => {
       for (const family of ["tasks", "items", "meetings"] as const) {
         const reply = await send(app.origin, { path: `/${family}` });
         assert.equal(reply.status, 200);
+        const created = family === "tasks" ? taskIds : family === "items" ? itemIds : meetingIds;
+        // Meetings order latest date first, so reversed creation order; tasks keep
+        // creation order (each due the day of its index) and items are
+        // title-ascending in creation order.
+        const expected = family === "meetings" ? created.slice().reverse() : created.slice();
         const hrefs = rowHrefs(mainOf(reply.body), family);
-        assert.equal(hrefs.length, 25, `${family} renders every visible record once`);
         assert.deepEqual(
-          new Set(hrefs),
-          new Set([...taskIds, ...itemIds, ...meetingIds].filter((id) => id.startsWith(family === "tasks" ? "task" : family === "items" ? "item" : "meeting")).map((id) => `/${family}/${id}`)),
-          `${family} renders all 25 ids exactly once`,
+          hrefs,
+          expected.map((id) => `/${family}/${encodeURIComponent(id)}`),
+          `${family} renders all 25 ids exactly once, in selector order`,
         );
       }
     } finally {
@@ -996,72 +1000,6 @@ describe("workspace lists: the scroll region", () => {
       assert.ok(reply.body.includes(".table-scroll{max-width:100%;overflow-x:auto"), "the region scrolls itself");
       assert.ok(reply.body.includes(".table-scroll:focus-visible"), "the region shows visible focus");
       assert.ok(!reply.body.includes("body{overflow-x"), "the page itself never scrolls sideways");
-    } finally {
-      await app.close();
-    }
-  });
-});
-
-// ---------------------------------------------------------------------------
-// The shared visibility helper
-// ---------------------------------------------------------------------------
-
-describe("workspace lists: the visibility helper", () => {
-  it("answers the same visibility question the lists select by", async () => {
-    const app = await running(undefined, { fixedClock: true });
-    try {
-      const a = await seedClient(app.store, "Visible");
-      const project = await app.store.createProject({ engagementId: a.engagementId, name: "Parent" });
-      const task = await app.store.createTask({
-        clientId: a.clientId,
-        engagementId: a.engagementId,
-        projectId: project.id,
-        title: "Child",
-        dueDate: "2028-03-01",
-      });
-      const meeting = await app.store.createMeeting({
-        clientId: a.clientId,
-        engagementId: a.engagementId,
-        projectId: project.id,
-        title: "Child meeting",
-        date: "2028-03-01",
-      });
-      const free = await app.store.createTask({
-        clientId: a.clientId,
-        engagementId: a.engagementId,
-        title: "Free",
-        dueDate: "2028-03-02",
-      });
-      const before = app.store.snapshot();
-      assert.equal(visibleInWorkspace(before, task), true, "an unarchived child is visible");
-      assert.equal(visibleInWorkspace(before, meeting), true, "a meeting inherits its parents' visibility");
-      assert.equal(visibleInWorkspace(before, free), true);
-
-      await app.store.setArchived("project", project.id, true);
-      const after = app.store.snapshot();
-      assert.equal(visibleInWorkspace(after, task), false, "an archived ancestor hides the task");
-      assert.equal(visibleInWorkspace(after, meeting), false, "an archived ancestor hides the meeting");
-      assert.equal(visibleInWorkspace(after, free), true, "a projectless sibling stays visible");
-
-      // The helper agrees with the selected rows on every family.
-      for (const family of ["tasks", "items", "meetings"] as const) {
-        const reply = await send(app.origin, { path: `/${family}` });
-        const visible = after[family].filter((record) => visibleInWorkspace(after, record));
-        const shown =
-          visible.length === 0
-            ? new Set<string>()
-            : new Set(rowHrefs(mainOf(reply.body), family));
-        if (visible.length === 0) {
-          assert.ok(mainOf(reply.body).includes("No "), `${family} holds no visible record and says so`);
-        }
-        for (const record of after[family]) {
-          assert.equal(
-            shown.has(`/${family}/${record.id}`),
-            visibleInWorkspace(after, record),
-            `${family}/${record.id} is listed exactly when it is visible`,
-          );
-        }
-      }
     } finally {
       await app.close();
     }

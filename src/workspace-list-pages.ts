@@ -15,7 +15,6 @@
  * record's detail page and its client to the client's own page; every stored
  * value is escaped and each raw id is encoded once as one URL segment.
  */
-import { isEffectivelyArchived, type ArchiveRecord, type ArchiveState } from "./archive.ts";
 import { createStartHref, type CreateStartFamily } from "./create-start-pages.ts";
 import { escapeHtml, renderPage, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
@@ -42,8 +41,6 @@ interface FamilySpec {
   readonly dateHeading: string;
   /** True when the family's dated ordering is the default and sorts descending. */
   readonly dateSortDescending: boolean;
-  /** The ordering shown when the caller asks for nothing or for no usable sort. */
-  readonly defaultSort: WorkspaceSort;
 }
 
 /** The fixed family table: one row per served list. */
@@ -56,7 +53,6 @@ const FAMILIES: Readonly<Record<WorkspaceListFamily, FamilySpec>> = Object.freez
     empty: "No tasks in this workspace yet.",
     dateHeading: "Due date",
     dateSortDescending: false,
-    defaultSort: "date",
   },
   items: {
     path: "/items",
@@ -66,7 +62,6 @@ const FAMILIES: Readonly<Record<WorkspaceListFamily, FamilySpec>> = Object.freez
     empty: "No work items in this workspace yet.",
     dateHeading: "Due date",
     dateSortDescending: false,
-    defaultSort: "title",
   },
   meetings: {
     path: "/meetings",
@@ -76,26 +71,43 @@ const FAMILIES: Readonly<Record<WorkspaceListFamily, FamilySpec>> = Object.freez
     empty: "No meetings in this workspace yet.",
     dateHeading: "Meeting date",
     dateSortDescending: true,
-    defaultSort: "date",
   },
 });
 
-/**
- * The ordering the selector will actually use for a requested sort: Title and
- * Client always apply, a date sort applies to the dated families only, and
- * anything else falls back to the family's own default. The list's headers mark
- * this ordering, so the marked header and the row order never disagree.
- */
-function effectiveSort(family: WorkspaceListFamily, sort: string | undefined): WorkspaceSort {
-  if (sort === "title" || sort === "client") return sort;
-  if (sort === "date" && family !== "items") return sort;
-  return FAMILIES[family].defaultSort;
+/** One ordering a family's table actually offers: its key and its direction. */
+interface SortLink {
+  readonly sort: WorkspaceSort;
+  readonly ascending: boolean;
 }
 
-/** A column heading that is also a sort link, escaped. */
-function sortableHeader(label: string, sort: WorkspaceSort, active: boolean, ascending: boolean): string {
-  const arrow = active ? (ascending ? ' aria-sort="ascending"' : ' aria-sort="descending"') : "";
-  return `<th scope="col"${arrow}>${link(`?sort=${sort}`, label)}</th>`;
+/**
+ * The sort links one family's table renders, in column order: Title and Client
+ * always, plus the date column for the two families that have one.
+ */
+function sortLinks(family: WorkspaceListFamily): SortLink[] {
+  const links: SortLink[] = [{ sort: "title", ascending: true }];
+  if (family !== "items") links.push({ sort: "date", ascending: !FAMILIES[family].dateSortDescending });
+  links.push({ sort: "client", ascending: true });
+  return links;
+}
+
+/**
+ * The header the table marks as sorted: the rendered sort link whose key the
+ * caller asked for, else the family's sortable date header when it renders one,
+ * else Title. Reading the links the table itself emits, and falling back in the
+ * same order `selectWorkspaceRecords` falls back, keeps the marked header and
+ * the row order from ever disagreeing without a second resolver.
+ */
+function activeSort(family: WorkspaceListFamily, requested: string | undefined): SortLink {
+  const links = sortLinks(family);
+  return links.find((one) => one.sort === requested) ?? links.find((one) => one.sort === "date") ?? links[0];
+}
+
+/** A column heading that is also a sort link, escaped, marked when active. */
+function sortableHeader(label: string, sort: SortLink, active: SortLink): string {
+  const arrow =
+    sort.sort === active.sort ? (sort.ascending ? ' aria-sort="ascending"' : ' aria-sort="descending"') : "";
+  return `<th scope="col"${arrow}>${link(`?sort=${sort.sort}`, label)}</th>`;
 }
 
 /** A plain, escaped column heading: one the family cannot order by. */
@@ -146,10 +158,7 @@ function taskRow(
   clientNames: ReadonlyMap<string, string>,
 ): string {
   const dueDate = task.dueDate ?? "";
-  const dateCell =
-    dueDate === ""
-      ? unavailable("Not set")
-      : `${time(dueDate)}${attention(task, today)}`;
+  const dateCell = dueDate === "" ? unavailable("Not set") : `${time(dueDate)} ${attention(task, today)}`;
   return [
     "<tr>",
     `<td>${link(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</td>`,
@@ -205,9 +214,13 @@ function tableBody(
   records: readonly { readonly id: string }[],
   today: string,
   snapshot: Snapshot,
-  sort: WorkspaceSort,
+  active: SortLink,
 ): string {
   const spec = FAMILIES[family];
+  const links = sortLinks(family);
+  const linkFor = (key: WorkspaceSort): SortLink | undefined => links.find((one) => one.sort === key);
+  const headerFor = (label: string, sort: SortLink | undefined): string =>
+    sort === undefined ? plainHeader(label) : sortableHeader(label, sort, active);
   const clientNames = new Map<string, string>();
   for (const client of snapshot.clients) clientNames.set(client.id, client.name);
   const rows: string[] = [];
@@ -220,24 +233,15 @@ function tableBody(
       rows.push(meetingRow(record as Snapshot["meetings"][number], clientNames));
     }
   }
-  const dateHeader =
-    family === "items"
-      ? plainHeader(spec.dateHeading)
-      : sortableHeader(
-          spec.dateHeading,
-          "date",
-          sort === "date",
-          !spec.dateSortDescending,
-        );
   return [
     `<div class="table-scroll" role="region" aria-label="${escapeHtml(spec.title)}" tabindex="0">`,
     "<table>",
     "<thead><tr>",
-    sortableHeader("Title", "title", sort === "title", true),
+    headerFor("Title", linkFor("title")),
     plainHeader("Status"),
     plainHeader("Owner"),
-    dateHeader,
-    sortableHeader("Client", "client", sort === "client", true),
+    headerFor(spec.dateHeading, linkFor("date")),
+    headerFor("Client", linkFor("client")),
     "</tr></thead>",
     "<tbody>",
     ...rows,
@@ -264,7 +268,7 @@ export function renderWorkspaceListPage(
 ): Page {
   const spec = FAMILIES[family];
   const requested = query?.get("sort") ?? undefined;
-  const sort = effectiveSort(family, requested);
+  const active = activeSort(family, requested);
   const today = localCalendarToday(now);
   const records = selectWorkspaceRecords(snapshot, family, requested);
   const addHref = createStartHref(spec.add);
@@ -272,23 +276,7 @@ export function renderWorkspaceListPage(
     `<p class="primary-action"><a class="action-primary" href="${escapeHtml(addHref)}">${escapeHtml(spec.addLabel)}</a></p>`,
     records.length === 0
       ? `<p>${escapeHtml(spec.empty)}</p>`
-      : tableBody(family, records, today, snapshot, sort),
+      : tableBody(family, records, today, snapshot, active),
   ].join("\n");
   return renderPage(spec.title, body, layoutContextFor(spec.path, snapshot));
-}
-
-/** The path one family's list is served at; used by the route table. */
-export function workspaceListPath(family: WorkspaceListFamily): string {
-  return FAMILIES[family].path;
-}
-
-/**
- * True when a record is visible under the effective archive rules, so a caller
- * outside this module can ask the same question the selector asks without
- * rebuilding the ancestor walk. The record must carry the links archive
- * resolution needs; a meeting has no flag of its own and inherits visibility
- * from its parents.
- */
-export function visibleInWorkspace(state: ArchiveState, record: ArchiveRecord): boolean {
-  return !isEffectivelyArchived(state, record);
 }
