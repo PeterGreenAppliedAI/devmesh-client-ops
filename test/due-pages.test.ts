@@ -157,7 +157,7 @@ function allNavs(body: string): { href: string; label: string; current: boolean 
   const navs = [...body.matchAll(/<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/g)];
   assert.ok(navs.length >= 2, "both the phone menu and the sidebar carry navigation");
   return navs.map((nav) =>
-    [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((m) => ({
+    [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((m) => ({
       href: unescapeHtml(m[1]),
       label: unescapeHtml(m[3]),
       current: m[2].includes('aria-current="page"'),
@@ -170,7 +170,7 @@ function allShortcuts(body: string): { href: string; label: string; current: boo
   const navs = [...body.matchAll(/<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/g)];
   assert.ok(navs.length >= 2, "both presentations carry the client shortcuts");
   return navs.map((nav) =>
-    [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((m) => ({
+    [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((m) => ({
       href: unescapeHtml(m[1]),
       label: unescapeHtml(m[3]),
       current: m[2].includes('aria-current="location"'),

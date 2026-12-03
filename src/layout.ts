@@ -460,10 +460,10 @@ function clientShortcuts(context: LayoutContext): string {
   const items = context.clients
     .map((client) => {
       const current = client.id === context.activeClientId ? ' aria-current="location"' : "";
-      return `<li><a href="/clients/${encodeURIComponent(client.id)}"${current}>${escapeHtml(client.name)}</a></li>`;
+      return `<a href="/clients/${encodeURIComponent(client.id)}"${current}>${escapeHtml(client.name)}</a>`;
     })
     .join("");
-  return `<nav class="client-shortcuts" aria-label="Client shortcuts"><ul>${items}</ul></nav>`;
+  return `<nav class="client-shortcuts" aria-label="Client shortcuts">${items}</nav>`;
 }
 
 /** The header's one New… disclosure: four ordinary creation links, no form. */

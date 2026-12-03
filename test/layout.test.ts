@@ -218,7 +218,7 @@ function ancestryOf(body: string): { href: string; label: string }[] {
 function navLinks(body: string): { href: string; label: string; current: boolean }[] {
   const nav = /<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/.exec(body);
   assert.ok(nav !== null, "page has the primary navigation");
-  return [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((match) => ({
+  return [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     label: unescapeHtml(match[3]),
     current: match[2].includes('aria-current="page"'),
@@ -229,7 +229,7 @@ function navLinks(body: string): { href: string; label: string; current: boolean
 function shortcutLinks(body: string): { href: string; label: string; current: boolean }[] {
   const nav = /<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/.exec(body);
   assert.ok(nav !== null, "page has the client shortcuts");
-  return [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((match) => ({
+  return [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     label: unescapeHtml(match[3]),
     current: match[2].includes('aria-current="location"'),
