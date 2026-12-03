@@ -23,6 +23,7 @@ import {
 } from "./html.ts";
 import { renderDashboard } from "./dashboard.ts";
 import { renderDuePage } from "./due-pages.ts";
+import { renderSearchPage } from "./search-pages.ts";
 import { health } from "./index.ts";
 import {
   layoutContextFor,
@@ -95,8 +96,9 @@ export interface RouteRequest {
   readonly file: MultipartFile | null;
   /**
    * The decoded query of the accepted request target, supplied only to the
-   * fixed Due GET route. The path is always query-free, and a repeated key
-   * reads its first value through `get`, exactly as a browser form does.
+   * fixed Due GET route and to a registered fixed workspace GET route. The path
+   * is always query-free, and a repeated key reads its first value through
+   * `get`, exactly as a browser form does.
    */
   readonly query?: URLSearchParams;
 }
@@ -136,10 +138,13 @@ export interface PathRouteTable<P> {
  * The fixed route table: route names are server constants, never request data.
  * `home` serves `/` and `health` serves `/health`; each may carry a GET and a
  * POST route. The optional `due` slot serves the fixed, GET-only `/due` page,
- * whose handler alone receives the request's decoded query. The optional
- * `hierarchy` extension serves the canonical list/detail hierarchy routes and
- * their explicit new/edit forms. An unregistered path is refused before any
- * handler runs.
+ * whose handler alone receives the request's decoded query. The optional,
+ * closed `workspaceGets` table serves the fixed, GET-only workspace pages that
+ * are also searchable destinations: each slot's key is a literal path, resolved
+ * by exact match before the hierarchy extension, and its handler alone receives
+ * the request's decoded query. The optional `hierarchy` extension serves the
+ * canonical list/detail hierarchy routes and their explicit new/edit forms. An
+ * unregistered path is refused before any handler runs.
  */
 export interface Routes {
   readonly home: { readonly get: Route; readonly post?: Route };
@@ -151,6 +156,16 @@ export interface Routes {
    * `/due` then falls through to the extension lookup like any other path.
    */
   readonly due?: { readonly get: Route & { readonly method: "GET" } };
+  /**
+   * The optional fixed workspace GET routes, one literal key per page. Each
+   * entry has the same GET-only slot shape as `due`, so a request with another
+   * method is refused in dispatch with `Allow: GET`, and only a matched slot's
+   * handler receives the request's decoded query. An absent table or entry
+   * lets the path continue through the ordinary dispatch instead.
+   */
+  readonly workspaceGets?: {
+    readonly "/search"?: { readonly get: Route & { readonly method: "GET" } };
+  };
   readonly hierarchy?: PathRouteTable<unknown>;
 }
 
@@ -849,9 +864,15 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
       // path or a wrong method is remembered and answered after those ordinary
       // guards, so their precedence is unchanged.
       const matched = dispatch(routes, path, method);
-      // The fixed Due slot is GET-only: a method refusal there is remembered so
-      // it can answer `Allow: GET` after the ordinary body guards.
-      const route = matched instanceof MethodRefusal ? undefined : matched;
+      // A fixed GET-only slot (Due or a registered workspace GET) is not a
+      // route by itself: a method refusal there is remembered so it can answer
+      // `Allow: GET`, and a matched fixed slot's route is resolved below.
+      const route =
+        matched instanceof MethodRefusal
+          ? undefined
+          : matched instanceof FixedWorkspaceSlot
+            ? routes.workspaceGets?.[matched.path]?.get
+            : matched;
       multipart =
         route !== UNREGISTERED &&
         route !== undefined &&
@@ -905,21 +926,29 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         return;
       }
 
-      // The decoded query belongs to the one fixed Due GET only; every other
-      // route keeps its own request shape, with its path query-free and its
-      // form empty. It is attached only when the accepted path is exactly
-      // `/due`, the fixed slot exists and the method is GET.
-      const dueQuery =
-        isGet && path === "/due" && routes.due !== undefined && route === routes.due.get
+      // The decoded query belongs to the fixed Due GET and to a registered
+      // fixed workspace GET, and to no other route: every other route keeps its
+      // own request shape, with its path query-free and its form empty. It is
+      // attached only when the accepted path named that exact fixed slot, the
+      // slot exists and the method is GET, so another path that happens to
+      // share the same handler object never receives it.
+      const decodedQuery =
+        isGet && routes.due !== undefined && path === "/due" && route === routes.due.get
           ? { query: new URLSearchParams(queryText) }
-          : {};
+          : isGet &&
+              matched instanceof FixedWorkspaceSlot &&
+              routes.workspaceGets !== undefined &&
+              routes.workspaceGets[matched.path] !== undefined &&
+              route === routes.workspaceGets[matched.path]?.get
+            ? { query: new URLSearchParams(queryText) }
+            : {};
       const result = await route.render({
         method,
         path,
         origin: canonical,
         form,
         file,
-        ...dueQuery,
+        ...decodedQuery,
       });
       // Another path may already own this request's settlement or the socket's
       // one closing reply. It also owns the closure; let its reply finish
@@ -1040,19 +1069,43 @@ class MethodRefusal {
 }
 
 /**
+ * A match on one of the fixed workspace GET slots: the literal path that named
+ * it. The shell keeps it opaque like an extension match, so the query is
+ * attached only for the slot the request actually named.
+ */
+class FixedWorkspaceSlot {
+  readonly path: keyof NonNullable<Routes["workspaceGets"]>;
+
+  constructor(path: keyof NonNullable<Routes["workspaceGets"]>) {
+    this.path = path;
+  }
+}
+
+/**
  * Find the guarded route for a path: the fixed `/`, `/health` and (when the
- * table declares it) `/due` routes, else the extension's route for a matched
- * hierarchy path. An unmatched path is
- * reported separately so the caller answers it as unregistered. The path is
- * matched at most once, and the matched value names the route.
+ * table declares it) `/due` routes, then a registered fixed workspace GET slot
+ * by exact path, else the extension's route for a matched hierarchy path. An
+ * unmatched path is reported separately so the caller answers it as
+ * unregistered. The path is matched at most once, and the matched value names
+ * the route.
  */
 function dispatch(
   routes: Routes,
   path: string,
   method: "GET" | "POST",
-): Route | undefined | typeof UNREGISTERED | MethodRefusal {
+): Route | undefined | typeof UNREGISTERED | MethodRefusal | FixedWorkspaceSlot {
   if (path === "/due" && routes.due !== undefined) {
     return method === "GET" ? routes.due.get : new MethodRefusal("GET");
+  }
+  // A registered fixed workspace GET is resolved by exact path before the
+  // hierarchy extension, and it is GET-only: another method is refused here
+  // with `Allow: GET`. An absent table or entry falls through unchanged.
+  const workspaceGets = routes.workspaceGets;
+  if (workspaceGets !== undefined) {
+    const slot = workspaceGets[path as keyof typeof workspaceGets];
+    if (slot !== undefined) {
+      return method === "GET" ? new FixedWorkspaceSlot(path as keyof typeof workspaceGets) : new MethodRefusal("GET");
+    }
   }
   const page = path === "/" ? routes.home : path === "/health" ? routes.health : undefined;
   if (page !== undefined) return method === "POST" ? page.post : page.get;
@@ -1116,5 +1169,21 @@ export function appRoutes(
     },
   };
 
-  return { home: { get: home }, health: { get: healthRoute }, due: { get: due } };
+  // The Search page is a fixed, GET-only workspace destination: it reads one
+  // snapshot and hands it, with the request's decoded query, to the renderer.
+  // `registerRoutes` spreads this table into the production one, so the page is
+  // served through the same guarded dispatcher as Home, Health and Due.
+  const search: Route & { readonly method: "GET" } = {
+    method: "GET",
+    render(request) {
+      return renderSearchPage(store.snapshot(), request.query);
+    },
+  };
+
+  return {
+    home: { get: home },
+    health: { get: healthRoute },
+    due: { get: due },
+    workspaceGets: { "/search": { get: search } },
+  };
 }
