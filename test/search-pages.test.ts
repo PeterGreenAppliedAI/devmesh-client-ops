@@ -14,13 +14,13 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { PASSAGES_PAGE_MAX_BYTES } from "../src/transcript-source-pages.ts";
+import { PASSAGES_PAGE_MAX_BYTES, passagesSection, sourcePageHref } from "../src/transcript-source-pages.ts";
 import { registerRoutes } from "../src/index.ts";
-import { PAGE_HEADERS } from "../src/html.ts";
-import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
+import { PAGE_HEADERS, renderPage } from "../src/html.ts";
+import { layoutContextFor } from "../src/layout.ts";
 import { startServer, type Route, type Routes } from "../src/server.ts";
 import { openStore, type FileSystem, type Store } from "../src/store.ts";
-import { transcriptService, type TranscriptStore } from "../src/transcript-store.ts";
+import { transcriptService, type TranscriptSourceRead, type TranscriptStore } from "../src/transcript-store.ts";
 import type { OriginalFileSystem } from "../src/transcript-files.ts";
 import {
   get,
@@ -222,29 +222,6 @@ function labelTextOf(fragment: string): string {
   const match = /<label[^>]*>([\s\S]*?)<\/label>/.exec(fragment);
   assert.notEqual(match, null, "the fragment carries a label");
   return match![1]!.replace(/<[^>]*>/g, "");
-}
-
-/**
- * The shared shell's own byte cost on one path, rendered from an empty snapshot:
- * the navigation, menus, stylesheet and document chrome around an empty body.
- */
-function shellBytes(path: string): number {
-  return Buffer.byteLength(
-    renderLayoutDocument(
-      layoutContextFor(path, {
-        clients: [],
-        engagements: [],
-        projects: [],
-        tasks: [],
-        items: [],
-        meetings: [],
-        transcripts: [],
-      }),
-      "Search",
-      "",
-    ),
-    "utf8",
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -490,34 +467,101 @@ describe("search page: the seven groups over the Blue fixture", () => {
     }
   });
 
-  it("keeps the shared shell inside the passage page budget with both menu links present", async () => {
-    // The shell's own bytes on `/search` with no records: navigation, both
-    // primary menus, stylesheet and document chrome. The passage page budget is
-    // `PASSAGES_PAGE_MAX_BYTES`, 20 rows / 262,144 UTF-8 bytes, and the menu link
-    // is part of what a passage document must fit.
-    const shell = shellBytes("/search");
-    assert.ok(shell > 0);
-    assert.ok(shell <= PASSAGES_PAGE_MAX_BYTES / 8, `the shell costs ${shell} bytes, well inside the page budget`);
-    const rendered = renderLayoutDocument(
-      layoutContextFor("/search", {
-        clients: [],
-        engagements: [],
-        projects: [],
-        tasks: [],
-        items: [],
-        meetings: [],
-        transcripts: [],
-      }),
-      "Search",
-      "",
-    );
-    // Both menu presentations carry the one Search link, and neither repeats it.
-    const navs = [...rendered.matchAll(/<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/g)];
-    assert.equal(navs.length, 2, "the phone menu and the sidebar each render navigation");
-    for (const [index, nav] of navs.entries()) {
-      const links = [...nav[1]!.matchAll(/<li><a href="\/search"[^>]*>Search<\/a><\/li>/g)];
-      assert.equal(links.length, 1, `menu ${index + 1} carries exactly one Search link`);
-      assert.equal(Buffer.byteLength(links[0]![0], "utf8"), 57, "a Search link costs 57 bytes in each menu");
+  it("serves a near-limit passage document inside 262,144 bytes with both menu links present", async () => {
+    // The passage reader's whole-document budget is `PASSAGES_PAGE_MAX_BYTES`,
+    // 20 rows / 262,144 UTF-8 bytes, and the new Search link sits in both menu
+    // presentations of every such document. This case finds the largest text
+    // whose full 20-row page still fits, imports it for real, and measures the
+    // complete HTTP response: a shell that grew by even a few bytes past the
+    // recovered budget would push this document over the limit.
+    const store = await openStore(tempDir());
+    const server = await running(store);
+    try {
+      const client = await store.createClient({ name: "Budget" });
+      const engagement = await store.createEngagement({ clientId: client.id, name: "Budget Eng" });
+      const meeting = await store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Budget Meeting",
+        date: "2026-08-08",
+      });
+      // Stored ids have fixed lengths: a transcript id is `sha256:` plus 64 hex
+      // digits, a source id is two 64-digit hashes around the stored format
+      // (`.paste.`), and a passage id is the transcript id plus `/pN`.
+      // Measuring a detached read with ids of those exact lengths reproduces
+      // the served document's cost.
+      const fakeTranscriptId = `sha256:${"a".repeat(64)}`;
+      const fakeSourceId = `${"b".repeat(64)}.paste.${"c".repeat(64)}`;
+      const layout = layoutContextFor(
+        sourcePageHref(meeting.id, fakeTranscriptId, fakeSourceId, 1),
+        store.snapshot(),
+      );
+      const paragraphs = 20;
+      const measure = (length: number): { readonly bytes: number; readonly finalPage: number } => {
+        const body = "A".repeat(length);
+        const passages = Array.from({ length: paragraphs }, (_unused, index) => {
+          const start = index * (length + 2);
+          return {
+            id: `${fakeTranscriptId}/p${String(index + 1)}`,
+            sourceId: fakeSourceId,
+            range: { start, end: start + length },
+            location: { start, end: start + length, line: index * 2 + 1, column: 1 },
+            text: body,
+          };
+        });
+        const read: TranscriptSourceRead = {
+          transcriptId: fakeTranscriptId,
+          engagementId: engagement.id,
+          meetingId: meeting.id,
+          sourceId: fakeSourceId,
+          format: "paste",
+          filename: "Pasted text",
+          originalBytes: new TextEncoder().encode(passages.map((p) => p.text).join("\n\n")),
+          originalSha256: "d".repeat(64),
+          extractedText: passages.map((p) => p.text).join("\n\n"),
+          passages,
+        };
+        const section = passagesSection(read, meeting.id, { page: 1, layout });
+        return { bytes: Buffer.byteLength(renderPage(section.title, section.body, layout).html, "utf8"), finalPage: section.finalPage };
+      };
+      let low = 1;
+      let high = PASSAGES_PAGE_MAX_BYTES;
+      assert.ok(measure(high).finalPage > 1, "the upper search bound does not fit one page");
+      while (low < high) {
+        const middle = Math.floor((low + high + 1) / 2);
+        if (measure(middle).finalPage === 1) low = middle;
+        else high = middle - 1;
+      }
+      const text = Array.from({ length: paragraphs }, () => "A".repeat(low)).join("\n\n");
+
+      const imported = await transcriptService(store).importTranscript(
+        { kind: "paste", text },
+        { meetingId: meeting.id },
+      );
+      const snapshot = store.snapshot();
+      const source = (snapshot.transcripts ?? []).find((t) => t.id === imported.transcript.id)!.sources[0]!;
+      assert.equal(source.passages.length, paragraphs, "the fixture has twenty stored passages");
+      const path = sourcePageHref(meeting.id, imported.transcript.id, source.id, 1);
+      const reply = await get(server.origin, path);
+      assert.equal(reply.status, 200);
+      assert.ok(reply.bytes.length <= PASSAGES_PAGE_MAX_BYTES, `the document is ${reply.bytes.length} bytes, inside the limit`);
+      assert.ok(
+        reply.bytes.length >= PASSAGES_PAGE_MAX_BYTES - 16384,
+        `the document is ${reply.bytes.length} bytes, near the 262,144-byte limit`,
+      );
+      const rows = renderedPassages(reply.body);
+      assert.equal(rows.length, paragraphs, "one page serves all twenty rows");
+      assert.equal(reply.body.includes('class="pager"'), false, "the fitting page carries no pager");
+      // Both menus carry the one Search link that the recovered shell paid for.
+      const navs = [...reply.body.matchAll(/<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/g)];
+      assert.equal(navs.length, 2, "the phone menu and the sidebar each render navigation");
+      for (const [index, nav] of navs.entries()) {
+        const links = [...nav[1]!.matchAll(/<li><a href="\/search"[^>]*>Search<\/a><\/li>/g)];
+        assert.equal(links.length, 1, `menu ${index + 1} carries exactly one Search link`);
+        assert.equal(Buffer.byteLength(links[0]![0], "utf8"), 37, "a Search link costs 37 bytes per menu, the 74 bytes the shell recovered");
+      }
+    } finally {
+      await server.close();
     }
   });
 
@@ -760,8 +804,12 @@ describe("search page: bounded groups, archive state and read-only responses", (
       for (const round of [1, 2]) {
         const blank = await get(server.origin, "/search");
         assert.match(mainContentOf(blank.body), /Enter a word or phrase to search the workspace\./, `round ${round}`);
-        const matching = await get(server.origin, "/search?q=blue");
-        assert.equal(rowsOf(groupOf(mainContentOf(matching.body), "Clients")).length, 1, `round ${round}`);
+        // An ordinary match: one passage row and no overflow notice.
+        const matching = await get(server.origin, "/search?q=Blue+closing");
+        const matchingRows = rowsOf(groupOf(mainContentOf(matching.body), "Transcript passages"));
+        assert.equal(matchingRows.length, 1, `round ${round} matching row`);
+        assert.equal(fieldOf(matchingRows[0]!, "Excerpt"), "Blue closing.", `round ${round} matching excerpt`);
+        assert.doesNotMatch(groupOf(mainContentOf(matching.body), "Transcript passages"), /Showing/, `round ${round} matching notice`);
         const overflowing = await get(server.origin, "/search?q=blue");
         assert.equal(rowsOf(groupOf(mainContentOf(overflowing.body), "Transcript passages")).length, 20, `round ${round}`);
         assert.match(
@@ -992,8 +1040,26 @@ describe("search page: the HTTP boundary", () => {
         return typeof value === "function" ? value.bind(target) : value;
       },
     }) as Store;
-    const service = transcriptService(instrumented);
+    // The transcript-service view is observed in place: any method reached
+    // through the wrapped service is counted, so a response that borrowed the
+    // service would fail the counter. The setup read below proves the wrapper
+    // counts before each GET resets it.
+    const rawService = transcriptService(instrumented);
+    const service = new Proxy(rawService, {
+      get(target, key, receiver) {
+        const value = Reflect.get(target, key, receiver);
+        if (typeof key === "string" && key !== "then" && typeof value === "function") {
+          return (...args: unknown[]) => {
+            counters.transcript += 1;
+            return (value as (...rest: unknown[]) => unknown).apply(target, args);
+          };
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as TranscriptStore;
+    counters.transcript = 0;
     assert.equal(service.transcripts().length >= 2, true, "the borrowed service sees the seeded transcripts");
+    assert.equal(counters.transcript, 1, "the wrapped service counts the setup access");
     // The same instrumented store answers the fixed Search page.
     const server = await startServer({ store: instrumented, port: 0, routes: registerRoutes(instrumented) });
     try {
