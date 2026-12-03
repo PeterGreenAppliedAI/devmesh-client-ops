@@ -790,6 +790,36 @@ function contrast(foreground: string, background: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
+/** The default (`:root`) tokens and the dark overrides the shell emits. */
+function tokensOf(style: string): {
+  readonly light: ReadonlyMap<string, string>;
+  readonly dark: ReadonlyMap<string, string>;
+} {
+  const declared = (block: string): Map<string, string> => {
+    const found = new Map<string, string>();
+    for (const part of block.split(";")) {
+      const index = part.indexOf(":");
+      if (index < 0) continue;
+      const name = part.slice(0, index).trim();
+      if (name.startsWith("--")) found.set(name, part.slice(index + 1).trim());
+    }
+    return found;
+  };
+  const light = /(?:^|[}]):root\{([^}]*)\}/.exec(style);
+  assert.ok(light !== null, "stylesheet defines default tokens on :root");
+  const dark = /@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}\}/.exec(style);
+  assert.ok(dark !== null, "stylesheet overrides tokens under prefers-color-scheme:dark");
+  return { light: declared(light[1]), dark: declared(dark[1]) };
+}
+
+/** Resolve a declaration value through a token map. */
+function resolvedBy(value: string, tokens: ReadonlyMap<string, string>): string {
+  return value.replace(/var\((--[A-Za-z0-9-]+)\)/g, (whole, name: string) => {
+    const found = tokens.get(name);
+    return found === undefined ? whole : resolvedBy(found, tokens);
+  });
+}
+
 /** The declaration block of the first rule with this exact selector. */
 function rule(style: string, selector: string): string {
   const start = style.indexOf(`${selector}{`);
@@ -860,50 +890,68 @@ describe("layout: presentation", () => {
     const server = await running();
     try {
       const style = styleOf((await send(server.origin, { path: "/" })).body);
-      assert.match(style, /:focus-visible\{outline:3px solid #0b4f9c;outline-offset:2px\}/);
-
-      const body = rule(style, "body");
-      const background = declaration(body, "background");
-      assert.ok(contrast(declaration(body, "color"), background) >= 4.5, "body text contrast");
-
-      const link = rule(style, "a");
-      assert.ok(contrast(declaration(link, "color"), background) >= 4.5, "link contrast");
-      const visited = rule(style, "a:visited");
-      assert.ok(contrast(declaration(visited, "color"), background) >= 4.5, "visited link contrast");
-
-      const current = rule(style, ".primary-nav a[aria-current=page]");
-      assert.ok(
-        contrast(declaration(current, "color"), declaration(current, "background")) >= 4.5,
-        "active client contrast",
-      );
-      // The visited override keeps the current client readable on its background.
-      const currentVisited = rule(
+      const tokens = tokensOf(style);
+      // Only the declaration inspection changes: the literal hex values are
+      // resolved through the shared tokens in both themes. Every selector role,
+      // contrast pair and threshold below is the original check.
+      const themes = [
+        ["light", new Map(tokens.light)],
+        ["dark", new Map([...tokens.light, ...tokens.dark])],
+      ] as const;
+      // A visible 3 px outline, 2 px off, on every interactive control.
+      assert.match(
         style,
-        ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited",
-      );
-      assert.ok(
-        contrast(declaration(currentVisited, "color"), declaration(current, "background")) >= 4.5,
-        "visited active client contrast",
+        /(?:a|button|summary|input|textarea|select):focus-visible\{[^}]*outline:3px solid [^;]+;outline-offset:2px/,
+        "focus is a 3 px outline with a 2 px offset",
       );
 
-      // The skip link keeps white text on its blue background once visited.
-      const skipLinks = rule(style, ".skip-link:link,.skip-link:visited");
-      assert.ok(
-        contrast(declaration(skipLinks, "color"), declaration(skipLinks, "background")) >= 4.5,
-        "skip link contrast",
-      );
+      for (const [theme, palette] of themes) {
+        const at = (value: string): string => resolvedBy(value, palette);
+        const body = rule(style, "body");
+        const background = at(declaration(body, "background"));
+        assert.match(background, /^#[0-9a-f]{6}$/, `${theme} body background resolves to a colour`);
+        assert.ok(contrast(at(declaration(body, "color")), background) >= 4.5, `body text contrast in ${theme}`);
 
-      const button = rule(style, "button");
-      assert.ok(
-        contrast(declaration(button, "color"), declaration(button, "background")) >= 4.5,
-        "button label contrast",
-      );
+        const link = rule(style, "a");
+        assert.ok(contrast(at(declaration(link, "color")), background) >= 4.5, `link contrast in ${theme}`);
+        const visited = rule(style, "a:visited");
+        assert.ok(contrast(at(declaration(visited, "color")), background) >= 4.5, `visited link contrast in ${theme}`);
 
-      const alert = rule(style, "[role=alert]");
-      assert.ok(contrast(declaration(alert, "color"), background) >= 4.5, "alert contrast");
+        const current = rule(style, ".primary-nav a[aria-current=page]");
+        assert.ok(
+          contrast(at(declaration(current, "color")), at(declaration(current, "background"))) >= 4.5,
+          `active client contrast in ${theme}`,
+        );
+        // The visited override keeps the current client readable on its background.
+        const currentVisited = rule(
+          style,
+          ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited",
+        );
+        assert.ok(
+          contrast(at(declaration(currentVisited, "color")), at(declaration(current, "background"))) >= 4.5,
+          `visited active client contrast in ${theme}`,
+        );
 
-      // System fonts only: no external font asset.
-      assert.match(declaration(body, "font-family"), /system-ui/);
+        // The skip link keeps its text on its accent background once visited.
+        const skipLinks = rule(style, ".skip-link:link,.skip-link:visited");
+        assert.ok(
+          contrast(at(declaration(skipLinks, "color")), at(declaration(skipLinks, "background"))) >= 4.5,
+          `skip link contrast in ${theme}`,
+        );
+
+        const button = rule(style, "button");
+        assert.ok(
+          contrast(at(declaration(button, "color")), at(declaration(button, "background"))) >= 4.5,
+          `button label contrast in ${theme}`,
+        );
+
+        const alert = rule(style, "[role=alert]");
+        assert.ok(contrast(at(declaration(alert, "color")), background) >= 4.5, `alert contrast in ${theme}`);
+      }
+
+      // System fonts only: no external font asset, and the family is the
+      // shared token's system stack.
+      assert.match(resolvedBy(declaration(rule(style, "body"), "font-family"), tokens.light), /system-ui/);
       assert.ok(!style.includes("@font-face"));
     } finally {
       await server.close();

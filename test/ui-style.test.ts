@@ -1,0 +1,647 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import { PAGE_HEADERS, renderPage } from "../src/html.ts";
+import { LAYOUT_STYLE } from "../src/layout.ts";
+import { BOARD_STYLE } from "../src/kanban-pages.ts";
+import { UI_STYLE } from "../src/ui-style.ts";
+import { registerRoutes } from "../src/index.ts";
+import { startServer } from "../src/server.ts";
+import { openStore, type Store } from "../src/store.ts";
+
+// ---------------------------------------------------------------------------
+// Fixtures and HTTP helpers
+// ---------------------------------------------------------------------------
+
+const roots: string[] = [];
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ui-style-"));
+  roots.push(dir);
+  return dir;
+}
+
+interface Running {
+  readonly origin: string;
+  readonly store: Store;
+  close(): Promise<void>;
+}
+
+async function running(): Promise<Running> {
+  const store = await openStore(tempDir());
+  const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
+  return {
+    origin: server.origin,
+    store,
+    async close() {
+      await server.close();
+      await store.close();
+    },
+  };
+}
+
+interface Reply {
+  readonly status: number;
+  readonly headers: Record<string, string | string[] | undefined>;
+  readonly body: string;
+}
+
+function send(base: string, path: string): Promise<Reply> {
+  const url = new URL(base);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: url.hostname, port: Number(url.port), method: "GET", path, headers: { host: url.host }, agent: false },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }),
+        );
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+/** Every inline stylesheet of a document, in document order. */
+function styleBlocks(html: string): string[] {
+  return [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1]);
+}
+
+// ---------------------------------------------------------------------------
+// Token parsing
+// ---------------------------------------------------------------------------
+
+interface Tokens {
+  readonly base: ReadonlyMap<string, string>;
+  readonly dark: ReadonlyMap<string, string>;
+}
+
+/** The `--name:value` declarations of a rule body. */
+function declarationsOf(block: string): Map<string, string> {
+  const declared = new Map<string, string>();
+  for (const part of block.split(";")) {
+    const index = part.indexOf(":");
+    if (index < 0) continue;
+    const name = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    if (name.startsWith("--")) declared.set(name, value);
+  }
+  return declared;
+}
+
+/** The default (`:root`) tokens and the dark overrides of one stylesheet. */
+function tokensOf(style: string): Tokens {
+  const light = /(?:^|[}]):root\{([^}]*)\}/.exec(style);
+  assert.ok(light !== null, "stylesheet defines default tokens on :root");
+  const dark = /@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}\}/.exec(style);
+  assert.ok(dark !== null, "stylesheet overrides tokens under prefers-color-scheme:dark");
+  return { base: declarationsOf(light[1]), dark: declarationsOf(dark[1]) };
+}
+
+/** Resolve a declaration value through a token map. */
+function resolve(value: string, theme: ReadonlyMap<string, string>): string {
+  return value.replace(/var\((--[A-Za-z0-9-]+)\)/g, (whole, name: string) => {
+    const resolved = theme.get(name);
+    if (resolved === undefined) return whole;
+    return resolve(resolved, theme);
+  });
+}
+
+/** Resolve every var() reference of a whole stylesheet. */
+function resolveStyle(style: string, theme: ReadonlyMap<string, string>): string {
+  return style.replace(/var\((--[A-Za-z0-9-]+)\)/g, (whole, name: string) => theme.get(name) ?? whole);
+}
+
+/** Parse a `#rrggbb` colour into its channels. */
+function rgb(hex: string): [number, number, number] {
+  const value = hex.replace("#", "");
+  assert.equal(value.length, 6, `expected a six-digit hex colour, got ${hex}`);
+  return [0, 2, 4].map((offset) => Number.parseInt(value.slice(offset, offset + 2), 16)) as [number, number, number];
+}
+
+/** WCAG relative luminance of an sRGB colour. */
+function luminance(hex: string): number {
+  const channels = rgb(hex).map((channel) => {
+    const value = channel / 255;
+    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+/** WCAG contrast ratio between two colours. */
+function contrast(foreground: string, background: string): number {
+  const lighter = Math.max(luminance(foreground), luminance(background));
+  const darker = Math.min(luminance(foreground), luminance(background));
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+const THEMES = ["light", "dark"] as const;
+
+/** The token map of one theme: the light palette, or light overridden by dark. */
+function themeTokens(tokens: Tokens, theme: (typeof THEMES)[number]): ReadonlyMap<string, string> {
+  return theme === "light" ? tokens.base : new Map([...tokens.base, ...tokens.dark]);
+}
+
+/** The declaration block of a rule with this exact selector. */
+function rule(style: string, selector: string): string {
+  const start = style.indexOf(`${selector}{`);
+  assert.ok(start >= 0, `stylesheet has a ${selector} rule`);
+  const end = style.indexOf("}", start);
+  return style.slice(start + selector.length + 1, end);
+}
+
+/** The value of one declaration in a rule body. */
+function declaration(block: string, property: string): string {
+  const match = new RegExp(`(?:^|;)${property}:([^;]*)`).exec(block);
+  assert.ok(match !== null, `rule has a ${property} declaration`);
+  return match[1];
+}
+
+// ---------------------------------------------------------------------------
+// Stylesheet ownership: one stylesheet, one definition per token
+// ---------------------------------------------------------------------------
+
+describe("ui-style: one shared stylesheet for both document shells", () => {
+  it("exports a dependency-free stylesheet with the light palette defined once", () => {
+    assert.equal(typeof UI_STYLE, "string");
+    // The shell's stylesheet is the shared one, verbatim.
+    assert.equal(LAYOUT_STYLE, UI_STYLE);
+    const tokens = tokensOf(UI_STYLE);
+    assert.ok(tokens.base.size >= 30, "the shared stylesheet declares a token set");
+    for (const name of [
+      "--ground", "--surface", "--text", "--muted", "--border", "--accent", "--on-accent", "--focus",
+      "--info-bg", "--info-text", "--success-bg", "--success-text", "--warning-bg", "--warning-text",
+      "--danger-bg", "--danger-text",
+    ]) {
+      assert.ok(tokens.base.has(name), `the light palette declares ${name}`);
+    }
+    // Light: an off-white warm grey ground, a white surface and one blue accent.
+    assert.equal(tokens.base.get("--surface"), "#ffffff");
+    assert.equal(tokens.base.get("--accent"), "#0b4f9c");
+    const ground = tokens.base.get("--ground") ?? "#000000";
+    assert.ok(luminance(ground) > 0.85 && luminance(ground) < 1, "the ground is an off-white, not pure white");
+    assert.match(UI_STYLE, /:root\{color-scheme:light;/, "light sets the native color scheme");
+    assert.match(UI_STYLE, /@media \(prefers-color-scheme:dark\)\{:root\{color-scheme:dark;/, "dark sets the native color scheme");
+    assert.ok(!UI_STYLE.includes("@font-face"));
+  });
+
+  it("overrides exactly the colour tokens, once, in the dark theme", () => {
+    const tokens = tokensOf(UI_STYLE);
+    const colourNames = [...tokens.base.keys()].filter(
+      (name) => name !== "--font-sans" && !/^--(size|weight|space|line-height|prose)/.test(name),
+    );
+    // The dark block defines the colour tokens and nothing else.
+    assert.deepEqual([...tokens.dark.keys()].sort(), colourNames.sort());
+    for (const [name, value] of tokens.dark) {
+      assert.match(value, /^#[0-9a-f]{6}$/, `${name} is a colour in dark`);
+    }
+    // Dark is a dark warm-neutral ground with a distinguishable surface.
+    const darkGround = luminance(tokens.dark.get("--ground") ?? "#000000");
+    const darkSurface = luminance(tokens.dark.get("--surface") ?? "#000000");
+    assert.ok(darkGround < 0.05, "the dark ground is dark");
+    assert.ok(darkSurface > darkGround && darkSurface < 0.1, "the dark surface stands off its ground");
+  });
+
+  it("keeps the type scale, weights and spacing scale of the UI standard", () => {
+    const tokens = tokensOf(UI_STYLE);
+    // A 16 px base with the fixed scale 13/14/16/20/24/30 px at default zoom.
+    assert.equal(tokens.base.get("--size-base"), "1rem");
+    const sizes = ["--size-xs", "--size-sm", "--size-base", "--size-md", "--size-lg", "--size-xl"].map((name) => {
+      const value = tokens.base.get(name) ?? "";
+      assert.match(value, /rem$/, `${name} is rem-based`);
+      return Math.round(Number.parseFloat(value) * 16);
+    });
+    assert.deepEqual(sizes, [13, 14, 16, 20, 24, 30]);
+    // The root stays at the browser default so those pixels apply at default
+    // zoom while a reader's own font preference still works.
+    assert.match(UI_STYLE, /html\{font-size:100%/);
+    assert.deepEqual(
+      ["--weight-normal", "--weight-semibold", "--weight-bold"].map((name) => tokens.base.get(name)),
+      ["400", "600", "700"],
+    );
+    const spacing = ["--space-0", "--space-1", "--space-2", "--space-3", "--space-4", "--space-6", "--space-8", "--space-12"].map((name) => {
+      const value = tokens.base.get(name) ?? "";
+      assert.match(value, /^(0|[\d.]+rem)$/, `${name} is a spacing step`);
+      return Math.round(Number.parseFloat(value) * 16);
+    });
+    assert.deepEqual(spacing, [0, 4, 8, 12, 16, 24, 32, 48]);
+    // One system sans stack, and prose limited to about 70 characters.
+    assert.match(tokens.base.get("--font-sans") ?? "", /^system-ui,-apple-system/);
+    assert.equal(tokens.base.get("--prose-measure"), "70ch");
+    assert.match(declaration(rule(UI_STYLE, "p,li,dd"), "max-width"), /var\(--prose-measure\)/);
+    // The shell's breakpoints are kept; the board's own are dimensions.
+    assert.match(UI_STYLE, /@media \(min-width:901px\)/);
+    assert.match(UI_STYLE, /@media \(max-width:400px\)/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Served documents: identical base stylesheet, one board addition
+// ---------------------------------------------------------------------------
+
+describe("ui-style: the served documents share one stylesheet", () => {
+  it("renders the bare shell, /clients/new, /due and a populated board with equal base styles", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Acme Ltd" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Discovery" });
+      const project = await server.store.createProject({ engagementId: engagement.id, name: "Pilot" });
+      await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        projectId: project.id,
+        title: "Draft the spec",
+        owner: "Ada",
+        dueDate: "2026-06-30",
+        status: "open",
+      });
+
+      const bare = renderPage("Example", "<p>body</p>");
+      const pages = new Map<string, string>([["bare", bare.html]]);
+      for (const path of ["/clients/new", "/due", "/kanban"]) {
+        const reply = await send(server.origin, path);
+        assert.equal(reply.status, 200, path);
+        assert.equal(reply.headers["content-security-policy"], PAGE_HEADERS["Content-Security-Policy"]);
+        pages.set(path, reply.body);
+      }
+      for (const [name, html] of pages) {
+        const blocks = styleBlocks(html);
+        assert.ok(blocks.length >= 1, `${name} has an inline stylesheet`);
+        // The bare document and every contextual page emit the shared
+        // stylesheet first, and the two shells' text is equal.
+        assert.equal(blocks[0], UI_STYLE, `${name} emits the shared stylesheet as its base`);
+        assert.ok(!html.includes("<link"), `${name} has no external asset`);
+        assert.ok(!html.includes("<script"), `${name} has no script`);
+      }
+      // The bare document is the fallback shell: a main landmark and the
+      // token-based page padding, not a literal margin.
+      assert.match(bare.html, /<main id="main" class="bare"><h1>Example<\/h1>/);
+      assert.equal(bare.title, "Example");
+      assert.equal(bare.body, "<p>body</p>");
+      assert.equal(bare.layout, undefined);
+      assert.match(declaration(rule(UI_STYLE, "main.bare"), "padding"), /var\(--space/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("counts one definition per base token and one dark override per colour token in a board", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Acme Ltd" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Discovery" });
+      await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft the spec",
+        status: "waiting",
+      });
+      const board = (await send(server.origin, "/kanban")).body;
+      const blocks = styleBlocks(board);
+      // The head emits the shared stylesheet once; the board's own addition is
+      // inserted once inside the board body and declares no base tokens.
+      assert.equal(blocks.length, 2, "the board emits the base stylesheet and its own addition");
+      assert.equal(blocks[0], UI_STYLE, "the board's base stylesheet is the shared stylesheet");
+      assert.equal(blocks[1], BOARD_STYLE, "the board's own addition is inserted once");
+
+      const all = blocks.join("");
+      const tokens = tokensOf(all);
+      const count = (name: string, text: string): number =>
+        (text.match(new RegExp(`(?:^|[;{])${name}:`, "g")) ?? []).length;
+      const darkBlock = /@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}\}/.exec(all);
+      assert.ok(darkBlock !== null);
+      for (const name of tokens.base.keys()) {
+        assert.equal(count(name, all), 1 + (tokens.dark.has(name) ? 1 : 0), `${name} is defined once per theme`);
+      }
+      for (const name of tokens.dark.keys()) {
+        assert.equal(count(name, darkBlock[1]), 1, `${name} has one dark override`);
+      }
+      // The board addition declares no base tokens of its own.
+      assert.equal(declarationsOf(BOARD_STYLE).size, 0, "BOARD_STYLE declares no tokens");
+      assert.ok(!BOARD_STYLE.includes(":root"));
+      assert.ok(!/--(ground|surface|text|accent|focus|space|size|weight):/.test(BOARD_STYLE));
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Component declarations resolve through the tokens in both themes
+// ---------------------------------------------------------------------------
+
+/** Every `property:value` pair of a stylesheet, excluding the token blocks. */
+function componentDeclarations(style: string): string[] {
+  const withoutTokens = style
+    .replace(/:root\{[^}]*\}/g, "")
+    .replace(/@media \(prefers-color-scheme:dark\)\{:root\{[^}]*\}\}/g, "");
+  const declared: string[] = [];
+  for (const body of withoutTokens.matchAll(/\{([^}]*)\}/g)) {
+    for (const part of body[1].split(";")) {
+      if (part.includes(":")) declared.push(part.trim());
+    }
+  }
+  return declared;
+}
+
+/** A resolved CSS length in CSS pixels: a rem value times the 16 px root. */
+function pxOf(value: string): number {
+  if (value === "0") return 0;
+  const match = /^([\d.]+)rem$/.exec(value);
+  assert.ok(match !== null, `${value} is a rem length or zero`);
+  return Math.round(Number.parseFloat(match[1]) * 16);
+}
+
+/** The property a declaration sets. */
+function propertyOf(text: string): string {
+  return text.slice(0, text.indexOf(":")).trim();
+}
+
+/** The value a declaration sets. */
+function valueOf(text: string): string {
+  return text.slice(text.indexOf(":") + 1).trim();
+}
+
+describe("ui-style: component and board values resolve through the shared tokens", () => {
+  it("authored color, font and spacing values in the shell are token-backed", () => {
+    const declared = componentDeclarations(UI_STYLE);
+    assert.ok(declared.length > 60, "the stylesheet has component rules");
+    for (const text of declared) {
+      const property = propertyOf(text);
+      const value = valueOf(text);
+      // A colour is always a token reference outside the palette itself.
+      if (property === "color" || property === "background" || property === "outline-color") {
+        assert.match(value, /^var\(--[a-z-]+\)$/, `${text} resolves through a colour token`);
+        continue;
+      }
+      if (property === "font-family" || property === "font-size" || property === "font-weight") {
+        // The root keeps the browser's own base size so a reader's font
+        // preference still applies; every authored size is a token.
+        if (property === "font-size" && value === "100%") continue;
+        assert.match(value, /^var\(--[a-z-]+\)$/, `${text} resolves through a type token`);
+        continue;
+      }
+      if (/^(padding|margin|gap)/.test(property)) {
+        for (const part of value.split(/\s+/)) {
+          assert.match(part, /^(var\(--space-[0-9]+\)|auto|0)$/, `${text} uses spacing steps`);
+        }
+        continue;
+      }
+      if (/^border(-top|-bottom|-left)?$/.test(property)) {
+        // A border's colour comes from a token; its width is a dimension.
+        assert.match(value, /var\(--/, `${text} takes its border colour from a token`);
+        continue;
+      }
+      // Any other literal hex is a fallback that repeats a palette colour
+      // already defined once (the light focus ring), never a second palette.
+      const lightPalette = new Set(themeTokens(tokensOf(UI_STYLE), "light").values());
+      for (const literal of value.matchAll(/#[0-9a-f]{6}/g)) {
+        assert.ok(lightPalette.has(literal[0]), `${text} repeats no colour outside the palette`);
+        assert.equal(property, "outline", `${text} only falls back for the focus ring`);
+      }
+    }
+    // Focus stays a visible 3 px outline with a 2 px offset.
+    const focus = rule(
+      UI_STYLE,
+      "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible",
+    );
+    // A visible 3 px outline with a 2 px offset. The light rule's colour is
+    // the light `--focus` token's own value (a fallback a browser without
+    // custom properties still shows), and the dark theme re-points the ring at
+    // the dark token, so the indicator is legible on both grounds.
+    assert.equal(declaration(focus, "outline"), "3px solid #0b4f9c");
+    assert.equal(declaration(focus, "outline-offset"), "2px");
+    const lightMap = themeTokens(tokensOf(UI_STYLE), "light");
+    const darkMap = themeTokens(tokensOf(UI_STYLE), "dark");
+    assert.equal(resolve("var(--focus)", lightMap), "3px solid #0b4f9c".slice("3px solid ".length));
+    const darkFocus = rule(
+      UI_STYLE,
+      "@media (prefers-color-scheme:dark){a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible",
+    );
+    assert.equal(resolve(declaration(darkFocus, "outline-color"), darkMap), darkMap.get("--focus"));
+    // Visible controls are at least 24x24 and primary touch actions 44x44.
+    assert.equal(declaration(rule(UI_STYLE, "button"), "min-height"), "24px");
+    assert.equal(declaration(rule(UI_STYLE, "button"), "min-width"), "24px");
+    assert.equal(declaration(rule(UI_STYLE, 'form[action="/clients/new"] button[type=submit]'), "min-height"), "44px");
+    assert.equal(declaration(rule(UI_STYLE, ".primary-nav a"), "min-height"), "44px");
+    // Ordinary buttons are outlined secondary actions, never filled primaries.
+    const button = rule(UI_STYLE, "button");
+    assert.match(declaration(button, "background"), /var\(--surface\)/);
+    assert.match(declaration(button, "color"), /var\(--text\)/);
+    // The one filled primary action is the New client submit, on the accent.
+    const newClient = rule(UI_STYLE, 'form[action="/clients/new"] button[type=submit]');
+    assert.match(declaration(newClient, "background"), /var\(--accent\)/);
+    assert.match(declaration(newClient, "color"), /var\(--on-accent\)/);
+    // The current navigation item and the skip link use the accent too.
+    assert.match(declaration(rule(UI_STYLE, ".primary-nav a[aria-current=page]"), "background"), /var\(--accent\)/);
+    assert.match(declaration(rule(UI_STYLE, ".skip-link:link,.skip-link:visited"), "background"), /var\(--accent\)/);
+    assert.match(declaration(rule(UI_STYLE, ".action-danger"), "color"), /var\(--danger-text\)/);
+    // The skip link still reveals on focus, and the layout keeps no overlay.
+    assert.equal(declaration(rule(UI_STYLE, ".skip-link"), "position"), "absolute");
+    assert.equal(declaration(rule(UI_STYLE, ".skip-link:focus"), "top"), "var(--space-2)");
+    assert.ok(!/position:fixed/.test(UI_STYLE));
+  });
+
+  it("every board declaration resolves through the shared tokens in both themes", () => {
+    const tokens = tokensOf(UI_STYLE);
+    const declared = componentDeclarations(BOARD_STYLE);
+    assert.ok(declared.length > 30, "the board addition has rules");
+    // The board uses only shared tokens: nothing it names is undefined.
+    for (const name of new Set([...BOARD_STYLE.matchAll(/var\((--[a-z0-9-]+)\)/g)].map((match) => match[1]))) {
+      assert.ok(tokens.base.has(name), `BOARD_STYLE uses the shared token ${name}`);
+    }
+    // The board addition itself authors no literal colour: every colour it
+    // names is a reference to a shared token.
+    assert.ok(!/#[0-9a-f]{6}/.test(BOARD_STYLE), "BOARD_STYLE holds no literal colour");
+    for (const theme of THEMES) {
+      const map = themeTokens(tokens, theme);
+      const resolved = resolveStyle(BOARD_STYLE, map);
+      assert.ok(!resolved.includes("var(--"), `every board token resolves in ${theme}`);
+      // Every colour it resolves to is one of the shared palette's colours.
+      const palette = new Set([...map.values()]);
+      for (const literal of resolved.matchAll(/#[0-9a-f]{6}/g)) {
+        assert.ok(palette.has(literal[0]), `the board colour ${literal[0]} comes from the palette in ${theme}`);
+      }
+      // The authored type and spacing resolve to the UI standard's pixels.
+      for (const text of componentDeclarations(resolved)) {
+        const property = propertyOf(text);
+        const value = valueOf(text);
+        if (property === "font-size") {
+          assert.ok([13, 14, 16, 20, 24, 30].includes(pxOf(value)), `board type scale in ${theme}: ${value}`);
+        }
+        if (property === "font-weight") assert.match(value, /^(400|600|700)$/, `board weights in ${theme}`);
+        if (/^(padding|margin|gap)/.test(property)) {
+          for (const part of value.split(/\s+/)) {
+            assert.ok([0, 4, 8, 12, 16, 24, 32, 48].includes(pxOf(part)), `board spacing in ${theme}: ${part}`);
+          }
+        }
+      }
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Contrast in both themes
+// ---------------------------------------------------------------------------
+
+describe("ui-style: both palettes clear WCAG AA", () => {
+  it("measures every text pair on its actual background in both themes", () => {
+    const tokens = tokensOf(UI_STYLE);
+    for (const theme of THEMES) {
+      const map = themeTokens(tokens, theme);
+      const at = (name: string): string => {
+        const value = resolve(`var(${name})`, map);
+        assert.match(value, /^#[0-9a-f]{6}$/, `${name} resolves in ${theme}`);
+        return value;
+      };
+      const pairs: Array<[string, string, string]> = [
+        ["body text", "--text", "--ground"],
+        ["body text on a surface", "--text", "--surface"],
+        ["muted text", "--muted", "--ground"],
+        ["link", "--link", "--ground"],
+        ["visited link", "--visited", "--ground"],
+        ["current navigation", "--on-accent", "--accent"],
+        ["current navigation visited", "--on-accent", "--accent"],
+        ["skip link", "--on-accent", "--accent"],
+        ["menu summary", "--text", "--surface-muted"],
+        ["form control", "--text", "--surface"],
+        ["button", "--text", "--surface"],
+        ["primary button", "--on-accent", "--accent"],
+        ["error", "--danger-text", "--ground"],
+        ["board heading", "--info-text", "--surface-muted"],
+        ["card text", "--text", "--surface"],
+        ["info badge", "--info-text", "--info-bg"],
+        ["success badge", "--success-text", "--success-bg"],
+        ["warning badge", "--warning-text", "--warning-bg"],
+        ["danger badge", "--danger-text", "--danger-bg"],
+        ["archive notice", "--warning-text", "--warning-bg"],
+        ["waiting board heading", "--warning-text", "--surface-muted"],
+        ["done board heading", "--success-text", "--surface-muted"],
+      ];
+      for (const [label, foreground, background] of pairs) {
+        const ratio = contrast(at(foreground), at(background));
+        assert.ok(ratio >= 4.5, `${label} contrast in ${theme}: ${ratio.toFixed(2)}`);
+      }
+      // Essential control and focus boundaries clear 3:1 on adjacent surfaces.
+      const boundaries: Array<[string, string, string]> = [
+        ["control border", "--control-border", "--surface"],
+        ["focus ring", "--focus", "--ground"],
+        ["focus ring on a surface", "--focus", "--surface"],
+        ["focus ring on the muted surface", "--focus", "--surface-muted"],
+        ["badge border", "--info-line", "--info-bg"],
+        ["danger boundary", "--danger-line", "--danger-bg"],
+        ["warning boundary", "--warning-line", "--warning-bg"],
+        ["success boundary", "--success-line", "--success-bg"],
+        ["board column edge", "--border", "--surface-muted"],
+        ["navigation item edge", "--border", "--ground"],
+      ];
+      for (const [label, foreground, background] of boundaries) {
+        const ratio = contrast(at(foreground), at(background));
+        assert.ok(ratio >= 3, `${label} contrast in ${theme}: ${ratio.toFixed(2)}`);
+      }
+    }
+  });
+
+  it("resolves the visited and current selectors from the emitted CSS", () => {
+    const tokens = tokensOf(UI_STYLE);
+    for (const theme of THEMES) {
+      const map = themeTokens(tokens, theme);
+      // A browser masks the computed colours of visited links, so the pair is
+      // measured from the emitted rules themselves.
+      const current = rule(UI_STYLE, ".primary-nav a[aria-current=page]");
+      assert.ok(
+        contrast(resolve(declaration(current, "color"), map), resolve(declaration(current, "background"), map)) >= 4.5,
+        `current navigation in ${theme}`,
+      );
+      const currentVisited = rule(
+        UI_STYLE,
+        ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited",
+      );
+      assert.equal(resolve(declaration(currentVisited, "color"), map), resolve("var(--on-accent)", map));
+      const visited = rule(UI_STYLE, "a:visited");
+      assert.ok(contrast(resolve(declaration(visited, "color"), map), resolve("var(--ground)", map)) >= 4.5);
+      // The board keeps the same accent for its current scope.
+      const scopeCurrent = rule(BOARD_STYLE, ".scope-nav a[aria-current=page]");
+      assert.equal(resolve(declaration(scopeCurrent, "color"), map), resolve("var(--accent)", map));
+      const scopeVisited = rule(BOARD_STYLE, ".scope-nav a[aria-current=page]:visited");
+      assert.equal(resolve(declaration(scopeVisited, "color"), map), resolve("var(--accent)", map));
+      assert.match(resolve(declaration(scopeCurrent, "color"), map), /^#[0-9a-f]{6}$/);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Board behavior preserved, prose measure, effects avoided
+// ---------------------------------------------------------------------------
+
+describe("ui-style: board behavior and the UI-21 boundary", () => {
+  it("keeps four columns, the two- and one-column rules, full-width moves and status labels", () => {
+    assert.match(BOARD_STYLE, /\.board\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
+    assert.match(BOARD_STYLE, /@media \(max-width:1000px\)\{\.board\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}\}/);
+    assert.match(BOARD_STYLE, /@media \(max-width:560px\)\{\.board\{grid-template-columns:minmax\(0,1fr\)\}\}/);
+    assert.match(BOARD_STYLE, /\.move-form button\{[^}]*width:100%/);
+    // Status is never colour alone: every heading keeps its visible text label,
+    // and the actionable states pair the info colour while waiting and done
+    // take their own pairs.
+    assert.match(BOARD_STYLE, /\.column-open h2,\.column-in_progress h2\{color:var\(--info-text\)\}/);
+    assert.match(BOARD_STYLE, /\.column-waiting h2\{color:var\(--warning-text\)\}/);
+    assert.match(BOARD_STYLE, /\.column-done h2\{color:var\(--success-text\)\}/);
+    assert.match(BOARD_STYLE, /\.column-waiting \.badge\{[^}]*var\(--warning-bg\)/);
+    assert.match(BOARD_STYLE, /\.column-done \.badge\{[^}]*var\(--success-bg\)/);
+    // Long names wrap and grid children shrink.
+    assert.match(BOARD_STYLE, /\.board-column\{[^}]*overflow-wrap:anywhere/);
+    assert.match(BOARD_STYLE, /\.board-card \.card-fields dd\{[^}]*min-width:0/);
+    assert.match(UI_STYLE, /\.row>\*\{min-width:0;overflow-wrap:anywhere\}/);
+    assert.match(UI_STYLE, /\.grid>\*\{min-width:0\}/);
+    assert.match(UI_STYLE, /\.table-scroll\{[^}]*overflow-x:auto/);
+    assert.match(UI_STYLE, /\.table-scroll\{[^}]*padding:var\(--space-2\)/);
+  });
+
+  it("keeps prose near 70ch while grids and tables use the available width", () => {
+    // Prose is measured; grids and tables are not.
+    assert.match(UI_STYLE, /p,li,dd\{max-width:var\(--prose-measure\)\}/);
+    assert.match(UI_STYLE, /table\{width:100%/);
+    assert.match(UI_STYLE, /\.grid\{display:grid/);
+    assert.match(BOARD_STYLE, /\.board-card (p|dd)/);
+    assert.match(BOARD_STYLE, /\.board-card p,\.board-card dd,\.board-card dt\{max-width:none\}/);
+    assert.match(UI_STYLE, /main\.bare\{max-width:none/);
+  });
+
+  it("carries no UI-21 effect: no gradient, glow, glass, shadow, hero, image, emoji or animation", () => {
+    for (const style of [UI_STYLE, BOARD_STYLE]) {
+      assert.ok(!/gradient/i.test(style));
+      assert.ok(!/box-shadow|text-shadow|drop-shadow|filter:/i.test(style));
+      assert.ok(!/backdrop-filter|opacity:/i.test(style));
+      assert.ok(!/@keyframes|animation|transition/i.test(style));
+      assert.ok(!/url\(/.test(style));
+      assert.ok(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(style));
+      assert.ok(!/position:fixed/.test(style));
+    }
+    // The bare fixture offers the reusable selectors the shared stylesheet
+    // provides for surfaces, rows, scroll containers, badges and actions.
+    const bare = renderPage("Example", '<div role="alert">x</div><span class="badge">open</span>');
+    assert.ok(bare.html.includes(UI_STYLE));
+    for (const selector of [
+      ".summary", ".section", ".row", ".table-scroll", ".badge", ".badge-info", ".badge-success",
+      ".badge-warning", ".badge-danger", ".action-primary", ".action-secondary", ".action-danger",
+      ".archive-notice", ".field-label", ".due-summary", ".due-row",
+    ]) {
+      assert.ok(UI_STYLE.includes(`${selector}{`), `the shared stylesheet provides ${selector}`);
+    }
+    // Badges keep a visible text label: the badge is an inline text label, not
+    // a shape that hides its text.
+    const badge = rule(UI_STYLE, ".badge");
+    assert.equal(declaration(badge, "display"), "inline-block");
+    assert.match(declaration(badge, "font-size"), /var\(--size-sm\)/);
+    assert.ok(!/text-indent|visibility|display:none/.test(badge));
+  });
+});

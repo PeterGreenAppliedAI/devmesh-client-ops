@@ -395,31 +395,45 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
 }
 
 /**
- * The stylesheet additions the board needs: four columns that reflow to a
- * single column at phone widths without hiding any control, and status styling
- * that pairs colour with the text label already shown in each heading.
+ * The board's own stylesheet additions: four columns that reflow to two and
+ * then one without hiding any control, and status styling that pairs colour
+ * with the text label already shown in each heading.
+ *
+ * This is a board-only addition. It declares no base tokens: every colour,
+ * font and spacing value resolves through the shared tokens `UI_STYLE` defines,
+ * so a rendered board contains exactly one definition of each token per theme.
+ * Move buttons are ordinary buttons, which the shared stylesheet styles as
+ * outlined secondary actions; a board with many move forms therefore never has
+ * more than one filled primary action.
  */
 export const BOARD_STYLE = [
-  ".board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1rem;align-items:start}",
-  ".board-column{min-width:0;border:1px solid #b8b8b8;border-radius:6px;padding:.5rem;background:#f7f7f7}",
-  ".board-column h2{font-size:1.05rem;margin:.25rem 0 .5rem}",
+  ".board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-4);align-items:start}",
+  ".board-column{min-width:0;border:1px solid var(--border);border-radius:6px;padding:var(--space-2);background:var(--surface-muted);overflow-wrap:anywhere}",
+  ".board-column h2{font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-1) 0 var(--space-2)}",
   ".board-column .card-list{display:block;list-style:none;margin:0;padding:0}",
-  ".board-card{list-style:none;margin:0 0 .75rem;padding:.5rem;border:1px solid #d0d0d0;border-radius:4px;background:#ffffff;overflow-wrap:anywhere}",
-  ".board-card .card-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.1rem .5rem;margin:.35rem 0}",
-  ".board-card .card-fields dt{font-weight:600}",
-  ".board-card .card-fields dd{margin:0;min-width:0}",
-  ".move-form{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.35rem}",
-  ".move-form button{margin-top:0;width:100%}",
-  ".column-open{border-top:.4rem solid #0b4f9c}",
-  ".column-in_progress{border-top:.4rem solid #8a5a00}",
-  ".column-waiting{border-top:.4rem solid #6b4f8a}",
-  ".column-done{border-top:.4rem solid #1c6b3a}",
-  ".column-open h2,.column-in_progress h2{color:#0b3a73}",
-  ".column-waiting h2{color:#4a3462}",
-  ".column-done h2{color:#14502b}",
-  ".scope-nav ul{list-style:none;margin:.25rem 0 .75rem;padding:0}",
-  ".scope-nav li{margin:.15rem 0;overflow-wrap:anywhere}",
-  ".scope-nav a[aria-current=page]{font-weight:700}",
+  ".board-card{list-style:none;margin:0 0 var(--space-3);padding:var(--space-2);border:1px solid var(--border);border-radius:4px;background:var(--surface);overflow-wrap:anywhere}",
+  ".board-card p,.board-card dd,.board-card dt{max-width:none}",
+  ".board-card .card-title{font-weight:var(--weight-semibold)}",
+  ".board-card .card-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-0) var(--space-2);margin:var(--space-1) 0}",
+  ".board-card .card-fields dt{font-weight:var(--weight-semibold);color:var(--muted)}",
+  ".board-card .card-fields dd{margin:0;min-width:0;overflow-wrap:anywhere}",
+  ".move-form{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-1)}",
+  ".move-form label{margin-top:var(--space-0)}",
+  ".move-form button{margin-top:0;width:100%;min-height:44px}",
+  ".column-open{border-top:var(--space-1) solid var(--info-line)}",
+  ".column-in_progress{border-top:var(--space-1) solid var(--warning-line)}",
+  ".column-waiting{border-top:var(--space-1) solid var(--warning-line)}",
+  ".column-done{border-top:var(--space-1) solid var(--success-line)}",
+  ".column-open h2,.column-in_progress h2{color:var(--info-text)}",
+  ".column-waiting h2{color:var(--warning-text)}",
+  ".column-done h2{color:var(--success-text)}",
+  ".column-open .badge{background:var(--info-bg);color:var(--info-text);border-color:var(--info-line)}",
+  ".column-waiting .badge{background:var(--warning-bg);color:var(--warning-text);border-color:var(--warning-line)}",
+  ".column-done .badge{background:var(--success-bg);color:var(--success-text);border-color:var(--success-line)}",
+  ".scope-nav ul{list-style:none;margin:var(--space-1) 0 var(--space-3);padding:0}",
+  ".scope-nav li{margin:var(--space-1) 0;overflow-wrap:anywhere}",
+  ".scope-nav a[aria-current=page]{font-weight:var(--weight-bold);color:var(--accent)}",
+  ".scope-nav a[aria-current=page]:visited{color:var(--accent)}",
   "@media (max-width:1000px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}}",
   "@media (max-width:560px){.board{grid-template-columns:minmax(0,1fr)}}",
 ].join("");

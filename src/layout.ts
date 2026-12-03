@@ -22,6 +22,7 @@
 import { isEffectivelyArchived } from "./archive.ts";
 import { escapeHtml } from "./html.ts";
 import type { Snapshot } from "./store.ts";
+import { UI_STYLE } from "./ui-style.ts";
 
 /** One client in the navigation: its id and its escaped-by-render name. */
 export interface LayoutClient {
@@ -266,61 +267,8 @@ export function layoutContextForFormError(
   return base;
 }
 
-/**
- * The document stylesheet. Hand-written, inline (the content security policy
- * allows inline styles but no external assets or scripts), with system fonts.
- * Colours are chosen for a contrast of at least 4.5:1 on their backgrounds and
- * every interactive control shows a visible focus outline. At 360px the page
- * is a single column with the phone menu and full-width controls; at 1280px
- * the persistent sidebar sits beside the content. Actions never sit under a
- * fixed overlay, so they stay visible and reachable at both widths.
- */
-const LAYOUT_STYLE = [
-  ":root{color-scheme:light}",
-  "*{box-sizing:border-box}",
-  "body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;margin:0;line-height:1.5;color:#1b1b1b;background:#ffffff}",
-  "a{color:#0b4f9c}",
-  "a:visited{color:#0b3a73}",
-  "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #0b4f9c;outline-offset:2px}",
-  ".skip-link:link,.skip-link:visited{background:#0b4f9c;color:#ffffff}",
-  ".skip-link{position:absolute;left:.5rem;top:-3.5rem;padding:.5rem 1rem;z-index:10;border-radius:4px}",
-  ".skip-link:focus{top:.5rem}",
-  ".layout{display:grid;grid-template-areas:'masthead' 'content';grid-template-columns:minmax(0,1fr);gap:1rem;padding:0 1rem 2rem}",
-  ".masthead{grid-area:masthead}",
-  ".sidebar{display:none}",
-  ".content{grid-area:content;min-width:0}",
-  ".phone-menu{margin:.75rem 0}",
-  ".phone-menu>summary{font-weight:700;cursor:pointer;padding:.6rem .75rem;border:1px solid #0b4f9c;border-radius:4px;background:#e6eef8;color:#0b3a73;min-height:44px}",
-  ".primary-nav ul{list-style:none;margin:.5rem 0 0;padding:0}",
-  ".primary-nav li{margin:.2rem 0}",
-  ".primary-nav a{display:block;padding:.4rem .5rem;border-radius:4px;min-height:44px;overflow-wrap:anywhere}",
-  ".primary-nav a[aria-current=page]{background:#e6eef8;font-weight:700;color:#0b3a73}",
-  ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited{color:#0b3a73}",
-  ".location{padding:.75rem 0;border-bottom:1px solid #b8b8b8;min-width:0}",
-  ".breadcrumb ol{list-style:none;display:flex;flex-wrap:wrap;gap:.5rem;margin:0;padding:0}",
-  ".breadcrumb li{min-width:0;overflow-wrap:anywhere}",
-  ".breadcrumb a{overflow-wrap:anywhere}",
-  ".breadcrumb li+li::before{content:'\\203A';margin-right:.5rem;color:#4a4a4a}",
-  "main{padding:1rem 0;max-width:64rem;min-width:0;overflow-wrap:anywhere}",
-  "h1{overflow-wrap:anywhere}",
-  "form{max-width:32rem;min-width:0}",
-  "label{display:block;margin-top:.75rem;font-weight:600}",
-  "input,textarea,select{width:100%;max-width:100%;padding:.45rem;font:inherit;border:1px solid #6b6b6b;border-radius:4px;background:#ffffff;color:#1b1b1b}",
-  "textarea{min-height:5rem}",
-  "button{margin-top:1rem;padding:.6rem 1rem;font:inherit;min-height:44px;cursor:pointer;border:1px solid #0b3a73;border-radius:4px;background:#0b4f9c;color:#ffffff}",
-  "[role=alert]{color:#a40000;font-weight:600}",
-  ".due-summary{font-weight:600}",
-  ".due-filter{max-width:32rem}",
-  ".due-list{list-style:none;margin:0;padding:0}",
-  ".due-row{border-top:1px solid #d0d0d0;padding:.6rem 0;min-width:0}",
-  ".group-heading h2{margin-bottom:.25rem}",
-  ".field{display:flex;flex-wrap:wrap;gap:0 .5rem;min-width:0}",
-  ".field-label{font-weight:600;color:#4a4a4a}",
-  ".field-value{min-width:0;overflow-wrap:anywhere}",
-  ".archive-notice{border:1px solid #8a6d00;border-left-width:.4rem;background:#fff8e1;color:#3d2f00;padding:.5rem .75rem;margin:.75rem 0;border-radius:4px}",
-  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:16rem minmax(0,1fr);gap:0 2rem;padding:1rem 2rem}.masthead .phone-menu{display:none}.sidebar{display:block;grid-area:sidebar;padding-top:1rem}.sidebar .primary-nav ul{margin-top:0}}",
-  "@media (max-width:400px){.layout{padding:0 .75rem 2rem}}",
-].join("");
+/** The shell stylesheet: the shared token-based stylesheet, verbatim. */
+export const LAYOUT_STYLE: string = UI_STYLE;
 
 /**
  * The navigation links: Home, Due, Clients, Kanban, New client, Archived and

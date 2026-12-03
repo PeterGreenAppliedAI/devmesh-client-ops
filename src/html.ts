@@ -26,6 +26,7 @@ export function escapeHtml(value: string): string {
 }
 
 import { renderLayoutDocument, type LayoutContext } from "./layout.ts";
+import { UI_STYLE } from "./ui-style.ts";
 
 /**
  * A rendered page: the document and the response headers it must carry.
@@ -75,6 +76,10 @@ export function renderPage(title: string, body: string, layout?: LayoutContext):
       layout,
     };
   }
+  // The bare document and the contextual shell share one stylesheet: the same
+  // token definitions, so a page rendered without context is themed and
+  // measured exactly as the shell's pages are. The fallback carries the shell's
+  // token-based page padding instead of a literal margin.
   const html = [
     "<!doctype html>",
     '<html lang="en">',
@@ -82,11 +87,12 @@ export function renderPage(title: string, body: string, layout?: LayoutContext):
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<title>${escapeHtml(title)}</title>`,
-    "<style>body{font-family:system-ui,sans-serif;margin:2rem;line-height:1.5}nav{margin-bottom:1.5rem}nav a{margin-right:1rem}label{display:block;margin-top:.75rem}input,textarea{width:100%;max-width:32rem}button{margin-top:1rem}[role=alert]{color:#a40000}</style>",
+    `<style>${UI_STYLE}</style>`,
     "</head>",
     "<body>",
-    `<h1>${escapeHtml(title)}</h1>`,
+    `<main id="main" class="bare"><h1>${escapeHtml(title)}</h1>`,
     body,
+    "</main>",
     "</body>",
     "</html>",
   ].join("\n");
