@@ -9,11 +9,13 @@
  * browser.
  */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { PAGE_HEADERS, escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
@@ -24,6 +26,7 @@ import { transcriptService } from "../src/transcript-store.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 
 const roots: string[] = [];
+const HERE = dirname(fileURLToPath(import.meta.url));
 after(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
@@ -316,6 +319,8 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       for (const [, href] of PRIMARY_PAIRS) {
         const reply = await send(server.origin, { path: href });
         assert.equal(reply.status, 200, href);
+        // Every followed destination carries the shared document guarantees.
+        assertHtmlResponse(reply, href);
       }
       assert.equal(JSON.stringify(server.store.snapshot()), before, "following the creation links writes nothing");
       assertShortcuts(home.body, s.clients.map((c) => c.id), null, "home");
@@ -432,6 +437,15 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
         `/meetings/${s.meeting.id}/transcripts/not-a-route/extra`,
         `/meetings/${s.meeting.id}/transcripts/${s.meeting.id}/sources/not-a-source/unknown`,
         `/meetings/${s.meeting.id}/transcripts/${s.meeting.id}/sources/not-a-source/passages/page/0`,
+        // The import and child-create shapes the router serves only under an
+        // engagement, a project or a meeting, never under a client or at the
+        // collection root, so these mark nothing.
+        `/clients/${s.clients[1].id}/transcripts/import`,
+        `/clients/${s.clients[1].id}/items/new`,
+        `/clients/${s.clients[1].id}/meetings/new`,
+        "/items/new",
+        "/tasks/new",
+        "/meetings/new",
         "/health",
         "/not-a-section",
       ]) {
@@ -446,8 +460,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       // The shapes the router does serve still resolve, including the transcript
       // source views that carry their ids in the reader's segment codec.
       assert.equal(layoutContextFor(`/tasks/${s.task.id}/move`, snapshot).section, "/kanban");
-      assert.equal(layoutContextFor(`/meetings/${s.meeting.id}/transcripts/import`, snapshot).section, "/meetings");
-    } finally {
+      assert.equal(layoutContextFor(`/meetings/${s.meeting.id}/transcripts/import`, snapshot).section, "/meetings");    } finally {
       await server.close();
     }
   });
@@ -688,5 +701,40 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
     // Header controls and long shortcut names wrap within shrinking columns.
     assert.match(UI_STYLE, /\.masthead\{[^}]*flex-wrap:wrap/);
     assert.match(UI_STYLE, /\.primary-nav a[,{][^}]*overflow-wrap:anywhere/);
+  });
+
+  it("builds the New… hrefs when the menu renders, after the chooser module initializes", () => {
+    // `src/layout.ts` and `src/create-start-pages.ts` import each other. A child
+    // loads the chooser first and renders one frame, so a New… href evaluated
+    // at module initialization would read `createStartHref` before its family
+    // table exists and throw; rendered at call time the four links are correct.
+    const script = [
+      'import { createStartHref } from "./src/create-start-pages.ts";',
+      'import { renderLayoutDocument } from "./src/layout.ts";',
+      'process.stdout.write(`EXPECTED:${createStartHref("task")},${createStartHref("work-item")},${createStartHref("meeting")}\\n`);',
+      'process.stdout.write(renderLayoutDocument({ clients: [], ancestry: [] }, "Frame", "<p>body</p>"));',
+    ].join("\n");
+    const child = spawnSync(
+      process.execPath,
+      ["--experimental-strip-types", "--input-type=module", "-e", script],
+      { encoding: "utf8", cwd: dirname(HERE) },
+    );
+    assert.equal(child.status, 0, child.stderr);
+    const [expectedLine, ...rest] = child.stdout.split("\n");
+    const document = rest.join("\n");
+    const expected = expectedLine.replace("EXPECTED:", "").split(",");
+    assert.deepEqual(expected, ["/new/task", "/new/work-item", "/new/meeting"], "the chooser still builds its own hrefs");
+    assert.equal((document.match(/<details class="new-menu">/g) ?? []).length, 1, "exactly one New… disclosure");
+    assert.deepEqual(
+      newLinks(document).map((link) => [link.label, link.href]),
+      [
+        ["Client", "/clients/new"],
+        ["Task", "/new/task"],
+        ["Work item", "/new/work-item"],
+        ["Meeting", "/new/meeting"],
+      ],
+      "the first rendered frame carries the four creation links",
+    );
+    assertPrimary(document, null, "a context with no section");
   });
 });

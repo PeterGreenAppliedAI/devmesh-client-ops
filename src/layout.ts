@@ -27,6 +27,7 @@ import { isEffectivelyArchived } from "./archive.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import { escapeHtml } from "./html.ts";
 import type { Snapshot } from "./store.ts";
+import { matchTranscriptSourcePath, resolveSourceTarget, sourceHref } from "./transcript-source-pages.ts";
 import { UI_STYLE } from "./ui-style.ts";
 
 /** One client shortcut: its id and its escaped-by-render name. */
@@ -62,15 +63,18 @@ export const PRIMARY_LINKS = [
 export type LayoutSection = (typeof PRIMARY_LINKS)[number]["href"];
 
 /**
- * The product header's one New… disclosure: four ordinary creation links.
- * Each work destination is the repository's own `createStartHref` result, so
- * the frame never repeats a URL the chooser routes already build.
+ * The New… disclosure's four entries: one fixed client destination and the
+ * three work families, whose hrefs are built by the chooser module's own
+ * `createStartHref` when the menu is rendered. The work hrefs are evaluated at
+ * call time on purpose: this module and `src/create-start-pages.ts` import each
+ * other, so a module-initialization-time call could read the helper before that
+ * module finished initializing. The fixed client href carries no such call.
  */
-const NEW_LINKS = [
+const NEW_ENTRIES = [
   { name: "Client", href: "/clients/new" },
-  { name: "Task", href: createStartHref("task") },
-  { name: "Work item", href: createStartHref("work-item") },
-  { name: "Meeting", href: createStartHref("meeting") },
+  { name: "Task", family: "task" },
+  { name: "Work item", family: "work-item" },
+  { name: "Meeting", family: "meeting" },
 ] as const;
 
 /** The product name the header bar carries. */
@@ -99,11 +103,12 @@ interface LinkedRecord {
   readonly projectId?: string;
 }
 
-/** The primary destination each record family belongs to. */
+/**
+ * The primary destination of each work family a scoped child-create form can
+ * create. Only the three work families are looked up; the hierarchy families'
+ * child forms are Clients and are classified explicitly.
+ */
 const FAMILY_SECTION: Readonly<Record<string, LayoutSection>> = {
-  clients: "/clients",
-  engagements: "/clients",
-  projects: "/clients",
   tasks: "/tasks",
   items: "/items",
   meetings: "/meetings",
@@ -125,71 +130,59 @@ function decodeId(rawId: string): string | null {
   }
 }
 
-/** The fixed prefix of every transcript source segment: never part of base64url. */
-const SEGMENT_PREFIX = "~";
-
-/** The three views one transcript source serves, at the end of its path. */
-const SOURCE_VIEWS = ["original", "text", "passages"] as const;
-
 /**
- * Decode a transcript source path segment once, or null when it is not the
- * canonical spelling the reader emits.
+ * The meeting a served transcript source path names, or null.
  *
- * The meeting reader's own URLs carry their three record ids in a reversible
- * single-segment codec: the fixed prefix and the base64url of the id's UTF-16
- * code-unit hex spelling. Its alphabet is letters, digits, `-` and `_`, its
- * canonical form is unique for every stored string, and the decoded value is the
- * exact stored id, so two ids differing in one code unit never decode alike. The
- * layout reads the meeting segment with this so a passage page keeps naming its
- * client, without importing the reader (whose module imports this one).
+ * The reader owns the shape and the segment codec: `matchTranscriptSourcePath`
+ * recognizes the exact served shapes and hands back the still-encoded segment
+ * ids, and `resolveSourceTarget` decodes them and resolves the meeting, the
+ * transcript and the source together. Only a chain whose three ids all name
+ * stored records that belong together yields a meeting from that resolution.
+ *
+ * A path can nonetheless carry a stored meeting beside a source that does not
+ * exist yet: the reader's own passages planner is measured against such a path
+ * before the source is written. For that case the meeting segment is compared
+ * with the one the reader's exported `sourceHref` builds from each stored
+ * meeting id, so the layout still uses the reader's encoding rather than a
+ * second copy of the codec.
  */
-function decodeSegmentId(rawId: string): string | null {
-  if (!rawId.startsWith(SEGMENT_PREFIX)) return null;
-  const body = rawId.slice(SEGMENT_PREFIX.length);
-  if (body === "" || !/^[A-Za-z0-9_-]+$/.test(body)) return null;
-  let hex: string;
+function sourceMeetingId(path: string, snapshot: Snapshot): string | null {
+  const matched = matchTranscriptSourcePath(path);
+  if (matched === null) return null;
   try {
-    hex = Buffer.from(body, "base64url").toString("utf8");
+    return resolveSourceTarget(
+      snapshot,
+      matched.meetingId,
+      matched.transcriptId,
+      matched.sourceId,
+    ).meetingId;
   } catch {
+    const [carried] = path.split("?")[0].split("/transcripts/");
+    for (const meeting of snapshot.meetings) {
+      const built = sourceHref(meeting.id, PATH_PROBE, PATH_PROBE, "passages");
+      if (built.slice(0, built.indexOf("/transcripts/")) === carried) return meeting.id;
+    }
     return null;
   }
-  if (hex.length % 4 !== 0 || !/^[0-9a-f]*$/.test(hex)) return null;
-  let decoded = "";
-  for (let index = 0; index < hex.length; index += 4) {
-    decoded += String.fromCharCode(parseInt(hex.slice(index, index + 4), 16));
-  }
-  // Re-encoding is the canonical-form check: it rejects padding, unused tail
-  // bits (whose bits spill into the decoded bytes) and any other spelling.
-  const canonical = `${SEGMENT_PREFIX}${Buffer.from(hex, "utf8").toString("base64url")}`;
-  return canonical === rawId ? decoded : null;
 }
 
-/**
- * Whether these segments are one of the transcript source shapes the reader
- * serves: `/meetings/:id/transcripts/:transcriptId/sources/:sourceId/:view`,
- * optionally with `/page/N` for the passages view.
- */
-function isSourceShape(segments: readonly string[]): boolean {
-  if (segments.length !== 7 && segments.length !== 9) return false;
-  if (segments[0] !== "meetings" || segments[2] !== "transcripts" || segments[4] !== "sources") {
-    return false;
-  }
-  const view = segments[6];
-  if (!(SOURCE_VIEWS as readonly string[]).includes(view)) return false;
-  if (segments.length === 7) return true;
-  return view === "passages" && segments[7] === "page" && /^[1-9][0-9]*$/.test(segments[8]);
-}
+/** A placeholder id whose only job is to let `sourceHref` build a prefix. */
+const PATH_PROBE = "probe";
 
 /**
  * The primary destination an accepted path belongs to, or none.
  *
  * Exact global destinations are classified first, so `/clients` is Clients and
- * never a record family fallback. Scoped board paths and the movement endpoint
- * are Kanban, engagement/project child creation paths belong to the child being
- * created, engagement/project/meeting transcript import paths and every deeper
- * meeting transcript page are Meetings, and the remaining hierarchy detail,
- * edit, archive and create paths are Clients. Health and an unknown path have
- * no primary current link.
+ * never a record family fallback. Then only the shapes the router actually
+ * serves are recognized, from the segments the caller already computed: a task
+ * record or its edit form, a scoped board path or `/tasks/:id/move` (Kanban), a
+ * work or meeting record and its edit form, the hierarchy detail, edit, archive
+ * and two served child-create forms (Clients), and the three work families'
+ * scoped child-create forms (that child's family). Transcript import paths and
+ * transcript source paths are recognized by the modules that own them, and
+ * everything else — health, an unknown path, an unserved deeper shape — returns
+ * `undefined`, so no destination is marked current for a route the router
+ * refuses.
  */
 function sectionFor(pathname: string, segments: readonly string[]): LayoutSection | undefined {
   // One exact global destination, matched against the same query-free path.
@@ -198,56 +191,80 @@ function sectionFor(pathname: string, segments: readonly string[]): LayoutSectio
   const newDestination = NEW_DESTINATIONS[pathname];
   if (newDestination !== undefined) return newDestination;
 
-  // Every remaining shape is recognized from the segments already computed by
-  // the caller. A shape the router does not serve returns no section, so an
-  // unknown path never marks a destination current.
-  const [family, , third, fourth] = segments;
+  // A transcript source view is the reader's own shape under `/meetings`, so
+  // it is matched by the reader before the meeting family is classified.
+  if (meetingSourceMatches(pathname)) return "/meetings";
+
+  const [family, rawId, third, fourth] = segments;
   const depth = segments.length;
   if (family === undefined) return "/";
+  // `new` is a form segment only where the router serves one; elsewhere it is
+  // an id segment that names no record, so no shape below accepts it.
+  const namedRecord = rawId !== undefined && rawId !== "new";
 
   if (family === "tasks") {
-    // The movement endpoint and a task record with its edit form; nothing else.
-    if (depth === 2) return "/tasks";
-    if (depth === 3 && (third === "edit" || third === "move")) {
-      return third === "move" ? "/kanban" : "/tasks";
-    }
+    // The movement endpoint, a task record and its edit form; nothing else.
+    if (depth === 2 && namedRecord) return "/tasks";
+    if (depth === 3 && namedRecord && third === "edit") return "/tasks";
+    if (depth === 3 && namedRecord && third === "move") return "/kanban";
     return undefined;
   }
   if (family === "items") {
-    if (depth === 2) return "/items";
-    if (depth === 3 && third === "edit") return "/items";
+    if (depth === 2 && namedRecord) return "/items";
+    if (depth === 3 && namedRecord && third === "edit") return "/items";
     return undefined;
   }
   if (family === "meetings") {
-    // A meeting record or its edit form, a meeting's transcript import, and
-    // every transcript source view including the passages pages are Meetings.
-    // Each shape is matched exactly as the router serves it, so a deeper path
-    // the reader does not serve marks nothing.
-    if (depth === 2) return "/meetings";
-    if (depth === 3 && third === "edit") return "/meetings";
-    if (depth === 4 && third === "transcripts" && fourth === "import") return "/meetings";
-    if (isSourceShape(segments)) return "/meetings";
+    // A meeting record, its edit form and a meeting's transcript import. Every
+    // transcript source view is matched by the reader above.
+    if (depth === 2 && namedRecord) return "/meetings";
+    if (depth === 3 && namedRecord && third === "edit") return "/meetings";
+    if (depth === 4 && namedRecord && third === "transcripts" && fourth === "import") {
+      return "/meetings";
+    }
     return undefined;
   }
   if (family === "clients" || family === "engagements" || family === "projects") {
-    // A collection list, a New form and a record's detail page are all Clients,
-    // and so are the hierarchy detail, edit, archive and create paths.
+    // The three collection lists, `/clients/new` and the two collection-create
+    // endpoints whose refused form is rendered through this path are Clients.
     if (depth === 1) return "/clients";
     if (depth === 2) return "/clients";
+    if (!namedRecord) return undefined;
+    // A record's detail page and its edit form are Clients; a scoped board is
+    // Kanban. The archive endpoints are POST-only, so no page renders them.
     if (depth === 3 && third === "edit") return "/clients";
     if (depth === 3 && third === "kanban") return "/kanban";
-    // A scoped child-create form belongs to the child it creates.
     if (depth === 4 && fourth === "new") {
-      if (third === "engagements" || third === "projects") return "/clients";
-      if (third === "tasks" || third === "items" || third === "meetings") {
+      // The two served hierarchy child-create forms create a client-owned
+      // engagement or project, and the three work families create their own
+      // record.
+      if (family === "clients" && third === "engagements") return "/clients";
+      if (family === "engagements" && third === "projects") return "/clients";
+      if (
+        (family === "engagements" || family === "projects") &&
+        (third === "tasks" || third === "items" || third === "meetings")
+      ) {
         return FAMILY_SECTION[third];
       }
+      return undefined;
     }
-    // An import form creates or attaches a meeting.
-    if (depth === 4 && third === "transcripts" && fourth === "import") return "/meetings";
+    // An import form creates or attaches a meeting, and only the engagement and
+    // project import scopes live under this family branch.
+    if (depth === 4 && third === "transcripts" && fourth === "import") {
+      return family === "clients" ? undefined : "/meetings";
+    }
     return undefined;
   }
   return undefined;
+}
+
+/**
+ * Whether an accepted path is one of the reader's transcript source views.
+ * The reader's matcher owns that shape; only its result is read here, so a
+ * deeper or malformed path the reader does not serve matches nothing.
+ */
+function meetingSourceMatches(pathname: string): boolean {
+  return matchTranscriptSourcePath(pathname) !== null;
 }
 
 /** The active clients, in stored order, for the shortcut navigation. */
@@ -354,6 +371,7 @@ function recordChain(
  * knows, and a new-child form shows its parent chain from the path alone.
  */
 function ancestryFor(
+  path: string,
   segments: readonly string[],
   snapshot: Snapshot,
 ): readonly LayoutAncestryLink[] {
@@ -379,11 +397,11 @@ function ancestryFor(
     const id = decodeId(rawId);
     return id === null ? [] : hierarchyChain(snapshot, "projects", id);
   }
-  if (family === "meetings" && isSourceShape(segments)) {
+  if (family === "meetings" && matchTranscriptSourcePath(path) !== null) {
     // A transcript source page names its meeting in the reader's own segment
-    // codec, so the stored id comes from that decoding and not from the path
-    // text; the chain is the same one every other meeting page uses.
-    const id = rawId === undefined ? null : decodeSegmentId(rawId);
+    // codec; the reader resolves the meeting, transcript and source together,
+    // so the stored id comes from that resolution and never from the path text.
+    const id = sourceMeetingId(path, snapshot);
     return id === null ? [] : recordChain(snapshot, "meetings", id);
   }
   if (family === "tasks" || family === "items" || family === "meetings") {
@@ -405,7 +423,7 @@ function ancestryFor(
 export function layoutContextFor(path: string, snapshot: Snapshot): LayoutContext {
   const pathname = path.split("?")[0];
   const segments = pathname.split("/").filter((segment) => segment !== "");
-  const ancestry = ancestryFor(segments, snapshot);
+  const ancestry = ancestryFor(pathname, segments, snapshot);
   const activeClientId = ancestry.length > 0 ? ancestry[0].id : undefined;
   const section = sectionFor(pathname, segments);
   return {
@@ -507,11 +525,16 @@ function clientShortcuts(context: LayoutContext): string {
   return `<nav class="client-shortcuts" aria-label="Client shortcuts">${items}</nav>`;
 }
 
-/** The header's one New… disclosure: four ordinary creation links, no form. */
+/**
+ * The header's one New… disclosure: four ordinary creation links, no form.
+ * The work hrefs are built here, at call time, so `createStartHref` is read
+ * only after its module has finished initializing.
+ */
 function newMenu(): string {
-  const items = NEW_LINKS.map(
-    (link) => `<li><a href="${escapeHtml(link.href)}">${escapeHtml(link.name)}</a></li>`,
-  ).join("");
+  const items = NEW_ENTRIES.map((entry) => {
+    const href = "family" in entry ? createStartHref(entry.family) : entry.href;
+    return `<li><a href="${escapeHtml(href)}">${escapeHtml(entry.name)}</a></li>`;
+  }).join("");
   return `<details class="new-menu"><summary>New…</summary><ul>${items}</ul></details>`;
 }
 
