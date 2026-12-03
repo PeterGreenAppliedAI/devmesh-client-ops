@@ -119,11 +119,7 @@ function baseAnchor(sourceId: string, passageId: string): string {
 
 /** The stored passages of one source, read from the snapshot. */
 function storedPassages(snapshot: Snapshot, transcriptId: string, sourceId: string): readonly Passage[] {
-  const transcript = (snapshot.transcripts ?? []).find((candidate) => candidate.id === transcriptId);
-  assert.notEqual(transcript, undefined, "the transcript is stored");
-  const source = transcript!.sources.find((candidate) => candidate.id === sourceId);
-  assert.notEqual(source, undefined, "the source is stored");
-  return source!.passages;
+  return storedSource(snapshot, transcriptId, sourceId).passages;
 }
 
 /** The stored source, with its filename and format. */
@@ -457,8 +453,11 @@ describe("search passage links: the reader's actual pagination", () => {
       assert.equal(file.transcriptId, pasted.transcriptId, "one shared transcript");
       assert.ok(pasted.transcriptId.includes(":"), "a transcript id carries the canonical identity's colon");
       const snapshot = server.store.snapshot();
-      // The snapshot handed to every lookup, and a clone taken before them all.
-      const clone = JSON.parse(JSON.stringify(snapshot));
+      // The exact snapshot handed to every lookup, deep-cloned before them all.
+      // `structuredClone` keeps properties valued `undefined`, so a lookup that
+      // added or dropped such a property is still visible below; a JSON copy
+      // would drop them and hide that change.
+      const before = structuredClone(snapshot);
       const pasteSource = pasted.sourceIds[pasted.sourceIds.length - 1];
       const fileSource = file.sourceIds[file.sourceIds.length - 1];
       assert.notEqual(pasteSource, fileSource, "the two originals are distinct sources");
@@ -509,9 +508,10 @@ describe("search passage links: the reader's actual pagination", () => {
       assert.deepEqual([...links.keys()], [sharedId]);
       await assertLookup(server.origin, pastePages, pasteSource, sharedId, links.get(sharedId));
 
-      // The lookups read the snapshot they were given and never mutate it.
-      assert.deepEqual(JSON.parse(JSON.stringify(snapshot)), clone, "the supplied snapshot is unchanged by the lookups");
-      assert.deepEqual(JSON.parse(JSON.stringify(server.store.snapshot())), clone, "the lookups wrote nothing");
+      // The lookups read the snapshot argument they were given and never mutate
+      // it: the supplied object itself is deep-compared with its pre-lookup clone.
+      assert.deepEqual(snapshot, before, "the supplied snapshot is unchanged by the lookups");
+      assert.deepEqual(server.store.snapshot(), before, "the lookups wrote nothing");
     } finally {
       await server.close();
     }
