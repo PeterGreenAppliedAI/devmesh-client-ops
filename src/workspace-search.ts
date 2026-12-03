@@ -16,20 +16,7 @@
  */
 import type { Client, Engagement, Meeting, Project, Snapshot, Task, WorkItem } from "./store.ts";
 import { compileSearch } from "./search-text.ts";
-
-/** The groups a workspace search returns, always all seven. */
-export const WORKSPACE_SEARCH_GROUPS = [
-  "clients",
-  "engagements",
-  "projects",
-  "tasks",
-  "items",
-  "meetings",
-  "passages",
-] as const;
-
-/** A group name. */
-export type WorkspaceSearchGroupName = typeof WORKSPACE_SEARCH_GROUPS[number];
+import { hasArchivedFlag } from "./archive.ts";
 
 /** The most hits retained in one group; the allowance is 140 overall. */
 const GROUP_LIMIT = 20;
@@ -68,6 +55,9 @@ export interface WorkspaceSearchResults {
   readonly meetings: WorkspaceSearchGroup<WorkspaceSearchRecordHit>;
   readonly passages: WorkspaceSearchGroup<WorkspaceSearchPassageHit>;
 }
+
+/** One of the result's own keys: the name of a group. */
+export type WorkspaceSearchGroupName = keyof WorkspaceSearchResults;
 
 /** A record candidate kept while it is being ranked and ordered. */
 interface RecordCandidate {
@@ -129,18 +119,15 @@ class BoundedSelection<Candidate> {
   /** Count one match and keep it only while it beats the current worst hit. */
   offer(candidate: Candidate): void {
     this.total += 1;
-    if (
-      this.buffer.length === GROUP_LIMIT &&
-      this.compare(candidate, this.buffer[this.buffer.length - 1]) >= 0
-    ) {
-      return;
+    if (this.buffer.length === GROUP_LIMIT) {
+      if (this.compare(candidate, this.buffer[this.buffer.length - 1]) >= 0) return;
+      this.buffer.pop();
     }
     let index = 0;
     while (index < this.buffer.length && this.compare(this.buffer[index], candidate) <= 0) {
       index += 1;
     }
     this.buffer.splice(index, 0, candidate);
-    if (this.buffer.length > GROUP_LIMIT) this.buffer.length = GROUP_LIMIT;
   }
 
   /** The group's exact total and public hits, in order. */
@@ -160,7 +147,7 @@ interface Hierarchy {
 function clientVisible(hierarchy: Hierarchy, clientId: string | undefined): boolean {
   if (clientId === undefined) return true;
   const client = hierarchy.clients.get(clientId);
-  return client === undefined || client.archived !== true;
+  return client === undefined || !hasArchivedFlag(client);
 }
 
 /** True when an engagement id and its client are visible. */
@@ -168,7 +155,7 @@ function engagementVisible(hierarchy: Hierarchy, engagementId: string | undefine
   if (engagementId === undefined) return true;
   const engagement = hierarchy.engagements.get(engagementId);
   if (engagement === undefined) return true;
-  return engagement.archived !== true && clientVisible(hierarchy, engagement.clientId);
+  return !hasArchivedFlag(engagement) && clientVisible(hierarchy, engagement.clientId);
 }
 
 /** True when a project id and its engagement chain are visible. */
@@ -176,7 +163,7 @@ function projectVisible(hierarchy: Hierarchy, projectId: string | undefined): bo
   if (projectId === undefined) return true;
   const project = hierarchy.projects.get(projectId);
   if (project === undefined) return true;
-  return project.archived !== true && engagementVisible(hierarchy, project.engagementId);
+  return !hasArchivedFlag(project) && engagementVisible(hierarchy, project.engagementId);
 }
 
 /** The names of the ancestors a record's links reach, as far as they exist. */
@@ -262,7 +249,7 @@ export function selectWorkspaceSearch(snapshot: Snapshot, query: string): Worksp
   const visibleMeetings = new Map<string, Meeting>();
 
   for (const client of snapshot.clients) {
-    if (client.archived === true) continue;
+    if (hasArchivedFlag(client)) continue;
     const rank = rankRecord(
       client.name,
       [client.background, client.contacts, client.stakeholders, client.requirements, client.objectives],
@@ -272,7 +259,7 @@ export function selectWorkspaceSearch(snapshot: Snapshot, query: string): Worksp
   }
 
   for (const engagement of snapshot.engagements) {
-    if (engagement.archived === true || !clientVisible(hierarchy, engagement.clientId)) continue;
+    if (hasArchivedFlag(engagement) || !clientVisible(hierarchy, engagement.clientId)) continue;
     const rank = rankRecord(
       engagement.name,
       [engagement.objectives, ...enumSpellings(engagement.status)],
@@ -288,7 +275,7 @@ export function selectWorkspaceSearch(snapshot: Snapshot, query: string): Worksp
   }
 
   for (const project of snapshot.projects) {
-    if (project.archived === true || !engagementVisible(hierarchy, project.engagementId)) continue;
+    if (hasArchivedFlag(project) || !engagementVisible(hierarchy, project.engagementId)) continue;
     const rank = rankRecord(project.name, [project.objectives, ...enumSpellings(project.status)], matcher);
     if (rank === null) continue;
     const engagement = hierarchy.engagements.get(project.engagementId);
@@ -386,7 +373,7 @@ function workVisible(
   archived: boolean | undefined,
 ): boolean {
   return (
-    archived !== true &&
+    !hasArchivedFlag({ archived }) &&
     clientVisible(hierarchy, clientId) &&
     engagementVisible(hierarchy, engagementId) &&
     projectVisible(hierarchy, projectId)

@@ -10,8 +10,6 @@ const keys = ['clients', 'engagements', 'projects', 'tasks', 'items', 'meetings'
 /** A writable view of a detached snapshot, so a test can shape its fixture. */
 type Mutable<T> = T extends readonly (infer U)[] ? Mutable<U>[] : T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T;
 
-const location = { client: 'Hit Client', engagement: 'Hit Engagement', project: 'Hit Project' };
-
 function passage(id: string, text: string, start = 0, sourceId = 's') {
   return { id, sourceId, text, range: { start, end: start + text.length }, location: { start, end: start + text.length, line: 1, column: start + 1 } };
 }
@@ -132,7 +130,7 @@ it('never matches across fields, parent names, ids, filenames or the journal', (
   hidden.meetings[0].id = 'mid-9000';
   hidden.transcripts![0].sources[0].filename = 'minutes-9000.txt';
   hidden.activity = [{ id: 1, at: '2027-01-01T00:00:00.000Z', action: 'create', targetKind: 'client', targetId: 'x' }];
-  for (const q of ['cid-9000', 'minutes-9000.txt', 'journal-9000']) assertEmpty(run(hidden, q));
+  for (const q of ['cid-9000', 'minutes-9000.txt', '2027-01-01T00:00:00.000Z']) assertEmpty(run(hidden, q));
 });
 
 it('keeps unprojected work, meeting and passage hits when an unrelated project is archived', () => {
@@ -151,34 +149,122 @@ it('keeps unprojected work, meeting and passage hits when an unrelated project i
   }]);
 });
 
-it('orders passages by rank, raw ids and numeric range start under every input order', () => {
+/**
+ * A stored passage: where it lives, the text that decides its rank, and the
+ * range start that only breaks ties inside one source.
+ */
+interface StoredPassage {
+  readonly meeting: string;
+  readonly transcript: string;
+  readonly source: string;
+  readonly id: string;
+  readonly start: number;
+  readonly text: string;
+}
+
+/**
+ * Passage ties that each distinguish exactly one step of the ordering: rank,
+ * raw meeting id (`m10` < `m2`), transcript id (two transcripts of one
+ * meeting), source id (a later start in `s-a` still precedes `s-b`), the
+ * numeric range start (2 before 12, though `"12"` < `"2"`), and the raw
+ * passage id (`aa` before `zz`, and `dup` reused by two sources).
+ */
+const orderingPassages: readonly StoredPassage[] = [
+  { meeting: 'm10', transcript: 't1', source: 's-a', id: 'p2', start: 2, text: 'Hit' },
+  { meeting: 'm10', transcript: 't1', source: 's-a', id: 'p12', start: 12, text: 'Hit' },
+  { meeting: 'm10', transcript: 't1', source: 's-b', id: 'pa', start: 0, text: 'Hit' },
+  { meeting: 'm2', transcript: 't2', source: 's-a', id: 'dup', start: 9, text: 'Hit' },
+  { meeting: 'm2', transcript: 't2', source: 's-b', id: 'dup', start: 0, text: 'Hit' },
+  { meeting: 'm2', transcript: 't2', source: 's-b', id: 'a1', start: 3, text: 'Hit' },
+  { meeting: 'm2', transcript: 't2', source: 's-b', id: 'aa', start: 7, text: 'Hit' },
+  { meeting: 'm2', transcript: 't2', source: 's-b', id: 'zz', start: 7, text: 'Hit' },
+  { meeting: 'm2', transcript: 't2b', source: 's-a', id: 'p0', start: 0, text: 'Hit' },
+  { meeting: 'm10', transcript: 't1', source: 's-a', id: 'trail', start: 9, text: 'Hit trail' },
+  { meeting: 'm2', transcript: 't2', source: 's-a', id: 'lead', start: 2, text: 'lead Hit' }
+];
+
+/** The ordering keys a passage hit carries: the public ones plus its start. */
+function orderingKey(
+  hit: { readonly meetingId: string; readonly transcriptId: string; readonly sourceId: string; readonly id: string },
+  start: number,
+): string {
+  return [hit.meetingId, hit.transcriptId, hit.sourceId, start, hit.id].join('|');
+}
+
+/** The independent oracle: rank, then raw meeting, transcript and source ids,
+ * then the numeric start, then the raw passage id. */
+function expectedPassageOrder() {
+  const rankOfText = (text: string) => (text === 'Hit' ? 0 : text.startsWith('Hit') ? 1 : 2);
+  return [...orderingPassages]
+    .sort((a, b) => rankOfText(a.text) - rankOfText(b.text)
+      || (a.meeting < b.meeting ? -1 : a.meeting > b.meeting ? 1 : 0)
+      || (a.transcript < b.transcript ? -1 : a.transcript > b.transcript ? 1 : 0)
+      || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)
+      || a.start - b.start
+      || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((p) => [p.meeting, p.transcript, p.source, p.start, p.id].join('|'));
+}
+
+/** Build the ordering snapshot, optionally reversing every stored array. */
+function orderingSnapshot(reverse: boolean): Mutable<Snapshot> {
   const s = fixture();
-  const meeting = s.meetings[0];
-  const transcript = s.transcripts![0];
-  const source = (id: string, order: readonly number[]) => ({
-    id, filename: `${id}.txt`, format: 'txt' as const, extractedText: 'Hit twice hit Hit',
-    passages: order.map((start) => passage('p' + start, 'Hit', start, id))
+  const meetingIds = [...new Set(orderingPassages.map((p) => p.meeting))];
+  s.meetings = meetingIds.map((id) => ({
+    id, clientId: 'c', engagementId: 'e', projectId: 'p',
+    title: id === 'm2' ? 'Meeting Two' : 'Meeting Ten', date: '2027-04-03', notes: ''
+  }));
+  const holders = [...new Set(orderingPassages.map((p) => `${p.meeting}/${p.transcript}`))].map((key) => {
+    const [meetingId, id] = key.split('/');
+    const own = orderingPassages.filter((p) => p.meeting === meetingId && p.transcript === id);
+    const sources = [...new Set(own.map((p) => p.source))].map((sourceId) => ({
+      id: sourceId, filename: `${sourceId}.txt`, format: 'txt' as const, extractedText: 'Hit',
+      passages: own.filter((p) => p.source === sourceId).map((p) => passage(p.id, p.text, p.start, sourceId))
+    }));
+    return { id, canonicalText: 'Hit', meetingId, sources };
   });
-  transcript.sources = [source('b', [12, 2]), source('a', [12, 2])];
-  const expectedOrder = [['a', 'p2', 2], ['a', 'p12', 12], ['b', 'p2', 2], ['b', 'p12', 12]] as const;
+  s.transcripts = reverse
+    ? holders.reverse().map((t) => ({ ...t, sources: [...t.sources].reverse().map((src) => ({ ...src, passages: [...src.passages].reverse() })) }))
+    : holders;
+  return s;
+}
+
+it('orders passages by rank, raw ids, numeric range start and passage id under every input order', () => {
+  const expected = expectedPassageOrder();
+  const startByKey = new Map(orderingPassages.map((p) => [`${p.transcript}/${p.source}/${p.id}`, p.start]));
+  assert.equal(new Set(expected).size, orderingPassages.length, 'every tie case is distinct');
   for (const reverse of [false, true]) {
-    if (reverse) {
-      transcript.sources = [...transcript.sources].reverse().map((src) => ({ ...src, passages: [...src.passages].reverse() }));
-    }
-    const result = run(s, 'hit');
-    // The passage ids are shared by both sources, so each hit is
-    // source-qualified; the start is read from the hit's own source.
+    const result = run(orderingSnapshot(reverse), 'hit');
+    assert.equal(result.passages.total, orderingPassages.length, `total reverse=${reverse}`);
+    const actual = result.passages.hits.map((h) => {
+      const start = startByKey.get(`${h.transcriptId}/${h.sourceId}/${h.id}`);
+      assert.ok(start !== undefined, `unexpected passage ${h.id}`);
+      // The start is not public: read it back from the stored fixture.
+      return orderingKey(h, start);
+    });
+    assert.deepEqual(actual, expected, `input order reverse=${reverse}`);
+    // One row per stored passage, distinct by source-qualified identity.
+    assert.equal(new Set(result.passages.hits.map((h) => `${h.transcriptId}/${h.sourceId}/${h.id}`)).size, orderingPassages.length);
+    // A passage id shared by two sources yields two distinct source-qualified hits.
     assert.deepEqual(
-      result.passages.hits.map((h) => [h.sourceId, h.id]),
-      expectedOrder.map(([sourceId, id]) => [sourceId, id]),
-      `input order reverse=${reverse}`,
+      result.passages.hits.filter((h) => h.id === 'dup').map((h) => h.sourceId),
+      ['s-a', 's-b'],
     );
-    assert.equal(result.passages.total, 4);
-    assert.equal(meeting.id, result.passages.hits[0].meetingId);
-    // One row per stored passage even when a passage holds several occurrences.
-    assert.equal(new Set(result.passages.hits.map((h) => h.sourceId + '/' + h.id)).size, 4);
-    assert.ok(result.passages.hits.every((h) => h.excerpt === 'Hit'));
+    // Every stored text is well inside the 32-code-point context, so the
+    // excerpt is that text with no ellipsis on either side.
+    const textByKey = new Map(orderingPassages.map((p) => [`${p.transcript}/${p.source}/${p.id}`, p.text]));
+    assert.deepEqual(
+      result.passages.hits.map((h) => h.excerpt),
+      result.passages.hits.map((h) => textByKey.get(`${h.transcriptId}/${h.sourceId}/${h.id}`)),
+    );
   }
+});
+
+it('keeps multiple occurrences within one passage to one row', () => {
+  const s = fixture();
+  s.transcripts![0].sources[0].passages = [passage('p1', 'Hit twice hit')];
+  const result = run(s, 'hit');
+  assert.equal(result.passages.total, 1);
+  assert.deepEqual(result.passages.hits.map((h) => h.id), ['p1']);
 });
 
 it('matches the compiled matcher excerpt with 32 code points of context per side', () => {
