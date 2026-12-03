@@ -568,7 +568,10 @@ describe("search: passages through the reader", () => {
         meetingTitle: "M1 <one>",
         transcriptId: "transcript-1",
         sourceId: "source-2",
-        excerpt: "…two…",
+        excerpt: "…two <b>&amp; 'quoted'…",
+        client: "C & <co>",
+        engagement: "E <eng> & eng",
+        project: "P <proj> & proj",
       },
       {
         id: "p.1",
@@ -611,11 +614,26 @@ describe("search: passages through the reader", () => {
     const rows = [...section.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((row) => row[1]);
     assert.equal(rows.length, 4, "every ranked hit is a row");
     assert.deepEqual(rows.map((row) => fieldOf(row, "Meeting")), ["M1 <one>", "M2 & two", "M1 <one>", "M1 <one>"]);
-    assert.deepEqual(rows.map((row) => fieldOf(row, "Excerpt")), ["…one…", "…three…", "…two…", "…one again…"]);
+    assert.deepEqual(rows.map((row) => fieldOf(row, "Excerpt")), [
+      "…one…",
+      "…three…",
+      "…two <b>&amp; 'quoted'…",
+      "…one again…",
+    ]);
     assert.equal(rowLinks(rows[0])[0].href, "/reader/source-1#passage-source-1");
     assert.equal(rowLinks(rows[1])[0].href, "/reader/source-3#passage-source-3");
     assert.equal(rowLinks(rows[2]).length, 0, "the unlinked row is plain text");
     assert.ok(rows[2].includes("b &amp; second.txt"), "the unlinked filename is still escaped text");
+    assert.equal(fieldOf(rows[2], "Client"), "C & <co>", "the unlinked row's client is escaped text");
+    assert.equal(fieldOf(rows[2], "Engagement"), "E <eng> & eng");
+    assert.equal(fieldOf(rows[2], "Project"), "P <proj> & proj");
+    assert.equal(fieldOf(rows[2], "Excerpt"), "…two <b>&amp; 'quoted'…", "the exact excerpt survives escaping");
+    for (const markup of ["C &amp; &lt;co&gt;", "E &lt;eng&gt; &amp; eng", "P &lt;proj&gt; &amp; proj"]) {
+      assert.ok(rows[2].includes(markup), `the unlinked row carries ${markup}`);
+    }
+    assert.ok(rows[2].includes(escapeHtml("…two <b>&amp; 'quoted'…")), "the excerpt is escaped into the row");
+    assert.ok(!rows[2].includes("<b>"), "raw excerpt markup never reaches the row");
+    assert.ok(!rows[2].includes("<co>"), "raw ancestor markup never reaches the row");
     assert.equal(rowLinks(rows[3])[0].href, "/reader/source-1#passage-source-1", "the shared id keeps its own link");
     assert.ok(rows[0].includes("a &lt;first&gt;.txt"), "the filename is escaped");
     assert.ok(section.includes("<h2>Passages</h2>"));
@@ -805,6 +823,20 @@ describe("search: the production guards", () => {
       const trailing = await send(app.origin, { path: "/search/" });
       assert.equal(trailing.status, 404, "the exact path never normalises a trailing slash");
 
+      // A seeded transcript gives the followed-passage step a real source; it
+      // is seeded before the bytes are captured so the capture is the settled
+      // workspace the reads below must leave untouched.
+      const meeting = await app.store.createMeeting({
+        clientId: seeded.clientId,
+        engagementId: seeded.engagementId,
+        title: "Hushed meeting",
+        date: "2026-09-11",
+        notes: "Notes.",
+      });
+      await transcriptService(app.store).importTranscript(
+        { kind: "paste", text: "Hushed words about nothing in particular." },
+        { meetingId: meeting.id },
+      );
       const workspace = join(app.directory, "workspace.json");
       const beforeBytes = readFileSync(workspace);
       const beforeActivity = JSON.stringify(app.store.snapshot().activity ?? []);
@@ -816,6 +848,17 @@ describe("search: the production guards", () => {
       const missing = await send(app.origin, { path: "/search?q=nothingmatcheshere" });
       assert.equal(missing.status, 200);
       assert.ok(mainOf(missing.body).includes(SEARCH_NO_RESULTS));
+      const passage = await send(app.origin, { path: "/search?q=hushed" });
+      assert.equal(passage.status, 200);
+      const passages = groupsOf(passage.body).find((group) => group.heading === "Passages");
+      assert.notEqual(passages, undefined, "the followed search has a passage result");
+      const passageLink = rowLinks(passages!.rows[0])[0];
+      assert.notEqual(passageLink, undefined, "the passage row links its source");
+      const reader = await get(app.origin, passageLink.href);
+      assert.equal(reader.status, 200, `${passageLink.href} is served`);
+      const anchor = decodeURIComponent(splitLink(app.origin, "/search", passageLink.href).fragment);
+      assert.equal(renderedPassages(reader.body).filter((row) => row.anchor === anchor).length, 1);
+
       const links = resultHrefs(matching.body);
       assert.deepEqual(links.sort(), [`/clients/${seeded.clientId}`, `/tasks/${seeded.taskId}`].sort());
       for (const href of links) {

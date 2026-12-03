@@ -866,13 +866,10 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
       const matched = dispatch(routes, path, method);
       // A fixed GET-only slot (Due or a registered workspace GET) is not a
       // route by itself: a method refusal there is remembered so it can answer
-      // `Allow: GET`, and a matched fixed slot's route is resolved below.
+      // `Allow: GET`, and a matched fixed slot carries the route dispatch
+      // selected for it, so nothing below re-resolves the path.
       const route =
-        matched instanceof MethodRefusal
-          ? undefined
-          : matched instanceof FixedWorkspaceSlot
-            ? routes.workspaceGets?.[matched.path]?.get
-            : matched;
+        matched instanceof MethodRefusal ? undefined : matched instanceof FixedWorkspaceSlot ? matched.route : matched;
       multipart =
         route !== UNREGISTERED &&
         route !== undefined &&
@@ -926,20 +923,17 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         return;
       }
 
-      // The decoded query belongs to the fixed Due GET and to a registered
-      // fixed workspace GET, and to no other route: every other route keeps its
-      // own request shape, with its path query-free and its form empty. It is
-      // attached only when the accepted path named that exact fixed slot, the
-      // slot exists and the method is GET, so another path that happens to
+      // The decoded query belongs to the fixed Due GET and to the fixed
+      // workspace GET that dispatch actually matched, and to no other route:
+      // every other route keeps its own request shape, with its path
+      // query-free and its form empty. It is attached from that captured match
+      // — the path dispatch named together with the route it selected — and
+      // never looked up again from the path, so another path that happens to
       // share the same handler object never receives it.
       const decodedQuery =
-        isGet && routes.due !== undefined && path === "/due" && route === routes.due.get
+        isGet && matched instanceof FixedWorkspaceSlot
           ? { query: new URLSearchParams(queryText) }
-          : isGet &&
-              matched instanceof FixedWorkspaceSlot &&
-              routes.workspaceGets !== undefined &&
-              routes.workspaceGets[matched.path] !== undefined &&
-              route === routes.workspaceGets[matched.path]?.get
+          : isGet && routes.due !== undefined && path === "/due" && route === routes.due.get
             ? { query: new URLSearchParams(queryText) }
             : {};
       const result = await route.render({
@@ -1068,16 +1062,22 @@ class MethodRefusal {
   }
 }
 
+/** The literal key of one fixed workspace GET slot. */
+type WorkspaceGetPath = keyof NonNullable<Routes["workspaceGets"]>;
+
 /**
  * A match on one of the fixed workspace GET slots: the literal path that named
- * it. The shell keeps it opaque like an extension match, so the query is
- * attached only for the slot the request actually named.
+ * it and the route dispatch selected for it. Capture is what the shell uses:
+ * the query is attached from this match, so it never re-resolves the path or
+ * compares handler identity against another slot.
  */
 class FixedWorkspaceSlot {
-  readonly path: keyof NonNullable<Routes["workspaceGets"]>;
+  readonly path: WorkspaceGetPath;
+  readonly route: Route & { readonly method: "GET" };
 
-  constructor(path: keyof NonNullable<Routes["workspaceGets"]>) {
+  constructor(path: WorkspaceGetPath, route: Route & { readonly method: "GET" }) {
     this.path = path;
+    this.route = route;
   }
 }
 
@@ -1097,14 +1097,16 @@ function dispatch(
   if (path === "/due" && routes.due !== undefined) {
     return method === "GET" ? routes.due.get : new MethodRefusal("GET");
   }
-  // A registered fixed workspace GET is resolved by exact path before the
-  // hierarchy extension, and it is GET-only: another method is refused here
-  // with `Allow: GET`. An absent table or entry falls through unchanged.
+  // The fixed workspace GET slot is matched on its literal path, named
+  // explicitly here before the slot is read, so no other target can reach it
+  // and it is resolved before the hierarchy extension. It is GET-only: another
+  // method is refused here with `Allow: GET`. An absent table or entry falls
+  // through to the ordinary dispatch unchanged.
   const workspaceGets = routes.workspaceGets;
-  if (workspaceGets !== undefined) {
-    const slot = workspaceGets[path as keyof typeof workspaceGets];
+  if (path === "/search" && workspaceGets !== undefined) {
+    const slot = workspaceGets["/search"];
     if (slot !== undefined) {
-      return method === "GET" ? new FixedWorkspaceSlot(path as keyof typeof workspaceGets) : new MethodRefusal("GET");
+      return method === "GET" ? new FixedWorkspaceSlot("/search", slot.get) : new MethodRefusal("GET");
     }
   }
   const page = path === "/" ? routes.home : path === "/health" ? routes.health : undefined;
