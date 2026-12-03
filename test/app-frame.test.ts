@@ -21,6 +21,7 @@ import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { sourcePageHref } from "../src/transcript-source-pages.ts";
 import { transcriptService } from "../src/transcript-store.ts";
+import { UI_STYLE } from "../src/ui-style.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -308,6 +309,9 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
                 ? "/items"
                 : "/meetings";
         assertPrimary(reply.body, expected, link.href);
+        // The New… destinations are application documents too: each carries
+        // the same CSP, no script or external asset and one main landmark.
+        assertHtmlResponse(reply, link.href);
       }
       for (const [, href] of PRIMARY_PAIRS) {
         const reply = await send(server.origin, { path: href });
@@ -338,6 +342,9 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
         [`/clients/${s.clients[1].id}`, "/clients"],
         [`/clients/${s.clients[1].id}/edit`, "/clients"],
         ["/clients/new", "/clients"],
+        // The two hierarchy child-create forms the router serves as GETs.
+        [`/clients/${s.clients[1].id}/engagements/new`, "/clients"],
+        [`/engagements/${s.engagement.id}/projects/new`, "/clients"],
         [`/engagements/${s.engagement.id}`, "/clients"],
         [`/engagements/${s.engagement.id}/edit`, "/clients"],
         [`/projects/${s.project.id}`, "/clients"],
@@ -511,6 +518,28 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       assertHtmlResponse(engagementRefused, "a refused engagement create");
       assertPrimary(engagementRefused.body, "/clients", "a refused engagement create");
       assert.ok(engagementRefused.body.includes(s.clients[1].id), "the validated parent stays");
+      // The collection-create refusal keeps Clients current beside its validated
+      // parent breadcrumb, never a breadcrumb built from the submitted value.
+      const refusedLocation = /<header class="location">([\s\S]*?)<\/header>/.exec(engagementRefused.body)?.[1] ?? "";
+      assert.deepEqual(
+        [...refusedLocation.matchAll(/<li><a href="([^"]*)">/g)].map((match) => unescapeHtml(match[1])),
+        [`/clients/${s.clients[1].id}`],
+        "the refused engagement create keeps its validated parent breadcrumb",
+      );
+      const projectRefused = await send(server.origin, {
+        method: "POST",
+        path: "/projects/new",
+        form: { engagementId: s.engagement.id, name: "  ", status: "planned" },
+      });
+      assert.equal(projectRefused.status, 400);
+      assertHtmlResponse(projectRefused, "a refused project create");
+      assertPrimary(projectRefused.body, "/clients", "a refused project create");
+      const projectLocation = /<header class="location">([\s\S]*?)<\/header>/.exec(projectRefused.body)?.[1] ?? "";
+      assert.deepEqual(
+        [...projectLocation.matchAll(/<li><a href="([^"]*)">/g)].map((match) => unescapeHtml(match[1])),
+        [`/clients/${s.clients[1].id}`, `/engagements/${s.engagement.id}`],
+        "the refused project create keeps its validated parent breadcrumbs in order",
+      );
     } finally {
       await server.close();
     }
@@ -547,6 +576,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       assert.ok(laterHref !== undefined, "the first page links a later page");
       const later = await send(server.origin, { path: unescapeHtml(laterHref) });
       assert.equal(later.status, 200);
+      assertHtmlResponse(later, "a later passage page");
       assertPrimary(later.body, "/meetings", "a later passage page");
     } finally {
       await server.close();
@@ -587,5 +617,34 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
     } finally {
       await server.close();
     }
+  });
+
+  it("keeps the phone-first grid, the 901 px switch and the protected primary rules", () => {
+    // The phone shell is one shrinking column, the desktop switch is at 901 px,
+    // the phone Menu is hidden there and the sidebar is shown.
+    assert.match(UI_STYLE, /\.layout\{display:grid/);
+    assert.match(UI_STYLE, /@media \(min-width:901px\)/);
+    assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
+    assert.match(UI_STYLE, /\.sidebar\{display:block/);
+    // The protected primary-navigation rules still carry their touch target and
+    // their accent-and-bold current treatment, and `.primary-nav a` is last in
+    // the grouped block-anchor selector.
+    const grouped = /\.new-menu a,([^{]*)\{display:block;padding/.exec(UI_STYLE);
+    assert.ok(grouped !== null, "the grouped block-anchor rule is present");
+    assert.match(grouped[1], /\.primary-nav a$/, "`.primary-nav a` is last in the grouped selector");
+    const primary = UI_STYLE.slice(UI_STYLE.indexOf(".primary-nav a{") + 1);
+    assert.match(primary.slice(0, primary.indexOf("}")), /min-height:44px/);
+    assert.match(primary.slice(0, primary.indexOf("}")), /min-width:44px/);
+    assert.match(UI_STYLE, /\.primary-nav a\[aria-current=page\]\{background:var\(--accent\);font-weight:var\(--weight-bold\)/);
+    // The current shortcut carries a visible non-colour cue, and both themes
+    // resolve every frame colour through the shared tokens.
+    assert.match(
+      UI_STYLE,
+      /\.client-shortcuts a\[aria-current=location\]\{font-weight:var\(--weight-bold\);border-left:3px solid var\(--accent\)/,
+    );
+    assert.ok(!/\.client-shortcuts[^{]*\{[^}]*#[0-9a-f]{3,6}/i.test(UI_STYLE), "no literal colour in the shortcut rule");
+    // Header controls and long shortcut names wrap within shrinking columns.
+    assert.match(UI_STYLE, /\.masthead\{[^}]*flex-wrap:wrap/);
+    assert.match(UI_STYLE, /\.primary-nav a[,{][^}]*overflow-wrap:anywhere/);
   });
 });

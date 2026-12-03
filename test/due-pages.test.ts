@@ -157,7 +157,7 @@ function allNavs(body: string): { href: string; label: string; current: boolean 
   const navs = [...body.matchAll(/<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/g)];
   assert.ok(navs.length >= 2, "both the phone menu and the sidebar carry navigation");
   return navs.map((nav) =>
-    [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((m) => ({
+    [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((m) => ({
       href: unescapeHtml(m[1]),
       label: unescapeHtml(m[3]),
       current: m[2].includes('aria-current="page"'),
@@ -170,7 +170,7 @@ function allShortcuts(body: string): { href: string; label: string; current: boo
   const navs = [...body.matchAll(/<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/g)];
   assert.ok(navs.length >= 2, "both presentations carry the client shortcuts");
   return navs.map((nav) =>
-    [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((m) => ({
+    [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((m) => ({
       href: unescapeHtml(m[1]),
       label: unescapeHtml(m[3]),
       current: m[2].includes('aria-current="location"'),
@@ -182,7 +182,7 @@ function allShortcuts(body: string): { href: string; label: string; current: boo
 function newLinks(body: string): { href: string; label: string }[] {
   const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
   assert.ok(disclosure !== null, "the header carries the New… disclosure");
-  return [...disclosure[1].matchAll(/<a href="([^"]*)">([^<]*)<\/a>/g)].map((m) => ({
+  return [...disclosure[1].matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((m) => ({
     href: unescapeHtml(m[1]),
     label: unescapeHtml(m[2]),
   }));
@@ -199,6 +199,14 @@ const PRIMARY_PAIRS = [
   ["Meetings", "/meetings"],
   ["Kanban", "/kanban"],
   ["Archived", "/archived"],
+] as const;
+
+/** The header's four New… destinations, in order, New client first. */
+const NEW_PAIRS = [
+  ["Client", "/clients/new"],
+  ["Task", "/new/task"],
+  ["Work item", "/new/work-item"],
+  ["Meeting", "/new/meeting"],
 ] as const;
 
 /** The visible labels a rendered filter select offers, in order. */
@@ -492,13 +500,12 @@ describe("due: navigation and dashboard counts", () => {
             `${fixture.path} marks only its own section current`,
           );
         }
-        // New client is reachable from the header, first in the New… links.
-        assert.deepEqual(newLinks(reply.body), [
-          { label: "Client", href: "/clients/new" },
-          { label: "Task", href: "/new/task" },
-          { label: "Work item", href: "/new/work-item" },
-          { label: "Meeting", href: "/new/meeting" },
-        ], `${fixture.path} offers the four New… links in order`);
+        // New client is still reachable from the header, first of the New… links.
+        assert.deepEqual(
+          newLinks(reply.body).map((entry) => [entry.label, entry.href]),
+          NEW_PAIRS.map((pair) => [...pair]),
+          `${fixture.path} offers New client first among the New… links`,
+        );
         for (const shortcuts of allShortcuts(reply.body)) {
           assert.deepEqual(
             shortcuts.map((entry) => entry.href),
@@ -538,7 +545,14 @@ describe("due: navigation and dashboard counts", () => {
         assert.equal(nav.find((entry) => entry.href === "/due")?.current, false, "Due is not current on a record page");
         assert.equal(nav.find((entry) => entry.href === "/clients")?.current, true, "Clients is current on a client record page");
       }
-      assert.match(record, /aria-current="location">/);
+      // The record's own client is the one current shortcut.
+      for (const shortcuts of allShortcuts(record)) {
+        assert.deepEqual(
+          shortcuts.filter((entry) => entry.current).map((entry) => entry.href),
+          [`/clients/${clientId}`],
+          "the record's own client is the one current shortcut",
+        );
+      }
       const global = renderLayoutDocument(layoutContextFor("/due", snapshot), "Due", "<p>global</p>");
       for (const nav of allNavs(global)) {
         assert.equal(nav.find((entry) => entry.href === "/due")?.current, true, "Due is current on the global page");
@@ -912,11 +926,7 @@ describe("due: presentation", () => {
       assert.match(due.body, /<form method="get" action="\/due"/);
       assert.ok(!/method="post"/.test(due.body), "the page has no write form");
       assert.match(due.body, /<button type="submit">Apply filters<\/button>/);
-      assert.match(
-        due.body,
-        /\.primary-nav a[^{]*\{[^}]*min-height:44px/,
-        "the menu stays usable on a phone",
-      );
+      assert.match(due.body, /\.primary-nav a\{[^}]*min-height:44px/, "the menu stays usable on a phone");
       // Phone (390 px) and desktop (1366 px) widths share one grid: the content
       // column can shrink to nothing and every value wraps, so the page never
       // scrolls sideways; focus and the skip link are the shell's own.

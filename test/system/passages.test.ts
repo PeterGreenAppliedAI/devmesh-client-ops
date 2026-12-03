@@ -173,8 +173,6 @@ function exactlyFittingText(
   const fakeSourceId = `${"b".repeat(64)}.paste.${"c".repeat(64)}`;
   // A stored passage id keeps the transcript identity, not the source identity.
   const fakePassageId = `${fakeTranscriptId}/p1`;
-  // The route resolves the meeting and measures the same layout it renders, so
-  // the fixture measures the meeting's own context, ancestry included.
   const layout = layoutContextForMeeting(
     meetingId,
     sourcePageHref(meetingId, fakeTranscriptId, fakeSourceId, 1),

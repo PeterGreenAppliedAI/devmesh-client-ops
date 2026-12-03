@@ -723,11 +723,9 @@ describe("workspace integration: linked overview and restart", () => {
       // The global client navigation does carry the sibling client, escaped and
       // linked, exactly as the owner's decision requires.
       assert.ok(overview.body.includes(escapeHtml("Other client")));
-      // Only the landmark that carries it changes: the sibling client is still
-      // listed, escaped and linked, in the separately named Client shortcuts.
       assert.match(
         overview.body,
-        new RegExp(`<nav class="client-shortcuts" aria-label="Client shortcuts">[\\s\\S]*href="/clients/${ids.otherClient}"`),
+        new RegExp(`<nav class="primary-nav" aria-label="Primary"><ul>[\\s\\S]*href="/clients/${ids.otherClient}"`),
       );
 
       // -- The engagement history: direct and project meetings once each. ----

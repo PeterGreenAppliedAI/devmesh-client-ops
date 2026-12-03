@@ -865,7 +865,7 @@ describe("ui-style: reflow at the specified widths", () => {
     const phone = topLevelQuery(UI_STYLE, "(max-width:400px)");
     assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
     assert.match(UI_STYLE, /\.sidebar\{display:block/);
-    const sidebarRule = ".sidebar .primary-nav{margin-top:var(--space-0)}";
+    const sidebarRule = ".sidebar .primary-nav ul{margin-top:var(--space-0)}";
     const sidebarEnd = UI_STYLE.indexOf(sidebarRule, desktop);
     assert.ok(sidebarEnd > desktop, "the desktop query holds the sidebar rule");
     assert.ok(sidebarEnd + sidebarRule.length < phone, "the phone query follows the desktop one");

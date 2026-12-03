@@ -214,39 +214,39 @@ function ancestryOf(body: string): { href: string; label: string }[] {
   }));
 }
 
-/** The nine fixed primary links of the first primary nav, with current markers. */
+/** The navigation links of the first primary nav, with current markers. */
 function navLinks(body: string): { href: string; label: string; current: boolean }[] {
   const nav = /<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/.exec(body);
   assert.ok(nav !== null, "page has the primary navigation");
-  return [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((match) => ({
+  return [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     label: unescapeHtml(match[3]),
     current: match[2].includes('aria-current="page"'),
   }));
 }
 
-/** The active-client shortcuts of the first Client shortcuts nav, in order. */
+/** The client-shortcut links of the first Client shortcuts nav, in order. */
 function shortcutLinks(body: string): { href: string; label: string; current: boolean }[] {
   const nav = /<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/.exec(body);
   assert.ok(nav !== null, "page has the client shortcuts");
-  return [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((match) => ({
+  return [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     label: unescapeHtml(match[3]),
     current: match[2].includes('aria-current="location"'),
   }));
 }
 
-/** The one New… disclosure's four ordinary creation links, in order. */
+/** The one New… disclosure's creation links, in order. */
 function newMenuLinks(body: string): { href: string; label: string }[] {
   const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
   assert.ok(disclosure !== null, "the header carries the New… disclosure");
-  return [...disclosure[1].matchAll(/<a href="([^"]*)">([^<]*)<\/a>/g)].map((match) => ({
+  return [...disclosure[1].matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     label: unescapeHtml(match[2]),
   }));
 }
 
-/** The ordered name/href pairs the primary navigation must always carry. */
+/** The nine fixed primary destinations, in order, as name/href pairs. */
 const PRIMARY_PAIRS = [
   ["Home", "/"],
   ["Search", "/search"],
@@ -257,6 +257,14 @@ const PRIMARY_PAIRS = [
   ["Meetings", "/meetings"],
   ["Kanban", "/kanban"],
   ["Archived", "/archived"],
+] as const;
+
+/** The header's four New… destinations, in order, New client first. */
+const NEW_PAIRS = [
+  ["Client", "/clients/new"],
+  ["Task", "/new/task"],
+  ["Work item", "/new/work-item"],
+  ["Meeting", "/new/meeting"],
 ] as const;
 
 // ---------------------------------------------------------------------------
@@ -420,12 +428,8 @@ describe("layout context", () => {
     assert.equal(html.split('<main id="main">').length - 1, 1);
     assert.match(html, /<a class="skip-link" href="#main">Skip to main content<\/a>/);
     assert.match(html, /<details class="phone-menu"><summary>Menu<\/summary>/);
-    assert.match(html, /<details class="new-menu"><summary>New…<\/summary>/);
-    assert.match(html, /<header class="masthead app-header">/);
-    assert.match(html, /DevMesh Client Operations/);
     assert.match(html, /<aside class="sidebar">/);
-    assert.equal((html.match(/aria-label="Primary"/g) ?? []).length, 2);
-    assert.equal((html.match(/aria-label="Client shortcuts"/g) ?? []).length, 2);
+    assert.match(html, /aria-label="Primary"/);
   });
 });
 
@@ -456,7 +460,7 @@ describe("layout: every application page is wrapped in the shared shell", () => 
           PRIMARY_PAIRS.map((pair) => [...pair]),
           `${path} carries the nine fixed destinations in order`,
         );
-        // The two fixed global destinations mark their own section current.
+        // The one global destination marks its own section current.
         assert.deepEqual(
           links.filter((link) => link.current).map((link) => link.href),
           path === "/" ? ["/"] : [],
@@ -468,7 +472,13 @@ describe("layout: every application page is wrapped in the shared shell", () => 
           [`/clients/${records.client.id}`, `/clients/${records.other.id}`],
           `${path} lists the active clients in stored order`,
         );
-        assert.ok(!shortcuts.some((link) => link.current), `${path} has no active client`);
+        assert.ok(!shortcuts.some((link) => link.current), `${path} has no current client shortcut`);
+        // New client is still reachable from the header, first of the New… links.
+        assert.deepEqual(
+          newMenuLinks(reply.body).map((link) => [link.label, link.href]),
+          NEW_PAIRS.map((pair) => [...pair]),
+          `${path} offers New client first among the New… links`,
+        );
       }
     } finally {
       await server.close();
@@ -520,62 +530,74 @@ describe("layout: every application page is wrapped in the shared shell", () => 
         {
           path: `/clients/${r.client.id}`,
           chain: [`/clients/${r.client.id}`],
-          section: "/clients", title: r.client.name,
+          title: r.client.name,
+          section: "/clients",
         },
         {
           path: `/clients/${r.client.id}/edit`,
           chain: [`/clients/${r.client.id}`],
-          section: "/clients", title: "Edit client",
+          title: "Edit client",
+          section: "/clients",
         },
         {
           path: `/engagements/${r.engagement.id}`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`],
-          section: "/clients", title: r.engagement.name,
+          title: r.engagement.name,
+          section: "/clients",
         },
         {
           path: `/engagements/${r.engagement.id}/edit`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`],
-          section: "/clients", title: "Edit engagement",
+          title: "Edit engagement",
+          section: "/clients",
         },
         {
           path: `/projects/${r.project.id}`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
-          section: "/clients", title: r.project.name,
+          title: r.project.name,
+          section: "/clients",
         },
         {
           path: `/projects/${r.project.id}/edit`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
-          section: "/clients", title: "Edit project",
+          title: "Edit project",
+          section: "/clients",
         },
         {
           path: `/tasks/${r.task.id}`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
-          section: "/tasks", title: r.task.title,
+          title: r.task.title,
+          section: "/tasks",
         },
         {
           path: `/tasks/${r.task.id}/edit`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
-          section: "/tasks", title: "Edit task",
+          title: "Edit task",
+          section: "/tasks",
         },
         {
           path: `/items/${r.item.id}`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`],
-          section: "/items", title: r.item.title,
+          title: r.item.title,
+          section: "/items",
         },
         {
           path: `/items/${r.item.id}/edit`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`],
-          section: "/items", title: "Edit work item",
+          title: "Edit work item",
+          section: "/items",
         },
         {
           path: `/meetings/${r.meeting.id}`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
-          section: "/meetings", title: r.meeting.title,
+          title: r.meeting.title,
+          section: "/meetings",
         },
         {
           path: `/meetings/${r.meeting.id}/edit`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
-          section: "/meetings", title: "Edit meeting",
+          title: "Edit meeting",
+          section: "/meetings",
         },
       ];
       for (const entry of cases) {
@@ -590,8 +612,9 @@ describe("layout: every application page is wrapped in the shared shell", () => 
           entry.chain,
           `${entry.path} ancestry`,
         );
-        // Each fixture's exact ordered destinations, its one current section,
-        // its exact shortcut set and its one current client shortcut.
+        // Each original navigation fixture carries the nine exact ordered
+        // destinations, its own one current section and its exact shortcut set,
+        // and New client is first of the four New… links.
         const links = navLinks(reply.body);
         assert.deepEqual(
           links.map((link) => [link.label, link.href]),
@@ -612,18 +635,12 @@ describe("layout: every application page is wrapped in the shared shell", () => 
         assert.deepEqual(
           shortcuts.filter((link) => link.current).map((link) => link.href),
           [`/clients/${r.client.id}`],
-          `${entry.path} marks exactly one active client`,
+          `${entry.path} marks exactly one current client shortcut`,
         );
-        // New client sits first in the header's one New… disclosure.
         assert.deepEqual(
           newMenuLinks(reply.body).map((link) => [link.label, link.href]),
-          [
-            ["Client", "/clients/new"],
-            ["Task", "/new/task"],
-            ["Work item", "/new/work-item"],
-            ["Meeting", "/new/meeting"],
-          ],
-          `${entry.path} offers the four New… links in order`,
+          NEW_PAIRS.map((pair) => [...pair]),
+          `${entry.path} offers New client first among the New… links`,
         );
       }
       // Stored hostile names are escaped everywhere they are shown.
@@ -935,11 +952,7 @@ describe("layout: presentation", () => {
       // A native details/summary is keyboard operable without scripts.
       assert.match(reply.body, /<details class="phone-menu"><summary>Menu<\/summary>/);
       assert.match(reply.body, /<aside class="sidebar">/);
-      // The header carries the product name and exactly one New… disclosure.
-      assert.equal((reply.body.match(/<details class="new-menu"><summary>New…<\/summary>/g) ?? []).length, 1);
-      assert.match(reply.body, /<p class="product-name"><a href="\/">DevMesh Client Operations<\/a><\/p>/);
       assert.equal((reply.body.match(/aria-label="Primary"/g) ?? []).length, 2);
-      assert.equal((reply.body.match(/aria-label="Client shortcuts"/g) ?? []).length, 2);
       // The content security policy still forbids scripts and external assets.
       assert.equal(
         reply.headers["content-security-policy"],

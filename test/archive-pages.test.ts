@@ -749,7 +749,9 @@ describe("archived discovery page", () => {
         assert.equal(reply.status, 200, path);
         // The Archived anchor carries its current attribute on `/archived`
         // alone; the other two pages still offer it, unmarked.
-        const anchor = path === "/archived" ? '<a href="/archived" aria-current="page">Archived</a>' : '<a href="/archived">Archived</a>';
+        const anchor = path === "/archived"
+          ? '<li><a href="/archived" aria-current="page">Archived</a></li>'
+          : '<li><a href="/archived">Archived</a></li>';
         assert.ok(reply.body.includes(anchor), `${path} links Archived`);
       }
     } finally {
@@ -853,7 +855,7 @@ describe("visible views agree on hidden records", () => {
       // The navigation never marks an archived client's detail page as current.
       const detail = await send(server.origin, { path: `/clients/${s.client.id}` });
       assert.equal(detail.status, 200, "the archived client's detail page is still usable");
-      assert.ok(!detail.body.includes('aria-current="location">Acme'), "archived client is not a current shortcut");
+      assert.ok(!detail.body.includes('aria-current="page">Acme'), "archived client is not a current nav entry");
     } finally {
       await server.close();
     }

@@ -81,6 +81,8 @@ export const PRODUCT_NAME = "DevMesh Client Operations";
  * shortcut navigation, the client of the current page (if any), the known
  * ancestry from the client down to the nearest stored record and the primary
  * destination the accepted path belongs to (absent when it belongs to none).
+ * The `section` field is additive and optional, so a direct render caller that
+ * passes no section keeps working and renders no current primary link.
  */
 export interface LayoutContext {
   readonly clients: readonly LayoutClient[];
@@ -141,40 +143,48 @@ function sectionFor(pathname: string, segments: readonly string[]): LayoutSectio
   const newDestination = NEW_DESTINATIONS[pathname];
   if (newDestination !== undefined) return newDestination;
 
-  // Every remaining shape is recognized from the segments already computed.
-  const [family, second, third, fourth, fifth] = segments;
+  // Every remaining shape is recognized from the segments already computed by
+  // the caller. A shape the router does not serve returns no section, so an
+  // unknown path never marks a destination current.
+  const [family, second, third, fourth] = segments;
   const depth = segments.length;
   if (family === undefined) return "/";
 
   if (family === "tasks") {
-    // The movement endpoint, and nothing else that is not a task record.
-    if (depth === 3 && third === "move") return "/kanban";
-    if (depth === 1) return "/tasks";
-    if (depth === 2 || (depth === 3 && third === "edit")) return "/tasks";
+    // The movement endpoint and a task record with its edit form; nothing else.
+    if (depth === 2) return "/tasks";
+    if (depth === 3 && (third === "edit" || third === "move")) {
+      return third === "move" ? "/kanban" : "/tasks";
+    }
     return undefined;
   }
   if (family === "items") {
-    if (depth === 1) return "/items";
-    if (depth === 2 || (depth === 3 && third === "edit")) return "/items";
+    if (depth === 2) return "/items";
+    if (depth === 3 && third === "edit") return "/items";
     return undefined;
   }
   if (family === "meetings") {
-    if (depth === 1) return "/meetings";
-    // A meeting record, a transcript import, a source view and every deeper
-    // passage page all belong to Meetings.
-    return "/meetings";
+    // A meeting record or edit form, a transcript import and its source view,
+    // and every deeper passage page, including `/page/N`, are Meetings.
+    if (depth === 2) return "/meetings";
+    if (depth === 3 && (third === "edit" || third === "transcripts")) return "/meetings";
+    if (depth === 4 && third === "transcripts") return "/meetings";
+    if (depth >= 5 && third === "transcripts") return "/meetings";
+    return undefined;
   }
   if (family === "clients" || family === "engagements" || family === "projects") {
-    if (depth === 1 || depth === 2) return "/clients";
-    if (depth === 3 && third === "kanban") return "/kanban";
+    // A collection list, a New form and a record's detail page are all Clients,
+    // and so are the hierarchy detail, edit, archive and create paths.
+    if (depth === 1) return "/clients";
+    if (depth === 2) return "/clients";
     if (depth === 3 && third === "edit") return "/clients";
+    if (depth === 3 && third === "kanban") return "/kanban";
     // A scoped child-create form belongs to the child it creates.
-    if (
-      depth === 4 &&
-      fourth === "new" &&
-      (third === "tasks" || third === "items" || third === "meetings")
-    ) {
-      return FAMILY_SECTION[third];
+    if (depth === 4 && fourth === "new") {
+      if (third === "engagements" || third === "projects") return "/clients";
+      if (third === "tasks" || third === "items" || third === "meetings") {
+        return FAMILY_SECTION[third];
+      }
     }
     // An import form creates or attaches a meeting.
     if (depth === 4 && third === "transcripts" && fourth === "import") return "/meetings";
@@ -432,9 +442,9 @@ export function layoutContextForFormError(
 function primaryNav(context: LayoutContext): string {
   const items = PRIMARY_LINKS.map((link) => {
     const current = link.href === context.section ? ' aria-current="page"' : "";
-    return `<a href="${escapeHtml(link.href)}"${current}>${escapeHtml(link.name)}</a>`;
+    return `<li><a href="${escapeHtml(link.href)}"${current}>${escapeHtml(link.name)}</a></li>`;
   }).join("");
-  return `<nav class="primary-nav" aria-label="Primary">${items}</nav>`;
+  return `<nav class="primary-nav" aria-label="Primary"><ul>${items}</ul></nav>`;
 }
 
 /**
@@ -450,10 +460,10 @@ function clientShortcuts(context: LayoutContext): string {
   const items = context.clients
     .map((client) => {
       const current = client.id === context.activeClientId ? ' aria-current="location"' : "";
-      return `<a href="/clients/${encodeURIComponent(client.id)}"${current}>${escapeHtml(client.name)}</a>`;
+      return `<li><a href="/clients/${encodeURIComponent(client.id)}"${current}>${escapeHtml(client.name)}</a></li>`;
     })
     .join("");
-  return `<nav class="client-shortcuts" aria-label="Client shortcuts">${items}</nav>`;
+  return `<nav class="client-shortcuts" aria-label="Client shortcuts"><ul>${items}</ul></nav>`;
 }
 
 /** The header's one New… disclosure: four ordinary creation links, no form. */
