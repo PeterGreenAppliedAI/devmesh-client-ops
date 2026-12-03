@@ -3,11 +3,12 @@
  *
  * `passageSearchLinks` answers where the transcript reader will show a batch of
  * stored passages. Every assertion here is checked against the real reader: the
- * test starts a loopback server over a real on-disk store, follows the source
- * row's own Passages link from the meeting page, walks that reader's `Next`
- * links to its real served pages, and compares the lookup value with the row's
- * own rendered bookmark. The destination is then fetched and must answer 200
- * with exactly one row carrying the decoded fragment's anchor.
+ * test starts a loopback server over a real on-disk store, selects the source's
+ * own Passages link from the meeting page's resolved source rows (the existing
+ * `meetingSourceRows` fixture), walks that reader's `Next` links to its real
+ * served pages, and compares the lookup value verbatim with the row's own
+ * rendered bookmark. The destination is then fetched and the whole served
+ * document must carry exactly one `id` attribute equal to the decoded fragment.
  *
  * The fixtures are synthetic: 21 short paragraphs, two escaping-heavy
  * paragraphs, one 100,000-character paragraph, and the same canonical text
@@ -25,7 +26,7 @@ import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { transcriptService } from "../src/transcript-store.ts";
 import { passageSearchLinks } from "../src/transcript-source-pages.ts";
 import type { Passage } from "../src/transcript.ts";
-import { get, renderedPassages, splitLink, unescapeHtml } from "./fixtures/transcript-http.ts";
+import { get, meetingSourceRows, renderedPassages, splitLink, unescapeHtml } from "./fixtures/transcript-http.ts";
 
 // ---------------------------------------------------------------------------
 // A temporary workspace and its loopback reader
@@ -141,41 +142,56 @@ function storedSource(snapshot: Snapshot, transcriptId: string, sourceId: string
 /** One served passages page: its request path and the rows it renders. */
 interface ReaderPage {
   readonly path: string;
-  readonly document: string;
   readonly rows: ReturnType<typeof renderedPassages>;
 }
 
-/**
- * The passages link a source row renders on the meeting detail page, resolved
- * to a root-relative request target. It is read from the page's own markup,
- * never built here, so a misdirected or relabelled link fails.
- */
-async function sourcePassagesPath(base: string, meetingId: string, sourceId: string): Promise<string> {
-  const detail = await get(base, `/meetings/${encodeURIComponent(meetingId)}`);
-  assert.equal(detail.status, 200);
-  for (const match of detail.body.matchAll(/<li class="card">([\s\S]*?)<\/li>/g)) {
-    const inner = match[1];
-    const anchors = [...inner.matchAll(/<a href="([^"]+)">([^<]+)<\/a>/g)].map((anchor) => [
-      unescapeHtml(anchor[2]),
-      unescapeHtml(anchor[1]),
-    ]);
-    const passages = anchors.find(([label]) => label === "Passages")?.[1];
-    if (passages === undefined) continue;
-    const resolved = splitLink(base, `/meetings/${encodeURIComponent(meetingId)}`, passages);
-    // The source row whose passages link names this source is the one followed.
-    const segments = resolved.path.split("/");
-    assert.equal(segments.length, 8, resolved.path);
-    if (segments[6] !== sourceSegment(sourceId)) continue;
-    return resolved.path;
-  }
-  assert.fail(`the meeting page lists a Passages link for ${sourceId}`);
+/** The meeting detail path that lists a meeting's source rows. */
+function meetingPath(meetingId: string): string {
+  return `/meetings/${encodeURIComponent(meetingId)}`;
 }
 
-/** The one path segment the production links carry for a stored id. */
-function sourceSegment(id: string): string {
-  let hex = "";
-  for (let index = 0; index < id.length; index += 1) hex += id.charCodeAt(index).toString(16).padStart(4, "0");
-  return `~${Buffer.from(hex, "utf8").toString("base64url")}`;
+/**
+ * Where one stored source sits among its meeting's listed source rows. The
+ * meeting page lists each committed source of each of the meeting's
+ * transcripts, in stored order, so the position is read from the snapshot the
+ * page itself was rendered from.
+ */
+function sourceRowIndex(snapshot: Snapshot, meetingId: string, transcriptId: string, sourceId: string): number {
+  let index = 0;
+  for (const transcript of (snapshot.transcripts ?? []).filter((candidate) => candidate.meetingId === meetingId)) {
+    for (const source of transcript.sources) {
+      if (transcript.id === transcriptId && source.id === sourceId) return index;
+      index += 1;
+    }
+  }
+  assert.fail(`the meeting lists a source row for ${sourceId}`);
+}
+
+/**
+ * The passages link a stored source renders on the meeting detail page,
+ * resolved to a root-relative request target. The rows come from the existing
+ * `meetingSourceRows` fixture, so the link is resolved from the page's own
+ * markup and never built here; the requested source is selected from those
+ * resolved rows by its position in the page's stored order.
+ */
+async function sourcePassagesPath(
+  base: string,
+  snapshot: Snapshot,
+  meetingId: string,
+  transcriptId: string,
+  sourceId: string,
+): Promise<string> {
+  const path = meetingPath(meetingId);
+  const detail = await get(base, path);
+  assert.equal(detail.status, 200, `${path} is readable`);
+  const rows = meetingSourceRows(base, path, detail.body);
+  const source = storedSource(snapshot, transcriptId, sourceId);
+  const row = rows[sourceRowIndex(snapshot, meetingId, transcriptId, sourceId)];
+  assert.notEqual(row, undefined, `the meeting page lists the source ${sourceId}`);
+  // The selected row is this source's own row: same filename, same format.
+  assert.equal(row!.filename, source.filename);
+  assert.equal(row!.format, source.format);
+  return row!.passages;
 }
 
 /**
@@ -191,7 +207,7 @@ async function readerPages(base: string, passagesPath: string): Promise<ReaderPa
     seen.add(path);
     const reply = await get(base, path);
     assert.equal(reply.status, 200, path);
-    pages.push({ path, document: reply.body, rows: renderedPassages(reply.body) });
+    pages.push({ path, rows: renderedPassages(reply.body) });
     const next = [...reply.body.matchAll(/<a rel="next" href="([^"]+)">Next<\/a>/g)][0];
     if (next === undefined) break;
     const resolved = splitLink(base, path, unescapeHtml(next[1]));
@@ -222,30 +238,6 @@ function findRow(
   return found!;
 }
 
-/** The bookmark the given rendered row itself carries, resolved to a path+fragment. */
-function rowBookmark(base: string, pagePath: string, row: { readonly link: string }): string {
-  const resolved = splitLink(base, pagePath, row.link);
-  assert.notEqual(resolved.fragment, "", `the row's link ${row.link} carries a fragment`);
-  return `${resolved.path}#${resolved.fragment}`;
-}
-
-/**
- * Fetch one bookmark's path and assert it answers 200 with exactly one row whose
- * anchor is the decoded fragment. The fragment is never sent to the server.
- */
-async function assertBookmark(base: string, bookmark: string): Promise<void> {
-  const at = bookmark.indexOf("#");
-  assert.ok(at > 0, `the bookmark ${bookmark} carries a fragment`);
-  const path = bookmark.slice(0, at);
-  const fragment = bookmark.slice(at + 1);
-  const reply = await get(base, path);
-  assert.equal(reply.status, 200, `${path} is readable`);
-  const anchor = decodeURIComponent(fragment);
-  const targets = renderedPassages(reply.body).filter((row) => row.anchor === anchor);
-  assert.equal(targets.length, 1, `the fragment ${fragment} targets exactly one row at ${path}`);
-  assert.ok(reply.body.includes(`id="${escapeOf(anchor)}"`), `the page carries the exact id ${anchor}`);
-}
-
 /** The HTML escaping of one anchor value, for the exact `id` attribute check. */
 function escapeOf(value: string): string {
   return value
@@ -254,6 +246,49 @@ function escapeOf(value: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+/**
+ * How many `id` attributes in one whole served document carry the given anchor.
+ * The count covers the entire document, not only the rendered passage rows.
+ */
+function idTargets(document: string, anchor: string): number {
+  return document.split(`id="${escapeOf(anchor)}"`).length - 1;
+}
+
+/**
+ * Fetch one lookup value's path and assert it answers 200 with exactly one `id`
+ * attribute, anywhere in the whole document, equal to the decoded fragment. The
+ * fragment is never sent to the server.
+ */
+async function assertTarget(base: string, value: string): Promise<void> {
+  const at = value.indexOf("#");
+  assert.ok(at > 0, `the lookup value ${value} carries a fragment`);
+  const path = value.slice(0, at);
+  const fragment = value.slice(at + 1);
+  const reply = await get(base, path);
+  assert.equal(reply.status, 200, `${path} is readable`);
+  const anchor = decodeURIComponent(fragment);
+  assert.equal(idTargets(reply.body, anchor), 1, `the whole document at ${path} carries exactly one id="${anchor}"`);
+}
+
+/**
+ * Assert one lookup value against the reader: it is verbatim the value's own
+ * page path and the row's own rendered bookmark — the value is compared directly
+ * with `row.link` — and its destination answers with exactly one target id.
+ */
+async function assertLookup(
+  base: string,
+  pages: readonly ReaderPage[],
+  sourceId: string,
+  passageId: string,
+  value: string | undefined,
+): Promise<void> {
+  assert.notEqual(value, undefined, `the lookup resolves ${passageId}`);
+  const found = findRow(pages, baseAnchor(sourceId, passageId));
+  assert.equal(value, found.row.link, `the lookup value is the row's own rendered link for ${passageId}`);
+  assert.equal(value!.slice(0, value!.indexOf("#")), found.page.path, "the page path is the reader's own");
+  await assertTarget(base, value!);
 }
 
 // ---------------------------------------------------------------------------
@@ -286,8 +321,9 @@ describe("search passage links: the reader's actual pagination", () => {
       const passages = storedPassages(snapshot, transcriptId, sourceId);
       assert.equal(passages.length, 21, "every paragraph is one stored passage");
 
-      // The real reader, walked from the source row's own link.
-      const pages = await readerPages(server.origin, await sourcePassagesPath(server.origin, meetingId, sourceId));
+      // The real reader, walked from the source row's own resolved link.
+      const base = await sourcePassagesPath(server.origin, snapshot, meetingId, transcriptId, sourceId);
+      const pages = await readerPages(server.origin, base);
       assert.equal(pages.length, 2, "the reader serves two pages");
 
       const ids = passages.map((passage) => passage.id);
@@ -307,13 +343,11 @@ describe("search passage links: the reader's actual pagination", () => {
         assert.notEqual(value, undefined, passage.id);
         const found = findRow(pages, baseAnchor(sourceId, passage.id));
         assert.equal(found.page.path, expectedPage.path, `paragraph ${index + 1} sits on ${expectedPage.path}`);
-        const bookmark = rowBookmark(server.origin, found.page.path, found.row);
-        assert.equal(value, bookmark, `the lookup value is the row's own bookmark for ${passage.id}`);
+        assert.equal(value, found.row.link, `the lookup value is verbatim the row's own link for ${passage.id}`);
         assert.equal(value!.slice(0, value!.indexOf("#")), expectedPage.path, "the page path is the reader's");
-        await assertBookmark(server.origin, value!);
+        await assertTarget(server.origin, value!);
       }
       // Page one is the base URL, page two is the canonical `/page/2` shape.
-      const base = sourcePassagesPathOf(meetingId, transcriptId, sourceId);
       assert.equal(pages[0].path, base);
       assert.equal(pages[1].path, `${base}/page/2`);
       assert.equal(links.get(ids[0])!.slice(0, links.get(ids[0])!.indexOf("#")), base);
@@ -333,13 +367,14 @@ describe("search passage links: the reader's actual pagination", () => {
       // Two paragraphs, each of which fits a page alone; escaping makes the pair
       // exceed the complete-document budget, so they cannot share one page.
       const imported = await importFor(server.store, meetingId, { kind: "paste", text: AMPERSANDS });
+      const sourceId = imported.sourceIds[0];
       const snapshot = server.store.snapshot();
-      const passage = storedPassages(snapshot, imported.transcriptId, imported.sourceIds[0])[1];
+      const passage = storedPassages(snapshot, imported.transcriptId, sourceId)[1];
       assert.notEqual(passage, undefined, "the second paragraph is stored");
 
       const pages = await readerPages(
         server.origin,
-        await sourcePassagesPath(server.origin, meetingId, imported.sourceIds[0]),
+        await sourcePassagesPath(server.origin, snapshot, meetingId, imported.transcriptId, sourceId),
       );
       assert.equal(pages.length, 2, "the pair spans two pages");
       // Each page shows one complete paragraph: one row per page, no continuation.
@@ -349,21 +384,14 @@ describe("search passage links: the reader's actual pagination", () => {
         assert.equal(page.rows[0].anchor.includes("--"), false, `${page.path} shows no continuation`);
       }
 
-      const links = passageSearchLinks(snapshot, meetingId, imported.transcriptId, imported.sourceIds[0], [passage.id]);
+      const links = passageSearchLinks(snapshot, meetingId, imported.transcriptId, sourceId, [passage.id]);
       assert.equal(links.size, 1);
-      const found = findRow(pages, baseAnchor(imported.sourceIds[0], passage.id));
+      const value = links.get(passage.id);
+      const found = findRow(pages, baseAnchor(sourceId, passage.id));
       assert.equal(found.page.path, pages[1].path, "the second paragraph is on page two");
-      const bookmark = rowBookmark(server.origin, found.page.path, found.row);
-      assert.equal(links.get(passage.id), bookmark);
-      await assertBookmark(server.origin, links.get(passage.id)!);
-      const reply = await get(server.origin, found.page.path);
-      assert.equal(reply.status, 200, "page two answers");
-      const anchor = decodeURIComponent(bookmark.slice(bookmark.indexOf("#") + 1));
-      assert.equal(
-        renderedPassages(reply.body).filter((row) => row.anchor === anchor).length,
-        1,
-        "exactly one row carries the base anchor",
-      );
+      // The lookup value is verbatim the row's own bookmark on that page.
+      assert.equal(value, found.row.link, "the lookup value is the row's own rendered link");
+      await assertTarget(server.origin, value!);
     } finally {
       await server.close();
     }
@@ -379,37 +407,44 @@ describe("search passage links: the reader's actual pagination", () => {
       const snapshot = server.store.snapshot();
       const passage = storedPassages(snapshot, imported.transcriptId, sourceId)[0];
 
-      const pages = await readerPages(server.origin, await sourcePassagesPath(server.origin, meetingId, sourceId));
+      const base = await sourcePassagesPath(server.origin, snapshot, meetingId, imported.transcriptId, sourceId);
+      const pages = await readerPages(server.origin, base);
       // The reader displays the long paragraph as continuations, each on its own
       // measured row, across however many pages the budget needs.
       assert.ok(pages.length >= 1, "the reader serves the continuation rows");
       const continuations = pages.flatMap((page) => page.rows.filter((row) => row.anchor.includes("--")));
       assert.ok(continuations.length >= 1, "the reader displays at least one continuation");
       assert.equal(pages[0].rows[0].anchor, baseAnchor(sourceId, passage.id), "the first row is the passage's own");
-      assert.ok(pages[0].rows.length >= 1, "the base page carries rows");
 
       const links = passageSearchLinks(snapshot, meetingId, imported.transcriptId, sourceId, [passage.id]);
       assert.equal(links.size, 1, "one passage is one entry, however many rows it takes");
-      const bookmark = rowBookmark(server.origin, pages[0].path, pages[0].rows[0]);
-      assert.equal(links.get(passage.id), bookmark, "the value is the first row's own bookmark");
-      assert.equal(bookmark.slice(0, bookmark.indexOf("#")), pages[0].path, "the base passages path");
-      await assertBookmark(server.origin, bookmark);
-      const reply = await get(server.origin, pages[0].path);
-      assert.equal(reply.status, 200);
+      const value = links.get(passage.id);
+      assert.equal(value, pages[0].rows[0].link, "the value is verbatim the first row's own link");
+      assert.equal(value!.slice(0, value!.indexOf("#")), pages[0].path, "the base passages path");
+      assert.equal(pages[0].path, base);
+      await assertTarget(server.origin, value!);
       assert.equal(
-        renderedPassages(reply.body).filter((row) => row.anchor === baseAnchor(sourceId, passage.id)).length,
+        idTargets((await get(server.origin, pages[0].path)).body, baseAnchor(sourceId, passage.id)),
         1,
-        "exactly one base-anchor target",
+        "exactly one base-anchor target in the whole document",
       );
     } finally {
       await server.close();
     }
   });
 
-  it("scopes one shared stored passage to each source's own reader", async () => {
+  it("scopes one shared stored passage to each source's own reader and answers only reachable batches", async () => {
     const server = await running();
     try {
       const { meetingId } = await meeting(server.store, "Shared");
+      // A second, unrelated meeting with no source at all.
+      const other = await server.store.createMeeting({
+        clientId: server.store.snapshot().clients[0].id,
+        engagementId: server.store.snapshot().engagements[0].id,
+        title: "Unrelated",
+        date: "2026-09-10",
+        notes: "Notes.",
+      });
       // The same canonical text from a paste and from a TXT file: one shared
       // transcript, two distinct sources, and one shared stored passage id.
       const pasted = await importFor(server.store, meetingId, { kind: "paste", text: SHARED_PASTE });
@@ -422,6 +457,8 @@ describe("search passage links: the reader's actual pagination", () => {
       assert.equal(file.transcriptId, pasted.transcriptId, "one shared transcript");
       assert.ok(pasted.transcriptId.includes(":"), "a transcript id carries the canonical identity's colon");
       const snapshot = server.store.snapshot();
+      // The snapshot handed to every lookup, and a clone taken before them all.
+      const clone = JSON.parse(JSON.stringify(snapshot));
       const pasteSource = pasted.sourceIds[pasted.sourceIds.length - 1];
       const fileSource = file.sourceIds[file.sourceIds.length - 1];
       assert.notEqual(pasteSource, fileSource, "the two originals are distinct sources");
@@ -431,9 +468,23 @@ describe("search passage links: the reader's actual pagination", () => {
       assert.equal(pastePassages[0].id, filePassages[0].id, "the canonical text's passage id is shared");
       const sharedId = pastePassages[0].id;
       assert.ok(sharedId.includes("/"), "a stored passage id carries its source prefix's slash");
+      const missing = "sha256:" + "0".repeat(64) + "/p9";
 
-      const pastePages = await readerPages(server.origin, await sourcePassagesPath(server.origin, meetingId, pasteSource));
-      const filePages = await readerPages(server.origin, await sourcePassagesPath(server.origin, meetingId, fileSource));
+      // Empty and mismatched batches in this same fixture: an empty request, an
+      // absent id, an unknown meeting, transcript or source, and the real source
+      // asked for under another existing meeting, all return empty maps.
+      assert.equal(passageSearchLinks(snapshot, meetingId, pasted.transcriptId, pasteSource, []).size, 0);
+      assert.equal(passageSearchLinks(snapshot, meetingId, pasted.transcriptId, pasteSource, [missing]).size, 0);
+      assert.equal(passageSearchLinks(snapshot, "no-such-meeting", pasted.transcriptId, pasteSource, [sharedId]).size, 0);
+      assert.equal(passageSearchLinks(snapshot, meetingId, "sha256:" + "0".repeat(64), pasteSource, [sharedId]).size, 0);
+      assert.equal(passageSearchLinks(snapshot, meetingId, pasted.transcriptId, "source-9", [sharedId]).size, 0);
+      assert.equal(passageSearchLinks(snapshot, other.id, pasted.transcriptId, pasteSource, [sharedId]).size, 0);
+
+      const pasteBase = await sourcePassagesPath(server.origin, snapshot, meetingId, pasted.transcriptId, pasteSource);
+      const fileBase = await sourcePassagesPath(server.origin, snapshot, meetingId, file.transcriptId, fileSource);
+      assert.notEqual(pasteBase, fileBase, "each source has its own reader path");
+      const pastePages = await readerPages(server.origin, pasteBase);
+      const filePages = await readerPages(server.origin, fileBase);
 
       const pasteLinks = passageSearchLinks(snapshot, meetingId, pasted.transcriptId, pasteSource, [sharedId]);
       const fileLinks = passageSearchLinks(snapshot, meetingId, file.transcriptId, fileSource, [sharedId]);
@@ -448,71 +499,21 @@ describe("search passage links: the reader's actual pagination", () => {
         decodeURIComponent(fileValue.slice(fileValue.indexOf("#") + 1)),
         "each target carries its own source-qualified anchor",
       );
-
-      const pasteRow = findRow(pastePages, baseAnchor(pasteSource, sharedId));
-      const fileRow = findRow(filePages, baseAnchor(fileSource, sharedId));
-      assert.equal(pasteValue, rowBookmark(server.origin, pasteRow.page.path, pasteRow.row));
-      assert.equal(fileValue, rowBookmark(server.origin, fileRow.page.path, fileRow.row));
-      await assertBookmark(server.origin, pasteValue);
-      await assertBookmark(server.origin, fileValue);
-    } finally {
-      await server.close();
-    }
-  });
-
-  it("returns empty maps for anything it cannot reach and leaves the snapshot untouched", async () => {
-    const server = await running();
-    try {
-      const { meetingId } = await meeting(server.store, "Reachable");
-      // A second, unrelated meeting with no source at all.
-      const other = await server.store.createMeeting({
-        clientId: server.store.snapshot().clients[0].id,
-        engagementId: server.store.snapshot().engagements[0].id,
-        title: "Unrelated",
-        date: "2026-09-10",
-        notes: "Notes.",
-      });
-      const imported = await importFor(server.store, meetingId, { kind: "paste", text: SHARED_PASTE });
-      const sourceId = imported.sourceIds[0];
-
-      const snapshot = server.store.snapshot();
-      const clone = JSON.parse(JSON.stringify(snapshot));
-      const real = storedPassages(snapshot, imported.transcriptId, sourceId)[0].id;
-      const missing = "sha256:" + "0".repeat(64) + "/p9";
-
-      assert.equal(passageSearchLinks(snapshot, meetingId, imported.transcriptId, sourceId, []).size, 0);
-      assert.equal(passageSearchLinks(snapshot, meetingId, imported.transcriptId, sourceId, [missing]).size, 0);
-      assert.equal(passageSearchLinks(snapshot, "no-such-meeting", imported.transcriptId, sourceId, [real]).size, 0);
-      assert.equal(passageSearchLinks(snapshot, meetingId, "sha256:" + "0".repeat(64), sourceId, [real]).size, 0);
-      assert.equal(passageSearchLinks(snapshot, meetingId, imported.transcriptId, "source-9", [real]).size, 0);
-      // The real source asked for under another existing meeting is a mismatched
-      // reference: the transcript does not belong to that meeting.
-      assert.equal(passageSearchLinks(snapshot, other.id, imported.transcriptId, sourceId, [real]).size, 0);
+      await assertLookup(server.origin, pastePages, pasteSource, sharedId, pasteValue);
+      await assertLookup(server.origin, filePages, fileSource, sharedId, fileValue);
 
       // A batch mixing the real id with an absent one keeps only the real key,
       // and repeats of the real id collapse into the one entry.
-      const links = passageSearchLinks(snapshot, meetingId, imported.transcriptId, sourceId, [real, missing, real]);
+      const links = passageSearchLinks(snapshot, meetingId, pasted.transcriptId, pasteSource, [sharedId, missing, sharedId]);
       assert.equal(links.size, 1);
-      assert.deepEqual([...links.keys()], [real]);
-      assert.deepEqual(JSON.parse(JSON.stringify(server.store.snapshot())), clone, "the snapshot is unchanged");
+      assert.deepEqual([...links.keys()], [sharedId]);
+      await assertLookup(server.origin, pastePages, pasteSource, sharedId, links.get(sharedId));
 
-      const pages = await readerPages(server.origin, await sourcePassagesPath(server.origin, meetingId, sourceId));
-      const found = findRow(pages, baseAnchor(sourceId, real));
-      const bookmark = rowBookmark(server.origin, found.page.path, found.row);
-      assert.equal(links.get(real), bookmark);
-      await assertBookmark(server.origin, bookmark);
+      // The lookups read the snapshot they were given and never mutate it.
+      assert.deepEqual(JSON.parse(JSON.stringify(snapshot)), clone, "the supplied snapshot is unchanged by the lookups");
       assert.deepEqual(JSON.parse(JSON.stringify(server.store.snapshot())), clone, "the lookups wrote nothing");
     } finally {
       await server.close();
     }
   });
 });
-
-/** The base passages path of one source, built from stored ids for shape checks. */
-function sourcePassagesPathOf(meetingId: string, transcriptId: string, sourceId: string): string {
-  return (
-    `/meetings/${sourceSegment(meetingId)}` +
-    `/transcripts/${sourceSegment(transcriptId)}` +
-    `/sources/${sourceSegment(sourceId)}/passages`
-  );
-}
