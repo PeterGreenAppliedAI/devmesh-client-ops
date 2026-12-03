@@ -384,6 +384,22 @@ function passageLocationText(passage: Passage, format: TranscriptSource["format"
   return "";
 }
 
+/**
+ * The stored metadata a passages page is measured, planned and rendered from:
+ * the source's own identity, its header fields and its stored passages. A
+ * verified `TranscriptSourceRead` satisfies it directly, and a snapshot caller
+ * supplies only these fields, so planning a page needs neither the original
+ * bytes nor a source read.
+ */
+interface PassageSourceMetadata {
+  readonly meetingId: string;
+  readonly transcriptId: string;
+  readonly sourceId: string;
+  readonly filename: string;
+  readonly format: TranscriptSource["format"];
+  readonly passages: readonly Passage[];
+}
+
 /** One displayed quotation row: a whole passage or one of its continuations. */
 interface PassageRow {
   readonly passage: Passage;
@@ -477,13 +493,13 @@ function passageRowHtml(
  * so the actual base-URL bookmark size decides a one-page fit.
  */
 function buildPassageRows(
-  read: TranscriptSourceRead,
+  source: PassageSourceMetadata,
   linkHref: string,
   rowBudget: number,
 ): readonly PassageRow[] {
   const rows: PassageRow[] = [];
-  for (const passage of read.passages) {
-    const baseAnchor = passageAnchorId(read.sourceId, passage.id);
+  for (const passage of source.passages) {
+    const baseAnchor = passageAnchorId(source.sourceId, passage.id);
     const sourceStart = passage.range.start;
     let relativeStart = 0;
     let partIndex = 1;
@@ -494,7 +510,7 @@ function buildPassageRows(
       // offset, so the actual (never longer) displayed range cannot grow it.
       const fixed = passageRowHtml(
         passage,
-        read.format,
+        source.format,
         "",
         start,
         passage.range.end,
@@ -518,7 +534,7 @@ function buildPassageRows(
       let end = sourceStart + relativeEnd;
       let bytes =
         Buffer.byteLength(
-          passageRowHtml(passage, read.format, "", start, end, partIndex, anchor, linkHref),
+          passageRowHtml(passage, source.format, "", start, end, partIndex, anchor, linkHref),
           "utf8",
         ) + escapedBytes;
       // The fixed measurement above should already bound the row. If a stored
@@ -536,7 +552,7 @@ function buildPassageRows(
         end = sourceStart + relativeEnd;
         bytes =
           Buffer.byteLength(
-            passageRowHtml(passage, read.format, "", start, end, partIndex, anchor, linkHref),
+            passageRowHtml(passage, source.format, "", start, end, partIndex, anchor, linkHref),
             "utf8",
           ) + escapedBytes;
       }
@@ -580,17 +596,17 @@ function paginateRows(
   return pages;
 }
 
-function passagesHeader(read: TranscriptSourceRead, meetingId: string): string {
-  const textHref = sourceHref(meetingId, read.transcriptId, read.sourceId, "text");
-  const originalHref = sourceHref(meetingId, read.transcriptId, read.sourceId, "original");
+function passagesHeader(source: PassageSourceMetadata, meetingId: string): string {
+  const textHref = sourceHref(meetingId, source.transcriptId, source.sourceId, "text");
+  const originalHref = sourceHref(meetingId, source.transcriptId, source.sourceId, "original");
   return [
-    `<p>Source: ${escapeHtml(read.filename)} (${escapeHtml(read.format)})</p>`,
+    `<p>Source: ${escapeHtml(source.filename)} (${escapeHtml(source.format)})</p>`,
     `<p><a href="${escapeHtml(textHref)}">Extracted text</a> · <a href="${escapeHtml(originalHref)}">Download original</a></p>`,
   ].join("\n");
 }
 
 function passagesPager(
-  read: TranscriptSourceRead,
+  source: PassageSourceMetadata,
   meetingId: string,
   page: number,
   finalPage: number,
@@ -601,11 +617,11 @@ function passagesPager(
   if (finalPage <= 1) return "";
   const previous =
     page > 1
-      ? `<a rel="prev" href="${escapeHtml(sourcePageHref(meetingId, read.transcriptId, read.sourceId, page - 1))}">Previous</a>`
+      ? `<a rel="prev" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page - 1))}">Previous</a>`
       : "";
   const next =
     page < finalPage
-      ? `<a rel="next" href="${escapeHtml(sourcePageHref(meetingId, read.transcriptId, read.sourceId, page + 1))}">Next</a>`
+      ? `<a rel="next" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page + 1))}">Next</a>`
       : "";
   return (
     `<nav class="pager" aria-label="Passages pages">${previous}` +
@@ -615,11 +631,11 @@ function passagesPager(
 }
 
 /** A deliberately maximal pager, used only while measuring a page's chrome. */
-function placeholderPager(read: TranscriptSourceRead, meetingId: string): string {
+function placeholderPager(source: PassageSourceMetadata, meetingId: string): string {
   const href = sourcePageHref(
     meetingId,
-    read.transcriptId,
-    read.sourceId,
+    source.transcriptId,
+    source.sourceId,
     Number(PAGE_NUMBER_PLACEHOLDER),
   );
   const longest = PAGE_NUMBER_PLACEHOLDER;
@@ -633,7 +649,7 @@ function placeholderPager(read: TranscriptSourceRead, meetingId: string): string
 }
 
 function passagesBody(
-  read: TranscriptSourceRead,
+  source: PassageSourceMetadata,
   meetingId: string,
   rows: readonly PassageRow[],
   page: number,
@@ -641,7 +657,7 @@ function passagesBody(
   firstRow: number,
   totalRows: number,
 ): string {
-  const linkHref = sourcePageHref(meetingId, read.transcriptId, read.sourceId, page);
+  const linkHref = sourcePageHref(meetingId, source.transcriptId, source.sourceId, page);
   const listStart = firstRow === 1 ? "" : ` start="${firstRow}"`;
   const items = rows
     .map((row) => {
@@ -651,7 +667,7 @@ function passagesBody(
       );
       return passageRowHtml(
         row.passage,
-        read.format,
+        source.format,
         text,
         row.start,
         row.end,
@@ -662,9 +678,9 @@ function passagesBody(
     })
     .join("");
   return [
-    passagesHeader(read, meetingId),
+    passagesHeader(source, meetingId),
     `<ol class="passage-list"${listStart}>${items}</ol>`,
-    passagesPager(read, meetingId, page, finalPage, firstRow, firstRow + rows.length - 1, totalRows),
+    passagesPager(source, meetingId, page, finalPage, firstRow, firstRow + rows.length - 1, totalRows),
   ]
     .filter((part) => part !== "")
     .join("\n");
@@ -685,6 +701,70 @@ function pageByteLength(title: string, body: string, layout?: LayoutContext): nu
  * preserve every quoted character. A page outside the final page, or an invalid
  * page number, names no record.
  */
+/**
+ * One planned passages document: the pages the reader actually serves, in
+ * order, and the total number of displayed rows across them.
+ */
+interface PassagesPlan {
+  readonly pages: readonly (readonly PassageRow[])[];
+  readonly totalRows: number;
+  /** True when the whole source fit the single, unlinked page. */
+  readonly singlePage: boolean;
+}
+
+/**
+ * Plan the pages the reader serves for one source: the single page a source
+ * that fits exactly keeps, or the paged document measured against the maximal
+ * pager. Both branches measure the source header, the rendered layout, the
+ * escaped UTF-8 costs, the code-point splits and the greedy packing exactly as
+ * the served pages do, so a caller that plans once sees the reader's own
+ * pagination. The canonical page-one path is used while measuring, because the
+ * shared layout derives the same navigation and ancestry for every page of
+ * that source.
+ */
+function planPassagePages(
+  source: PassageSourceMetadata,
+  meetingId: string,
+  title: string,
+  layout?: LayoutContext,
+): PassagesPlan {
+  // First test the whole source against a one-page document with no pager, using
+  // the actual page-one base URL for every bookmark. An exactly fitting source
+  // therefore keeps its single, unlinked page.
+  const onePageLink = sourcePageHref(source.meetingId, source.transcriptId, source.sourceId, 1);
+  const onePageBody = [passagesHeader(source, meetingId), `<ol class="passage-list"></ol>`].join("\n");
+  const onePageBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, onePageBody, layout);
+  if (onePageBudget > 0) {
+    const rows = buildPassageRows(source, onePageLink, onePageBudget);
+    const used = rows.reduce((total, row) => total + row.bytes, 0);
+    if (rows.length <= PASSAGES_PAGE_MAX_ROWS && used <= onePageBudget) {
+      return { pages: [rows], totalRows: rows.length, singlePage: true };
+    }
+  }
+
+  // A paged source is measured against a pager carrying both links, the longest
+  // page-number spelling and the longest visible row range, so every real page's
+  // fixed chrome is bounded. Rows use the longest bookmark link while they are
+  // selected, so a real page link can only make the document smaller.
+  const placeholderLink = sourcePageHref(
+    meetingId,
+    source.transcriptId,
+    source.sourceId,
+    Number(PAGE_NUMBER_PLACEHOLDER),
+  );
+  const pagedBaseBody = [
+    passagesHeader(source, meetingId),
+    `<ol class="passage-list" start="${PAGE_NUMBER_PLACEHOLDER}"></ol>`,
+    placeholderPager(source, meetingId),
+  ].join("\n");
+  const rowBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, pagedBaseBody, layout);
+  if (rowBudget <= 0) {
+    throw new Error("The passages page cannot fit its shared layout within the page limit");
+  }
+  const rows = buildPassageRows(source, placeholderLink, rowBudget);
+  return { pages: paginateRows(rows, rowBudget), totalRows: rows.length, singlePage: false };
+}
+
 export function passagesSection(
   read: TranscriptSourceRead,
   meetingId: string,
@@ -700,60 +780,87 @@ export function passagesSection(
     throw new MissingRecordError("No page for that path");
   }
   const title = "Passages";
-
-  // First test the whole source against a one-page document with no pager, using
-  // the actual page-one base URL for every bookmark. An exactly fitting source
-  // therefore keeps its single, unlinked page.
-  const onePageLink = sourcePageHref(read.meetingId, read.transcriptId, read.sourceId, 1);
-  const onePageBody = [passagesHeader(read, meetingId), `<ol class="passage-list"></ol>`].join("\n");
-  const onePageBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, onePageBody, options.layout);
-  if (onePageBudget > 0) {
-    const rows = buildPassageRows(read, onePageLink, onePageBudget);
-    const used = rows.reduce((total, row) => total + row.bytes, 0);
-    if (rows.length <= PASSAGES_PAGE_MAX_ROWS && used <= onePageBudget) {
-      if (page > 1) throw new MissingRecordError("No page for that path");
-      return {
-        title,
-        body: passagesBody(read, meetingId, rows, 1, 1, 1, rows.length),
-        page: 1,
-        finalPage: 1,
-      };
-    }
+  const plan = planPassagePages(read, meetingId, title, options.layout);
+  const finalPage = plan.pages.length;
+  if (plan.singlePage && page > 1) {
+    throw new MissingRecordError("No page for that path");
   }
-
-  // A paged source is measured against a pager carrying both links, the longest
-  // page-number spelling and the longest visible row range, so every real page's
-  // fixed chrome is bounded. Rows use the longest bookmark link while they are
-  // selected, so a real page link can only make the document smaller.
-  const placeholderLink = sourcePageHref(
-    meetingId,
-    read.transcriptId,
-    read.sourceId,
-    Number(PAGE_NUMBER_PLACEHOLDER),
-  );
-  const pagedBaseBody = [
-    passagesHeader(read, meetingId),
-    `<ol class="passage-list" start="${PAGE_NUMBER_PLACEHOLDER}"></ol>`,
-    placeholderPager(read, meetingId),
-  ].join("\n");
-  const rowBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, pagedBaseBody, options.layout);
-  if (rowBudget <= 0) {
-    throw new Error("The passages page cannot fit its shared layout within the page limit");
-  }
-  const rows = buildPassageRows(read, placeholderLink, rowBudget);
-  const pages = paginateRows(rows, rowBudget);
-  const finalPage = pages.length;
   if (page > finalPage) {
     throw new MissingRecordError(`No page ${page} of ${finalPage} for that source`);
   }
   let firstRow = 1;
-  for (let index = 0; index < page - 1; index += 1) firstRow += pages[index]?.length ?? 0;
+  for (let index = 0; index < page - 1; index += 1) firstRow += plan.pages[index]?.length ?? 0;
   return {
     title,
-    body: passagesBody(read, meetingId, pages[page - 1] ?? [], page, finalPage, firstRow, rows.length),
+    body: passagesBody(read, meetingId, plan.pages[page - 1] ?? [], page, finalPage, firstRow, plan.totalRows),
     page,
     finalPage,
   };
+}
+
+/**
+ * The reader's own URLs for a batch of stored passages of one source.
+ *
+ * A caller that already has stored passage ids asks where the reader will show
+ * each one. The answer is planned once, from snapshot metadata alone: the
+ * meeting, the transcript that belongs to it and the source within that
+ * transcript are resolved, the canonical page-one path supplies the shared
+ * layout, and the same planner that renders the reader's pages measures and
+ * packs the rows, so a link always names the page holding the passage's first
+ * displayed row and that row's own bookmark. Neither the original bytes nor a
+ * rendered page body is read or parsed here; the reader still verifies the
+ * original before it serves any view.
+ *
+ * The requested ids are deduplicated, and an empty request returns an empty map
+ * immediately. An unresolved meeting, transcript or source chain, or a batch
+ * naming no stored passage of that source, also yields an empty map: a target
+ * that cannot be reached gets no link. Entries are in reader order, and each is
+ * `sourcePageHref(..., actualPage) + '#' + encodeURIComponent(passageAnchorId(...))`,
+ * using the existing segment codec, so page one uses the base `/passages` URL.
+ */
+export function passageSearchLinks(
+  snapshot: Snapshot,
+  meetingId: string,
+  transcriptId: string,
+  sourceId: string,
+  passageIds: readonly string[],
+): ReadonlyMap<string, string> {
+  const links = new Map<string, string>();
+  const wanted = new Set(passageIds);
+  if (wanted.size === 0) return links;
+  const meeting = snapshot.meetings.find((candidate) => candidate.id === meetingId);
+  if (meeting === undefined) return links;
+  const transcript = (snapshot.transcripts ?? []).find(
+    (candidate) => candidate.meetingId === meeting.id && candidate.id === transcriptId,
+  );
+  if (transcript === undefined) return links;
+  const source = transcript.sources.find((candidate) => candidate.id === sourceId);
+  if (source === undefined) return links;
+  if (!source.passages.some((passage) => wanted.has(passage.id))) return links;
+  const layout = layoutContextFor(sourcePageHref(meeting.id, transcript.id, source.id, 1), snapshot);
+  const plan = planPassagePages(
+    {
+      meetingId: meeting.id,
+      transcriptId: transcript.id,
+      sourceId: source.id,
+      filename: source.filename,
+      format: source.format,
+      passages: source.passages,
+    },
+    meeting.id,
+    "Passages",
+    layout,
+  );
+  for (const [index, rows] of plan.pages.entries()) {
+    const href = sourcePageHref(meeting.id, transcript.id, source.id, index + 1);
+    for (const row of rows) {
+      // Only a passage's first displayed row carries its bookmark; a
+      // continuation row is not where the passage starts.
+      if (row.partIndex !== 1 || !wanted.has(row.passage.id)) continue;
+      links.set(row.passage.id, `${href}#${encodeURIComponent(passageAnchorId(source.id, row.passage.id))}`);
+    }
+  }
+  return links;
 }
 
 /**
