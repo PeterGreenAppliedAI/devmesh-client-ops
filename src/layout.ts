@@ -335,6 +335,7 @@ function navigationItems(context: LayoutContext, title: string): string {
   const fixed = [
     { id: "", name: "Home", href: "/", page: "" },
     { id: "", name: "Due", href: "/due", page: "Due" },
+    { id: "", name: "Search", href: "/search", page: "Search" },
     { id: "", name: "Clients", href: "/clients", page: "" },
     { id: "", name: "Kanban", href: "/kanban", page: "" },
     { id: "", name: "New client", href: "/clients/new", page: "" },

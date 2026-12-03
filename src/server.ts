@@ -23,6 +23,7 @@ import {
 } from "./html.ts";
 import { renderDashboard } from "./dashboard.ts";
 import { renderDuePage } from "./due-pages.ts";
+import { renderSearchPage } from "./search-pages.ts";
 import { health } from "./index.ts";
 import {
   layoutContextFor,
@@ -95,8 +96,9 @@ export interface RouteRequest {
   readonly file: MultipartFile | null;
   /**
    * The decoded query of the accepted request target, supplied only to the
-   * fixed Due GET route. The path is always query-free, and a repeated key
-   * reads its first value through `get`, exactly as a browser form does.
+   * fixed Due and Search GET routes. The path is always query-free, and a
+   * repeated key reads its first value through `get`, exactly as a browser
+   * form does.
    */
   readonly query?: URLSearchParams;
 }
@@ -135,8 +137,9 @@ export interface PathRouteTable<P> {
 /**
  * The fixed route table: route names are server constants, never request data.
  * `home` serves `/` and `health` serves `/health`; each may carry a GET and a
- * POST route. The optional `due` slot serves the fixed, GET-only `/due` page,
- * whose handler alone receives the request's decoded query. The optional
+ * POST route. The optional `due` and `search` slots serve the fixed, GET-only
+ * `/due` and `/search` pages, whose handlers alone receive the request's
+ * decoded query. The optional
  * `hierarchy` extension serves the canonical list/detail hierarchy routes and
  * their explicit new/edit forms. An unregistered path is refused before any
  * handler runs.
@@ -151,6 +154,12 @@ export interface Routes {
    * `/due` then falls through to the extension lookup like any other path.
    */
   readonly due?: { readonly get: Route & { readonly method: "GET" } };
+  /**
+   * The optional fixed Search GET route for `/search`, typed like `due`. Its
+   * absence keeps a custom route table working: `/search` then falls through
+   * to the extension lookup like any other path.
+   */
+  readonly search?: { readonly get: Route & { readonly method: "GET" } };
   readonly hierarchy?: PathRouteTable<unknown>;
 }
 
@@ -822,7 +831,7 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
     // The raw request target is split at its first question mark. The path is
     // matched exactly as it was written, never normalised, and the substring
     // from that mark stays here: it is decoded once, and only for the fixed
-    // Due GET.
+    // Due and Search GETs.
     const target = req.url ?? "";
     const queryAt = target.indexOf("?");
     const path = queryAt < 0 ? target : target.slice(0, queryAt);
@@ -849,8 +858,9 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
       // path or a wrong method is remembered and answered after those ordinary
       // guards, so their precedence is unchanged.
       const matched = dispatch(routes, path, method);
-      // The fixed Due slot is GET-only: a method refusal there is remembered so
-      // it can answer `Allow: GET` after the ordinary body guards.
+      // The fixed Due and Search slots are GET-only: a method refusal there is
+      // remembered so it can answer `Allow: GET` after the ordinary body
+      // guards.
       const route = matched instanceof MethodRefusal ? undefined : matched;
       multipart =
         route !== UNREGISTERED &&
@@ -905,12 +915,15 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         return;
       }
 
-      // The decoded query belongs to the one fixed Due GET only; every other
-      // route keeps its own request shape, with its path query-free and its
-      // form empty. It is attached only when the accepted path is exactly
-      // `/due`, the fixed slot exists and the method is GET.
-      const dueQuery =
-        isGet && path === "/due" && routes.due !== undefined && route === routes.due.get
+      // The decoded query belongs to the fixed Due and Search GETs only; every
+      // other route keeps its own request shape, with its path query-free and
+      // its form empty. It is attached only when the accepted path is exactly
+      // `/due` or `/search`, the matching fixed slot exists and the method is
+      // GET, and the accepted route is that slot's own GET route.
+      const fixedQuery =
+        isGet &&
+        ((path === "/due" && routes.due !== undefined && route === routes.due.get) ||
+          (path === "/search" && routes.search !== undefined && route === routes.search.get))
           ? { query: new URLSearchParams(queryText) }
           : {};
       const result = await route.render({
@@ -919,7 +932,7 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         origin: canonical,
         form,
         file,
-        ...dueQuery,
+        ...fixedQuery,
       });
       // Another path may already own this request's settlement or the socket's
       // one closing reply. It also owns the closure; let its reply finish
@@ -1041,10 +1054,10 @@ class MethodRefusal {
 
 /**
  * Find the guarded route for a path: the fixed `/`, `/health` and (when the
- * table declares it) `/due` routes, else the extension's route for a matched
- * hierarchy path. An unmatched path is
- * reported separately so the caller answers it as unregistered. The path is
- * matched at most once, and the matched value names the route.
+ * table declares them) `/due` and `/search` routes, else the extension's route
+ * for a matched hierarchy path. An unmatched path is reported separately so
+ * the caller answers it as unregistered. The path is matched at most once, and
+ * the matched value names the route.
  */
 function dispatch(
   routes: Routes,
@@ -1053,6 +1066,9 @@ function dispatch(
 ): Route | undefined | typeof UNREGISTERED | MethodRefusal {
   if (path === "/due" && routes.due !== undefined) {
     return method === "GET" ? routes.due.get : new MethodRefusal("GET");
+  }
+  if (path === "/search" && routes.search !== undefined) {
+    return method === "GET" ? routes.search.get : new MethodRefusal("GET");
   }
   const page = path === "/" ? routes.home : path === "/health" ? routes.health : undefined;
   if (page !== undefined) return method === "POST" ? page.post : page.get;
@@ -1116,5 +1132,20 @@ export function appRoutes(
     },
   };
 
-  return { home: { get: home }, health: { get: healthRoute }, due: { get: due } };
+  // The Search page takes the same single snapshot its own renderer uses for
+  // selection, bookmarks and the explicit layout, so the response boundary
+  // never takes a second one.
+  const search: Route & { readonly method: "GET" } = {
+    method: "GET",
+    render(request) {
+      return renderSearchPage(store.snapshot(), request.query);
+    },
+  };
+
+  return {
+    home: { get: home },
+    health: { get: healthRoute },
+    due: { get: due },
+    search: { get: search },
+  };
 }
