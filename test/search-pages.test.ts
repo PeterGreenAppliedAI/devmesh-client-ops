@@ -189,6 +189,53 @@ function baseAnchor(sourceId: string, passageId: string): string {
   return `passage-${unitHex(sourceId)}-${unitHex(passageId)}`;
 }
 
+/**
+ * The transcript-service view reached through one store, with a record of every
+ * borrowed method access. The proxy wraps the service the store itself would
+ * build, so the test's own setup calls and a handler's
+ * `transcriptService(store)` are counted through the same path: the store handed
+ * to `registerRoutes` and `startServer` answers `transcriptService` with this
+ * one counting view, which is exactly how a page borrows the service.
+ */
+function countingTranscriptService(store: Store): {
+  readonly service: TranscriptStore;
+  accessed(): boolean;
+  reset(): void;
+} {
+  let accessed = false;
+  const service = new Proxy(transcriptService(store), {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      if (typeof key === "string" && key !== "then" && typeof value === "function") {
+        accessed = true;
+        return (value as (...rest: unknown[]) => unknown).bind(target);
+      }
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as TranscriptStore;
+  return {
+    service,
+    accessed: () => accessed,
+    reset: () => {
+      accessed = false;
+    },
+  };
+}
+
+/**
+ * The instrumented store the application is registered and started with: every
+ * read of its `transcriptService` property hands back the one counting view, so
+ * a page that borrows the service through the store is observed.
+ */
+function countingStore(store: Store, counting: { readonly service: TranscriptStore }): Store {
+  return new Proxy(store, {
+    get(target, key, receiver) {
+      if (key === "transcriptService") return () => counting.service;
+      return Reflect.get(target, key, receiver);
+    },
+  }) as Store;
+}
+
 /** One element counted inside main: its rendered tag and its attributes. */
 interface Element {
   readonly tag: string;
@@ -1040,28 +1087,20 @@ describe("search page: the HTTP boundary", () => {
         return typeof value === "function" ? value.bind(target) : value;
       },
     }) as Store;
-    // The transcript-service view is observed in place: any method reached
-    // through the wrapped service is counted, so a response that borrowed the
-    // service would fail the counter. The setup read below proves the wrapper
-    // counts before each GET resets it.
-    const rawService = transcriptService(instrumented);
-    const service = new Proxy(rawService, {
-      get(target, key, receiver) {
-        const value = Reflect.get(target, key, receiver);
-        if (typeof key === "string" && key !== "then" && typeof value === "function") {
-          return (...args: unknown[]) => {
-            counters.transcript += 1;
-            return (value as (...rest: unknown[]) => unknown).apply(target, args);
-          };
-        }
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    }) as TranscriptStore;
-    counters.transcript = 0;
+    // The transcript-service view is observed through the registered store
+    // itself: the store the application is given answers `transcriptService`
+    // with the counting view, so a handler that borrows the service through its
+    // own store is counted exactly as the test's setup call is. The setup read
+    // below proves the counter sees a real borrow before each GET resets it.
+    const counting = countingTranscriptService(instrumented);
+    const service = counting.service;
+    assert.equal(counting.accessed(), false, "the fixture's own imports borrowed no counting view");
     assert.equal(service.transcripts().length >= 2, true, "the borrowed service sees the seeded transcripts");
-    assert.equal(counters.transcript, 1, "the wrapped service counts the setup access");
-    // The same instrumented store answers the fixed Search page.
-    const server = await startServer({ store: instrumented, port: 0, routes: registerRoutes(instrumented) });
+    assert.equal(counting.accessed(), true, "the counting view records the setup access");
+    // The same instrumented store answers the fixed Search page, and it is the
+    // store the routes and the server were both registered over.
+    const bound = countingStore(instrumented, counting);
+    const server = await startServer({ store: bound, port: 0, routes: registerRoutes(bound) });
     try {
       const filed = await get(server.origin, "/search?q=filed");
       const filedMain = mainContentOf(filed.body);
@@ -1070,14 +1109,14 @@ describe("search page: the HTTP boundary", () => {
       for (const path of ["/search?q=blue", "/search?q=filed", "/search", "/search?q=absent"]) {
         counters.snapshots = 0;
         counters.store = 0;
-        counters.transcript = 0;
         counters.reads = 0;
         counters.writes = 0;
+        counting.reset();
         const reply = await get(server.origin, path);
         assert.equal(reply.status, 200, path);
         assert.equal(counters.snapshots, 1, `${path} takes exactly one snapshot across handler and rendering`);
         assert.equal(counters.store, 0, `${path} makes no other store call`);
-        assert.equal(counters.transcript, 0, `${path} makes no transcript-service call`);
+        assert.equal(counting.accessed(), false, `${path} borrows no transcript service through the store`);
         assert.equal(counters.reads, 0, `${path} reads no original or file`);
         assert.equal(counters.writes, 0, `${path} writes nothing`);
       }
