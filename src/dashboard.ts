@@ -98,18 +98,6 @@ export interface Dashboard {
   readonly sections: readonly DashboardSection[];
 }
 
-/** The optional owner and client narrowing of the Due selection. */
-export interface DueFilters {
-  readonly owner?: string;
-  readonly clientId?: string;
-}
-
-/** The Due selection: the two date groups in display order. */
-export interface DueSelection {
-  readonly overdue: readonly Task[];
-  readonly dueSoon: readonly Task[];
-}
-
 const SECTION_TITLES: Readonly<Record<DashboardSectionKind, string>> = Object.freeze({
   overdue: "Overdue tasks",
   due_soon: "Tasks due soon",
@@ -248,8 +236,8 @@ const DUE_TASK_STATUSES: ReadonlySet<string> = new Set(["open", "in_progress", "
 export function selectDueTasks(
   snapshot: Snapshot,
   referenceDate: string,
-  filters: DueFilters = {},
-): DueSelection {
+  filters: { readonly owner?: string; readonly clientId?: string } = {},
+): { readonly overdue: readonly Task[]; readonly dueSoon: readonly Task[] } {
   if (!isCalendarDate(referenceDate)) {
     throw new Error(`reference date must be a YYYY-MM-DD calendar date, got ${JSON.stringify(referenceDate)}`);
   }

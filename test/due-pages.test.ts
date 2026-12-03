@@ -18,7 +18,9 @@ import { after, describe, it } from "node:test";
 import { appRoutes, startServer, type StartedServer } from "../src/server.ts";
 import { registerRoutes } from "../src/index.ts";
 import { escapeHtml } from "../src/html.ts";
+import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
 import { openStore, type Store } from "../src/store.ts";
+import { unescapeHtml } from "./fixtures/transcript-http.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -72,15 +74,6 @@ function send(
     req.on("error", reject);
     req.end(body);
   });
-}
-
-function unescapeHtml(value: string): string {
-  return value
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&");
 }
 
 function mainContentOf(body: string): string {
@@ -295,8 +288,12 @@ async function seedFixture(store: Store): Promise<void> {
   await store.setArchived("project", p3.id, true);
 }
 
-/** One mutable, counted local clock. */
-function countedClock(start: Date): { clock: () => Date; calls: () => number } {
+/** One mutable, counted local clock: advance it without restarting the server. */
+function countedClock(start: Date): {
+  clock: () => Date;
+  calls: () => number;
+  set: (next: Date) => void;
+} {
   let now = start;
   let calls = 0;
   return {
@@ -305,6 +302,9 @@ function countedClock(start: Date): { clock: () => Date; calls: () => number } {
       return now;
     },
     calls: () => calls,
+    set: (next: Date) => {
+      now = next;
+    },
   };
 }
 
@@ -439,6 +439,24 @@ describe("due: navigation and dashboard counts", () => {
         assert.ok(!nav.some((entry) => entry.href.startsWith("/clients/") && entry.current), "no current client");
       }
 
+      // The Due title alone is not enough: a record page carrying that title
+      // keeps its own ancestry current, because it is not the global page.
+      const snapshot = app.store.snapshot();
+      const clientId = snapshot.clients[0].id;
+      const record = renderLayoutDocument(
+        layoutContextFor(`/clients/${clientId}`, snapshot),
+        "Due",
+        "<p>record</p>",
+      );
+      for (const nav of allNavs(record)) {
+        assert.equal(nav.find((entry) => entry.href === "/due")?.current, false, "Due is not current on a record page");
+        assert.ok(nav.some((entry) => entry.href === `/clients/${clientId}` && entry.current), "the record's client is current");
+      }
+      const global = renderLayoutDocument(layoutContextFor("/due", snapshot), "Due", "<p>global</p>");
+      for (const nav of allNavs(global)) {
+        assert.equal(nav.find((entry) => entry.href === "/due")?.current, true, "Due is current on the global page");
+      }
+
       const home = (await send(app.origin, { path: "/" })).body;
       const count = countLinkOf(home);
       assert.equal(count.href, "/due");
@@ -474,6 +492,22 @@ describe("due: clock rollover", () => {
         "3 overdue \u00b7 3 due this week",
       );
       assert.equal(ticks.calls(), homeBefore + 1, "one clock call per Home GET");
+
+      // The same seeded records on the same running server, after the clock
+      // advances past local midnight: nothing is reseeded and nothing restarts.
+      ticks.set(new Date(2028, 1, 24, 0, 1, 0));
+      const afterDue = ticks.calls();
+      assert.deepEqual(groupsOf((await send(app.origin, { path: "/due" })).body), {
+        overdue: [13, 10, 2, 3],
+        dueSoon: [4, 1, 5],
+      });
+      assert.equal(ticks.calls(), afterDue + 1, "one clock call per Due GET after midnight");
+      const afterHome = ticks.calls();
+      assert.equal(
+        countLinkOf((await send(app.origin, { path: "/" })).body).text,
+        "4 overdue \u00b7 3 due this week",
+      );
+      assert.equal(ticks.calls(), afterHome + 1, "one clock call per Home GET after midnight");
     } finally {
       await app.close();
     }
@@ -635,6 +669,14 @@ describe("due: the query boundary and request shape", () => {
         path: `/due?owner=${encodeURIComponent("R&D + Ops?today=2028-02-24")}`,
       });
       assert.deepEqual(groupsOf(rawMark.body), { overdue: [], dueSoon: [] }, "a question mark in a value stays in it");
+
+      // The first delimiter belongs to the query substring, so a doubled one
+      // leaves `owner` unread: the full list is preserved, never truncated to
+      // the special owner.
+      const doubled = await send(app.origin, { path: "/due??owner=missing" });
+      assert.equal(doubled.status, 200, doubled.body);
+      assert.deepEqual(groupsOf(doubled.body), { overdue: [13, 10, 2], dueSoon: [3, 4, 1] });
+      assert.equal(parseForm(doubled.body).controls.get("owner"), "", "no owner is selected");
     } finally {
       await app.close();
     }
@@ -687,6 +729,14 @@ describe("due: the query boundary and request shape", () => {
       assert.equal(home.status, 200);
       assert.equal(seen.path, "/", "an existing route keeps its query-free path");
       assert.equal(seen.query, undefined, "an existing route keeps its prior request shape");
+
+      // The fixed slot is GET-only: a POST on it is refused with Allow: GET,
+      // and the handler never runs or receives a query.
+      seen.query = undefined;
+      const posted = await send(server.origin, { method: "POST", path: "/due?owner=x", form: {} });
+      assert.equal(posted.status, 405, posted.body);
+      assert.equal(String(posted.headers.allow), "GET", "a method refusal on the slot allows GET only");
+      assert.equal(seen.query, undefined, "the refused request never reaches the handler");
     } finally {
       await server.close();
       await store.close();

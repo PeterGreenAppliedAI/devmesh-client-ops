@@ -348,9 +348,12 @@ function navigationItems(context: LayoutContext, title: string): string {
   }));
   return [...fixed, ...clients]
     .map((item) => {
+      // A fixed page marks itself current only when the page is global too:
+      // the Due title alone is not enough, because a record page that happens
+      // to share the title must keep its own ancestry current.
       const current =
         (item.id !== "" && item.id === context.activeClientId) ||
-        (item.page !== "" && item.page === title)
+        (item.page !== "" && item.page === title && context.ancestry.length === 0)
           ? ' aria-current="page"'
           : "";
       return `<li><a href="${escapeHtml(item.href)}"${current}>${escapeHtml(item.name)}</a></li>`;

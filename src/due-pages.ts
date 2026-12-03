@@ -22,7 +22,7 @@ import {
 } from "./dashboard.ts";
 import { escapeHtml, renderPage, type Page } from "./html.ts";
 import type { Snapshot, Task } from "./store.ts";
-import { link } from "./work-pages.ts";
+import { link, showValue } from "./work-pages.ts";
 
 /** The task statuses and priorities, spelled as people write them. */
 const STATUS_LABELS: Readonly<Record<string, string>> = Object.freeze({
@@ -59,7 +59,7 @@ const MONTHS = [
  * "Wed 1 Mar 2028". The weekday is derived from the stored components through
  * UTC arithmetic, so no local time zone can shift the day.
  */
-export function readableDate(date: string): string {
+function readableDate(date: string): string {
   const year = Number(date.slice(0, 4));
   const month = Number(date.slice(5, 7));
   const day = Number(date.slice(8, 10));
@@ -78,11 +78,7 @@ function priorityLabel(priority: string): string {
   return PRIORITY_LABELS[priority] ?? priority;
 }
 
-/** The board convention for a missing owner, and for a task without a project. */
-function showOwner(owner: string): string {
-  return owner === "" ? "<em>(none)</em>" : escapeHtml(owner);
-}
-
+/** The board convention for a task without a project. */
 function showProject(name: string | undefined): string {
   return name === undefined || name === "" ? "<em>(no project)</em>" : escapeHtml(name);
 }
@@ -122,7 +118,7 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
       "Due",
       `<time datetime="${escapeHtml(dueDate)}">${escapeHtml(readableDate(dueDate))}</time>`,
     ),
-    field("Owner", showOwner(task.owner)),
+    field("Owner", showValue(task.owner)),
     field("Priority", escapeHtml(priorityLabel(task.priority))),
     field("Status", escapeHtml(statusLabel(task.status))),
     field("Client", escapeHtml(clientName)),

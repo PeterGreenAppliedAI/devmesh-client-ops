@@ -145,11 +145,12 @@ export interface Routes {
   readonly home: { readonly get: Route; readonly post?: Route };
   readonly health: { readonly get: Route; readonly post?: Route };
   /**
-   * The optional fixed Due GET route for `/due`. Its absence keeps a custom
-   * route table working: `/due` then falls through to the extension lookup
-   * like any other path.
+   * The optional fixed Due GET route for `/due`. Its type is a GET route: the
+   * slot has no POST entry, so a request with another method is refused in
+   * dispatch with `Allow: GET`. Its absence keeps a custom route table working:
+   * `/due` then falls through to the extension lookup like any other path.
    */
-  readonly due?: { readonly get: Route };
+  readonly due?: { readonly get: Route & { readonly method: "GET" } };
   readonly hierarchy?: PathRouteTable<unknown>;
 }
 
@@ -819,12 +820,16 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
 
     const method = req.method ?? "";
     // The raw request target is split at its first question mark. The path is
-    // matched exactly as it was written, never normalised, and the suffix after
-    // that mark stays here: it is decoded once, and only for the fixed Due GET.
+    // matched exactly as it was written, never normalised, and the substring
+    // from that mark stays here: it is decoded once, and only for the fixed
+    // Due GET.
     const target = req.url ?? "";
     const queryAt = target.indexOf("?");
     const path = queryAt < 0 ? target : target.slice(0, queryAt);
-    const querySuffix = queryAt < 0 ? "" : target.slice(queryAt + 1);
+    // The substring from the first question mark is kept whole, delimiter
+    // included: `URLSearchParams` strips that one mark, so a second one stays
+    // in the next key rather than truncating the value before it.
+    const queryText = queryAt < 0 ? "" : target.slice(queryAt);
     const isGet = method === "GET";
     const isPost = method === "POST";
     if (!isGet && !isPost) {
@@ -843,7 +848,10 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
       // request keeps the existing url-encoded form checks. An unregistered
       // path or a wrong method is remembered and answered after those ordinary
       // guards, so their precedence is unchanged.
-      const route = dispatch(routes, path, method);
+      const matched = dispatch(routes, path, method);
+      // The fixed Due slot is GET-only: a method refusal there is remembered so
+      // it can answer `Allow: GET` after the ordinary body guards.
+      const route = matched instanceof MethodRefusal ? undefined : matched;
       multipart =
         route !== UNREGISTERED &&
         route !== undefined &&
@@ -892,16 +900,18 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         return;
       }
       if (route === undefined || route.method !== method) {
-        send(res, 405, "Method not allowed.\n", "text/plain; charset=utf-8", { Allow: "GET, POST" });
+        const allow = matched instanceof MethodRefusal ? matched.allow : "GET, POST";
+        send(res, 405, "Method not allowed.\n", "text/plain; charset=utf-8", { Allow: allow });
         return;
       }
 
       // The decoded query belongs to the one fixed Due GET only; every other
       // route keeps its own request shape, with its path query-free and its
-      // form empty.
+      // form empty. It is attached only when the accepted path is exactly
+      // `/due`, the fixed slot exists and the method is GET.
       const dueQuery =
-        isGet && routes.due !== undefined && route === routes.due.get
-          ? { query: new URLSearchParams(querySuffix) }
+        isGet && path === "/due" && routes.due !== undefined && route === routes.due.get
+          ? { query: new URLSearchParams(queryText) }
           : {};
       const result = await route.render({
         method,
@@ -1016,6 +1026,20 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
 const UNREGISTERED = Symbol("unregistered");
 
 /**
+ * A refusal decided by dispatch: the path named a fixed GET-only slot and the
+ * request used another method. The `Allow` header names the one method that
+ * slot accepts, so the answer is `405` with `Allow: GET` rather than the
+ * generic pair.
+ */
+class MethodRefusal {
+  readonly allow: string;
+
+  constructor(allow: string) {
+    this.allow = allow;
+  }
+}
+
+/**
  * Find the guarded route for a path: the fixed `/`, `/health` and (when the
  * table declares it) `/due` routes, else the extension's route for a matched
  * hierarchy path. An unmatched path is
@@ -1026,8 +1050,10 @@ function dispatch(
   routes: Routes,
   path: string,
   method: "GET" | "POST",
-): Route | undefined | typeof UNREGISTERED {
-  if (path === "/due" && routes.due !== undefined) return routes.due.get;
+): Route | undefined | typeof UNREGISTERED | MethodRefusal {
+  if (path === "/due" && routes.due !== undefined) {
+    return method === "GET" ? routes.due.get : new MethodRefusal("GET");
+  }
   const page = path === "/" ? routes.home : path === "/health" ? routes.health : undefined;
   if (page !== undefined) return method === "POST" ? page.post : page.get;
   const table = routes.hierarchy;
@@ -1083,7 +1109,7 @@ export function appRoutes(
   // The Due page reads the same clock closure as Home, so both pages agree on
   // the reference day within one request and across midnight; the request's
   // decoded query is its only filter input.
-  const due: Route = {
+  const due: Route & { readonly method: "GET" } = {
     method: "GET",
     render(request) {
       return renderDuePage(store.snapshot(), clock(), request.query);
