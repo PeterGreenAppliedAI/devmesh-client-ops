@@ -127,7 +127,14 @@ it('never matches across fields, parent names, ids, filenames or the journal', (
 
   const hidden = fixture();
   hidden.clients[0].id = 'cid-9000';
+  hidden.engagements[0].clientId = 'cid-9000';
+  hidden.tasks[0].clientId = 'cid-9000';
+  hidden.items[0].clientId = 'cid-9000';
+  hidden.meetings[0].clientId = 'cid-9000';
+  // The meeting keeps its transcript linked, so the passage is reachable and
+  // only the filename exclusion can make the filename query come back empty.
   hidden.meetings[0].id = 'mid-9000';
+  hidden.transcripts![0].meetingId = 'mid-9000';
   hidden.transcripts![0].sources[0].filename = 'minutes-9000.txt';
   hidden.activity = [{ id: 1, at: '2027-01-01T00:00:00.000Z', action: 'create', targetKind: 'client', targetId: 'x' }];
   for (const q of ['cid-9000', 'minutes-9000.txt', '2027-01-01T00:00:00.000Z']) assertEmpty(run(hidden, q));
@@ -164,22 +171,24 @@ interface StoredPassage {
 
 /**
  * Passage ties that each distinguish exactly one step of the ordering: rank,
- * raw meeting id (`m10` < `m2`), transcript id (two transcripts of one
- * meeting), source id (a later start in `s-a` still precedes `s-b`), the
- * numeric range start (2 before 12, though `"12"` < `"2"`), and the raw
- * passage id (`aa` before `zz`, and `dup` reused by two sources).
+ * raw meeting id (`m10` < `m2`, though its transcript `t9` sorts after
+ * `m2`'s `t2`, so transcript order alone would invert the two meetings),
+ * transcript id (two transcripts of one meeting), source id (a later start in
+ * `s-a` still precedes `s-b`), the numeric range start (2 before 12, though
+ * `"12"` < `"2"`), and the raw passage id (`aa` before `zz`, and `dup` reused
+ * by two sources).
  */
 const orderingPassages: readonly StoredPassage[] = [
-  { meeting: 'm10', transcript: 't1', source: 's-a', id: 'p2', start: 2, text: 'Hit' },
-  { meeting: 'm10', transcript: 't1', source: 's-a', id: 'p12', start: 12, text: 'Hit' },
-  { meeting: 'm10', transcript: 't1', source: 's-b', id: 'pa', start: 0, text: 'Hit' },
+  { meeting: 'm10', transcript: 't9', source: 's-a', id: 'p2', start: 2, text: 'Hit' },
+  { meeting: 'm10', transcript: 't9', source: 's-a', id: 'p12', start: 12, text: 'Hit' },
+  { meeting: 'm10', transcript: 't9', source: 's-b', id: 'pa', start: 0, text: 'Hit' },
   { meeting: 'm2', transcript: 't2', source: 's-a', id: 'dup', start: 9, text: 'Hit' },
   { meeting: 'm2', transcript: 't2', source: 's-b', id: 'dup', start: 0, text: 'Hit' },
   { meeting: 'm2', transcript: 't2', source: 's-b', id: 'a1', start: 3, text: 'Hit' },
   { meeting: 'm2', transcript: 't2', source: 's-b', id: 'aa', start: 7, text: 'Hit' },
   { meeting: 'm2', transcript: 't2', source: 's-b', id: 'zz', start: 7, text: 'Hit' },
   { meeting: 'm2', transcript: 't2b', source: 's-a', id: 'p0', start: 0, text: 'Hit' },
-  { meeting: 'm10', transcript: 't1', source: 's-a', id: 'trail', start: 9, text: 'Hit trail' },
+  { meeting: 'm10', transcript: 't9', source: 's-a', id: 'trail', start: 9, text: 'Hit trail' },
   { meeting: 'm2', transcript: 't2', source: 's-a', id: 'lead', start: 2, text: 'lead Hit' }
 ];
 
