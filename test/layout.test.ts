@@ -218,12 +218,54 @@ function ancestryOf(body: string): { href: string; label: string }[] {
 function navLinks(body: string): { href: string; label: string; current: boolean }[] {
   const nav = /<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/.exec(body);
   assert.ok(nav !== null, "page has the primary navigation");
-  return [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((match) => ({
+  return [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     label: unescapeHtml(match[3]),
     current: match[2].includes('aria-current="page"'),
   }));
 }
+
+/** The client-shortcut links of the first Client shortcuts nav, in order. */
+function shortcutLinks(body: string): { href: string; label: string; current: boolean }[] {
+  const nav = /<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/.exec(body);
+  assert.ok(nav !== null, "page has the client shortcuts");
+  return [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((match) => ({
+    href: unescapeHtml(match[1]),
+    label: unescapeHtml(match[3]),
+    current: match[2].includes('aria-current="location"'),
+  }));
+}
+
+/** The one New… disclosure's creation links, in order. */
+function newMenuLinks(body: string): { href: string; label: string }[] {
+  const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
+  assert.ok(disclosure !== null, "the header carries the New… disclosure");
+  return [...disclosure[1].matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((match) => ({
+    href: unescapeHtml(match[1]),
+    label: unescapeHtml(match[2]),
+  }));
+}
+
+/** The nine fixed primary destinations, in order, as name/href pairs. */
+const PRIMARY_PAIRS = [
+  ["Home", "/"],
+  ["Search", "/search"],
+  ["Due", "/due"],
+  ["Clients", "/clients"],
+  ["Tasks", "/tasks"],
+  ["Work items", "/items"],
+  ["Meetings", "/meetings"],
+  ["Kanban", "/kanban"],
+  ["Archived", "/archived"],
+] as const;
+
+/** The header's four New… destinations, in order, New client first. */
+const NEW_PAIRS = [
+  ["Client", "/clients/new"],
+  ["Task", "/new/task"],
+  ["Work item", "/new/work-item"],
+  ["Meeting", "/new/meeting"],
+] as const;
 
 // ---------------------------------------------------------------------------
 // Pure layout context
@@ -413,12 +455,30 @@ describe("layout: every application page is wrapped in the shared shell", () => 
           `${path} has a location header`,
         );
         const links = navLinks(reply.body);
-        assert.ok(links.some((link) => link.href === "/" && link.label === "Home"));
-        assert.ok(links.some((link) => link.href === "/clients" && link.label === "Clients"));
-        assert.ok(links.some((link) => link.href === "/clients/new" && link.label === "New client"));
-        assert.ok(links.some((link) => link.href === `/clients/${records.client.id}`));
-        assert.ok(links.some((link) => link.href === `/clients/${records.other.id}`));
-        assert.ok(!links.some((link) => link.current), `${path} has no active client`);
+        assert.deepEqual(
+          links.map((link) => [link.label, link.href]),
+          PRIMARY_PAIRS.map((pair) => [...pair]),
+          `${path} carries the nine fixed destinations in order`,
+        );
+        // The one global destination marks its own section current.
+        assert.deepEqual(
+          links.filter((link) => link.current).map((link) => link.href),
+          path === "/" ? ["/"] : [],
+          `${path} marks only its own primary destination`,
+        );
+        const shortcuts = shortcutLinks(reply.body);
+        assert.deepEqual(
+          shortcuts.map((link) => link.href),
+          [`/clients/${records.client.id}`, `/clients/${records.other.id}`],
+          `${path} lists the active clients in stored order`,
+        );
+        assert.ok(!shortcuts.some((link) => link.current), `${path} has no current client shortcut`);
+        // New client is still reachable from the header, first of the New… links.
+        assert.deepEqual(
+          newMenuLinks(reply.body).map((link) => [link.label, link.href]),
+          NEW_PAIRS.map((pair) => [...pair]),
+          `${path} offers New client first among the New… links`,
+        );
       }
     } finally {
       await server.close();
@@ -466,66 +526,78 @@ describe("layout: every application page is wrapped in the shared shell", () => 
     const server = await running();
     try {
       const r = await seed(server.store);
-      const cases: Array<{ path: string; chain: string[]; title: string }> = [
+      const cases: Array<{ path: string; chain: string[]; title: string; section: string }> = [
         {
           path: `/clients/${r.client.id}`,
           chain: [`/clients/${r.client.id}`],
           title: r.client.name,
+          section: "/clients",
         },
         {
           path: `/clients/${r.client.id}/edit`,
           chain: [`/clients/${r.client.id}`],
           title: "Edit client",
+          section: "/clients",
         },
         {
           path: `/engagements/${r.engagement.id}`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`],
           title: r.engagement.name,
+          section: "/clients",
         },
         {
           path: `/engagements/${r.engagement.id}/edit`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`],
           title: "Edit engagement",
+          section: "/clients",
         },
         {
           path: `/projects/${r.project.id}`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
           title: r.project.name,
+          section: "/clients",
         },
         {
           path: `/projects/${r.project.id}/edit`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
           title: "Edit project",
+          section: "/clients",
         },
         {
           path: `/tasks/${r.task.id}`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
           title: r.task.title,
+          section: "/tasks",
         },
         {
           path: `/tasks/${r.task.id}/edit`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
           title: "Edit task",
+          section: "/tasks",
         },
         {
           path: `/items/${r.item.id}`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`],
           title: r.item.title,
+          section: "/items",
         },
         {
           path: `/items/${r.item.id}/edit`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`],
           title: "Edit work item",
+          section: "/items",
         },
         {
           path: `/meetings/${r.meeting.id}`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
           title: r.meeting.title,
+          section: "/meetings",
         },
         {
           path: `/meetings/${r.meeting.id}/edit`,
           chain: [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
           title: "Edit meeting",
+          section: "/meetings",
         },
       ];
       for (const entry of cases) {
@@ -540,11 +612,36 @@ describe("layout: every application page is wrapped in the shared shell", () => 
           entry.chain,
           `${entry.path} ancestry`,
         );
-        // The current client is marked in the navigation.
+        // Each original navigation fixture carries the nine exact ordered
+        // destinations, its own one current section and its exact shortcut set,
+        // and New client is first of the four New… links.
         const links = navLinks(reply.body);
-        const current = links.filter((link) => link.current);
-        assert.equal(current.length, 1, `${entry.path} marks one active client`);
-        assert.equal(current[0].href, `/clients/${r.client.id}`);
+        assert.deepEqual(
+          links.map((link) => [link.label, link.href]),
+          PRIMARY_PAIRS.map((pair) => [...pair]),
+          `${entry.path} carries the nine fixed destinations in order`,
+        );
+        assert.deepEqual(
+          links.filter((link) => link.current).map((link) => link.href),
+          [entry.section],
+          `${entry.path} marks its own section current`,
+        );
+        const shortcuts = shortcutLinks(reply.body);
+        assert.deepEqual(
+          shortcuts.map((link) => link.href),
+          [`/clients/${r.client.id}`, `/clients/${r.other.id}`],
+          `${entry.path} lists the active clients in stored order`,
+        );
+        assert.deepEqual(
+          shortcuts.filter((link) => link.current).map((link) => link.href),
+          [`/clients/${r.client.id}`],
+          `${entry.path} marks exactly one current client shortcut`,
+        );
+        assert.deepEqual(
+          newMenuLinks(reply.body).map((link) => [link.label, link.href]),
+          NEW_PAIRS.map((pair) => [...pair]),
+          `${entry.path} offers New client first among the New… links`,
+        );
       }
       // Stored hostile names are escaped everywhere they are shown.
       const clientPage = await send(server.origin, { path: `/clients/${r.client.id}` });
@@ -628,9 +725,14 @@ describe("layout: every application page is wrapped in the shared shell", () => 
         ancestryOf(editRefused.body).map((link) => link.href),
         [`/clients/${r.client.id}`],
       );
-      const editNav = navLinks(editRefused.body);
-      assert.equal(editNav.filter((link) => link.current).length, 1);
-      assert.equal(editNav.find((link) => link.current)?.href, `/clients/${r.client.id}`);
+      assert.deepEqual(
+        navLinks(editRefused.body).filter((link) => link.current).map((link) => link.href),
+        ["/clients"],
+        "a refused hierarchy edit keeps Clients current",
+      );
+      const editShortcuts = shortcutLinks(editRefused.body);
+      assert.equal(editShortcuts.filter((link) => link.current).length, 1);
+      assert.equal(editShortcuts.find((link) => link.current)?.href, `/clients/${r.client.id}`);
 
       // Refuse an engagement create: the hidden validated parent supplies it.
       const engagementRefused = await send(server.origin, {
@@ -710,8 +812,35 @@ describe("layout: every application page is wrapped in the shared shell", () => 
       const main = mainContentOf(reply.body);
       assert.ok(!main.includes("Other <client>"));
       assert.ok(!main.includes(escapeHtml(r.other.name)));
-      const links = navLinks(reply.body);
-      assert.ok(links.some((link) => link.href === `/clients/${r.other.id}`));
+      const shortcuts = shortcutLinks(reply.body);
+      // The sibling client is listed and its own id is never current; every
+      // other shortcut and the one current section are exact, so a wrong current
+      // marker or a changed destination fails here.
+      assert.deepEqual(
+        shortcuts.map((link) => link.href),
+        [`/clients/${r.client.id}`, `/clients/${r.other.id}`],
+        "the sibling client's shortcuts are listed in stored order",
+      );
+      assert.deepEqual(
+        shortcuts.filter((link) => link.current).map((link) => link.href),
+        [`/clients/${r.client.id}`],
+        "the record's own client is the one current shortcut, never the sibling",
+      );
+      assert.deepEqual(
+        navLinks(reply.body).map((link) => [link.label, link.href]),
+        PRIMARY_PAIRS.map((pair) => [...pair]),
+        "the nine fixed destinations in order",
+      );
+      assert.deepEqual(
+        navLinks(reply.body).filter((link) => link.current).map((link) => link.href),
+        ["/clients"],
+        "Clients is the one current primary destination",
+      );
+      assert.deepEqual(
+        newMenuLinks(reply.body).map((link) => [link.label, link.href]),
+        NEW_PAIRS.map((pair) => [...pair]),
+        "New client is first among the New… links",
+      );
       assert.ok(reply.body.includes(escapeHtml(r.other.name)));
     } finally {
       await server.close();

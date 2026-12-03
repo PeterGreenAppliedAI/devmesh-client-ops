@@ -51,16 +51,23 @@ export const UI_STYLE = [
   ".skip-link{position:absolute;left:var(--space-2);top:-3.5rem;padding:var(--space-2) var(--space-4);z-index:10;border-radius:4px}",
   ".skip-link:focus{top:var(--space-2)}",
   ".layout{display:grid;grid-template-areas:'masthead' 'content';grid-template-columns:minmax(0,1fr);gap:var(--space-4);padding:var(--space-0) var(--space-4) var(--space-8)}",
-  ".masthead{grid-area:masthead}",
+  ".masthead{grid-area:masthead;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);padding:var(--space-3) var(--space-0)}",
+  ".product-name{margin:0;font-weight:var(--weight-bold);min-width:0;overflow-wrap:anywhere}",
   ".sidebar{display:none}",
   ".content{grid-area:content;min-width:0}",
-  ".phone-menu{margin:var(--space-3) var(--space-0)}",
-  ".phone-menu>summary{font-weight:var(--weight-bold);font-size:var(--size-base);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:4px;background:var(--surface-muted);color:var(--text);min-height:44px}",
-  ".primary-nav ul{list-style:none;margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-0)}",
-  ".primary-nav li{margin:var(--space-1) var(--space-0)}",
-  ".primary-nav a{display:block;padding:var(--space-2);border-radius:4px;min-height:44px;overflow-wrap:anywhere}",
+  ".phone-menu,.new-menu{margin:var(--space-0)}",
+  ".phone-menu>summary,.new-menu>summary{display:block;font-weight:var(--weight-semibold);font-size:var(--size-base);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:4px;background:var(--surface);color:var(--text);min-width:44px;min-height:44px}",
+  ".phone-menu>summary{background:var(--surface-muted)}",
+  ".phone-menu[open],.new-menu[open]{display:block;flex-basis:100%;min-width:0}",
+  // The primary list is a list; the client shortcuts hold block anchors directly
+  // in the named navigation, so the per-client markup the frame repeats in both
+  // presentations stays small enough for the passages byte budget.
+  ".primary-nav,.client-shortcuts{display:block;min-width:0;margin-top:var(--space-2)}",
+  ".new-menu>ul,.primary-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-0);padding:var(--space-0);min-width:0}",
+  ".new-menu a,.client-shortcuts a,.primary-nav a{display:block;padding:var(--space-2);border-radius:4px;min-height:44px;min-width:44px;overflow-wrap:anywhere}",
   ".primary-nav a[aria-current=page]{background:var(--accent);font-weight:var(--weight-bold);color:var(--on-accent)}",
   ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited{color:var(--on-accent)}",
+  ".client-shortcuts a[aria-current=location]{font-weight:var(--weight-bold);border-left:3px solid var(--accent);padding-left:var(--space-2)}",
   ".location{padding:var(--space-3) 0;border-bottom:1px solid var(--border);min-width:0}",
   ".breadcrumb ol{list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-2);margin:var(--space-0);padding:var(--space-0)}",
   ".breadcrumb li{min-width:0;overflow-wrap:anywhere}",
@@ -133,7 +140,7 @@ export const UI_STYLE = [
   '.badge[data-tone="neutral"]{background:var(--surface-muted);color:var(--text);border-color:var(--border)}',
   ".grid{display:grid;gap:var(--space-4);grid-template-columns:minmax(0,1fr)}",
   ".grid>*{min-width:0}",
-  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:16rem minmax(0,1fr);gap:var(--space-0) var(--space-8);padding:var(--space-4) var(--space-8)}.masthead .phone-menu{display:none}.sidebar{display:block;grid-area:sidebar;padding-top:var(--space-4)}.sidebar .primary-nav ul{margin-top:var(--space-0)}}",
+  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:16rem minmax(0,1fr);gap:var(--space-0) var(--space-8);padding:var(--space-4) var(--space-8)}.masthead .phone-menu{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:block;grid-area:sidebar;padding-top:var(--space-4)}.sidebar .primary-nav ul{margin-top:var(--space-0)}}",
   // Top level, after the desktop block closes: a rule nested inside the
   // desktop query would never apply on a phone.
   // The dark theme re-points `--focus`, so the shared outline rule already

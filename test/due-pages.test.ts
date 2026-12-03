@@ -157,13 +157,57 @@ function allNavs(body: string): { href: string; label: string; current: boolean 
   const navs = [...body.matchAll(/<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/g)];
   assert.ok(navs.length >= 2, "both the phone menu and the sidebar carry navigation");
   return navs.map((nav) =>
-    [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((m) => ({
+    [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((m) => ({
       href: unescapeHtml(m[1]),
       label: unescapeHtml(m[3]),
       current: m[2].includes('aria-current="page"'),
     })),
   );
 }
+
+/** Every Client shortcuts presentation, each as its links in order. */
+function allShortcuts(body: string): { href: string; label: string; current: boolean }[][] {
+  const navs = [...body.matchAll(/<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/g)];
+  assert.ok(navs.length >= 2, "both presentations carry the client shortcuts");
+  return navs.map((nav) =>
+    [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((m) => ({
+      href: unescapeHtml(m[1]),
+      label: unescapeHtml(m[3]),
+      current: m[2].includes('aria-current="location"'),
+    })),
+  );
+}
+
+/** The one New… disclosure's four creation links, in order. */
+function newLinks(body: string): { href: string; label: string }[] {
+  const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
+  assert.ok(disclosure !== null, "the header carries the New… disclosure");
+  return [...disclosure[1].matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((m) => ({
+    href: unescapeHtml(m[1]),
+    label: unescapeHtml(m[2]),
+  }));
+}
+
+/** The nine fixed primary destinations, in order, as name/href pairs. */
+const PRIMARY_PAIRS = [
+  ["Home", "/"],
+  ["Search", "/search"],
+  ["Due", "/due"],
+  ["Clients", "/clients"],
+  ["Tasks", "/tasks"],
+  ["Work items", "/items"],
+  ["Meetings", "/meetings"],
+  ["Kanban", "/kanban"],
+  ["Archived", "/archived"],
+] as const;
+
+/** The header's four New… destinations, in order, New client first. */
+const NEW_PAIRS = [
+  ["Client", "/clients/new"],
+  ["Task", "/new/task"],
+  ["Work item", "/new/work-item"],
+  ["Meeting", "/new/meeting"],
+] as const;
 
 /** The visible labels a rendered filter select offers, in order. */
 function optionLabels(document: string, name: string): string[] {
@@ -432,24 +476,64 @@ describe("due: navigation and dashboard counts", () => {
     const app = await running(dir, countedClock(NOW).clock);
     try {
       await seedFixture(app.store);
-      for (const path of ["/", "/health", "/tasks/task-1", "/due?owner=Sam&client=client-1"]) {
-        const reply = await send(app.origin, { path });
-        assert.equal(reply.status, 200, path);
+      // The original navigation fixtures, each with its expected section, its
+      // exact shortcut set and the one client shortcut that is current.
+      const activeClients = ["client-1", "client-2"];
+      const fixtures: Array<{ path: string; section: string | null; currentShortcut: string | null }> = [
+        { path: "/", section: "/", currentShortcut: null },
+        { path: "/health", section: null, currentShortcut: null },
+        { path: "/tasks/task-1", section: "/tasks", currentShortcut: "client-1" },
+        { path: "/due?owner=Sam&client=client-1", section: "/due", currentShortcut: null },
+      ];
+      for (const fixture of fixtures) {
+        const reply = await send(app.origin, { path: fixture.path });
+        assert.equal(reply.status, 200, fixture.path);
         for (const nav of allNavs(reply.body)) {
-          assert.ok(
-            nav.some((entry) => entry.href === "/due" && entry.label === "Due"),
-            `${path} offers Due in every primary navigation`,
+          assert.deepEqual(
+            nav.map((entry) => [entry.label, entry.href]),
+            PRIMARY_PAIRS.map((pair) => [...pair]),
+            `${fixture.path} carries the nine fixed destinations in order`,
+          );
+          assert.deepEqual(
+            nav.filter((entry) => entry.current).map((entry) => entry.href),
+            fixture.section === null ? [] : [fixture.section],
+            `${fixture.path} marks only its own section current`,
+          );
+        }
+        // New client is still reachable from the header, first of the New… links.
+        assert.deepEqual(
+          newLinks(reply.body).map((entry) => [entry.label, entry.href]),
+          NEW_PAIRS.map((pair) => [...pair]),
+          `${fixture.path} offers New client first among the New… links`,
+        );
+        for (const shortcuts of allShortcuts(reply.body)) {
+          assert.deepEqual(
+            shortcuts.map((entry) => entry.href),
+            activeClients.map((id) => `/clients/${id}`),
+            `${fixture.path} lists the active clients in stored order`,
+          );
+          assert.deepEqual(
+            shortcuts.filter((entry) => entry.current).map((entry) => entry.href),
+            fixture.currentShortcut === null ? [] : [`/clients/${fixture.currentShortcut}`],
+            `${fixture.path} marks exactly its own client shortcut`,
           );
         }
       }
       const filtered = await send(app.origin, { path: "/due?owner=Sam&client=client-1" });
       for (const nav of allNavs(filtered.body)) {
-        assert.ok(nav.some((entry) => entry.href === "/due" && entry.current), "Due is current");
-        assert.ok(!nav.some((entry) => entry.href.startsWith("/clients/") && entry.current), "no current client");
+        assert.deepEqual(
+          nav.filter((entry) => entry.current).map((entry) => entry.href),
+          ["/due"],
+          "Due alone is current",
+        );
       }
+      assert.ok(
+        !filtered.body.includes('aria-current="location"'),
+        "a Due filter over a client still marks no client shortcut",
+      );
 
       // The Due title alone is not enough: a record page carrying that title
-      // keeps its own ancestry current, because it is not the global page.
+      // keeps its own section current, because the section comes from the path.
       const snapshot = app.store.snapshot();
       const clientId = snapshot.clients[0].id;
       const record = renderLayoutDocument(
@@ -457,9 +541,38 @@ describe("due: navigation and dashboard counts", () => {
         "Due",
         "<p>record</p>",
       );
+      // The record's own client is the one current shortcut, and the direct
+      // record fixture carries the exact ordered primary pairs, its one current
+      // section and New client's placement, so removing a marker or changing a
+      // destination fails here.
       for (const nav of allNavs(record)) {
-        assert.equal(nav.find((entry) => entry.href === "/due")?.current, false, "Due is not current on a record page");
-        assert.ok(nav.some((entry) => entry.href === `/clients/${clientId}` && entry.current), "the record's client is current");
+        assert.deepEqual(
+          nav.map((entry) => [entry.label, entry.href]),
+          PRIMARY_PAIRS.map((pair) => [...pair]),
+          "the record page carries the nine fixed destinations in order",
+        );
+        assert.deepEqual(
+          nav.filter((entry) => entry.current).map((entry) => entry.href),
+          ["/clients"],
+          "the record page marks Clients alone current",
+        );
+      }
+      assert.deepEqual(
+        newLinks(record).map((entry) => [entry.label, entry.href]),
+        NEW_PAIRS.map((pair) => [...pair]),
+        "the record page offers New client first among the New… links",
+      );
+      for (const shortcuts of allShortcuts(record)) {
+        assert.deepEqual(
+          shortcuts.map((entry) => entry.href),
+          activeClients.map((id) => `/clients/${id}`),
+          "the record page lists the active clients in stored order",
+        );
+        assert.deepEqual(
+          shortcuts.filter((entry) => entry.current).map((entry) => entry.href),
+          [`/clients/${clientId}`],
+          "the record's own client is the one current shortcut",
+        );
       }
       const global = renderLayoutDocument(layoutContextFor("/due", snapshot), "Due", "<p>global</p>");
       for (const nav of allNavs(global)) {

@@ -1,0 +1,740 @@
+/**
+ * The application frame: the product header with its one New… disclosure, the
+ * two primary navigation presentations, the separate active-client shortcuts
+ * and the path-derived current destination.
+ *
+ * Every test runs against the registered loopback server over a temporary
+ * on-disk store, parses the rendered landmarks and follows the hrefs the page
+ * itself emitted, so a missing or dead destination fails here rather than in a
+ * browser.
+ */
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { PAGE_HEADERS, escapeHtml } from "../src/html.ts";
+import { registerRoutes } from "../src/index.ts";
+import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
+import { startServer } from "../src/server.ts";
+import { openStore, type Store } from "../src/store.ts";
+import { sourcePageHref } from "../src/transcript-source-pages.ts";
+import { transcriptService } from "../src/transcript-store.ts";
+import { UI_STYLE } from "../src/ui-style.ts";
+
+const roots: string[] = [];
+const HERE = dirname(fileURLToPath(import.meta.url));
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "app-frame-"));
+  roots.push(dir);
+  return dir;
+}
+
+interface Running {
+  readonly origin: string;
+  readonly store: Store;
+  close(): Promise<void>;
+}
+
+async function running(): Promise<Running> {
+  const store = await openStore(tempDir());
+  const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
+  return {
+    origin: server.origin,
+    store,
+    async close() {
+      await server.close();
+      await store.close();
+    },
+  };
+}
+
+interface Reply {
+  readonly status: number;
+  readonly headers: Record<string, string | string[] | undefined>;
+  readonly body: string;
+}
+
+interface RequestOptions {
+  readonly method?: string;
+  readonly path?: string;
+  readonly form?: Record<string, string>;
+}
+
+function send(base: string, options: RequestOptions = {}): Promise<Reply> {
+  const url = new URL(base);
+  const method = options.method ?? "GET";
+  const body = options.form === undefined ? "" : new URLSearchParams(options.form).toString();
+  const headers: Record<string, string | number> = {
+    host: url.host,
+    "content-length": Buffer.byteLength(body),
+  };
+  if (method === "POST") {
+    headers["content-type"] = "application/x-www-form-urlencoded";
+    headers.origin = base;
+  }
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: url.hostname, port: Number(url.port), method, path: options.path ?? "/", headers, agent: false },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+function unescapeHtml(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/** One link: its escaped-then-unescaped href, its label and its current attribute. */
+interface Link {
+  readonly href: string;
+  readonly label: string;
+  readonly current: string;
+}
+
+const LINK = /<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g;
+
+function linksOf(navBody: string): Link[] {
+  return [...navBody.matchAll(LINK)].map((match) => ({
+    href: unescapeHtml(match[1]),
+    current: /aria-current="([^"]*)"/.exec(match[2])?.[1] ?? "",
+    label: unescapeHtml(match[3]),
+  }));
+}
+
+/** Every Primary landmark of one document, as its links in order. */
+function primaryNavs(body: string): Link[][] {
+  const navs = [...body.matchAll(/<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/g)];
+  assert.equal(navs.length, 2, "both presentations carry the primary navigation");
+  return navs.map((nav) => linksOf(nav[1]));
+}
+
+/** Every Client shortcuts landmark of one document, as its links in order. */
+function shortcutNavs(body: string): Link[][] {
+  const navs = [...body.matchAll(/<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/g)];
+  assert.equal(navs.length, 2, "both presentations carry the client shortcuts");
+  return navs.map((nav) => linksOf(nav[1]));
+}
+
+const PRIMARY_PAIRS: readonly (readonly [string, string])[] = [
+  ["Home", "/"],
+  ["Search", "/search"],
+  ["Due", "/due"],
+  ["Clients", "/clients"],
+  ["Tasks", "/tasks"],
+  ["Work items", "/items"],
+  ["Meetings", "/meetings"],
+  ["Kanban", "/kanban"],
+  ["Archived", "/archived"],
+];
+
+/** Assert the nine exact ordered primary pairs, and which one is current. */
+function assertPrimary(body: string, current: string | null, where: string): void {
+  for (const nav of primaryNavs(body)) {
+    assert.deepEqual(
+      nav.map((link) => [link.label, link.href]),
+      PRIMARY_PAIRS.map((pair) => [...pair]),
+      `${where} carries the nine destinations in order`,
+    );
+    assert.deepEqual(
+      nav.filter((link) => link.current === "page").map((link) => link.href),
+      current === null ? [] : [current],
+      `${where} marks exactly its own primary destination`,
+    );
+  }
+}
+
+/** Assert the exact active-client shortcuts, and which one is a location. */
+function assertShortcuts(
+  body: string,
+  clientIds: readonly string[],
+  current: string | null,
+  where: string,
+): void {
+  for (const nav of shortcutNavs(body)) {
+    assert.deepEqual(
+      nav.map((link) => link.href),
+      clientIds.map((id) => `/clients/${id}`),
+      `${where} lists the active clients in stored order`,
+    );
+    assert.deepEqual(
+      nav.filter((link) => link.current === "location").map((link) => link.href),
+      current === null ? [] : [`/clients/${current}`],
+      `${where} marks exactly the current client shortcut`,
+    );
+  }
+}
+
+/**
+ * The shared assertion for every application HTML response, successful or a
+ * correctable 400: the existing PAGE_HEADERS content-security policy, no script
+ * and no external asset, and a single main landmark with the skip link.
+ */
+function assertHtmlResponse(reply: Reply, where: string): void {
+  assert.match(String(reply.headers["content-type"]), /^text\/html; charset=utf-8/, `${where} is HTML`);
+  assert.equal(reply.headers["cache-control"], "no-store", `${where} is never cached`);
+  assert.equal(
+    reply.headers["content-security-policy"],
+    PAGE_HEADERS["Content-Security-Policy"],
+    `${where} carries the existing PAGE_HEADERS CSP`,
+  );
+  assert.ok(!reply.body.includes("<script"), `${where} loads no script`);
+  assert.ok(!/<link[\s>]/.test(reply.body), `${where} loads no external asset`);
+  assert.ok(!/\son[a-z]+\s*=/.test(reply.body), `${where} carries no inline event handler`);
+  assert.equal(reply.body.split('<main id="main">').length - 1, 1, `${where} has one main landmark`);
+  assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/, `${where} keeps the skip link`);
+}
+
+/** The one New… disclosure: its four ordinary links, in order. */
+function newLinks(body: string): Link[] {
+  const disclosures = [...body.matchAll(/<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/g)];
+  assert.equal(disclosures.length, 1, "the header carries exactly one New… disclosure");
+  return linksOf(disclosures[0][1]);
+}
+
+interface Seeds {
+  readonly clients: { id: string; name: string }[];
+  readonly engagement: { id: string };
+  readonly project: { id: string };
+  readonly task: { id: string };
+  readonly item: { id: string };
+  readonly meeting: { id: string };
+  readonly archived: { id: string; name: string };
+}
+
+/** The second active client's stored name: hostile characters, escaped on render. */
+const HOSTILE_CLIENT = 'Acme & "Co" <Ltd>';
+
+async function seed(store: Store): Promise<Seeds> {
+  // A real client whose name is exactly the Due destination, so a Due filter and
+  // a client named Due can never be confused for one another.
+  const due = await store.createClient({ name: "Due" });
+  const acme = await store.createClient({ name: HOSTILE_CLIENT });
+  const long = await store.createClient({ name: "L".repeat(120) });
+  const archived = await store.createClient({ name: "Gone" });
+  await store.setArchived("client", archived.id, true);
+  const engagement = await store.createEngagement({ clientId: acme.id, name: "Discovery" });
+  const project = await store.createProject({
+    engagementId: engagement.id,
+    name: "Prototype",
+    status: "planned",
+  });
+  const task = await store.createTask({
+    clientId: acme.id,
+    engagementId: engagement.id,
+    projectId: project.id,
+    title: "Kickoff",
+    dueDate: "2026-01-15",
+  });
+  const item = await store.createItem({
+    clientId: acme.id,
+    engagementId: engagement.id,
+    title: "Blocker",
+    kind: "blocker",
+    state: "open",
+  });
+  const meeting = await store.createMeeting({
+    clientId: acme.id,
+    engagementId: engagement.id,
+    projectId: project.id,
+    title: "Weekly",
+    date: "2026-01-15",
+  });
+  return { clients: [due, acme, long], engagement, project, task, item, meeting, archived };
+}
+
+/** A second, unrelated hierarchy, used to prove a submitted parent is ignored. */
+async function secondHierarchy(store: Store): Promise<{ clientId: string; engagementId: string }> {
+  const client = await store.createClient({ name: "Elsewhere" });
+  const engagement = await store.createEngagement({ clientId: client.id, name: "Other engagement" });
+  return { clientId: client.id, engagementId: engagement.id };
+}
+
+describe("app frame: the header, the two menus and the shortcuts", () => {
+  it("offers the nine destinations in both menus and follows every one to HTTP 200", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const home = await send(server.origin, { path: "/" });
+      assert.equal(home.status, 200);
+      assertHtmlResponse(home, "home");
+      assertPrimary(home.body, "/", "home");
+      assert.match(home.body, /<header class="masthead app-header">/);
+      assert.ok(home.body.includes(escapeHtml("DevMesh Client Operations")));
+      assert.equal((home.body.match(/<details class="new-menu">/g) ?? []).length, 1);
+      assert.deepEqual(
+        newLinks(home.body).map((link) => [link.label, link.href]),
+        [
+          ["Client", "/clients/new"],
+          ["Task", "/new/task"],
+          ["Work item", "/new/work-item"],
+          ["Meeting", "/new/meeting"],
+        ],
+      );
+      const disclosure = /<details class="new-menu">([\s\S]*?)<\/details>/.exec(home.body);
+      assert.ok(disclosure !== null);
+      assert.ok(!disclosure[1].includes("<form"), "opening New… submits nothing");
+      const before = JSON.stringify(server.store.snapshot());
+      for (const link of newLinks(home.body)) {
+        const reply = await send(server.origin, { path: link.href });
+        assert.equal(reply.status, 200, link.href);
+        const expected =
+          link.href === "/clients/new"
+            ? "/clients"
+            : link.href === "/new/task"
+              ? "/tasks"
+              : link.href === "/new/work-item"
+                ? "/items"
+                : "/meetings";
+        assertPrimary(reply.body, expected, link.href);
+        // The New… destinations are application documents too: each carries
+        // the same CSP, no script or external asset and one main landmark.
+        assertHtmlResponse(reply, link.href);
+      }
+      for (const [, href] of PRIMARY_PAIRS) {
+        const reply = await send(server.origin, { path: href });
+        assert.equal(reply.status, 200, href);
+        // Every followed destination carries the shared document guarantees.
+        assertHtmlResponse(reply, href);
+      }
+      assert.equal(JSON.stringify(server.store.snapshot()), before, "following the creation links writes nothing");
+      assertShortcuts(home.body, s.clients.map((c) => c.id), null, "home");
+      assert.ok(!home.body.includes(`/clients/${s.archived.id}`), "the archived client has no shortcut");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("derives the current destination from the path, never from a title", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const cases: Array<[string, string | null]> = [
+        ["/", "/"],
+        ["/search", "/search"],
+        ["/due?owner=Sam", "/due"],
+        ["/clients", "/clients"],
+        ["/tasks", "/tasks"],
+        ["/items", "/items"],
+        ["/meetings", "/meetings"],
+        ["/kanban", "/kanban"],
+        ["/archived", "/archived"],
+        [`/clients/${s.clients[1].id}`, "/clients"],
+        [`/clients/${s.clients[1].id}/edit`, "/clients"],
+        ["/clients/new", "/clients"],
+        // The two hierarchy child-create forms the router serves as GETs.
+        [`/clients/${s.clients[1].id}/engagements/new`, "/clients"],
+        [`/engagements/${s.engagement.id}/projects/new`, "/clients"],
+        [`/engagements/${s.engagement.id}`, "/clients"],
+        [`/engagements/${s.engagement.id}/edit`, "/clients"],
+        [`/projects/${s.project.id}`, "/clients"],
+        [`/projects/${s.project.id}/edit`, "/clients"],
+        [`/tasks/${s.task.id}`, "/tasks"],
+        [`/tasks/${s.task.id}/edit`, "/tasks"],
+        [`/items/${s.item.id}`, "/items"],
+        [`/items/${s.item.id}/edit`, "/items"],
+        [`/meetings/${s.meeting.id}`, "/meetings"],
+        [`/meetings/${s.meeting.id}/edit`, "/meetings"],
+        [`/engagements/${s.engagement.id}/tasks/new`, "/tasks"],
+        [`/engagements/${s.engagement.id}/items/new`, "/items"],
+        [`/projects/${s.project.id}/tasks/new`, "/tasks"],
+        [`/projects/${s.project.id}/meetings/new`, "/meetings"],
+        [`/engagements/${s.engagement.id}/transcripts/import`, "/meetings"],
+        [`/projects/${s.project.id}/transcripts/import`, "/meetings"],
+        [`/meetings/${s.meeting.id}/transcripts/import`, "/meetings"],
+        ["/health", null],
+      ];
+      for (const [path, current] of cases) {
+        const reply = await send(server.origin, { path });
+        assert.equal(reply.status, 200, path);
+        assertHtmlResponse(reply, path);
+        assertPrimary(reply.body, current, path);
+      }
+      // A manually supplied context with no section marks nothing, whatever the
+      // title reads.
+      const manual = renderLayoutDocument({ clients: [], ancestry: [] }, "Due", "<p>body</p>");
+      assert.deepEqual(
+        primaryNavs(manual).flatMap((nav) => nav.filter((link) => link.current)),
+        [],
+        "a title alone never marks a destination current",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("marks Clients for a client named Due and never for a Due filter", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const due = s.clients[0];
+      assert.equal(due.name, "Due", "the seeded client is named exactly Due");
+      const filtered = await send(server.origin, { path: "/due?owner=Sam" });
+      assert.equal(filtered.status, 200);
+      assertHtmlResponse(filtered, "/due?owner=Sam");
+      assertPrimary(filtered.body, "/due", "/due?owner=Sam");
+      assertShortcuts(filtered.body, s.clients.map((c) => c.id), null, "/due?owner=Sam");
+      assert.ok(!filtered.body.includes('aria-current="location"'), "a Due filter marks no client shortcut");
+
+      const detail = await send(server.origin, { path: `/clients/${due.id}` });
+      assert.equal(detail.status, 200);
+      assertHtmlResponse(detail, "the client named Due");
+      assertPrimary(detail.body, "/clients", "the client named Due");
+      assertShortcuts(detail.body, s.clients.map((c) => c.id), due.id, "the client named Due");
+      // The exact active-client href/name pairs are in stored order, and the
+      // second active client's hostile name is escaped in each presentation.
+      for (const nav of shortcutNavs(detail.body)) {
+        assert.deepEqual(
+          nav.map((link) => [link.label, link.href]),
+          s.clients.map((client) => [client.name === HOSTILE_CLIENT ? HOSTILE_CLIENT : client.name, `/clients/${client.id}`]),
+          "the shortcuts carry the stored names and encoded hrefs in order",
+        );
+      }
+      assert.ok(detail.body.includes(escapeHtml(HOSTILE_CLIENT)), "the hostile client name is escaped");
+      assert.ok(!detail.body.includes(HOSTILE_CLIENT), "the hostile client name never appears raw");
+      assert.ok(detail.body.includes(">Due</a>"), "the client named Due renders as an ordinary label");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("leaves no section for a shape the router does not serve", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      // Every path here has a served prefix, but no handler serves the shape, so
+      // the router refuses it and no destination may be marked current. The
+      // direct render is the one place a section could leak without a response.
+      const snapshot = server.store.snapshot();
+      for (const path of [
+        `/tasks/${s.task.id}/not-a-route`,
+        `/meetings/${s.meeting.id}/unknown`,
+        `/meetings/${s.meeting.id}/transcripts/not-a-route/extra`,
+        `/meetings/${s.meeting.id}/transcripts/${s.meeting.id}/sources/not-a-source/unknown`,
+        `/meetings/${s.meeting.id}/transcripts/${s.meeting.id}/sources/not-a-source/passages/page/0`,
+        // The import and child-create shapes the router serves only under an
+        // engagement, a project or a meeting, never under a client or at the
+        // collection root, so these mark nothing.
+        `/clients/${s.clients[1].id}/transcripts/import`,
+        `/clients/${s.clients[1].id}/items/new`,
+        `/clients/${s.clients[1].id}/meetings/new`,
+        "/items/new",
+        "/tasks/new",
+        "/meetings/new",
+        "/health",
+        "/not-a-section",
+      ]) {
+        assert.equal(layoutContextFor(path, snapshot).section, undefined, path);
+        const manual = renderLayoutDocument({ clients: [], ancestry: [] }, "Due", "<p>x</p>");
+        assert.deepEqual(
+          primaryNavs(manual).flatMap((nav) => nav.filter((link) => link.current)),
+          [],
+          "no context marks a destination",
+        );
+      }
+      // The shapes the router does serve still resolve, including the transcript
+      // source views that carry their ids in the reader's segment codec.
+      assert.equal(layoutContextFor(`/tasks/${s.task.id}/move`, snapshot).section, "/kanban");
+      assert.equal(layoutContextFor(`/meetings/${s.meeting.id}/transcripts/import`, snapshot).section, "/meetings");    } finally {
+      await server.close();
+    }
+  });
+
+  it("marks Kanban alone on every board and on a refused move", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      for (const path of [
+        "/kanban",
+        `/clients/${s.clients[1].id}/kanban`,
+        `/engagements/${s.engagement.id}/kanban`,
+        `/projects/${s.project.id}/kanban`,
+      ]) {
+        const reply = await send(server.origin, { path });
+        assert.equal(reply.status, 200, path);
+        // A board page is an application document too: the shared response check
+        // runs here, so a 200 without the CSP fails rather than passes.
+        assertHtmlResponse(reply, path);
+        assertPrimary(reply.body, "/kanban", path);
+      }
+      // Submit the board's own rendered move form with an invalid status: the
+      // scope and identity fields are the ones the page emitted, so the refusal
+      // keeps the stored task's ancestry.
+      const board = await send(server.origin, { path: `/clients/${s.clients[1].id}/kanban` });
+      assert.equal(board.status, 200);
+      assertHtmlResponse(board, "the move form's board");
+      const rendered = /<form class="move-form" method="post" action="([^"]*)">([\s\S]*?)<\/form>/.exec(board.body);
+      assert.ok(rendered !== null, "the board renders a move form");
+      const moveForm: Record<string, string> = {};
+      for (const [, name, value] of rendered[2].matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)">/g)) {
+        moveForm[unescapeHtml(name)] = unescapeHtml(value);
+      }
+      moveForm.status = "not_a_status";
+      const refused = await send(server.origin, {
+        method: "POST",
+        path: unescapeHtml(rendered[1]),
+        form: moveForm,
+      });
+      assert.equal(refused.status, 400);
+      assertHtmlResponse(refused, "a refused move");
+      assertPrimary(refused.body, "/kanban", "a refused move");
+      // The breadcrumb is the stored task's own chain, in hierarchy order.
+      const location = /<header class="location">([\s\S]*?)<\/header>/.exec(refused.body)?.[1] ?? "";
+      assert.deepEqual(
+        [...location.matchAll(/<li><a href="([^"]*)">/g)].map((match) => unescapeHtml(match[1])),
+        [
+          `/clients/${s.clients[1].id}`,
+          `/engagements/${s.engagement.id}`,
+          `/projects/${s.project.id}`,
+        ],
+        "the refused move keeps the stored client, engagement and project links in order",
+      );
+      assert.ok(refused.body.includes("not_a_status"), "the correction retains the submitted status");
+      assert.equal(server.store.snapshot().tasks.find((task) => task.id === s.task.id)?.status, "open", "no move was saved");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps one authoritative breadcrumb and refuses to build it from submitted values", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const second = await secondHierarchy(server.store);
+      const form = await send(server.origin, { path: `/engagements/${s.engagement.id}/items/new` });
+      assert.equal(form.status, 200);
+      const action = /<form[^>]*action="([^"]*)"/.exec(form.body)?.[1];
+      assert.ok(action !== undefined, "the form names its action");
+      const refused = await send(server.origin, {
+        method: "POST",
+        path: unescapeHtml(action),
+        form: {
+          title: "Visible <title>",
+          kind: "blocker",
+          state: "open",
+          clientId: second.clientId,
+          engagementId: second.engagementId,
+        },
+      });
+      assert.equal(refused.status, 400);
+      assertHtmlResponse(refused, "a refused scoped item");
+      assertPrimary(refused.body, "/items", "a refused scoped item");
+      const activeIds = server.store
+        .snapshot()
+        .clients.filter((client) => client.id !== s.archived.id)
+        .map((client) => client.id);
+      assertShortcuts(refused.body, activeIds, s.clients[1].id, "a refused scoped item");
+      const location = /<header class="location">([\s\S]*?)<\/header>/.exec(refused.body)?.[1] ?? "";
+      const crumbs = [...location.matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((m) => m[1]);
+      assert.deepEqual(
+        crumbs,
+        [`/clients/${s.clients[1].id}`, `/engagements/${s.engagement.id}`],
+        "the breadcrumb is the URL record's own chain",
+      );
+      assert.ok(refused.body.includes(escapeHtml("Visible <title>")), "the submitted values stay visible");
+      assert.ok(refused.body.includes(`action="${action}"`), "the action is unchanged");
+      assert.equal(server.store.snapshot().items.length, 1, "no item was saved");
+
+      const engagementRefused = await send(server.origin, {
+        method: "POST",
+        path: "/engagements/new",
+        form: { clientId: s.clients[1].id, name: "  ", objectives: "", status: "active" },
+      });
+      assert.equal(engagementRefused.status, 400);
+      assertHtmlResponse(engagementRefused, "a refused engagement create");
+      assertPrimary(engagementRefused.body, "/clients", "a refused engagement create");
+      assert.ok(engagementRefused.body.includes(s.clients[1].id), "the validated parent stays");
+      // The collection-create refusal keeps Clients current beside its validated
+      // parent breadcrumb, never a breadcrumb built from the submitted value.
+      const refusedLocation = /<header class="location">([\s\S]*?)<\/header>/.exec(engagementRefused.body)?.[1] ?? "";
+      assert.deepEqual(
+        [...refusedLocation.matchAll(/<li><a href="([^"]*)">/g)].map((match) => unescapeHtml(match[1])),
+        [`/clients/${s.clients[1].id}`],
+        "the refused engagement create keeps its validated parent breadcrumb",
+      );
+      const projectRefused = await send(server.origin, {
+        method: "POST",
+        path: "/projects/new",
+        form: { engagementId: s.engagement.id, name: "  ", status: "planned" },
+      });
+      assert.equal(projectRefused.status, 400);
+      assertHtmlResponse(projectRefused, "a refused project create");
+      assertPrimary(projectRefused.body, "/clients", "a refused project create");
+      const projectLocation = /<header class="location">([\s\S]*?)<\/header>/.exec(projectRefused.body)?.[1] ?? "";
+      assert.deepEqual(
+        [...projectLocation.matchAll(/<li><a href="([^"]*)">/g)].map((match) => unescapeHtml(match[1])),
+        [`/clients/${s.clients[1].id}`, `/engagements/${s.engagement.id}`],
+        "the refused project create keeps its validated parent breadcrumbs in order",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("serves meeting transcript imports and every passage page as Meetings", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const service = transcriptService(server.store);
+      const imported = await service.importTranscript(
+        {
+          kind: "paste",
+          text: Array.from({ length: 60 }, (_, i) => `Passage ${i} of the transcript with rather a lot of words in it so the pager splits the pages.`).join("\n\n"),
+        },
+        { meetingId: s.meeting.id },
+      );
+      const sourceId = imported.sourceIds[imported.sourceIds.length - 1];
+      const base = sourcePageHref(s.meeting.id, imported.transcript.id, sourceId, 1);
+      for (const path of [
+        `/engagements/${s.engagement.id}/transcripts/import`,
+        `/projects/${s.project.id}/transcripts/import`,
+        `/meetings/${s.meeting.id}/transcripts/import`,
+      ]) {
+        const reply = await send(server.origin, { path });
+        assert.equal(reply.status, 200, path);
+        assertPrimary(reply.body, "/meetings", path);
+      }
+      const first = await send(server.origin, { path: base });
+      assert.equal(first.status, 200);
+      assertHtmlResponse(first, "the first passage page");
+      assertPrimary(first.body, "/meetings", "the first passage page");
+      // The source route's own segments carry encoded ids, so the meeting id has
+      // to be decoded from the path for the shortcut to be current at all.
+      assertShortcuts(first.body, s.clients.map((c) => c.id), s.clients[1].id, "the first passage page");
+      const laterHref = /rel="next" href="([^"]*)"/.exec(first.body)?.[1];
+      assert.ok(laterHref !== undefined, "the first page links a later page");
+      const later = await send(server.origin, { path: unescapeHtml(laterHref) });
+      assert.equal(later.status, 200);
+      assertHtmlResponse(later, "a later passage page");
+      assertPrimary(later.body, "/meetings", "a later passage page");
+      assertShortcuts(later.body, s.clients.map((c) => c.id), s.clients[1].id, "a later passage page");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("leaves an archived client without a shortcut even on its own detail page", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const detail = await send(server.origin, { path: `/clients/${s.archived.id}` });
+      assert.equal(detail.status, 200, "the archived client's detail page is still usable");
+      assertHtmlResponse(detail, "an archived client's detail page");
+      assertPrimary(detail.body, "/clients", "an archived client's detail page");
+      // The archived client is absent from both presentations and is never the
+      // current shortcut; the active clients keep their stored order.
+      assertShortcuts(detail.body, s.clients.map((client) => client.id), null, "an archived client's detail page");
+      for (const nav of detail.body.matchAll(/<nav class="client-shortcuts"[\s\S]*?<\/nav>/g)) {
+        assert.ok(!nav[0].includes(`href="/clients/${s.archived.id}"`), "the archived client keeps no shortcut");
+      }
+      assert.ok(detail.body.includes(escapeHtml("Gone")), "the page itself still names the client");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the shared headers and escapes hostile titles and names", async () => {
+    const server = await running();
+    try {
+      const hostile = await server.store.createClient({ name: '<script>"x"</script>' });
+      const reply = await send(server.origin, { path: "/" });
+      assert.equal(reply.status, 200);
+      assertHtmlResponse(reply, "a hostile workspace");
+      assert.ok(reply.body.includes(escapeHtml(hostile.name)));
+      assert.ok(!reply.body.includes(hostile.name), "the hostile name is escaped wherever it appears");
+      assert.equal(reply.body.split('<main id="main">').length - 1, 1);
+      assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the phone-first grid, the 901 px switch and the protected primary rules", () => {
+    // The phone shell is one shrinking column, the desktop switch is at 901 px,
+    // the phone Menu is hidden there and the sidebar is shown.
+    assert.match(UI_STYLE, /\.layout\{display:grid/);
+    assert.match(UI_STYLE, /@media \(min-width:901px\)/);
+    assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
+    assert.match(UI_STYLE, /\.sidebar\{display:block/);
+    // The protected primary-navigation rules still carry their touch target and
+    // their accent-and-bold current treatment, and `.primary-nav a` is last in
+    // the grouped block-anchor selector.
+    const grouped = /\.new-menu a,([^{]*)\{display:block;padding/.exec(UI_STYLE);
+    assert.ok(grouped !== null, "the grouped block-anchor rule is present");
+    assert.match(grouped[1], /\.primary-nav a$/, "`.primary-nav a` is last in the grouped selector");
+    const primary = UI_STYLE.slice(UI_STYLE.indexOf(".primary-nav a{") + 1);
+    assert.match(primary.slice(0, primary.indexOf("}")), /min-height:44px/);
+    assert.match(primary.slice(0, primary.indexOf("}")), /min-width:44px/);
+    assert.match(UI_STYLE, /\.primary-nav a\[aria-current=page\]\{background:var\(--accent\);font-weight:var\(--weight-bold\)/);
+    // The current shortcut carries a visible non-colour cue, and both themes
+    // resolve every frame colour through the shared tokens.
+    assert.match(
+      UI_STYLE,
+      /\.client-shortcuts a\[aria-current=location\]\{font-weight:var\(--weight-bold\);border-left:3px solid var\(--accent\)/,
+    );
+    assert.ok(!/\.client-shortcuts[^{]*\{[^}]*#[0-9a-f]{3,6}/i.test(UI_STYLE), "no literal colour in the shortcut rule");
+    // Header controls and long shortcut names wrap within shrinking columns.
+    assert.match(UI_STYLE, /\.masthead\{[^}]*flex-wrap:wrap/);
+    assert.match(UI_STYLE, /\.primary-nav a[,{][^}]*overflow-wrap:anywhere/);
+  });
+
+  it("builds the New… hrefs when the menu renders, after the chooser module initializes", () => {
+    // `src/layout.ts` and `src/create-start-pages.ts` import each other. A child
+    // loads the chooser first and renders one frame, so a New… href evaluated
+    // at module initialization would read `createStartHref` before its family
+    // table exists and throw; rendered at call time the four links are correct.
+    const script = [
+      'import { createStartHref } from "./src/create-start-pages.ts";',
+      'import { renderLayoutDocument } from "./src/layout.ts";',
+      'process.stdout.write(`EXPECTED:${createStartHref("task")},${createStartHref("work-item")},${createStartHref("meeting")}\\n`);',
+      'process.stdout.write(renderLayoutDocument({ clients: [], ancestry: [] }, "Frame", "<p>body</p>"));',
+    ].join("\n");
+    const child = spawnSync(
+      process.execPath,
+      ["--experimental-strip-types", "--input-type=module", "-e", script],
+      { encoding: "utf8", cwd: dirname(HERE) },
+    );
+    assert.equal(child.status, 0, child.stderr);
+    const [expectedLine, ...rest] = child.stdout.split("\n");
+    const document = rest.join("\n");
+    const expected = expectedLine.replace("EXPECTED:", "").split(",");
+    assert.deepEqual(expected, ["/new/task", "/new/work-item", "/new/meeting"], "the chooser still builds its own hrefs");
+    assert.equal((document.match(/<details class="new-menu">/g) ?? []).length, 1, "exactly one New… disclosure");
+    assert.deepEqual(
+      newLinks(document).map((link) => [link.label, link.href]),
+      [
+        ["Client", "/clients/new"],
+        ["Task", "/new/task"],
+        ["Work item", "/new/work-item"],
+        ["Meeting", "/new/meeting"],
+      ],
+      "the first rendered frame carries the four creation links",
+    );
+    assertPrimary(document, null, "a context with no section");
+  });
+});

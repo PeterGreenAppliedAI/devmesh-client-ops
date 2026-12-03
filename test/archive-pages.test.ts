@@ -747,7 +747,12 @@ describe("archived discovery page", () => {
       for (const path of ["/", "/clients", "/archived"]) {
         const reply = await send(server.origin, { path });
         assert.equal(reply.status, 200, path);
-        assert.match(reply.body, /<li><a href="\/archived">Archived<\/a><\/li>/, `${path} links Archived`);
+        // The Archived anchor carries its current attribute on `/archived`
+        // alone; the other two pages still offer it, unmarked.
+        const anchor = path === "/archived"
+          ? '<li><a href="/archived" aria-current="page">Archived</a></li>'
+          : '<li><a href="/archived">Archived</a></li>';
+        assert.ok(reply.body.includes(anchor), `${path} links Archived`);
       }
     } finally {
       await server.close();
