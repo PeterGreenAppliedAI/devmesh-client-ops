@@ -60,6 +60,8 @@ This document maps the source modules of the client operations service to their 
 
 `src/transcript-source-pages.ts` serves the reading side — source views, passages, and original-byte downloads — resolving a source through the store and streaming the verified original.
 
+`src/search-text.ts` is the literal matcher that sits ahead of that reading path: a caller compiles a query once with `compileSearch`, then ranks any candidate text, and may ask the same compiled matcher for a plain-text passage excerpt around the first occurrence. The query and each candidate are whitespace-normalized independently, matching is a Unicode case-insensitive literal match, and the excerpt keeps the original case of the passage with 32 code points of context on each side plus one `…` on any side where text was omitted.
+
 ### Worked trace: `GET /due?owner=R%26D+%2B+Ops` on a running server
 
 1. The browser submits the Due page's own filter form: a native `GET` to `/due` with `owner=R%26D+%2B+Ops`. `src/server.ts` reads the single `Host` header, parses it, finds it among the accepted loopback authorities, and accepts the method, so no `403` or `405` applies; a `GET` carries no body, so the form guards do not run and `form` stays empty.
