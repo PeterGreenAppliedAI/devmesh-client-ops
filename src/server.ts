@@ -24,6 +24,7 @@ import {
 import { renderDashboard } from "./dashboard.ts";
 import { renderDuePage } from "./due-pages.ts";
 import { renderCreateStartPage, type CreateStartFamily } from "./create-start-pages.ts";
+import { renderWorkspaceListPage, type WorkspaceListFamily } from "./workspace-list-pages.ts";
 import { renderSearchPage } from "./search-pages.ts";
 import { health } from "./index.ts";
 import {
@@ -169,6 +170,9 @@ export interface Routes {
    */
   readonly workspaceGets?: {
     readonly "/search"?: { readonly get: Route & { readonly method: "GET" } };
+    readonly "/tasks"?: { readonly get: Route & { readonly method: "GET" } };
+    readonly "/items"?: { readonly get: Route & { readonly method: "GET" } };
+    readonly "/meetings"?: { readonly get: Route & { readonly method: "GET" } };
     readonly "/new/task"?: { readonly get: Route & { readonly method: "GET" } };
     readonly "/new/work-item"?: { readonly get: Route & { readonly method: "GET" } };
     readonly "/new/meeting"?: { readonly get: Route & { readonly method: "GET" } };
@@ -1113,6 +1117,9 @@ function dispatch(
   if (
     workspaceGets !== undefined &&
     (path === "/search" ||
+      path === "/tasks" ||
+      path === "/items" ||
+      path === "/meetings" ||
       path === "/new/task" ||
       path === "/new/work-item" ||
       path === "/new/meeting")
@@ -1207,12 +1214,25 @@ export function appRoutes(
     },
   });
 
+  // The three workspace collection lists are the same shape again, with the
+  // shared clock the Home and Due pages read, so one request derives one
+  // reference day and one snapshot for selection, client lookup and layout.
+  const list = (family: WorkspaceListFamily): Route & { readonly method: "GET" } => ({
+    method: "GET",
+    render(request) {
+      return renderWorkspaceListPage(family, store.snapshot(), clock(), request.query);
+    },
+  });
+
   return {
     home: { get: home },
     health: { get: healthRoute },
     due: { get: due },
     workspaceGets: {
       "/search": { get: search },
+      "/tasks": { get: list("tasks") },
+      "/items": { get: list("items") },
+      "/meetings": { get: list("meetings") },
       "/new/task": { get: createStart("task") },
       "/new/work-item": { get: createStart("work-item") },
       "/new/meeting": { get: createStart("meeting") },
