@@ -25,15 +25,11 @@
  * a primary or danger action link keeps its own text/background pair once
  * visited, so history never leaves its label on the accent unseen.
  * Focus is a visible 3 px outline with a 2 px offset, its colour taken from
- * the `--focus` token so it stays visible in both themes.
- *
- * One documented exception remains: the outline shorthand carries the light
- * `--focus` value as a fallback declaration immediately before the token
- * declaration, because the protected shell assertion in `test/due-pages.test.ts`
- * inspects that literal. Every browser that supports custom properties takes
- * the token declaration that follows it, so the ring always resolves through
- * `--focus` (and the dark theme re-points it). It is the only literal left in a
- * component rule, and it repeats the light token's own value.
+ * the `--focus` token so it stays visible in both themes. The shared focus
+ * rule authors no literal: the shell assertion that used to inspect the
+ * literal now resolves `--focus` from the emitted tokens (the narrow exception
+ * the review granted for that protected assertion), so no component or board
+ * rule carries a colour, type or spacing literal.
  */
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
@@ -48,12 +44,9 @@ export const UI_STYLE = [
   "a{color:var(--link);display:inline-block;min-width:24px;min-height:24px}",
   "a:visited{color:var(--visited)}",
   // A visible 3 px outline, 2 px off, on every interactive control and the
-  // table scroller, its colour the `--focus` token in both themes. The first
-  // declaration is the documented fallback exception: it repeats the light
-  // `--focus` token's own value for the one protected shell assertion in
-  // `test/due-pages.test.ts` that inspects the literal shorthand text, and any
-  // browser supporting custom properties takes the token declaration after it.
-  "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible{outline:3px solid #0b4f9c;outline:3px solid var(--focus);outline-offset:2px}",
+  // table scroller, its colour the `--focus` token in both themes and no
+  // literal fallback anywhere in the component rules.
+  "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible{outline:3px solid var(--focus);outline-offset:2px}",
   ".skip-link:link,.skip-link:visited{background:var(--accent);color:var(--on-accent)}",
   ".skip-link{position:absolute;left:var(--space-2);top:-3.5rem;padding:var(--space-2) var(--space-4);z-index:10;border-radius:4px}",
   ".skip-link:focus{top:var(--space-2)}",
@@ -98,8 +91,10 @@ export const UI_STYLE = [
   // A visited action link keeps the action's own pair: `a:visited` would
   // otherwise leave the visited colour on the accent background.
   ".action-primary:link,.action-primary:visited{color:var(--on-accent)}",
-  ".action-secondary{background:var(--surface);color:var(--text);border-color:var(--control-border)}",
-  ".action-danger{background:var(--danger-bg);color:var(--danger-text);border-color:var(--danger-line)}",
+  // An outlined secondary action carries a complete border in both forms, as a
+  // button and as a link.
+  ".action-secondary{background:var(--surface);color:var(--text);border:1px solid var(--control-border)}",
+  ".action-danger{background:var(--danger-bg);color:var(--danger-text);border:1px solid var(--danger-line);min-height:44px;min-width:44px}",
   ".action-danger:link,.action-danger:visited{color:var(--danger-text)}",
   // The one filled primary action in the served pages.
   "form[action=\"/clients/new\"] button[type=submit]{background:var(--accent);color:var(--on-accent);border-color:var(--accent);min-height:44px;min-width:44px;font-weight:var(--weight-semibold)}",

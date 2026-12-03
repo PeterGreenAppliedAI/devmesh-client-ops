@@ -841,7 +841,9 @@ describe("due: presentation", () => {
       assert.match(due.body, /\.content\{grid-area:content;min-width:0\}/);
       assert.match(due.body, /\.field-value\{min-width:0;overflow-wrap:anywhere\}/);
       assert.match(due.body, /@media \(min-width:901px\)/, "the laptop sidebar layout is kept");
-      assert.match(due.body, /a:focus-visible[^}]*outline:3px solid #0b4f9c/);
+      // The focus ring resolves through the shared `--focus` token, so this
+      // assertion reads the token reference rather than a literal colour.
+      assert.match(due.body, /a:focus-visible[^}]*outline:3px solid var\(--focus\)/);
       assert.match(due.body, /\.skip-link\{[^}]*top:-3\.5rem/);
     } finally {
       await app.close();

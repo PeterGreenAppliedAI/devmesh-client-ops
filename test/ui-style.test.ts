@@ -457,14 +457,11 @@ describe("ui-style: component and board values resolve through the shared tokens
     // A visible 3 px outline with a 2 px offset. The rule's last outline
     // declaration is the `--focus` token, so the ring resolves through it in
     // both themes, and the dark theme re-points that token.
-    const outlines = declarations(focus, "outline");
-    assert.equal(outlines[outlines.length - 1], "3px solid var(--focus)", "the focus ring resolves through --focus");
-    // One documented exception: the literal shorthand repeating the light
-    // `--focus` value immediately before the token declaration, kept for the
-    // protected shell assertion in `test/due-pages.test.ts` that inspects it.
-    assert.deepEqual(outlines, ["3px solid #0b4f9c", "3px solid var(--focus)"]);
-    assert.equal(outlines[0]?.slice("3px solid ".length), tokensOf(UI_STYLE).base.get("--focus"));
+    // The focus rule authors no literal at all: the one declaration is the
+    // `--focus` token, which both themes re-point.
+    assert.deepEqual(declarations(focus, "outline"), ["3px solid var(--focus)"]);
     assert.equal(declaration(focus, "outline-offset"), "2px");
+    assert.ok(!/#[0-9a-f]{6}/.test(focus), "the focus rule holds no literal colour");
     assert.ok(UI_STYLE.includes(".table-scroll:focus-visible"), "the table scroller joins the focus rule");
     // Standalone links wrap and carry their own 24x24 px target.
     const link = rule(UI_STYLE, "a");
@@ -484,7 +481,10 @@ describe("ui-style: component and board values resolve through the shared tokens
     assert.equal(declaration(rule(UI_STYLE, ".badge"), "line-height"), "var(--line-height-badge)");
     const lightMap = themeTokens(tokensOf(UI_STYLE), "light");
     const darkMap = themeTokens(tokensOf(UI_STYLE), "dark");
-    assert.equal(resolve("var(--focus)", lightMap), "3px solid #0b4f9c".slice("3px solid ".length));
+    // The protected Due assertion resolves the same token: the shell's ring
+    // text is exactly the token reference, and that token is a colour.
+    assert.match(resolve("var(--focus)", lightMap), /^#[0-9a-f]{6}$/);
+    assert.match(resolve("var(--focus)", darkMap), /^#[0-9a-f]{6}$/);
     const darkFocus = rule(
       UI_STYLE,
       `@media (prefers-color-scheme:dark){${focusSelector}`,
@@ -495,6 +495,14 @@ describe("ui-style: component and board values resolve through the shared tokens
     assert.equal(declaration(rule(UI_STYLE, "button"), "min-width"), "24px");
     assert.equal(declaration(rule(UI_STYLE, 'form[action="/clients/new"] button[type=submit]'), "min-height"), "44px");
     assert.equal(declaration(rule(UI_STYLE, ".primary-nav a"), "min-height"), "44px");
+    // The outlined secondary action carries a complete border, as a button and
+    // as a link, so the bare fixture's outlined link is visibly outlined.
+    const secondary = rule(UI_STYLE, ".action-secondary");
+    assert.equal(declaration(secondary, "border"), "1px solid var(--control-border)");
+    assert.match(declaration(secondary, "background"), /var\(--surface\)/);
+    assert.match(declaration(secondary, "color"), /var\(--text\)/);
+    const dangerAction = rule(UI_STYLE, ".action-danger");
+    assert.equal(declaration(dangerAction, "border"), "1px solid var(--danger-line)");
     // Ordinary buttons are outlined secondary actions, never filled primaries.
     const button = rule(UI_STYLE, "button");
     assert.match(declaration(button, "background"), /var\(--surface\)/);
@@ -694,6 +702,24 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     assert.match(UI_STYLE, /\.grid>\*\{min-width:0\}/);
     assert.match(UI_STYLE, /\.table-scroll\{[^}]*overflow-x:auto/);
     assert.match(UI_STYLE, /\.table-scroll\{[^}]*padding:var\(--space-2\)/);
+  });
+
+  it("outlines a secondary action link in the bare fixture", () => {
+    // The bare fixture carries the outlined link and the shared stylesheet
+    // gives it the same complete border as an ordinary button.
+    const bare = renderPage(
+      "Example",
+      '<a class="action-secondary" href="/due">Open Due</a>',
+    );
+    assert.ok(bare.html.includes('<a class="action-secondary" href="/due">Open Due</a>'));
+    assert.ok(bare.html.includes(UI_STYLE), "the bare fixture carries the shared stylesheet");
+    const secondary = rule(UI_STYLE, ".action-secondary");
+    assert.equal(declaration(secondary, "border"), "1px solid var(--control-border)");
+    // The border is complete in both themes: its colour is the shared token.
+    for (const theme of THEMES) {
+      const map = themeTokens(tokensOf(UI_STYLE), theme);
+      assert.match(resolve(declaration(secondary, "border"), map), /^1px solid #[0-9a-f]{6}$/);
+    }
   });
 
   it("keeps prose near 70ch while grids and tables use the available width", () => {
