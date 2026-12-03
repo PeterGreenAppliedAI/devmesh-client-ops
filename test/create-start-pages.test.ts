@@ -125,12 +125,6 @@ async function running(): Promise<Running> {
   };
 }
 
-interface Reply {
-  readonly status: number;
-  readonly headers: Record<string, string | string[] | undefined>;
-  readonly body: string;
-}
-
 // ---------------------------------------------------------------------------
 // Reading the rendered chooser
 // ---------------------------------------------------------------------------
