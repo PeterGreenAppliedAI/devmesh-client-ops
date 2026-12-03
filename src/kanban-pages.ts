@@ -421,7 +421,7 @@ export const BOARD_STYLE = [
   ".move-form label{margin-top:var(--space-0)}",
   ".move-form button{margin-top:0;width:100%;min-height:44px}",
   ".column-open{border-top:var(--space-1) solid var(--info-line)}",
-  ".column-in_progress{border-top:var(--space-1) solid var(--warning-line)}",
+  ".column-in_progress{border-top:var(--space-1) solid var(--info-line)}",
   ".column-waiting{border-top:var(--space-1) solid var(--warning-line)}",
   ".column-done{border-top:var(--space-1) solid var(--success-line)}",
   ".column-open h2,.column-in_progress h2{color:var(--info-text)}",

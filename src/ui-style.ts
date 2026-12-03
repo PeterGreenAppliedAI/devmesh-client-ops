@@ -21,9 +21,19 @@
  * Ordinary buttons are outlined secondary actions; the filled primary
  * treatment is reserved for the New client submit and the danger treatment for
  * destructive actions. The current navigation item uses the accent, as a
- * `:link` and as a `:visited` link, so overriding only `--accent` changes it.
+ * `:link` and as a `:visited` link, so overriding only `--accent` changes it;
+ * a primary or danger action link keeps its own text/background pair once
+ * visited, so history never leaves its label on the accent unseen.
  * Focus is a visible 3 px outline with a 2 px offset, its colour taken from
  * the `--focus` token so it stays visible in both themes.
+ *
+ * One documented exception remains: the outline shorthand carries the light
+ * `--focus` value as a fallback declaration immediately before the token
+ * declaration, because the protected shell assertion in `test/due-pages.test.ts`
+ * inspects that literal. Every browser that supports custom properties takes
+ * the token declaration that follows it, so the ring always resolves through
+ * `--focus` (and the dark theme re-points it). It is the only literal left in a
+ * component rule, and it repeats the light token's own value.
  */
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
@@ -38,13 +48,12 @@ export const UI_STYLE = [
   "a{color:var(--link);display:inline-block;min-width:24px;min-height:24px}",
   "a:visited{color:var(--visited)}",
   // A visible 3 px outline, 2 px off, on every interactive control and the
-  // table scroller. The colour is the `--focus` token (the declaration after
-  // the shorthand wins); the shorthand's literal is the light token's own
-  // value, kept for the one protected shell assertion that inspects the
-  // literal `outline` declaration: a narrow, documented exception, since the
-  // token overrides it wherever custom properties are supported. The dark
-  // theme re-points the ring at the dark `--focus` token.
-  "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible{outline:3px solid #0b4f9c;outline-color:var(--focus);outline-offset:2px}",
+  // table scroller, its colour the `--focus` token in both themes. The first
+  // declaration is the documented fallback exception: it repeats the light
+  // `--focus` token's own value for the one protected shell assertion in
+  // `test/due-pages.test.ts` that inspects the literal shorthand text, and any
+  // browser supporting custom properties takes the token declaration after it.
+  "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible{outline:3px solid #0b4f9c;outline:3px solid var(--focus);outline-offset:2px}",
   ".skip-link:link,.skip-link:visited{background:var(--accent);color:var(--on-accent)}",
   ".skip-link{position:absolute;left:var(--space-2);top:-3.5rem;padding:var(--space-2) var(--space-4);z-index:10;border-radius:4px}",
   ".skip-link:focus{top:var(--space-2)}",
@@ -86,8 +95,12 @@ export const UI_STYLE = [
   // rules always win over the neutral fill.
   "button:where(:not(.action-primary)):where(:not(.action-danger)):hover{background:var(--surface-muted)}",
   ".action-primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent);min-height:44px;min-width:44px;font-weight:var(--weight-semibold)}",
+  // A visited action link keeps the action's own pair: `a:visited` would
+  // otherwise leave the visited colour on the accent background.
+  ".action-primary:link,.action-primary:visited{color:var(--on-accent)}",
   ".action-secondary{background:var(--surface);color:var(--text);border-color:var(--control-border)}",
   ".action-danger{background:var(--danger-bg);color:var(--danger-text);border-color:var(--danger-line)}",
+  ".action-danger:link,.action-danger:visited{color:var(--danger-text)}",
   // The one filled primary action in the served pages.
   "form[action=\"/clients/new\"] button[type=submit]{background:var(--accent);color:var(--on-accent);border-color:var(--accent);min-height:44px;min-width:44px;font-weight:var(--weight-semibold)}",
   "[role=alert]{color:var(--danger-text);font-weight:var(--weight-semibold)}",

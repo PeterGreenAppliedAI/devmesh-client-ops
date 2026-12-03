@@ -829,11 +829,16 @@ function rule(style: string, selector: string): string {
   return style.slice(start + selector.length + 1, end);
 }
 
-/** The value of a declaration in a rule. */
+/** The values of one property's declarations in a rule, in order. */
+function declarations(block: string, property: string): string[] {
+  const found = [...block.matchAll(new RegExp(`(?:^|;)${property}:([^;]*)`, "g"))].map((match) => match[1]);
+  assert.ok(found.length > 0, `rule has a ${property} declaration`);
+  return found;
+}
+
+/** The first value of a declaration in a rule. */
 function declaration(block: string, property: string): string {
-  const match = new RegExp(`(?:^|;)${property}:([^;]*)`).exec(block);
-  assert.ok(match !== null, `rule has a ${property} declaration`);
-  return match[1];
+  return declarations(block, property)[0] ?? "";
 }
 
 describe("layout: presentation", () => {
@@ -905,7 +910,15 @@ describe("layout: presentation", () => {
         "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible",
       );
       assert.match(declaration(focus, "outline"), /^3px solid /, "focus is a 3 px outline");
-      assert.equal(declaration(focus, "outline-color"), "var(--focus)");
+      // The ring's colour is the `--focus` token, which both themes re-point;
+      // the dark theme repeats it as its own `outline-color` override.
+      const outlines = declarations(focus, "outline");
+      assert.equal(outlines[outlines.length - 1], "3px solid var(--focus)");
+      const darkFocus = rule(
+        style,
+        "@media (prefers-color-scheme:dark){a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible",
+      );
+      assert.equal(declaration(darkFocus, "outline-color"), "var(--focus)");
       assert.equal(declaration(focus, "outline-offset"), "2px", "the focus outline is offset by 2 px");
 
       for (const [theme, palette] of themes) {

@@ -117,12 +117,17 @@ function declarationsOf(block: string): Map<string, string> {
   return declared;
 }
 
-/** The default (`:root`) tokens and the dark overrides of one stylesheet. */
+/**
+ * The default (`:root`) tokens and the dark overrides of one stylesheet.
+ * The dark override is checked first: on a revision that has no tokens at all
+ * (old main) an unthemed stylesheet fails on the dark-theme assertion this
+ * file is about, rather than stopping at the default-token one.
+ */
 function tokensOf(style: string): Tokens {
-  const light = /(?:^|[}]):root\{([^}]*)\}/.exec(style);
-  assert.ok(light !== null, "stylesheet defines default tokens on :root");
   const dark = /@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}\}/.exec(style);
   assert.ok(dark !== null, "stylesheet overrides tokens under prefers-color-scheme:dark");
+  const light = /(?:^|[}]):root\{([^}]*)\}/.exec(style);
+  assert.ok(light !== null, "stylesheet defines default tokens on :root");
   return { base: declarationsOf(light[1]), dark: declarationsOf(dark[1]) };
 }
 
@@ -178,11 +183,16 @@ function rule(style: string, selector: string): string {
   return style.slice(start + selector.length + 1, end);
 }
 
-/** The value of one declaration in a rule body. */
+/** The values of one property's declarations in a rule body, in order. */
+function declarations(block: string, property: string): string[] {
+  const found = [...block.matchAll(new RegExp(`(?:^|;)${property}:([^;]*)`, "g"))].map((match) => match[1]);
+  assert.ok(found.length > 0, `rule has a ${property} declaration`);
+  return found;
+}
+
+/** The first value of one declaration in a rule body. */
 function declaration(block: string, property: string): string {
-  const match = new RegExp(`(?:^|;)${property}:([^;]*)`).exec(block);
-  assert.ok(match !== null, `rule has a ${property} declaration`);
-  return match[1];
+  return declarations(block, property)[0] ?? "";
 }
 
 // ---------------------------------------------------------------------------
@@ -444,16 +454,17 @@ describe("ui-style: component and board values resolve through the shared tokens
     const focusSelector =
       "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible";
     const focus = rule(UI_STYLE, focusSelector);
-    // A visible 3 px outline with a 2 px offset. The light rule's colour is
-    // the light `--focus` token's own value (a fallback a browser without
-    // custom properties still shows), and the dark theme re-points the ring at
-    // the dark token, so the indicator is legible on both grounds.
-    assert.equal(declaration(focus, "outline"), "3px solid #0b4f9c");
+    // A visible 3 px outline with a 2 px offset. The rule's last outline
+    // declaration is the `--focus` token, so the ring resolves through it in
+    // both themes, and the dark theme re-points that token.
+    const outlines = declarations(focus, "outline");
+    assert.equal(outlines[outlines.length - 1], "3px solid var(--focus)", "the focus ring resolves through --focus");
+    // One documented exception: the literal shorthand repeating the light
+    // `--focus` value immediately before the token declaration, kept for the
+    // protected shell assertion in `test/due-pages.test.ts` that inspects it.
+    assert.deepEqual(outlines, ["3px solid #0b4f9c", "3px solid var(--focus)"]);
+    assert.equal(outlines[0]?.slice("3px solid ".length), tokensOf(UI_STYLE).base.get("--focus"));
     assert.equal(declaration(focus, "outline-offset"), "2px");
-    // The ring's colour is the `--focus` token; the literal in the shorthand
-    // is the light token's own value, the narrow exception for the protected
-    // shell assertion, and the token wins in every supporting browser.
-    assert.equal(declaration(focus, "outline-color"), "var(--focus)");
     assert.ok(UI_STYLE.includes(".table-scroll:focus-visible"), "the table scroller joins the focus rule");
     // Standalone links wrap and carry their own 24x24 px target.
     const link = rule(UI_STYLE, "a");
@@ -602,6 +613,32 @@ describe("ui-style: both palettes clear WCAG AA", () => {
     }
   });
 
+  it("keeps a visited primary or danger action on its own pair", () => {
+    const tokens = tokensOf(UI_STYLE);
+    for (const theme of THEMES) {
+      const map = themeTokens(tokens, theme);
+      const at = (value: string): string => resolve(value, map);
+      // `a:visited` outranks a lone class selector, so an action link carries
+      // its own `:link`/`:visited` pair; a visited primary stays on the accent.
+      const primaryVisited = rule(UI_STYLE, ".action-primary:link,.action-primary:visited");
+      assert.equal(at(declaration(primaryVisited, "color")), at("var(--on-accent)"));
+      const primary = rule(UI_STYLE, ".action-primary");
+      const primaryRatio = contrast(
+        at(declaration(primaryVisited, "color")),
+        at(declaration(primary, "background")),
+      );
+      assert.ok(primaryRatio >= 4.5, `visited primary action contrast in ${theme}: ${primaryRatio.toFixed(2)}`);
+      const dangerVisited = rule(UI_STYLE, ".action-danger:link,.action-danger:visited");
+      assert.equal(at(declaration(dangerVisited, "color")), at("var(--danger-text)"));
+      const danger = rule(UI_STYLE, ".action-danger");
+      const dangerRatio = contrast(
+        at(declaration(dangerVisited, "color")),
+        at(declaration(danger, "background")),
+      );
+      assert.ok(dangerRatio >= 4.5, `visited danger action contrast in ${theme}: ${dangerRatio.toFixed(2)}`);
+    }
+  });
+
   it("resolves the visited and current selectors from the emitted CSS", () => {
     const tokens = tokensOf(UI_STYLE);
     for (const theme of THEMES) {
@@ -645,6 +682,8 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     // take their own pairs.
     assert.match(BOARD_STYLE, /\.column-open h2,\.column-in_progress h2\{color:var\(--info-text\)\}/);
     assert.match(BOARD_STYLE, /\.column-waiting h2\{color:var\(--warning-text\)\}/);
+    // The actionable in-progress column shares the info pair with its heading.
+    assert.match(BOARD_STYLE, /\.column-in_progress\{border-top:var\(--space-1\) solid var\(--info-line\)\}/);
     assert.match(BOARD_STYLE, /\.column-done h2\{color:var\(--success-text\)\}/);
     assert.match(BOARD_STYLE, /\.column-waiting \.badge\{[^}]*var\(--warning-bg\)/);
     assert.match(BOARD_STYLE, /\.column-done \.badge\{[^}]*var\(--success-bg\)/);
