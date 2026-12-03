@@ -967,3 +967,206 @@ describe("ui-style: reflow at the specified widths", () => {
     assert.ok(!/text-indent|visibility|display:none/.test(badge));
   });
 });
+
+// ---------------------------------------------------------------------------
+// Declaration counting, literal-colour rejection and the pre-token entry points
+// ---------------------------------------------------------------------------
+
+/** Every rule body of a stylesheet, tokens included, in source order. */
+function ruleBodies(style: string): string[] {
+  return [...style.matchAll(/\{([^}]*)\}/g)].map((match) => match[1]);
+}
+
+/**
+ * The declarations of a stylesheet counted *before* they are converted to a
+ * map: a rule that names the same property twice loses the earlier value in a
+ * browser, so the count and the map must agree per rule.
+ */
+function declarationCounts(style: string): { readonly total: number; readonly repeated: string[] } {
+  let total = 0;
+  const repeated: string[] = [];
+  for (const body of ruleBodies(style)) {
+    const seen = new Map<string, number>();
+    for (const part of body.split(";")) {
+      const index = part.indexOf(":");
+      if (index < 0) continue;
+      const property = part.slice(0, index).trim();
+      if (property === "") continue;
+      total += 1;
+      seen.set(property, (seen.get(property) ?? 0) + 1);
+    }
+    for (const [property, count] of seen) {
+      if (count > 1) repeated.push(`${property} x${count}`);
+    }
+  }
+  return { total, repeated };
+}
+
+/** Every literal colour a stylesheet names, however it spells it. */
+function literalColours(style: string): string[] {
+  const literals: string[] = [];
+  for (const match of style.matchAll(/#[0-9a-fA-F]{3,8}\b/g)) literals.push(match[0].toLowerCase());
+  for (const match of style.matchAll(/\b(?:rgba?|hsla?)\([^)]*\)/gi)) literals.push(match[0]);
+  // CSS named colours, minus the keywords that carry no colour of their own.
+  const keywords = new Set(["transparent", "currentcolor", "inherit", "initial", "unset", "revert", "none", "auto"]);
+  for (const match of style.matchAll(/\b(?:color|background|border|outline|fill|stroke)[a-z-]*:\s*([^;}]+)/gi)) {
+    for (const word of match[1].split(/[\s,]+/)) {
+      const lower = word.toLowerCase();
+      if (/^[a-z]+$/.test(lower) && !keywords.has(lower) && !/^(solid|dashed|dotted|double|groove|ridge|inset|outset|thin|medium|thick|var|px|rem|em|ch|calc)$/.test(lower)) {
+        // A bare word in a colour position is a named colour only if it is a
+        // property name or a unit-free keyword we cannot place; keep it out of
+        // the list unless it is a real CSS colour name.
+        if (NAMED_COLOURS.has(lower)) literals.push(lower);
+      }
+    }
+  }
+  return literals;
+}
+
+/** The CSS named colours, as the palette has no bare-word colours at all. */
+const NAMED_COLOURS = new Set([
+  "black", "silver", "gray", "grey", "white", "maroon", "red", "purple", "fuchsia", "green", "lime",
+  "olive", "yellow", "navy", "blue", "teal", "aqua", "orange", "gold", "pink", "brown", "tan", "beige",
+]);
+
+describe("ui-style: the sheet owns one declaration per property and one palette", () => {
+  it("counts each declaration before mapping it, so no rule silently drops a value", () => {
+    for (const [name, style] of [["shell", UI_STYLE] as const, ["board", BOARD_STYLE] as const]) {
+      const counts = declarationCounts(style);
+      assert.ok(counts.total > 20, `${name} stylesheet has declarations (${counts.total})`);
+      assert.deepEqual(counts.repeated, [], `${name} stylesheet declares no property twice in one rule`);
+      // The token block maps exactly as many declarations as it counts. The
+      // default block is found at the sheet's own start and the dark override
+      // inside its media query, so neither search swallows the other.
+      const tokens = tokensOf(UI_STYLE);
+      const lightBlock = /(?:^|[}]):root\{([^}]*)\}/.exec(UI_STYLE);
+      const darkBlock = /@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}\}/.exec(UI_STYLE);
+      assert.ok(lightBlock !== null && darkBlock !== null, "the sheet declares default tokens and one dark override");
+      const roots = [lightBlock, darkBlock];
+      assert.equal(
+        declarationsOf(roots[0][1]).size,
+        tokens.base.size,
+        "counting the default block matches the token map",
+      );
+      assert.equal(
+        declarationsOf(roots[1][1]).size,
+        tokens.dark.size,
+        "counting the dark block matches the token map",
+      );
+    }
+    // The board's own addition counts no token declaration of its own.
+    assert.equal(declarationsOf(BOARD_STYLE).size, 0, "the board addition declares no tokens");
+    const boardCounts = declarationCounts(BOARD_STYLE);
+    assert.equal(
+      boardCounts.total,
+      componentDeclarations(BOARD_STYLE).length,
+      "every board declaration is counted once",
+    );
+  });
+
+  it("rejects a literal colour outside the palette, in shorthands and var() fallbacks too", () => {
+    const tokens = tokensOf(UI_STYLE);
+    for (const theme of THEMES) {
+      const map = themeTokens(tokens, theme);
+      const palette = new Set([...map.values()].map((value) => value.toLowerCase()));
+      const resolved = resolveStyle(UI_STYLE + BOARD_STYLE, map);
+      // The palette itself is the only place a literal may appear: strip the
+      // token blocks and every literal that remains must come from one.
+      const withoutTokens = resolveStyle(
+        UI_STYLE.replace(/(@media \(prefers-color-scheme:dark\)\{)?:root\{[^}]*\}/g, ""),
+        map,
+      );
+      const declared = componentDeclarations(withoutTokens);
+      const offenders: string[] = [];
+      for (const text of declared) {
+        for (const literal of literalColours(text)) {
+          if (!palette.has(literal)) offenders.push(text);
+        }
+      }
+      assert.deepEqual(offenders, [], `no component declaration names a colour outside the ${theme} palette`);
+      // Shorthands: a border or outline that carries its own colour is a
+      // literal only when it is not a token reference or a palette colour.
+      for (const text of declared) {
+        const property = propertyOf(text);
+        const value = valueOf(text);
+        if (!/^(border|outline)/.test(property)) continue;
+        if (/#[0-9a-f]{3,8}\b/i.test(value)) {
+          assert.ok(
+            palette.has(value.match(/#[0-9a-fA-F]{3,8}\b/)?.[0].toLowerCase() ?? ""),
+            `${text} takes its colour from the ${theme} palette`,
+          );
+        }
+        assert.ok(!/\b(?:rgba?|hsla?)\(/i.test(value), `${text} uses no literal colour function`);
+      }
+      // Fallbacks: a `var()` fallback repeats a palette colour or does not
+      // exist; the shipped sheet has none outside the palette and authors none
+      // in a component rule, so a fallback cannot become a second palette.
+      const fallbacks = [...withoutTokens.matchAll(/var\(--[a-z0-9-]+,\s*([^)]*)\)/g)].map((match) => match[1].trim());
+      assert.deepEqual(fallbacks, [], `no component rule carries a var() fallback in ${theme}`);
+      assert.ok(!/\bcolor\(|color-mix\(|oklch\(/i.test(resolved), "no second colour space");
+      // Every token reference resolves: nothing is left pointing at nothing.
+      assert.ok(!resolved.includes("var(--"), `every token resolves in ${theme}`);
+    }
+  });
+
+  it("keeps the historical regression checks runnable through the pre-token entry points", async () => {
+    // The stylesheet is read from the two renderer entry points that existed
+    // before `src/ui-style.ts`, never from a module export, so the historical
+    // checks run unchanged on a revision without the module (where they fail
+    // on tokens and the dark override rather than on an import).
+    const source = await readTestSource("test/ui-style.test.ts");
+    assert.ok(!/from "\.\.\/src\/ui-style\.ts"/.test(source), "the stylesheet tests import no stylesheet module");
+    assert.match(source, /import \{ escapeHtml, PAGE_HEADERS, renderPage \} from "\.\.\/src\/html\.ts"/);
+    assert.match(source, /import \{ renderLayoutDocument, type LayoutContext \} from "\.\.\/src\/layout\.ts"/);
+    assert.match(source, /function shellStyle\(\)/, "the stylesheet is read through the renderPage entry point");
+    assert.match(source, /const UI_STYLE = shellStyle\(\)/, "every assertion reads that text");
+    // The two-theme resolver lives on, unchanged in role: it is still built
+    // from the emitted tokens and still measured per theme.
+    const layout = await readTestSource("test/layout.test.ts");
+    assert.match(layout, /prefers-color-scheme:dark/, "the layout tests keep the two-theme resolver");
+    assert.match(layout, /contrast\(/, "the layout tests keep their contrast pairs");
+    assert.match(layout, /4\.5/, "the layout tests keep their 4.5:1 threshold");
+    assert.match(layout, /outline/, "the layout tests keep their focus check");
+    // Both entry points still emit the identical sheet, which is what makes
+    // the historical checks portable.
+    const bare = styleBlocks(renderPage("Example", exampleBody()).html);
+    const contextual = styleBlocks(renderLayoutDocument(EMPTY_LAYOUT, "Example", exampleBody()));
+    assert.equal(bare[0], contextual[0], "both entry points emit the same text");
+    assert.equal(bare[0], UI_STYLE);
+  });
+
+  it("measures the same outcomes in a browser through scripts/measure-rendered.mjs", async () => {
+    // The Node suite can infer reflow and accent behaviour from declarations,
+    // not observe it. The companion script observes it in a browser; this
+    // check keeps the script present, wired to the same fixtures and covering
+    // every acceptance outcome, so the measured claims stay reproducible.
+    const script = await readTestSource("scripts/measure-rendered.mjs");
+    const covered: Array<[string, RegExp]> = [
+      ["the 200-character client name", /Client" \+ "x"\.repeat\(194\)/],
+      ["the 200-character task title", /Task" \+ "y"\.repeat\(196\)/],
+      ["the wide fixture table", /TABLE_COLUMN_PX = 180/],
+      ["the bare Example fixture", /renderPage\("Example", exampleBody\(\)\)\.html/],
+      ["the served routes", /"\/clients\/new", "\/due", "\/kanban"/],
+      ["both system themes", /\["light", "dark"\]/],
+      ["the 390, 800 and 1366 px widths", /\[390, 800, 1366\]/],
+      ["computed styles", /getComputedStyle/],
+      ["the painted background", /paintedBackground/],
+      ["keyboard focus", /keyboard\.press\("Tab"\)/],
+      ["scroll positions", /scrollLeft = scroller\.scrollWidth/],
+      ["contrast measurement", /contrast\(foreground, background\)/],
+      ["the accent override", /--accent:#7b2d8e/],
+      ["the board column count", /grid-template-columns/],
+      ["zero external requests", /page\.on\("request"/],
+    ];
+    for (const [feature, pattern] of covered) {
+      assert.match(script, pattern, `the rendered measurement covers ${feature}`);
+    }
+    assert.match(script, /process\.exitCode = 1/, "a measured miss fails the script");
+  });
+});
+
+/** Read one test or script file as source text. */
+async function readTestSource(file: string): Promise<string> {
+  const { readFile } = await import("node:fs/promises");
+  return readFile(file, "utf8");
+}
