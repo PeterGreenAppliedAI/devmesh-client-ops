@@ -22,7 +22,7 @@
 import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
 import { selectRecentActivity, type ActivityEvent, type ActivityTargetKind } from "./activity.ts";
 import { escapeHtml, renderPage, type Page } from "./html.ts";
-import type { Snapshot, WorkItem } from "./store.ts";
+import type { Snapshot, Task, WorkItem } from "./store.ts";
 import { link } from "./work-pages.ts";
 
 /** The attention sections, in the order the home page shows them. */
@@ -213,6 +213,61 @@ function targetTitle(
 }
 
 /**
+ * The task statuses that count as unfinished work for the date groups.
+ */
+const DUE_TASK_STATUSES: ReadonlySet<string> = new Set(["open", "in_progress", "waiting"]);
+
+/**
+ * Select the tasks needing attention at one reference day: the overdue group
+ * (every date before today) and the due-this-week group (today through today+7
+ * inclusive).
+ *
+ * Only unfinished tasks (open, in progress, waiting) with a real calendar due
+ * date qualify; done, undated, directly archived and effectively archived tasks
+ * never do. A task with no project still belongs to its engagement and client,
+ * so it qualifies like any other. A nonempty filter matches the stored owner
+ * string or client id exactly, and both filters apply together; missing and
+ * empty values mean "all" for that dimension, while an unknown nonempty value
+ * matches nothing.
+ *
+ * The result holds the original task records, sorted into fresh arrays by
+ * ascending due date then ascending id, so the snapshot itself is untouched.
+ */
+export function selectDueTasks(
+  snapshot: Snapshot,
+  referenceDate: string,
+  filters: { readonly owner?: string; readonly clientId?: string } = {},
+): { readonly overdue: readonly Task[]; readonly dueSoon: readonly Task[] } {
+  if (!isCalendarDate(referenceDate)) {
+    throw new Error(`reference date must be a YYYY-MM-DD calendar date, got ${JSON.stringify(referenceDate)}`);
+  }
+  const owner = filters.owner ?? "";
+  const clientId = filters.clientId ?? "";
+  const lastDueSoon = addCalendarDays(referenceDate, DUE_SOON_DAYS);
+  const dated = snapshot.tasks.filter(
+    (task) =>
+      !isEffectivelyArchived(snapshot, task) &&
+      DUE_TASK_STATUSES.has(task.status) &&
+      task.dueDate !== undefined &&
+      isCalendarDate(task.dueDate) &&
+      (owner === "" || task.owner === owner) &&
+      (clientId === "" || task.clientId === clientId),
+  );
+  return {
+    overdue: dated
+      .filter((task) => (task.dueDate as string) < referenceDate)
+      .sort(compareTasks),
+    dueSoon: dated
+      .filter(
+        (task) =>
+          (task.dueDate as string) >= referenceDate &&
+          (task.dueDate as string) <= lastDueSoon,
+      )
+      .sort(compareTasks),
+  };
+}
+
+/**
  * Compute the attention sections from one snapshot at one reference day.
  *
  * Tasks are eligible for the date sections when they are open, in progress or
@@ -237,9 +292,10 @@ export function selectDashboard(
   snapshot: Snapshot,
   referenceDate: string,
 ): Dashboard {
-  if (!isCalendarDate(referenceDate)) {
-    throw new Error(`reference date must be a YYYY-MM-DD calendar date, got ${JSON.stringify(referenceDate)}`);
-  }
+  // The date sections are exactly the unfiltered Due selection, so the home
+  // counts and the Due page can never disagree about what needs attention. The
+  // selector validates the reference day itself, once, for both callers.
+  const due = selectDueTasks(snapshot, referenceDate);
   const state: ArchiveState = snapshot;
   const clients = byId(snapshot.clients);
   const engagements = byId(snapshot.engagements);
@@ -326,25 +382,8 @@ export function selectDashboard(
   };
 
   const visibleTasks = snapshot.tasks.filter((task) => !isEffectivelyArchived(state, task));
-  const datedTasks = visibleTasks.filter(
-    (task) =>
-      (task.status === "open" ||
-        task.status === "in_progress" ||
-        task.status === "waiting") &&
-      task.dueDate !== undefined &&
-      isCalendarDate(task.dueDate),
-  );
-
-  const overdueTasks = datedTasks
-    .filter((task) => (task.dueDate as string) < referenceDate)
-    .sort(compareTasks);
-  const dueSoonTasks = datedTasks
-    .filter(
-      (task) =>
-        (task.dueDate as string) >= referenceDate &&
-        (task.dueDate as string) <= lastDueSoon,
-    )
-    .sort(compareTasks);
+  const overdueTasks = due.overdue;
+  const dueSoonTasks = due.dueSoon;
 
   const highPriorityTasks = visibleTasks
     .filter((task) => task.priority === "high" && ACTIONABLE_TASK_STATUSES.has(task.status))
@@ -654,8 +693,16 @@ export function renderDashboard(
   now: Date = new Date(),
 ): Page {
   const dashboard = selectDashboard(snapshot, localCalendarToday(now));
+  const countOf = (kind: DashboardSectionKind): number =>
+    dashboard.sections.find((section) => section.kind === kind)?.rows.length ?? 0;
+  const summary =
+    `<p class="due-summary">${link(
+      "/due",
+      `${countOf("overdue")} overdue \u00b7 ${countOf("due_soon")} due this week`,
+    )}</p>`;
   const body = [
     `<p>Attention across the workspace as of ${escapeHtml(dashboard.today)}.</p>`,
+    summary,
     ...dashboard.sections.map(renderSection),
   ].join("\n");
   return renderPage("Client operations", body);

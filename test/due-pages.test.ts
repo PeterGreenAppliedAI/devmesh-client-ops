@@ -1,0 +1,850 @@
+/**
+ * The Due page: its selection, filters, navigation link, dashboard counts and
+ * read-only behaviour, exercised over real loopback HTTP against a temporary
+ * on-disk store.
+ *
+ * The fixture is the issue's February 23 2028 workspace: three clients (one
+ * archived), four engagements (one archived), three projects (one archived) and
+ * thirteen tasks in creation order, plus an open blocker, with four records
+ * archived after seeding. The clock is a mutable, counted local clock injected
+ * through `appRoutes`, so the reference day can roll over on a running server.
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import { appRoutes, startServer, type StartedServer } from "../src/server.ts";
+import { registerRoutes } from "../src/index.ts";
+import { escapeHtml } from "../src/html.ts";
+import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
+import { openStore, type Store } from "../src/store.ts";
+import { unescapeHtml, parseForm } from "./fixtures/transcript-http.ts";
+
+const roots: string[] = [];
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "due-pages-"));
+  roots.push(dir);
+  return dir;
+}
+
+interface Reply {
+  readonly status: number;
+  readonly headers: Record<string, string | string[] | undefined>;
+  readonly body: string;
+}
+
+/**
+ * Send one request over loopback HTTP with the canonical Host header. A GET
+ * target is used exactly as given (a submitted filter carries its own query);
+ * a POST sends the url-encoded form the page rendered.
+ */
+function send(
+  base: string,
+  options: { method?: string; path?: string; form?: Record<string, string> } = {},
+): Promise<Reply> {
+  const url = new URL(base);
+  const method = options.method ?? "GET";
+  const body = options.form === undefined ? "" : new URLSearchParams(options.form).toString();
+  const headers: Record<string, string | number> = {
+    host: url.host,
+    "content-length": Buffer.byteLength(body),
+  };
+  if (method === "POST") {
+    headers["content-type"] = "application/x-www-form-urlencoded";
+    headers.origin = base;
+  }
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: url.hostname, port: Number(url.port), method, path: options.path ?? "/", headers, agent: false },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+function mainContentOf(body: string): string {
+  const start = body.indexOf('<main id="main">');
+  assert.ok(start >= 0, "page has a main landmark");
+  const end = body.indexOf("</main>", start);
+  assert.ok(end >= 0, "the main landmark is closed");
+  return body.slice(start, end);
+}
+
+/** One result group's markup, from its heading to its section's closing tag. */
+function groupOf(body: string, title: string): string {
+  const start = body.indexOf(`<h2>${escapeHtml(title)}</h2>`);
+  assert.ok(start >= 0, `the page has the ${title} group`);
+  const end = body.indexOf("</section>", start);
+  assert.ok(end >= 0, `the ${title} group is closed`);
+  return body.slice(start, end);
+}
+
+/** The task ids a fragment links, in document order. */
+function taskIds(fragment: string): string[] {
+  return [...fragment.matchAll(/href="\/tasks\/([^"/]+)"/g)].map((match) => unescapeHtml(match[1]));
+}
+
+/** The task numbers a fragment links, in document order. */
+function taskNumbers(fragment: string): number[] {
+  return taskIds(fragment).map((id) => Number(/^task-(\d+)$/.exec(id)?.[1]));
+}
+
+/** The whole Due page as `{ overdue, dueSoon }` task numbers. */
+function groupsOf(body: string): { overdue: number[]; dueSoon: number[] } {
+  return {
+    overdue: taskNumbers(groupOf(body, "Overdue")),
+    dueSoon: taskNumbers(groupOf(body, "Due this week")),
+  };
+}
+
+/** One row of a result group, found by the task number it links. */
+function rowOf(body: string, n: number): string {
+  const marker = `href="/tasks/task-${n}"`;
+  const at = body.indexOf(marker);
+  assert.ok(at >= 0, `task ${n} has a row`);
+  const start = body.lastIndexOf('<li class="due-row">', at);
+  const end = body.indexOf("</li>", at);
+  assert.ok(start >= 0 && end >= 0, `task ${n} row is complete`);
+  return body.slice(start, end);
+}
+
+/** The visible text of one labelled field inside a row, unescaped, tags stripped. */
+function fieldOf(row: string, label: string): string {
+  const at = row.indexOf(`<span class="field-label">${escapeHtml(label)}</span>`);
+  assert.ok(at >= 0, `the row has the ${label} field`);
+  const value = /<span class="field-value">([\s\S]*?)<\/span>/.exec(row.slice(at));
+  assert.ok(value !== null, `the ${label} field has a value`);
+  return unescapeHtml(value[1].replace(/<[^>]*>/g, ""));
+}
+
+/** The visible text and target of a row's title link. */
+function titleLinkOf(row: string): { href: string; text: string } {
+  const match = /<a href="([^"]*)">([^<]*)<\/a>/.exec(row);
+  assert.ok(match !== null, "the row links its task title");
+  return { href: unescapeHtml(match[1]), text: unescapeHtml(match[2]) };
+}
+
+/** The dashboard's main-content count link: its href and its visible text. */
+function countLinkOf(body: string): { href: string; text: string } {
+  const main = mainContentOf(body);
+  const at = main.indexOf('class="due-summary"');
+  assert.ok(at >= 0, "the dashboard renders a count paragraph");
+  const match = /<a href="([^"]*)">([^<]*)<\/a>/.exec(main.slice(at));
+  assert.ok(match !== null, "the count paragraph links the Due page");
+  return { href: unescapeHtml(match[1]), text: unescapeHtml(match[2]) };
+}
+
+/** Every primary navigation presentation, each as its links in order. */
+function allNavs(body: string): { href: string; label: string; current: boolean }[][] {
+  const navs = [...body.matchAll(/<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/g)];
+  assert.ok(navs.length >= 2, "both the phone menu and the sidebar carry navigation");
+  return navs.map((nav) =>
+    [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((m) => ({
+      href: unescapeHtml(m[1]),
+      label: unescapeHtml(m[3]),
+      current: m[2].includes('aria-current="page"'),
+    })),
+  );
+}
+
+/** The visible labels a rendered filter select offers, in order. */
+function optionLabels(document: string, name: string): string[] {
+  const select = new RegExp(`<select[^>]*name="${name}"[^>]*>([\\s\\S]*?)</select>`).exec(document);
+  assert.ok(select !== null, `the page renders the ${name} select`);
+  return [...select[1].matchAll(/<option value="([^"]*)"[^>]*>([\s\S]*?)<\/option>/g)].map((match) =>
+    unescapeHtml(match[2]),
+  );
+}
+
+/**
+ * Submit the rendered filter form as a browser would: a GET to the form's own
+ * action, carrying each supplied control under its rendered name. The form is
+ * read by the repository's fixture parser, so a missing control, a value the
+ * select does not offer or an unexpected action fails the test rather than a
+ * hand-built query.
+ */
+function submitFilter(base: string, document: string, values: Record<string, string>): Promise<Reply> {
+  const form = parseForm(document);
+  assert.equal(form.method, "get", "the filter form is a GET form");
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(values)) {
+    const control = form.controls.get(name);
+    assert.ok(control !== undefined, `the form has the ${name} control`);
+    assert.ok(control.enabled, `the ${name} control is usable`);
+    assert.equal(control.type, "select", `the ${name} control is a select`);
+    assert.ok(
+      (form.options.get(name) ?? []).includes(value),
+      `the ${name} select offers ${JSON.stringify(value)}`,
+    );
+    query.set(name, value);
+  }
+  return send(base, { path: `${form.action}?${query.toString()}` });
+}
+
+const NOW = new Date(2028, 1, 23, 12, 0, 0);
+const OWNER = "R&D + Ops";
+
+interface Running {
+  readonly origin: string;
+  readonly store: Store;
+  close(): Promise<void>;
+}
+
+/** Start the full registered route table with the injected Due and Home clock. */
+async function running(directory: string, clock: () => Date): Promise<Running> {
+  const store = await openStore(directory);
+  let server: StartedServer;
+  try {
+    server = await startServer({
+      store,
+      port: 0,
+      routes: { ...registerRoutes(store), ...appRoutes(store, { now: clock }) },
+    });
+  } catch (error) {
+    await store.close();
+    throw error;
+  }
+  return {
+    origin: server.origin,
+    store,
+    async close() {
+      await server.close();
+      await store.close();
+    },
+  };
+}
+
+/** Seed the issue's fixture through the store, then archive four records. */
+async function seedFixture(store: Store): Promise<void> {
+  const a = await store.createClient({ name: "Acme & Co" });
+  const b = await store.createClient({ name: "Beta" });
+  const c = await store.createClient({ name: "Hidden client" });
+  const a1 = await store.createEngagement({ clientId: a.id, name: "Delivery" });
+  const a2 = await store.createEngagement({ clientId: a.id, name: "Hidden engagement" });
+  const b1 = await store.createEngagement({ clientId: b.id, name: "Support" });
+  const c1 = await store.createEngagement({ clientId: c.id, name: "Hidden client work" });
+  const p1 = await store.createProject({ engagementId: a1.id, name: "Build <one>" });
+  const p2 = await store.createProject({ engagementId: b1.id, name: "Renewal" });
+  const p3 = await store.createProject({ engagementId: a1.id, name: "Hidden project" });
+  const t = async (
+    clientId: string,
+    engagementId: string,
+    projectId: string | undefined,
+    title: string,
+    dueDate: string | undefined,
+    owner = "Sam",
+    status: "open" | "in_progress" | "waiting" | "done" = "open",
+    priority: "low" | "normal" | "high" = "normal",
+  ): Promise<void> => {
+    await store.createTask({
+      clientId,
+      engagementId,
+      ...(projectId === undefined ? {} : { projectId }),
+      title,
+      ...(dueDate === undefined ? {} : { dueDate }),
+      owner,
+      status,
+      priority,
+    });
+  };
+  await t(a.id, a1.id, p1.id, "Review <draft>", "2028-03-01", OWNER, "open", "high");
+  await t(b.id, b1.id, undefined, "Task 2", "2028-02-20", "Sam", "waiting");
+  await t(a.id, a1.id, undefined, "Task 3", "2028-02-23", "", "in_progress");
+  await t(b.id, b1.id, p2.id, "Task 4", "2028-02-29", OWNER, "open", "low");
+  await t(b.id, b1.id, undefined, "Task 5", "2028-03-02");
+  await t(a.id, a1.id, undefined, "Task 6", "2028-02-20", "Sam", "done");
+  await t(a.id, a1.id, p1.id, "Task 7", undefined);
+  await t(a.id, a1.id, undefined, "Task 8", "2028-02-23");
+  await t(c.id, c1.id, undefined, "Task 9", "2028-02-23");
+  await t(a.id, a1.id, p1.id, "Task 10", "2028-02-20", OWNER);
+  await t(a.id, a2.id, undefined, "Task 11", "2028-02-20");
+  await t(a.id, a1.id, p3.id, "Task 12", "2028-02-23");
+  await t(b.id, b1.id, undefined, "Task 13", "2027-01-15");
+  await store.createItem({ clientId: a.id, engagementId: a1.id, kind: "blocker", title: "Open blocker" });
+  // Seeded before archiving: these four records hide tasks 8, 9, 11 and 12.
+  await store.setArchived("task", "task-8", true);
+  await store.setArchived("client", c.id, true);
+  await store.setArchived("engagement", a2.id, true);
+  await store.setArchived("project", p3.id, true);
+}
+
+/** One mutable, counted local clock: advance it without restarting the server. */
+function countedClock(start: Date): {
+  clock: () => Date;
+  calls: () => number;
+  set: (next: Date) => void;
+} {
+  let now = start;
+  let calls = 0;
+  return {
+    clock: () => {
+      calls += 1;
+      return now;
+    },
+    calls: () => calls,
+    set: (next: Date) => {
+      now = next;
+    },
+  };
+}
+
+describe("due: the full list and its rows", () => {
+  it("serves /due with the ordered groups, shared shell and readable rows", async () => {
+    const dir = tempDir();
+    const app = await running(dir, countedClock(NOW).clock);
+    try {
+      await seedFixture(app.store);
+      const due = await send(app.origin, { path: "/due" });
+      assert.equal(due.status, 200, due.body);
+      assert.match(String(due.headers["content-type"]), /^text\/html; charset=utf-8/);
+      assert.match(due.body, /<title>Due<\/title>/);
+      assert.match(due.body, /<h1>Due<\/h1>/);
+      assert.match(due.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/);
+      assert.match(String(due.headers["content-security-policy"]), /default-src 'none'/);
+      assert.deepEqual(groupsOf(due.body), { overdue: [13, 10, 2], dueSoon: [3, 4, 1] });
+      for (const n of [5, 6, 7, 8, 9, 11, 12]) {
+        assert.ok(!due.body.includes(`href="/tasks/task-${n}"`), `task ${n} has no row`);
+      }
+      assert.ok(!mainContentOf(due.body).includes("Open blocker"), "the blocker is not a result row");
+
+      const task1 = rowOf(due.body, 1);
+      assert.deepEqual(titleLinkOf(task1), { href: "/tasks/task-1", text: "Review <draft>" });
+      assert.equal(fieldOf(task1, "Owner"), OWNER);
+      assert.equal(fieldOf(task1, "Priority").toLowerCase(), "high");
+      assert.equal(fieldOf(task1, "Client"), "Acme & Co");
+      assert.equal(fieldOf(task1, "Engagement"), "Delivery");
+      assert.equal(fieldOf(task1, "Project"), "Build <one>");
+      assert.match(task1, /<time datetime="2028-03-01">[^<]*Mar 2028<\/time>/);
+      assert.ok(!mainContentOf(due.body).includes("<draft>"), "the angle brackets are escaped");
+
+      const task3 = rowOf(due.body, 3);
+      assert.equal(fieldOf(task3, "Owner"), "(none)");
+      assert.equal(fieldOf(task3, "Project"), "(no project)");
+      assert.equal(fieldOf(task3, "Client"), "Acme & Co");
+      assert.equal(fieldOf(task3, "Engagement"), "Delivery");
+
+      const task4 = rowOf(due.body, 4);
+      assert.equal(fieldOf(task4, "Client"), "Beta");
+      assert.equal(fieldOf(task4, "Engagement"), "Support");
+      assert.equal(fieldOf(task4, "Project"), "Renewal");
+      assert.equal(fieldOf(task4, "Priority").toLowerCase(), "low");
+
+      const detail = await send(app.origin, { path: "/tasks/task-1" });
+      assert.equal(detail.status, 200, detail.body);
+      assert.match(detail.body, /Review &lt;draft&gt;/);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("due: filters through the rendered form", () => {
+  it("narrows by owner and client, keeps selections and restores the full list", async () => {
+    const dir = tempDir();
+    const app = await running(dir, countedClock(NOW).clock);
+    try {
+      await seedFixture(app.store);
+      const full = (await send(app.origin, { path: "/due" })).body;
+      const form = parseForm(full);
+      assert.equal(form.method, "get", "the filter form is a GET form");
+      assert.equal(form.action, "/due");
+      // The control names, offered values and the current selection all come
+      // from the fixture parser; only the visible option labels are asserted
+      // here, because they are what the consultant actually reads.
+      const ownerOptions = form.options.get("owner") ?? [];
+      const clientOptions = form.options.get("client") ?? [];
+      assert.deepEqual([...form.selects].sort(), ["client", "owner"], "both filter selects are named");
+      assert.equal(form.controls.get("owner")?.value, "", "no owner is selected at first");
+      assert.equal(form.controls.get("client")?.value, "", "no client is selected at first");
+      assert.equal(ownerOptions.filter((value) => value === OWNER).length, 1, "one R option");
+      assert.equal(ownerOptions[0], "", "All owners comes first");
+      assert.deepEqual(clientOptions, ["", "client-1", "client-2"], "active clients by stored id");
+      assert.deepEqual(optionLabels(full, "client"), [
+        "All clients",
+        "Acme & Co",
+        "Beta",
+      ], "clients are offered by name");
+      assert.deepEqual(optionLabels(full, "owner"), ["All owners", "R&D + Ops", "Sam"], "owners by stored string");
+
+      const special = await submitFilter(app.origin, full, { owner: OWNER });
+      assert.equal(special.status, 200, special.body);
+      assert.deepEqual(groupsOf(special.body), { overdue: [10], dueSoon: [4, 1] });
+      assert.equal(parseForm(special.body).controls.get("owner")?.value, OWNER, "the owner stays selected");
+
+      const clientA = await submitFilter(app.origin, full, { client: "client-1" });
+      assert.deepEqual(groupsOf(clientA.body), { overdue: [10], dueSoon: [3, 1] });
+
+      const both = await submitFilter(app.origin, full, { owner: OWNER, client: "client-1" });
+      assert.deepEqual(groupsOf(both.body), { overdue: [10], dueSoon: [1] });
+      const bothForm = parseForm(both.body);
+      assert.equal(bothForm.controls.get("owner")?.value, OWNER);
+      assert.equal(bothForm.controls.get("client")?.value, "client-1");
+
+      const empty = await submitFilter(app.origin, full, { owner: "Sam", client: "client-1" });
+      assert.equal(empty.status, 200, empty.body);
+      assert.deepEqual(groupsOf(empty.body), { overdue: [], dueSoon: [] });
+      assert.equal(parseForm(empty.body).controls.size, 2, "both controls stay usable");
+      assert.ok(mainContentOf(empty.body).includes("No tasks are overdue for this filter."));
+      assert.ok(mainContentOf(empty.body).includes("No tasks are due in this range for this filter."));
+
+      // Values the form never offers narrow to nothing and leave the controls
+      // usable, just as an unknown nonempty value must.
+      for (const path of [
+        `/due?owner=${encodeURIComponent(OWNER.toLowerCase())}`,
+        "/due?client=missing-client",
+      ]) {
+        const unknown = await send(app.origin, { path });
+        assert.equal(unknown.status, 200, unknown.body);
+        assert.deepEqual(groupsOf(unknown.body), { overdue: [], dueSoon: [] });
+        assert.equal(parseForm(unknown.body).controls.size, 2, "both controls stay usable");
+        assert.ok(mainContentOf(unknown.body).includes("No tasks are overdue for this filter."));
+      }
+
+      const restored = await submitFilter(app.origin, full, { owner: "", client: "" });
+      assert.deepEqual(groupsOf(restored.body), { overdue: [13, 10, 2], dueSoon: [3, 4, 1] });
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("due: navigation and dashboard counts", () => {
+  it("links Due from every primary navigation and counts from the dashboard main content", async () => {
+    const dir = tempDir();
+    const app = await running(dir, countedClock(NOW).clock);
+    try {
+      await seedFixture(app.store);
+      for (const path of ["/", "/health", "/tasks/task-1", "/due?owner=Sam&client=client-1"]) {
+        const reply = await send(app.origin, { path });
+        assert.equal(reply.status, 200, path);
+        for (const nav of allNavs(reply.body)) {
+          assert.ok(
+            nav.some((entry) => entry.href === "/due" && entry.label === "Due"),
+            `${path} offers Due in every primary navigation`,
+          );
+        }
+      }
+      const filtered = await send(app.origin, { path: "/due?owner=Sam&client=client-1" });
+      for (const nav of allNavs(filtered.body)) {
+        assert.ok(nav.some((entry) => entry.href === "/due" && entry.current), "Due is current");
+        assert.ok(!nav.some((entry) => entry.href.startsWith("/clients/") && entry.current), "no current client");
+      }
+
+      // The Due title alone is not enough: a record page carrying that title
+      // keeps its own ancestry current, because it is not the global page.
+      const snapshot = app.store.snapshot();
+      const clientId = snapshot.clients[0].id;
+      const record = renderLayoutDocument(
+        layoutContextFor(`/clients/${clientId}`, snapshot),
+        "Due",
+        "<p>record</p>",
+      );
+      for (const nav of allNavs(record)) {
+        assert.equal(nav.find((entry) => entry.href === "/due")?.current, false, "Due is not current on a record page");
+        assert.ok(nav.some((entry) => entry.href === `/clients/${clientId}` && entry.current), "the record's client is current");
+      }
+      const global = renderLayoutDocument(layoutContextFor("/due", snapshot), "Due", "<p>global</p>");
+      for (const nav of allNavs(global)) {
+        assert.equal(nav.find((entry) => entry.href === "/due")?.current, true, "Due is current on the global page");
+      }
+
+      const home = (await send(app.origin, { path: "/" })).body;
+      const count = countLinkOf(home);
+      assert.equal(count.href, "/due");
+      assert.equal(count.text, "3 overdue \u00b7 3 due this week");
+      assert.deepEqual(taskNumbers(groupOf(home, "Overdue tasks")), [13, 10, 2]);
+      assert.deepEqual(taskNumbers(groupOf(home, "Tasks due soon")), [3, 4, 1]);
+
+      // Following the dashboard link after a filtered visit gives the full list.
+      const followed = await send(app.origin, { path: count.href });
+      assert.deepEqual(groupsOf(followed.body), { overdue: [13, 10, 2], dueSoon: [3, 4, 1] });
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("due: clock rollover", () => {
+  it("re-selects after midnight on a running server, one clock call per page", async () => {
+    const dir = tempDir();
+    const ticks = countedClock(NOW);
+    const app = await running(dir, ticks.clock);
+    try {
+      await seedFixture(app.store);
+      const before = ticks.calls();
+      assert.deepEqual(groupsOf((await send(app.origin, { path: "/due" })).body), {
+        overdue: [13, 10, 2],
+        dueSoon: [3, 4, 1],
+      });
+      assert.equal(ticks.calls(), before + 1, "one clock call per Due GET");
+      const homeBefore = ticks.calls();
+      assert.equal(
+        countLinkOf((await send(app.origin, { path: "/" })).body).text,
+        "3 overdue \u00b7 3 due this week",
+      );
+      assert.equal(ticks.calls(), homeBefore + 1, "one clock call per Home GET");
+
+      // The same seeded records on the same running server, after the clock
+      // advances past local midnight: nothing is reseeded and nothing restarts.
+      ticks.set(new Date(2028, 1, 24, 0, 1, 0));
+      const afterDue = ticks.calls();
+      assert.deepEqual(groupsOf((await send(app.origin, { path: "/due" })).body), {
+        overdue: [13, 10, 2, 3],
+        dueSoon: [4, 1, 5],
+      });
+      assert.equal(ticks.calls(), afterDue + 1, "one clock call per Due GET after midnight");
+      const afterHome = ticks.calls();
+      assert.equal(
+        countLinkOf((await send(app.origin, { path: "/" })).body).text,
+        "4 overdue \u00b7 3 due this week",
+      );
+      assert.equal(ticks.calls(), afterHome + 1, "one clock call per Home GET after midnight");
+    } finally {
+      await app.close();
+    }
+
+    // The same records, selected on a running server after local midnight.
+    const laterDir = tempDir();
+    const later = countedClock(new Date(2028, 1, 24, 0, 1, 0));
+    const rolled = await running(laterDir, later.clock);
+    try {
+      await seedFixture(rolled.store);
+      assert.deepEqual(groupsOf((await send(rolled.origin, { path: "/due" })).body), {
+        overdue: [13, 10, 2, 3],
+        dueSoon: [4, 1, 5],
+      });
+      assert.equal(
+        countLinkOf((await send(rolled.origin, { path: "/" })).body).text,
+        "4 overdue \u00b7 3 due this week",
+      );
+    } finally {
+      await rolled.close();
+    }
+
+    // A year-boundary fixture: only December 27 is overdue, only January 4 is
+    // due this week; January 5 falls outside the rolling window.
+    const yearDir = tempDir();
+    const yearClock = countedClock(new Date(2026, 11, 28, 12, 0, 0));
+    const yearStore = await openStore(yearDir);
+    try {
+      const client = await yearStore.createClient({ name: "Acme" });
+      const engagement = await yearStore.createEngagement({ clientId: client.id, name: "Delivery" });
+      for (const dueDate of ["2026-12-27", "2027-01-04", "2027-01-05"]) {
+        await yearStore.createTask({
+          clientId: client.id,
+          engagementId: engagement.id,
+          title: `Due ${dueDate}`,
+          dueDate,
+        });
+      }
+    } finally {
+      await yearStore.close();
+    }
+    const yearApp = await running(yearDir, yearClock.clock);
+    try {
+      assert.deepEqual(groupsOf((await send(yearApp.origin, { path: "/due" })).body), {
+        overdue: [1],
+        dueSoon: [2],
+      });
+      assert.equal(
+        countLinkOf((await send(yearApp.origin, { path: "/" })).body).text,
+        "1 overdue \u00b7 1 due this week",
+      );
+    } finally {
+      await yearApp.close();
+    }
+  });
+});
+
+describe("due: zero and volume", () => {
+  it("serves an empty store and a volume of today's tasks without duplicates", async () => {
+    const emptyDir = tempDir();
+    const plain = await openStore(emptyDir);
+    const server = await startServer({ store: plain, port: 0, routes: registerRoutes(plain) });
+    try {
+      const due = await send(server.origin, { path: "/due" });
+      assert.equal(due.status, 200, due.body);
+      assert.deepEqual(groupsOf(due.body), { overdue: [], dueSoon: [] });
+      const main = mainContentOf(due.body);
+      assert.ok(main.includes("No tasks are overdue for this filter."));
+      assert.ok(main.includes("No tasks are due in this range for this filter."));
+      const home = await send(server.origin, { path: "/" });
+      assert.equal(home.status, 200);
+      assert.equal(countLinkOf(home.body).text, "0 overdue \u00b7 0 due this week");
+      // A noncanonical path is matched exactly as written, never normalised.
+      const trailing = await send(server.origin, { path: "/due/" });
+      assert.equal(trailing.status, 404, trailing.body);
+    } finally {
+      await server.close();
+      await plain.close();
+    }
+
+    // A custom table that omits the due slot still serves its own routes and
+    // falls through to its prior lookup for /due.
+    const customDir = tempDir();
+    const customStore = await openStore(customDir);
+    const custom = await startServer({
+      store: customStore,
+      port: 0,
+      routes: {
+        home: { get: { method: "GET", render: () => ({ status: 200, body: "home" }) } },
+        health: { get: { method: "GET", render: () => ({ status: 200, body: "health" }) } },
+        hierarchy: {
+          match: (path: string) => (path === "/due" ? { pattern: "/due" } : null),
+          route: (matched: { pattern: string }, method: "GET" | "POST") =>
+            method === "POST"
+              ? undefined
+              : { method: "GET", render: () => ({ status: 200, body: "prior lookup" }) },
+        },
+      },
+    });
+    try {
+      assert.equal((await send(custom.origin, { path: "/" })).body, "home", "home is untouched");
+      const due = await send(custom.origin, { path: "/due" });
+      assert.equal(due.status, 200);
+      assert.equal(due.body, "prior lookup", "the omitted slot falls through to the prior lookup");
+    } finally {
+      await custom.close();
+      await customStore.close();
+    }
+
+    const volumeDir = tempDir();
+    const volumeStore = await openStore(volumeDir);
+    try {
+      const client = await volumeStore.createClient({ name: "Acme" });
+      const engagement = await volumeStore.createEngagement({ clientId: client.id, name: "Delivery" });
+      for (let n = 0; n < 25; n++) {
+        await volumeStore.createTask({
+          clientId: client.id,
+          engagementId: engagement.id,
+          title: "Identical task",
+          dueDate: "2028-02-23",
+        });
+      }
+    } finally {
+      await volumeStore.close();
+    }
+    const volumeApp = await running(volumeDir, countedClock(NOW).clock);
+    try {
+      const due = await send(volumeApp.origin, { path: "/due" });
+      assert.deepEqual(taskIds(groupOf(due.body, "Overdue")), [], "zero overdue rows");
+      const soon = taskIds(groupOf(due.body, "Due this week"));
+      assert.deepEqual(
+        soon,
+        Array.from({ length: 25 }, (_, i) => `task-${i + 1}`).sort(),
+        "exactly 25 links in ascending string-id order",
+      );
+      assert.equal(new Set(soon).size, 25, "no duplicates");
+      assert.equal(
+        countLinkOf((await send(volumeApp.origin, { path: "/" })).body).text,
+        "0 overdue \u00b7 25 due this week",
+      );
+    } finally {
+      await volumeApp.close();
+    }
+  });
+});
+
+describe("due: the query boundary and request shape", () => {
+  it("reads the first repeated value, ignores unrelated keys and keeps a raw question mark", async () => {
+    const dir = tempDir();
+    const app = await running(dir, countedClock(NOW).clock);
+    try {
+      await seedFixture(app.store);
+      const repeated = await send(app.origin, {
+        path: `/due?owner=${encodeURIComponent("missing")}&owner=${encodeURIComponent(OWNER)}`,
+      });
+      assert.deepEqual(groupsOf(repeated.body), { overdue: [], dueSoon: [] }, "the first repeated value wins");
+
+      const unrelated = await send(app.origin, { path: "/due?today=2028-02-24&sort=id" });
+      assert.deepEqual(groupsOf(unrelated.body), { overdue: [13, 10, 2], dueSoon: [3, 4, 1] });
+
+      const rawMark = await send(app.origin, {
+        path: `/due?owner=${encodeURIComponent("R&D + Ops?today=2028-02-24")}`,
+      });
+      assert.deepEqual(groupsOf(rawMark.body), { overdue: [], dueSoon: [] }, "a question mark in a value stays in it");
+
+      // The first delimiter belongs to the query substring, so a doubled one
+      // leaves `owner` unread: the full list is preserved, never truncated to
+      // the special owner.
+      const doubled = await send(app.origin, { path: "/due??owner=missing" });
+      assert.equal(doubled.status, 200, doubled.body);
+      assert.deepEqual(groupsOf(doubled.body), { overdue: [13, 10, 2], dueSoon: [3, 4, 1] });
+      assert.equal(parseForm(doubled.body).controls.get("owner")?.value, "", "no owner is selected");
+
+      // A literal question mark inside a filter value stays part of that value:
+      // `owner` decodes to `R&D + Ops?extra`, which matches no stored owner.
+      // Truncating at the second mark would have selected the special owner.
+      const extra = await send(app.origin, { path: "/due?owner=R%26D+%2B+Ops?extra" });
+      assert.equal(extra.status, 200, extra.body);
+      assert.deepEqual(groupsOf(extra.body), { overdue: [], dueSoon: [] }, "?extra stays in the owner value");
+      assert.equal(parseForm(extra.body).controls.get("owner")?.value, "", "no offered owner is selected");
+
+      // A double-encoded owner decodes once, to the literal text `R%26D + Ops`,
+      // which is not the stored `R&D + Ops`, so it stays unmatched.
+      const twice = await send(app.origin, { path: "/due?owner=R%2526D%2B%2B%2BOps" });
+      assert.equal(twice.status, 200, twice.body);
+      assert.deepEqual(groupsOf(twice.body), { overdue: [], dueSoon: [] }, "one decode leaves the owner unmatched");
+      assert.equal(parseForm(twice.body).controls.get("owner")?.value, "", "no offered owner is selected");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("passes the once-decoded query only to the fixed Due GET", async () => {
+    const dir = tempDir();
+    const store = await openStore(dir);
+    const seen: { path?: string; form?: Readonly<Record<string, string>>; query?: string } = {};
+    const routes = {
+      home: {
+        get: {
+          method: "GET" as const,
+          render(request: { path: string; form: Readonly<Record<string, string>>; query?: URLSearchParams }) {
+            seen.path = request.path;
+            seen.form = request.form;
+            seen.query = request.query === undefined ? undefined : request.query.toString();
+            return { status: 200, body: "home" };
+          },
+        },
+      },
+      health: {
+        get: { method: "GET" as const, render: () => ({ status: 200, body: "health" }) },
+      },
+      due: {
+        get: {
+          method: "GET" as const,
+          render(request: { path: string; form: Readonly<Record<string, string>>; query?: URLSearchParams }) {
+            seen.path = request.path;
+            seen.form = request.form;
+            seen.query = request.query?.get("owner") ?? "";
+            return { status: 200, body: "due" };
+          },
+        },
+      },
+    };
+    const server = await startServer({ store, port: 0, routes });
+    try {
+      const reply = await send(server.origin, {
+        path: `/due?owner=${encodeURIComponent(OWNER)}&client=client-1`,
+      });
+      assert.equal(reply.status, 200);
+      assert.equal(seen.path, "/due", "the path is query-free");
+      assert.deepEqual(seen.form, {}, "the GET form is empty");
+      assert.equal(seen.query, OWNER, "the query is decoded exactly once");
+
+      seen.path = undefined;
+      seen.query = "untouched";
+      const home = await send(server.origin, { path: "/?x=1" });
+      assert.equal(home.status, 200);
+      assert.equal(seen.path, "/", "an existing route keeps its query-free path");
+      assert.equal(seen.query, undefined, "an existing route keeps its prior request shape");
+
+      // The fixed slot is GET-only: a POST on it is refused with Allow: GET,
+      // and the handler never runs or receives a query.
+      seen.query = undefined;
+      const posted = await send(server.origin, { method: "POST", path: "/due?owner=x", form: {} });
+      assert.equal(posted.status, 405, posted.body);
+      assert.equal(String(posted.headers.allow), "GET", "a method refusal on the slot allows GET only");
+      assert.equal(seen.query, undefined, "the refused request never reaches the handler");
+    } finally {
+      await server.close();
+      await store.close();
+    }
+  });
+});
+
+describe("due: read-only behaviour", () => {
+  it("answers POST with 405 and leaves the store, journal and file bytes untouched", async () => {
+    const dir = tempDir();
+    const app = await running(dir, countedClock(NOW).clock);
+    const file = join(dir, "workspace.json");
+    try {
+      await seedFixture(app.store);
+      const snapshot = JSON.stringify(app.store.snapshot());
+      const bytes = readFileSync(file, "utf8");
+      assert.deepEqual(groupsOf((await send(app.origin, { path: "/due" })).body), {
+        overdue: [13, 10, 2],
+        dueSoon: [3, 4, 1],
+      });
+      assert.equal((await send(app.origin, { path: "/" })).status, 200);
+      const filtered = await send(app.origin, { path: "/due?owner=Sam" });
+      assert.deepEqual(groupsOf(filtered.body), {
+        overdue: [13, 2],
+        dueSoon: [],
+      });
+      // The fourth visit the issue names: a filtered result, then its task link.
+      // The Sam group's first row is task 13, and following its title href must
+      // reach the existing detail page before the POST and persistence checks.
+      const followed = titleLinkOf(rowOf(filtered.body, 13)).href;
+      assert.equal(followed, "/tasks/task-13", "the filtered row links its own task");
+      const detail = await send(app.origin, { path: followed });
+      assert.equal(detail.status, 200, detail.body);
+      assert.match(detail.body, /Task 13/);
+      assert.equal((await send(app.origin, { path: "/tasks/task-1" })).status, 200);
+
+      const posted = await send(app.origin, { method: "POST", path: "/due", form: {} });
+      assert.equal(posted.status, 405, posted.body);
+      assert.equal(JSON.stringify(app.store.snapshot()), snapshot, "the snapshot is untouched");
+      assert.equal(readFileSync(file, "utf8"), bytes, "the workspace file is untouched");
+    } finally {
+      await app.close();
+    }
+    // A fresh open of the same directory selects the same tasks for that day.
+    const reopened = await running(dir, countedClock(NOW).clock);
+    try {
+      assert.deepEqual(groupsOf((await send(reopened.origin, { path: "/due" })).body), {
+        overdue: [13, 10, 2],
+        dueSoon: [3, 4, 1],
+      });
+    } finally {
+      await reopened.close();
+    }
+  });
+});
+
+describe("due: presentation", () => {
+  it("keeps the shared shell, labelled controls and no write form", async () => {
+    const dir = tempDir();
+    const app = await running(dir, countedClock(NOW).clock);
+    try {
+      await seedFixture(app.store);
+      const due = await send(app.origin, { path: "/due" });
+      assert.equal(due.status, 200);
+      assert.match(due.body, /<meta name="viewport" content="width=device-width, initial-scale=1">/);
+      assert.match(due.body, /<label for="owner">Owner<\/label>/);
+      assert.match(due.body, /<label for="client">Client<\/label>/);
+      assert.match(due.body, /<form method="get" action="\/due"/);
+      assert.ok(!/method="post"/.test(due.body), "the page has no write form");
+      assert.match(due.body, /<button type="submit">Apply filters<\/button>/);
+      assert.match(due.body, /\.primary-nav a\{[^}]*min-height:44px/, "the menu stays usable on a phone");
+      // Phone (390 px) and desktop (1366 px) widths share one grid: the content
+      // column can shrink to nothing and every value wraps, so the page never
+      // scrolls sideways; focus and the skip link are the shell's own.
+      assert.match(due.body, /\.content\{grid-area:content;min-width:0\}/);
+      assert.match(due.body, /\.field-value\{min-width:0;overflow-wrap:anywhere\}/);
+      assert.match(due.body, /@media \(min-width:901px\)/, "the laptop sidebar layout is kept");
+      assert.match(due.body, /a:focus-visible[^}]*outline:3px solid #0b4f9c/);
+      assert.match(due.body, /\.skip-link\{[^}]*top:-3\.5rem/);
+    } finally {
+      await app.close();
+    }
+  });
+});

@@ -309,41 +309,61 @@ const LAYOUT_STYLE = [
   "textarea{min-height:5rem}",
   "button{margin-top:1rem;padding:.6rem 1rem;font:inherit;min-height:44px;cursor:pointer;border:1px solid #0b3a73;border-radius:4px;background:#0b4f9c;color:#ffffff}",
   "[role=alert]{color:#a40000;font-weight:600}",
+  ".due-summary{font-weight:600}",
+  ".due-filter{max-width:32rem}",
+  ".due-list{list-style:none;margin:0;padding:0}",
+  ".due-row{border-top:1px solid #d0d0d0;padding:.6rem 0;min-width:0}",
+  ".group-heading h2{margin-bottom:.25rem}",
+  ".field{display:flex;flex-wrap:wrap;gap:0 .5rem;min-width:0}",
+  ".field-label{font-weight:600;color:#4a4a4a}",
+  ".field-value{min-width:0;overflow-wrap:anywhere}",
   ".archive-notice{border:1px solid #8a6d00;border-left-width:.4rem;background:#fff8e1;color:#3d2f00;padding:.5rem .75rem;margin:.75rem 0;border-radius:4px}",
   "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:16rem minmax(0,1fr);gap:0 2rem;padding:1rem 2rem}.masthead .phone-menu{display:none}.sidebar{display:block;grid-area:sidebar;padding-top:1rem}.sidebar .primary-nav ul{margin-top:0}}",
   "@media (max-width:400px){.layout{padding:0 .75rem 2rem}}",
 ].join("");
 
 /**
- * The navigation links: Home, Clients, New client, Archived and every active
- * client. Archived is always offered, so a hidden record stays discoverable
- * from any page and can be restored from there.
+ * The navigation links: Home, Due, Clients, Kanban, New client, Archived and
+ * every active client. Due sits beside Home, so the workspace's attention list
+ * is reachable from every page. Archived is always offered, so a hidden record
+ * stays discoverable from any page and can be restored from there.
  */
-function navigationItems(context: LayoutContext): string {
+function navigationItems(context: LayoutContext, title: string): string {
+  // A fixed page marks itself current by its own title, so a global page such
+  // as Due is current in both menus without inventing a client. A client entry
+  // marks itself current through the layout context as before.
   const fixed = [
-    { id: "", name: "Home", href: "/" },
-    { id: "", name: "Clients", href: "/clients" },
-    { id: "", name: "Kanban", href: "/kanban" },
-    { id: "", name: "New client", href: "/clients/new" },
-    { id: "", name: "Archived", href: "/archived" },
+    { id: "", name: "Home", href: "/", page: "" },
+    { id: "", name: "Due", href: "/due", page: "Due" },
+    { id: "", name: "Clients", href: "/clients", page: "" },
+    { id: "", name: "Kanban", href: "/kanban", page: "" },
+    { id: "", name: "New client", href: "/clients/new", page: "" },
+    { id: "", name: "Archived", href: "/archived", page: "" },
   ];
   const clients = context.clients.map((client) => ({
     id: client.id,
     name: client.name,
     href: `/clients/${encodeURIComponent(client.id)}`,
+    page: "",
   }));
   return [...fixed, ...clients]
     .map((item) => {
+      // A fixed page marks itself current only when the page is global too:
+      // the Due title alone is not enough, because a record page that happens
+      // to share the title must keep its own ancestry current.
       const current =
-        item.id !== "" && item.id === context.activeClientId ? ' aria-current="page"' : "";
+        (item.id !== "" && item.id === context.activeClientId) ||
+        (item.page !== "" && item.page === title && context.ancestry.length === 0)
+          ? ' aria-current="page"'
+          : "";
       return `<li><a href="${escapeHtml(item.href)}"${current}>${escapeHtml(item.name)}</a></li>`;
     })
     .join("");
 }
 
 /** The primary navigation list, shared by the sidebar and the phone menu. */
-function primaryNav(context: LayoutContext): string {
-  return `<nav class="primary-nav" aria-label="Primary"><ul>${navigationItems(context)}</ul></nav>`;
+function primaryNav(context: LayoutContext, title: string): string {
+  return `<nav class="primary-nav" aria-label="Primary"><ul>${navigationItems(context, title)}</ul></nav>`;
 }
 
 /**
@@ -376,7 +396,7 @@ export function renderLayoutDocument(
   title: string,
   body: string,
 ): string {
-  const nav = primaryNav(context);
+  const nav = primaryNav(context, title);
   return [
     "<!doctype html>",
     '<html lang="en">',
