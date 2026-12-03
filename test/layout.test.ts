@@ -911,15 +911,16 @@ describe("layout: presentation", () => {
       );
       assert.match(declaration(focus, "outline"), /^3px solid /, "focus is a 3 px outline");
       // The ring's colour is the `--focus` token, which both themes re-point;
-      // the dark theme repeats it as its own `outline-color` override.
-      const outlines = declarations(focus, "outline");
-      assert.equal(outlines[outlines.length - 1], "3px solid var(--focus)");
-      const darkFocus = rule(
-        style,
-        "@media (prefers-color-scheme:dark){a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible",
-      );
-      assert.equal(declaration(darkFocus, "outline-color"), "var(--focus)");
+      // the single outline rule resolves it, so no dark-only override of the
+      // outline is needed.
+      assert.equal(declaration(focus, "outline"), "3px solid var(--focus)");
       assert.equal(declaration(focus, "outline-offset"), "2px", "the focus outline is offset by 2 px");
+      assert.ok(!style.includes("outline-color:var(--focus)"), "no redundant dark outline override");
+      assert.notEqual(
+        resolvedBy("var(--focus)", new Map([...tokens.light, ...tokens.dark])),
+        resolvedBy("var(--focus)", new Map(tokens.light)),
+        "the dark theme re-points the focus token",
+      );
 
       for (const [theme, palette] of themes) {
         const at = (value: string): string => resolvedBy(value, palette);

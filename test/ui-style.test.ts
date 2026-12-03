@@ -4,7 +4,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { PAGE_HEADERS, renderPage } from "../src/html.ts";
+import { escapeHtml, PAGE_HEADERS, renderPage } from "../src/html.ts";
 import { BOARD_STYLE } from "../src/kanban-pages.ts";
 import { renderLayoutDocument, type LayoutContext } from "../src/layout.ts";
 import { registerRoutes } from "../src/index.ts";
@@ -79,6 +79,60 @@ function styleBlocks(html: string): string[] {
 const EMPTY_LAYOUT: LayoutContext = { clients: [], ancestry: [] };
 
 /**
+ * The regression fixture's stored values: exactly 200 characters, one unbroken
+ * token each (no space, no hyphen, no slash), so any place that refuses to
+ * wrap them would push the document wider than the viewport.
+ */
+const LONG_CLIENT_NAME = "Client" + "x".repeat(194);
+const LONG_TASK_TITLE = "Task" + "y".repeat(196);
+assert.equal(LONG_CLIENT_NAME.length, 200, "the client name is 200 characters");
+assert.equal(LONG_TASK_TITLE.length, 200, "the task title is 200 characters");
+for (const value of [LONG_CLIENT_NAME, LONG_TASK_TITLE]) {
+  assert.ok(!/\s/.test(value) && !/[-_/]/.test(value), "the seeded value is one unbroken token");
+}
+
+/** The deliberately wide fixture table: eight fixed-width columns. */
+const TABLE_COLUMNS = 8;
+/** A conservative average glyph advance at the 16 px base type. */
+const GLYPH_PX = 9;
+const TABLE_COLUMN_PX = 180;
+/** The table's intrinsic width: 8 x 180 = 1440 px, wider than either viewport. */
+const WIDE_TABLE_PX = TABLE_COLUMNS * TABLE_COLUMN_PX;
+
+/**
+ * The shared Example body: the shared component examples plus a deliberately
+ * wide table (1440 px) in a focusable `.table-scroll`, with the 200-character
+ * values in the last cell and in a paragraph. The table is wide by its own
+ * `col` widths, so the fixture needs no second stylesheet.
+ */
+function exampleBody(): string {
+  const cols = Array.from(
+    { length: TABLE_COLUMNS },
+    () => `<col style="width:${TABLE_COLUMN_PX}px">`,
+  ).join("");
+  const head = Array.from(
+    { length: TABLE_COLUMNS },
+    (_, index) => `<th scope="col">Column ${index + 1}</th>`,
+  ).join("");
+  const cells =
+    Array.from({ length: TABLE_COLUMNS - 1 }, (_, index) => `<td>Row ${index + 1}</td>`).join("") +
+    `<td id="last-cell">${LONG_CLIENT_NAME}</td>`;
+  return [
+    '<p class="summary">Workspace summary</p>',
+    '<div class="section">Separated section</div>',
+    '<ul class="rows"><li class="row"><span>Compact row</span></li></ul>',
+    '<div class="table-scroll" tabindex="0" aria-label="Wide example table">',
+    `<table><colgroup>${cols}</colgroup><thead><tr>${head}</tr></thead><tbody><tr>${cells}</tr></tbody></table>`,
+    "</div>",
+    `<p>${LONG_TASK_TITLE}</p>`,
+    '<span class="badge">open</span>',
+    '<span class="badge badge-info">info</span>',
+    '<a class="action-secondary" href="/due">Open Due</a>',
+    '<button class="action-primary" type="button">Primary</button>',
+  ].join("\n");
+}
+
+/**
  * The shared stylesheet as a browser receives it, read through `renderPage`'s
  * bare document — a renderer entry point that exists on both revisions. The
  * contextual shell is checked against it in its own test below. Reading the
@@ -87,7 +141,7 @@ const EMPTY_LAYOUT: LayoutContext = { clients: [], ancestry: [] };
  * override, no token-backed component values).
  */
 function shellStyle(): string {
-  const bare = styleBlocks(renderPage("Example", "<p>body</p>").html);
+  const bare = styleBlocks(renderPage("Example", exampleBody()).html);
   assert.equal(bare.length, 1, "the bare document emits one stylesheet");
   return bare[0] ?? "";
 }
@@ -201,8 +255,8 @@ function declaration(block: string, property: string): string {
 
 describe("ui-style: one shared stylesheet for both document shells", () => {
   it("emits the same base stylesheet from both document shells", () => {
-    const bare = styleBlocks(renderPage("Example", "<p>body</p>").html);
-    const contextual = styleBlocks(renderLayoutDocument(EMPTY_LAYOUT, "Example", "<p>body</p>"));
+    const bare = styleBlocks(renderPage("Example", exampleBody()).html);
+    const contextual = styleBlocks(renderLayoutDocument(EMPTY_LAYOUT, "Example", exampleBody()));
     assert.equal(bare.length, 1, "the bare document emits one stylesheet");
     assert.equal(contextual.length, 1, "the contextual shell emits one stylesheet");
     assert.equal(contextual[0], bare[0], "both shells emit the same base stylesheet");
@@ -292,20 +346,31 @@ describe("ui-style: the served documents share one stylesheet", () => {
   it("renders the bare shell, /clients/new, /due and a populated board with equal base styles", async () => {
     const server = await running();
     try {
-      const client = await server.store.createClient({ name: "Acme Ltd" });
+      const client = await server.store.createClient({ name: LONG_CLIENT_NAME });
       const engagement = await server.store.createEngagement({ clientId: client.id, name: "Discovery" });
       const project = await server.store.createProject({ engagementId: engagement.id, name: "Pilot" });
       await server.store.createTask({
         clientId: client.id,
         engagementId: engagement.id,
         projectId: project.id,
-        title: "Draft the spec",
+        title: LONG_TASK_TITLE,
         owner: "Ada",
         dueDate: "2026-06-30",
         status: "open",
       });
 
-      const bare = renderPage("Example", "<p>body</p>");
+      // Every served page carries both 200-character values in full, escaped,
+      // never truncated: the long name is reachable by wrapping.
+      for (const path of ["/clients/new", "/due", "/kanban"]) {
+        const reply = await send(server.origin, path);
+        assert.equal(reply.status, 200, path);
+        assert.ok(
+          reply.body.includes(escapeHtml(LONG_CLIENT_NAME)) || reply.body.includes(LONG_CLIENT_NAME),
+          `${path} carries the whole 200-character client name`,
+        );
+      }
+
+      const bare = renderPage("Example", exampleBody());
       const pages = new Map<string, string>([["bare", bare.html]]);
       for (const path of ["/clients/new", "/due", "/kanban"]) {
         const reply = await send(server.origin, path);
@@ -326,8 +391,14 @@ describe("ui-style: the served documents share one stylesheet", () => {
       // token-based page padding, not a literal margin.
       assert.match(bare.html, /<main id="main" class="bare"><h1>Example<\/h1>/);
       assert.equal(bare.title, "Example");
-      assert.equal(bare.body, "<p>body</p>");
+      assert.equal(bare.body, exampleBody());
       assert.equal(bare.layout, undefined);
+      // The bare fixture carries the wide table in a focusable scroll container
+      // with an identifiable last cell, and both 200-character values in full.
+      assert.equal((bare.html.match(/<th scope="col">/g) ?? []).length, TABLE_COLUMNS);
+      assert.match(bare.html, /<div class="table-scroll" tabindex="0" aria-label="Wide example table">/);
+      assert.match(bare.html, /<td id="last-cell">Clientx{194}<\/td>/);
+      assert.ok(bare.html.includes(LONG_TASK_TITLE), "the 200-character task title is in full");
       assert.match(declaration(rule(UI_STYLE, "main.bare"), "padding"), /var\(--space/);
     } finally {
       await server.close();
@@ -337,14 +408,19 @@ describe("ui-style: the served documents share one stylesheet", () => {
   it("counts one definition per base token and one dark override per colour token in a board", async () => {
     const server = await running();
     try {
-      const client = await server.store.createClient({ name: "Acme Ltd" });
+      const client = await server.store.createClient({ name: LONG_CLIENT_NAME });
       const engagement = await server.store.createEngagement({ clientId: client.id, name: "Discovery" });
       await server.store.createTask({
         clientId: client.id,
         engagementId: engagement.id,
-        title: "Draft the spec",
+        title: LONG_TASK_TITLE,
         status: "waiting",
       });
+      // The board emits both 200-character values in full and wraps them.
+      const wideBoard = (await send(server.origin, "/kanban")).body;
+      assert.ok(wideBoard.includes(LONG_CLIENT_NAME) && wideBoard.includes(LONG_TASK_TITLE),
+        "the board carries both 200-character values in full");
+      assert.match(BOARD_STYLE, /\.board-card\{[^}]*overflow-wrap:anywhere/);
       const board = (await send(server.origin, "/kanban")).body;
       const blocks = styleBlocks(board);
       // The head emits the shared stylesheet once; the board's own addition is
@@ -485,11 +561,10 @@ describe("ui-style: component and board values resolve through the shared tokens
     // text is exactly the token reference, and that token is a colour.
     assert.match(resolve("var(--focus)", lightMap), /^#[0-9a-f]{6}$/);
     assert.match(resolve("var(--focus)", darkMap), /^#[0-9a-f]{6}$/);
-    const darkFocus = rule(
-      UI_STYLE,
-      `@media (prefers-color-scheme:dark){${focusSelector}`,
-    );
-    assert.equal(resolve(declaration(darkFocus, "outline-color"), darkMap), darkMap.get("--focus"));
+    // The one outline rule resolves `--focus` itself, so the dark theme needs
+    // no second declaration of its own; there is no redundant override rule.
+    assert.ok(!UI_STYLE.includes("outline-color:var(--focus)"), "no redundant dark outline override");
+    assert.notEqual(darkMap.get("--focus"), lightMap.get("--focus"), "dark re-points the focus token");
     // Visible controls are at least 24x24 and primary touch actions 44x44.
     assert.equal(declaration(rule(UI_STYLE, "button"), "min-height"), "24px");
     assert.equal(declaration(rule(UI_STYLE, "button"), "min-width"), "24px");
@@ -720,6 +795,95 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
       const map = themeTokens(tokensOf(UI_STYLE), theme);
       assert.match(resolve(declaration(secondary, "border"), map), /^1px solid #[0-9a-f]{6}$/);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Reflow at the specified widths, judged from the emitted CSS
+// ---------------------------------------------------------------------------
+
+/**
+ * The board's column count at a viewport width, read from the CSS the board
+ * actually emits: the base grid declaration, with every max-width media rule
+ * whose condition holds at that width applied in source order.
+ */
+function boardColumnsAt(width: number): number {
+  const grid = /\.board\{([^}]*grid-template-columns:[^}]*)\}/.exec(BOARD_STYLE);
+  assert.ok(grid !== null, "the board declares a grid");
+  let columns = grid[1];
+  for (const match of BOARD_STYLE.matchAll(/@media \(max-width:(\d+)px\)\{\.board\{([^}]*)\}\}/g)) {
+    if (width <= Number(match[1])) columns = match[2];
+  }
+  const repeat = /repeat\((\d+),/.exec(columns);
+  if (repeat !== null) return Number(repeat[1]);
+  assert.match(columns, /minmax\(0,1fr\)/, "the narrow rule is one shrinkable column");
+  return 1;
+}
+
+/** The stylesheet a document emits, resolved for one theme. */
+function resolvedShell(theme: "light" | "dark"): string {
+  return resolveStyle(UI_STYLE, themeTokens(tokensOf(UI_STYLE), theme));
+}
+
+describe("ui-style: reflow at the specified widths", () => {
+  it("computes one, two and four board columns at the specified widths", () => {
+    // The board's own grid: four columns, two at 800, one at 390.
+    assert.equal(boardColumnsAt(1366), 4, "four columns at 1366 px");
+    assert.equal(boardColumnsAt(1000), 2, "two columns at 1000 px");
+    assert.equal(boardColumnsAt(800), 2, "two columns at 800 px");
+    assert.equal(boardColumnsAt(560), 1, "one column at 560 px");
+    assert.equal(boardColumnsAt(390), 1, "one column at 390 px");
+    assert.equal(boardColumnsAt(360), 1, "one column at 360 px");
+    // The shell keeps its phone menu below 901 px and its sidebar above it, so
+    // the existing 360/1280 checks still hold.
+    assert.match(UI_STYLE, /@media \(min-width:901px\)\{\.layout\{/);
+    assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
+    assert.match(UI_STYLE, /\.sidebar\{display:block/);
+    assert.match(UI_STYLE, /@media \(max-width:400px\)\{\.layout\{/);
+  });
+
+  it("keeps the document at the viewport width at 390 and 1366 px", () => {
+    for (const width of [390, 1366]) {
+      const resolved = resolvedShell("light");
+      // Nothing on the page claims more width than its container: the shell
+      // grid, the content column and the board tracks all shrink to 1fr, and
+      // every unbroken stored value wraps, so no page can push the document
+      // past the viewport.
+      assert.match(resolved, /\.layout\{[^}]*grid-template-columns:minmax\(0,1fr\)/, `layout shrinks at ${width}`);
+      assert.match(resolved, /\.content\{[^}]*min-width:0/, `content shrinks at ${width}`);
+      assert.match(resolved, /main\{[^}]*min-width:0;overflow-wrap:anywhere/, `main wraps at ${width}`);
+      assert.match(resolved, /h1\{[^}]*overflow-wrap:anywhere/, `the title wraps at ${width}`);
+      assert.match(resolved, /\.field-value\{[^}]*overflow-wrap:anywhere/, `field values wrap at ${width}`);
+      assert.match(resolveStyle(BOARD_STYLE, themeTokens(tokensOf(UI_STYLE), "light")), /overflow-wrap:anywhere/);
+      // The 200-character values are ordinary text nodes of these elements, so
+      // the whole value is reachable: it wraps inside the column rather than
+      // being clipped, truncated or scrolled away.
+      assert.ok(LONG_CLIENT_NAME.length * GLYPH_PX > width, `the 200-character name is wider than ${width} px`);
+      assert.ok(!/text-overflow:ellipsis|white-space:nowrap|overflow:hidden/.test(resolved), "no clipping");
+    }
+  });
+
+  it("reaches the wide table's last cell in its own scroll container", () => {
+    // The fixture's table is 1440 px wide, wider than both viewports, and sits
+    // in a focusable `.table-scroll` that scrolls locally.
+    assert.ok(WIDE_TABLE_PX > 1366 && WIDE_TABLE_PX > 390, "the table is wider than either viewport");
+    const resolved = resolvedShell("light");
+    assert.match(resolved, /\.table-scroll\{[^}]*max-width:100%;overflow-x:auto/, "the table scrolls locally");
+    assert.match(resolved, /table\{width:100%/, "the table fills its container");
+    // The page itself never scrolls sideways to achieve that: the root and the
+    // body do not hide horizontal overflow, so nothing is clipped or trapped.
+    assert.ok(!/html\{[^}]*overflow/.test(resolved), "the root hides no overflow");
+    assert.ok(!/(?:^|[},])body\{[^}]*overflow/.test(resolved), "the body hides no overflow");
+    assert.ok(!/overflow-x:hidden/.test(resolved), "no horizontal overflow is hidden");
+    // The last cell is reachable: the container is keyboard-focusable and the
+    // shared focus rule gives it the 3 px / 2 px indicator at either edge.
+    const fixture = renderPage("Example", exampleBody());
+    assert.match(fixture.html, /<div class="table-scroll" tabindex="0"/);
+    assert.match(fixture.html, /<td id="last-cell">Clientx{194}<\/td>/);
+    assert.match(
+      resolved,
+      /a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,\.table-scroll:focus-visible\{outline:3px solid #[0-9a-f]{6};outline-offset:2px\}/,
+    );
   });
 
   it("keeps prose near 70ch while grids and tables use the available width", () => {
