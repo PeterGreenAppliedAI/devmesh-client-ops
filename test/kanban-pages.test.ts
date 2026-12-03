@@ -1023,7 +1023,13 @@ describe("board navigation", () => {
       for (const path of ["/", "/clients", `/clients/${h.client.id}`, `/engagements/${h.engagement.id}`]) {
         const reply = await send(server.origin, { path });
         assert.equal(reply.status, 200, path);
-        assert.match(reply.body, /<li><a href="\/kanban">Kanban<\/a><\/li>/, `${path} links to Kanban`);
+        // The parser accepts its current attribute, so `/kanban` alone would
+        // carry it; none of these four original fixtures marks Kanban current.
+        assert.match(
+          reply.body,
+          /<a href="\/kanban"( aria-current="page")?>Kanban<\/a>/,
+          `${path} links to Kanban`,
+        );
       }
     } finally {
       await server.close();

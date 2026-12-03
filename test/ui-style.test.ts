@@ -569,7 +569,7 @@ describe("ui-style: component and board values resolve through the shared tokens
     assert.equal(declaration(rule(UI_STYLE, "button"), "min-height"), "24px");
     assert.equal(declaration(rule(UI_STYLE, "button"), "min-width"), "24px");
     assert.equal(declaration(rule(UI_STYLE, 'form[action="/clients/new"] button[type=submit]'), "min-height"), "44px");
-    assert.equal(declaration(rule(UI_STYLE, ".new-menu a,.primary-nav a,.client-shortcuts a"), "min-height"), "44px");
+    assert.equal(declaration(rule(UI_STYLE, ".primary-nav a"), "min-height"), "44px");
     // The outlined secondary action carries a complete border, as a button and
     // as a link, so the bare fixture's outlined link is visibly outlined.
     const secondary = rule(UI_STYLE, ".action-secondary");
@@ -865,7 +865,7 @@ describe("ui-style: reflow at the specified widths", () => {
     const phone = topLevelQuery(UI_STYLE, "(max-width:400px)");
     assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
     assert.match(UI_STYLE, /\.sidebar\{display:block/);
-    const sidebarRule = ".sidebar .primary-nav ul{margin-top:var(--space-0)}";
+    const sidebarRule = ".sidebar .primary-nav{margin-top:var(--space-0)}";
     const sidebarEnd = UI_STYLE.indexOf(sidebarRule, desktop);
     assert.ok(sidebarEnd > desktop, "the desktop query holds the sidebar rule");
     assert.ok(sidebarEnd + sidebarRule.length < phone, "the phone query follows the desktop one");

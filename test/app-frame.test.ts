@@ -14,7 +14,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { escapeHtml } from "../src/html.ts";
+import { PAGE_HEADERS, escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
 import { startServer } from "../src/server.ts";
@@ -113,7 +113,7 @@ interface Link {
   readonly current: string;
 }
 
-const LINK = /<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g;
+const LINK = /<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g;
 
 function linksOf(navBody: string): Link[] {
   return [...navBody.matchAll(LINK)].map((match) => ({
@@ -186,6 +186,26 @@ function assertShortcuts(
   }
 }
 
+/**
+ * The shared assertion for every application HTML response, successful or a
+ * correctable 400: the existing PAGE_HEADERS content-security policy, no script
+ * and no external asset, and a single main landmark with the skip link.
+ */
+function assertHtmlResponse(reply: Reply, where: string): void {
+  assert.match(String(reply.headers["content-type"]), /^text\/html; charset=utf-8/, `${where} is HTML`);
+  assert.equal(reply.headers["cache-control"], "no-store", `${where} is never cached`);
+  assert.equal(
+    reply.headers["content-security-policy"],
+    PAGE_HEADERS["Content-Security-Policy"],
+    `${where} carries the existing PAGE_HEADERS CSP`,
+  );
+  assert.ok(!reply.body.includes("<script"), `${where} loads no script`);
+  assert.ok(!/<link[\s>]/.test(reply.body), `${where} loads no external asset`);
+  assert.ok(!/\son[a-z]+\s*=/.test(reply.body), `${where} carries no inline event handler`);
+  assert.equal(reply.body.split('<main id="main">').length - 1, 1, `${where} has one main landmark`);
+  assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/, `${where} keeps the skip link`);
+}
+
 /** The one New… disclosure: its four ordinary links, in order. */
 function newLinks(body: string): Link[] {
   const disclosures = [...body.matchAll(/<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/g)];
@@ -200,12 +220,17 @@ interface Seeds {
   readonly task: { id: string };
   readonly item: { id: string };
   readonly meeting: { id: string };
-  readonly archived: { id: string };
+  readonly archived: { id: string; name: string };
 }
 
+/** The second active client's stored name: hostile characters, escaped on render. */
+const HOSTILE_CLIENT = 'Acme & "Co" <Ltd>';
+
 async function seed(store: Store): Promise<Seeds> {
-  const due = await store.createClient({ name: "Due <client>" });
-  const acme = await store.createClient({ name: "Acme" });
+  // A real client whose name is exactly the Due destination, so a Due filter and
+  // a client named Due can never be confused for one another.
+  const due = await store.createClient({ name: "Due" });
+  const acme = await store.createClient({ name: HOSTILE_CLIENT });
   const long = await store.createClient({ name: "L".repeat(120) });
   const archived = await store.createClient({ name: "Gone" });
   await store.setArchived("client", archived.id, true);
@@ -253,6 +278,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       const s = await seed(server.store);
       const home = await send(server.origin, { path: "/" });
       assert.equal(home.status, 200);
+      assertHtmlResponse(home, "home");
       assertPrimary(home.body, "/", "home");
       assert.match(home.body, /<header class="masthead app-header">/);
       assert.ok(home.body.includes(escapeHtml("DevMesh Client Operations")));
@@ -334,6 +360,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       for (const [path, current] of cases) {
         const reply = await send(server.origin, { path });
         assert.equal(reply.status, 200, path);
+        assertHtmlResponse(reply, path);
         assertPrimary(reply.body, current, path);
       }
       // A manually supplied context with no section marks nothing, whatever the
@@ -354,17 +381,31 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
     try {
       const s = await seed(server.store);
       const due = s.clients[0];
+      assert.equal(due.name, "Due", "the seeded client is named exactly Due");
       const filtered = await send(server.origin, { path: "/due?owner=Sam" });
       assert.equal(filtered.status, 200);
+      assertHtmlResponse(filtered, "/due?owner=Sam");
       assertPrimary(filtered.body, "/due", "/due?owner=Sam");
       assertShortcuts(filtered.body, s.clients.map((c) => c.id), null, "/due?owner=Sam");
+      assert.ok(!filtered.body.includes('aria-current="location"'), "a Due filter marks no client shortcut");
 
       const detail = await send(server.origin, { path: `/clients/${due.id}` });
       assert.equal(detail.status, 200);
+      assertHtmlResponse(detail, "the client named Due");
       assertPrimary(detail.body, "/clients", "the client named Due");
       assertShortcuts(detail.body, s.clients.map((c) => c.id), due.id, "the client named Due");
-      assert.ok(detail.body.includes(escapeHtml(due.name)));
-      assert.ok(!detail.body.includes("Due <client>"));
+      // The exact active-client href/name pairs are in stored order, and the
+      // second active client's hostile name is escaped in each presentation.
+      for (const nav of shortcutNavs(detail.body)) {
+        assert.deepEqual(
+          nav.map((link) => [link.label, link.href]),
+          s.clients.map((client) => [client.name === HOSTILE_CLIENT ? HOSTILE_CLIENT : client.name, `/clients/${client.id}`]),
+          "the shortcuts carry the stored names and encoded hrefs in order",
+        );
+      }
+      assert.ok(detail.body.includes(escapeHtml(HOSTILE_CLIENT)), "the hostile client name is escaped");
+      assert.ok(!detail.body.includes(HOSTILE_CLIENT), "the hostile client name never appears raw");
+      assert.ok(detail.body.includes(">Due</a>"), "the client named Due renders as an ordinary label");
     } finally {
       await server.close();
     }
@@ -384,14 +425,39 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
         assert.equal(reply.status, 200, path);
         assertPrimary(reply.body, "/kanban", path);
       }
+      // Submit the board's own rendered move form with an invalid status: the
+      // scope and identity fields are the ones the page emitted, so the refusal
+      // keeps the stored task's ancestry.
+      const board = await send(server.origin, { path: `/clients/${s.clients[1].id}/kanban` });
+      assert.equal(board.status, 200);
+      const rendered = /<form class="move-form" method="post" action="([^"]*)">([\s\S]*?)<\/form>/.exec(board.body);
+      assert.ok(rendered !== null, "the board renders a move form");
+      const moveForm: Record<string, string> = {};
+      for (const [, name, value] of rendered[2].matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)">/g)) {
+        moveForm[unescapeHtml(name)] = unescapeHtml(value);
+      }
+      moveForm.status = "not_a_status";
       const refused = await send(server.origin, {
         method: "POST",
-        path: `/tasks/${s.task.id}/move`,
-        form: { status: "not_a_status", scopeKind: "client", scopeId: s.clients[1].id },
+        path: unescapeHtml(rendered[1]),
+        form: moveForm,
       });
       assert.equal(refused.status, 400);
+      assertHtmlResponse(refused, "a refused move");
       assertPrimary(refused.body, "/kanban", "a refused move");
+      // The breadcrumb is the stored task's own chain, in hierarchy order.
+      const location = /<header class="location">([\s\S]*?)<\/header>/.exec(refused.body)?.[1] ?? "";
+      assert.deepEqual(
+        [...location.matchAll(/<li><a href="([^"]*)">/g)].map((match) => unescapeHtml(match[1])),
+        [
+          `/clients/${s.clients[1].id}`,
+          `/engagements/${s.engagement.id}`,
+          `/projects/${s.project.id}`,
+        ],
+        "the refused move keeps the stored client, engagement and project links in order",
+      );
       assert.ok(refused.body.includes("not_a_status"), "the correction retains the submitted status");
+      assert.equal(server.store.snapshot().tasks.find((task) => task.id === s.task.id)?.status, "open", "no move was saved");
     } finally {
       await server.close();
     }
@@ -418,6 +484,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
         },
       });
       assert.equal(refused.status, 400);
+      assertHtmlResponse(refused, "a refused scoped item");
       assertPrimary(refused.body, "/items", "a refused scoped item");
       const activeIds = server.store
         .snapshot()
@@ -441,6 +508,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
         form: { clientId: s.clients[1].id, name: "  ", objectives: "", status: "active" },
       });
       assert.equal(engagementRefused.status, 400);
+      assertHtmlResponse(engagementRefused, "a refused engagement create");
       assertPrimary(engagementRefused.body, "/clients", "a refused engagement create");
       assert.ok(engagementRefused.body.includes(s.clients[1].id), "the validated parent stays");
     } finally {
@@ -473,6 +541,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       }
       const first = await send(server.origin, { path: base });
       assert.equal(first.status, 200);
+      assertHtmlResponse(first, "the first passage page");
       assertPrimary(first.body, "/meetings", "the first passage page");
       const laterHref = /rel="next" href="([^"]*)"/.exec(first.body)?.[1];
       assert.ok(laterHref !== undefined, "the first page links a later page");
@@ -484,18 +553,33 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
     }
   });
 
+  it("leaves an archived client without a shortcut even on its own detail page", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const detail = await send(server.origin, { path: `/clients/${s.archived.id}` });
+      assert.equal(detail.status, 200, "the archived client's detail page is still usable");
+      assertHtmlResponse(detail, "an archived client's detail page");
+      assertPrimary(detail.body, "/clients", "an archived client's detail page");
+      // The archived client is absent from both presentations and is never the
+      // current shortcut; the active clients keep their stored order.
+      assertShortcuts(detail.body, s.clients.map((client) => client.id), null, "an archived client's detail page");
+      for (const nav of detail.body.matchAll(/<nav class="client-shortcuts"[\s\S]*?<\/nav>/g)) {
+        assert.ok(!nav[0].includes(`href="/clients/${s.archived.id}"`), "the archived client keeps no shortcut");
+      }
+      assert.ok(detail.body.includes(escapeHtml("Gone")), "the page itself still names the client");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("keeps the shared headers and escapes hostile titles and names", async () => {
     const server = await running();
     try {
       const hostile = await server.store.createClient({ name: '<script>"x"</script>' });
       const reply = await send(server.origin, { path: "/" });
       assert.equal(reply.status, 200);
-      assert.equal(
-        reply.headers["content-security-policy"],
-        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-      );
-      assert.ok(!reply.body.includes("<script"));
-      assert.ok(!reply.body.includes("<link"));
+      assertHtmlResponse(reply, "a hostile workspace");
       assert.ok(reply.body.includes(escapeHtml(hostile.name)));
       assert.ok(!reply.body.includes(hostile.name), "the hostile name is escaped wherever it appears");
       assert.equal(reply.body.split('<main id="main">').length - 1, 1);

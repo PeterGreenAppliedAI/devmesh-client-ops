@@ -218,7 +218,7 @@ function ancestryOf(body: string): { href: string; label: string }[] {
 function navLinks(body: string): { href: string; label: string; current: boolean }[] {
   const nav = /<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/.exec(body);
   assert.ok(nav !== null, "page has the primary navigation");
-  return [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((match) => ({
+  return [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     label: unescapeHtml(match[3]),
     current: match[2].includes('aria-current="page"'),
@@ -229,10 +229,20 @@ function navLinks(body: string): { href: string; label: string; current: boolean
 function shortcutLinks(body: string): { href: string; label: string; current: boolean }[] {
   const nav = /<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/.exec(body);
   assert.ok(nav !== null, "page has the client shortcuts");
-  return [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((match) => ({
+  return [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     label: unescapeHtml(match[3]),
     current: match[2].includes('aria-current="location"'),
+  }));
+}
+
+/** The one New… disclosure's four ordinary creation links, in order. */
+function newMenuLinks(body: string): { href: string; label: string }[] {
+  const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
+  assert.ok(disclosure !== null, "the header carries the New… disclosure");
+  return [...disclosure[1].matchAll(/<a href="([^"]*)">([^<]*)<\/a>/g)].map((match) => ({
+    href: unescapeHtml(match[1]),
+    label: unescapeHtml(match[2]),
   }));
 }
 
@@ -580,17 +590,41 @@ describe("layout: every application page is wrapped in the shared shell", () => 
           entry.chain,
           `${entry.path} ancestry`,
         );
-        // The record's family is the one current primary destination, and the
-        // record's own client is the one current shortcut.
+        // Each fixture's exact ordered destinations, its one current section,
+        // its exact shortcut set and its one current client shortcut.
         const links = navLinks(reply.body);
+        assert.deepEqual(
+          links.map((link) => [link.label, link.href]),
+          PRIMARY_PAIRS.map((pair) => [...pair]),
+          `${entry.path} carries the nine fixed destinations in order`,
+        );
         assert.deepEqual(
           links.filter((link) => link.current).map((link) => link.href),
           [entry.section],
           `${entry.path} marks its own section current`,
         );
         const shortcuts = shortcutLinks(reply.body);
-        assert.equal(shortcuts.filter((link) => link.current).length, 1, `${entry.path} marks one active client`);
-        assert.equal(shortcuts.find((link) => link.current)?.href, `/clients/${r.client.id}`);
+        assert.deepEqual(
+          shortcuts.map((link) => link.href),
+          [`/clients/${r.client.id}`, `/clients/${r.other.id}`],
+          `${entry.path} lists the active clients in stored order`,
+        );
+        assert.deepEqual(
+          shortcuts.filter((link) => link.current).map((link) => link.href),
+          [`/clients/${r.client.id}`],
+          `${entry.path} marks exactly one active client`,
+        );
+        // New client sits first in the header's one New… disclosure.
+        assert.deepEqual(
+          newMenuLinks(reply.body).map((link) => [link.label, link.href]),
+          [
+            ["Client", "/clients/new"],
+            ["Task", "/new/task"],
+            ["Work item", "/new/work-item"],
+            ["Meeting", "/new/meeting"],
+          ],
+          `${entry.path} offers the four New… links in order`,
+        );
       }
       // Stored hostile names are escaped everywhere they are shown.
       const clientPage = await send(server.origin, { path: `/clients/${r.client.id}` });
@@ -934,7 +968,7 @@ describe("layout: presentation", () => {
       assert.ok(style.includes("@media (max-width:400px)"));
       // Long unbroken stored names wrap instead of overflowing the sidebar or
       // the viewport into the content and its actions.
-      assert.match(rule(style, ".new-menu a,.primary-nav a,.client-shortcuts a"), /overflow-wrap:anywhere/);
+      assert.match(rule(style, ".primary-nav a"), /overflow-wrap:anywhere/);
       assert.match(rule(style, ".breadcrumb li"), /overflow-wrap:anywhere/);
       assert.match(rule(style, "main"), /overflow-wrap:anywhere/);
       assert.match(rule(style, ".content"), /min-width:0/);

@@ -157,13 +157,49 @@ function allNavs(body: string): { href: string; label: string; current: boolean 
   const navs = [...body.matchAll(/<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/g)];
   assert.ok(navs.length >= 2, "both the phone menu and the sidebar carry navigation");
   return navs.map((nav) =>
-    [...nav[1].matchAll(/<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g)].map((m) => ({
+    [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((m) => ({
       href: unescapeHtml(m[1]),
       label: unescapeHtml(m[3]),
       current: m[2].includes('aria-current="page"'),
     })),
   );
 }
+
+/** Every Client shortcuts presentation, each as its links in order. */
+function allShortcuts(body: string): { href: string; label: string; current: boolean }[][] {
+  const navs = [...body.matchAll(/<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/g)];
+  assert.ok(navs.length >= 2, "both presentations carry the client shortcuts");
+  return navs.map((nav) =>
+    [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((m) => ({
+      href: unescapeHtml(m[1]),
+      label: unescapeHtml(m[3]),
+      current: m[2].includes('aria-current="location"'),
+    })),
+  );
+}
+
+/** The one New… disclosure's four creation links, in order. */
+function newLinks(body: string): { href: string; label: string }[] {
+  const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
+  assert.ok(disclosure !== null, "the header carries the New… disclosure");
+  return [...disclosure[1].matchAll(/<a href="([^"]*)">([^<]*)<\/a>/g)].map((m) => ({
+    href: unescapeHtml(m[1]),
+    label: unescapeHtml(m[2]),
+  }));
+}
+
+/** The nine fixed primary destinations, in order, as name/href pairs. */
+const PRIMARY_PAIRS = [
+  ["Home", "/"],
+  ["Search", "/search"],
+  ["Due", "/due"],
+  ["Clients", "/clients"],
+  ["Tasks", "/tasks"],
+  ["Work items", "/items"],
+  ["Meetings", "/meetings"],
+  ["Kanban", "/kanban"],
+  ["Archived", "/archived"],
+] as const;
 
 /** The visible labels a rendered filter select offers, in order. */
 function optionLabels(document: string, name: string): string[] {
@@ -432,13 +468,47 @@ describe("due: navigation and dashboard counts", () => {
     const app = await running(dir, countedClock(NOW).clock);
     try {
       await seedFixture(app.store);
-      for (const path of ["/", "/health", "/tasks/task-1", "/due?owner=Sam&client=client-1"]) {
-        const reply = await send(app.origin, { path });
-        assert.equal(reply.status, 200, path);
+      // The original navigation fixtures, each with its expected section, its
+      // exact shortcut set and the one client shortcut that is current.
+      const activeClients = ["client-1", "client-2"];
+      const fixtures: Array<{ path: string; section: string | null; currentShortcut: string | null }> = [
+        { path: "/", section: "/", currentShortcut: null },
+        { path: "/health", section: null, currentShortcut: null },
+        { path: "/tasks/task-1", section: "/tasks", currentShortcut: "client-1" },
+        { path: "/due?owner=Sam&client=client-1", section: "/due", currentShortcut: null },
+      ];
+      for (const fixture of fixtures) {
+        const reply = await send(app.origin, { path: fixture.path });
+        assert.equal(reply.status, 200, fixture.path);
         for (const nav of allNavs(reply.body)) {
-          assert.ok(
-            nav.some((entry) => entry.href === "/due" && entry.label === "Due"),
-            `${path} offers Due in every primary navigation`,
+          assert.deepEqual(
+            nav.map((entry) => [entry.label, entry.href]),
+            PRIMARY_PAIRS.map((pair) => [...pair]),
+            `${fixture.path} carries the nine fixed destinations in order`,
+          );
+          assert.deepEqual(
+            nav.filter((entry) => entry.current).map((entry) => entry.href),
+            fixture.section === null ? [] : [fixture.section],
+            `${fixture.path} marks only its own section current`,
+          );
+        }
+        // New client is reachable from the header, first in the New… links.
+        assert.deepEqual(newLinks(reply.body), [
+          { label: "Client", href: "/clients/new" },
+          { label: "Task", href: "/new/task" },
+          { label: "Work item", href: "/new/work-item" },
+          { label: "Meeting", href: "/new/meeting" },
+        ], `${fixture.path} offers the four New… links in order`);
+        for (const shortcuts of allShortcuts(reply.body)) {
+          assert.deepEqual(
+            shortcuts.map((entry) => entry.href),
+            activeClients.map((id) => `/clients/${id}`),
+            `${fixture.path} lists the active clients in stored order`,
+          );
+          assert.deepEqual(
+            shortcuts.filter((entry) => entry.current).map((entry) => entry.href),
+            fixture.currentShortcut === null ? [] : [`/clients/${fixture.currentShortcut}`],
+            `${fixture.path} marks exactly its own client shortcut`,
           );
         }
       }

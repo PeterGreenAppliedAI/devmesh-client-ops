@@ -24,6 +24,7 @@
  * forbids scripts).
  */
 import { isEffectivelyArchived } from "./archive.ts";
+import { createStartHref } from "./create-start-pages.ts";
 import { escapeHtml } from "./html.ts";
 import type { Snapshot } from "./store.ts";
 import { UI_STYLE } from "./ui-style.ts";
@@ -60,12 +61,16 @@ export const PRIMARY_LINKS = [
 /** The canonical href of one primary destination; the section identifier. */
 export type LayoutSection = (typeof PRIMARY_LINKS)[number]["href"];
 
-/** The product header's one New… disclosure: four ordinary creation links. */
-export const NEW_LINKS = [
+/**
+ * The product header's one New… disclosure: four ordinary creation links.
+ * Each work destination is the repository's own `createStartHref` result, so
+ * the frame never repeats a URL the chooser routes already build.
+ */
+const NEW_LINKS = [
   { name: "Client", href: "/clients/new" },
-  { name: "Task", href: "/new/task" },
-  { name: "Work item", href: "/new/work-item" },
-  { name: "Meeting", href: "/new/meeting" },
+  { name: "Task", href: createStartHref("task") },
+  { name: "Work item", href: createStartHref("work-item") },
+  { name: "Meeting", href: createStartHref("meeting") },
 ] as const;
 
 /** The product name the header bar carries. */
@@ -129,48 +134,53 @@ function decodeId(rawId: string): string | null {
  * edit, archive and create paths are Clients. Health and an unknown path have
  * no primary current link.
  */
-function sectionFor(pathname: string): LayoutSection | undefined {
+function sectionFor(pathname: string, segments: readonly string[]): LayoutSection | undefined {
+  // One exact global destination, matched against the same query-free path.
   const exact = PRIMARY_LINKS.find((link) => link.href === pathname);
   if (exact !== undefined) return exact.href;
   const newDestination = NEW_DESTINATIONS[pathname];
   if (newDestination !== undefined) return newDestination;
-  // `/archived` is the one exact destination that is not a link href.
-  if (pathname === "/archived") return "/archived";
 
-  const segments = pathname.split("/").filter((segment) => segment !== "");
-  const [family, second, third] = segments;
+  // Every remaining shape is recognized from the segments already computed.
+  const [family, second, third, fourth, fifth] = segments;
+  const depth = segments.length;
   if (family === undefined) return "/";
-  if (family === "health") return undefined;
 
-  // A board for a recorded scope and the one movement endpoint are Kanban.
-  if (family === "tasks" && second !== undefined && third === "move") return "/kanban";
-  if (
-    (family === "clients" || family === "engagements" || family === "projects") &&
-    second !== undefined &&
-    third === "kanban"
-  ) {
-    return "/kanban";
+  if (family === "tasks") {
+    // The movement endpoint, and nothing else that is not a task record.
+    if (depth === 3 && third === "move") return "/kanban";
+    if (depth === 1) return "/tasks";
+    if (depth === 2 || (depth === 3 && third === "edit")) return "/tasks";
+    return undefined;
   }
-  // A scoped new-child form belongs to the child it creates.
-  if (
-    (family === "engagements" || family === "projects") &&
-    second !== undefined &&
-    third !== undefined &&
-    segments.length === 4 &&
-    segments[3] === "new" &&
-    (third === "tasks" || third === "items" || third === "meetings")
-  ) {
-    return FAMILY_SECTION[third] ?? undefined;
+  if (family === "items") {
+    if (depth === 1) return "/items";
+    if (depth === 2 || (depth === 3 && third === "edit")) return "/items";
+    return undefined;
   }
-  // A transcript import form is a meeting-creating or meeting-attaching screen.
-  if (segments[2] === "transcripts" && (segments[3] === "import" || family === "meetings")) {
+  if (family === "meetings") {
+    if (depth === 1) return "/meetings";
+    // A meeting record, a transcript import, a source view and every deeper
+    // passage page all belong to Meetings.
     return "/meetings";
   }
-  // A transcript source view or passage page belongs to its meeting.
-  if (family === "meetings") return "/meetings";
-
-  const fallback = FAMILY_SECTION[family];
-  return fallback;
+  if (family === "clients" || family === "engagements" || family === "projects") {
+    if (depth === 1 || depth === 2) return "/clients";
+    if (depth === 3 && third === "kanban") return "/kanban";
+    if (depth === 3 && third === "edit") return "/clients";
+    // A scoped child-create form belongs to the child it creates.
+    if (
+      depth === 4 &&
+      fourth === "new" &&
+      (third === "tasks" || third === "items" || third === "meetings")
+    ) {
+      return FAMILY_SECTION[third];
+    }
+    // An import form creates or attaches a meeting.
+    if (depth === 4 && third === "transcripts" && fourth === "import") return "/meetings";
+    return undefined;
+  }
+  return undefined;
 }
 
 /** The active clients, in stored order, for the shortcut navigation. */
@@ -311,6 +321,30 @@ function ancestryFor(
 }
 
 /**
+ * The layout context for one meeting record, resolved by id rather than decoded
+ * from the path. The meeting reader's own URLs carry ids in the segment codec,
+ * so a path cannot name the record; the route resolves the meeting with
+ * `resolveSourceTarget` and hands its stored id here, and the same snapshot
+ * chain every other meeting page uses supplies the ancestry. The section and
+ * the active clients still come from the accepted path.
+ */
+export function layoutContextForMeeting(
+  meetingId: string,
+  path: string,
+  snapshot: Snapshot,
+): LayoutContext {
+  const base = layoutContextFor(path, snapshot);
+  const ancestry = recordChain(snapshot, "meetings", meetingId);
+  if (ancestry.length === 0) return base;
+  return {
+    clients: base.clients,
+    activeClientId: ancestry[0].id,
+    ancestry,
+    ...(base.section === undefined ? {} : { section: base.section }),
+  };
+}
+
+/**
  * Build the layout context for an accepted route path from the full snapshot.
  * The navigation always lists exactly the active clients; a record page marks
  * its client as current. Nothing is invented: a path that names no stored
@@ -322,7 +356,7 @@ export function layoutContextFor(path: string, snapshot: Snapshot): LayoutContex
   const segments = pathname.split("/").filter((segment) => segment !== "");
   const ancestry = ancestryFor(segments, snapshot);
   const activeClientId = ancestry.length > 0 ? ancestry[0].id : undefined;
-  const section = sectionFor(pathname);
+  const section = sectionFor(pathname, segments);
   return {
     clients: navigationClients(snapshot),
     ...(activeClientId === undefined ? {} : { activeClientId }),
@@ -398,9 +432,9 @@ export function layoutContextForFormError(
 function primaryNav(context: LayoutContext): string {
   const items = PRIMARY_LINKS.map((link) => {
     const current = link.href === context.section ? ' aria-current="page"' : "";
-    return `<li><a href="${escapeHtml(link.href)}"${current}>${escapeHtml(link.name)}</a></li>`;
+    return `<a href="${escapeHtml(link.href)}"${current}>${escapeHtml(link.name)}</a>`;
   }).join("");
-  return `<nav class="primary-nav" aria-label="Primary"><ul>${items}</ul></nav>`;
+  return `<nav class="primary-nav" aria-label="Primary">${items}</nav>`;
 }
 
 /**
@@ -410,13 +444,16 @@ function primaryNav(context: LayoutContext): string {
  * client is absent even on its own detail page.
  */
 function clientShortcuts(context: LayoutContext): string {
+  // Block anchors sit directly in the named navigation: no list wrapper, so the
+  // per-client markup that the shared layout repeats in both presentations
+  // stays as small as the row it draws.
   const items = context.clients
     .map((client) => {
       const current = client.id === context.activeClientId ? ' aria-current="location"' : "";
-      return `<li><a href="/clients/${encodeURIComponent(client.id)}"${current}>${escapeHtml(client.name)}</a></li>`;
+      return `<a href="/clients/${encodeURIComponent(client.id)}"${current}>${escapeHtml(client.name)}</a>`;
     })
     .join("");
-  return `<nav class="client-shortcuts" aria-label="Client shortcuts"><ul>${items}</ul></nav>`;
+  return `<nav class="client-shortcuts" aria-label="Client shortcuts">${items}</nav>`;
 }
 
 /** The header's one New… disclosure: four ordinary creation links, no form. */

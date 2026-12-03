@@ -59,9 +59,12 @@ export const UI_STYLE = [
   ".phone-menu>summary,.new-menu>summary{display:block;font-weight:var(--weight-semibold);font-size:var(--size-base);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:4px;background:var(--surface);color:var(--text);min-width:44px;min-height:44px}",
   ".phone-menu>summary{background:var(--surface-muted)}",
   ".phone-menu[open],.new-menu[open]{display:block;flex-basis:100%;min-width:0}",
-  ".new-menu>ul,.primary-nav ul,.client-shortcuts ul{list-style:none;margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-0);min-width:0}",
-  ".new-menu li,.primary-nav li,.client-shortcuts li{margin:var(--space-1) var(--space-0);min-width:0}",
-  ".new-menu a,.primary-nav a,.client-shortcuts a{display:block;padding:var(--space-2);border-radius:4px;min-height:44px;min-width:44px;overflow-wrap:anywhere}",
+  ".new-menu>ul{list-style:none;margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-0);min-width:0}",
+  // The two named navigations hold block anchors directly, so the client
+  // shortcut markup is emitted once per presentation without a list wrapper.
+  ".primary-nav,.client-shortcuts{display:block;min-width:0;margin-top:var(--space-2)}",
+  ".new-menu li{margin:var(--space-1) var(--space-0);min-width:0}",
+  ".new-menu a,.client-shortcuts a,.primary-nav a{display:block;padding:var(--space-2);border-radius:4px;min-height:44px;min-width:44px;overflow-wrap:anywhere}",
   ".primary-nav a[aria-current=page]{background:var(--accent);font-weight:var(--weight-bold);color:var(--on-accent)}",
   ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited{color:var(--on-accent)}",
   ".client-shortcuts a[aria-current=location]{font-weight:var(--weight-bold);border-left:3px solid var(--accent);padding-left:var(--space-2)}",
@@ -137,7 +140,7 @@ export const UI_STYLE = [
   '.badge[data-tone="neutral"]{background:var(--surface-muted);color:var(--text);border-color:var(--border)}',
   ".grid{display:grid;gap:var(--space-4);grid-template-columns:minmax(0,1fr)}",
   ".grid>*{min-width:0}",
-  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:16rem minmax(0,1fr);gap:var(--space-0) var(--space-8);padding:var(--space-4) var(--space-8)}.masthead .phone-menu{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:block;grid-area:sidebar;padding-top:var(--space-4)}.sidebar .primary-nav ul{margin-top:var(--space-0)}}",
+  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:16rem minmax(0,1fr);gap:var(--space-0) var(--space-8);padding:var(--space-4) var(--space-8)}.masthead .phone-menu{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:block;grid-area:sidebar;padding-top:var(--space-4)}.sidebar .primary-nav{margin-top:var(--space-0)}}",
   // Top level, after the desktop block closes: a rule nested inside the
   // desktop query would never apply on a phone.
   // The dark theme re-points `--focus`, so the shared outline rule already
