@@ -444,12 +444,19 @@ describe("due: navigation and dashboard counts", () => {
       }
       const filtered = await send(app.origin, { path: "/due?owner=Sam&client=client-1" });
       for (const nav of allNavs(filtered.body)) {
-        assert.ok(nav.some((entry) => entry.href === "/due" && entry.current), "Due is current");
-        assert.ok(!nav.some((entry) => entry.href.startsWith("/clients/") && entry.current), "no current client");
+        assert.deepEqual(
+          nav.filter((entry) => entry.current).map((entry) => entry.href),
+          ["/due"],
+          "Due alone is current",
+        );
       }
+      assert.ok(
+        !filtered.body.includes('aria-current="location"'),
+        "a Due filter over a client still marks no client shortcut",
+      );
 
       // The Due title alone is not enough: a record page carrying that title
-      // keeps its own ancestry current, because it is not the global page.
+      // keeps its own section current, because the section comes from the path.
       const snapshot = app.store.snapshot();
       const clientId = snapshot.clients[0].id;
       const record = renderLayoutDocument(
@@ -459,8 +466,9 @@ describe("due: navigation and dashboard counts", () => {
       );
       for (const nav of allNavs(record)) {
         assert.equal(nav.find((entry) => entry.href === "/due")?.current, false, "Due is not current on a record page");
-        assert.ok(nav.some((entry) => entry.href === `/clients/${clientId}` && entry.current), "the record's client is current");
+        assert.equal(nav.find((entry) => entry.href === "/clients")?.current, true, "Clients is current on a client record page");
       }
+      assert.match(record, /aria-current="location">/);
       const global = renderLayoutDocument(layoutContextFor("/due", snapshot), "Due", "<p>global</p>");
       for (const nav of allNavs(global)) {
         assert.equal(nav.find((entry) => entry.href === "/due")?.current, true, "Due is current on the global page");
@@ -834,7 +842,11 @@ describe("due: presentation", () => {
       assert.match(due.body, /<form method="get" action="\/due"/);
       assert.ok(!/method="post"/.test(due.body), "the page has no write form");
       assert.match(due.body, /<button type="submit">Apply filters<\/button>/);
-      assert.match(due.body, /\.primary-nav a\{[^}]*min-height:44px/, "the menu stays usable on a phone");
+      assert.match(
+        due.body,
+        /\.primary-nav a[^{]*\{[^}]*min-height:44px/,
+        "the menu stays usable on a phone",
+      );
       // Phone (390 px) and desktop (1366 px) widths share one grid: the content
       // column can shrink to nothing and every value wraps, so the page never
       // scrolls sideways; focus and the skip link are the shell's own.

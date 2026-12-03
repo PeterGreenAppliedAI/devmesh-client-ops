@@ -1,30 +1,34 @@
 /**
- * The shared application shell: navigation, a skip link, a location header
- * and one main landmark around every application HTML page.
+ * The shared application shell: the product header with its New… disclosure,
+ * the primary navigation, the active-client shortcuts, a skip link, a location
+ * header and one main landmark around every application HTML page.
  *
  * The shell is built from explicit layout context, not from mutable global
- * state. The context is derived once per response from the accepted route
- * (its path) and the full authoritative snapshot the store returned for that
+ * state. The context is derived once per response from the accepted route (its
+ * path) and the full authoritative snapshot the store returned for that
  * response, so it is a read-only view of records that already exist. A global
  * page carries no ancestry; a record page carries only the ancestry the
  * snapshot actually knows (client > engagement > project), never a guessed
  * parent.
  *
- * Navigation lists the active (not effectively archived) clients, marks the
- * client of the current page, and always offers Home, Clients, Kanban, New
- * client and Archived. Kanban is global, so every application page links to
- * the whole-workspace board, and a board page for a recorded scope carries the
- * same known ancestry as that record's detail page.
- * The laptop sidebar is persistent; the phone top menu is a native `details`
- * control, so it opens and closes from the keyboard with no script (the
- * document's content security policy forbids scripts).
+ * Which primary destination is current is a property of the request path
+ * alone: every primary link's canonical href is the section identifier, so the
+ * active destination is derived from the query-free pathname and never from a
+ * user-set page title. The active client shortcut, by contrast, is a property
+ * of the snapshot: the first record of the known ancestry names the client,
+ * and only clients that exist and are not effectively archived are listed.
+ *
+ * The laptop sidebar is persistent; the phone header carries a native `details`
+ * Menu control and a native `details` New… disclosure, so both open and close
+ * from the keyboard with no script (the document's content security policy
+ * forbids scripts).
  */
 import { isEffectivelyArchived } from "./archive.ts";
 import { escapeHtml } from "./html.ts";
 import type { Snapshot } from "./store.ts";
 import { UI_STYLE } from "./ui-style.ts";
 
-/** One client in the navigation: its id and its escaped-by-render name. */
+/** One client shortcut: its id and its escaped-by-render name. */
 export interface LayoutClient {
   readonly id: string;
   readonly name: string;
@@ -38,14 +42,46 @@ export interface LayoutAncestryLink {
 }
 
 /**
- * The explicit layout context for one response: the active clients for
- * navigation, the client of the current page (if any) and the known ancestry
- * from the client down to the nearest stored record.
+ * The ordered primary destinations of the application frame: one table shared
+ * by the two navigation presentations, the section type and its tests.
+ */
+export const PRIMARY_LINKS = [
+  { name: "Home", href: "/" },
+  { name: "Search", href: "/search" },
+  { name: "Due", href: "/due" },
+  { name: "Clients", href: "/clients" },
+  { name: "Tasks", href: "/tasks" },
+  { name: "Work items", href: "/items" },
+  { name: "Meetings", href: "/meetings" },
+  { name: "Kanban", href: "/kanban" },
+  { name: "Archived", href: "/archived" },
+] as const;
+
+/** The canonical href of one primary destination; the section identifier. */
+export type LayoutSection = (typeof PRIMARY_LINKS)[number]["href"];
+
+/** The product header's one New… disclosure: four ordinary creation links. */
+export const NEW_LINKS = [
+  { name: "Client", href: "/clients/new" },
+  { name: "Task", href: "/new/task" },
+  { name: "Work item", href: "/new/work-item" },
+  { name: "Meeting", href: "/new/meeting" },
+] as const;
+
+/** The product name the header bar carries. */
+export const PRODUCT_NAME = "DevMesh Client Operations";
+
+/**
+ * The explicit layout context for one response: the active clients for the
+ * shortcut navigation, the client of the current page (if any), the known
+ * ancestry from the client down to the nearest stored record and the primary
+ * destination the accepted path belongs to (absent when it belongs to none).
  */
 export interface LayoutContext {
   readonly clients: readonly LayoutClient[];
   readonly activeClientId?: string;
   readonly ancestry: readonly LayoutAncestryLink[];
+  readonly section?: LayoutSection;
 }
 
 /** A record that can name an ancestor chain. */
@@ -56,6 +92,23 @@ interface LinkedRecord {
   readonly projectId?: string;
 }
 
+/** The primary destination each record family belongs to. */
+const FAMILY_SECTION: Readonly<Record<string, LayoutSection>> = {
+  clients: "/clients",
+  engagements: "/clients",
+  projects: "/clients",
+  tasks: "/tasks",
+  items: "/items",
+  meetings: "/meetings",
+};
+
+/** The fixed collection Add destinations, and the family each creates in. */
+const NEW_DESTINATIONS: Readonly<Record<string, LayoutSection>> = {
+  "/new/task": "/tasks",
+  "/new/work-item": "/items",
+  "/new/meeting": "/meetings",
+};
+
 /** Decode a path id; a malformed escape names no record. */
 function decodeId(rawId: string): string | null {
   try {
@@ -65,7 +118,62 @@ function decodeId(rawId: string): string | null {
   }
 }
 
-/** The active clients, in stored order, for the navigation. */
+/**
+ * The primary destination an accepted path belongs to, or none.
+ *
+ * Exact global destinations are classified first, so `/clients` is Clients and
+ * never a record family fallback. Scoped board paths and the movement endpoint
+ * are Kanban, engagement/project child creation paths belong to the child being
+ * created, engagement/project/meeting transcript import paths and every deeper
+ * meeting transcript page are Meetings, and the remaining hierarchy detail,
+ * edit, archive and create paths are Clients. Health and an unknown path have
+ * no primary current link.
+ */
+function sectionFor(pathname: string): LayoutSection | undefined {
+  const exact = PRIMARY_LINKS.find((link) => link.href === pathname);
+  if (exact !== undefined) return exact.href;
+  const newDestination = NEW_DESTINATIONS[pathname];
+  if (newDestination !== undefined) return newDestination;
+  // `/archived` is the one exact destination that is not a link href.
+  if (pathname === "/archived") return "/archived";
+
+  const segments = pathname.split("/").filter((segment) => segment !== "");
+  const [family, second, third] = segments;
+  if (family === undefined) return "/";
+  if (family === "health") return undefined;
+
+  // A board for a recorded scope and the one movement endpoint are Kanban.
+  if (family === "tasks" && second !== undefined && third === "move") return "/kanban";
+  if (
+    (family === "clients" || family === "engagements" || family === "projects") &&
+    second !== undefined &&
+    third === "kanban"
+  ) {
+    return "/kanban";
+  }
+  // A scoped new-child form belongs to the child it creates.
+  if (
+    (family === "engagements" || family === "projects") &&
+    second !== undefined &&
+    third !== undefined &&
+    segments.length === 4 &&
+    segments[3] === "new" &&
+    (third === "tasks" || third === "items" || third === "meetings")
+  ) {
+    return FAMILY_SECTION[third] ?? undefined;
+  }
+  // A transcript import form is a meeting-creating or meeting-attaching screen.
+  if (segments[2] === "transcripts" && (segments[3] === "import" || family === "meetings")) {
+    return "/meetings";
+  }
+  // A transcript source view or passage page belongs to its meeting.
+  if (family === "meetings") return "/meetings";
+
+  const fallback = FAMILY_SECTION[family];
+  return fallback;
+}
+
+/** The active clients, in stored order, for the shortcut navigation. */
 function navigationClients(snapshot: Snapshot): readonly LayoutClient[] {
   return snapshot.clients
     .filter((client) => !isEffectivelyArchived(snapshot, client))
@@ -206,17 +314,20 @@ function ancestryFor(
  * Build the layout context for an accepted route path from the full snapshot.
  * The navigation always lists exactly the active clients; a record page marks
  * its client as current. Nothing is invented: a path that names no stored
- * record contributes no ancestry.
+ * record contributes no ancestry, and a path that names no primary destination
+ * contributes no section.
  */
 export function layoutContextFor(path: string, snapshot: Snapshot): LayoutContext {
   const pathname = path.split("?")[0];
   const segments = pathname.split("/").filter((segment) => segment !== "");
   const ancestry = ancestryFor(segments, snapshot);
   const activeClientId = ancestry.length > 0 ? ancestry[0].id : undefined;
+  const section = sectionFor(pathname);
   return {
     clients: navigationClients(snapshot),
     ...(activeClientId === undefined ? {} : { activeClientId }),
     ancestry,
+    ...(section === undefined ? {} : { section }),
   };
 }
 
@@ -229,11 +340,12 @@ interface HiddenParentField {
 
 /**
  * The layout context for a correctable form error. The URL path is used first,
- * so a refused edit keeps the authoritative context of its record. A
- * collection-create refusal posts to `/engagements/new` or `/projects/new`,
- * which name no parent in the path; its validated parent id travels as a
- * hidden control, so that validated field supplies the ancestry instead of a
- * guessed one.
+ * so a refused edit keeps the authoritative context of its record, including
+ * the primary destination its path belongs to. A collection-create refusal
+ * posts to `/engagements/new` or `/projects/new`, which name no parent in the
+ * path; its validated parent id travels as a hidden control, so that validated
+ * field supplies the ancestry instead of a guessed one. Submitted visible
+ * values are never read here, so no breadcrumb href can be built from them.
  */
 export function layoutContextForFormError(
   fields: readonly HiddenParentField[],
@@ -250,7 +362,12 @@ export function layoutContextForFormError(
   if (clientId !== undefined) {
     const client = clientLink(snapshot, clientId);
     if (client !== null) {
-      return { clients: base.clients, activeClientId: client.id, ancestry: [client] };
+      return {
+        clients: base.clients,
+        activeClientId: client.id,
+        ancestry: [client],
+        ...(base.section === undefined ? {} : { section: base.section }),
+      };
     }
   }
   const engagementId = hiddenValue("engagementId");
@@ -260,7 +377,12 @@ export function layoutContextForFormError(
       const client = clientLink(snapshot, engagement.clientId);
       const self = engagementLink(snapshot, engagement.id);
       if (client !== null && self !== null) {
-        return { clients: base.clients, activeClientId: client.id, ancestry: [client, self] };
+        return {
+          clients: base.clients,
+          activeClientId: client.id,
+          ancestry: [client, self],
+          ...(base.section === undefined ? {} : { section: base.section }),
+        };
       }
     }
   }
@@ -268,47 +390,41 @@ export function layoutContextForFormError(
 }
 
 /**
- * The navigation links: Home, Due, Clients, Kanban, New client, Archived and
- * every active client. Due sits beside Home, so the workspace's attention list
- * is reachable from every page. Archived is always offered, so a hidden record
- * stays discoverable from any page and can be restored from there.
+ * The primary navigation list: exactly the fixed destinations, in order, with
+ * the one destination the accepted path belongs to marked current. It is
+ * shared by the sidebar and the phone menu, so both presentations carry the
+ * same links in the same order.
  */
-function navigationItems(context: LayoutContext, title: string): string {
-  // A fixed page marks itself current by its own title, so a global page such
-  // as Due is current in both menus without inventing a client. A client entry
-  // marks itself current through the layout context as before.
-  const fixed = [
-    { id: "", name: "Home", href: "/", page: "" },
-    { id: "", name: "Due", href: "/due", page: "Due" },
-    { id: "", name: "Clients", href: "/clients", page: "" },
-    { id: "", name: "Kanban", href: "/kanban", page: "" },
-    { id: "", name: "New client", href: "/clients/new", page: "" },
-    { id: "", name: "Archived", href: "/archived", page: "" },
-  ];
-  const clients = context.clients.map((client) => ({
-    id: client.id,
-    name: client.name,
-    href: `/clients/${encodeURIComponent(client.id)}`,
-    page: "",
-  }));
-  return [...fixed, ...clients]
-    .map((item) => {
-      // A fixed page marks itself current only when the page is global too:
-      // the Due title alone is not enough, because a record page that happens
-      // to share the title must keep its own ancestry current.
-      const current =
-        (item.id !== "" && item.id === context.activeClientId) ||
-        (item.page !== "" && item.page === title && context.ancestry.length === 0)
-          ? ' aria-current="page"'
-          : "";
-      return `<li><a href="${escapeHtml(item.href)}"${current}>${escapeHtml(item.name)}</a></li>`;
-    })
-    .join("");
+function primaryNav(context: LayoutContext): string {
+  const items = PRIMARY_LINKS.map((link) => {
+    const current = link.href === context.section ? ' aria-current="page"' : "";
+    return `<li><a href="${escapeHtml(link.href)}"${current}>${escapeHtml(link.name)}</a></li>`;
+  }).join("");
+  return `<nav class="primary-nav" aria-label="Primary"><ul>${items}</ul></nav>`;
 }
 
-/** The primary navigation list, shared by the sidebar and the phone menu. */
-function primaryNav(context: LayoutContext, title: string): string {
-  return `<nav class="primary-nav" aria-label="Primary"><ul>${navigationItems(context, title)}</ul></nav>`;
+/**
+ * The active-client shortcuts, in stored order, a separate landmark from the
+ * primary destinations so a client name can never be read as a section. The
+ * current page's client is marked as the current location, and an archived
+ * client is absent even on its own detail page.
+ */
+function clientShortcuts(context: LayoutContext): string {
+  const items = context.clients
+    .map((client) => {
+      const current = client.id === context.activeClientId ? ' aria-current="location"' : "";
+      return `<li><a href="/clients/${encodeURIComponent(client.id)}"${current}>${escapeHtml(client.name)}</a></li>`;
+    })
+    .join("");
+  return `<nav class="client-shortcuts" aria-label="Client shortcuts"><ul>${items}</ul></nav>`;
+}
+
+/** The header's one New… disclosure: four ordinary creation links, no form. */
+function newMenu(): string {
+  const items = NEW_LINKS.map(
+    (link) => `<li><a href="${escapeHtml(link.href)}">${escapeHtml(link.name)}</a></li>`,
+  ).join("");
+  return `<details class="new-menu"><summary>New…</summary><ul>${items}</ul></details>`;
 }
 
 /**
@@ -332,16 +448,17 @@ function locationHeader(context: LayoutContext, title: string): string {
 
 /**
  * Render one complete application document around its main content: the skip
- * link, the phone top menu, the persistent laptop sidebar, the location header
- * and one `<main id="main">` landmark holding the page title and body. Every
- * value is escaped; the body is already-escaped application markup.
+ * link, the product header (product name, New… disclosure, phone Menu),
+ * the persistent laptop sidebar, the location header and one `<main id="main">`
+ * landmark holding the page title and body. Every value is escaped; the body is
+ * already-escaped application markup.
  */
 export function renderLayoutDocument(
   context: LayoutContext,
   title: string,
   body: string,
 ): string {
-  const nav = primaryNav(context, title);
+  const nav = `${primaryNav(context)}${clientShortcuts(context)}`;
   return [
     "<!doctype html>",
     '<html lang="en">',
@@ -354,9 +471,11 @@ export function renderLayoutDocument(
     "<body>",
     '<a class="skip-link" href="#main">Skip to main content</a>',
     '<div class="layout">',
-    '<div class="masthead">',
+    '<header class="masthead app-header">',
+    `<p class="product-name"><a href="/">${escapeHtml(PRODUCT_NAME)}</a></p>`,
+    newMenu(),
     `<details class="phone-menu"><summary>Menu</summary>${nav}</details>`,
-    "</div>",
+    "</header>",
     `<aside class="sidebar">${nav}</aside>`,
     '<div class="content">',
     locationHeader(context, title),

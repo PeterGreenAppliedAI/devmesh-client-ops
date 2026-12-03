@@ -569,7 +569,7 @@ describe("ui-style: component and board values resolve through the shared tokens
     assert.equal(declaration(rule(UI_STYLE, "button"), "min-height"), "24px");
     assert.equal(declaration(rule(UI_STYLE, "button"), "min-width"), "24px");
     assert.equal(declaration(rule(UI_STYLE, 'form[action="/clients/new"] button[type=submit]'), "min-height"), "44px");
-    assert.equal(declaration(rule(UI_STYLE, ".primary-nav a"), "min-height"), "44px");
+    assert.equal(declaration(rule(UI_STYLE, ".new-menu a,.primary-nav a,.client-shortcuts a"), "min-height"), "44px");
     // The outlined secondary action carries a complete border, as a button and
     // as a link, so the bare fixture's outlined link is visibly outlined.
     const secondary = rule(UI_STYLE, ".action-secondary");

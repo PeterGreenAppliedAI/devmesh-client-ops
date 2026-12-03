@@ -1,0 +1,507 @@
+/**
+ * The application frame: the product header with its one New… disclosure, the
+ * two primary navigation presentations, the separate active-client shortcuts
+ * and the path-derived current destination.
+ *
+ * Every test runs against the registered loopback server over a temporary
+ * on-disk store, parses the rendered landmarks and follows the hrefs the page
+ * itself emitted, so a missing or dead destination fails here rather than in a
+ * browser.
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import { escapeHtml } from "../src/html.ts";
+import { registerRoutes } from "../src/index.ts";
+import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
+import { startServer } from "../src/server.ts";
+import { openStore, type Store } from "../src/store.ts";
+import { sourcePageHref } from "../src/transcript-source-pages.ts";
+import { transcriptService } from "../src/transcript-store.ts";
+
+const roots: string[] = [];
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "app-frame-"));
+  roots.push(dir);
+  return dir;
+}
+
+interface Running {
+  readonly origin: string;
+  readonly store: Store;
+  close(): Promise<void>;
+}
+
+async function running(): Promise<Running> {
+  const store = await openStore(tempDir());
+  const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
+  return {
+    origin: server.origin,
+    store,
+    async close() {
+      await server.close();
+      await store.close();
+    },
+  };
+}
+
+interface Reply {
+  readonly status: number;
+  readonly headers: Record<string, string | string[] | undefined>;
+  readonly body: string;
+}
+
+interface RequestOptions {
+  readonly method?: string;
+  readonly path?: string;
+  readonly form?: Record<string, string>;
+}
+
+function send(base: string, options: RequestOptions = {}): Promise<Reply> {
+  const url = new URL(base);
+  const method = options.method ?? "GET";
+  const body = options.form === undefined ? "" : new URLSearchParams(options.form).toString();
+  const headers: Record<string, string | number> = {
+    host: url.host,
+    "content-length": Buffer.byteLength(body),
+  };
+  if (method === "POST") {
+    headers["content-type"] = "application/x-www-form-urlencoded";
+    headers.origin = base;
+  }
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: url.hostname, port: Number(url.port), method, path: options.path ?? "/", headers, agent: false },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+function unescapeHtml(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/** One link: its escaped-then-unescaped href, its label and its current attribute. */
+interface Link {
+  readonly href: string;
+  readonly label: string;
+  readonly current: string;
+}
+
+const LINK = /<li><a href="([^"]*)"([^>]*)>([^<]*)<\/a><\/li>/g;
+
+function linksOf(navBody: string): Link[] {
+  return [...navBody.matchAll(LINK)].map((match) => ({
+    href: unescapeHtml(match[1]),
+    current: /aria-current="([^"]*)"/.exec(match[2])?.[1] ?? "",
+    label: unescapeHtml(match[3]),
+  }));
+}
+
+/** Every Primary landmark of one document, as its links in order. */
+function primaryNavs(body: string): Link[][] {
+  const navs = [...body.matchAll(/<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/g)];
+  assert.equal(navs.length, 2, "both presentations carry the primary navigation");
+  return navs.map((nav) => linksOf(nav[1]));
+}
+
+/** Every Client shortcuts landmark of one document, as its links in order. */
+function shortcutNavs(body: string): Link[][] {
+  const navs = [...body.matchAll(/<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/g)];
+  assert.equal(navs.length, 2, "both presentations carry the client shortcuts");
+  return navs.map((nav) => linksOf(nav[1]));
+}
+
+const PRIMARY_PAIRS: readonly (readonly [string, string])[] = [
+  ["Home", "/"],
+  ["Search", "/search"],
+  ["Due", "/due"],
+  ["Clients", "/clients"],
+  ["Tasks", "/tasks"],
+  ["Work items", "/items"],
+  ["Meetings", "/meetings"],
+  ["Kanban", "/kanban"],
+  ["Archived", "/archived"],
+];
+
+/** Assert the nine exact ordered primary pairs, and which one is current. */
+function assertPrimary(body: string, current: string | null, where: string): void {
+  for (const nav of primaryNavs(body)) {
+    assert.deepEqual(
+      nav.map((link) => [link.label, link.href]),
+      PRIMARY_PAIRS.map((pair) => [...pair]),
+      `${where} carries the nine destinations in order`,
+    );
+    assert.deepEqual(
+      nav.filter((link) => link.current === "page").map((link) => link.href),
+      current === null ? [] : [current],
+      `${where} marks exactly its own primary destination`,
+    );
+  }
+}
+
+/** Assert the exact active-client shortcuts, and which one is a location. */
+function assertShortcuts(
+  body: string,
+  clientIds: readonly string[],
+  current: string | null,
+  where: string,
+): void {
+  for (const nav of shortcutNavs(body)) {
+    assert.deepEqual(
+      nav.map((link) => link.href),
+      clientIds.map((id) => `/clients/${id}`),
+      `${where} lists the active clients in stored order`,
+    );
+    assert.deepEqual(
+      nav.filter((link) => link.current === "location").map((link) => link.href),
+      current === null ? [] : [`/clients/${current}`],
+      `${where} marks exactly the current client shortcut`,
+    );
+  }
+}
+
+/** The one New… disclosure: its four ordinary links, in order. */
+function newLinks(body: string): Link[] {
+  const disclosures = [...body.matchAll(/<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/g)];
+  assert.equal(disclosures.length, 1, "the header carries exactly one New… disclosure");
+  return linksOf(disclosures[0][1]);
+}
+
+interface Seeds {
+  readonly clients: { id: string; name: string }[];
+  readonly engagement: { id: string };
+  readonly project: { id: string };
+  readonly task: { id: string };
+  readonly item: { id: string };
+  readonly meeting: { id: string };
+  readonly archived: { id: string };
+}
+
+async function seed(store: Store): Promise<Seeds> {
+  const due = await store.createClient({ name: "Due <client>" });
+  const acme = await store.createClient({ name: "Acme" });
+  const long = await store.createClient({ name: "L".repeat(120) });
+  const archived = await store.createClient({ name: "Gone" });
+  await store.setArchived("client", archived.id, true);
+  const engagement = await store.createEngagement({ clientId: acme.id, name: "Discovery" });
+  const project = await store.createProject({
+    engagementId: engagement.id,
+    name: "Prototype",
+    status: "planned",
+  });
+  const task = await store.createTask({
+    clientId: acme.id,
+    engagementId: engagement.id,
+    projectId: project.id,
+    title: "Kickoff",
+    dueDate: "2026-01-15",
+  });
+  const item = await store.createItem({
+    clientId: acme.id,
+    engagementId: engagement.id,
+    title: "Blocker",
+    kind: "blocker",
+    state: "open",
+  });
+  const meeting = await store.createMeeting({
+    clientId: acme.id,
+    engagementId: engagement.id,
+    projectId: project.id,
+    title: "Weekly",
+    date: "2026-01-15",
+  });
+  return { clients: [due, acme, long], engagement, project, task, item, meeting, archived };
+}
+
+/** A second, unrelated hierarchy, used to prove a submitted parent is ignored. */
+async function secondHierarchy(store: Store): Promise<{ clientId: string; engagementId: string }> {
+  const client = await store.createClient({ name: "Elsewhere" });
+  const engagement = await store.createEngagement({ clientId: client.id, name: "Other engagement" });
+  return { clientId: client.id, engagementId: engagement.id };
+}
+
+describe("app frame: the header, the two menus and the shortcuts", () => {
+  it("offers the nine destinations in both menus and follows every one to HTTP 200", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const home = await send(server.origin, { path: "/" });
+      assert.equal(home.status, 200);
+      assertPrimary(home.body, "/", "home");
+      assert.match(home.body, /<header class="masthead app-header">/);
+      assert.ok(home.body.includes(escapeHtml("DevMesh Client Operations")));
+      assert.equal((home.body.match(/<details class="new-menu">/g) ?? []).length, 1);
+      assert.deepEqual(
+        newLinks(home.body).map((link) => [link.label, link.href]),
+        [
+          ["Client", "/clients/new"],
+          ["Task", "/new/task"],
+          ["Work item", "/new/work-item"],
+          ["Meeting", "/new/meeting"],
+        ],
+      );
+      const disclosure = /<details class="new-menu">([\s\S]*?)<\/details>/.exec(home.body);
+      assert.ok(disclosure !== null);
+      assert.ok(!disclosure[1].includes("<form"), "opening New… submits nothing");
+      const before = JSON.stringify(server.store.snapshot());
+      for (const link of newLinks(home.body)) {
+        const reply = await send(server.origin, { path: link.href });
+        assert.equal(reply.status, 200, link.href);
+        const expected =
+          link.href === "/clients/new"
+            ? "/clients"
+            : link.href === "/new/task"
+              ? "/tasks"
+              : link.href === "/new/work-item"
+                ? "/items"
+                : "/meetings";
+        assertPrimary(reply.body, expected, link.href);
+      }
+      for (const [, href] of PRIMARY_PAIRS) {
+        const reply = await send(server.origin, { path: href });
+        assert.equal(reply.status, 200, href);
+      }
+      assert.equal(JSON.stringify(server.store.snapshot()), before, "following the creation links writes nothing");
+      assertShortcuts(home.body, s.clients.map((c) => c.id), null, "home");
+      assert.ok(!home.body.includes(`/clients/${s.archived.id}`), "the archived client has no shortcut");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("derives the current destination from the path, never from a title", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const cases: Array<[string, string | null]> = [
+        ["/", "/"],
+        ["/search", "/search"],
+        ["/due?owner=Sam", "/due"],
+        ["/clients", "/clients"],
+        ["/tasks", "/tasks"],
+        ["/items", "/items"],
+        ["/meetings", "/meetings"],
+        ["/kanban", "/kanban"],
+        ["/archived", "/archived"],
+        [`/clients/${s.clients[1].id}`, "/clients"],
+        [`/clients/${s.clients[1].id}/edit`, "/clients"],
+        ["/clients/new", "/clients"],
+        [`/engagements/${s.engagement.id}`, "/clients"],
+        [`/engagements/${s.engagement.id}/edit`, "/clients"],
+        [`/projects/${s.project.id}`, "/clients"],
+        [`/projects/${s.project.id}/edit`, "/clients"],
+        [`/tasks/${s.task.id}`, "/tasks"],
+        [`/tasks/${s.task.id}/edit`, "/tasks"],
+        [`/items/${s.item.id}`, "/items"],
+        [`/items/${s.item.id}/edit`, "/items"],
+        [`/meetings/${s.meeting.id}`, "/meetings"],
+        [`/meetings/${s.meeting.id}/edit`, "/meetings"],
+        [`/engagements/${s.engagement.id}/tasks/new`, "/tasks"],
+        [`/engagements/${s.engagement.id}/items/new`, "/items"],
+        [`/projects/${s.project.id}/tasks/new`, "/tasks"],
+        [`/projects/${s.project.id}/meetings/new`, "/meetings"],
+        [`/engagements/${s.engagement.id}/transcripts/import`, "/meetings"],
+        [`/projects/${s.project.id}/transcripts/import`, "/meetings"],
+        [`/meetings/${s.meeting.id}/transcripts/import`, "/meetings"],
+        ["/health", null],
+      ];
+      for (const [path, current] of cases) {
+        const reply = await send(server.origin, { path });
+        assert.equal(reply.status, 200, path);
+        assertPrimary(reply.body, current, path);
+      }
+      // A manually supplied context with no section marks nothing, whatever the
+      // title reads.
+      const manual = renderLayoutDocument({ clients: [], ancestry: [] }, "Due", "<p>body</p>");
+      assert.deepEqual(
+        primaryNavs(manual).flatMap((nav) => nav.filter((link) => link.current)),
+        [],
+        "a title alone never marks a destination current",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("marks Clients for a client named Due and never for a Due filter", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const due = s.clients[0];
+      const filtered = await send(server.origin, { path: "/due?owner=Sam" });
+      assert.equal(filtered.status, 200);
+      assertPrimary(filtered.body, "/due", "/due?owner=Sam");
+      assertShortcuts(filtered.body, s.clients.map((c) => c.id), null, "/due?owner=Sam");
+
+      const detail = await send(server.origin, { path: `/clients/${due.id}` });
+      assert.equal(detail.status, 200);
+      assertPrimary(detail.body, "/clients", "the client named Due");
+      assertShortcuts(detail.body, s.clients.map((c) => c.id), due.id, "the client named Due");
+      assert.ok(detail.body.includes(escapeHtml(due.name)));
+      assert.ok(!detail.body.includes("Due <client>"));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("marks Kanban alone on every board and on a refused move", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      for (const path of [
+        "/kanban",
+        `/clients/${s.clients[1].id}/kanban`,
+        `/engagements/${s.engagement.id}/kanban`,
+        `/projects/${s.project.id}/kanban`,
+      ]) {
+        const reply = await send(server.origin, { path });
+        assert.equal(reply.status, 200, path);
+        assertPrimary(reply.body, "/kanban", path);
+      }
+      const refused = await send(server.origin, {
+        method: "POST",
+        path: `/tasks/${s.task.id}/move`,
+        form: { status: "not_a_status", scopeKind: "client", scopeId: s.clients[1].id },
+      });
+      assert.equal(refused.status, 400);
+      assertPrimary(refused.body, "/kanban", "a refused move");
+      assert.ok(refused.body.includes("not_a_status"), "the correction retains the submitted status");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps one authoritative breadcrumb and refuses to build it from submitted values", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const second = await secondHierarchy(server.store);
+      const form = await send(server.origin, { path: `/engagements/${s.engagement.id}/items/new` });
+      assert.equal(form.status, 200);
+      const action = /<form[^>]*action="([^"]*)"/.exec(form.body)?.[1];
+      assert.ok(action !== undefined, "the form names its action");
+      const refused = await send(server.origin, {
+        method: "POST",
+        path: unescapeHtml(action),
+        form: {
+          title: "Visible <title>",
+          kind: "blocker",
+          state: "open",
+          clientId: second.clientId,
+          engagementId: second.engagementId,
+        },
+      });
+      assert.equal(refused.status, 400);
+      assertPrimary(refused.body, "/items", "a refused scoped item");
+      const activeIds = server.store
+        .snapshot()
+        .clients.filter((client) => client.id !== s.archived.id)
+        .map((client) => client.id);
+      assertShortcuts(refused.body, activeIds, s.clients[1].id, "a refused scoped item");
+      const location = /<header class="location">([\s\S]*?)<\/header>/.exec(refused.body)?.[1] ?? "";
+      const crumbs = [...location.matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((m) => m[1]);
+      assert.deepEqual(
+        crumbs,
+        [`/clients/${s.clients[1].id}`, `/engagements/${s.engagement.id}`],
+        "the breadcrumb is the URL record's own chain",
+      );
+      assert.ok(refused.body.includes(escapeHtml("Visible <title>")), "the submitted values stay visible");
+      assert.ok(refused.body.includes(`action="${action}"`), "the action is unchanged");
+      assert.equal(server.store.snapshot().items.length, 1, "no item was saved");
+
+      const engagementRefused = await send(server.origin, {
+        method: "POST",
+        path: "/engagements/new",
+        form: { clientId: s.clients[1].id, name: "  ", objectives: "", status: "active" },
+      });
+      assert.equal(engagementRefused.status, 400);
+      assertPrimary(engagementRefused.body, "/clients", "a refused engagement create");
+      assert.ok(engagementRefused.body.includes(s.clients[1].id), "the validated parent stays");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("serves meeting transcript imports and every passage page as Meetings", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const service = transcriptService(server.store);
+      const imported = await service.importTranscript(
+        {
+          kind: "paste",
+          text: Array.from({ length: 60 }, (_, i) => `Passage ${i} of the transcript with rather a lot of words in it so the pager splits the pages.`).join("\n\n"),
+        },
+        { meetingId: s.meeting.id },
+      );
+      const sourceId = imported.sourceIds[imported.sourceIds.length - 1];
+      const base = sourcePageHref(s.meeting.id, imported.transcript.id, sourceId, 1);
+      for (const path of [
+        `/engagements/${s.engagement.id}/transcripts/import`,
+        `/projects/${s.project.id}/transcripts/import`,
+        `/meetings/${s.meeting.id}/transcripts/import`,
+      ]) {
+        const reply = await send(server.origin, { path });
+        assert.equal(reply.status, 200, path);
+        assertPrimary(reply.body, "/meetings", path);
+      }
+      const first = await send(server.origin, { path: base });
+      assert.equal(first.status, 200);
+      assertPrimary(first.body, "/meetings", "the first passage page");
+      const laterHref = /rel="next" href="([^"]*)"/.exec(first.body)?.[1];
+      assert.ok(laterHref !== undefined, "the first page links a later page");
+      const later = await send(server.origin, { path: unescapeHtml(laterHref) });
+      assert.equal(later.status, 200);
+      assertPrimary(later.body, "/meetings", "a later passage page");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the shared headers and escapes hostile titles and names", async () => {
+    const server = await running();
+    try {
+      const hostile = await server.store.createClient({ name: '<script>"x"</script>' });
+      const reply = await send(server.origin, { path: "/" });
+      assert.equal(reply.status, 200);
+      assert.equal(
+        reply.headers["content-security-policy"],
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      );
+      assert.ok(!reply.body.includes("<script"));
+      assert.ok(!reply.body.includes("<link"));
+      assert.ok(reply.body.includes(escapeHtml(hostile.name)));
+      assert.ok(!reply.body.includes(hostile.name), "the hostile name is escaped wherever it appears");
+      assert.equal(reply.body.split('<main id="main">').length - 1, 1);
+      assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/);
+    } finally {
+      await server.close();
+    }
+  });
+});
