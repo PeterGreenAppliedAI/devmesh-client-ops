@@ -2531,10 +2531,18 @@ describe("work pages: guards", () => {
     try {
       const h = await hierarchy(server.store);
       const before = JSON.stringify(server.store.snapshot());
-      for (const path of ["/tasks/new", "/tasks/", "/tasks/task-1/other", "/items/new", "/tasks"]) {
+      for (const path of ["/tasks/new", "/tasks/", "/tasks/task-1/other", "/items/new"]) {
         const reply = await send(server.origin, { path });
         assert.equal(reply.status, 404, path);
       }
+      // The bare collection index is a fixed GET destination served by
+      // dispatch, not a hierarchy path: it answers 200 with its own title and
+      // the empty sentence this workspace's store warrants.
+      const tasks = await send(server.origin, { path: "/tasks" });
+      assert.equal(tasks.status, 200);
+      assert.match(tasks.body, /<h1>Tasks<\/h1>/);
+      assert.match(tasks.body, /No tasks in this workspace yet\./);
+      assert.ok(tasks.body.includes('href="/new/task"'));
       // The detail pages are GET-only.
       for (const path of ["/tasks/task-1", "/items/item-1"]) {
         const reply = await send(server.origin, { method: "POST", path, form: { title: "x" } });

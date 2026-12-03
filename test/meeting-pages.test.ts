@@ -1303,10 +1303,17 @@ describe("meeting pages: guards", () => {
     try {
       const h = await hierarchy(server.store);
       const before = JSON.stringify(server.store.snapshot());
-      for (const path of ["/meetings", "/meetings/", "/meetings/new", "/meetings/meeting-1/other"]) {
+      for (const path of ["/meetings/", "/meetings/new", "/meetings/meeting-1/other"]) {
         const reply = await send(server.origin, { path });
         assert.equal(reply.status, 404, path);
       }
+      // The bare collection index belongs to fixed GET dispatch: 200, its own
+      // title once and the empty sentence for this workspace.
+      const meetings = await send(server.origin, { path: "/meetings" });
+      assert.equal(meetings.status, 200);
+      assert.match(meetings.body, /<h1>Meetings<\/h1>/);
+      assert.match(meetings.body, /No meetings in this workspace yet\./);
+      assert.ok(meetings.body.includes('href="/new/meeting"'));
       for (const path of ["/meetings/meeting-1"]) {
         const reply = await send(server.origin, { method: "POST", path, form: { title: "x", date: "2026-01-01" } });
         assert.equal(reply.status, 405, path);
