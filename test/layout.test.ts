@@ -898,12 +898,15 @@ describe("layout: presentation", () => {
         ["light", new Map(tokens.light)],
         ["dark", new Map([...tokens.light, ...tokens.dark])],
       ] as const;
-      // A visible 3 px outline, 2 px off, on every interactive control.
-      assert.match(
+      // A visible 3 px outline, 2 px off, on every interactive control and
+      // the table scroller; the ring's colour is the `--focus` token.
+      const focus = rule(
         style,
-        /(?:a|button|summary|input|textarea|select):focus-visible\{[^}]*outline:3px solid [^;]+;outline-offset:2px/,
-        "focus is a 3 px outline with a 2 px offset",
+        "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible",
       );
+      assert.match(declaration(focus, "outline"), /^3px solid /, "focus is a 3 px outline");
+      assert.equal(declaration(focus, "outline-color"), "var(--focus)");
+      assert.equal(declaration(focus, "outline-offset"), "2px", "the focus outline is offset by 2 px");
 
       for (const [theme, palette] of themes) {
         const at = (value: string): string => resolvedBy(value, palette);

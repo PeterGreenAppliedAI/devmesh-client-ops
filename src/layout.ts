@@ -267,9 +267,6 @@ export function layoutContextForFormError(
   return base;
 }
 
-/** The shell stylesheet: the shared token-based stylesheet, verbatim. */
-export const LAYOUT_STYLE: string = UI_STYLE;
-
 /**
  * The navigation links: Home, Due, Clients, Kanban, New client, Archived and
  * every active client. Due sits beside Home, so the workspace's attention list
@@ -352,7 +349,7 @@ export function renderLayoutDocument(
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<title>${escapeHtml(title)}</title>`,
-    `<style>${LAYOUT_STYLE}</style>`,
+    `<style>${UI_STYLE}</style>`,
     "</head>",
     "<body>",
     '<a class="skip-link" href="#main">Skip to main content</a>',

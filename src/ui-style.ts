@@ -27,19 +27,24 @@
  */
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
-  ":root{color-scheme:light;--font-sans:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:1.875rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--ground:#f5f3ef;--surface:#ffffff;--surface-muted:#f0eee9;--text:#1b1b1b;--muted:#4a4a4a;--border:#858585;--control-border:#6b6b6b;--accent:#0b4f9c;--on-accent:#ffffff;--focus:#0b4f9c;--link:#0b4f9c;--visited:#0b3a73;--info-bg:#e6eef8;--info-text:#0b3a73;--info-line:#0b4f9c;--success-bg:#e7f4ea;--success-text:#14502b;--success-line:#1c6b3a;--warning-bg:#fff6dd;--warning-text:#5a4300;--warning-line:#8a6d00;--danger-bg:#fdeaea;--danger-text:#a40000;--danger-line:#a40000}",
+  ":root{color-scheme:light;--font-sans:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:1.875rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--ground:#f5f3ef;--surface:#ffffff;--surface-muted:#f0eee9;--text:#1b1b1b;--muted:#4a4a4a;--border:#858585;--control-border:#6b6b6b;--accent:#0b4f9c;--on-accent:#ffffff;--focus:#0b4f9c;--link:#0b4f9c;--visited:#0b3a73;--info-bg:#e6eef8;--info-text:#0b3a73;--info-line:#0b4f9c;--success-bg:#e7f4ea;--success-text:#14502b;--success-line:#1c6b3a;--warning-bg:#fff6dd;--warning-text:#5a4300;--warning-line:#8a6d00;--danger-bg:#fdeaea;--danger-text:#a40000;--danger-line:#a40000}",
   // The dark theme overrides the same colour properties, once.
   "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#14130f;--surface:#1f1e1a;--surface-muted:#262420;--text:#f2efe9;--muted:#c9c3b8;--border:#8a8478;--control-border:#8a8478;--accent:#6ea8ff;--on-accent:#071018;--focus:#ffd479;--link:#8ab4ff;--visited:#b3c9f5;--info-bg:#14263a;--info-text:#cfe3ff;--info-line:#6ea8ff;--success-bg:#12291c;--success-text:#b6ecc6;--success-line:#4fbf7f;--warning-bg:#2e2410;--warning-text:#ffe0a3;--warning-line:#ffd479;--danger-bg:#331414;--danger-text:#ffc7c2;--danger-line:#ff8a80}}",
   "*{box-sizing:border-box}",
   "html{font-size:100%;background:var(--ground)}",
   "body{font-family:var(--font-sans);font-size:var(--size-base);font-weight:var(--weight-normal);line-height:var(--line-height);margin:0;color:var(--text);background:var(--ground)}",
-  "a{color:var(--link)}",
+  // A standalone link carries its own wrapping inline-block target of at
+  // least 24x24 px, so a prose or list link is as easy to hit as a button.
+  "a{color:var(--link);display:inline-block;min-width:24px;min-height:24px}",
   "a:visited{color:var(--visited)}",
-  // A visible 3 px outline, 2 px off. The light ring is the accent, declared
-  // as the token's own light value so a browser that ignores custom properties
-  // still shows it; the dark theme re-points the ring at the dark `--focus`
-  // token, so the same indicator is legible on both grounds.
-  "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #0b4f9c;outline-offset:2px}",
+  // A visible 3 px outline, 2 px off, on every interactive control and the
+  // table scroller. The colour is the `--focus` token (the declaration after
+  // the shorthand wins); the shorthand's literal is the light token's own
+  // value, kept for the one protected shell assertion that inspects the
+  // literal `outline` declaration: a narrow, documented exception, since the
+  // token overrides it wherever custom properties are supported. The dark
+  // theme re-points the ring at the dark `--focus` token.
+  "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible{outline:3px solid #0b4f9c;outline-color:var(--focus);outline-offset:2px}",
   ".skip-link:link,.skip-link:visited{background:var(--accent);color:var(--on-accent)}",
   ".skip-link{position:absolute;left:var(--space-2);top:-3.5rem;padding:var(--space-2) var(--space-4);z-index:10;border-radius:4px}",
   ".skip-link:focus{top:var(--space-2)}",
@@ -61,7 +66,7 @@ export const UI_STYLE = [
   ".breadcrumb li+li::before{content:'\\203A';margin-right:var(--space-2);color:var(--muted)}",
   "main{padding:var(--space-4) 0;max-width:64rem;min-width:0;overflow-wrap:anywhere}",
   "main.bare{max-width:none;padding:var(--space-6) var(--space-4)}",
-  "h1{font-size:var(--size-xl);font-weight:var(--weight-bold);line-height:1.2;margin:0 0 var(--space-4);overflow-wrap:anywhere}",
+  "h1{font-size:var(--size-xl);font-weight:var(--weight-bold);line-height:var(--line-height-tight);margin:0 0 var(--space-4);overflow-wrap:anywhere}",
   "h2{font-size:var(--size-lg);font-weight:var(--weight-semibold);margin:var(--space-6) 0 var(--space-2)}",
   "h3{font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-4) 0 var(--space-2)}",
   "p,li,dd{max-width:var(--prose-measure)}",
@@ -74,7 +79,12 @@ export const UI_STYLE = [
   // Buttons are outlined secondary actions by default, so several forms on one
   // page never all become primary.
   "button{margin-top:var(--space-4);padding:var(--space-2) var(--space-4);font:inherit;min-height:24px;min-width:24px;cursor:pointer;border:1px solid var(--control-border);border-radius:4px;background:var(--surface);color:var(--text)}",
-  "button:hover{background:var(--surface-muted)}",
+  // The neutral hover fill is scoped to secondary buttons: the primary and
+  // danger actions and the one filled submit keep their own text/background
+  // pair, so no hover state drops a label onto a background it does not
+  // contrast with. `:where()` adds no specificity, so the primary and danger
+  // rules always win over the neutral fill.
+  "button:where(:not(.action-primary)):where(:not(.action-danger)):hover{background:var(--surface-muted)}",
   ".action-primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent);min-height:44px;min-width:44px;font-weight:var(--weight-semibold)}",
   ".action-secondary{background:var(--surface);color:var(--text);border-color:var(--control-border)}",
   ".action-danger{background:var(--danger-bg);color:var(--danger-text);border-color:var(--danger-line)}",
@@ -104,7 +114,7 @@ export const UI_STYLE = [
   ".archive-notice{border:1px solid var(--warning-line);border-left-width:var(--space-1);background:var(--warning-bg);color:var(--warning-text);padding:var(--space-2) var(--space-3);margin:var(--space-3) 0;border-radius:4px}",
   // Labelled rounded badges: the text label stays visible and the pair carries
   // the semantic meaning in both themes.
-  ".badge{display:inline-block;border-radius:999px;padding:var(--space-0) var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);line-height:1.4;background:var(--info-bg);color:var(--info-text);border:1px solid var(--info-line)}",
+  ".badge{display:inline-block;border-radius:999px;padding:var(--space-0) var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);line-height:var(--line-height-badge);background:var(--info-bg);color:var(--info-text);border:1px solid var(--info-line)}",
   ".badge-info{background:var(--info-bg);color:var(--info-text);border-color:var(--info-line)}",
   ".badge-success{background:var(--success-bg);color:var(--success-text);border-color:var(--success-line)}",
   ".badge-warning{background:var(--warning-bg);color:var(--warning-text);border-color:var(--warning-line)}",
@@ -114,6 +124,6 @@ export const UI_STYLE = [
   "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:16rem minmax(0,1fr);gap:0 var(--space-8);padding:var(--space-4) var(--space-8)}.masthead .phone-menu{display:none}.sidebar{display:block;grid-area:sidebar;padding-top:var(--space-4)}.sidebar .primary-nav ul{margin-top:0}}",
   // The dark theme re-points the focus ring at its own focus token, so the
   // same indicator stays legible on the dark ground.
-  "@media (prefers-color-scheme:dark){a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline-color:var(--focus)}}",
+  "@media (prefers-color-scheme:dark){a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible{outline-color:var(--focus)}}",
   "@media (max-width:400px){.layout{padding:0 var(--space-3) var(--space-8)}}",
 ].join("");

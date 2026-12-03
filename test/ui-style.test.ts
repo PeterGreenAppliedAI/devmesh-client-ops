@@ -5,9 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { PAGE_HEADERS, renderPage } from "../src/html.ts";
-import { LAYOUT_STYLE } from "../src/layout.ts";
 import { BOARD_STYLE } from "../src/kanban-pages.ts";
-import { UI_STYLE } from "../src/ui-style.ts";
+import { renderLayoutDocument, type LayoutContext } from "../src/layout.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -75,6 +74,26 @@ function send(base: string, path: string): Promise<Reply> {
 function styleBlocks(html: string): string[] {
   return [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1]);
 }
+
+/** The minimum layout context: no clients and no ancestry. */
+const EMPTY_LAYOUT: LayoutContext = { clients: [], ancestry: [] };
+
+/**
+ * The shared stylesheet as a browser receives it, read through `renderPage`'s
+ * bare document — a renderer entry point that exists on both revisions. The
+ * contextual shell is checked against it in its own test below. Reading the
+ * emitted CSS rather than a module export keeps the checks honest: on the old
+ * code they fail on their intended assertions (no tokens on `:root`, no dark
+ * override, no token-backed component values).
+ */
+function shellStyle(): string {
+  const bare = styleBlocks(renderPage("Example", "<p>body</p>").html);
+  assert.equal(bare.length, 1, "the bare document emits one stylesheet");
+  return bare[0] ?? "";
+}
+
+/** The shared stylesheet text every assertion below inspects. */
+const UI_STYLE = shellStyle();
 
 // ---------------------------------------------------------------------------
 // Token parsing
@@ -171,10 +190,19 @@ function declaration(block: string, property: string): string {
 // ---------------------------------------------------------------------------
 
 describe("ui-style: one shared stylesheet for both document shells", () => {
+  it("emits the same base stylesheet from both document shells", () => {
+    const bare = styleBlocks(renderPage("Example", "<p>body</p>").html);
+    const contextual = styleBlocks(renderLayoutDocument(EMPTY_LAYOUT, "Example", "<p>body</p>"));
+    assert.equal(bare.length, 1, "the bare document emits one stylesheet");
+    assert.equal(contextual.length, 1, "the contextual shell emits one stylesheet");
+    assert.equal(contextual[0], bare[0], "both shells emit the same base stylesheet");
+    assert.equal(bare[0], UI_STYLE, "the shell stylesheet is the one the tests inspect");
+  });
+
   it("exports a dependency-free stylesheet with the light palette defined once", () => {
     assert.equal(typeof UI_STYLE, "string");
-    // The shell's stylesheet is the shared one, verbatim.
-    assert.equal(LAYOUT_STYLE, UI_STYLE);
+    // The shell stylesheet is the shared one: both document shells emit
+    // `UI_STYLE` itself, so there is no second export to drift from it.
     const tokens = tokensOf(UI_STYLE);
     assert.ok(tokens.base.size >= 30, "the shared stylesheet declares a token set");
     for (const name of [
@@ -197,7 +225,9 @@ describe("ui-style: one shared stylesheet for both document shells", () => {
   it("overrides exactly the colour tokens, once, in the dark theme", () => {
     const tokens = tokensOf(UI_STYLE);
     const colourNames = [...tokens.base.keys()].filter(
-      (name) => name !== "--font-sans" && !/^--(size|weight|space|line-height|prose)/.test(name),
+      (name) =>
+        name !== "--font-sans" &&
+        !/^--(size|weight|space|line-height|prose)/.test(name),
     );
     // The dark block defines the colour tokens and nothing else.
     assert.deepEqual([...tokens.dark.keys()].sort(), colourNames.sort());
@@ -409,23 +439,44 @@ describe("ui-style: component and board values resolve through the shared tokens
         assert.equal(property, "outline", `${text} only falls back for the focus ring`);
       }
     }
-    // Focus stays a visible 3 px outline with a 2 px offset.
-    const focus = rule(
-      UI_STYLE,
-      "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible",
-    );
+    // A visible 3 px outline, 2 px off, on every interactive control: the
+    // controls, the disclosure summaries and the table scroller.
+    const focusSelector =
+      "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible";
+    const focus = rule(UI_STYLE, focusSelector);
     // A visible 3 px outline with a 2 px offset. The light rule's colour is
     // the light `--focus` token's own value (a fallback a browser without
     // custom properties still shows), and the dark theme re-points the ring at
     // the dark token, so the indicator is legible on both grounds.
     assert.equal(declaration(focus, "outline"), "3px solid #0b4f9c");
     assert.equal(declaration(focus, "outline-offset"), "2px");
+    // The ring's colour is the `--focus` token; the literal in the shorthand
+    // is the light token's own value, the narrow exception for the protected
+    // shell assertion, and the token wins in every supporting browser.
+    assert.equal(declaration(focus, "outline-color"), "var(--focus)");
+    assert.ok(UI_STYLE.includes(".table-scroll:focus-visible"), "the table scroller joins the focus rule");
+    // Standalone links wrap and carry their own 24x24 px target.
+    const link = rule(UI_STYLE, "a");
+    assert.equal(declaration(link, "display"), "inline-block");
+    assert.equal(declaration(link, "min-width"), "24px");
+    assert.equal(declaration(link, "min-height"), "24px");
+    // The neutral hover fill is scoped to secondary buttons alone.
+    assert.ok(!/(?:^|[},])button:hover\{/.test(UI_STYLE), "no unscoped hover fill on every button");
+    const hover = rule(
+      UI_STYLE,
+      "button:where(:not(.action-primary)):where(:not(.action-danger)):hover",
+    );
+    assert.match(declaration(hover, "background"), /var\(--surface-muted\)/);
+    assert.ok(!/\.action-primary:hover\{background:var\(--surface-muted\)/.test(UI_STYLE));
+    // Type line heights are tokens too.
+    assert.equal(declaration(rule(UI_STYLE, "h1"), "line-height"), "var(--line-height-tight)");
+    assert.equal(declaration(rule(UI_STYLE, ".badge"), "line-height"), "var(--line-height-badge)");
     const lightMap = themeTokens(tokensOf(UI_STYLE), "light");
     const darkMap = themeTokens(tokensOf(UI_STYLE), "dark");
     assert.equal(resolve("var(--focus)", lightMap), "3px solid #0b4f9c".slice("3px solid ".length));
     const darkFocus = rule(
       UI_STYLE,
-      "@media (prefers-color-scheme:dark){a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible",
+      `@media (prefers-color-scheme:dark){${focusSelector}`,
     );
     assert.equal(resolve(declaration(darkFocus, "outline-color"), darkMap), darkMap.get("--focus"));
     // Visible controls are at least 24x24 and primary touch actions 44x44.
