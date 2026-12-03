@@ -125,6 +125,61 @@ function decodeId(rawId: string): string | null {
   }
 }
 
+/** The fixed prefix of every transcript source segment: never part of base64url. */
+const SEGMENT_PREFIX = "~";
+
+/** The three views one transcript source serves, at the end of its path. */
+const SOURCE_VIEWS = ["original", "text", "passages"] as const;
+
+/**
+ * Decode a transcript source path segment once, or null when it is not the
+ * canonical spelling the reader emits.
+ *
+ * The meeting reader's own URLs carry their three record ids in a reversible
+ * single-segment codec: the fixed prefix and the base64url of the id's UTF-16
+ * code-unit hex spelling. Its alphabet is letters, digits, `-` and `_`, its
+ * canonical form is unique for every stored string, and the decoded value is the
+ * exact stored id, so two ids differing in one code unit never decode alike. The
+ * layout reads the meeting segment with this so a passage page keeps naming its
+ * client, without importing the reader (whose module imports this one).
+ */
+function decodeSegmentId(rawId: string): string | null {
+  if (!rawId.startsWith(SEGMENT_PREFIX)) return null;
+  const body = rawId.slice(SEGMENT_PREFIX.length);
+  if (body === "" || !/^[A-Za-z0-9_-]+$/.test(body)) return null;
+  let hex: string;
+  try {
+    hex = Buffer.from(body, "base64url").toString("utf8");
+  } catch {
+    return null;
+  }
+  if (hex.length % 4 !== 0 || !/^[0-9a-f]*$/.test(hex)) return null;
+  let decoded = "";
+  for (let index = 0; index < hex.length; index += 4) {
+    decoded += String.fromCharCode(parseInt(hex.slice(index, index + 4), 16));
+  }
+  // Re-encoding is the canonical-form check: it rejects padding, unused tail
+  // bits (whose bits spill into the decoded bytes) and any other spelling.
+  const canonical = `${SEGMENT_PREFIX}${Buffer.from(hex, "utf8").toString("base64url")}`;
+  return canonical === rawId ? decoded : null;
+}
+
+/**
+ * Whether these segments are one of the transcript source shapes the reader
+ * serves: `/meetings/:id/transcripts/:transcriptId/sources/:sourceId/:view`,
+ * optionally with `/page/N` for the passages view.
+ */
+function isSourceShape(segments: readonly string[]): boolean {
+  if (segments.length !== 7 && segments.length !== 9) return false;
+  if (segments[0] !== "meetings" || segments[2] !== "transcripts" || segments[4] !== "sources") {
+    return false;
+  }
+  const view = segments[6];
+  if (!(SOURCE_VIEWS as readonly string[]).includes(view)) return false;
+  if (segments.length === 7) return true;
+  return view === "passages" && segments[7] === "page" && /^[1-9][0-9]*$/.test(segments[8]);
+}
+
 /**
  * The primary destination an accepted path belongs to, or none.
  *
@@ -146,7 +201,7 @@ function sectionFor(pathname: string, segments: readonly string[]): LayoutSectio
   // Every remaining shape is recognized from the segments already computed by
   // the caller. A shape the router does not serve returns no section, so an
   // unknown path never marks a destination current.
-  const [family, second, third, fourth] = segments;
+  const [family, , third, fourth] = segments;
   const depth = segments.length;
   if (family === undefined) return "/";
 
@@ -164,12 +219,14 @@ function sectionFor(pathname: string, segments: readonly string[]): LayoutSectio
     return undefined;
   }
   if (family === "meetings") {
-    // A meeting record or edit form, a transcript import and its source view,
-    // and every deeper passage page, including `/page/N`, are Meetings.
+    // A meeting record or its edit form, a meeting's transcript import, and
+    // every transcript source view including the passages pages are Meetings.
+    // Each shape is matched exactly as the router serves it, so a deeper path
+    // the reader does not serve marks nothing.
     if (depth === 2) return "/meetings";
-    if (depth === 3 && (third === "edit" || third === "transcripts")) return "/meetings";
-    if (depth === 4 && third === "transcripts") return "/meetings";
-    if (depth >= 5 && third === "transcripts") return "/meetings";
+    if (depth === 3 && third === "edit") return "/meetings";
+    if (depth === 4 && third === "transcripts" && fourth === "import") return "/meetings";
+    if (isSourceShape(segments)) return "/meetings";
     return undefined;
   }
   if (family === "clients" || family === "engagements" || family === "projects") {
@@ -322,6 +379,13 @@ function ancestryFor(
     const id = decodeId(rawId);
     return id === null ? [] : hierarchyChain(snapshot, "projects", id);
   }
+  if (family === "meetings" && isSourceShape(segments)) {
+    // A transcript source page names its meeting in the reader's own segment
+    // codec, so the stored id comes from that decoding and not from the path
+    // text; the chain is the same one every other meeting page uses.
+    const id = rawId === undefined ? null : decodeSegmentId(rawId);
+    return id === null ? [] : recordChain(snapshot, "meetings", id);
+  }
   if (family === "tasks" || family === "items" || family === "meetings") {
     if (rawId === undefined) return [];
     const id = decodeId(rawId);
@@ -331,35 +395,12 @@ function ancestryFor(
 }
 
 /**
- * The layout context for one meeting record, resolved by id rather than decoded
- * from the path. The meeting reader's own URLs carry ids in the segment codec,
- * so a path cannot name the record; the route resolves the meeting with
- * `resolveSourceTarget` and hands its stored id here, and the same snapshot
- * chain every other meeting page uses supplies the ancestry. The section and
- * the active clients still come from the accepted path.
- */
-export function layoutContextForMeeting(
-  meetingId: string,
-  path: string,
-  snapshot: Snapshot,
-): LayoutContext {
-  const base = layoutContextFor(path, snapshot);
-  const ancestry = recordChain(snapshot, "meetings", meetingId);
-  if (ancestry.length === 0) return base;
-  return {
-    clients: base.clients,
-    activeClientId: ancestry[0].id,
-    ancestry,
-    ...(base.section === undefined ? {} : { section: base.section }),
-  };
-}
-
-/**
  * Build the layout context for an accepted route path from the full snapshot.
  * The navigation always lists exactly the active clients; a record page marks
- * its client as current. Nothing is invented: a path that names no stored
- * record contributes no ancestry, and a path that names no primary destination
- * contributes no section.
+ * its client as current. A transcript source page names its meeting in the
+ * reader's segment codec, so its ancestry comes from decoding that segment.
+ * Nothing is invented: a path that names no stored record contributes no
+ * ancestry, and a path that names no served shape contributes no section.
  */
 export function layoutContextFor(path: string, snapshot: Snapshot): LayoutContext {
   const pathname = path.split("?")[0];

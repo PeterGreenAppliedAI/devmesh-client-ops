@@ -541,12 +541,33 @@ describe("due: navigation and dashboard counts", () => {
         "Due",
         "<p>record</p>",
       );
+      // The record's own client is the one current shortcut, and the direct
+      // record fixture carries the exact ordered primary pairs, its one current
+      // section and New client's placement, so removing a marker or changing a
+      // destination fails here.
       for (const nav of allNavs(record)) {
-        assert.equal(nav.find((entry) => entry.href === "/due")?.current, false, "Due is not current on a record page");
-        assert.equal(nav.find((entry) => entry.href === "/clients")?.current, true, "Clients is current on a client record page");
+        assert.deepEqual(
+          nav.map((entry) => [entry.label, entry.href]),
+          PRIMARY_PAIRS.map((pair) => [...pair]),
+          "the record page carries the nine fixed destinations in order",
+        );
+        assert.deepEqual(
+          nav.filter((entry) => entry.current).map((entry) => entry.href),
+          ["/clients"],
+          "the record page marks Clients alone current",
+        );
       }
-      // The record's own client is the one current shortcut.
+      assert.deepEqual(
+        newLinks(record).map((entry) => [entry.label, entry.href]),
+        NEW_PAIRS.map((pair) => [...pair]),
+        "the record page offers New client first among the New… links",
+      );
       for (const shortcuts of allShortcuts(record)) {
+        assert.deepEqual(
+          shortcuts.map((entry) => entry.href),
+          activeClients.map((id) => `/clients/${id}`),
+          "the record page lists the active clients in stored order",
+        );
         assert.deepEqual(
           shortcuts.filter((entry) => entry.current).map((entry) => entry.href),
           [`/clients/${clientId}`],

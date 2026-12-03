@@ -813,7 +813,34 @@ describe("layout: every application page is wrapped in the shared shell", () => 
       assert.ok(!main.includes("Other <client>"));
       assert.ok(!main.includes(escapeHtml(r.other.name)));
       const shortcuts = shortcutLinks(reply.body);
-      assert.ok(shortcuts.some((link) => link.href === `/clients/${r.other.id}`));
+      // The sibling client is listed and its own id is never current; every
+      // other shortcut and the one current section are exact, so a wrong current
+      // marker or a changed destination fails here.
+      assert.deepEqual(
+        shortcuts.map((link) => link.href),
+        [`/clients/${r.client.id}`, `/clients/${r.other.id}`],
+        "the sibling client's shortcuts are listed in stored order",
+      );
+      assert.deepEqual(
+        shortcuts.filter((link) => link.current).map((link) => link.href),
+        [`/clients/${r.client.id}`],
+        "the record's own client is the one current shortcut, never the sibling",
+      );
+      assert.deepEqual(
+        navLinks(reply.body).map((link) => [link.label, link.href]),
+        PRIMARY_PAIRS.map((pair) => [...pair]),
+        "the nine fixed destinations in order",
+      );
+      assert.deepEqual(
+        navLinks(reply.body).filter((link) => link.current).map((link) => link.href),
+        ["/clients"],
+        "Clients is the one current primary destination",
+      );
+      assert.deepEqual(
+        newMenuLinks(reply.body).map((link) => [link.label, link.href]),
+        NEW_PAIRS.map((pair) => [...pair]),
+        "New client is first among the New… links",
+      );
       assert.ok(reply.body.includes(escapeHtml(r.other.name)));
     } finally {
       await server.close();

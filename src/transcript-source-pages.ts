@@ -42,7 +42,7 @@
  * encoding is refused as a missing record.
  */
 import { escapeHtml, renderPage, type Page } from "./html.ts";
-import { layoutContextForMeeting, type LayoutContext } from "./layout.ts";
+import { layoutContextFor, type LayoutContext } from "./layout.ts";
 import { MissingRecordError } from "./model.ts";
 import type { Snapshot, Store, Transcript, TranscriptSource } from "./store.ts";
 import { transcriptService, type TranscriptSourceRead, type TranscriptStore } from "./transcript-store.ts";
@@ -837,11 +837,7 @@ export function passageSearchLinks(
   const source = transcript.sources.find((candidate) => candidate.id === sourceId);
   if (source === undefined) return links;
   if (!source.passages.some((passage) => wanted.has(passage.id))) return links;
-  const layout = layoutContextForMeeting(
-    meeting.id,
-    sourcePageHref(meeting.id, transcript.id, source.id, 1),
-    snapshot,
-  );
+  const layout = layoutContextFor(sourcePageHref(meeting.id, transcript.id, source.id, 1), snapshot);
   const plan = planPassagePages(
     {
       meetingId: meeting.id,
@@ -975,11 +971,7 @@ export function transcriptSourceRoutes(store: Store): TranscriptSourceRoutes {
       // The layout is the same one the shell builds for this canonical page, so
       // its exact UTF-8 size is available before the rows are selected. Page one
       // keeps the existing passages URL; later pages use the canonical /page/N.
-      // The meeting was resolved by `resolveSourceTarget`, whose stored id names
-      // the record: the source route's own segments are encoded, so decoding
-      // them here would name no meeting and lose the active-client shortcut.
-      const layout = layoutContextForMeeting(
-        read.meetingId,
+      const layout = layoutContextFor(
         sourcePageHref(read.meetingId, read.transcriptId, read.sourceId, pageNumber),
         snapshot(),
       );

@@ -30,7 +30,7 @@ import { openStore } from "../../src/store.ts";
 import { passagesSection, sourcePageHref } from "../../src/transcript-source-pages.ts";
 import { transcriptService, type TranscriptSourceRead } from "../../src/transcript-store.ts";
 import type { Passage } from "../../src/transcript.ts";
-import { layoutContextForMeeting } from "../../src/layout.ts";
+import { layoutContextFor } from "../../src/layout.ts";
 import { renderPage } from "../../src/html.ts";
 import { get, sourceRows, splitLink, unescapeHtml } from "../fixtures/transcript-http.ts";
 import { startChildServer, startDocxServer, type ChildServer, type DocxTestServer } from "./harness.ts";
@@ -173,8 +173,7 @@ function exactlyFittingText(
   const fakeSourceId = `${"b".repeat(64)}.paste.${"c".repeat(64)}`;
   // A stored passage id keeps the transcript identity, not the source identity.
   const fakePassageId = `${fakeTranscriptId}/p1`;
-  const layout = layoutContextForMeeting(
-    meetingId,
+  const layout = layoutContextFor(
     sourcePageHref(meetingId, fakeTranscriptId, fakeSourceId, 1),
     store.snapshot(),
   );

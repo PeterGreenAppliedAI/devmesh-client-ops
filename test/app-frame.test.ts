@@ -418,6 +418,40 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
     }
   });
 
+  it("leaves no section for a shape the router does not serve", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      // Every path here has a served prefix, but no handler serves the shape, so
+      // the router refuses it and no destination may be marked current. The
+      // direct render is the one place a section could leak without a response.
+      const snapshot = server.store.snapshot();
+      for (const path of [
+        `/tasks/${s.task.id}/not-a-route`,
+        `/meetings/${s.meeting.id}/unknown`,
+        `/meetings/${s.meeting.id}/transcripts/not-a-route/extra`,
+        `/meetings/${s.meeting.id}/transcripts/${s.meeting.id}/sources/not-a-source/unknown`,
+        `/meetings/${s.meeting.id}/transcripts/${s.meeting.id}/sources/not-a-source/passages/page/0`,
+        "/health",
+        "/not-a-section",
+      ]) {
+        assert.equal(layoutContextFor(path, snapshot).section, undefined, path);
+        const manual = renderLayoutDocument({ clients: [], ancestry: [] }, "Due", "<p>x</p>");
+        assert.deepEqual(
+          primaryNavs(manual).flatMap((nav) => nav.filter((link) => link.current)),
+          [],
+          "no context marks a destination",
+        );
+      }
+      // The shapes the router does serve still resolve, including the transcript
+      // source views that carry their ids in the reader's segment codec.
+      assert.equal(layoutContextFor(`/tasks/${s.task.id}/move`, snapshot).section, "/kanban");
+      assert.equal(layoutContextFor(`/meetings/${s.meeting.id}/transcripts/import`, snapshot).section, "/meetings");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("marks Kanban alone on every board and on a refused move", async () => {
     const server = await running();
     try {
@@ -430,6 +464,9 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       ]) {
         const reply = await send(server.origin, { path });
         assert.equal(reply.status, 200, path);
+        // A board page is an application document too: the shared response check
+        // runs here, so a 200 without the CSP fails rather than passes.
+        assertHtmlResponse(reply, path);
         assertPrimary(reply.body, "/kanban", path);
       }
       // Submit the board's own rendered move form with an invalid status: the
@@ -437,6 +474,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       // keeps the stored task's ancestry.
       const board = await send(server.origin, { path: `/clients/${s.clients[1].id}/kanban` });
       assert.equal(board.status, 200);
+      assertHtmlResponse(board, "the move form's board");
       const rendered = /<form class="move-form" method="post" action="([^"]*)">([\s\S]*?)<\/form>/.exec(board.body);
       assert.ok(rendered !== null, "the board renders a move form");
       const moveForm: Record<string, string> = {};
@@ -572,12 +610,16 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       assert.equal(first.status, 200);
       assertHtmlResponse(first, "the first passage page");
       assertPrimary(first.body, "/meetings", "the first passage page");
+      // The source route's own segments carry encoded ids, so the meeting id has
+      // to be decoded from the path for the shortcut to be current at all.
+      assertShortcuts(first.body, s.clients.map((c) => c.id), s.clients[1].id, "the first passage page");
       const laterHref = /rel="next" href="([^"]*)"/.exec(first.body)?.[1];
       assert.ok(laterHref !== undefined, "the first page links a later page");
       const later = await send(server.origin, { path: unescapeHtml(laterHref) });
       assert.equal(later.status, 200);
       assertHtmlResponse(later, "a later passage page");
       assertPrimary(later.body, "/meetings", "a later passage page");
+      assertShortcuts(later.body, s.clients.map((c) => c.id), s.clients[1].id, "a later passage page");
     } finally {
       await server.close();
     }
