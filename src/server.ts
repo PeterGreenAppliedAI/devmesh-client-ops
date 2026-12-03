@@ -22,6 +22,7 @@ import {
   type Redirect,
 } from "./html.ts";
 import { renderDashboard } from "./dashboard.ts";
+import { renderDuePage } from "./due-pages.ts";
 import { health } from "./index.ts";
 import {
   layoutContextFor,
@@ -92,6 +93,12 @@ export interface RouteRequest {
    * selected. It is always null for a UrlEncoded route and for a GET.
    */
   readonly file: MultipartFile | null;
+  /**
+   * The decoded query of the accepted request target, supplied only to the
+   * fixed Due GET route. The path is always query-free, and a repeated key
+   * reads its first value through `get`, exactly as a browser form does.
+   */
+  readonly query?: URLSearchParams;
 }
 
 /**
@@ -128,13 +135,21 @@ export interface PathRouteTable<P> {
 /**
  * The fixed route table: route names are server constants, never request data.
  * `home` serves `/` and `health` serves `/health`; each may carry a GET and a
- * POST route. The optional `hierarchy` extension serves the canonical
- * list/detail hierarchy routes and their explicit new/edit forms. An
- * unregistered path is refused before any handler runs.
+ * POST route. The optional `due` slot serves the fixed, GET-only `/due` page,
+ * whose handler alone receives the request's decoded query. The optional
+ * `hierarchy` extension serves the canonical list/detail hierarchy routes and
+ * their explicit new/edit forms. An unregistered path is refused before any
+ * handler runs.
  */
 export interface Routes {
   readonly home: { readonly get: Route; readonly post?: Route };
   readonly health: { readonly get: Route; readonly post?: Route };
+  /**
+   * The optional fixed Due GET route for `/due`. Its absence keeps a custom
+   * route table working: `/due` then falls through to the extension lookup
+   * like any other path.
+   */
+  readonly due?: { readonly get: Route };
   readonly hierarchy?: PathRouteTable<unknown>;
 }
 
@@ -803,7 +818,13 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
     }
 
     const method = req.method ?? "";
-    const path = (req.url ?? "").split("?")[0];
+    // The raw request target is split at its first question mark. The path is
+    // matched exactly as it was written, never normalised, and the suffix after
+    // that mark stays here: it is decoded once, and only for the fixed Due GET.
+    const target = req.url ?? "";
+    const queryAt = target.indexOf("?");
+    const path = queryAt < 0 ? target : target.slice(0, queryAt);
+    const querySuffix = queryAt < 0 ? "" : target.slice(queryAt + 1);
     const isGet = method === "GET";
     const isPost = method === "POST";
     if (!isGet && !isPost) {
@@ -875,7 +896,21 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         return;
       }
 
-      const result = await route.render({ method, path, origin: canonical, form, file });
+      // The decoded query belongs to the one fixed Due GET only; every other
+      // route keeps its own request shape, with its path query-free and its
+      // form empty.
+      const dueQuery =
+        isGet && routes.due !== undefined && route === routes.due.get
+          ? { query: new URLSearchParams(querySuffix) }
+          : {};
+      const result = await route.render({
+        method,
+        path,
+        origin: canonical,
+        form,
+        file,
+        ...dueQuery,
+      });
       // Another path may already own this request's settlement or the socket's
       // one closing reply. It also owns the closure; let its reply finish
       // instead of destroying the socket underneath it or appending another.
@@ -981,12 +1016,18 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
 const UNREGISTERED = Symbol("unregistered");
 
 /**
- * Find the guarded route for a path: the fixed `/` and `/health` routes, else
- * the extension's route for a matched hierarchy path. An unmatched path is
+ * Find the guarded route for a path: the fixed `/`, `/health` and (when the
+ * table declares it) `/due` routes, else the extension's route for a matched
+ * hierarchy path. An unmatched path is
  * reported separately so the caller answers it as unregistered. The path is
  * matched at most once, and the matched value names the route.
  */
-function dispatch(routes: Routes, path: string, method: "GET" | "POST"): Route | undefined | typeof UNREGISTERED {
+function dispatch(
+  routes: Routes,
+  path: string,
+  method: "GET" | "POST",
+): Route | undefined | typeof UNREGISTERED {
+  if (path === "/due" && routes.due !== undefined) return routes.due.get;
   const page = path === "/" ? routes.home : path === "/health" ? routes.health : undefined;
   if (page !== undefined) return method === "POST" ? page.post : page.get;
   const table = routes.hierarchy;
@@ -1039,5 +1080,15 @@ export function appRoutes(
     },
   };
 
-  return { home: { get: home }, health: { get: healthRoute } };
+  // The Due page reads the same clock closure as Home, so both pages agree on
+  // the reference day within one request and across midnight; the request's
+  // decoded query is its only filter input.
+  const due: Route = {
+    method: "GET",
+    render(request) {
+      return renderDuePage(store.snapshot(), clock(), request.query);
+    },
+  };
+
+  return { home: { get: home }, health: { get: healthRoute }, due: { get: due } };
 }
