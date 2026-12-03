@@ -129,10 +129,14 @@ export const UI_STYLE = [
   ".badge-danger{background:var(--danger-bg);color:var(--danger-text);border-color:var(--danger-line)}",
   ".grid{display:grid;gap:var(--space-4);grid-template-columns:minmax(0,1fr)}",
   ".grid>*{min-width:0}",
-  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:16rem minmax(0,1fr);gap:var(--space-0) var(--space-8);padding:var(--space-4) var(--space-8)}.masthead .phone-menu{display:none}.sidebar{display:block;grid-area:sidebar;padding-top:var(--space-4)}.sidebar .primary-nav ul{margin-top:var(--space-0)}",
+  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:16rem minmax(0,1fr);gap:var(--space-0) var(--space-8);padding:var(--space-4) var(--space-8)}.masthead .phone-menu{display:none}.sidebar{display:block;grid-area:sidebar;padding-top:var(--space-4)}.sidebar .primary-nav ul{margin-top:var(--space-0)}}",
+  // Top level, after the desktop block closes: a rule nested inside the
+  // desktop query would never apply on a phone.
   // The dark theme re-points `--focus`, so the shared outline rule already
   // resolves the dark focus colour: there is no second, dark-only outline
   // declaration, and the scroller keeps its own edge in both themes.
   ".table-scroll:focus-visible{scroll-margin:var(--space-2)}",
+  // The phone layout is a top-level query, sibling to the desktop one above:
+  // at 400 px and below it narrows the shell's side gutters to 12 px.
   "@media (max-width:400px){.layout{padding:var(--space-0) var(--space-3) var(--space-8)}}",
 ].join("");

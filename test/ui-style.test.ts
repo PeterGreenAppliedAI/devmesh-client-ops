@@ -825,6 +825,29 @@ function resolvedShell(theme: "light" | "dark"): string {
   return resolveStyle(UI_STYLE, themeTokens(tokensOf(UI_STYLE), theme));
 }
 
+/** True when the text starting at `index` sits at the top level of the stylesheet. */
+function atTopLevel(style: string, index: number): boolean {
+  let depth = 0;
+  for (const char of style.slice(0, index)) {
+    if (char === "{") depth += 1;
+    else if (char === "}") depth -= 1;
+  }
+  return depth === 0;
+}
+
+/**
+ * The index of a media query at the top level of the emitted stylesheet. An
+ * unclosed block earlier in the sheet leaves the depth positive, so a query
+ * swallowed by another block fails here instead of silently doing nothing in
+ * the browser.
+ */
+function topLevelQuery(style: string, condition: string): number {
+  const at = style.indexOf(`@media ${condition}{`);
+  assert.ok(at >= 0, `stylesheet has a ${condition} query`);
+  assert.ok(atTopLevel(style, at), `${condition} is at the top level of the emitted CSS`);
+  return at;
+}
+
 describe("ui-style: reflow at the specified widths", () => {
   it("computes one, two and four board columns at the specified widths", () => {
     // The board's own grid: four columns, two at 800, one at 390.
@@ -835,11 +858,30 @@ describe("ui-style: reflow at the specified widths", () => {
     assert.equal(boardColumnsAt(390), 1, "one column at 390 px");
     assert.equal(boardColumnsAt(360), 1, "one column at 360 px");
     // The shell keeps its phone menu below 901 px and its sidebar above it, so
-    // the existing 360/1280 checks still hold.
-    assert.match(UI_STYLE, /@media \(min-width:901px\)\{\.layout\{/);
+    // the existing 360/1280 checks still hold. Both queries are top level: the
+    // desktop block closes immediately after its last rule, so no later rule
+    // is nested inside it.
+    const desktop = topLevelQuery(UI_STYLE, "(min-width:901px)");
+    const phone = topLevelQuery(UI_STYLE, "(max-width:400px)");
     assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
     assert.match(UI_STYLE, /\.sidebar\{display:block/);
-    assert.match(UI_STYLE, /@media \(max-width:400px\)\{\.layout\{/);
+    const sidebarRule = ".sidebar .primary-nav ul{margin-top:var(--space-0)}";
+    const sidebarEnd = UI_STYLE.indexOf(sidebarRule, desktop);
+    assert.ok(sidebarEnd > desktop, "the desktop query holds the sidebar rule");
+    assert.ok(sidebarEnd + sidebarRule.length < phone, "the phone query follows the desktop one");
+    assert.equal(
+      UI_STYLE.slice(sidebarEnd, sidebarEnd + sidebarRule.length + 1),
+      `${sidebarRule}}`,
+      "the desktop media block closes immediately after the sidebar rule",
+    );
+    // The phone query's payload is the 12 px gutter rule, and the sheet's
+    // braces balance, so nothing after it is trapped inside another block.
+    assert.equal(
+      UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2),
+      "@media (max-width:400px){.layout{padding:var(--space-0) var(--space-3) var(--space-8)}}",
+      "the phone query narrows the shell gutters to 12 px",
+    );
+    assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
   });
 
   it("keeps the document at the viewport width at 390 and 1366 px", () => {
