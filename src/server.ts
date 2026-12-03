@@ -1104,36 +1104,24 @@ function dispatch(
   if (path === "/due" && routes.due !== undefined) {
     return method === "GET" ? routes.due.get : new MethodRefusal("GET");
   }
-  // The fixed workspace GET slot is matched on its literal path, named
-  // explicitly here before the slot is read, so no other target can reach it
-  // and it is resolved before the hierarchy extension. It is GET-only: another
-  // method is refused here with `Allow: GET`. An absent table or entry falls
-  // through to the ordinary dispatch unchanged.
+  // The fixed workspace GET slots are matched on their literal paths, named
+  // explicitly here in one guard before any slot is read, so no other target
+  // can reach a slot and every slot is resolved before the hierarchy extension.
+  // Each slot is GET-only: another method is refused here with `Allow: GET`.
+  // An absent table or entry falls through to the ordinary dispatch unchanged.
   const workspaceGets = routes.workspaceGets;
-  if (path === "/search" && workspaceGets !== undefined) {
-    const slot = workspaceGets["/search"];
+  if (
+    workspaceGets !== undefined &&
+    (path === "/search" ||
+      path === "/new/task" ||
+      path === "/new/work-item" ||
+      path === "/new/meeting")
+  ) {
+    const slot = (workspaceGets as Readonly<Record<string, { readonly get: Route & { readonly method: "GET" } } | undefined>>)[
+      path
+    ];
     if (slot !== undefined) {
-      return method === "GET" ? new FixedWorkspaceSlot("/search", slot.get) : new MethodRefusal("GET");
-    }
-  }
-  // The three Add destinations are matched by the same literal-path rule, one
-  // named constant per path, so no other target reaches their slots.
-  if (path === "/new/task" && workspaceGets !== undefined) {
-    const slot = workspaceGets["/new/task"];
-    if (slot !== undefined) {
-      return method === "GET" ? new FixedWorkspaceSlot("/new/task", slot.get) : new MethodRefusal("GET");
-    }
-  }
-  if (path === "/new/work-item" && workspaceGets !== undefined) {
-    const slot = workspaceGets["/new/work-item"];
-    if (slot !== undefined) {
-      return method === "GET" ? new FixedWorkspaceSlot("/new/work-item", slot.get) : new MethodRefusal("GET");
-    }
-  }
-  if (path === "/new/meeting" && workspaceGets !== undefined) {
-    const slot = workspaceGets["/new/meeting"];
-    if (slot !== undefined) {
-      return method === "GET" ? new FixedWorkspaceSlot("/new/meeting", slot.get) : new MethodRefusal("GET");
+      return method === "GET" ? new FixedWorkspaceSlot(path, slot.get) : new MethodRefusal("GET");
     }
   }
   const page = path === "/" ? routes.home : path === "/health" ? routes.health : undefined;

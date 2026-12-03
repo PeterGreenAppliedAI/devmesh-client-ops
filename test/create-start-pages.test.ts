@@ -13,7 +13,6 @@
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -29,7 +28,15 @@ import {
 import { UI_STYLE } from "../src/ui-style.ts";
 import { startServer, type StartedServer } from "../src/server.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
-import { get, parseForm, splitLink, submit, unescapeHtml } from "./fixtures/transcript-http.ts";
+import {
+  get,
+  keepAliveTransport,
+  parseForm,
+  send,
+  splitLink,
+  submit,
+  unescapeHtml,
+} from "./fixtures/transcript-http.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -122,36 +129,6 @@ interface Reply {
   readonly status: number;
   readonly headers: Record<string, string | string[] | undefined>;
   readonly body: string;
-}
-
-/** Send one url-encoded POST over loopback HTTP with the canonical Origin. */
-function post(base: string, path: string, body = ""): Promise<Reply> {
-  const url = new URL(base);
-  const headers: Record<string, string | number> = {
-    host: url.host,
-    origin: url.origin,
-    "content-type": "application/x-www-form-urlencoded",
-    "content-length": Buffer.byteLength(body),
-  };
-  return new Promise((resolve, reject) => {
-    const req = httpRequest(
-      { host: url.hostname, port: Number(url.port), method: "POST", path, headers, agent: false },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () =>
-          resolve({
-            status: res.statusCode ?? 0,
-            headers: res.headers,
-            body: Buffer.concat(chunks).toString("utf8"),
-          }),
-        );
-        res.on("error", reject);
-      },
-    );
-    req.on("error", reject);
-    req.end(body);
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -438,12 +415,22 @@ describe("create start: the three choosers", () => {
           assert.equal(parseForm(page.body).controls.get("clientId")?.value, [a.id, b.id][index], "the form names that client");
         }
       }
+      // A gets its engagement back immediately before the filtered GET, so the
+      // unfiltered fixture had no choices for either client and the filtered
+      // one still has none for B: the same sentence, now with B's link alone.
+      await app.store.setArchived("engagement", onlyEngagement.id, false);
       const filtered = await get(app.origin, `/new/task?client=${encodeURIComponent(b.id)}`);
       assert.equal(filtered.status, 200);
       assert.ok(mainOf(filtered.body).includes(NO_ENGAGEMENT_SENTENCE));
+      assert.deepEqual(choiceLinks(filtered.body), [], "B still has no choice while A does");
       assert.deepEqual(prerequisiteLinks(filtered.body), [
         { href: `/clients/${encodeURIComponent(b.id)}/engagements/new`, text: "Add an engagement for B client" },
-      ]);
+      ], "only B's prerequisite link remains");
+      const unfilteredAfterRestore = await get(app.origin, "/new/task");
+      assert.equal(unfilteredAfterRestore.status, 200);
+      assert.deepEqual(choiceLinks(unfilteredAfterRestore.body), [
+        { href: `/engagements/${encodeURIComponent(onlyEngagement.id)}/tasks/new`, text: "A client — Archived only" },
+      ], "A's restored engagement is the one choice");
     } finally {
       await app.close();
     }
@@ -452,15 +439,20 @@ describe("create start: the three choosers", () => {
   it("asks for a client and an engagement in an empty and an archived-only workspace", async () => {
     const empty = await running();
     try {
+      const workspace = join(empty.directory, "workspace.json");
+      assert.equal(existsSync(workspace), false, "a fresh workspace has no workspace.json");
       for (const { path } of FAMILIES) {
         const reply = await get(empty.origin, path);
         assert.equal(reply.status, 200, reply.body);
         assert.ok(mainOf(reply.body).includes(NO_CLIENT_SENTENCE), "the exact client prerequisite sentence is shown");
         assert.deepEqual(choiceLinks(reply.body), []);
         assert.deepEqual(addClientLinks(reply.body), [{ href: "/clients/new", text: ADD_CLIENT_LABEL }]);
+        assert.equal(existsSync(workspace), false, `the ${path} chooser wrote no workspace.json`);
         assert.equal((await get(empty.origin, "/clients/new")).status, 200, "the Add client link opens the client form");
+        assert.equal(existsSync(workspace), false, "the Add client GET wrote no workspace.json");
       }
       assert.equal((await get(empty.origin, "/new/task?client=nobody")).status, 404, "an unknown filter still refuses");
+      assert.equal(existsSync(workspace), false, "the refused filter wrote no workspace.json");
     } finally {
       await empty.close();
     }
@@ -479,6 +471,7 @@ describe("create start: the three choosers", () => {
           404,
           "an archived client filter is a missing record",
         );
+        assert.equal((await get(archivedOnly.origin, "/clients/new")).status, 200, "Add client opens its form here too");
       }
     } finally {
       await archivedOnly.close();
@@ -595,10 +588,20 @@ describe("create start: the three choosers", () => {
       const beforeBytes = existed ? readFileSync(workspace) : null;
       const beforeActivity = JSON.stringify(app.store.snapshot().activity ?? []);
       const beforeMutations = app.counted.mutations();
-      for (const { path } of FAMILIES) {
-        const reply = await post(app.origin, path, "name=Injected");
-        assert.equal(reply.status, 405, `${path} refuses a POST`);
-        assert.equal(reply.headers["allow"], "GET", `${path} names GET as its only method`);
+      const transport = keepAliveTransport();
+      try {
+        for (const { path } of FAMILIES) {
+          const reply = await send(transport, app.origin, {
+            method: "POST",
+            path,
+            contentType: "application/x-www-form-urlencoded",
+            body: Buffer.from("name=Injected", "utf8"),
+          });
+          assert.equal(reply.status, 405, `${path} refuses a POST`);
+          assert.equal(reply.headers["allow"], "GET", `${path} names GET as its only method`);
+        }
+      } finally {
+        transport.close();
       }
       assert.equal(app.counted.mutations() - beforeMutations, 0, "a refused POST never writes");
       assert.equal(JSON.stringify(app.store.snapshot().activity ?? []), beforeActivity, "the journal is unchanged");
