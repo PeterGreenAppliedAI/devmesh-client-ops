@@ -1,0 +1,674 @@
+/**
+ * The three workspace Add destinations: `/new/task`, `/new/work-item` and
+ * `/new/meeting` served through the production route table, their chooser links
+ * and prerequisite links followed to the existing scoped creation forms, and
+ * the shared `createStartHref` helper.
+ *
+ * Every assertion reads what the running application served: the shell, the
+ * family title, the offered links in stored client-then-engagement order, the
+ * form each link opens and that form's own action and hidden parents. The
+ * read-only boundary is checked with a counted store wrapper (one snapshot per
+ * chooser GET, zero mutation calls) and by comparing `workspace.json` bytes and
+ * the activity journal before and after the reads.
+ */
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import { registerRoutes } from "../src/index.ts";
+import {
+  ADD_CLIENT_LABEL,
+  CHOOSE_ENGAGEMENT,
+  createStartHref,
+  NO_CLIENT_SENTENCE,
+  NO_ENGAGEMENT_SENTENCE,
+  renderCreateStartPage,
+} from "../src/create-start-pages.ts";
+import { UI_STYLE } from "../src/ui-style.ts";
+import { startServer, type StartedServer } from "../src/server.ts";
+import { openStore, type Snapshot, type Store } from "../src/store.ts";
+import { get, parseForm, splitLink, submit, unescapeHtml } from "./fixtures/transcript-http.ts";
+
+const roots: string[] = [];
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "create-start-pages-"));
+  roots.push(dir);
+  return dir;
+}
+
+const MUTATIONS: ReadonlySet<string> = new Set([
+  "createClient",
+  "updateClient",
+  "createEngagement",
+  "updateEngagement",
+  "createProject",
+  "updateProject",
+  "createTask",
+  "updateTask",
+  "createItem",
+  "updateItem",
+  "createMeeting",
+  "updateMeeting",
+  "setArchived",
+  "moveTask",
+]);
+
+/** A store wrapper that counts snapshot reads and every mutation call. */
+function countedStore(store: Store): {
+  readonly store: Store;
+  snapshots(): number;
+  mutations(): number;
+} {
+  let snapshots = 0;
+  let mutations = 0;
+  const proxy = new Proxy(store, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver);
+      if (typeof value !== "function") return value;
+      if (property === "snapshot") {
+        return (...args: unknown[]) => {
+          snapshots += 1;
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      }
+      if (typeof property === "string" && MUTATIONS.has(property)) {
+        return (...args: unknown[]) => {
+          mutations += 1;
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      }
+      return (value as (...a: unknown[]) => unknown).bind(target);
+    },
+  }) as Store;
+  return { store: proxy, snapshots: () => snapshots, mutations: () => mutations };
+}
+
+interface Running {
+  readonly origin: string;
+  readonly store: Store;
+  readonly directory: string;
+  readonly counted: ReturnType<typeof countedStore>;
+  close(): Promise<void>;
+}
+
+async function running(): Promise<Running> {
+  const directory = tempDir();
+  const store = await openStore(directory);
+  const counted = countedStore(store);
+  const server: StartedServer = await startServer({
+    store: counted.store,
+    port: 0,
+    routes: registerRoutes(counted.store),
+  });
+  return {
+    origin: server.origin,
+    store,
+    directory,
+    counted,
+    async close() {
+      await server.close();
+      await store.close();
+    },
+  };
+}
+
+interface Reply {
+  readonly status: number;
+  readonly headers: Record<string, string | string[] | undefined>;
+  readonly body: string;
+}
+
+/** Send one url-encoded POST over loopback HTTP with the canonical Origin. */
+function post(base: string, path: string, body = ""): Promise<Reply> {
+  const url = new URL(base);
+  const headers: Record<string, string | number> = {
+    host: url.host,
+    origin: url.origin,
+    "content-type": "application/x-www-form-urlencoded",
+    "content-length": Buffer.byteLength(body),
+  };
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: url.hostname, port: Number(url.port), method: "POST", path, headers, agent: false },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Reading the rendered chooser
+// ---------------------------------------------------------------------------
+
+function mainOf(body: string): string {
+  const start = body.indexOf('<main id="main">');
+  assert.ok(start >= 0, "the page has a main landmark");
+  const end = body.indexOf("</main>", start);
+  assert.ok(end >= 0, "the main landmark closes");
+  return body.slice(start, end);
+}
+
+/** The chooser's `ul.rows` anchors, in rendered order. */
+function choiceLinks(body: string): { href: string; text: string }[] {
+  const rows = body.indexOf('<ul class="rows">');
+  if (rows < 0) return [];
+  const end = body.indexOf("</ul>", rows);
+  assert.ok(end > rows, "the rows list closes");
+  return [...body.slice(rows, end).matchAll(/<a href="([^"]*)">([\s\S]*?)<\/a>/g)].map((match) => ({
+    href: unescapeHtml(match[1]),
+    text: unescapeHtml(match[2].replace(/<[^>]*>/g, "")),
+  }));
+}
+
+/** Every `Add an engagement for ...` prerequisite anchor, in rendered order. */
+function prerequisiteLinks(body: string): { href: string; text: string }[] {
+  return [...body.matchAll(/<a href="([^"]*)">(Add an engagement for [\s\S]*?)<\/a>/g)].map((match) => ({
+    href: unescapeHtml(match[1]),
+    text: unescapeHtml(match[2]),
+  }));
+}
+
+/** The one `Add client` anchor of the empty state. */
+function addClientLinks(body: string): { href: string; text: string }[] {
+  return [...body.matchAll(/<a href="([^"]*)">(Add client)<\/a>/g)].map((match) => ({
+    href: unescapeHtml(match[1]),
+    text: unescapeHtml(match[2]),
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// The family table and the seeded fixture
+// ---------------------------------------------------------------------------
+
+interface FamilyCase {
+  readonly family: "task" | "work-item" | "meeting";
+  readonly path: string;
+  readonly title: string;
+  readonly collection: "tasks" | "items" | "meetings";
+}
+
+const FAMILIES: readonly FamilyCase[] = [
+  { family: "task", path: "/new/task", title: "Add task", collection: "tasks" },
+  { family: "work-item", path: "/new/work-item", title: "Add work item", collection: "items" },
+  { family: "meeting", path: "/new/meeting", title: "Add meeting", collection: "meetings" },
+];
+
+/** The titles the existing scoped creation forms already render. */
+const FORM_TITLES: Readonly<Record<FamilyCase["collection"], string>> = {
+  tasks: "New task",
+  items: "New work item",
+  meetings: "New meeting",
+};
+
+interface Seed {
+  readonly clientA: string;
+  readonly clientB: string;
+  readonly engagementE1: string;
+  readonly engagementE2: string;
+  readonly archivedSibling: string;
+  readonly archivedClient: string;
+  readonly archivedEngagement: string;
+}
+
+/**
+ * Clients A then B. E2 is stored before E1, so a chooser that kept global
+ * engagement order would show B/E2 first while one that groups by client order
+ * shows A/E1 first. A's archived sibling engagement and an engagement under an
+ * archived client must never appear.
+ */
+async function seed(store: Store): Promise<Seed> {
+  const a = await store.createClient({ name: "Client A <A&B>" });
+  const b = await store.createClient({ name: "Client B" });
+  const e2 = await store.createEngagement({ clientId: b.id, name: "Engagement E2" });
+  const e1 = await store.createEngagement({ clientId: a.id, name: "Engagement E1 & <co>" });
+  const sibling = await store.createEngagement({ clientId: a.id, name: "Archived sibling" });
+  await store.setArchived("engagement", sibling.id, true);
+  const hidden = await store.createClient({ name: "Hidden client" });
+  const hiddenEngagement = await store.createEngagement({ clientId: hidden.id, name: "Hidden engagement" });
+  await store.setArchived("client", hidden.id, true);
+  return {
+    clientA: a.id,
+    clientB: b.id,
+    engagementE1: e1.id,
+    engagementE2: e2.id,
+    archivedSibling: sibling.id,
+    archivedClient: hidden.id,
+    archivedEngagement: hiddenEngagement.id,
+  };
+}
+
+/** One chooser's links for a seeded fixture, in rendered order. */
+function expectedChoices(seedIds: Seed, collection: FamilyCase["collection"]): { href: string; text: string }[] {
+  return [
+    {
+      href: `/engagements/${encodeURIComponent(seedIds.engagementE1)}/${collection}/new`,
+      text: "Client A <A&B> — Engagement E1 & <co>",
+    },
+    {
+      href: `/engagements/${encodeURIComponent(seedIds.engagementE2)}/${collection}/new`,
+      text: "Client B — Engagement E2",
+    },
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// The helper
+// ---------------------------------------------------------------------------
+
+describe("create start: the shared href helper", () => {
+  it("builds every family and every scope exactly, encoding each id once", () => {
+    const ids = ["plain-id", "has space", "has/slash", "has&ersand", "has%percent"];
+    for (const { family, collection } of FAMILIES) {
+      assert.equal(createStartHref(family), `/new/${family}`, `${family} without a scope reaches its chooser`);
+      for (const id of ids) {
+        const encoded = encodeURIComponent(id);
+        assert.equal(
+          createStartHref(family, { kind: "project", id }),
+          `/projects/${encoded}/${collection}/new`,
+          `${family} project href encodes ${JSON.stringify(id)} once`,
+        );
+        assert.equal(
+          createStartHref(family, { kind: "engagement", id }),
+          `/engagements/${encoded}/${collection}/new`,
+          `${family} engagement href encodes ${JSON.stringify(id)} once`,
+        );
+        assert.equal(
+          createStartHref(family, { kind: "client", id }),
+          `/new/${family}?client=${encoded}`,
+          `${family} client href encodes ${JSON.stringify(id)} once`,
+        );
+      }
+    }
+  });
+
+  it("follows a real seeded project's href to its form with that project selected", async () => {
+    const app = await running();
+    try {
+      const client = await app.store.createClient({ name: "P client" });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "P engagement" });
+      const project = await app.store.createProject({ engagementId: engagement.id, name: "P project" });
+      for (const { family, collection, title } of FAMILIES) {
+        const href = createStartHref(family, { kind: "project", id: project.id });
+        assert.equal(href, `/projects/${encodeURIComponent(project.id)}/${collection}/new`);
+        const reply = await get(app.origin, href);
+        assert.equal(reply.status, 200, `${href} is served`);
+        assert.match(reply.body, new RegExp(`<title>${FORM_TITLES[collection]}</title>`), `${href} opens the ${title} form`);
+        const form = parseForm(reply.body);
+        assert.equal(form.controls.get("projectId")?.value, project.id, `${href} preselects the project`);
+        assert.deepEqual(form.options.get("projectId"), ["", project.id], "only the engagement's projects are offered");
+        assert.equal(form.controls.get("engagementId")?.value, engagement.id);
+        assert.equal(form.action, `/engagements/${encodeURIComponent(engagement.id)}/${collection}/new`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The choosers
+// ---------------------------------------------------------------------------
+
+describe("create start: the three choosers", () => {
+  it("offers exactly A/E1 then B/E2 in stored client and engagement order", async () => {
+    const app = await running();
+    try {
+      const seedIds = await seed(app.store);
+      for (const { path, title, collection } of FAMILIES) {
+        const reply = await get(app.origin, path);
+        assert.equal(reply.status, 200, `${path} is served`);
+        assert.match(reply.body, new RegExp(`<h1>${title}</h1>`), `${path} carries its exact h1`);
+        const main = mainOf(reply.body);
+        assert.ok(main.includes(`<h2>${CHOOSE_ENGAGEMENT}</h2>`), `${path} asks the reader to choose`);
+        assert.deepEqual(choiceLinks(reply.body), expectedChoices(seedIds, collection), `${path} offers A/E1 then B/E2 only`);
+        assert.ok(!reply.body.includes(seedIds.archivedSibling), "the archived sibling engagement is absent");
+        assert.ok(!reply.body.includes(seedIds.archivedEngagement), "the archived client's engagement is absent");
+        assert.ok(main.includes("Client A &lt;A&amp;B&gt;"), "the client name is escaped literally");
+        assert.ok(!main.includes("Client A <A&B>"), "raw markup never reaches the document");
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps stored engagement order inside one client", async () => {
+    const app = await running();
+    try {
+      const client = await app.store.createClient({ name: "Solo" });
+      const first = await app.store.createEngagement({ clientId: client.id, name: "First" });
+      const second = await app.store.createEngagement({ clientId: client.id, name: "Second" });
+      const reply = await get(app.origin, "/new/task");
+      assert.equal(reply.status, 200, reply.body);
+      assert.deepEqual(choiceLinks(reply.body), [
+        { href: `/engagements/${encodeURIComponent(first.id)}/tasks/new`, text: "Solo — First" },
+        { href: `/engagements/${encodeURIComponent(second.id)}/tasks/new`, text: "Solo — Second" },
+      ]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("filters to one client, reads an empty value as unfiltered and refuses an unknown or archived id", async () => {
+    const app = await running();
+    try {
+      const seedIds = await seed(app.store);
+      for (const { path, collection } of FAMILIES) {
+        const filtered = await get(app.origin, `${path}?client=${encodeURIComponent(seedIds.clientB)}`);
+        assert.equal(filtered.status, 200, filtered.body);
+        assert.deepEqual(choiceLinks(filtered.body), [
+          {
+            href: `/engagements/${encodeURIComponent(seedIds.engagementE2)}/${collection}/new`,
+            text: "Client B — Engagement E2",
+          },
+        ]);
+        const empty = await get(app.origin, `${path}?client=`);
+        assert.equal(empty.status, 200);
+        assert.deepEqual(choiceLinks(empty.body), expectedChoices(seedIds, collection), "an empty value keeps every choice");
+        assert.equal((await get(app.origin, `${path}?client=client-999`)).status, 404, "an unknown id is missing");
+        assert.equal(
+          (await get(app.origin, `${path}?client=${encodeURIComponent(seedIds.archivedClient)}`)).status,
+          404,
+          "an archived client is missing",
+        );
+        assert.equal((await get(app.origin, `${path}?client=%20`)).status, 404, "a whitespace value matches nothing");
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("serves one eligible engagement as a single choice and never a redirect", async () => {
+    const app = await running();
+    try {
+      const client = await app.store.createClient({ name: "Only" });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Only engagement" });
+      for (const { path, collection } of FAMILIES) {
+        const reply = await get(app.origin, path);
+        assert.equal(reply.status, 200, `${path} is a 200 with one choice`);
+        assert.deepEqual(choiceLinks(reply.body), [
+          {
+            href: `/engagements/${encodeURIComponent(engagement.id)}/${collection}/new`,
+            text: "Only — Only engagement",
+          },
+        ]);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("names the engagement prerequisite per active client when none is eligible", async () => {
+    const app = await running();
+    try {
+      const a = await app.store.createClient({ name: "A client" });
+      const b = await app.store.createClient({ name: "B client" });
+      const onlyEngagement = await app.store.createEngagement({ clientId: a.id, name: "Archived only" });
+      await app.store.setArchived("engagement", onlyEngagement.id, true);
+      for (const { path } of FAMILIES) {
+        const reply = await get(app.origin, path);
+        assert.equal(reply.status, 200, reply.body);
+        assert.ok(mainOf(reply.body).includes(NO_ENGAGEMENT_SENTENCE), "the exact prerequisite sentence is shown");
+        assert.deepEqual(prerequisiteLinks(reply.body), [
+          { href: `/clients/${encodeURIComponent(a.id)}/engagements/new`, text: "Add an engagement for A client" },
+          { href: `/clients/${encodeURIComponent(b.id)}/engagements/new`, text: "Add an engagement for B client" },
+        ]);
+        assert.deepEqual(choiceLinks(reply.body), [], "no choice is invented");
+        for (const [index, link] of prerequisiteLinks(reply.body).entries()) {
+          const { path: target } = splitLink(app.origin, path, link.href);
+          const page = await get(app.origin, target);
+          assert.equal(page.status, 200, `${target} opens the engagement form`);
+          assert.equal(parseForm(page.body).controls.get("clientId")?.value, [a.id, b.id][index], "the form names that client");
+        }
+      }
+      const filtered = await get(app.origin, `/new/task?client=${encodeURIComponent(b.id)}`);
+      assert.equal(filtered.status, 200);
+      assert.ok(mainOf(filtered.body).includes(NO_ENGAGEMENT_SENTENCE));
+      assert.deepEqual(prerequisiteLinks(filtered.body), [
+        { href: `/clients/${encodeURIComponent(b.id)}/engagements/new`, text: "Add an engagement for B client" },
+      ]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("asks for a client and an engagement in an empty and an archived-only workspace", async () => {
+    const empty = await running();
+    try {
+      for (const { path } of FAMILIES) {
+        const reply = await get(empty.origin, path);
+        assert.equal(reply.status, 200, reply.body);
+        assert.ok(mainOf(reply.body).includes(NO_CLIENT_SENTENCE), "the exact client prerequisite sentence is shown");
+        assert.deepEqual(choiceLinks(reply.body), []);
+        assert.deepEqual(addClientLinks(reply.body), [{ href: "/clients/new", text: ADD_CLIENT_LABEL }]);
+        assert.equal((await get(empty.origin, "/clients/new")).status, 200, "the Add client link opens the client form");
+      }
+      assert.equal((await get(empty.origin, "/new/task?client=nobody")).status, 404, "an unknown filter still refuses");
+    } finally {
+      await empty.close();
+    }
+    const archivedOnly = await running();
+    try {
+      const client = await archivedOnly.store.createClient({ name: "Gone" });
+      await archivedOnly.store.createEngagement({ clientId: client.id, name: "Gone engagement" });
+      await archivedOnly.store.setArchived("client", client.id, true);
+      for (const { path } of FAMILIES) {
+        const reply = await get(archivedOnly.origin, path);
+        assert.equal(reply.status, 200, reply.body);
+        assert.ok(mainOf(reply.body).includes(NO_CLIENT_SENTENCE));
+        assert.deepEqual(choiceLinks(reply.body), []);
+        assert.equal(
+          (await get(archivedOnly.origin, `${path}?client=${encodeURIComponent(client.id)}`)).status,
+          404,
+          "an archived client filter is a missing record",
+        );
+      }
+    } finally {
+      await archivedOnly.close();
+    }
+  });
+
+  it("opens each offered E2 link to its own form with the E2 parents and project choices", async () => {
+    const app = await running();
+    try {
+      const seedIds = await seed(app.store);
+      const e2Project = await app.store.createProject({ engagementId: seedIds.engagementE2, name: "E2 project" });
+      const e1Project = await app.store.createProject({ engagementId: seedIds.engagementE1, name: "E1 project" });
+      for (const { path, collection, title } of FAMILIES) {
+        const chooser = await get(app.origin, `${path}?client=${encodeURIComponent(seedIds.clientB)}`);
+        assert.equal(chooser.status, 200);
+        const [choice] = choiceLinks(chooser.body);
+        assert.notEqual(choice, undefined, "the filtered chooser offers one link");
+        const { path: target } = splitLink(app.origin, path, choice!.href);
+        assert.equal(target, `/engagements/${encodeURIComponent(seedIds.engagementE2)}/${collection}/new`);
+        const form = await get(app.origin, target);
+        assert.equal(form.status, 200, `${target} is served`);
+        const parsed = parseForm(form.body);
+        assert.equal(parsed.action, target, "the form posts to its own scoped action");
+        assert.equal(parsed.controls.get("engagementId")?.value, seedIds.engagementE2, "the hidden engagement is E2");
+        assert.deepEqual(parsed.options.get("projectId"), ["", e2Project.id], "only E2 projects plus the empty choice");
+        assert.ok(!form.body.includes(e1Project.id), "another engagement's project is never offered");
+        const heading = form.body.match(/<h1>([\s\S]*?)<\/h1>/);
+        assert.equal(unescapeHtml(heading![1]), FORM_TITLES[collection], `the ${title} link opens the ${FORM_TITLES[collection]} form`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("reads one snapshot per chooser GET and writes nothing across chooser and form GETs", async () => {
+    const app = await running();
+    try {
+      const seedIds = await seed(app.store);
+      const workspace = join(app.directory, "workspace.json");
+      const existed = existsSync(workspace);
+      const beforeBytes = existed ? readFileSync(workspace) : null;
+      const beforeActivity = JSON.stringify(app.store.snapshot().activity ?? []);
+      for (const { path } of FAMILIES) {
+        for (const target of [path, `${path}?client=${encodeURIComponent(seedIds.clientB)}`]) {
+          const before = app.counted.snapshots();
+          const reply = await get(app.origin, target);
+          assert.equal(reply.status, 200, `${target} is served`);
+          assert.equal(app.counted.snapshots() - before, 1, `${target} reads exactly one snapshot`);
+        }
+        const filtered = await get(app.origin, `${path}?client=${encodeURIComponent(seedIds.clientB)}`);
+        const [choice] = choiceLinks(filtered.body);
+        const form = await get(app.origin, splitLink(app.origin, path, choice!.href).path);
+        assert.equal(form.status, 200, "the followed form GET is served");
+      }
+      assert.equal(app.counted.mutations(), 0, "no chooser or form GET mutates the store");
+      assert.equal(JSON.stringify(app.store.snapshot().activity ?? []), beforeActivity, "the journal is unchanged");
+      if (existed) assert.deepEqual(readFileSync(workspace), beforeBytes, "workspace.json bytes are unchanged");
+      else assert.equal(existsSync(workspace), false, "a workspace file that never existed is still absent");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("submits each followed E2 form and stores exactly one child with B/E2 parents", async () => {
+    const app = await running();
+    try {
+      const seedIds = await seed(app.store);
+      const cases: readonly { readonly path: string; readonly collection: string; readonly values: Record<string, string> }[] = [
+        { path: FAMILIES[0]!.path, collection: FAMILIES[0]!.collection, values: { title: "A new task" } },
+        { path: FAMILIES[1]!.path, collection: FAMILIES[1]!.collection, values: { title: "A new item" } },
+        {
+          path: FAMILIES[2]!.path,
+          collection: FAMILIES[2]!.collection,
+          values: { title: "A new meeting", date: "2026-10-01" },
+        },
+      ];
+      const countOf = (snapshot: Snapshot, collection: string): number =>
+        collection === "tasks" ? snapshot.tasks.length
+        : collection === "items" ? snapshot.items.length
+        : snapshot.meetings.length;
+      for (const { path, collection, values } of cases) {
+        const chooser = await get(app.origin, `${path}?client=${encodeURIComponent(seedIds.clientB)}`);
+        const [choice] = choiceLinks(chooser.body);
+        const { path: target } = splitLink(app.origin, path, choice!.href);
+        const page = await get(app.origin, target);
+        const form = parseForm(page.body);
+        assert.equal(form.method, "post", "the followed form posts");
+        const before = countOf(app.store.snapshot(), collection);
+        const reply = await submit(app.origin, target, form, values);
+        assert.equal(reply.status, 303, `${collection} create redirects`);
+        const location = String(reply.headers["location"]);
+        assert.match(location, new RegExp(`^/${collection}/[^/]+$`), "the Location names the new child");
+        assert.equal((await get(app.origin, location)).status, 200, `${location} is the new child's detail page`);
+        const snapshot = app.store.snapshot();
+        assert.equal(countOf(snapshot, collection), before + 1, `exactly one ${collection} child was added`);
+        const records =
+          collection === "tasks" ? snapshot.tasks : collection === "items" ? snapshot.items : snapshot.meetings;
+        const named = records.filter((record) => `/${collection}/${encodeURIComponent(record.id)}` === location);
+        assert.equal(named.length, 1, "the redirect names the stored child, in that family");
+        assert.equal(named[0].clientId, seedIds.clientB, "the child's client is B");
+        assert.equal(named[0].engagementId, seedIds.engagementE2, "the child's engagement is E2");
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("refuses a POST to a chooser with Allow: GET and registers only the three workspace paths", async () => {
+    const app = await running();
+    try {
+      await seed(app.store);
+      const workspace = join(app.directory, "workspace.json");
+      const existed = existsSync(workspace);
+      const beforeBytes = existed ? readFileSync(workspace) : null;
+      const beforeActivity = JSON.stringify(app.store.snapshot().activity ?? []);
+      const beforeMutations = app.counted.mutations();
+      for (const { path } of FAMILIES) {
+        const reply = await post(app.origin, path, "name=Injected");
+        assert.equal(reply.status, 405, `${path} refuses a POST`);
+        assert.equal(reply.headers["allow"], "GET", `${path} names GET as its only method`);
+      }
+      assert.equal(app.counted.mutations() - beforeMutations, 0, "a refused POST never writes");
+      assert.equal(JSON.stringify(app.store.snapshot().activity ?? []), beforeActivity, "the journal is unchanged");
+      if (existed) assert.deepEqual(readFileSync(workspace), beforeBytes);
+      else assert.equal(existsSync(workspace), false);
+      for (const unregistered of ["/tasks/new", "/items/new", "/meetings/new", "/new/unknown"]) {
+        assert.equal((await get(app.origin, unregistered)).status, 404, `${unregistered} stays unregistered`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The chooser at phone and laptop widths
+// ---------------------------------------------------------------------------
+
+describe("create start: the chooser layout", () => {
+  it("stays script-free, keyboard-reachable and unable to overflow at 390 and 1366 px", async () => {
+    const app = await running();
+    try {
+      const client = await app.store.createClient({ name: `${"A".repeat(80)} <client>` });
+      await app.store.createEngagement({ clientId: client.id, name: `${"B".repeat(80)} & engagement` });
+      for (const width of [390, 1366]) {
+        const reply = await get(app.origin, "/new/task");
+        assert.equal(reply.status, 200, `the ${width} px chooser is served`);
+        assert.match(String(reply.headers["content-security-policy"]), /default-src 'none'/, "the CSP forbids scripts");
+        assert.ok(!/<script/i.test(reply.body), "the document carries no script");
+        assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/, "the skip link is offered");
+        assert.match(reply.body, /<main id="main">/, "and its target is the main landmark");
+        assert.ok(mainOf(reply.body).includes("A".repeat(80)), "the long name is rendered");
+        assert.ok(!mainOf(reply.body).includes("<client>"), "the long name's markup is escaped");
+        assert.ok(
+          UI_STYLE.includes("a{color:var(--link);display:inline-block;min-width:24px;min-height:24px}"),
+          "every link carries a 24x24 px target",
+        );
+        assert.ok(UI_STYLE.includes("a:focus-visible,button:focus-visible"), "a visible focus outline is styled");
+        assert.ok(
+          UI_STYLE.includes("main{padding:var(--space-4) 0;max-width:64rem;min-width:0;overflow-wrap:anywhere}"),
+          "main is bounded and wraps",
+        );
+        assert.ok(UI_STYLE.includes(".row>*{min-width:0;overflow-wrap:anywhere}"), "row content wraps");
+        assert.match(
+          reply.body,
+          /<ul class="rows">\s*<li class="row"><a href="\/engagements\/[^"]+">/,
+          "choices are list rows of focusable anchors",
+        );
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("renders the chooser from a snapshot without a query", async () => {
+    const store = await openStore(tempDir());
+    try {
+      const client = await store.createClient({ name: "Render client" });
+      await store.createEngagement({ clientId: client.id, name: "Render engagement" });
+      const page = renderCreateStartPage("meeting", store.snapshot());
+      assert.equal(page.title, "Add meeting");
+      assert.ok(page.body!.includes(CHOOSE_ENGAGEMENT));
+      assert.ok(page.html.includes("<h1>Add meeting</h1>"));
+      assert.throws(
+        () => renderCreateStartPage("meeting", store.snapshot(), new URLSearchParams("client=nothing")),
+        /client/,
+        "a renderer read of an unknown client is a missing record",
+      );
+    } finally {
+      await store.close();
+    }
+  });
+});

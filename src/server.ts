@@ -23,6 +23,7 @@ import {
 } from "./html.ts";
 import { renderDashboard } from "./dashboard.ts";
 import { renderDuePage } from "./due-pages.ts";
+import { renderCreateStartPage, type CreateStartFamily } from "./create-start-pages.ts";
 import { renderSearchPage } from "./search-pages.ts";
 import { health } from "./index.ts";
 import {
@@ -140,9 +141,12 @@ export interface PathRouteTable<P> {
  * POST route. The optional `due` slot serves the fixed, GET-only `/due` page,
  * whose handler alone receives the request's decoded query. The optional,
  * closed `workspaceGets` table serves the fixed, GET-only workspace pages that
- * are also searchable destinations: each slot's key is a literal path, resolved
- * by exact match before the hierarchy extension, and its handler alone receives
- * the request's decoded query. The optional `hierarchy` extension serves the
+ * are also searchable destinations and creation starting points: each slot's
+ * key is a literal path, resolved by exact match before the hierarchy
+ * extension, and its handler alone receives the request's decoded query. The
+ * Add destinations (`/new/task`, `/new/work-item`, `/new/meeting`) are the
+ * workspace's first creation step: each offers direct links to the existing
+ * scoped creation forms and writes nothing itself. The optional `hierarchy` extension serves the
  * canonical list/detail hierarchy routes and their explicit new/edit forms. An
  * unregistered path is refused before any handler runs.
  */
@@ -165,6 +169,9 @@ export interface Routes {
    */
   readonly workspaceGets?: {
     readonly "/search"?: { readonly get: Route & { readonly method: "GET" } };
+    readonly "/new/task"?: { readonly get: Route & { readonly method: "GET" } };
+    readonly "/new/work-item"?: { readonly get: Route & { readonly method: "GET" } };
+    readonly "/new/meeting"?: { readonly get: Route & { readonly method: "GET" } };
   };
   readonly hierarchy?: PathRouteTable<unknown>;
 }
@@ -1109,6 +1116,26 @@ function dispatch(
       return method === "GET" ? new FixedWorkspaceSlot("/search", slot.get) : new MethodRefusal("GET");
     }
   }
+  // The three Add destinations are matched by the same literal-path rule, one
+  // named constant per path, so no other target reaches their slots.
+  if (path === "/new/task" && workspaceGets !== undefined) {
+    const slot = workspaceGets["/new/task"];
+    if (slot !== undefined) {
+      return method === "GET" ? new FixedWorkspaceSlot("/new/task", slot.get) : new MethodRefusal("GET");
+    }
+  }
+  if (path === "/new/work-item" && workspaceGets !== undefined) {
+    const slot = workspaceGets["/new/work-item"];
+    if (slot !== undefined) {
+      return method === "GET" ? new FixedWorkspaceSlot("/new/work-item", slot.get) : new MethodRefusal("GET");
+    }
+  }
+  if (path === "/new/meeting" && workspaceGets !== undefined) {
+    const slot = workspaceGets["/new/meeting"];
+    if (slot !== undefined) {
+      return method === "GET" ? new FixedWorkspaceSlot("/new/meeting", slot.get) : new MethodRefusal("GET");
+    }
+  }
   const page = path === "/" ? routes.home : path === "/health" ? routes.health : undefined;
   if (page !== undefined) return method === "POST" ? page.post : page.get;
   const table = routes.hierarchy;
@@ -1173,8 +1200,11 @@ export function appRoutes(
 
   // The Search page is a fixed, GET-only workspace destination: it reads one
   // snapshot and hands it, with the request's decoded query, to the renderer.
-  // `registerRoutes` spreads this table into the production one, so the page is
-  // served through the same guarded dispatcher as Home, Health and Due.
+  // The three Add destinations are the same shape: one snapshot, the request's
+  // decoded client filter, and a read-only chooser that links the existing
+  // scoped creation forms. `registerRoutes` spreads this table into the
+  // production one, so every page is served through the same guarded dispatcher
+  // as Home, Health and Due.
   const search: Route & { readonly method: "GET" } = {
     method: "GET",
     render(request) {
@@ -1182,10 +1212,22 @@ export function appRoutes(
     },
   };
 
+  const createStart = (family: CreateStartFamily): Route & { readonly method: "GET" } => ({
+    method: "GET",
+    render(request) {
+      return renderCreateStartPage(family, store.snapshot(), request.query);
+    },
+  });
+
   return {
     home: { get: home },
     health: { get: healthRoute },
     due: { get: due },
-    workspaceGets: { "/search": { get: search } },
+    workspaceGets: {
+      "/search": { get: search },
+      "/new/task": { get: createStart("task") },
+      "/new/work-item": { get: createStart("work-item") },
+      "/new/meeting": { get: createStart("meeting") },
+    },
   };
 }
