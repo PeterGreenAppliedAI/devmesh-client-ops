@@ -20,63 +20,10 @@ import {
   selectDueTasks,
 } from "./dashboard.ts";
 import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { statusBadge, enumLabel, readableDate } from "./ui-values.ts";
 import { layoutContextFor, type LayoutClient } from "./layout.ts";
 import type { Snapshot, Task } from "./store.ts";
 import { link, showValue } from "./work-pages.ts";
-
-/** The task statuses and priorities, spelled as people write them. */
-const STATUS_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  open: "Open",
-  in_progress: "In progress",
-  waiting: "Waiting",
-  done: "Done",
-});
-
-const PRIORITY_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  low: "Low",
-  normal: "Normal",
-  high: "High",
-});
-
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
-const MONTHS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-] as const;
-
-/**
- * A stored YYYY-MM-DD calendar date written out readably, such as
- * "Wed 1 Mar 2028". The weekday is derived from the stored components through
- * UTC arithmetic, so no local time zone can shift the day.
- */
-function readableDate(date: string): string {
-  const year = Number(date.slice(0, 4));
-  const month = Number(date.slice(5, 7));
-  const day = Number(date.slice(8, 10));
-  const at = new Date(0);
-  at.setUTCFullYear(year, month - 1, day);
-  return `${WEEKDAYS[at.getUTCDay()]} ${day} ${MONTHS[month - 1]} ${year}`;
-}
-
-/** A status as people write it; an unexpected value is shown as it is stored. */
-function statusLabel(status: string): string {
-  return STATUS_LABELS[status] ?? status;
-}
-
-/** A priority as people write it; an unexpected value is shown as stored. */
-function priorityLabel(priority: string): string {
-  return PRIORITY_LABELS[priority] ?? priority;
-}
 
 /** The board convention for a task without a project. */
 function showProject(name: string | undefined): string {
@@ -93,6 +40,16 @@ function nameOf(
 /** One labelled field inside a row. */
 function field(labelText: string, value: string): string {
   return `<div class="field"><span class="field-label">${escapeHtml(labelText)}</span> <span class="field-value">${value}</span></div>`;
+}
+
+/**
+ * One stored calendar day as a semantic `time`: the machine date as the
+ * `datetime` attribute and the shared readable text as its content, both
+ * escaped. The row's date field, the introduction and both group captions use
+ * this one helper, so a day reads the same everywhere on the page.
+ */
+function time(day: string): string {
+  return `<time datetime="${escapeHtml(day)}">${escapeHtml(readableDate(day))}</time>`;
 }
 
 /**
@@ -114,13 +71,10 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
       `/tasks/${encodeURIComponent(task.id)}`,
       task.title,
     )}</span></div>`,
-    field(
-      "Due",
-      `<time datetime="${escapeHtml(dueDate)}">${escapeHtml(readableDate(dueDate))}</time>`,
-    ),
+    field("Due", time(dueDate)),
     field("Owner", showValue(task.owner)),
-    field("Priority", escapeHtml(priorityLabel(task.priority))),
-    field("Status", escapeHtml(statusLabel(task.status))),
+    field("Priority", escapeHtml(enumLabel(task.priority))),
+    field("Status", statusBadge(task.status)),
     field("Client", escapeHtml(clientName)),
     field("Engagement", escapeHtml(engagementName)),
     field("Project", showProject(projectName)),
@@ -128,15 +82,20 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
   ].join("");
 }
 
-/** One labelled group of rows, or its explanatory sentence when it is empty. */
+/**
+ * One labelled group of rows, or its explanatory sentence when it is empty.
+ * `caption` is already-composed markup (the shared `time` helper's output), so
+ * it is placed as given and never escaped a second time; only the title and the
+ * empty sentence are plain text and escaped here.
+ */
 function renderGroup(
   title: string,
-  range: string,
+  caption: string,
   tasks: readonly Task[],
   snapshot: Snapshot,
   empty: string,
 ): string {
-  const heading = `<div class="group-heading"><h2>${escapeHtml(title)}</h2><p class="range">${escapeHtml(range)}</p></div>`;
+  const heading = `<div class="group-heading"><h2>${escapeHtml(title)}</h2><p class="range">${caption}</p></div>`;
   if (tasks.length === 0) {
     return `<section class="due-group">${heading}<p>${escapeHtml(empty)}</p></section>`;
   }
@@ -220,18 +179,18 @@ export function renderDuePage(
       ? unfiltered
       : selectDueTasks(snapshot, today, { owner, clientId });
   const body = [
-    `<p>Tasks needing attention as of ${escapeHtml(today)}.</p>`,
+    `<p>Tasks needing attention as of ${time(today)}.</p>`,
     renderFilterForm(layout.clients, ownerOptionsOf(unfiltered), owner, clientId),
     renderGroup(
       "Overdue",
-      `Before ${today}`,
+      `Before ${time(today)}`,
       selected.overdue,
       snapshot,
       "No tasks are overdue for this filter.",
     ),
     renderGroup(
       "Due this week",
-      `${today} to ${lastDueSoon}`,
+      `${time(today)} to ${time(lastDueSoon)}`,
       selected.dueSoon,
       snapshot,
       "No tasks are due in this range for this filter.",

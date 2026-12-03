@@ -127,6 +127,10 @@ export const UI_STYLE = [
   ".badge-success{background:var(--success-bg);color:var(--success-text);border-color:var(--success-line)}",
   ".badge-warning{background:var(--warning-bg);color:var(--warning-text);border-color:var(--warning-line)}",
   ".badge-danger{background:var(--danger-bg);color:var(--danger-text);border-color:var(--danger-line)}",
+  // The neutral badge re-points the base rule's info pair at the muted surface,
+  // the body text and the ordinary border, so an unknown status reads as a
+  // plain label rather than borrowing a semantic colour.
+  '.badge[data-tone="neutral"]{background:var(--surface-muted);color:var(--text);border-color:var(--border)}',
   ".grid{display:grid;gap:var(--space-4);grid-template-columns:minmax(0,1fr)}",
   ".grid>*{min-width:0}",
   "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:16rem minmax(0,1fr);gap:var(--space-0) var(--space-8);padding:var(--space-4) var(--space-8)}.masthead .phone-menu{display:none}.sidebar{display:block;grid-area:sidebar;padding-top:var(--space-4)}.sidebar .primary-nav ul{margin-top:var(--space-0)}}",
