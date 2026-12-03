@@ -15,6 +15,7 @@
  * record's detail page and its client to the client's own page; every stored
  * value is escaped and each raw id is encoded once as one URL segment.
  */
+import { isEffectivelyArchived, type ArchiveRecord, type ArchiveState } from "./archive.ts";
 import { createStartHref, type CreateStartFamily } from "./create-start-pages.ts";
 import { escapeHtml, renderPage, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
@@ -279,4 +280,15 @@ export function renderWorkspaceListPage(
 /** The path one family's list is served at; used by the route table. */
 export function workspaceListPath(family: WorkspaceListFamily): string {
   return FAMILIES[family].path;
+}
+
+/**
+ * True when a record is visible under the effective archive rules, so a caller
+ * outside this module can ask the same question the selector asks without
+ * rebuilding the ancestor walk. The record must carry the links archive
+ * resolution needs; a meeting has no flag of its own and inherits visibility
+ * from its parents.
+ */
+export function visibleInWorkspace(state: ArchiveState, record: ArchiveRecord): boolean {
+  return !isEffectivelyArchived(state, record);
 }
