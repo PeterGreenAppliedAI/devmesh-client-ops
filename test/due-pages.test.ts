@@ -589,6 +589,9 @@ describe("due: zero and volume", () => {
       const home = await send(server.origin, { path: "/" });
       assert.equal(home.status, 200);
       assert.equal(countLinkOf(home.body).text, "0 overdue \u00b7 0 due this week");
+      // A noncanonical path is matched exactly as written, never normalised.
+      const trailing = await send(server.origin, { path: "/due/" });
+      assert.equal(trailing.status, 404, trailing.body);
     } finally {
       await server.close();
       await plain.close();
@@ -686,6 +689,21 @@ describe("due: the query boundary and request shape", () => {
       assert.equal(doubled.status, 200, doubled.body);
       assert.deepEqual(groupsOf(doubled.body), { overdue: [13, 10, 2], dueSoon: [3, 4, 1] });
       assert.equal(parseForm(doubled.body).controls.get("owner")?.value, "", "no owner is selected");
+
+      // A literal question mark inside a filter value stays part of that value:
+      // `owner` decodes to `R&D + Ops?extra`, which matches no stored owner.
+      // Truncating at the second mark would have selected the special owner.
+      const extra = await send(app.origin, { path: "/due?owner=R%26D+%2B+Ops?extra" });
+      assert.equal(extra.status, 200, extra.body);
+      assert.deepEqual(groupsOf(extra.body), { overdue: [], dueSoon: [] }, "?extra stays in the owner value");
+      assert.equal(parseForm(extra.body).controls.get("owner")?.value, "", "no offered owner is selected");
+
+      // A double-encoded owner decodes once, to the literal text `R%26D + Ops`,
+      // which is not the stored `R&D + Ops`, so it stays unmatched.
+      const twice = await send(app.origin, { path: "/due?owner=R%2526D%2B%2B%2BOps" });
+      assert.equal(twice.status, 200, twice.body);
+      assert.deepEqual(groupsOf(twice.body), { overdue: [], dueSoon: [] }, "one decode leaves the owner unmatched");
+      assert.equal(parseForm(twice.body).controls.get("owner")?.value, "", "no offered owner is selected");
     } finally {
       await app.close();
     }
@@ -767,10 +785,19 @@ describe("due: read-only behaviour", () => {
         dueSoon: [3, 4, 1],
       });
       assert.equal((await send(app.origin, { path: "/" })).status, 200);
-      assert.deepEqual(groupsOf((await send(app.origin, { path: "/due?owner=Sam" })).body), {
+      const filtered = await send(app.origin, { path: "/due?owner=Sam" });
+      assert.deepEqual(groupsOf(filtered.body), {
         overdue: [13, 2],
         dueSoon: [],
       });
+      // The fourth visit the issue names: a filtered result, then its task link.
+      // The Sam group's first row is task 13, and following its title href must
+      // reach the existing detail page before the POST and persistence checks.
+      const followed = titleLinkOf(rowOf(filtered.body, 13)).href;
+      assert.equal(followed, "/tasks/task-13", "the filtered row links its own task");
+      const detail = await send(app.origin, { path: followed });
+      assert.equal(detail.status, 200, detail.body);
+      assert.match(detail.body, /Task 13/);
       assert.equal((await send(app.origin, { path: "/tasks/task-1" })).status, 200);
 
       const posted = await send(app.origin, { method: "POST", path: "/due", form: {} });
@@ -806,7 +833,7 @@ describe("due: presentation", () => {
       assert.match(due.body, /<label for="client">Client<\/label>/);
       assert.match(due.body, /<form method="get" action="\/due"/);
       assert.ok(!/method="post"/.test(due.body), "the page has no write form");
-      assert.match(due.body, /<button type="submit">Show tasks<\/button>/);
+      assert.match(due.body, /<button type="submit">Apply filters<\/button>/);
       assert.match(due.body, /\.primary-nav a\{[^}]*min-height:44px/, "the menu stays usable on a phone");
       // Phone (390 px) and desktop (1366 px) widths share one grid: the content
       // column can shrink to nothing and every value wraps, so the page never

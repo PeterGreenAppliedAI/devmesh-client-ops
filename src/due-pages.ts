@@ -178,7 +178,7 @@ function renderFilterForm(
     option("", "All clients", clientId),
     ...clients.map((client) => option(client.id, client.name, clientId)),
     `</select>`,
-    `<button type="submit">Show tasks</button>`,
+    `<button type="submit">Apply filters</button>`,
     `</form>`,
   ].join("\n");
 }
