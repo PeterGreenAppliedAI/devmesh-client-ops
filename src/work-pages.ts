@@ -267,12 +267,20 @@ export function resolveAttentionSlots(body: string, today: string): string {
   );
 }
 
-/** Render a page from its title, fixed navigation links and section list. */
+/**
+ * Render a page from its title, fixed navigation links and section list.
+ *
+ * All the attention markers a page's lists deferred are resolved here, once,
+ * with this page's single reference day: the day is read from the system clock
+ * at most once (or taken from the explicit `today` a direct caller supplies),
+ * so a page with several lists cannot render two rows against two different
+ * days. Nothing below `pageWith` reads the clock for a marker.
+ */
 export function pageWith(
   title: string,
   links: readonly { readonly label: string; readonly href: string }[],
   sections: readonly PageSection[],
-  options: { readonly today?: string; readonly clock?: () => Date } = {},
+  options: { readonly today?: string } = {},
 ): Page {
   const nav = links
     .map((entry) => `<a href="${escapeHtml(entry.href)}">${escapeHtml(entry.label)}</a>`)
@@ -283,11 +291,7 @@ export function pageWith(
         `<section><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`,
     )
     .join("\n");
-  // One reference day for the whole page, read only when a list deferred an
-  // attention marker.
-  // One clock read for the whole page: a caller with an injected clock gets
-  // one reference day for every deferred marker, never one read per row.
-  const today = options.today ?? localCalendarToday(options.clock?.());
+  const today = options.today ?? localCalendarToday();
   const body = resolveAttentionSlots(rendered, today);
   return renderPage(title, `<nav>${nav}</nav>\n${body}`);
 }
@@ -496,34 +500,55 @@ export function workList(
     .map((entry) => {
       const href = `${base}/${encodeURIComponent(entry.id)}`;
       const pieces: string[] = [link(href, entry.title)];
-      const status = entry.status;
-      const known = status !== undefined && entry.owner !== undefined;
-      const itemKnown = entry.kind !== undefined && entry.state !== undefined;
+      // The structured metadata a badge helper carries on its result is read
+      // here, so a caller that forwards only `taskBadges`/`itemBadges` (the
+      // hierarchy pages' legacy adapter) still renders typed fields; a caller
+      // that supplies the fields itself wins.
+      const carried = entry.badges as readonly string[] & {
+        readonly status?: string;
+        readonly owner?: string;
+        readonly dueDate?: string;
+        readonly kind?: string;
+        readonly state?: string;
+      };
+      const status = entry.status ?? carried.status;
+      const owner = entry.owner ?? carried.owner;
+      const dueDate = entry.dueDate ?? carried.dueDate;
+      const kind = entry.kind ?? carried.kind;
+      const state = entry.state ?? carried.state;
+      const known = status !== undefined && owner !== undefined;
+      const itemKnown = kind !== undefined && state !== undefined;
       if (known) {
         // Every status renders with the shared semantic badge and its human
         // wording, so a done row is as readable as an open one.
+        // The task priority rides in the second badge the helper returns.
         const priority = entry.badges[1];
         pieces.push(statusBadge(status));
         if (priority !== undefined) pieces.push(escapeHtml(enumLabel(priority)));
-        if (entry.owner !== "") pieces.push(escapeHtml(entry.owner));
-        if (entry.dueDate !== undefined && entry.dueDate !== "") {
+        if (owner !== "") pieces.push(escapeHtml(owner));
+        if (dueDate !== undefined && dueDate !== "") {
           pieces.push(
-            `<time datetime="${escapeHtml(entry.dueDate)}">${escapeHtml(readableDate(entry.dueDate))}</time>`,
+            `<time datetime="${escapeHtml(dueDate)}">${escapeHtml(readableDate(dueDate))}</time>`,
           );
-          const slot = attentionSlot(status, entry.dueDate, options.today);
+          const slot = attentionSlot(status, dueDate, options.today);
           if (slot !== "") pieces.push(slot.trim());
         }
       } else if (itemKnown) {
         // The kind is plain text; the state is a workflow status and takes the
         // shared semantic badge, exactly as the item's own summary does.
-        pieces.push(escapeHtml(enumLabel(entry.kind!)));
-        pieces.push(statusBadge(entry.state!));
+        pieces.push(escapeHtml(enumLabel(kind)));
+        pieces.push(statusBadge(state));
       } else {
         for (const text of entry.badges) pieces.push(badge(text));
-        for (const text of entry.detailBadges ?? []) pieces.push(badge(text));
-        if (entry.detail !== "") pieces.push(`<span class="detail">${escapeHtml(entry.detail)}</span>`);
       }
-      pieces.push(`<a class="row-edit" href="${escapeHtml(`${href}/edit`)}">Edit</a>`);
+      // A caller-supplied detail and detail badges are never dropped: the
+      // structured fields decide the typed values, and whatever else the
+      // caller carried still renders after them, escaped.
+      for (const text of entry.detailBadges ?? []) pieces.push(badge(text));
+      if (entry.detail !== "") pieces.push(`<span class="detail">${escapeHtml(entry.detail)}</span>`);
+      pieces.push(
+        `<a class="action-secondary row-edit" href="${escapeHtml(`${href}/edit`)}">Edit</a>`,
+      );
       return `<li class="row">${pieces.filter((piece) => piece !== "").join(" ")}</li>`;
     })
     .join("\n");
@@ -793,22 +818,6 @@ const TASK_CREATE = recordPresentation(TASK_FORM, "create");
 const TASK_SAVE = recordPresentation(TASK_FORM, "save");
 const ITEM_CREATE = recordPresentation(ITEM_FORM, "create");
 const ITEM_SAVE = recordPresentation(ITEM_FORM, "save");
-
-const TASK_PROFILE_FIELDS: readonly FieldSpec[] = [
-  { name: "title", label: "Title" },
-  { name: "status", label: "Status", presentation: BADGE },
-  { name: "priority", label: "Priority", presentation: BADGE },
-  { name: "owner", label: "Owner" },
-  { name: "dueDate", label: "Due date" },
-  { name: "context", label: "Context" },
-];
-
-const ITEM_PROFILE_FIELDS: readonly FieldSpec[] = [
-  { name: "kind", label: "Kind", presentation: BADGE },
-  { name: "title", label: "Title" },
-  { name: "context", label: "Context" },
-  { name: "state", label: "State", presentation: BADGE },
-];
 
 /** The form values of a stored task, plus the id its edit posts back. */
 function taskFormValues(task: Task): Record<string, string> {
@@ -1089,28 +1098,6 @@ function projectChoices(snapshot: Snapshot, engagementId: string): readonly Proj
   return snapshot.projects
     .filter((project) => project.engagementId === engagementId)
     .sort((a, b) => (a.name === b.name ? a.id.localeCompare(b.id) : a.name.localeCompare(b.name)));
-}
-
-/** The breadcrumb links for a work record, with its project when it has one. */
-function workBreadcrumbs(
-  client: Client,
-  engagement: Engagement,
-  projectId: string | undefined,
-  snapshot: Snapshot,
-): { readonly label: string; readonly href: string }[] {
-  const links = [
-    { label: "Home", href: "/" },
-    { label: "Clients", href: "/clients" },
-    { label: client.name, href: `/clients/${encodeURIComponent(client.id)}` },
-    { label: engagement.name, href: `/engagements/${encodeURIComponent(engagement.id)}` },
-  ];
-  if (projectId !== undefined) {
-    const project = snapshot.projects.find((candidate) => candidate.id === projectId);
-    if (project !== undefined) {
-      links.push({ label: project.name, href: `/projects/${encodeURIComponent(project.id)}` });
-    }
-  }
-  return links;
 }
 
 // ---------------------------------------------------------------------------

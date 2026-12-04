@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { escapeHtml } from "../src/html.ts";
+import { workList } from "../src/work-pages.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -40,6 +41,38 @@ function tempDir(): string {
 /** A clock pinned at midday on 2028-03-01, so no timezone shift can move the day. */
 function fixedClock(): () => Date {
   return () => new Date(2028, 2, 1, 12, 0, 0);
+}
+
+/**
+ * Install one fixed system clock for a test by replacing the global `Date`
+ * with a subclass that answers the injected clock's instant for every no-argument
+ * construction and for `Date.now()`. The pages under test read the real system
+ * clock, so fixing that one clock is what makes their reference day stable: a
+ * second, separate clock injected into the routes could not mask a disagreement
+ * between the page's day and its rows' days, because there is only one clock.
+ * Every read is counted, so a page reading the day more than once is visible.
+ */
+function withSystemClock(read: () => Date, onRead?: () => void): () => void {
+  const Real = Date;
+  class FixedDate extends Real {
+    constructor(...args: unknown[]) {
+      if (args.length === 0) {
+        onRead?.();
+        super(read().getTime());
+      } else {
+        super(...(args as [number]));
+      }
+    }
+
+    static override now(): number {
+      onRead?.();
+      return read().getTime();
+    }
+  }
+  globalThis.Date = FixedDate as unknown as DateConstructor;
+  return () => {
+    globalThis.Date = Real;
+  };
 }
 
 interface Reply {
@@ -106,9 +139,12 @@ interface Running {
 }
 
 /** Start the real registered routes over an on-disk store on an ephemeral port. */
-async function running(options: { readonly now?: () => Date } = {}): Promise<Running> {
+async function running(options: { readonly now?: () => Date; readonly onRead?: () => void } = {}): Promise<Running> {
+  // The pages read the system clock, so a fixed day is installed as the one
+  // system clock rather than injected into a second one.
+  const restore = options.now === undefined ? () => {} : withSystemClock(options.now, options.onRead);
   const store = await openStore(tempDir());
-  const routes = registerRoutes(store, options.now === undefined ? {} : { now: options.now });
+  const routes = registerRoutes(store);
   const server = await startServer({ store, port: 0, routes });
   return {
     origin: server.origin,
@@ -116,6 +152,7 @@ async function running(options: { readonly now?: () => Date } = {}): Promise<Run
     async close() {
       await server.close();
       await store.close();
+      restore();
     },
   };
 }
@@ -850,13 +887,11 @@ describe("leaf record pages: scoped history rows", () => {
 describe("leaf record pages: structured dates and one reference day per page", () => {
   it("reads the day once for the whole engagement page and marks exactly the +7 window", async () => {
     let reads = 0;
-    const countingClock = (): Date => {
-      reads += 1;
-      // Every read answers the same day, so the assertions are about the count,
-      // not about a shifting date.
-      return new Date(2028, 2, 1, 12, 0, 0);
-    };
-    const server = await running({ now: countingClock });
+    // Every read answers the same day, so the assertions are about the count,
+    // not about a shifting date. The read is counted by the installed system
+    // clock (`onRead`), which is the one clock the page reads.
+    const countingClock = (): Date => new Date(2028, 2, 1, 12, 0, 0);
+    const server = await running({ now: countingClock, onRead: () => { reads += 1; } });
     try {
       const seeded = await seedWorkspace(server.store);
       const second = await server.store.createProject({
@@ -917,5 +952,45 @@ describe("leaf record pages: structured dates and one reference day per page", (
     } finally {
       await server.close();
     }
+  });
+});
+
+describe("leaf record pages: a legacy row keeps its caller-supplied detail", () => {
+  it("renders badge-carried typed fields beside an escaped detail and detail badges", () => {
+    // A legacy caller forwards only an id, a title, badges and a detail, and
+    // the badges are the ones `taskBadges` returns: the row reads the status,
+    // owner and due date off that structured result while still showing the
+    // caller's own escaped detail text and its own detail badges.
+    const entries = [
+      {
+        id: "task-1",
+        title: "<brief>",
+        badges: Object.assign(["waiting", "high"], {
+          status: "waiting",
+          owner: "Sam 2028-03-15",
+          dueDate: "2028-02-29",
+        }),
+        detail: "legacy <detail>",
+        detailBadges: ["extra"],
+      },
+      {
+        // A row carrying no structured metadata at all renders its badges and
+        // its escaped detail exactly as before.
+        id: "task-2",
+        title: "Plain",
+        badges: ["open", "low"],
+        detail: "owner Old, due 2028-04-01",
+      },
+    ];
+    const html = workList("/tasks", entries, { today: "2028-03-01" });
+    assert.ok(html.includes('<li class="row">'), "rows are compact list items");
+    assert.ok(html.includes("Sam 2028-03-15"), "the structured owner renders");
+    assert.ok(html.includes("legacy &lt;detail&gt;"), "the caller's detail stays escaped and present");
+    assert.ok(html.includes('<span class="badge">extra</span>'), "the caller's detail badges survive");
+    assert.ok(html.includes("owner Old, due 2028-04-01"), "a row without typed fields keeps its detail");
+    assert.ok(html.includes("data-tone=\"danger\">Overdue</span>"), "the stored due date drives the marker");
+    // Every row's Edit anchor is a real GET link styled as a secondary action.
+    const edits = [...html.matchAll(/<a class="action-secondary row-edit" href="([^"]*)">Edit<\/a>/g)];
+    assert.deepEqual(edits.map((m) => m[1]), ["/tasks/task-1/edit", "/tasks/task-2/edit"]);
   });
 });

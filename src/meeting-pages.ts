@@ -300,7 +300,7 @@ export function meetingList(
         '<li class="row">',
         `<time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time>`,
         link(href, meeting.title),
-        `<a class="row-edit" href="${escapeHtml(`${href}/edit`)}">Edit</a>`,
+        `<a class="action-secondary row-edit" href="${escapeHtml(`${href}/edit`)}">Edit</a>`,
         "</li>",
       ].join(" ");
     })
@@ -378,12 +378,6 @@ const MEETING_FORM: RecordFormDefinition = {
 // the mode it shows.
 const MEETING_CREATE = recordPresentation(MEETING_FORM, "create");
 const MEETING_SAVE = recordPresentation(MEETING_FORM, "save");
-
-const MEETING_PROFILE_FIELDS: readonly FieldSpec[] = [
-  { name: "title", label: "Title" },
-  { name: "date", label: "Date" },
-  { name: "notes", label: "Notes" },
-];
 
 /**
  * The optional no-project choice, offered first so it is the default, and every
@@ -557,28 +551,6 @@ function projectChoices(snapshot: Snapshot, engagementId: string): readonly Proj
   return snapshot.projects
     .filter((project) => project.engagementId === engagementId)
     .sort((a, b) => (a.name === b.name ? a.id.localeCompare(b.id) : a.name.localeCompare(b.name)));
-}
-
-/** The breadcrumb links for a meeting, with its project when it has one. */
-function meetingBreadcrumbs(
-  client: Client,
-  engagement: Engagement,
-  projectId: string | undefined,
-  snapshot: Snapshot,
-): { readonly label: string; readonly href: string }[] {
-  const links = [
-    { label: "Home", href: "/" },
-    { label: "Clients", href: "/clients" },
-    { label: client.name, href: `/clients/${encodeURIComponent(client.id)}` },
-    { label: engagement.name, href: `/engagements/${encodeURIComponent(engagement.id)}` },
-  ];
-  if (projectId !== undefined) {
-    const project = snapshot.projects.find((candidate) => candidate.id === projectId);
-    if (project !== undefined) {
-      links.push({ label: project.name, href: `/projects/${encodeURIComponent(project.id)}` });
-    }
-  }
-  return links;
 }
 
 // ---------------------------------------------------------------------------
