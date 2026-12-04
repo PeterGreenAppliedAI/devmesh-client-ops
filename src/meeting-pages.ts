@@ -24,6 +24,7 @@ import {
   renderForm,
   renderPage,
   recordPresentation,
+  secondaryAction,
   type FieldSpec,
   type FormPresentation,
   type RecordFormDefinition,
@@ -286,9 +287,7 @@ export function meetingList(
 ): string {
   const parts: string[] = [];
   if (options.newHref !== undefined && options.newHref !== "") {
-    parts.push(
-      `<p><a class="action-secondary" href="${escapeHtml(options.newHref)}">Add meeting</a></p>`,
-    );
+    parts.push(secondaryAction(options.newHref, "Add meeting"));
   }
   if (meetings.length === 0) {
     parts.push("<p>No meetings recorded yet.</p>");
@@ -334,15 +333,13 @@ export function meetingSection(
 ): PageSection {
   const body: string[] = [];
   // Creation leads the section when the scope has one; the scoped import
-  // destination follows it as the secondary action of the same scope. The
-  // creation anchor is written directly, never read back out of a list.
+  // destination follows it as the secondary action of the same scope. Both go
+  // through the one shared renderer, never through page-local markup.
   if (newHref !== "") {
-    body.push(`<p><a class="action-secondary" href="${escapeHtml(newHref)}">Add meeting</a></p>`);
+    body.push(secondaryAction(newHref, "Add meeting"));
   }
   if (importHref !== "") {
-    body.push(
-      `<p><a class="action-secondary" href="${escapeHtml(importHref)}">Import transcript</a></p>`,
-    );
+    body.push(secondaryAction(importHref, "Import transcript"));
   }
   if (meetings.length === 0) {
     const next = newHref === "" && importHref === "" ? nextStep : undefined;
@@ -985,7 +982,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
           // meeting with no source still offers the way to add one first.
           title: "Sources",
           body: [
-            `<p><a class="action-secondary" href="${escapeHtml(meetingImportHref(meeting.id))}">Import transcript</a></p>`,
+            secondaryAction(meetingImportHref(meeting.id), "Import transcript"),
             meetingSourceSection(snap, meeting.id),
           ].join("\n"),
         },

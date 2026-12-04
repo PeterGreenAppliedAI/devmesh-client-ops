@@ -15,18 +15,21 @@
  * stored snapshot (records and journal) taken straight from the store.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { get, parseForm, unescapeHtml, type Reply } from "./fixtures/transcript-http.ts";
 import { renderDashboard } from "../src/dashboard.ts";
-import { escapeHtml } from "../src/html.ts";
+import { escapeHtml, secondaryAction } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 
 import { startServer } from "../src/server.ts";
 import { NO_CLIENT_SENTENCE } from "../src/create-start-pages.ts";
 import { renderSearchPassages } from "../src/search-pages.ts";
+import { meetingList } from "../src/meeting-pages.ts";
+import { workList } from "../src/work-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 
 // The two guidance sentences the operational pages show when a creation flow is
@@ -34,6 +37,9 @@ import { openStore, type Snapshot, type Store } from "../src/store.ts";
 // does not depend on production constants being exported.
 const ADD_CLIENT_PREREQUISITE = "Add a client before adding an engagement.";
 const RESTORE_BEFORE_ADDING = "Restore this scope before adding tasks.";
+
+/** The repository root, so the suite can read the page sources it is about. */
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 // ---------------------------------------------------------------------------
 // Temporary workspaces, the fixed clock and HTTP
@@ -977,5 +983,60 @@ describe("every offered action is a native focusable anchor after its own headin
     } finally {
       await server.close();
     }
+  });
+});
+
+describe("the outlined secondary action is declared once and reused", () => {
+  it("assembles its markup in one renderer that every operational page calls", () => {
+    const pages = [
+      "src/dashboard.ts",
+      "src/due-pages.ts",
+      "src/kanban-pages.ts",
+      "src/search-pages.ts",
+      "src/hierarchy-pages.ts",
+      "src/work-pages.ts",
+      "src/meeting-pages.ts",
+    ];
+    const shared = readFileSync(join(REPO, "src/html.ts"), "utf8");
+    assert.equal(
+      shared.match(/<a class="action-secondary"/g)?.length,
+      1,
+      "the shared helpers declare the outlined anchor exactly once",
+    );
+    for (const page of pages) {
+      const source = readFileSync(join(REPO, page), "utf8");
+      assert.doesNotMatch(
+        source,
+        /<a class="action-secondary"/,
+        `${page} hand-assembles no outline markup of its own`,
+      );
+      assert.match(source, /secondaryAction\(/, `${page} names its own destination and calls the renderer`);
+    }
+  });
+
+  it("escapes one caller's label and href once, for every page", () => {
+    assert.equal(
+      secondaryAction("/clients/C1/engagements/new", "Add engagement for A & <B>"),
+      '<p><a class="action-secondary" href="/clients/C1/engagements/new">Add engagement for A &amp; &lt;B&gt;</a></p>',
+    );
+    assert.equal(
+      secondaryAction("/new/task?client=a&b", "Add task"),
+      '<p><a class="action-secondary" href="/new/task?client=a&amp;b">Add task</a></p>',
+    );
+  });
+
+  it("renders the work and meeting lists' actions through the same renderer", () => {
+    assert.equal(
+      workList("/tasks", [], { newHref: "/new/task" }).split("\n")[0],
+      secondaryAction("/new/task", "Add task"),
+    );
+    assert.equal(
+      workList("/items", [], { newHref: "/new/work-item", newLabel: "Add work item" }).split("\n")[0],
+      secondaryAction("/new/work-item", "Add work item"),
+    );
+    assert.equal(
+      meetingList([], { newHref: "/new/meeting" }).split("\n")[0],
+      secondaryAction("/new/meeting", "Add meeting"),
+    );
   });
 });
