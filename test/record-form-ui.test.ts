@@ -787,6 +787,21 @@ describe("record forms: translated refusals and their values", () => {
     // A message that only resembles the shape, or that quotes submitted text,
     // keeps the quote-aware substitution instead of becoming an instruction.
     assert.doesNotMatch(translate("task.title must be nonblank because it is empty", "title"), /is required/);
+    // A plain form with no presentation metadata suppresses its summary sentence
+    // on the same test: the listed status error carries the raw message, so the
+    // alert reads one instruction and never repeats it as a raw sentence.
+    const plainStatus = new FormError(
+      "task.status must be one of open, in_progress, waiting, done",
+      { status: "paused" },
+      [{ field: "status", message: "task.status must be one of open, in_progress, waiting, done" }],
+      fields,
+      "/tasks/task-1/move",
+    );
+    const plainPage = renderFormError(plainStatus);
+    assert.match(plainPage.body!, /<div role="alert"><ul><li>Choose a valid status<\/li><\/ul><\/div>/);
+    assert.doesNotMatch(plainPage.body!, /must be one of open/);
+    assert.match(plainPage.body!, /<button type="submit">Try again<\/button>/);
+    assert.doesNotMatch(plainPage.body!, /<fieldset>/);
     assert.equal(translate("task.title must be one of \"a b\"", "title"), 'Title must be one of "a b"');
   });
 });

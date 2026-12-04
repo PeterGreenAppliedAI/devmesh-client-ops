@@ -327,23 +327,20 @@ export function renderFormSummary(
   summary: string,
   errors: readonly FieldError[] = [],
   fields: readonly FieldSpec[] = [],
-  recordForm = false,
 ): string {
   const shown = displayMessages(fields);
   const items = errors.map((error) => {
     const field = fields.find((candidate) => candidate.name === error.field && candidate.hidden !== true);
     return `<li>${escapeHtml(shown(error.message, field))}</li>`;
   });
-  // A record form's alert lists every reported problem, translated into the
-  // user's own words. The form's own message stays as the alert's sentence only
-  // when no listed field error carries that same raw message, so a problem the
-  // list already states in the user's words is never repeated as a raw sentence
-  // beside it. The test is on the message itself, so it holds whatever grouping
-  // the fields were rendered under; a summary-only problem (an unattributable
-  // conflict, a hidden link, an unknown selected value) keeps its sentence.
-  const represented = recordForm
-    ? errors.some((error) => error.message === summary)
-    : false;
+  // The alert lists every reported problem in the user's own words. The form's
+  // own message is the alert's sentence only when no listed field error carries
+  // that same raw message, so a problem the list already states is never
+  // repeated above it as a raw sentence. The test is on the message itself, so
+  // it holds for a grouped record form and for a plain one alike; a
+  // summary-only problem (an unattributable conflict, a hidden link, an unknown
+  // selected value) carries no such listed error and keeps its sentence.
+  const represented = errors.some((error) => error.message === summary);
   const sentence = represented ? "" : `<p>${escapeHtml(shown(summary))}</p>`;
   return `<div role="alert">${sentence}${items.length === 0 ? "" : `<ul>${items.join("")}</ul>`}</div>`;
 }
@@ -983,7 +980,7 @@ export function renderForm(options: {
   const shown = displayMessages(options.fields);
   const parts: string[] = [];
   if (options.summary !== undefined) {
-    parts.push(renderFormSummary(options.summary, errors, options.fields, presentation !== undefined));
+    parts.push(renderFormSummary(options.summary, errors, options.fields));
   }
   const enctype = options.enctype === undefined ? "" : ` enctype="${escapeHtml(options.enctype)}"`;
   parts.push(`<form method="post" action="${escapeHtml(options.action)}"${enctype}>`);

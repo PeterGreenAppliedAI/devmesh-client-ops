@@ -993,7 +993,10 @@ describe("transcript import forms", () => {
       assert.equal(reply.status, 400);
       const page = mainOf(reply.body);
       assert.match(page, /class="archive-notice"/);
-      assert.match(page, /real calendar date/);
+      // The refusal is shown in the user's own words, naming the date control's
+      // label, with the quoted raw reason left out of the alert.
+      assert.match(page, /Enter a valid date for date/);
+      assert.doesNotMatch(page, /real calendar date/);
       // The rejected selection is shown as it was submitted, marked selected.
       assert.ok(page.includes(`<option value="${escapeHtml(server.secondProjectId)}" selected>`));
       assert.deepEqual(counts(server.store), before);
@@ -1309,7 +1312,7 @@ describe("transcript import submissions", () => {
       )).reply;
       assert.equal(reply.status, 400);
       const page = mainOf(reply.body);
-      assert.match(page, /real calendar date/);
+      assert.match(page, /Enter a valid date for date/);
       assert.ok(page.includes('value="2026-02-30"'));
       assert.ok(page.includes('aria-invalid="true"'));
       assert.match(page, /<textarea[^>]*name="paste"[^>]*>Words\.<\/textarea>/);
