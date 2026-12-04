@@ -112,11 +112,20 @@ export function renderPage(title: string, body: string, layout?: LayoutContext):
   return { html, headers: PAGE_HEADERS, title, body };
 }
 
-/** One correctable field problem: the field, its message and the submitted value. */
+/**
+ * One correctable field problem: the field, its message and the submitted value.
+ *
+ * `message` is the raw refusal the validator produced and stays the identity a
+ * caller and a test compare against; `display` is optional wording shown in its
+ * place by both the alert and the control's own message — a presentation
+ * boundary adds it only for a refusal whose whole reason it has recognised, so
+ * every other message keeps the shared wording fallback.
+ */
 export interface FieldError {
   readonly field: string;
   readonly message: string;
   readonly value?: string;
+  readonly display?: string;
 }
 
 /**
@@ -131,6 +140,12 @@ export interface FieldError {
 export interface FormGroup {
   readonly legend: string;
   readonly fields: readonly string[];
+  /**
+   * Optional plain-text guidance for the whole group, shown escaped immediately
+   * after the legend. It is written directly below the legend because it applies
+   * to every alternative the group offers, not to any one control.
+   */
+  readonly guidance?: string;
 }
 
 /**
@@ -344,7 +359,7 @@ export function renderFormSummary(
   const shown = displayMessages(fields, presentation !== undefined);
   const items = errors.map((error) => {
     const field = fields.find((candidate) => candidate.name === error.field && candidate.hidden !== true);
-    return `<li>${escapeHtml(shown(error.message, field))}</li>`;
+    return `<li>${escapeHtml(error.display ?? shown(error.message, field))}</li>`;
   });
   // The alert lists every reported problem in the user's own words. The form's
   // own message is the alert's sentence only when no listed field error carries
@@ -1042,6 +1057,9 @@ export function renderForm(options: {
       if (controls.length === 0) continue;
       parts.push(`<fieldset>`);
       parts.push(`<legend>${escapeHtml(group.legend)}</legend>`);
+      if (group.guidance !== undefined) {
+        parts.push(`<p class="group-guidance">${escapeHtml(group.guidance)}</p>`);
+      }
       parts.push(controls.join("\n"));
       parts.push(`</fieldset>`);
     }
@@ -1142,7 +1160,7 @@ function renderControl(
     );
   }
   for (let index = 0; index < fieldErrors.length; index += 1) {
-    parts.push(`<p id="${escapeHtml(errorIds[index])}">${escapeHtml(shown(fieldErrors[index].message, field))}</p>`);
+    parts.push(`<p id="${escapeHtml(errorIds[index])}">${escapeHtml(fieldErrors[index].display ?? shown(fieldErrors[index].message, field))}</p>`);
   }
   parts.push(`</div>`);
   return parts.join("\n");
