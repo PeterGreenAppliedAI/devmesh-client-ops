@@ -83,6 +83,14 @@ export const UI_STYLE = [
   "small,.note{font-size:var(--size-sm);color:var(--muted)}",
   "form{max-width:32rem;min-width:0}",
   "label{display:block;margin-top:var(--space-3);font-weight:var(--weight-semibold)}",
+  // A grouped form's native `fieldset` shrinks and bounds itself: a zero
+  // minimum inline size lets it fit the compact form on a phone, its own
+  // padding separates the group's controls from the visible token border and
+  // the block-end margin keeps consecutive groups apart.
+  "fieldset{min-inline-size:0;max-inline-size:100%;margin:var(--space-0) var(--space-0) var(--space-4);padding:var(--space-3);border:1px solid var(--control-border);border-radius:4px}",
+  // The legend heads its group in the shared type scale and wraps a long
+  // heading inside the fieldset rather than widening it.
+  "legend{font-size:var(--size-md);font-weight:var(--weight-semibold);max-inline-size:100%;overflow-wrap:anywhere;padding:var(--space-0) var(--space-1)}",
   "input,textarea,select{width:100%;max-width:100%;min-height:24px;padding:var(--space-2);font:inherit;border:1px solid var(--control-border);border-radius:4px;background:var(--surface);color:var(--text)}",
   "textarea{min-height:5rem}",
   // Buttons are outlined secondary actions by default, so several forms on one
@@ -98,6 +106,10 @@ export const UI_STYLE = [
   // A visited action link keeps the action's own pair: `a:visited` would
   // otherwise leave the visited colour on the accent background.
   ".action-primary:link,.action-primary:visited{color:var(--on-accent)}",
+  // A primary action link takes the same padding a primary button gets from
+  // `button`, and wraps its label inside the column instead of clipping at an
+  // edge: the anchor keeps its own minimum 44x44 target from `.action-primary`.
+  "a.action-primary{padding:var(--space-2) var(--space-4);max-width:100%;overflow-wrap:anywhere}",
   // An outlined secondary action carries a complete border in both forms, as a
   // button and as a link, and the same padding and radius, so a list's Add link
   // reads as the same control the forms and the header use. Its label wraps
@@ -132,6 +144,11 @@ export const UI_STYLE = [
   ".field{display:flex;flex-wrap:wrap;gap:0 var(--space-2);min-width:0}",
   ".field-label{font-weight:var(--weight-semibold);color:var(--muted)}",
   ".field-value{min-width:0;overflow-wrap:anywhere}",
+  // The closed archive disclosure's summary is an actionable disclosure like
+  // the header's Menu and New summaries: token padding and at least a 24x24
+  // target, keeping its native list-item display and disclosure marker. The
+  // shared `summary:focus-visible` rule supplies its focus ring.
+  ".archive-control>summary{padding:var(--space-2) var(--space-3);min-width:24px;min-height:24px;cursor:pointer}",
   ".archive-notice{border:1px solid var(--warning-line);border-left-width:var(--space-1);background:var(--warning-bg);color:var(--warning-text);padding:var(--space-2) var(--space-3);margin:var(--space-3) 0;border-radius:4px}",
   // Labelled rounded badges: the text label stays visible and the pair carries
   // the semantic meaning in both themes.
