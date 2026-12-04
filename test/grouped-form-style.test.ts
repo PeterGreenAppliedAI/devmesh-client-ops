@@ -303,61 +303,86 @@ function selectorParts(selector: string): { compounds: string[]; combinators: st
   return { compounds, combinators };
 }
 
-/** Specificity of one compound selector, or null when it does not match. */
-function matchCompound(one: Element, compound: string): Match | null {
+/** The argument selectors of a functional pseudo-class such as `:not()`. */
+function pseudoArguments(token: string): string[] {
+  const inner = token.slice(token.indexOf("(") + 1, token.lastIndexOf(")"));
+  return inner.split(",").map((part) => part.trim());
+}
+
+/**
+ * Specificity of one compound selector, read from its own parts and computed
+ * whether or not the element they describe matches. `:not()` and `:is()` take
+ * the specificity of their most specific argument and `:where()` adds none.
+ */
+function specificityOfCompound(compound: string): Match {
   let a = 0;
   let b = 0;
   const tokens = compound.match(/\*|[.#]?[\w-]+|\[[^\]]*\]|::?[\w-]+(?:\((?:[^()]|\([^()]*\))*\))?/g) ?? [];
   for (const token of tokens) {
     if (token === "*") continue;
+    if (token.startsWith(".") || token.startsWith("[")) {
+      a += 1;
+      continue;
+    }
+    if (token.startsWith("::")) {
+      b += 1;
+      continue;
+    }
+    if (token.startsWith(":")) {
+      const name = /^:([\w-]+)/.exec(token)?.[1] ?? "";
+      if (name === "where") continue;
+      if (name === "is" || name === "not") {
+        let best: Match = { a: 0, b: 0 };
+        for (const branch of pseudoArguments(token)) {
+          const argument = specificityOfCompound(branch);
+          if (argument.a > best.a || (argument.a === best.a && argument.b > best.b)) best = argument;
+        }
+        a += best.a;
+        b += best.b;
+        continue;
+      }
+      a += 1;
+      continue;
+    }
+    b += 1;
+  }
+  return { a, b };
+}
+
+/** Specificity of one compound selector, or null when it does not match. */
+function matchCompound(one: Element, compound: string): Match | null {
+  // A class the markup sets is also a `class` attribute, so `[class]` sees it.
+  const attrs = one.classes.length > 0 ? { class: one.classes.join(" "), ...one.attrs } : one.attrs;
+  const tokens = compound.match(/\*|[.#]?[\w-]+|\[[^\]]*\]|::?[\w-]+(?:\((?:[^()]|\([^()]*\))*\))?/g) ?? [];
+  for (const token of tokens) {
+    if (token === "*") continue;
     if (token.startsWith(".")) {
       if (!one.classes.includes(token.slice(1))) return null;
-      a += 1;
-    } else if (token.startsWith("[")) {
+      continue;
+    }
+    if (token.startsWith("[")) {
       const body = token.slice(1, -1);
       const equals = body.indexOf("=");
       const name = equals < 0 ? body : body.slice(0, equals);
       const value = equals < 0 ? undefined : body.slice(equals + 1).replace(/^["']|["']$/g, "");
-      assert.ok(true);
-      if (one.attrs[name] === undefined) return null;
-      if (value !== undefined && one.attrs[name] !== value) return null;
-      a += 1;
-    } else if (token.startsWith(":")) {
+      if (attrs[name] === undefined) return null;
+      if (value !== undefined && attrs[name] !== value) return null;
+      continue;
+    }
+    if (token.startsWith(":")) {
       const name = /^::?([\w-]+)/.exec(token)?.[1] ?? "";
       if (name === "where" || name === "is" || name === "not") {
-        const inner = token.slice(token.indexOf("(") + 1, token.lastIndexOf(")"));
-        const branches = inner.split(",").map((part) => part.trim());
-        let best: Match | null = null;
-        for (const branch of branches) {
-          const matched = matchCompound(one, branch);
-          if (matched === null) continue;
-          if (best === null || matched.a > best.a || (matched.a === best.a && matched.b > best.b)) best = matched;
-        }
-        if (name === "not") {
-          if (best !== null) return null;
-          // `:not()` takes the specificity of its most specific argument.
-          const inner0 = matchCompound(one, branches[0] ?? "");
-          if (inner0 !== null) {
-            a += inner0.a;
-            b += inner0.b;
-          }
-          continue;
-        }
-        if (best === null) return null;
-        if (name === "is") {
-          a += best.a;
-          b += best.b;
-        }
-        continue; // `:where()` adds no specificity
+        // The match is decided by the arguments; the specificity below is not.
+        const matched = pseudoArguments(token).some((branch) => matchCompound(one, branch) !== null);
+        if (name === "not" ? matched : !matched) return null;
+        continue;
       }
       if (!one.states.includes(name)) return null;
-      a += 1;
-    } else {
-      if (one.tag !== token) return null;
-      b += 1;
+      continue;
     }
+    if (one.tag !== token) return null;
   }
-  return { a, b };
+  return specificityOfCompound(compound);
 }
 
 /** Match a whole selector against an element, or null when it does not apply. */
@@ -783,6 +808,21 @@ describe("grouped-form-style: action anchors", () => {
         assert.ok(px((pairCss.get("gap") ?? "").split(/\s+/)[0] ?? "") > 0, `${theme} ${width}: pair gap`);
       }
     }
+  });
+});
+
+describe("grouped-form-style: selector specificity", () => {
+  it("takes :not()'s specificity from its argument even when the argument never matches", () => {
+    // A `:not()` that excludes an element still carries its argument's weight,
+    // so an earlier `nav:not([class])` beats a later plain `nav` on a classless
+    // navigation. A matcher that only counted the arguments it had matched
+    // would make these equal in weight and hand the later rule the win.
+    const style = "nav:not([class]){color:blue}nav{color:red}";
+    const pair = element("nav", { parent: shell() });
+    assert.equal(winningDeclarations(style, pair, 390, "light").get("color"), "blue");
+    // The exclusion itself still applies: a classed navigation keeps `nav`.
+    const shortcut = element("nav", { classes: ["client-shortcuts"], parent: shell() });
+    assert.equal(winningDeclarations(style, shortcut, 390, "light").get("color"), "red");
   });
 });
 
