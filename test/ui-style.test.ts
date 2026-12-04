@@ -290,6 +290,18 @@ describe("ui-style: one shared stylesheet for both document shells", () => {
       ["#101814", "#18221c", "#23312a", "#ecf4ee", "#b9c9bf", "#899c92", "#899c92", "#35463c", "#95e0c1", "#09251b", "#ffd479", "#95e0c1", "#b3e6d4"],
       "the dark palette is issue #134's exact pairs",
     );
+    // The four semantic triples are retained unchanged from main's palette:
+    // info keeps its own blue pair rather than borrowing the accent.
+    assert.deepEqual(
+      ["--info-bg", "--info-text", "--info-line", "--success-bg", "--success-text", "--success-line", "--warning-bg", "--warning-text", "--warning-line", "--danger-bg", "--danger-text", "--danger-line"].map((name) => tokens.base.get(name)),
+      ["#e6eef8", "#0b3a73", "#0b4f9c", "#e7f4ea", "#14502b", "#1c6b3a", "#fff6dd", "#5a4300", "#8a6d00", "#fdeaea", "#a40000", "#a40000"],
+      "the light semantic triples are main's retained pairs",
+    );
+    assert.deepEqual(
+      ["--info-bg", "--info-text", "--info-line", "--success-bg", "--success-text", "--success-line", "--warning-bg", "--warning-text", "--warning-line", "--danger-bg", "--danger-text", "--danger-line"].map((name) => tokens.dark.get(name)),
+      ["#14263a", "#cfe3ff", "#6ea8ff", "#12291c", "#b6ecc6", "#4fbf7f", "#2e2410", "#ffe0a3", "#ffd479", "#331414", "#ffc7c2", "#ff8a80"],
+      "the dark semantic triples are main's retained pairs",
+    );
     const ground = tokens.base.get("--ground") ?? "#000000";
     assert.ok(luminance(ground) > 0.85 && luminance(ground) < 1, "the ground is an off-white, not pure white");
     assert.match(UI_STYLE, /:root\{color-scheme:light;/, "light sets the native color scheme");

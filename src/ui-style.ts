@@ -40,7 +40,7 @@
  */
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
-  ":root{color-scheme:light;--font-sans:'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;--font-heading:'Trebuchet MS',var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-pill:999px;--ground:#f4f7f5;--surface:#ffffff;--surface-muted:#e8efec;--text:#19271f;--muted:#526258;--border:#738179;--control-border:#738179;--divider:#d7e1db;--accent:#14604e;--on-accent:#ffffff;--focus:#0a6a55;--link:#14604e;--visited:#285749;--info-bg:#e3ecef;--info-text:#1c4652;--info-line:#2b6a7a;--success-bg:#e7f4ea;--success-text:#14502b;--success-line:#1c6b3a;--warning-bg:#fff6dd;--warning-text:#5a4300;--warning-line:#8a6d00;--danger-bg:#fdeaea;--danger-text:#a40000;--danger-line:#a40000;--shadow-masthead:0 1px 3px rgba(0,0,0,.08)}",
+  ":root{color-scheme:light;--font-sans:'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;--font-heading:'Trebuchet MS',var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-pill:999px;--ground:#f4f7f5;--surface:#ffffff;--surface-muted:#e8efec;--text:#19271f;--muted:#526258;--border:#738179;--control-border:#738179;--divider:#d7e1db;--accent:#14604e;--on-accent:#ffffff;--focus:#0a6a55;--link:#14604e;--visited:#285749;--info-bg:#e6eef8;--info-text:#0b3a73;--info-line:#0b4f9c;--success-bg:#e7f4ea;--success-text:#14502b;--success-line:#1c6b3a;--warning-bg:#fff6dd;--warning-text:#5a4300;--warning-line:#8a6d00;--danger-bg:#fdeaea;--danger-text:#a40000;--danger-line:#a40000;--shadow-masthead:0 1px 3px rgba(0,0,0,.08)}",
   // The dark theme resets the native scheme and overrides the same colour
   // properties and the one shadow, once.
   "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101814;--surface:#18221c;--surface-muted:#23312a;--text:#ecf4ee;--muted:#b9c9bf;--border:#899c92;--control-border:#899c92;--divider:#35463c;--accent:#95e0c1;--on-accent:#09251b;--focus:#ffd479;--link:#95e0c1;--visited:#b3e6d4;--info-bg:#14263a;--info-text:#cfe3ff;--info-line:#6ea8ff;--success-bg:#12291c;--success-text:#b6ecc6;--success-line:#4fbf7f;--warning-bg:#2e2410;--warning-text:#ffe0a3;--warning-line:#ffd479;--danger-bg:#331414;--danger-text:#ffc7c2;--danger-line:#ff8a80;--shadow-masthead:0 1px 3px rgba(0,0,0,.24)}}",
@@ -63,16 +63,21 @@ export const UI_STYLE = [
   // record title (a row's own title or a Due row's title), a table title or
   // sort link, and an action, which states its own treatment. They are
   // identifiable by their position and typography and take an underline on
-  // hover and on keyboard focus. An inline prose link, which carries none of
+  // hover and on keyboard focus. A record title may be wrapped by a span — a
+  // dashboard activity row puts its target link inside `.target` — and the
+  // inline Home/Cancel pairs on the create, edit and import pages are plain
+  // anchors directly in a `nav` with no class, and a board's scope picker and a
+  // transcript pager are navigation too, so those structures are named here
+  // as well. An inline prose link, which carries none of
   // these — the ancestry link inside a row, or a link in an inherited archive
   // notice — keeps the underline it has. Action classes are excluded from the
   // row-title rules, so a row's own Edit action never acquires a prose
   // underline and keeps the hover treatment its variant owns.
-  ".primary-nav a,.client-shortcuts a,.new-menu a,.product-name a,.breadcrumb a,th a,td>a{text-decoration:none}",
+  ".primary-nav a,.client-shortcuts a,.new-menu a,.product-name a,.breadcrumb a,nav:not([class]) a,.scope-nav a,.pager a,th a,td>a,.row .target a{text-decoration:none}",
   ".row>a:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)),.row .field-value a,.due-row .field-value a{text-decoration:none}",
-  ".primary-nav a:hover,.client-shortcuts a:hover,.new-menu a:hover,.product-name a:hover,.breadcrumb a:hover,th a:hover,td>a:hover{text-decoration:underline}",
+  ".primary-nav a:hover,.client-shortcuts a:hover,.new-menu a:hover,.product-name a:hover,.breadcrumb a:hover,nav:not([class]) a:hover,.scope-nav a:hover,.pager a:hover,th a:hover,td>a:hover,.row .target a:hover{text-decoration:underline}",
   ".row>a:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)):hover,.row .field-value a:hover,.due-row .field-value a:hover{text-decoration:underline}",
-  ".primary-nav a:focus-visible,.client-shortcuts a:focus-visible,.new-menu a:focus-visible,.product-name a:focus-visible,.breadcrumb a:focus-visible,th a:focus-visible,td>a:focus-visible{text-decoration:underline}",
+  ".primary-nav a:focus-visible,.client-shortcuts a:focus-visible,.new-menu a:focus-visible,.product-name a:focus-visible,.breadcrumb a:focus-visible,nav:not([class]) a:focus-visible,.scope-nav a:focus-visible,.pager a:focus-visible,th a:focus-visible,td>a:focus-visible,.row .target a:focus-visible{text-decoration:underline}",
   ".row>a:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)):focus-visible,.row .field-value a:focus-visible,.due-row .field-value a:focus-visible{text-decoration:underline}",
   // A visible 3 px outline, 2 px off, on every interactive control and the
   // table scroller, its colour the `--focus` token in both themes and no
@@ -106,7 +111,7 @@ export const UI_STYLE = [
   // The inline Home/Cancel pairs on the create, edit and import pages are plain
   // links directly in a `nav`; they take the same token gap between them so
   // they never run together, and the pair reflows its own line on a phone.
-  "nav:not([class]){display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-2);min-width:0}",
+  "nav:not([class]){display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-3);min-width:0}",
   ".primary-nav a[aria-current=page]{background:var(--accent);font-weight:var(--weight-bold);color:var(--on-accent)}",
   ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited{color:var(--on-accent)}",
   ".client-shortcuts a[aria-current=location]{font-weight:var(--weight-bold);border-left:3px solid var(--accent);padding-left:var(--space-2)}",

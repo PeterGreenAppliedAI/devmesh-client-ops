@@ -664,6 +664,7 @@ interface Served {
   readonly taskCorrection: string;
   readonly transcriptImport: string;
   readonly clientCreate: string;
+  readonly home: string;
 }
 
 /** Every page this suite reads, fetched once from one seeded workspace. */
@@ -697,6 +698,7 @@ async function served(): Promise<Served> {
       taskCorrection: refused.body,
       transcriptImport: await page(`/engagements/${ids.engagementId}/transcripts/import`),
       clientCreate: await page("/clients/new"),
+      home: await page("/"),
     };
   } finally {
     await server.close();
@@ -1056,6 +1058,38 @@ describe("grouped-form-style: structural links, action hovers and target minima"
           parent: element("p", { parent: element("div", { classes: ["archive-notice"], parent: shell() }) }),
         });
         assert.equal(decorationOf(pages.style, prose, options), "underline", `${theme} ${width}: an inline prose link stays underlined`);
+        // A dashboard activity row wraps its record title in `.target`, so the
+        // title is structural through that span, not through the row's own
+        // child selector; the ancestry beside it stays prose.
+        const targetRow = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+        const targetTitle = element("a", {
+          attrs: { href: "/tasks/x" },
+          states: ["link"],
+          parent: element("span", { classes: ["target"], parent: targetRow }),
+        });
+        assert.equal(decorationOf(pages.style, targetTitle, options), "none", `${theme} ${width}: an activity target title has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(targetTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: an activity target title underlines on hover`);
+        const targetAncestry = element("a", {
+          attrs: { href: "/clients/c" },
+          states: ["link"],
+          parent: element("span", { classes: ["ancestry"], parent: targetRow }),
+        });
+        assert.equal(decorationOf(pages.style, targetAncestry, options), "underline", `${theme} ${width}: an activity row's ancestry stays underlined`);
+        // The inline Home/Cancel pairs on the create, edit and import pages are
+        // plain anchors in a `nav` with no class, so they are structural too.
+        const plainNav = element("nav", { parent: shell() });
+        const home = element("a", { attrs: { href: "/" }, states: ["link"], parent: plainNav });
+        assert.equal(decorationOf(pages.style, home, options), "none", `${theme} ${width}: a plain nav link has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(home, ["link", "hover"]), options), "underline", `${theme} ${width}: a plain nav link underlines on hover`);
+        assert.equal(decorationOf(pages.style, inState(home, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: a plain nav link underlines on focus`);
+        // These structures are the ones the served pages actually emit: the
+        // home board wraps each recent activity's target in `.target`, the
+        // create page carries the plain Home/Cancel pair, and a board's scope
+        // picker is its own navigation.
+        assert.ok(pages.home.includes('class="target"'), "the served home page wraps an activity title in .target");
+        assert.ok(/<nav>/.test(pages.clientCreate), "the served create page carries a plain nav");
+        const scopeNav = element("a", { attrs: { href: "/kanban?scope=x" }, states: ["link"], parent: element("nav", { classes: ["scope-nav"], parent: shell() }) });
+        assert.equal(decorationOf(pages.style, scopeNav, options), "none", `${theme} ${width}: a scope-picker link has no resting underline`);
       }
     }
   });
