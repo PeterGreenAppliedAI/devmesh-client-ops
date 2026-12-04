@@ -807,7 +807,7 @@ describe("visible views agree on hidden records", () => {
       assert.ok(!projectPage.body.includes(`href="/tasks/${s.task.id}"`), "archived task hidden");
       assert.ok(projectPage.body.includes(`href="/tasks/${siblingTask.id}"`), "active task shown");
       // The project page's counts agree with its list: only the active task.
-      assert.match(projectPage.body, /<li>open: 1<\/li>/);
+      assert.match(projectPage.body, /<li>1 open task<\/li>/);
       // The item and meeting stay visible: archival of the task did not cascade.
       assert.ok(projectPage.body.includes(`href="/items/${s.item.id}"`));
       assert.ok(projectPage.body.includes(`href="/meetings/${s.meeting.id}"`));
@@ -834,7 +834,7 @@ describe("visible views agree on hidden records", () => {
       assert.ok(!projectPage.body.includes(`href="/tasks/${s.task.id}"`));
       assert.ok(!projectPage.body.includes(`href="/items/${s.item.id}"`));
       assert.ok(!projectPage.body.includes(`href="/meetings/${s.meeting.id}"`));
-      assert.match(projectPage.body, /<li>open: 0<\/li>/);
+      assert.match(projectPage.body, /<li>0 open tasks<\/li>/);
       assert.equal(flagOf(server.store, "tasks", s.task.id), undefined, "the task keeps no flag");
       assert.equal(flagOf(server.store, "items", s.item.id), undefined, "the item keeps no flag");
       assert.equal(flagOf(server.store, "engagements", s.engagement.id), undefined);
@@ -1171,7 +1171,7 @@ describe("overviews and rollups agree with the lists", () => {
       // The active engagement stays listed and the overview's tallies agree:
       // its own engagement-only work is empty and only visible records count.
       assert.ok(overview.body.includes(`href="/engagements/${s.engagement.id}"`));
-      assert.match(overview.body, /<li>open: 0<\/li>/);
+      assert.match(overview.body, /<li>0 open tasks<\/li>/);
 
       // Archiving the client hides everything the overview would list, while
       // the detail page itself stays usable.
@@ -1198,7 +1198,7 @@ describe("overviews and rollups agree with the lists", () => {
       assert.ok(!page.body.includes(`href="/tasks/${s.task.id}"`), "inherited task hidden from engagement work");
       assert.ok(!page.body.includes(`href="/items/${s.item.id}"`), "inherited item hidden");
       assert.ok(!page.body.includes(`href="/meetings/${s.meeting.id}"`), "inherited meeting hidden");
-      assert.match(page.body, /<li>open: 0<\/li>/);
+      assert.match(page.body, /<li>0 open tasks<\/li>/);
       assert.equal(flagOf(server.store, "tasks", s.task.id), undefined, "no cascade to the task");
     } finally {
       await server.close();

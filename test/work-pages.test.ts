@@ -2315,10 +2315,10 @@ describe("work pages: lists and rollups", () => {
       assert.ok(!page.body.includes("Engagement task"));
       assert.ok(!page.body.includes("Sibling task"));
       // Counts: two tasks, one open and one done; no open items.
-      assert.match(page.body, /<li>open: 1<\/li>/);
-      assert.match(page.body, /<li>in_progress: 0<\/li>/);
-      assert.match(page.body, /<li>done: 1<\/li>/);
-      assert.match(page.body, /Open work items: 0/);
+      assert.match(page.body, /<li>1 open task<\/li>/);
+      assert.match(page.body, /<li>0 tasks in progress<\/li>/);
+      assert.match(page.body, /<li>1 done task<\/li>/);
+      assert.match(page.body, /0 open work items/);
       // Creation links are offered.
       assert.match(page.body, new RegExp(`href="/projects/${h.project.id}/tasks/new"`));
       assert.match(page.body, new RegExp(`href="/projects/${h.project.id}/items/new"`));
@@ -2415,10 +2415,10 @@ describe("work pages: lists and rollups", () => {
       // The counts for the first project's explicit scope: one open task, no
       // in-progress or done task, and one open item (the closed one is listed
       // but is not counted as open). The second project's counts are zero.
-      assert.match(page.body, /<li>open: 1<\/li>/);
-      assert.match(page.body, /<li>in_progress: 0<\/li>/);
-      assert.match(page.body, /<li>done: 0<\/li>/);
-      assert.match(page.body, /Open work items: 1/);
+      assert.match(page.body, /<li>1 open task<\/li>/);
+      assert.match(page.body, /<li>0 tasks in progress<\/li>/);
+      assert.match(page.body, /<li>0 done tasks<\/li>/);
+      assert.match(page.body, /1 open work item/);
 
       // The sibling's work never appears on this engagement's page.
       assert.ok(!page.body.includes("Sibling task"));
@@ -2457,8 +2457,8 @@ describe("work pages: lists and rollups", () => {
       ]);
       assert.equal(openItemCount(server.store, h.client.id, { engagementId: h.engagement.id }), 2);
       // The rendered engagement-wide tally is visible before the project sections.
-      assert.match(page.body, /<h3>Counts<\/h3><ul><li>open: 1<\/li><li>in_progress: 1<\/li><li>waiting: 0<\/li><li>done: 0<\/li><\/ul>/);
-      assert.match(page.body, /Open work items: 2/);
+      assert.match(page.body, /<li>1 open task<\/li><li>1 task in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li>/);
+      assert.match(page.body, /2 open work items/);
     } finally {
       await server.close();
     }
@@ -2505,10 +2505,10 @@ describe("work pages: lists and rollups", () => {
       // engagement-wide tally before its (absent) project sections.
       assert.ok(!siblingPage.body.includes("Eng A task"));
       assert.ok(!siblingPage.body.includes("Eng A item"));
-      assert.match(siblingPage.body, /<li>open: 0<\/li>/);
-      assert.match(siblingPage.body, /<li>done: 0<\/li>/);
-      assert.match(siblingPage.body, /<h3>Counts<\/h3><ul><li>open: 0<\/li><li>in_progress: 0<\/li><li>waiting: 0<\/li><li>done: 0<\/li><\/ul>/);
-      assert.match(siblingPage.body, /Open work items: 0/);
+      assert.match(siblingPage.body, /<li>0 open tasks<\/li>/);
+      assert.match(siblingPage.body, /<li>0 done tasks<\/li>/);
+      assert.match(siblingPage.body, /<ul><li>0 open tasks<\/li><li>0 tasks in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li><\/ul>/);
+      assert.match(siblingPage.body, /0 open work items/);
 
       // An engagement without projects shows its engagement-only rollup: the
       // project-less task and open item count once, in the engagement scope.
@@ -2516,8 +2516,8 @@ describe("work pages: lists and rollups", () => {
       assert.equal(barePage.status, 200);
       assert.ok(containsEscaped(barePage.body, "Bare task"));
       assert.ok(containsEscaped(barePage.body, "Bare item"));
-      assert.match(barePage.body, /<h3>Counts<\/h3><ul><li>open: 0<\/li><li>in_progress: 1<\/li><li>waiting: 0<\/li><li>done: 0<\/li><\/ul>/);
-      assert.match(barePage.body, /Open work items: 1/);
+      assert.match(barePage.body, /<h2>Counts<\/h2><ul><li>0 open tasks<\/li><li>1 task in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li><\/ul>/);
+      assert.match(barePage.body, /1 open work item/);
       // The sibling's work stays off the bare engagement's page too.
       assert.ok(!barePage.body.includes("Eng A task"));
       assert.ok(!barePage.body.includes("Eng A item"));
@@ -2526,7 +2526,7 @@ describe("work pages: lists and rollups", () => {
       const siblingProjectPage = await send(server.origin, { path: `/projects/${h.siblingProject.id}` });
       assert.equal(siblingProjectPage.status, 200);
       assert.equal(siblingProjectPage.body.includes("Eng A task"), false);
-      assert.match(siblingProjectPage.body, /<li>open: 0<\/li>/);
+      assert.match(siblingProjectPage.body, /<li>0 open tasks<\/li>/);
     } finally {
       await server.close();
     }

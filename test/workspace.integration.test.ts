@@ -180,12 +180,23 @@ function nextStepGroup(body: string, title: string, next: string | null): string
 
 /** The current-task section of a client overview. */
 function currentTasks(body: string): string {
-  return sectionOf(body, "Current tasks (open, in progress or waiting)");
+  return sectionOf(body, "Current tasks");
 }
 
-/** The count shown for a labelled tally row inside the given text. */
+/** The words a number-first tally uses for one stored task status. */
+const TALLY_WORDS: Readonly<Record<string, readonly [string, string]>> = {
+  open: ["open task", "open tasks"],
+  in_progress: ["task in progress", "tasks in progress"],
+  waiting: ["waiting task", "waiting tasks"],
+  done: ["done task", "done tasks"],
+};
+
+/** The count shown for a number-first tally row inside the given text. */
 function countFor(text: string, label: string): number {
-  const match = new RegExp(`<li>[^<]*(?:<a[^>]*>[^<]*</a>)?${label}: (\\d+)</li>`).exec(text);
+  const [singular, plural] = TALLY_WORDS[label] ?? [label, label];
+  const match = new RegExp(
+    `<li>[^<]*(?:<a[^>]*>[^<]*</a>[^<]*)?(\\d+) (?:${singular}|${plural})<`,
+  ).exec(text);
   assert.ok(match !== null, `no count for ${label}`);
   return Number(match[1]);
 }
@@ -579,8 +590,14 @@ describe("workspace integration: linked overview and restart", () => {
       assert.match(engagementSection, new RegExp(`href="/engagements/${alpha}"`));
       assert.match(engagementSection, new RegExp(`href="/engagements/${beta}"`));
       // The status is a text badge beside the link, escaped from stored text.
-      assert.match(engagementSection, /<a href="\/engagements\/[^"]+">Alpha<\/a> <span class="badge">active<\/span>/);
-      assert.match(engagementSection, /<a href="\/engagements\/[^"]+">Beta<\/a> <span class="badge">on_hold<\/span>/);
+      assert.match(
+        engagementSection,
+        /<a href="\/engagements\/[^"]+">Alpha<\/a> <span class="badge badge-info" data-tone="info">Active<\/span>/,
+      );
+      assert.match(
+        engagementSection,
+        /<a href="\/engagements\/[^"]+">Beta<\/a> <span class="badge badge-warning" data-tone="warning">On hold<\/span>/,
+      );
       const projectSection = sectionOf(overview.body, "Projects");
       assert.match(projectSection, new RegExp(`href="/projects/${alphaProject}"`));
       assert.match(projectSection, new RegExp(`href="/projects/${betaProject}"`));
@@ -589,13 +606,13 @@ describe("workspace integration: linked overview and restart", () => {
       assert.match(
         projectSection,
         new RegExp(
-          `<a href="/projects/[^"]+">Alpha project</a> <span class="badge">active</span> · <a href="/engagements/${alpha}">Alpha</a>`,
+          `<a href="/projects/[^"]+">Alpha project</a> <span class="badge badge-info" data-tone="info">Active</span> <a href="/engagements/${alpha}">Alpha</a>`,
         ),
       );
       assert.match(
         projectSection,
         new RegExp(
-          `<a href="/projects/[^"]+">Beta project</a> <span class="badge">active</span> · <a href="/engagements/${beta}">Beta</a>`,
+          `<a href="/projects/[^"]+">Beta project</a> <span class="badge badge-info" data-tone="info">Active</span> <a href="/engagements/${beta}">Beta</a>`,
         ),
       );
 

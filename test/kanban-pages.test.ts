@@ -1060,13 +1060,13 @@ describe("board navigation", () => {
       });
       const overview = await send(server.origin, { path: `/clients/${h.client.id}` });
       assert.equal(overview.status, 200);
-      const heading = "Current tasks (open, in progress or waiting)";
+      const heading = "Current tasks";
       const start = overview.body.indexOf(`<h2>${escapeHtml(heading)}</h2>`);
       assert.ok(start >= 0, "the section heading is present");
       const section = overview.body.slice(start, overview.body.indexOf("</section>", start));
       assert.match(section, new RegExp(`href="/tasks/${waiting.id}"`));
-      // The engagement counts include the waiting task exactly once.
-      assert.match(overview.body, /<li>waiting: 1<\/li>/);
+      // The engagement tally includes the waiting task exactly once.
+      assert.match(overview.body, /<li>1 waiting task<\/li>/);
     } finally {
       await server.close();
     }

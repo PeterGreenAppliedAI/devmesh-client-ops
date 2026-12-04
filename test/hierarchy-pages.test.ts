@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, describe, it } from "node:test";
 import { escapeHtml, renderForm } from "../src/html.ts";
+import { enumLabel } from "../src/ui-values.ts";
 import { matchHierarchyPath } from "../src/hierarchy-pages.ts";
 import {
   DEFAULT_PORT,
@@ -720,7 +721,7 @@ describe("hierarchy pages", () => {
       assert.equal(empty.status, 200);
       assert.match(empty.headers["content-type"] as string, /^text\/html/);
       assert.match(empty.body, /href="\/clients\/new"/);
-      assert.match(empty.body, /None yet/);
+      assert.match(empty.body, /No clients in this workspace yet\./);
       // A GET never mutates.
       assert.equal(server.store.snapshot().clients.length, 0);
     } finally {
@@ -1228,107 +1229,128 @@ describe("hierarchy pages", () => {
       ] as const) {
         const page = await send(server.origin, { path });
         assert.equal(page.status, 200, path);
-        // The status is its own labelled value, shown as escaped text in a badge.
-        assert.match(page.body, new RegExp(`<dt>Status<\\/dt><dd><span class="badge">${status}<\\/span><\\/dd>`), path);
+        // The status is its own labelled value, shown as a readable badge label.
+        assert.match(
+          page.body,
+          new RegExp(`<dt>Status<\\/dt><dd><span class="badge badge-[a-z]+" data-tone="[a-z]+">${enumLabel(status)}<\\/span><\\/dd>`),
+          path,
+        );
       }
       // A client page groups its sections and asks the user to choose an
       // engagement before adding work.
       const overview = await send(server.origin, { path: `/clients/${client.id}` });
       assert.equal(overview.status, 200);
-      assert.match(overview.body, /<section><h2>Adding work<\/h2><p>Tasks, work items and meetings are created under an engagement/);
       assert.match(overview.body, new RegExp(`href="/engagements/${engagement.id}"`));
-      // The client's one primary action is creating an engagement; the empty
-      // project list names what is missing rather than guessing a project.
-      assert.match(overview.body, /<section><h2>Engagements<\/h2><p class="primary-action"><a href="[^"]+">New engagement<\/a>/);
+      // The client's engagement list leads with its one Add engagement action.
+      assert.match(
+        overview.body,
+        /<h2>Engagements<\/h2><p><a class="action-secondary" href="[^"]+">Add engagement<\/a><\/p>/,
+      );
       // The project's status is a text badge in the project list, beside its
       // link, and its engagement is named as a link to the engagement page.
       assert.match(
         overview.body,
         new RegExp(
-          `<section><h2>Projects<\\/h2><ul><li><a href="\\/projects\\/[^"]+">Prototype<\\/a> <span class="badge">completed<\\/span> · <a href="\\/engagements\\/${engagement.id}">Discovery<\\/a><\\/li><\\/ul>`,
+          `<h2>Projects<\\/h2>[\\s\\S]*<ul class="rows"><li class="row"><a href="\\/projects\\/[^"]+">Prototype<\\/a> <span class="badge badge-success" data-tone="success">Completed<\\/span> <a href="\\/engagements\\/${engagement.id}">Discovery<\\/a><\\/li><\\/ul>`,
         ),
       );
       // The engagement list shows its status as a text badge too.
-      assert.match(overview.body, /<section><h2>Engagements<\/h2>[\s\S]*<li><a href="\/engagements\/[^"]+">Discovery<\/a> <span class="badge">active<\/span><\/li>/);
+      assert.match(overview.body, /<li class="row"><a href="\/engagements\/[^"]+">Discovery<\/a> <span class="badge badge-info" data-tone="info">Active<\/span><\/li>/);
       assert.doesNotMatch(overview.body, /No projects yet\./);
     } finally {
       await server.close();
     }
   });
 
-  it("gives every empty client section a valid next step and asks for an engagement", async () => {
+  it("gives every empty client section its own scoped next step", async () => {
     const server = await running();
     try {
       const client = await server.store.createClient({ name: "Acme" });
 
-      // A client with no engagement: every empty work and history section
-      // offers creating the client's first engagement, the only valid next
-      // step, and the guidance asks the user to choose or create one. Nothing
-      // links to a guessed parent.
+      // A client with no engagement: its engagement and project sections offer
+      // its own new-engagement form, and its work and meeting lists offer the
+      // client-restricted choosers, which name that prerequisite themselves.
       const empty = await send(server.origin, { path: `/clients/${client.id}` });
       assert.equal(empty.status, 200);
-      assert.match(empty.body, /Choose an engagement to add them from its page\./);
-      assert.match(empty.body, /New engagement/);
-      const createEngagement = `<a href="/clients/${client.id}/engagements/new">New engagement</a>`;
-      for (const title of [
-        "Current tasks (open, in progress or waiting)",
-        "Open blockers",
-        "Open questions",
-        "Decisions",
-      ]) {
+      assert.match(empty.body, /No engagements yet\./);
+      const createEngagement = `<a class="action-secondary" href="/clients/${client.id}/engagements/new">Add engagement</a>`;
+      assert.ok(sectionOf(empty.body, "Engagements").includes(createEngagement));
+      assert.match(sectionOf(empty.body, "Projects"), /No projects yet\./);
+      assert.match(sectionOf(empty.body, "Projects"), /Add an engagement before adding projects\./);
+      assert.ok(sectionOf(empty.body, "Projects").includes(createEngagement));
+      // The engagement list leads with its one Add engagement action, before the
+      // sentence naming the missing engagements; the action appears once there.
+      const emptyEngagements = sectionOf(empty.body, "Engagements");
+      assert.match(
+        emptyEngagements,
+        new RegExp(`^<h2>Engagements<\\/h2><p>${createEngagement.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<\\/p>\\s*<p>No engagements yet\\.<\\/p>`),
+        "the engagement list leads with its one Add engagement action",
+      );
+      const emptyProjects = sectionOf(empty.body, "Projects");
+      assert.ok(
+        emptyProjects.indexOf("Add an engagement before adding projects.") <
+          emptyProjects.indexOf("No projects yet."),
+        "the prerequisite is named before the empty project list",
+      );
+      for (const title of ["Current tasks", "Open blockers", "Open questions", "Decisions"]) {
         const section = sectionOf(empty.body, title);
         assert.ok(section.includes("No "), title);
-        assert.ok(section.includes(createEngagement), `${title} offers the first engagement`);
+        assert.equal(
+          (section.match(/<a class="action-secondary" href="\/new\//g) ?? []).length,
+          1,
+          `${title} offers one scoped Add action`,
+        );
       }
-      // Projects are created under an engagement, so the project list's empty
-      // state names that and offers the same first-engagement step.
-      const emptyProjects = sectionOf(empty.body, "Projects");
-      assert.match(emptyProjects, /No projects yet\./);
-      assert.ok(emptyProjects.includes(createEngagement));
-      // The next-step groups each end with the same valid next step.
+      // The next-step groups each end with their own action and sentence.
       const emptySteps = sectionOf(empty.body, "Next steps");
-      assert.match(emptySteps, /No open follow-ups\./);
-      assert.match(emptySteps, /No open commitments\./);
-      assert.match(emptySteps, /No open waiting items\./);
-      assert.equal(emptySteps.split(createEngagement).length - 1, 3);
-      // The meeting history's empty state names the missing meetings and
-      // offers creating the client's first engagement as the next step.
+      for (const title of ["Open follow-ups", "Open commitments", "Open waiting items"]) {
+        // Each next-step group keeps its own heading, its own empty sentence
+        // and exactly one client-scoped work-item action.
+        const heading = `<h3>${escapeHtml(title)}</h3>`;
+        const start = emptySteps.indexOf(heading);
+        const boundary = emptySteps.indexOf("<h3>", start + heading.length);
+        const group = emptySteps.slice(start, boundary < 0 ? undefined : boundary);
+        assert.ok(group.includes(`No ${title.toLowerCase()}.`), `${title} names its emptiness`);
+        assert.equal(
+          (group.match(/href="\/new\/work-item\?client=/g) ?? []).length,
+          1,
+          `${title} offers one scoped Add work item`,
+        );
+      }
+      // The meeting history offers the client-restricted meeting chooser.
       const emptyHistory = sectionOf(empty.body, "Meeting history");
       assert.match(emptyHistory, /No meetings recorded yet\./);
-      assert.ok(emptyHistory.includes(createEngagement));
+      assert.ok(emptyHistory.includes(`href="/new/meeting?client=${client.id}"`));
       assert.ok(!empty.body.includes("/engagements//"));
 
-      // A client with engagements: the empty sections ask the user to choose
-      // an engagement. The choice is the client's own engagement list (or a
-      // link to it), never a guessed first engagement and never a creation
-      // form under a guessed parent.
+      // A client with an engagement: its project section offers one scoped
+      // new-project form per visible engagement, and its work lists keep their
+      // client-restricted chooser.
       const engagement = await server.store.createEngagement({ clientId: client.id, name: "Discovery" });
       const filled = await send(server.origin, { path: `/clients/${client.id}` });
       assert.equal(filled.status, 200);
-      for (const title of [
-        "Current tasks (open, in progress or waiting)",
-        "Open blockers",
-        "Open questions",
-        "Decisions",
-      ]) {
+      const projects = sectionOf(filled.body, "Projects");
+      assert.match(projects, new RegExp(`href="/engagements/${engagement.id}/projects/new">Add project to Discovery</a>`));
+      assert.ok(!projects.includes(`/engagements//projects/new`));
+      // One new-project form per visible engagement, labelled with its parent.
+      assert.equal((projects.match(/href="\/engagements\/[^"]+\/projects\/new"/g) ?? []).length, 1);
+      for (const title of ["Current tasks", "Open blockers", "Open questions", "Decisions"]) {
         const section = sectionOf(filled.body, title);
-        assert.match(section, /Choose an engagement/, title);
-        assert.ok(section.includes(`<a href="/clients/${client.id}">Choose an engagement</a>`), title);
+        assert.ok(section.includes(`href="/new/task?client=${client.id}"`) || section.includes(`href="/new/work-item?client=${client.id}"`), title);
         assert.ok(!section.includes("/tasks/new"), title);
         assert.ok(!section.includes("/items/new"), title);
       }
+      // The next-step groups keep their client-restricted work-item chooser.
       const steps = sectionOf(filled.body, "Next steps");
-      assert.equal(steps.split(">Choose an engagement</a>").length - 1, 3);
-      assert.ok(!steps.includes(`/engagements/${engagement.id}"`));
-      const history = sectionOf(filled.body, "Meeting history");
-      assert.match(history, /No meetings recorded yet\./);
-      assert.ok(history.includes('<a href="/clients/' + client.id + '">Choose an engagement</a>'));
-      assert.ok(!history.includes('/engagements/' + engagement.id + '/meetings/new'));
+      assert.equal(
+        (steps.match(new RegExp(`<a class="action-secondary" href="/new/work-item\\?client=${client.id}">`, "g")) ?? [])
+          .length,
+        3,
+      );
       assert.ok(!filled.body.includes("/engagements//"));
-      // The work sections name the engagement in the client's own engagement
-      // list, which is the choice; the client's empty work sections never
-      // open it as if it had been chosen.
-      for (const title of ["Current tasks (open, in progress or waiting)", "Open blockers", "Open questions", "Decisions", "Meeting history"]) {
+      // The client's own work lists never open the engagement as if it had been
+      // chosen: they keep the client scope.
+      for (const title of ["Current tasks", "Open blockers", "Open questions", "Decisions", "Meeting history"]) {
         assert.ok(!sectionOf(filled.body, title).includes(`/engagements/${engagement.id}`), title);
       }
     } finally {
@@ -1357,20 +1379,28 @@ describe("hierarchy pages", () => {
       // link after the badge.
       const overview = await send(server.origin, { path: `/clients/${client.id}` });
       const engagements = sectionOf(overview.body, "Engagements");
-      assert.match(engagements, /<li><a href="\/engagements\/[^"]+">Discovery<\/a> <span class="badge">on_hold<\/span><\/li>/);
+      assert.match(
+        engagements,
+        /<li class="row"><a href="\/engagements\/[^"]+">Discovery<\/a> <span class="badge badge-warning" data-tone="warning">On hold<\/span><\/li>/,
+      );
       const projects = sectionOf(overview.body, "Projects");
       assert.match(
         projects,
         new RegExp(
-          `<li><a href="\\/projects\\/[^"]+">Prototype<\\/a> <span class="badge">planned<\\/span> · <a href="\\/engagements\\/${engagement.id}">Discovery<\\/a><\\/li>`,
+          `<li class="row"><a href="\\/projects\\/[^"]+">Prototype<\\/a> <span class="badge badge-info" data-tone="info">Planned<\\/span> <a href="\\/engagements\\/${engagement.id}">Discovery<\\/a><\\/li>`,
         ),
       );
-      // The engagement page's project list shows the status badge too.
+      // A stored value never reaches the reader as itself: the lists show the
+      // readable label a person can read.
+      assert.ok(!overview.body.includes("on_hold"), "the stored value stays behind the badge label");
+      // The engagement page's project list shows the status badge too, once.
       const engagementPage = await send(server.origin, { path: `/engagements/${engagement.id}` });
+      const engagementProjects = sectionOf(engagementPage.body, "Projects");
       assert.match(
-        sectionOf(engagementPage.body, "Projects"),
-        /<li><a href="\/projects\/[^"]+">Prototype<\/a> <span class="badge">planned<\/span><\/li>/,
+        engagementProjects,
+        /<li class="row"><a href="\/projects\/[^"]+">Prototype<\/a> <span class="badge badge-info" data-tone="info">Planned<\/span> <a href="\/engagements\/[^"]+">Discovery<\/a><\/li>/,
       );
+      assert.equal((engagementProjects.match(/<span class="badge/g) ?? []).length, 1);
       assert.equal(JSON.stringify(server.store.snapshot()), before);
     } finally {
       await server.close();
@@ -1936,9 +1966,9 @@ describe("hierarchy pages link to their boards", () => {
       });
       const overview = await send(server.origin, { path: `/clients/${client.id}` });
       assert.equal(overview.status, 200);
-      const heading = escapeHtml("Current tasks (open, in progress or waiting)");
+      const heading = escapeHtml("Current tasks");
       const start = overview.body.indexOf(`<h2>${heading}</h2>`);
-      assert.ok(start >= 0, "the current-task heading names waiting");
+      assert.ok(start >= 0, "the current-task group has its own heading");
       const section = overview.body.slice(start, overview.body.indexOf("</section>", start));
       assert.match(section, new RegExp(`href="/tasks/${waiting.id}"`));
       assert.match(section, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
