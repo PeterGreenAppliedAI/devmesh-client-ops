@@ -504,7 +504,13 @@ function attentionSlot(status: string, dueDate: string, today?: string): string 
 export function workList(
   base: "/tasks" | "/items",
   entries: readonly WorkEntry[],
-  options: { readonly today?: string; readonly newHref?: string; readonly newLabel?: string } = {},
+  options: {
+    readonly today?: string;
+    readonly newHref?: string;
+    readonly newLabel?: string;
+    /** The scope's own missing-content sentence, instead of the family default. */
+    readonly empty?: string;
+  } = {},
 ): string {
   const parts: string[] = [];
   if (options.newHref !== undefined && options.newHref !== "") {
@@ -513,7 +519,7 @@ export function workList(
     );
   }
   if (entries.length === 0) {
-    parts.push(`<p>${escapeHtml(workEmptyMessage(base))}</p>`);
+    parts.push(`<p>${escapeHtml(options.empty ?? workEmptyMessage(base))}</p>`);
     return parts.join("\n");
   }
   const rows = entries

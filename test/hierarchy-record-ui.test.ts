@@ -129,6 +129,19 @@ function sectionOf(document: string, title: string): string {
   return end < 0 ? rest : rest.slice(0, end);
 }
 
+/**
+ * The markup of the one `.summary` element of `main`, from its own opening tag
+ * to its closing tag, so a test checks that element itself rather than a slice
+ * that happens to run to the next `</div>`.
+ */
+function summaryOf(fragment: string): string {
+  const start = fragment.indexOf('<div class="summary">');
+  assert.ok(start >= 0, "the page renders a summary");
+  const end = fragment.indexOf("</div>", start);
+  assert.ok(end > start, "the summary element is closed");
+  return fragment.slice(start, end + "</div>".length);
+}
+
 /** The direct `h2` headings of `main`, in order: one per top-level section. */
 function sectionHeadings(document: string): readonly string[] {
   return [...mainBody(document).matchAll(/<section class="section"><h2>([\s\S]*?)<\/h2>/g)].map(
@@ -162,13 +175,6 @@ function anchorsOf(fragment: string): readonly Anchor[] {
 function anchorLabelled(fragment: string, label: string): Anchor {
   const found = anchorsOf(fragment).filter((anchor) => anchor.label === label);
   assert.equal(found.length, 1, `exactly one ${label} anchor`);
-  return found[0];
-}
-
-/** The first anchor whose label starts with `prefix`. */
-function anchorStarting(fragment: string, prefix: string): Anchor {
-  const found = anchorsOf(fragment).filter((anchor) => anchor.label.startsWith(prefix));
-  assert.ok(found.length > 0, `an anchor labelled ${prefix}…`);
   return found[0];
 }
 
@@ -297,8 +303,14 @@ describe("hierarchy: summaries and direct sections", () => {
         clientMain.indexOf('<div class="summary">') < clientMain.indexOf('<section class="section">'),
         "the summary comes before every detail section",
       );
-      const summary = clientMain.slice(0, clientMain.indexOf("</div>", clientMain.indexOf('<div class="summary">')) + 6);
-      assert.ok(containsEscaped(summary, s.client.name), "the summary names the client");
+      const summary = summaryOf(clientMain);
+      // The summary opens with an escaped Name fact of its own, then the
+      // shared badge, the linked parents and the record's one Edit action.
+      assert.match(
+        summary,
+        new RegExp(`<dt>Name</dt><dd>${escapeHtml(s.client.name)}</dd>`),
+        "the summary names the client",
+      );
       assert.ok(summary.includes(statusBadge("active")), "the summary carries the Active badge");
       assert.equal(anchorLabelled(summary, "Edit client").href, `/clients/${s.client.id}/edit`);
       assert.equal(anchorsOf(summary).filter((a) => a.label === "Edit client").length, 1);
@@ -307,30 +319,42 @@ describe("hierarchy: summaries and direct sections", () => {
         new RegExp(`${escapeHtml("2 visible engagements")}`),
         "the summary names the visible engagement count",
       );
+      assert.match(summary, new RegExp(`href="/clients/${s.client.id}/kanban"`));
       assert.deepEqual(sectionHeadings(client.body), ["Overview", "Engagements", "Work", "Meetings"]);
 
       const engagement = await send(server.origin, `/engagements/${s.e1.id}`);
-      const engagementSummary = mainBody(engagement.body).slice(
-        0,
-        mainBody(engagement.body).indexOf("</div>", mainBody(engagement.body).indexOf('<div class="summary">')) + 6,
-      );
-      assert.ok(containsEscaped(engagementSummary, s.e1.name));
+      const engagementSummary = summaryOf(mainBody(engagement.body));
+      assert.match(engagementSummary, new RegExp(`<dt>Name</dt><dd>${escapeHtml(s.e1.name)}</dd>`));
       assert.ok(engagementSummary.includes(statusBadge("active")));
       assert.equal(anchorLabelled(engagementSummary, "Edit engagement").href, `/engagements/${s.e1.id}/edit`);
+      assert.equal(anchorsOf(engagementSummary).filter((a) => a.label === "Edit engagement").length, 1);
       assert.match(engagementSummary, new RegExp(`href="/clients/${s.client.id}">${escapeHtml(s.client.name)}</a>`));
+      assert.match(engagementSummary, new RegExp(`${escapeHtml("1 visible project")}`));
       assert.deepEqual(sectionHeadings(engagement.body), ["Overview", "Projects", "Work", "Meetings"]);
 
       const project = await send(server.origin, `/projects/${s.project.id}`);
-      const projectSummary = mainBody(project.body).slice(
-        0,
-        mainBody(project.body).indexOf("</div>", mainBody(project.body).indexOf('<div class="summary">')) + 6,
-      );
-      assert.ok(containsEscaped(projectSummary, s.project.name));
+      const projectSummary = summaryOf(mainBody(project.body));
+      assert.match(projectSummary, new RegExp(`<dt>Name</dt><dd>${escapeHtml(s.project.name)}</dd>`));
       assert.ok(projectSummary.includes(statusBadge("planned")));
       assert.equal(anchorLabelled(projectSummary, "Edit project").href, `/projects/${s.project.id}/edit`);
+      assert.equal(anchorsOf(projectSummary).filter((a) => a.label === "Edit project").length, 1);
       assert.match(projectSummary, new RegExp(`href="/clients/${s.client.id}"`));
       assert.match(projectSummary, new RegExp(`href="/engagements/${s.e1.id}"`));
       assert.deepEqual(sectionHeadings(project.body), ["Overview", "Work", "Meetings"]);
+
+      // The summary is the first element of main and the shell heading is the
+      // only h1 above it.
+      for (const [page, edit] of [
+        [client, "Edit client"],
+        [engagement, "Edit engagement"],
+        [project, "Edit project"],
+      ] as const) {
+        // The summary immediately follows the shell heading.
+        assert.match(mainBody(page.body).trimStart(), /^<h1>[\s\S]*?<\/h1>\s*<div class="summary">/);
+        assert.ok(mainBody(page.body).indexOf('<div class="summary">') < mainBody(page.body).indexOf('<section class="section">'));
+        assert.equal((page.body.match(/<h1>/g) ?? []).length, 1);
+        assert.equal(anchorsOf(mainBody(page.body)).filter((a) => a.label === edit).length, 1);
+      }
 
       // No section uses its own action's literal label as a heading.
       for (const page of [client, engagement, project]) {
@@ -404,6 +428,20 @@ describe("hierarchy: client-scoped work and creation paths", () => {
           .sort(),
         [`/engagements/${s.e1.id}/projects/new`, `/engagements/${s.e2.id}/projects/new`].sort(),
       );
+      // Each choice keeps its engagement name and its scoped URL and takes the
+      // shared secondary treatment; the page keeps one filled action, its Edit.
+      assert.deepEqual(
+        anchorsOf(projects)
+          .filter((a) => a.href.endsWith("/projects/new"))
+          .map((a) => [a.label, a.href]),
+        [
+          ["Add project to Discovery", `/engagements/${s.e1.id}/projects/new`],
+          ["Add project to Delivery", `/engagements/${s.e2.id}/projects/new`],
+        ],
+      );
+      assert.equal(anchorsOf(projects)[0].href, `/engagements/${s.e1.id}/projects/new`);
+      assert.equal((projects.match(/<a class="action-secondary" href="\/engagements\//g) ?? []).length, 2);
+      assert.equal((page.body.match(/class="action-primary"/g) ?? []).length, 1);
     } finally {
       await server.close();
     }
@@ -462,6 +500,13 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       const projects = sectionOf(page.body, "Projects");
       assert.match(projects, /No projects yet\./);
       assert.match(projects, /Add an engagement before adding projects\./);
+      // The scoped action comes first, then the prerequisite explanation, then
+      // the list's own empty sentence, and it is the page's secondary action.
+      assert.equal(anchorsOf(projects)[0].label, "Add engagement");
+      assert.ok(projects.indexOf("Add engagement") < projects.indexOf("Add an engagement before adding projects."));
+      assert.ok(projects.indexOf("Add an engagement before adding projects.") < projects.indexOf("No projects yet."));
+      assert.equal((projects.match(/<a class="action-secondary" href="\/clients\//g) ?? []).length, 1);
+      assert.equal((page.body.match(/class="action-primary"/g) ?? []).length, 1);
       assert.ok(
         anchorsOf(projects).some(
           (anchor) =>
@@ -664,6 +709,65 @@ describe("hierarchy: archive inheritance", () => {
       await server.store.setArchived("project", s.project.id, false);
       const restored = await send(server.origin, `/clients/${s.client.id}`);
       assert.ok(restored.body.includes(`href="/tasks/${s.projectTask.id}"`));
+
+      // An archived client has no usable chooser: every affected list names
+      // the existing Restore control in Overview as its prerequisite instead.
+      await server.store.setArchived("client", s.client.id, true);
+      const hidden = await send(server.origin, `/clients/${s.client.id}`);
+      assert.equal(hidden.status, 200);
+      const summary = summaryOf(mainBody(hidden.body));
+      assert.ok(summary.includes(statusBadge("archived")), "the summary carries the Archived badge");
+      assert.match(summary, new RegExp(`<dt>Name</dt><dd>${escapeHtml(s.client.name)}</dd>`));
+      // One Restore control, on the client's own record, in Overview.
+      assert.equal((hidden.body.match(/>Restore<\/button>/g) ?? []).length, 1);
+      assert.match(sectionOf(hidden.body, "Overview"), /action="\/clients\/[^"]+\/unarchive"/);
+      const prerequisite = /Use the Restore control in Overview before adding to this archived client\./;
+      const affected = [
+        "Engagements",
+        "Projects",
+        "Current tasks",
+        "Open blockers",
+        "Open questions",
+        "Decisions",
+        "Meeting history",
+      ];
+      for (const title of affected) {
+        const section = sectionOf(hidden.body, title);
+        assert.match(section, prerequisite, title);
+        assert.equal(
+          anchorsOf(section).filter((a) => a.href.startsWith("/new/") || a.href.endsWith("/new")).length,
+          0,
+          title,
+        );
+        assert.ok(!section.includes(`/engagements/${s.e1.id}/projects/new`), title);
+        assert.ok(!section.includes(`/clients/${s.client.id}/engagements/new`), title);
+      }
+      // The three nested next-step groups each name the same prerequisite and
+      // offer no work-item chooser of their own.
+      const nextSteps = sectionOf(hidden.body, "Next steps");
+      assert.equal((nextSteps.match(new RegExp(escapeHtml("Use the Restore control in Overview before adding to this archived client."), "g")) ?? []).length, 3);
+      assert.ok(!nextSteps.includes("/new/work-item"));
+
+      // Restoring the client brings every scoped chooser back.
+      await server.store.setArchived("client", s.client.id, false);
+      const visible = await send(server.origin, `/clients/${s.client.id}`);
+      assert.equal(
+        anchorLabelled(sectionOf(visible.body, "Engagements"), "Add engagement").href,
+        `/clients/${s.client.id}/engagements/new`,
+      );
+      assert.equal(
+        anchorsOf(sectionOf(visible.body, "Projects")).filter((a) => a.href.endsWith("/projects/new")).length,
+        2,
+      );
+      assert.equal(
+        anchorLabelled(sectionOf(visible.body, "Current tasks"), "Add task").href,
+        `/new/task?client=${s.client.id}`,
+      );
+      assert.equal(
+        anchorLabelled(sectionOf(visible.body, "Meeting history"), "Add meeting").href,
+        `/new/meeting?client=${s.client.id}`,
+      );
+      assert.ok(!visible.body.includes("Use the Restore control in Overview before adding"));
     } finally {
       await server.close();
     }

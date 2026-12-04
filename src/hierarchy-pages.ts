@@ -356,6 +356,20 @@ function addAction(href: string, label: string): string {
   return `<p><a class="action-secondary" href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`;
 }
 
+/**
+ * The prerequisite sentence of an archived client: every list of creatable
+ * records names the existing `Restore` control in Overview instead of offering a
+ * scoped chooser, because a hidden client's children stay hidden until it is
+ * restored.
+ */
+const RESTORE_PREREQUISITE =
+  "Use the Restore control in Overview before adding to this archived client.";
+
+/** The prerequisite of a list whose scope is an archived client. */
+function restorePrerequisite(): string {
+  return `<p>${escapeHtml(RESTORE_PREREQUISITE)}</p>`;
+}
+
 /** One nested section of a page section: a heading and its body, as its own `<section>`. */
 function nested(title: string, body: string): string {
   return `<section><h2>${escapeHtml(title)}</h2>${body}</section>`;
@@ -403,7 +417,10 @@ function newProjectHref(engagementId: string): string {
 /** One scoped work group: its own heading, its own creation action and its rows. */
 interface WorkGroup {
   readonly base: "/tasks" | "/items";
+  /** The scope's creation destination; empty when the scope has no chooser. */
   readonly href: string;
+  /** Shown before the rows in place of the action, when the scope has none. */
+  readonly prerequisite?: string;
   readonly entries: readonly WorkEntry[];
   readonly empty: string;
 }
@@ -414,12 +431,18 @@ interface WorkGroup {
  * repeats a placeholder beside its own wording.
  */
 function workGroupSection(group: WorkGroup, today: string): string {
-  return [
-    addAction(group.href, group.base === "/tasks" ? "Add task" : "Add work item"),
-    group.entries.length === 0
-      ? `<p>${escapeHtml(group.empty)}</p>`
-      : workList(group.base, group.entries, { today }),
-  ].join("\n");
+  const label = group.base === "/tasks" ? "Add task" : "Add work item";
+  // The shared row renderer owns the action, the rows and the sentence, so a
+  // group that has its own wording passes it the same `newHref` and day.
+  const list = workList(group.base, group.entries, {
+    newHref: group.href,
+    newLabel: label,
+    today,
+    empty: group.empty,
+  });
+  return group.href === "" && group.prerequisite !== undefined
+    ? `<p>${escapeHtml(group.prerequisite)}</p>\n${list}`
+    : list;
 }
 
 /**
@@ -435,6 +458,7 @@ function clientWorkSections(
   taskHref: string,
   itemHref: string,
   today: string,
+  archived = false,
 ): string {
   // Current tasks include waiting: open, in_progress and waiting are all live
   // work; done is not.
@@ -447,21 +471,24 @@ function clientWorkSections(
     {
       title: "Current tasks",
       body: workGroupSection(
-        { base: "/tasks", href: taskHref, entries: taskEntries(currentTasks), empty: "No current tasks." },
+        { base: "/tasks", href: taskHref,
+          prerequisite: archived ? RESTORE_PREREQUISITE : undefined, entries: taskEntries(currentTasks), empty: "No current tasks." },
         today,
       ),
     },
     {
       title: "Open blockers",
       body: workGroupSection(
-        { base: "/items", href: itemHref, entries: itemEntries(openItems("blocker")), empty: "No open blockers." },
+        { base: "/items", href: itemHref,
+          prerequisite: archived ? RESTORE_PREREQUISITE : undefined, entries: itemEntries(openItems("blocker")), empty: "No open blockers." },
         today,
       ),
     },
     {
       title: "Open questions",
       body: workGroupSection(
-        { base: "/items", href: itemHref, entries: itemEntries(openItems("question")), empty: "No open questions." },
+        { base: "/items", href: itemHref,
+          prerequisite: archived ? RESTORE_PREREQUISITE : undefined, entries: itemEntries(openItems("question")), empty: "No open questions." },
         today,
       ),
     },
@@ -471,6 +498,7 @@ function clientWorkSections(
         {
           base: "/items",
           href: itemHref,
+          prerequisite: archived ? RESTORE_PREREQUISITE : undefined,
           entries: itemEntries(items.filter((item) => item.kind === "decision")),
           empty: "No decisions recorded yet.",
         },
@@ -491,7 +519,8 @@ function clientWorkSections(
         .map(
           (group) =>
             `<h3>${escapeHtml(group.title)}</h3>${workGroupSection(
-              { base: "/items", href: itemHref, entries: itemEntries(group.items), empty: group.empty },
+              { base: "/items", href: itemHref,
+          prerequisite: archived ? RESTORE_PREREQUISITE : undefined, entries: itemEntries(group.items), empty: group.empty },
               today,
             )}`,
         )
@@ -508,6 +537,10 @@ function clientWorkSections(
 function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page {
   const clientId = client.id;
   const today = localCalendarToday();
+  // An archived client's choosers are dead ends: the scoped Add destinations
+  // refuse a hidden client, so every list of creatable records names the
+  // existing Restore control in Overview as its prerequisite instead.
+  const archived = isEffectivelyArchived(snapshot, client);
   const engagements = visibleRecords(
     snapshot,
     snapshot.engagements.filter((engagement) => engagement.clientId === clientId),
@@ -520,10 +553,11 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   const tasks = visibleRecords(snapshot, store.listTasks({ clientId }));
   const items = visibleRecords(snapshot, store.listItems({ clientId }));
 
-  // The client-wide choosers are restricted to this client's own engagements.
-  const taskHref = createStartHref("task", { kind: "client", id: clientId });
-  const itemHref = createStartHref("work-item", { kind: "client", id: clientId });
-  const meetingHref = createStartHref("meeting", { kind: "client", id: clientId });
+  // The client-wide choosers are restricted to this client's own engagements;
+  // an archived client offers the Restore prerequisite in their place.
+  const taskHref = archived ? "" : createStartHref("task", { kind: "client", id: clientId });
+  const itemHref = archived ? "" : createStartHref("work-item", { kind: "client", id: clientId });
+  const meetingHref = archived ? "" : createStartHref("meeting", { kind: "client", id: clientId });
 
   // The client's engagements, each with its status, and the projects of those
   // engagements nested under the Engagements section, each with its status and
@@ -545,22 +579,25 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
         : link(`/engagements/${encodeURIComponent(parent.id)}`, parent.name),
     );
   });
-  // One scoped new-project link per visible engagement, labelled with that
-  // engagement's name, or the client's new-engagement prerequisite.
+  // The project list leads with its scoped actions: one per visible engagement
+  // (each an outlined secondary action labelled with its engagement), or the
+  // client's own new-engagement action first, then the prerequisite sentence,
+  // then the empty list's sentence.
   const projectChoices =
     engagements.length === 0
-      ? `<p>${escapeHtml("Add an engagement before adding projects.")}</p>${addAction(
-          newEngagementHref(clientId),
-          "Add engagement",
-        )}`
-      : `<ul class="rows">${engagements
-          .map(
-            (engagement) =>
-              `<li class="row"><a href="${escapeHtml(newProjectHref(engagement.id))}">Add project to ${escapeHtml(
-                engagement.name,
-              )}</a></li>`,
-          )
-          .join("\n")}</ul>`;
+      ? [
+          archived ? restorePrerequisite() : addAction(newEngagementHref(clientId), "Add engagement"),
+          `<p>${escapeHtml("Add an engagement before adding projects.")}</p>`,
+        ].join("\n")
+      : [
+          archived
+            ? restorePrerequisite()
+            : engagements
+                .map((engagement) =>
+                  addAction(newProjectHref(engagement.id), `Add project to ${engagement.name}`),
+                )
+                .join("\n"),
+        ].join("\n");
   // Per-engagement task totals stay together, each counted once by its own
   // scope so a project's tasks are never summed twice.
   const countRows = engagements.map(
@@ -584,7 +621,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   const engagementSection: PageSection = {
     title: "Engagements",
     body: [
-      addAction(newEngagementHref(clientId), "Add engagement"),
+      archived ? restorePrerequisite() : addAction(newEngagementHref(clientId), "Add engagement"),
       rowsOr(engagementRows, "No engagements yet."),
       nested("Projects", [projectChoices, rowsOr(projectRows, "No projects yet.")].join("\n")),
       countRows.length === 0 ? "" : nested("Engagement counts", `<ul>${countRows.join("")}</ul>`),
@@ -595,21 +632,25 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
 
   const workSection: PageSection = {
     title: "Work",
-    body: clientWorkSections(tasks, items, taskHref, itemHref, today),
+    body: clientWorkSections(tasks, items, taskHref, itemHref, today, archived),
   };
 
   const meetings = clientMeetings(store, clientId);
   const meetingBody = meetingSection("Meeting history", meetingHref, meetings);
   const meetingContent: PageSection = {
     title: "Meetings",
-    body: nested(meetingBody.title, meetingBody.body),
+    body: nested(
+      meetingBody.title,
+      [archived ? restorePrerequisite() : "", meetingBody.body].filter((part) => part !== "").join("\n"),
+    ),
   };
 
   return recordPage({
     title: client.name,
     facts: [
+      { label: "Name", value: escapeHtml(client.name) },
       {
-        label: "Client",
+        label: "Status",
         value: statusBadge(isEffectivelyArchived(snapshot, client) ? "archived" : "active"),
       },
       {
@@ -753,6 +794,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   return recordPage({
     title: engagement.name,
     facts: [
+      { label: "Name", value: escapeHtml(engagement.name) },
       { label: "Status", value: statusBadge(engagement.status) },
       { label: "Client", value: link(`/clients/${encodeURIComponent(clientId)}`, client.name) },
       {
@@ -843,6 +885,7 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
   return recordPage({
     title: project.name,
     facts: [
+      { label: "Name", value: escapeHtml(project.name) },
       { label: "Status", value: statusBadge(project.status) },
       { label: "Client", value: link(`/clients/${encodeURIComponent(clientId)}`, client.name) },
       {
