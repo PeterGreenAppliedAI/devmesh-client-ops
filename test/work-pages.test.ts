@@ -547,12 +547,12 @@ describe("work pages: tasks", () => {
       assert.match(invalid.body, /<option value="active" selected>active \(not a valid choice\)<\/option>/);
       // Fail-fast validation names the first problem, the blank title, and that
       // visible control is marked invalid with its own message.
-      assert.match(invalid.body, /Title must be nonblank/);
+      assert.match(invalid.body, /<li>Title is required<\/li>/);
       assert.match(
         invalid.body,
         /<input type="text" id="field-title" name="title" value="   " required aria-invalid="true" aria-describedby="field-title-error">/,
       );
-      assert.match(invalid.body, /<p id="field-title-error">Title must be nonblank<\/p>/);
+      assert.match(invalid.body, /<p id="field-title-error">Title is required<\/p>/);
 
       // Correct the title and resubmit the rendered form; it redirects.
       form.controls.set("title", "Fixed");
@@ -584,21 +584,21 @@ describe("work pages: tasks", () => {
           { title: "T", status: "active", priority: "high", owner: "", dueDate: "", context: "", projectId: "" },
           "status",
           "select",
-          /Status must be one of/,
+          /Choose a valid status/,
         ],
         [
           `/engagements/${h.engagement.id}/tasks/new`,
           { title: "T", status: "open", priority: "high", owner: "", dueDate: "not-a-date", context: "", projectId: "" },
           "dueDate",
           "input",
-          /Due date must be a YYYY-MM-DD date/,
+          /Enter a valid date for due date/,
         ],
         [
           `/engagements/${h.engagement.id}/items/new`,
           { kind: "question", title: "I", context: "", state: "closed-ish", projectId: "" },
           "state",
           "select",
-          /State must be one of/,
+          /Choose a valid state/,
         ],
       ] as const) {
         const before = JSON.stringify(server.store.snapshot());
@@ -635,7 +635,9 @@ describe("work pages: tasks", () => {
       const createPage = await send(server.origin, { path: `/engagements/${h.engagement.id}/tasks/new` });
       const createForm = parseForm(createPage.body);
       assert.equal(createForm.controls.get("status"), "open");
-      assert.match(createPage.body, /<option value="waiting">waiting<\/option>/);
+      // The offered status is shown with its common human wording; the exact
+      // stored token stays the option's value.
+      assert.match(createPage.body, /<option value="waiting">Waiting<\/option>/);
       // A create form saves a submitted waiting status.
       createForm.controls.set("title", "Waits");
       createForm.controls.set("status", "waiting");
@@ -656,7 +658,7 @@ describe("work pages: tasks", () => {
       });
       const editPage = await send(server.origin, { path: `/tasks/${task.id}/edit` });
       assert.equal(editPage.status, 200);
-      assert.match(editPage.body, /<option value="waiting">waiting<\/option>/);
+      assert.match(editPage.body, /<option value="waiting">Waiting<\/option>/);
       const editForm = parseForm(editPage.body);
       editForm.controls.set("status", "waiting");
       const edited = await send(server.origin, {

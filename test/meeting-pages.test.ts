@@ -442,7 +442,7 @@ describe("meeting pages: creation", () => {
           impossibleDate,
         );
         assert.equal(parseForm(impossible.body).controls.get("date"), impossibleDate, impossibleDate);
-        assert.match(impossible.body, /must be a real calendar date/, impossibleDate);
+        assert.match(impossible.body, /<li>Enter a valid date for date<\/li>/, impossibleDate);
         assert.equal(JSON.stringify(server.store.snapshot()), before, impossibleDate);
       }
 
@@ -462,7 +462,7 @@ describe("meeting pages: creation", () => {
           refusedZero,
         );
         assert.equal(parseForm(zero.body).controls.get("date"), refusedZero, refusedZero);
-        assert.match(zero.body, /must be a real calendar date/, refusedZero);
+        assert.match(zero.body, /<li>Enter a valid date for date<\/li>/, refusedZero);
         assert.equal(parseForm(zero.body).controls.get("notes"), "keep", refusedZero);
         assert.equal(JSON.stringify(server.store.snapshot()), before, refusedZero);
       }

@@ -22,6 +22,7 @@ import {
   renderForm,
   renderPage,
   type FieldSpec,
+  type FormPresentation,
   type Page,
   type Redirect,
 } from "./html.ts";
@@ -327,8 +328,28 @@ export function meetingSection(
 const MEETING_FIELDS: readonly FieldSpec[] = [
   { name: "title", label: "Title", required: true },
   { name: "date", label: "Date", type: "date", required: true },
-  { name: "notes", label: "Notes", type: "textarea" },
+  { name: "notes", label: "Notes", type: "textarea", optional: true },
 ];
+
+/**
+ * The presentation of each meeting form: its ordered groups and the wording of
+ * its one filled button. The groups name the controls the existing field
+ * definitions supply, so the profile view and stored values are unchanged.
+ */
+const MEETING_CREATE: FormPresentation = {
+  groups: [
+    { legend: "Meeting details", fields: ["title", "date", "projectId"] },
+    { legend: "Notes", fields: ["notes"] },
+  ],
+  submitLabel: "Create meeting",
+};
+const MEETING_SAVE: FormPresentation = {
+  groups: [
+    { legend: "Meeting details", fields: ["title", "date", "projectId"] },
+    { legend: "Notes", fields: ["notes"] },
+  ],
+  submitLabel: "Save meeting",
+};
 
 const MEETING_PROFILE_FIELDS: readonly FieldSpec[] = [
   { name: "title", label: "Title" },
@@ -372,7 +393,7 @@ function meetingFields(
     { name: "engagementId", label: "Engagement", hidden: true, value: engagementId },
     { name: "clientId", label: "Client", hidden: true, value: clientId },
     ...MEETING_FIELDS,
-    { name: "projectId", label: "Project", type: "select", options: projectOptions(projects, snapshot) },
+    { name: "projectId", label: "Project", type: "select", options: projectOptions(projects, snapshot), optional: true },
   ];
 }
 
@@ -444,6 +465,7 @@ function formFailure(
   action: string,
   record?: Readonly<Record<string, string>>,
   notice = "",
+  presentation?: FormPresentation,
 ): FormError | null {
   if (!(error instanceof ValidationError) && !(error instanceof MissingRecordError)) {
     return null;
@@ -469,7 +491,8 @@ function formFailure(
     ? undefined
     : { field: "projectId", value: selectedProject };
   const errors = fieldErrorsFor(error.message, filled, fields, selected);
-  return new FormError(error.message, filled, errors, fields, action).withNotice(notice);
+  const failure = new FormError(error.message, filled, errors, fields, action).withNotice(notice);
+  return presentation === undefined ? failure : failure.withPresentation(presentation);
 }
 
 /** A record id from a path that names no record: a missing record. */
@@ -726,7 +749,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
       [
         `<nav>${link("/", "Home")}${link(cancelHref, "Cancel")}</nav>`,
         noticeText(snap, scope),
-        renderForm({ action, fields, values, submitLabel: "Create" }),
+        renderForm({ action, fields, values, presentation: MEETING_CREATE }),
       ].join("\n"),
     );
   }
@@ -799,6 +822,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
         action,
         undefined,
         createFormNotice(snap, scope, text(request.form, "projectId"), urlProject),
+        MEETING_CREATE,
       );
       if (failure !== null) throw failure;
       throw error;
@@ -870,6 +894,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
         target.action,
         stored,
         archiveNotice(target.snap, target.record),
+        MEETING_SAVE,
       );
       if (failure !== null) throw failure;
       throw error;
@@ -891,7 +916,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
           action: target.action,
           fields: target.fields,
           values: meetingFormValues(meeting),
-          submitLabel: "Save",
+          presentation: MEETING_SAVE,
         }),
         `<p>${link(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
       ].join("\n"),
