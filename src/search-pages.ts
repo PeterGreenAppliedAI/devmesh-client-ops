@@ -16,7 +16,9 @@
  * shown as plain text rather than a broken link. Nothing here reads an original
  * transcript file: every link and every row comes from the snapshot alone.
  */
-import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { isEffectivelyArchived } from "./archive.ts";
+import { createStartHref } from "./create-start-pages.ts";
+import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import type { Snapshot } from "./store.ts";
 import { passageSearchLinks } from "./transcript-source-pages.ts";
@@ -93,15 +95,65 @@ function renderRecordRow(hit: WorkspaceSearchRecordHit, prefix: string): string 
 }
 
 /** One group section: its heading, its count line and its compact rows. */
-function renderGroup(heading: string, shown: number, total: number, rows: readonly string[]): string {
+function renderGroup(
+  heading: string,
+  shown: number,
+  total: number,
+  rows: readonly string[],
+  actions: readonly string[] = [],
+): string {
   return [
     `<section class="section search-group">`,
     `<h2>${escapeHtml(heading)}</h2>`,
     `<p class="range">Showing ${shown} of ${total}</p>`,
+    ...actions,
     `<ul class="rows">`,
     ...rows,
     `</ul></section>`,
   ].join("\n");
+}
+
+/**
+ * The creation actions one rendered record group offers, in stored order, or an
+ * empty list for a family that has no creation flow of its own. The four work
+ * and client families name their one fixed destination through
+ * `createStartHref`; an engagements group offers the same per-client
+ * new-engagement form Home does, and a projects group offers one new-project
+ * form per effectively visible engagement. Each raw parent id is encoded
+ * exactly once as one URL segment.
+ */
+function groupActions(
+  family: RecordFamily,
+  snapshot: Snapshot,
+): readonly string[] {
+  switch (family.group) {
+    case "clients":
+      return [secondaryAction("/clients/new", "Add client")];
+    case "tasks":
+      return [secondaryAction(createStartHref("task"), "Add task")];
+    case "items":
+      return [secondaryAction(createStartHref("work-item"), "Add work item")];
+    case "meetings":
+      return [secondaryAction(createStartHref("meeting"), "Add meeting")];
+    case "engagements":
+      return snapshot.clients
+        .filter((client) => !isEffectivelyArchived(snapshot, client))
+        .map((client) =>
+          secondaryAction(
+            `/clients/${encodeURIComponent(client.id)}/engagements/new`,
+            `Add engagement for ${client.name}`,
+          ),
+        );
+    case "projects":
+      return snapshot.engagements
+        .filter((engagement) => !isEffectivelyArchived(snapshot, engagement))
+        .map((engagement) =>
+          secondaryAction(
+            `/engagements/${encodeURIComponent(engagement.id)}/projects/new`,
+            `Add project to ${engagement.name}`,
+          ),
+        );
+  }
 }
 
 /** The stable key of one meeting/transcript/source triple. */
@@ -149,7 +201,15 @@ function searchBody(snapshot: Snapshot, query: URLSearchParams | undefined): str
   for (const family of RECORD_FAMILIES) {
     const group = results[family.group];
     if (group.total === 0) continue;
-    sections.push(renderGroup(family.heading, group.hits.length, group.total, group.hits.map((hit) => renderRecordRow(hit, family.prefix))));
+    sections.push(
+      renderGroup(
+        family.heading,
+        group.hits.length,
+        group.total,
+        group.hits.map((hit) => renderRecordRow(hit, family.prefix)),
+        groupActions(family, snapshot),
+      ),
+    );
   }
   const passages = results.passages;
   if (passages.total > 0) sections.push(renderSearchPassages(snapshot, passages));

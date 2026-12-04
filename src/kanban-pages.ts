@@ -33,6 +33,7 @@ import {
   FormError,
   redirect,
   renderPage,
+  secondaryAction,
   type FieldSpec,
   type Page,
   type Redirect,
@@ -52,6 +53,7 @@ import {
 import { MissingRecordError, ValidationError, type Task, type TaskIdentityExpectation } from "./model.ts";
 import type { Client, Engagement, Project, Snapshot, Store } from "./store.ts";
 import { archiveNotice } from "./archive-pages.ts";
+import { createStartHref } from "./create-start-pages.ts";
 import { localCalendarToday, taskDate } from "./dashboard.ts";
 import { enumLabel, statusBadge } from "./ui-values.ts";
 import { link } from "./work-pages.ts";
@@ -341,7 +343,35 @@ function moveForm(
   }<label for="${id}">Move to</label><select id="${id}" name="status">${options}</select><button type="submit">Move</button></form>`;
 }
 
-/** The markup of one board column: its heading, empty state and cards. */
+/** The sentence an archived scope's board shows instead of an Add link. */
+const RESTORE_BEFORE_ADDING = "Restore this scope before adding tasks.";
+
+/**
+ * The creation markup one validated board scope offers its columns, returned
+ * already rendered so a caller never has to branch a second time on an absent
+ * href: the shared outlined `Add task` anchor for an active board, or the
+ * restore sentence for a hidden one. A directly or effectively archived scope
+ * record hides its board and every scoped creation form with it, so the columns
+ * name what restores the scope instead of linking a write; the whole-workspace
+ * board always starts `/new/task` and a narrowed board passes its own tagged
+ * scope to `createStartHref`, which encodes the raw id exactly once.
+ */
+function boardCreation(snapshot: Snapshot, board: KanbanBoard): string {
+  const scope = board.scope;
+  if (scope.kind !== "all") {
+    const record = scopeRecord(snapshot, board);
+    if (record !== undefined && isEffectivelyArchived(snapshot, record)) {
+      return `<p>${escapeHtml(RESTORE_BEFORE_ADDING)}</p>`;
+    }
+  }
+  const href =
+    scope.kind === "all"
+      ? createStartHref("task")
+      : createStartHref("task", { kind: scope.kind, id: scope.id });
+  return secondaryAction(href, "Add task");
+}
+
+/** The markup of one board column: its heading, its creation action, empty state and cards. */
 function column(
   group: KanbanGroup,
   board: KanbanBoard,
@@ -351,12 +381,13 @@ function column(
     readonly projects: ReadonlyMap<string, Project>;
   },
   today: string,
+  creation: string,
 ): string {
   // The heading names the column's own status; the actionable/completed reading
   // of that status accompanies it only where it adds information to the heading.
   const heading = `<h2>${escapeHtml(enumLabel(group.kind))}</h2>${columnContext(group.kind)}`;
   if (group.tasks.length === 0) {
-    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}<p class="empty-state">No ${escapeHtml(GROUP_LABELS[group.kind].toLowerCase())} tasks.</p></section>`;
+    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${creation}<p class="empty-state">No ${escapeHtml(GROUP_LABELS[group.kind].toLowerCase())} tasks.</p></section>`;
   }
   const cards = group.tasks
     .map((task, index) => {
@@ -372,7 +403,7 @@ function column(
       );
     })
     .join("");
-  return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}<ul class="rows">${cards}</ul></section>`;
+  return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${creation}<ul class="rows">${cards}</ul></section>`;
 }
 
 /** The archive route family of each record scope kind. */
@@ -398,8 +429,9 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
   const engagements = new Map(snapshot.engagements.map((engagement) => [engagement.id, engagement]));
   const projects = new Map(snapshot.projects.map((project) => [project.id, project]));
   const notice = boardNotice(snapshot, board);
+  const creation = boardCreation(snapshot, board);
   const columns = board.groups
-    .map((group) => column(group, board, { clients, engagements, projects }, today))
+    .map((group) => column(group, board, { clients, engagements, projects }, today, creation))
     .join("\n");
   const body = [
     `<p>${link("/", "Home")} \u00b7 ${link("/kanban", "All work")}</p>`,

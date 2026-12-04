@@ -21,8 +21,9 @@
  */
 import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
 import { selectRecentActivity, type ActivityEvent, type ActivityTargetKind } from "./activity.ts";
-import { escapeHtml, renderPage, type Page } from "./html.ts";
-import type { Snapshot, Task, WorkItem } from "./store.ts";
+import { createStartHref } from "./create-start-pages.ts";
+import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
+import type { Client, Snapshot, Task, WorkItem } from "./store.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { link } from "./work-pages.ts";
 
@@ -629,6 +630,51 @@ interface RenderContext {
   readonly items: ReadonlyMap<string, WorkItem>;
   readonly engagements: ReadonlyMap<string, Snapshot["engagements"][number]>;
   readonly events: ReadonlyMap<string, ActivityEvent>;
+  /** The active clients, in stored order, an engagement action can start from. */
+  readonly activeClients: readonly Client[];
+}
+
+/** The sentence Home shows for a workspace with no active client at all. */
+const ADD_CLIENT_PREREQUISITE = "Add a client before adding an engagement.";
+
+/**
+ * The creation actions one section offers, placed after its heading and range
+ * and before its first row or empty-state sentence. Task sections start the
+ * workspace Add task flow, item sections the Add work item flow, and the
+ * engagement section offers one client-scoped new-engagement form per active
+ * client in stored order, or the client prerequisite and its Add client link.
+ * Recent activity is a journal, not a list of creatable records, and offers
+ * nothing.
+ */
+function sectionActions(section: DashboardSection, context: RenderContext): string {
+  switch (section.kind) {
+    case "overdue":
+    case "due_soon":
+    case "high_priority":
+    case "waiting_tasks":
+      return secondaryAction(createStartHref("task"), "Add task");
+    case "blocker":
+    case "question":
+    case "commitment":
+    case "waiting":
+    case "follow_up":
+      return secondaryAction(createStartHref("work-item"), "Add work item");
+    case "engagement": {
+      if (context.activeClients.length === 0) {
+        return `${secondaryAction("/clients/new", "Add client")}\n<p>${escapeHtml(ADD_CLIENT_PREREQUISITE)}</p>`;
+      }
+      return context.activeClients
+        .map((client) =>
+          secondaryAction(
+            `/clients/${encodeURIComponent(client.id)}/engagements/new`,
+            `Add engagement for ${client.name}`,
+          ),
+        )
+        .join("\n");
+    }
+    case "recent_activity":
+      return "";
+  }
 }
 
 /** A stored calendar day as a semantic `time` element, both parts escaped. */
@@ -782,17 +828,23 @@ function renderRow(row: DashboardRow, context: RenderContext): string {
   }
 }
 
-/** One section: its heading, its two range endpoints and its compact rows. */
+/**
+ * One section: its heading, its two range endpoints and its creation actions —
+ * composed once, before the empty/populated branch so both states offer the
+ * same action — then its compact rows or its empty sentence and next step.
+ */
 function renderSection(section: DashboardSection, context: RenderContext): string {
   const heading = `<h2>${escapeHtml(section.title)}</h2>`;
   const range = rangeMarkup(section, context);
+  const actions = sectionActions(section, context);
+  const lead = `${heading}${range}${actions === "" ? "" : `\n${actions}`}`;
   if (section.rows.length === 0) {
     const browse =
       section.attention === false ? "" : `\n<p>${link("/clients", "Browse clients")}</p>`;
-    return `<section>${heading}${range}<p>${escapeHtml(emptyMessage(section))}</p>${browse}</section>`;
+    return `<section>${lead}<p>${escapeHtml(emptyMessage(section))}</p>${browse}</section>`;
   }
   const rows = section.rows.map((row) => renderRow(row, context)).join("");
-  return `<section>${heading}${range}<ul class="rows">${rows}</ul></section>`;
+  return `<section>${lead}<ul class="rows">${rows}</ul></section>`;
 }
 
 /**
@@ -813,6 +865,9 @@ export function renderDashboard(
     items: byId(snapshot.items),
     engagements: byId(snapshot.engagements),
     events: new Map((snapshot.activity ?? []).map((event) => [String(event.id), event])),
+    // The engagement actions follow the shared navigation's own eligibility: the
+    // active clients, in stored order, filtered by the effective archive test.
+    activeClients: snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client)),
   };
   const countOf = (kind: DashboardSectionKind): number =>
     dashboard.sections.find((section) => section.kind === kind)?.rows.length ?? 0;

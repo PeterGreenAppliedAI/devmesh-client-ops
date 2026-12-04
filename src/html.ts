@@ -25,6 +25,18 @@ export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => HTML_ESCAPES[char] ?? char);
 }
 
+/**
+ * One offered action as an outlined secondary anchor in its own paragraph, so a
+ * list keeps its own reading order and the action sits with the list's heading
+ * rather than inside a row, a count link or a write form. The completed href is
+ * escaped as an attribute and the whole label as text. Each page names its own
+ * destination and label and calls this one renderer, so the secondary-action
+ * markup is declared once in the shared helpers.
+ */
+export function secondaryAction(href: string, label: string): string {
+  return `<p><a class="action-secondary" href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`;
+}
+
 import { renderLayoutDocument, type LayoutContext } from "./layout.ts";
 import { UI_STYLE } from "./ui-style.ts";
 import { enumLabel } from "./ui-values.ts";

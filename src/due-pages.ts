@@ -19,7 +19,8 @@ import {
   localCalendarToday,
   selectDueTasks,
 } from "./dashboard.ts";
-import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { createStartHref } from "./create-start-pages.ts";
+import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
 import { statusBadge, enumLabel, readableDate } from "./ui-values.ts";
 import { layoutContextFor, type LayoutClient } from "./layout.ts";
 import type { Snapshot, Task } from "./store.ts";
@@ -86,22 +87,26 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
  * One labelled group of rows, or its explanatory sentence when it is empty.
  * `caption` is already-composed markup (the shared `time` helper's output), so
  * it is placed as given and never escaped a second time; only the title and the
- * empty sentence are plain text and escaped here.
+ * empty sentence are plain text and escaped here. `action` is the Add task
+ * anchor's href, offered in both branches so an empty group still leads to its
+ * own creation flow.
  */
 function renderGroup(
   title: string,
   caption: string,
+  action: string,
   tasks: readonly Task[],
   snapshot: Snapshot,
   empty: string,
 ): string {
   const heading = `<div class="group-heading"><h2>${escapeHtml(title)}</h2><p class="range">${caption}</p></div>`;
+  const lead = `${heading}${secondaryAction(action, "Add task")}`;
   if (tasks.length === 0) {
-    return `<section class="due-group">${heading}<p>${escapeHtml(empty)}</p></section>`;
+    return `<section class="due-group">${lead}<p>${escapeHtml(empty)}</p></section>`;
   }
   return [
     `<section class="due-group">`,
-    heading,
+    lead,
     `<ul class="due-list">`,
     ...tasks.map((task) => renderTaskRow(task, snapshot)),
     `</ul></section>`,
@@ -178,12 +183,23 @@ export function renderDuePage(
     owner === "" && clientId === ""
       ? unfiltered
       : selectDueTasks(snapshot, today, { owner, clientId });
+  // The creation scope is resolved once against the active clients the filter
+  // itself offers: only a submitted id that names one of them becomes the
+  // client scope, so an absent, empty, unknown or archived filter keeps the
+  // workspace-wide Add task destination. The submitted values themselves are
+  // still passed to selection and to the filter rendering unchanged.
+  const matchedClient = layout.clients.find((client) => client.id === clientId);
+  const creationHref = createStartHref(
+    "task",
+    matchedClient === undefined ? undefined : { kind: "client", id: matchedClient.id },
+  );
   const body = [
     `<p>Tasks needing attention as of ${time(today)}.</p>`,
     renderFilterForm(layout.clients, ownerOptionsOf(unfiltered), owner, clientId),
     renderGroup(
       "Overdue",
       `Before ${time(today)}`,
+      creationHref,
       selected.overdue,
       snapshot,
       "No tasks are overdue for this filter.",
@@ -191,6 +207,7 @@ export function renderDuePage(
     renderGroup(
       "Due this week",
       `${time(today)} to ${time(lastDueSoon)}`,
+      creationHref,
       selected.dueSoon,
       snapshot,
       "No tasks are due in this range for this filter.",

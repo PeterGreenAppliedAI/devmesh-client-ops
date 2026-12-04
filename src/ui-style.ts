@@ -99,8 +99,14 @@ export const UI_STYLE = [
   // otherwise leave the visited colour on the accent background.
   ".action-primary:link,.action-primary:visited{color:var(--on-accent)}",
   // An outlined secondary action carries a complete border in both forms, as a
-  // button and as a link.
-  ".action-secondary{background:var(--surface);color:var(--text);border:1px solid var(--control-border)}",
+  // button and as a link, and the same padding and radius, so a list's Add link
+  // reads as the same control the forms and the header use. Its label wraps
+  // within the column rather than clipping at an edge.
+  ".action-secondary{background:var(--surface);color:var(--text);border:1px solid var(--control-border);padding:var(--space-2) var(--space-4);border-radius:4px;max-width:100%;overflow-wrap:anywhere}",
+  // A secondary action link keeps its own text pair on a visited page too, so a
+  // list's Add action never turns into the visited link colour, and its label
+  // wraps at its spaces rather than mid-word.
+  ".action-secondary:link,.action-secondary:visited{color:var(--text)}",
   ".action-danger{background:var(--danger-bg);color:var(--danger-text);border:1px solid var(--danger-line);min-height:44px;min-width:44px}",
   ".action-danger:link,.action-danger:visited{color:var(--danger-text)}",
   // The one filled primary action in the served pages.

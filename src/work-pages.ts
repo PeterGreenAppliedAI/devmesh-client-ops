@@ -19,6 +19,7 @@ import {
   renderPage,
   renderFormSummary,
   recordPresentation,
+  secondaryAction,
   type DisplayValue,
   type FieldSpec,
   type FieldPresentation,
@@ -515,7 +516,7 @@ export function workList(
   const parts: string[] = [];
   if (options.newHref !== undefined && options.newHref !== "") {
     parts.push(
-      `<p><a class="action-secondary" href="${escapeHtml(options.newHref)}">${escapeHtml(options.newLabel ?? (base === "/tasks" ? "Add task" : "Add work item"))}</a></p>`,
+      secondaryAction(options.newHref, options.newLabel ?? (base === "/tasks" ? "Add task" : "Add work item")),
     );
   }
   if (entries.length === 0) {
