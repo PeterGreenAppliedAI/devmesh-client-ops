@@ -548,7 +548,10 @@ describe("attention surfaces: the boards", () => {
         );
         for (const heading of headings) {
           const column = sectionOf(board, heading);
-          const adds = [...column.matchAll(/<p class="column-add"><a class="action-secondary" href="([^"]*)">([^<]*)<\/a>/g)];
+          // The column's Add entry is the shared plain secondary-action
+          // paragraph, the same element Home and Due use, so nothing here is
+          // matched through a board-only wrapper.
+          const adds = [...column.matchAll(/<p><a class="action-secondary" href="([^"]*)">([^<]*)<\/a>/g)];
           assert.equal(adds.length, 1, `${path} ${heading} carries exactly one Add task link`);
           assert.equal(unescapeHtml(adds[0][1]), href, `${path} ${heading} leads to its own scoped form`);
           assert.equal(unescapeHtml(adds[0][2]), "Add task");
@@ -556,7 +559,7 @@ describe("attention surfaces: the boards", () => {
           assert.equal(target.status, 200, `${href} is a working creation form`);
         }
         // Each empty sentence identifies its own status.
-        const emptyTexts = [...board.matchAll(/<p class="empty-state">([^<]*)<\/p>/g)].map((m) => unescapeHtml(m[1]));
+        const emptyTexts = [...board.matchAll(/<p class="note">([^<]*)<\/p>/g)].map((m) => unescapeHtml(m[1]));
         for (const text of emptyTexts) {
           assert.ok(/No (open|in-progress|waiting|done) tasks\./.test(text), text);
         }
@@ -686,7 +689,7 @@ describe("attention surfaces: the boards", () => {
         assert.match(
           column,
           new RegExp(
-            `<p class="column-add"><a class="action-secondary" href="/clients/${client.id}">Add task</a> <span class="note">Restore this client first; the Add task link leads to its record\\.</span></p>`,
+            `<p><a class="action-secondary" href="/clients/${client.id}">Add task</a> <span class="note">Restore this client first; the Add task link leads to its record\\.</span></p>`,
           ),
         );
       }

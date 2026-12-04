@@ -281,11 +281,11 @@ function cardTime(day: string): string {
 }
 
 /**
- * One label with the value it names, grouped so the pair wraps and scans as a
- * unit inside the row (a `div` is the permitted group inside a `dl`).
+ * One label and the value it names, emitted as the existing shared `dt`/`dd`
+ * pair the shared stylesheet already styles; no board-only wrapper is added.
  */
 function pair(labelText: string, value: string): string {
-  return `<div class="card-pair"><dt>${escapeHtml(labelText)}</dt><dd>${value}</dd></div>`;
+  return `<dt>${escapeHtml(labelText)}</dt><dd>${value}</dd>`;
 }
 
 /**
@@ -400,11 +400,14 @@ function column(
 ): string {
   const heading = `<h2>${escapeHtml(groupHeading(group.kind))}</h2>`;
   const guidance = addGuidance(snapshot, board);
-  const add = `<p class="column-add"><a class="action-secondary" href="${escapeHtml(addHrefFor(snapshot, board))}">Add task</a>${
+  // The Add entry is the same plain secondary-action paragraph Home and Due
+  // use, with the shared `note` class for the archived-client guidance, so no
+  // board-only Add styling exists.
+  const add = `<p><a class="action-secondary" href="${escapeHtml(addHrefFor(snapshot, board))}">Add task</a>${
     guidance === "" ? "" : ` <span class="note">${escapeHtml(guidance)}</span>`
   }</p>`;
   if (group.tasks.length === 0) {
-    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${add}<p class="empty-state">${escapeHtml(GROUP_EMPTY[group.kind])}</p></section>`;
+    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${add}<p class="note">${escapeHtml(GROUP_EMPTY[group.kind])}</p></section>`;
   }
   const cards = group.tasks
     .map((task) =>
@@ -472,22 +475,19 @@ export const BOARD_STYLE = [
   ".board-column{min-width:0;border:1px solid var(--border);border-radius:6px;padding:var(--space-2);background:var(--surface-muted);overflow-wrap:anywhere}",
   ".board-column h2{font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-1) var(--space-0) var(--space-2)}",
   ".board-column .card-list{display:block;list-style:none;margin:var(--space-0);padding:var(--space-0)}",
-  ".board-column .card-list>li:last-child{border-bottom:var(--space-0) solid transparent}",
+  // The column is the grouping surface, so a task is a compact row divided by
+  // a border rather than a card of its own: the same row treatment the shared
+  // stylesheet gives `.row`, expressed with the board's own existing tokens
+  // and the protected `.board-card` hook.
   ".board-card{list-style:none;margin:var(--space-0);padding:var(--space-2) var(--space-1);border-bottom:1px solid var(--border);overflow-wrap:anywhere}",
   ".board-card p,.board-card dd,.board-card dt{max-width:none}",
-  ".board-card .card-title{font-weight:var(--weight-semibold);margin:var(--space-0);overflow-wrap:break-word}",
-  // The row is compact: its label/value pairs wrap as units, so a label never
-  // drifts away from the value it names and no task becomes its own card.
-  ".board-card .card-fields{display:flex;flex-wrap:wrap;gap:var(--space-0);margin:var(--space-1) var(--space-0) var(--space-0)}",
-  ".board-card .card-pair{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-0) var(--space-1);margin:var(--space-0) var(--space-3) var(--space-0) var(--space-0);min-width:0}",
-  ".board-card .card-fields dt{flex:none;font-weight:var(--weight-semibold);color:var(--muted)}",
+  ".board-card .card-title{font-weight:var(--weight-semibold)}",
+  ".board-card .card-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-0) var(--space-2);margin:var(--space-1) var(--space-0)}",
+  ".board-card .card-fields dt{font-weight:var(--weight-semibold);color:var(--muted)}",
   ".board-card .card-fields dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
-  ".move-form{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-2);margin-top:var(--space-2)}",
-  // The label takes its own line above the select, so the row's own control
-  // reads as a labelled group instead of a sentence running into the select.
-  ".move-form label{flex:1 0 100%;margin-top:var(--space-0)}",
+  ".move-form{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-1)}",
+  ".move-form label{margin-top:var(--space-0)}",
   ".move-form button{margin-top:var(--space-0);width:100%;min-height:44px}",
-  ".empty-state{margin:var(--space-1) var(--space-0) var(--space-2)}",
   ".column-open{border-top:var(--space-1) solid var(--info-line)}",
   ".column-in_progress{border-top:var(--space-1) solid var(--info-line)}",
   ".column-waiting{border-top:var(--space-1) solid var(--warning-line)}",
@@ -498,11 +498,6 @@ export const BOARD_STYLE = [
   ".column-open .badge{background:var(--info-bg);color:var(--info-text);border-color:var(--info-line)}",
   ".column-waiting .badge{background:var(--warning-bg);color:var(--warning-text);border-color:var(--warning-line)}",
   ".column-done .badge{background:var(--success-bg);color:var(--success-text);border-color:var(--success-line)}",
-  // A column's own Add entry is a plain secondary link above its rows or its
-  // empty sentence: the same `action-secondary` treatment Home and Due use, so
-  // the already functional pages share one secondary Add look and no
-  // board-only sizing or radius is added.
-  ".column-add{margin:var(--space-1) var(--space-0) var(--space-2)}",
   ".scope-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-3);padding:var(--space-0)}",
   ".scope-nav li{margin:var(--space-1) var(--space-0);overflow-wrap:anywhere}",
   ".scope-nav a[aria-current=page]{font-weight:var(--weight-bold);color:var(--accent)}",
