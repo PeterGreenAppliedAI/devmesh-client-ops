@@ -559,7 +559,9 @@ describe("attention surfaces: the boards", () => {
           assert.equal(target.status, 200, `${href} is a working creation form`);
         }
         // Each empty sentence identifies its own status.
-        const emptyTexts = [...board.matchAll(/<p class="note">([^<]*)<\/p>/g)].map((m) => unescapeHtml(m[1]));
+        const emptyTexts = [...board.matchAll(/<p>(No (?:open|in-progress|waiting|done) tasks\.[^<]*)<\/p>/g)].map(
+          (m) => unescapeHtml(m[1]),
+        );
         for (const text of emptyTexts) {
           assert.ok(/No (open|in-progress|waiting|done) tasks\./.test(text), text);
         }

@@ -407,7 +407,9 @@ function column(
     guidance === "" ? "" : ` <span class="note">${escapeHtml(guidance)}</span>`
   }</p>`;
   if (group.tasks.length === 0) {
-    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${add}<p class="note">${escapeHtml(GROUP_EMPTY[group.kind])}</p></section>`;
+    // An empty column's sentence is the shared plain paragraph, the same body
+    // text every empty list on Home and Due reads, so it keeps full contrast.
+    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${add}<p>${escapeHtml(GROUP_EMPTY[group.kind])}</p></section>`;
   }
   const cards = group.tasks
     .map((task) =>
