@@ -160,7 +160,7 @@ export interface HierarchyPathMatch {
  * records (including records hidden through an archived parent) exactly as
  * every list, tally and history does.
  */
-export function registerRoutes(store: Store): Routes {
+export function registerRoutes(store: Store, options: { readonly now?: () => Date } = {}): Routes {
   // The transcript import routes are built over the same owned store, and their
   // transcript service borrows that store, so an import and every ordinary
   // store write share the store's one mutation queue and originals; the
@@ -168,9 +168,10 @@ export function registerRoutes(store: Store): Routes {
   // when an import POST first needs it, so registering the routes (and a
   // startup that never imports) needs nothing beyond what every existing page
   // already reads.
-  const base: Routes = appRoutes(store);
-  const hierarchy = hierarchyRoutes(store);
-  const work = workRoutes(store);
+  const base: Routes = appRoutes(store, options);
+  const clock = options.now ?? (() => new Date());
+  const hierarchy = hierarchyRoutes(store, { now: clock });
+  const work = workRoutes(store, { now: clock });
   const meetings = meetingRoutes(store);
   const archive = archiveRoutes(store);
   const archived = archivedRoutes(store).archived;

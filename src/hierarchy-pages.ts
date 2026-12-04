@@ -62,6 +62,7 @@ import {
   type WorkEntry,
 } from "./work-pages.ts";
 import { archiveControl, archiveNotice, archiveNoticeFor, visibleRecords } from "./archive-pages.ts";
+import { localCalendarToday } from "./dashboard.ts";
 import {
   clientMeetings,
   engagementImportHref,
@@ -82,6 +83,36 @@ function workEntries<T extends { readonly id: string; readonly title: string }>(
     title: record.title,
     badges: badges(record),
     detail: describe(record),
+  }));
+}
+
+/**
+ * The row entries of a set of tasks, carrying the structured fields a row
+ * renders from: the status, the owner and the stored due date. The task entry
+ * helper does the same for the work pages, so a task row reads its typed fields
+ * in both places and never a rewritten detail string.
+ */
+function taskWorkEntries(tasks: readonly Task[]): readonly WorkEntry[] {
+  return tasks.map((task) => ({
+    id: task.id,
+    title: task.title,
+    badges: taskBadges(task),
+    detail: describeTask(task),
+    status: task.status,
+    owner: task.owner,
+    ...(task.dueDate === undefined ? {} : { dueDate: task.dueDate }),
+  }));
+}
+
+/** The row entries of a set of work items, carrying their structured kind and state. */
+function itemWorkEntries(items: readonly WorkItem[]): readonly WorkEntry[] {
+  return items.map((item) => ({
+    id: item.id,
+    title: item.title,
+    badges: itemBadges(item),
+    detail: describeItem(item),
+    kind: item.kind,
+    state: item.state,
   }));
 }
 
@@ -445,7 +476,7 @@ function itemCardList(items: readonly WorkItem[]): string {
  * belong. Every selector is narrowed by this client id, so a sibling client's
  * records never appear in the lists, histories or counts.
  */
-function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page {
+function clientShowPage(client: Client, snapshot: Snapshot, store: Store, day: string): Page {
   const clientId = client.id;
   const engagements = visibleRecords(
     snapshot,
@@ -594,7 +625,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   );
 }
 
-function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: Store): Page {
+function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: Store, day: string): Page {
   const client = findRecord(snapshot.clients, engagement.clientId, "client");
   const projects = visibleRecords(
     snapshot,
@@ -633,8 +664,8 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
       title: "Engagement-only work",
       body: [
         ...[
-          workSection("Tasks without a project", "/tasks", newTaskHref, workEntries(only.tasks, describeTask, taskBadges)),
-          workSection("Work items without a project", "/items", newItemHref, workEntries(only.items, describeItem, itemBadges)),
+          workSection("Tasks without a project", "/tasks", newTaskHref, taskWorkEntries(only.tasks), { today: day }),
+          workSection("Work items without a project", "/items", newItemHref, itemWorkEntries(only.items), { today: day }),
         ].map((section) => `<h3>${escapeHtml(section.title)}</h3>${section.body}`),
         `<h3>Counts</h3>${countList(taskStatusCounts(store, clientId, { engagementId }))}`,
         `<p>Open work items: ${escapeHtml(String(openItemCount(store, clientId, { engagementId })))}</p>`,
@@ -662,9 +693,9 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
       body: [
         `<p>${link(`/projects/${encodeURIComponent(project.id)}`, "Open project")}</p>`,
         `<h3>Tasks</h3>`,
-        workList("/tasks", workEntries(work.tasks, describeTask, taskBadges)),
+        workList("/tasks", taskWorkEntries(work.tasks), { today: day }),
         `<h3>Work items</h3>`,
-        workList("/items", workEntries(work.items, describeItem, itemBadges)),
+        workList("/items", itemWorkEntries(work.items), { today: day }),
         `<h3>Counts</h3>${countList(taskStatusCounts(store, clientId, { engagementId, projectId: project.id }))}`,
         `<p>Open work items: ${escapeHtml(String(openItemCount(store, clientId, { engagementId, projectId: project.id })))}</p>`,
       ].join("\n"),
@@ -684,7 +715,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   );
 }
 
-function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Page {
+function projectShowPage(project: Project, snapshot: Snapshot, store: Store, day: string): Page {
   const engagement = findRecord(snapshot.engagements, project.engagementId, "engagement");
   const client = findRecord(snapshot.clients, engagement.clientId, "client");
   const work = projectWork(store, client.id, engagement.id, project.id);
@@ -708,13 +739,15 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
         "Tasks",
         "/tasks",
         `/projects/${encodeURIComponent(project.id)}/tasks/new`,
-        workEntries(work.tasks, describeTask, taskBadges),
+        taskWorkEntries(work.tasks),
+        { today: day },
       ),
       workSection(
         "Work items",
         "/items",
         `/projects/${encodeURIComponent(project.id)}/items/new`,
-        workEntries(work.items, describeItem, itemBadges),
+        itemWorkEntries(work.items),
+        { today: day },
       ),
       {
         title: "Counts",
@@ -882,8 +915,17 @@ function editTarget<T extends { readonly id: string }>(
 }
 
 /** Build the hierarchy routes for a store. */
-export function hierarchyRoutes(store: Store): HierarchyRoutes {
+export function hierarchyRoutes(
+  store: Store,
+  options: { readonly now?: () => Date } = {},
+): HierarchyRoutes {
   const snapshot = (): Snapshot => store.snapshot();
+  /**
+   * The page's one reference day, from the injected clock when given. Every
+   * hierarchy page resolves every deferred attention slot with this one value,
+   * so several lists assembled before one render cannot disagree.
+   */
+  const today = (): string => localCalendarToday(options.now?.() ?? new Date());
 
   function hiddenId(id: string): readonly FieldSpec[] {
     return [{ name: "id", label: "Id", hidden: true, value: id }];
@@ -1068,6 +1110,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
             findRecord(snapshot().clients, idFromPath(request.path), "client"),
             snapshot(),
             store,
+            today(),
           ),
       },
     },
@@ -1140,6 +1183,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
             findRecord(snapshot().engagements, idFromPath(request.path), "engagement"),
             snapshot(),
             store,
+            today(),
           ),
       },
     },
@@ -1210,6 +1254,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
             findRecord(snapshot().projects, idFromPath(request.path), "project"),
             snapshot(),
             store,
+            today(),
           ),
       },
     },

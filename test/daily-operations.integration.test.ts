@@ -1159,7 +1159,7 @@ describe("F2 daily operations integration", () => {
       // Its current record page shows the done status and stays reachable.
       const donePage = await readPage(base, app.store, `/tasks/${ids.high}`);
       assert.equal(donePage.status, 200);
-      assert.match(donePage.body, /<dd><span class="badge">done<\/span><\/dd>/);
+      assert.match(donePage.body, /<dd><span class="badge badge-success" data-tone="success">Done<\/span><\/dd>/);
 
       // -- Restart: close both, reopen the same temporary directory. --------
       beforeRestart = snapshotOf(await observe(base, app.store, ids, readLinks));

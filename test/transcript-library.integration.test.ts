@@ -42,6 +42,7 @@ import {
   submit,
   unescapeHtml,
 } from "./fixtures/transcript-http.ts";
+import { readableDate } from "../src/ui-values.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
 import { corruptBytes, pdfBytes } from "./fixtures/transcript-pdf.ts";
 
@@ -176,6 +177,12 @@ function resultMeetingLink(resultPage: string): string {
 interface HistoryCard {
   /** The visible `date — title` label the renderer writes. */
   readonly label: string;
+  /** The stored date the row's `time` element carries. */
+  readonly date: string;
+  /** The readable date text the row's `time` element shows. */
+  readonly shown: string;
+  /** The meeting title the row's own link shows. */
+  readonly title: string;
   /** The destination href of the card's own first link. */
   readonly href: string;
 }
@@ -187,10 +194,19 @@ interface HistoryCard {
  * visible instead of being hidden behind the set of hrefs.
  */
 function historyCards(historySection: string): HistoryCard[] {
-  return [...historySection.matchAll(/<li class="card">([\s\S]*?)<\/li>/g)].map((match) => {
+  // A compact history row renders its stored date in a `time` element, then
+  // the meeting's own title link: the date, its readable text, the title and
+  // the href are all read from the row's markup, never rebuilt here.
+  return [...historySection.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((match) => {
+    const time = /<time datetime="([^"]+)">([^<]*)<\/time>/.exec(match[1]);
+    assert.notEqual(time, null, "a history row shows its stored date");
+    const date = unescapeHtml(time![1]);
+    const shown = unescapeHtml(time![2]);
+    assert.equal(shown, readableDate(date), "a history row shows the readable stored date");
     const anchor = /<a href="([^"]+)">([^<]*)<\/a>/.exec(match[1]);
-    assert.notEqual(anchor, null, "a history card links its meeting");
-    return { label: unescapeHtml(anchor![2]), href: unescapeHtml(anchor![1]) };
+    assert.notEqual(anchor, null, "a history row links its meeting");
+    const title = unescapeHtml(anchor![2]);
+    return { label: `${date} — ${title}`, date, shown, title, href: unescapeHtml(anchor![1]) };
   });
 }
 
@@ -218,6 +234,18 @@ function historyCardFor(historySection: string, label: string, meetingPath: stri
   if (cards.length === 0) return "";
   assert.equal(cards[0].href, meetingPath, `the card labelled ${label} links ${meetingPath}`);
   return cards[0].href;
+}
+
+/**
+ * Verify a followed meeting's own summary repeats the date and title its
+ * history row showed, so the row and the record agree on both.
+ */
+async function summaryMatchesRow(base: string, href: string, card: HistoryCard): Promise<void> {
+  const detail = await get(base, href);
+  assert.equal(detail.status, 200, `${href} is readable`);
+  const summary = sectionOf(detail.body, "") === "" ? detail.body : detail.body;
+  assert.ok(summary.includes(`<time datetime="${card.date}">${card.shown}</time>`), "the summary repeats the row's date");
+  assert.ok(summary.includes(`>${escapeHtml(card.title)}<`), "the summary repeats the row's title");
 }
 
 /**
@@ -255,7 +283,7 @@ function expectHistory(historySection: string, expected: readonly (readonly [str
 
 /** The single import link a history section offers, or "" when it offers none. */
 function historyImportLink(historySection: string): string {
-  const links = [...historySection.matchAll(/<a href="([^"]+)">Import transcript<\/a>/g)].map((match) =>
+  const links = [...historySection.matchAll(/<a [^>]*href="([^"]+)"[^>]*>Import transcript<\/a>/g)].map((match) =>
     unescapeHtml(match[1]),
   );
   assert.ok(links.length <= 1, "a history offers at most one import action");
@@ -269,7 +297,7 @@ function historyImportLink(historySection: string): string {
  */
 function importActionOf(page: string, pagePath: string): string {
   const links = new Set(
-    [...page.matchAll(/<a href="([^"]+)">Import transcript<\/a>/g)].map((match) => unescapeHtml(match[1])),
+    [...page.matchAll(/<a [^>]*href="([^"]+)"[^>]*>Import transcript<\/a>/g)].map((match) => unescapeHtml(match[1])),
   );
   assert.equal(links.size, 1, `${pagePath} offers exactly one transcript import action`);
   return [...links][0];
@@ -280,9 +308,21 @@ function importActionOf(page: string, pagePath: string): string {
  * The label is escaped exactly as the renderer writes it.
  */
 function profileValue(meetingPage: string, label: string): string | null {
-  const section = sectionOf(meetingPage, "Meeting");
-  const match = new RegExp(`<dt>${escapeHtml(label)}</dt><dd>([\\s\\S]*?)</dd>`).exec(section);
-  return match === null ? null : unescapeHtml(match[1]);
+  // The record's own facts live in the page's first summary surface now, so a
+  // labelled fact is read from there. A calendar date renders inside a `time`
+  // element: its stored `datetime` is the value, its visible text the readable
+  // date.
+  if (label === "Notes") {
+    // The stored notes are the Notes section's own body text.
+    const notes = sectionOf(meetingPage, "Notes");
+    const paragraph = /<p>([\s\S]*?)<\/p>/.exec(notes);
+    assert.notEqual(paragraph, null, "the Notes section shows the stored notes");
+    return unescapeHtml(paragraph![1]);
+  }
+  const match = new RegExp(`<dt>${escapeHtml(label)}</dt><dd>([\\s\\S]*?)</dd>`).exec(meetingPage);
+  if (match === null) return null;
+  const time = /^<time datetime="([^"]+)">/.exec(match[1]);
+  return time === null ? unescapeHtml(match[1]) : unescapeHtml(time[1]);
 }
 
 /** The explanation a result page shows, or null when it shows none. */
@@ -952,6 +992,11 @@ describe("transcript library over loopback HTTP", () => {
       // own profile, and its (empty) sources are listed.
       const siblingCard = historyCardFor(siblingHistorySection, siblingLabel, siblingMeetingPath);
       const siblingBody = await followMeeting(base, siblingCard, siblingLabel);
+      // Each history row's date, readable text and title agree with the
+      // followed meeting's own summary.
+      const siblingRows = historyCards(siblingHistorySection);
+      assert.equal(siblingRows.length, 1);
+      await summaryMatchesRow(base, siblingCard, siblingRows[0]);
       assert.equal(profileProject(siblingBody), `/projects/${encodeURIComponent(siblingProjectId)}`, "the sibling meeting names its project");
       await meetingSources(base, siblingCard);
 

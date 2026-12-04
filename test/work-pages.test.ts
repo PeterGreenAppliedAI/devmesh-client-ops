@@ -669,10 +669,11 @@ describe("work pages: tasks", () => {
       assert.equal(edited.status, 303);
       assert.equal(redirectTarget(edited), `/tasks/${task.id}`);
       assert.equal(server.store.snapshot().tasks.find((candidate) => candidate.id === task.id)!.status, "waiting");
-      // The detail page shows the stored waiting badge as plain escaped text.
+      // The detail page shows the stored waiting status with its shared
+      // warning tone and human wording.
       const detail = await send(server.origin, { path: `/tasks/${task.id}` });
       assert.equal(detail.status, 200);
-      assert.match(detail.body, /<span class="badge">waiting<\/span>/);
+      assert.match(detail.body, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
     } finally {
       await server.close();
     }

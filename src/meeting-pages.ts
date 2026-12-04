@@ -13,6 +13,8 @@
  * the engagement the meeting belongs to.
  */
 import { isEffectivelyArchived } from "./archive.ts";
+import { layoutContextFor } from "./layout.ts";
+import { enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { archiveNotice } from "./archive-pages.ts";
 import {
   escapeHtml,
@@ -40,14 +42,12 @@ import type {
   Store,
 } from "./store.ts";
 import {
-  displayList,
-  displayValues,
   emptyState,
   link,
-  pageWith,
-  primaryAction,
+  recordPage,
   showValue,
   type PageSection,
+  type SummaryFact,
 } from "./work-pages.ts";
 import {
   meetingSourceSection,
@@ -273,15 +273,40 @@ export function projectMeetings(
     .sort(byDateThenId);
 }
 
-/** Render a list of meetings as cards with detail and edit links, or an empty state. */
-export function meetingList(meetings: readonly Meeting[]): string {
-  if (meetings.length === 0) return "<p>No meetings recorded yet.</p>";
-  return `<ul class="card-list">${meetings
+/**
+ * Render a list of meetings as compact rows with a readable date, a detail
+ * link and its own edit link, or the missing-content sentence. The date's
+ * stored value stays in the `datetime` attribute while the visible text is the
+ * shared readable form, so the row is both semantic and legible.
+ */
+export function meetingList(
+  meetings: readonly Meeting[],
+  options: { readonly newHref?: string } = {},
+): string {
+  const parts: string[] = [];
+  if (options.newHref !== undefined && options.newHref !== "") {
+    parts.push(
+      `<p><a class="action-secondary" href="${escapeHtml(options.newHref)}">Add meeting</a></p>`,
+    );
+  }
+  if (meetings.length === 0) {
+    parts.push("<p>No meetings recorded yet.</p>");
+    return parts.join("\n");
+  }
+  const rows = meetings
     .map((meeting) => {
       const href = `/meetings/${encodeURIComponent(meeting.id)}`;
-      return `<li class="card">${link(href, `${meeting.date} — ${meeting.title}`)} ${link(`${href}/edit`, "Edit")}</li>`;
+      return [
+        '<li class="row">',
+        `<time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time>`,
+        link(href, meeting.title),
+        `<a class="row-edit" href="${escapeHtml(`${href}/edit`)}">Edit</a>`,
+        "</li>",
+      ].join(" ");
     })
-    .join("")}</ul>`;
+    .join("\n");
+  parts.push(`<ul class="rows">${rows}</ul>`);
+  return parts.join("\n");
 }
 
 /**
@@ -307,15 +332,16 @@ export function meetingSection(
   importHref = "",
 ): PageSection {
   const body: string[] = [];
-  if (newHref !== "") body.push(primaryAction(newHref, "New meeting"));
-  if (importHref !== "") body.push(primaryAction(importHref, "Import transcript"));
+  // Creation leads the section when the scope has one; the scoped import
+  // destination follows it as the secondary action of the same scope.
+  if (newHref !== "") body.push(meetingList([], { newHref }).split("\n")[0]);
+  if (importHref !== "") {
+    body.push(
+      `<p><a class="action-secondary" href="${escapeHtml(importHref)}">Import transcript</a></p>`,
+    );
+  }
   if (meetings.length === 0) {
-    const next =
-      newHref !== ""
-        ? { href: newHref, label: "New meeting" }
-        : importHref !== ""
-          ? { href: importHref, label: "Import transcript" }
-          : nextStep;
+    const next = newHref === "" && importHref === "" ? nextStep : undefined;
     body.push(emptyState("No meetings recorded yet.", next));
   } else {
     body.push(meetingList(meetings));
@@ -936,36 +962,35 @@ export function meetingRoutes(store: Store): MeetingRoutes {
       meeting.projectId === undefined
         ? undefined
         : findRecord(snap.projects, meeting.projectId, "project");
-    const profile: Record<string, string> = {
+    const facts: SummaryFact[] = [
+      { label: "Title", value: escapeHtml(meeting.title) },
+      {
+        label: "Date",
+        value: `<time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time>`,
+      },
+      { label: "Client", value: link(`/clients/${encodeURIComponent(client.id)}`, client.name) },
+      {
+        label: "Engagement",
+        value: link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name),
+      },
+    ];
+    // A meeting has no archive flag of its own, so it is hidden only through
+    // its ancestors: the shared Archived badge states that, and the notice
+    // names the responsible ancestor with no direct archive or restore action.
+    if (isEffectivelyArchived(snap, meeting)) {
+      facts.push({ label: "Status", value: statusBadge("archived") });
+    }
+    const notice = archiveNotice(snap, meeting);
+    return recordPage({
       title: meeting.title,
-      date: meeting.date,
-      notes: meeting.notes,
-    };
-    return pageWith(
-      meeting.title,
-      [
-        ...meetingBreadcrumbs(client, engagement, meeting.projectId, snap),
-        { label: "Edit meeting", href: `/meetings/${encodeURIComponent(meeting.id)}/edit` },
-        { label: "Import transcript", href: meetingImportHref(meeting.id) },
-      ],
-      [
-        { title: "Archive", body: archiveNotice(snap, meeting) },
+      facts,
+      editHref: `/meetings/${encodeURIComponent(meeting.id)}/edit`,
+      editLabel: "Edit meeting",
+      layout: layoutContextFor(request.path, snap),
+      sections: [
         {
-          title: "Meeting",
-          body: displayList(displayValues(MEETING_PROFILE_FIELDS, profile)),
-        },
-        {
-          // The transcript actions of this meeting: the import form the header
-          // also offers. This place in the page body is kept beside the source
-          // list, exactly as before sources gained their own section.
-          title: "Transcript",
-          body: `<p>${link(meetingImportHref(meeting.id), "Import transcript")}</p>`,
-        },
-        {
-          // Every committed source of this meeting, from the snapshot metadata
-          // alone, so a missing original cannot break the page.
-          title: "Sources",
-          body: meetingSourceSection(snap, meeting.id),
+          title: "Notes",
+          body: meeting.notes === "" ? `<p>${showValue("")}</p>` : `<p>${escapeHtml(meeting.notes)}</p>`,
         },
         {
           title: "Identity and parents",
@@ -975,8 +1000,21 @@ export function meetingRoutes(store: Store): MeetingRoutes {
             `<p>Project: ${project === undefined ? showValue("") : link(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
           ].join("\n"),
         },
+        {
+          title: "Record management",
+          body: notice,
+        },
+        {
+          // One import action, then the committed sources of the meeting, so a
+          // meeting with no source still offers the way to add one first.
+          title: "Sources",
+          body: [
+            `<p><a class="action-secondary" href="${escapeHtml(meetingImportHref(meeting.id))}">Import transcript</a></p>`,
+            meetingSourceSection(snap, meeting.id),
+          ].join("\n"),
+        },
       ],
-    );
+    });
   }
 
   return {

@@ -1,0 +1,921 @@
+/**
+ * The three production leaf detail pages — a task, a work item and a meeting —
+ * read as the operator reads them: over ordinary loopback HTTP, from the pages
+ * the application registers itself.
+ *
+ * Every assertion is made against the rendered document, never against a
+ * helper's internals: one `h1`, the real ancestry in `nav[aria-label=Location]`,
+ * `main` opening on the `.summary` surface that carries the escaped record
+ * title and the page's one filled `Edit` action, then separately headed detail
+ * sections. The reference day is fixed at 2028-03-01 through the injected clock
+ * `registerRoutes` accepts, so a due date of 2028-02-29 is literally yesterday
+ * and a date inside the +7 day window is Due soon.
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import { escapeHtml } from "../src/html.ts";
+import { registerRoutes } from "../src/index.ts";
+import { startServer } from "../src/server.ts";
+import { openStore, type Store } from "../src/store.ts";
+
+// ---------------------------------------------------------------------------
+// The temporary workspaces and HTTP helpers
+// ---------------------------------------------------------------------------
+
+const roots: string[] = [];
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "leaf-record-ui-"));
+  roots.push(dir);
+  return dir;
+}
+
+/** A clock pinned at midday on 2028-03-01, so no timezone shift can move the day. */
+function fixedClock(): () => Date {
+  return () => new Date(2028, 2, 1, 12, 0, 0);
+}
+
+interface Reply {
+  readonly status: number;
+  readonly headers: Record<string, string | string[] | undefined>;
+  readonly body: string;
+  readonly bytes: Buffer;
+}
+
+interface RequestOptions {
+  readonly method?: string;
+  readonly path?: string;
+  readonly origin?: string;
+  readonly form?: Record<string, string>;
+}
+
+/** Send one request over loopback HTTP with the canonical Host header. */
+function send(base: string, options: RequestOptions = {}): Promise<Reply> {
+  const url = new URL(base);
+  const method = options.method ?? "GET";
+  const body = options.form === undefined ? "" : new URLSearchParams(options.form).toString();
+  const headers: Record<string, string | number> = {
+    host: url.host,
+    "content-length": Buffer.byteLength(body),
+  };
+  if (method === "POST") {
+    headers["content-type"] = "application/x-www-form-urlencoded";
+    headers.origin = options.origin ?? base;
+  }
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: url.hostname,
+        port: Number(url.port),
+        method,
+        path: options.path ?? "/",
+        headers,
+        agent: false,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          const bytes = Buffer.concat(chunks);
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: bytes.toString("utf8"),
+            bytes,
+          });
+        });
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+interface Running {
+  readonly origin: string;
+  readonly store: Store;
+  close(): Promise<void>;
+}
+
+/** Start the real registered routes over an on-disk store on an ephemeral port. */
+async function running(options: { readonly now?: () => Date } = {}): Promise<Running> {
+  const store = await openStore(tempDir());
+  const routes = registerRoutes(store, options.now === undefined ? {} : { now: options.now });
+  const server = await startServer({ store, port: 0, routes });
+  return {
+    origin: server.origin,
+    store,
+    async close() {
+      await server.close();
+      await store.close();
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Reading a rendered document
+// ---------------------------------------------------------------------------
+
+function unescapeHtml(value: string): string {
+  return value
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/** Escape text the way the page does, for matching a literal value. */
+function literal(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** The document's one `<main>` element, from its opening tag to its close. */
+function mainOf(document: string): string {
+  const start = document.indexOf('<main id="main"');
+  assert.ok(start >= 0, "the document renders a main landmark");
+  const end = document.indexOf("</main>", start);
+  assert.ok(end > start, "the main landmark is closed");
+  return document.slice(start, end);
+}
+
+/** The `main` content after the shell's single `h1`. */
+function mainBody(document: string): string {
+  const main = mainOf(document);
+  const heading = /<h1>[\s\S]*?<\/h1>/.exec(main);
+  assert.notEqual(heading, null, "main opens with its single h1");
+  return main.slice(main.indexOf(heading![0]) + heading![0].length);
+}
+
+/** The first `.summary` surface of `main`. */
+function summaryOf(document: string): string {
+  const body = mainBody(document);
+  assert.ok(
+    body.trimStart().startsWith('<div class="summary">'),
+    `main opens on the summary surface, not ${body.trimStart().slice(0, 60)}`,
+  );
+  const end = body.indexOf("</div>", body.indexOf('<div class="summary">'));
+  assert.ok(end > 0, "the summary surface is closed");
+  return body.slice(0, end + "</div>".length);
+}
+
+/** Every `h2` heading of `main`, in document order. */
+function headingsOf(document: string): readonly string[] {
+  return [...mainBody(document).matchAll(/<h2>([\s\S]*?)<\/h2>/g)].map((match) => unescapeHtml(match[1]));
+}
+
+/** One labelled summary fact's raw `dd` markup. */
+function factOf(document: string, label: string): string | null {
+  const match = new RegExp(`<dt>${literal(escapeHtml(label))}</dt><dd>([\\s\\S]*?)</dd>`).exec(summaryOf(document));
+  return match === null ? null : match[1];
+}
+
+/** The text of one labelled summary fact. */
+function factText(document: string, label: string): string {
+  const raw = factOf(document, label);
+  assert.notEqual(raw, null, `the summary carries a ${label} fact`);
+  return unescapeHtml(raw!.replace(/<[^>]*>/g, ""));
+}
+
+/** One detail section's body, from its `h2` to the next heading. */
+function sectionOf(document: string, title: string): string {
+  const body = mainBody(document);
+  const heading = `<h2>${literal(escapeHtml(title))}</h2>`;
+  const start = body.indexOf(heading);
+  assert.ok(start >= 0, `the page renders a ${title} section`);
+  const rest = body.slice(start + heading.length);
+  const next = rest.indexOf("<h2>");
+  return next < 0 ? rest : rest.slice(0, next);
+}
+
+/** The text of a section, tags stripped and entities resolved. */
+function sectionText(document: string, title: string): string {
+  return unescapeHtml(sectionOf(document, title).replace(/<[^>]*>/g, "")).trim();
+}
+
+/** The single `h1`'s text. */
+function headingText(document: string): string {
+  const all = [...document.matchAll(/<h1>([\s\S]*?)<\/h1>/g)];
+  assert.equal(all.length, 1, "the document renders exactly one h1");
+  return unescapeHtml(all[0][1]);
+}
+
+/** The ancestry entries inside `nav[aria-label=Location]`, in order. */
+function locationLinks(document: string): readonly { readonly label: string; readonly href?: string }[] {
+  const nav = /<nav class="breadcrumb" aria-label="Location"><ol>([\s\S]*?)<\/ol><\/nav>/.exec(document);
+  assert.notEqual(nav, null, "the document renders a Location breadcrumb");
+  return [...nav![1].matchAll(/<li>([\s\S]*?)<\/li>/g)].map((match) => {
+    const link = /<a href="([^"]*)">([\s\S]*?)<\/a>/.exec(match[1]);
+    if (link === null) {
+      const current = /<span aria-current="page">([\s\S]*?)<\/span>/.exec(match[1]);
+      assert.notEqual(current, null, "a breadcrumb entry is a link or the current page");
+      return { label: unescapeHtml(current![1]) };
+    }
+    return { label: unescapeHtml(link[2]), href: unescapeHtml(link[1]) };
+  });
+}
+
+/** One rendered anchor: its href and its text. */
+interface Anchor {
+  readonly href: string;
+  readonly label: string;
+}
+
+/** Every anchor of a fragment, in document order. */
+function anchorsOf(fragment: string): readonly Anchor[] {
+  return [...fragment.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].map((match) => {
+    const href = /\bhref="([^"]*)"/.exec(match[1]);
+    assert.notEqual(href, null, "every anchor carries an href");
+    return { href: unescapeHtml(href![1]), label: unescapeHtml(match[2].replace(/<[^>]*>/g, "")) };
+  });
+}
+
+/** The one anchor a fragment labels exactly `label`. */
+function anchorLabelled(fragment: string, label: string): Anchor {
+  const found = anchorsOf(fragment).filter((anchor) => anchor.label === label);
+  assert.equal(found.length, 1, `exactly one ${label} anchor`);
+  return found[0];
+}
+
+/** One `li.row` of a compact list, from its opening tag to its close. */
+function rowsOf(fragment: string): readonly string[] {
+  return [...fragment.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+}
+
+/** The single row of a list whose detail link names `href`. */
+function rowFor(fragment: string, href: string): string {
+  const rows = rowsOf(fragment).filter((row) => row.includes(`href="${escapeHtml(href)}"`));
+  assert.equal(rows.length, 1, `exactly one row links ${href}`);
+  return rows[0];
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures: one engagement with a project, tasks, an item and a meeting
+// ---------------------------------------------------------------------------
+
+/** The ids and names a seeded workspace hands back. */
+interface Seeded {
+  readonly clientId: string;
+  readonly clientName: string;
+  readonly engagementId: string;
+  readonly engagementName: string;
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly taskId: string;
+  readonly doneTaskId: string;
+  readonly itemId: string;
+  readonly meetingId: string;
+}
+
+/**
+ * Seed one client, one engagement with one project, a waiting high-priority
+ * task due 2028-02-29 — the day before the fixed reference day — a done task, a
+ * closed follow-up item and a meeting on 2028-02-29. The waiting task's title
+ * carries angle brackets so escaped text is distinguishable from markup, and
+ * its context is a date-shaped string that a row must never read as a date.
+ */
+async function seedWorkspace(store: Store): Promise<Seeded> {
+  const client = await store.createClient({ name: "Northwind" });
+  const engagement = await store.createEngagement({
+    clientId: client.id,
+    name: "Retainer",
+    status: "active",
+  });
+  const project = await store.createProject({
+    engagementId: engagement.id,
+    name: "Rollout",
+    status: "active",
+  });
+  const task = await store.createTask({
+    clientId: client.id,
+    engagementId: engagement.id,
+    projectId: project.id,
+    title: "Write <brief>",
+    status: "waiting",
+    priority: "high",
+    owner: "Sam",
+    dueDate: "2028-02-29",
+    context: "Keep 2027-01-01",
+  });
+  const doneTask = await store.createTask({
+    clientId: client.id,
+    engagementId: engagement.id,
+    title: "Sent the brief",
+    status: "done",
+    priority: "low",
+    owner: "Sam",
+    dueDate: "2028-02-27",
+  });
+  const item = await store.createItem({
+    clientId: client.id,
+    engagementId: engagement.id,
+    kind: "follow_up",
+    title: "Chase the brief",
+    context: "Ask Sam on Monday",
+    state: "closed",
+  });
+  const meeting = await store.createMeeting({
+    clientId: client.id,
+    engagementId: engagement.id,
+    projectId: project.id,
+    title: "Kickoff",
+    date: "2028-02-29",
+    notes: "Agreed the scope.",
+  });
+  await store.createTask({
+    clientId: client.id,
+    engagementId: engagement.id,
+    projectId: project.id,
+    title: "Draft the brief",
+    status: "open",
+    priority: "normal",
+    owner: "Sam",
+    dueDate: "2028-02-29",
+  });
+  return {
+    clientId: client.id,
+    clientName: client.name,
+    engagementId: engagement.id,
+    engagementName: engagement.name,
+    projectId: project.id,
+    projectName: project.name,
+    taskId: task.id,
+    doneTaskId: doneTask.id,
+    itemId: item.id,
+    meetingId: meeting.id,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The leaf pages: summary first, one h1, real ancestry, one Edit action
+// ---------------------------------------------------------------------------
+
+describe("leaf record pages: one summary before every detail section", () => {
+  it("puts the summary first on each detail GET, with the title, one Edit action and headed sections", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const leaves = [
+        {
+          path: `/tasks/${seeded.taskId}`,
+          title: "Write <brief>",
+          editLabel: "Edit task",
+          editHref: `/tasks/${seeded.taskId}/edit`,
+          sections: ["Context", "Identity and parents", "Record management"],
+          ancestry: [
+            { label: "Northwind", href: `/clients/${seeded.clientId}` },
+            { label: "Retainer", href: `/engagements/${seeded.engagementId}` },
+            { label: "Rollout", href: `/projects/${seeded.projectId}` },
+          ],
+        },
+        {
+          path: `/items/${seeded.itemId}`,
+          title: "Chase the brief",
+          editLabel: "Edit work item",
+          editHref: `/items/${seeded.itemId}/edit`,
+          sections: ["Context", "Identity and parents", "Record management"],
+          ancestry: [
+            { label: "Northwind", href: `/clients/${seeded.clientId}` },
+            { label: "Retainer", href: `/engagements/${seeded.engagementId}` },
+          ],
+        },
+        {
+          path: `/meetings/${seeded.meetingId}`,
+          title: "Kickoff",
+          editLabel: "Edit meeting",
+          editHref: `/meetings/${seeded.meetingId}/edit`,
+          sections: ["Notes", "Identity and parents", "Sources"],
+          ancestry: [
+            { label: "Northwind", href: `/clients/${seeded.clientId}` },
+            { label: "Retainer", href: `/engagements/${seeded.engagementId}` },
+            { label: "Rollout", href: `/projects/${seeded.projectId}` },
+          ],
+        },
+      ];
+      for (const leaf of leaves) {
+        const page = await send(server.origin, { path: leaf.path });
+        assert.equal(page.status, 200, `${leaf.path} answers`);
+        assert.equal(headingText(page.body), unescapeHtml(leaf.title), `${leaf.path} has one h1 naming the record`);
+        // The shell, not the summary, owns the single h1: main opens on the summary.
+        assert.ok(mainBody(page.body).trimStart().startsWith('<div class="summary">'), `${leaf.path} opens main with its summary`);
+        // The title repeats as an ordinary labelled fact inside the summary.
+        assert.equal(factText(page.body, "Title"), unescapeHtml(leaf.title), `${leaf.path} carries its title`);
+        const edit = anchorLabelled(summaryOf(page.body), leaf.editLabel);
+        assert.equal(edit.href, leaf.editHref, `${leaf.path} edits its own record`);
+        // Every headed section follows the summary.
+        assert.deepEqual(headingsOf(page.body), leaf.sections, `${leaf.path} heads its sections after the summary`);
+        // The Location landmark carries the real ancestry, then the current page.
+        const location = locationLinks(page.body);
+        // The Location landmark holds the stored ancestry chain; the shell's
+        // single h1 names the record itself.
+        assert.deepEqual(
+          location.map((entry) => entry.label),
+          leaf.ancestry.map((entry) => entry.label),
+          `${leaf.path} shows its ancestry`,
+        );
+        for (const ancestor of leaf.ancestry) {
+          assert.ok(location.some((entry) => entry.href === ancestor.href), `${leaf.path} links ${ancestor.href}`);
+        }
+        // Following the Edit anchor reaches the record's own form and native save.
+        const form = await send(server.origin, { path: edit.href });
+        assert.equal(form.status, 200, `${edit.href} renders`);
+        assert.match(form.body, /<form[^>]*method="post"/i, `${edit.href} posts natively`);
+        assert.match(form.body, /<button[^>]*type="submit"/i, `${edit.href} has a native save button`);
+        // At most one filled action per page, and no script anywhere.
+        assert.equal(page.body.split('class="action-primary"').length - 1, 1, `${leaf.path} has one filled action`);
+        assert.doesNotMatch(page.body, /<script\b/i, `${leaf.path} loads no script`);
+        assert.match(page.body, /<a class="skip-link" href="#main">/, `${leaf.path} offers the skip link`);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("leaf record pages: the task summary at a fixed reference day", () => {
+  it("shows the escaped title, warning Waiting, High, Sam, the semantic due date, Overdue and Edit task", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const page = await send(server.origin, { path: `/tasks/${seeded.taskId}` });
+      assert.equal(page.status, 200);
+      const summary = summaryOf(page.body);
+      // The title's angle brackets are text, never markup.
+      assert.ok(summary.includes(escapeHtml("Write <brief>")), "the summary carries the escaped title");
+      assert.ok(!summary.includes("<brief>"), "the title's angle brackets never become markup");
+      assert.equal(factText(page.body, "Title"), "Write <brief>");
+      // Waiting is a workflow state: the shared warning badge, human wording.
+      assert.match(summary, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
+      // Priority is neutral plain text, never a status badge.
+      assert.equal(factText(page.body, "Priority"), "High");
+      assert.doesNotMatch(factOf(page.body, "Priority")!, /<span class="badge/, "priority is not a badge");
+      assert.equal(factText(page.body, "Owner"), "Sam");
+      assert.ok(
+        summary.includes('<time datetime="2028-02-29">Tue 29 Feb 2028</time>'),
+        "the due date is a semantic time element with readable text",
+      );
+      assert.match(summary, /<span class="badge badge-danger" data-tone="danger">Overdue<\/span>/);
+      assert.equal(anchorLabelled(summary, "Edit task").href, `/tasks/${seeded.taskId}/edit`);
+      // The context below the summary is exactly the stored text.
+      assert.equal(sectionText(page.body, "Context"), "Keep 2027-01-01");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("leaf record pages: a closed work item and its two vocabularies", () => {
+  it("shows neutral Follow-up, success Closed and Edit work item, and its history row agrees", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const page = await send(server.origin, { path: `/items/${seeded.itemId}` });
+      assert.equal(page.status, 200);
+      const summary = summaryOf(page.body);
+      // Kind is stored vocabulary: neutral plain text, never a status tone.
+      assert.equal(factText(page.body, "Kind"), "Follow-up");
+      assert.doesNotMatch(factOf(page.body, "Kind")!, /<span class="badge/, "kind is plain text");
+      assert.match(summary, /<span class="badge badge-success" data-tone="success">Closed<\/span>/);
+      const edit = anchorLabelled(summary, "Edit work item");
+      assert.equal(edit.href, `/items/${seeded.itemId}/edit`);
+      // The engagement history's own row for this item shows the same tones.
+      const engagement = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
+      const row = rowFor(engagement.body, `/items/${seeded.itemId}`);
+      assert.match(row, /<span class="badge badge-success" data-tone="success">Closed<\/span>/);
+      // The kind is stored vocabulary: plain text beside the title, never a badge.
+      assert.ok(row.includes("Follow-up"), "the row words the kind");
+      assert.doesNotMatch(row.split("</a>")[1] ?? "", /badge[^>]*>Follow-up/, "the kind is not a badge");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps work-item kind Waiting neutral while task status Waiting is warning", async () => {
+    // A waiting-kind item shares its stored token with a waiting task status, so
+    // the two pages and their rows must not borrow each other's tone.
+    const { statusBadge, enumLabel } = await import("../src/ui-values.ts");
+    assert.match(statusBadge("waiting"), /data-tone="warning"/, "a waiting workflow state is a warning badge");
+    assert.equal(enumLabel("waiting"), "Waiting", "the shared vocabulary words it Waiting");
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const item = await server.store.createItem({
+        clientId: seeded.clientId,
+        engagementId: seeded.engagementId,
+        kind: "waiting",
+        title: "Wait on the client",
+        state: "open",
+      });
+      const page = await send(server.origin, { path: `/items/${item.id}` });
+      assert.equal(page.status, 200);
+      assert.equal(factText(page.body, "Kind"), "Waiting");
+      assert.doesNotMatch(factOf(page.body, "Kind")!, /<span class="badge/, "the waiting kind is plain text");
+      // The item's own row in the engagement history keeps the kind neutral.
+      const engagement = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
+      const row = rowFor(engagement.body, `/items/${item.id}`);
+      // The waiting kind stays plain text; no badge takes the warning tone.
+      assert.ok(row.includes("Waiting"), "the row words the kind");
+      assert.doesNotMatch(row, /data-tone="warning">Waiting<\/span>/, "the kind never borrows the status tone");
+      // The task page's own Waiting is still the warning badge.
+      const task = await send(server.origin, { path: `/tasks/${seeded.taskId}` });
+      assert.match(summaryOf(task.body), /data-tone="warning">Waiting<\/span>/);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("leaf record pages: the meeting summary and its sources", () => {
+  it("shows the readable date, real parents and Edit meeting with no status badge, then Notes and Sources", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const page = await send(server.origin, { path: `/meetings/${seeded.meetingId}` });
+      assert.equal(page.status, 200);
+      const summary = summaryOf(page.body);
+      assert.ok(
+        summary.includes('<time datetime="2028-02-29">Tue 29 Feb 2028</time>'),
+        "the meeting date is semantic",
+      );
+      assert.equal(factText(page.body, "Client"), "Northwind");
+      assert.equal(factText(page.body, "Engagement"), "Retainer");
+      const client = anchorLabelled(summary, "Northwind");
+      assert.equal(client.href, `/clients/${seeded.clientId}`);
+      const engagement = anchorLabelled(summary, "Retainer");
+      assert.equal(engagement.href, `/engagements/${seeded.engagementId}`);
+      assert.equal(anchorLabelled(summary, "Edit meeting").href, `/meetings/${seeded.meetingId}/edit`);
+      // An active meeting carries no archive badge and no empty archive section.
+      assert.doesNotMatch(summary, /data-tone="warning">Archived<\/span>/, "no archive badge on an active meeting");
+      assert.deepEqual(headingsOf(page.body), ["Notes", "Identity and parents", "Sources"]);
+      assert.equal(sectionText(page.body, "Notes"), "Agreed the scope.");
+      // The stored project sits below the summary, in the parent detail.
+      assert.match(sectionOf(page.body, "Identity and parents"), new RegExp(`href="/projects/${seeded.projectId}"`));
+      // Sources: exactly one import action, before the missing-content sentence.
+      const sources = sectionOf(page.body, "Sources");
+      const imports = anchorsOf(sources).filter((anchor) => anchor.label === "Import transcript");
+      assert.equal(imports.length, 1, "one Import transcript action on the page");
+      assert.equal(imports[0].href, `/meetings/${seeded.meetingId}/transcripts/import`);
+      assert.ok(
+        sources.indexOf("Import transcript") < sources.indexOf("No transcript sources recorded yet."),
+        "the import action precedes the empty sentence",
+      );
+      // Following it reaches the real import form.
+      const form = await send(server.origin, { path: imports[0].href });
+      assert.equal(form.status, 200);
+      assert.match(form.body, /<form[^>]*method="post"/i);
+      assert.match(form.body, /type="file"/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the one import action above the imported source's filename and format", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const before = await send(server.origin, { path: `/meetings/${seeded.meetingId}` });
+      const importHref = anchorLabelled(sectionOf(before.body, "Sources"), "Import transcript").href;
+      const form = await send(server.origin, { path: importHref });
+      assert.equal(form.status, 200);
+      const action = /<form\b[^>]*\baction="([^"]*)"[^>]*>/i.exec(form.body);
+      assert.notEqual(action, null, "the import form names its action");
+      const enctype = /<form\b[^>]*\benctype="([^"]*)"[^>]*>/i.exec(form.body);
+      assert.equal(enctype?.[1], "multipart/form-data", "the import form is a multipart form");
+      const fileControl = /<input\b[^>]*\btype="file"[^>]*\bname="([^"]+)"[^>]*>/i.exec(form.body);
+      assert.notEqual(fileControl, null, "the import form carries a file control");
+      const boundary = "leaf-record-ui-boundary";
+      const filename = "kickoff-notes.txt";
+      const original = "Alice: The scope is agreed.";
+      const parts = [
+        `--${boundary}\r\nContent-Disposition: form-data; name="${fileControl![1]}"; filename="${filename}"\r\nContent-Type: text/plain\r\n\r\n${original}\r\n`,
+        `--${boundary}--\r\n`,
+      ].join("");
+      const url = new URL(server.origin);
+      const reply = await new Promise<Reply>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: url.hostname,
+            port: Number(url.port),
+            method: "POST",
+            path: unescapeHtml(action![1]),
+            headers: {
+              host: url.host,
+              origin: server.origin,
+              "content-type": `multipart/form-data; boundary=${boundary}`,
+              "content-length": Buffer.byteLength(parts),
+            },
+            agent: false,
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (chunk: Buffer) => chunks.push(chunk));
+            res.on("end", () => {
+              const bytes = Buffer.concat(chunks);
+              resolve({ status: res.statusCode ?? 0, headers: res.headers, body: bytes.toString("utf8"), bytes });
+            });
+            res.on("error", reject);
+          },
+        );
+        req.on("error", reject);
+        req.end(parts);
+      });
+      assert.equal(reply.status, 200, `a committed import answers its result page: ${reply.body.slice(0, 300)}`);
+      assert.match(String(reply.headers["content-type"]), /^text\/html/, "the result page is HTML");
+      const after = await send(server.origin, { path: `/meetings/${seeded.meetingId}` });
+      assert.equal(after.status, 200);
+      const sources = sectionOf(after.body, "Sources");
+      assert.equal(anchorsOf(sources).filter((a) => a.label === "Import transcript").length, 1, "one import action");
+      assert.ok(sources.includes(escapeHtml(filename)), "the source's stored filename is listed");
+      assert.ok(sources.includes("text"), "the source's stored format is listed");
+      assert.ok(
+        sources.indexOf("Import transcript") < sources.indexOf(escapeHtml(filename)),
+        "the single import action precedes the listed source",
+      );
+      // The three read-only destinations of that row all reach real content.
+      const row = sources.slice(sources.indexOf(escapeHtml(filename)));
+      for (const label of ["Download original", "Extracted text", "Passages"]) {
+        const anchor = anchorLabelled(row.split("</li>")[0], label);
+        const view = await send(server.origin, { path: anchor.href });
+        assert.equal(view.status, 200, `${label} answers`);
+        if (label === "Download original") {
+          assert.equal(view.bytes.toString("utf8"), original, "the original bytes come back unchanged");
+        } else {
+          assert.ok(view.body.includes("The scope is agreed."), `${label} shows the extracted text`);
+        }
+      }
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("leaf record pages: archive notice and the single Restore", () => {
+  it("gives a directly archived task and item a notice and one Restore in a POST to their unarchive URL", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      await server.store.setArchived("task", seeded.taskId, true);
+      await server.store.setArchived("item", seeded.itemId, true);
+      for (const leaf of [
+        { path: `/tasks/${seeded.taskId}`, unarchive: `/tasks/${seeded.taskId}/unarchive` },
+        { path: `/items/${seeded.itemId}`, unarchive: `/items/${seeded.itemId}/unarchive` },
+      ]) {
+        const page = await send(server.origin, { path: leaf.path });
+        assert.equal(page.status, 200, `${leaf.path} stays reachable while archived`);
+        const management = sectionOf(page.body, "Record management");
+        assert.match(management, /<div class="archive-notice" role="status">/, `${leaf.path} shows a visible notice`);
+        assert.ok(management.includes("This record carries its own archive flag."), `${leaf.path} says why`);
+        const restores = [...management.matchAll(/<button[^>]*>\s*Restore\s*<\/button>/g)];
+        assert.equal(restores.length, 1, `${leaf.path} offers exactly one Restore button`);
+        const form = /<form\b([^>]*)>([\s\S]*?)<\/form>/.exec(management);
+        assert.notEqual(form, null, `${leaf.path} renders the restore form`);
+        assert.match(form![1], /\bmethod="post"/i, "the restore form posts");
+        assert.equal(unescapeHtml(/\baction="([^"]*)"/.exec(form![1])![1]), leaf.unarchive, "the form targets its record");
+        // The restore disclosure never coexists with a second archive control.
+        assert.doesNotMatch(management, /class="archive-control"/, "a directly archived record has no archive disclosure");
+        // Following the form restores the record.
+        const restored = await send(server.origin, {
+          method: "POST",
+          path: leaf.unarchive,
+          form: {},
+        });
+        assert.equal(restored.status, 303, `${leaf.unarchive} redirects`);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("gives an inherited meeting an Archived badge and a linked ancestor, with no meeting archive form", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      await server.store.setArchived("client", seeded.clientId, true);
+      const page = await send(server.origin, { path: `/meetings/${seeded.meetingId}` });
+      assert.equal(page.status, 200);
+      // The summary states the inherited state with the shared badge.
+      assert.match(summaryOf(page.body), /<span class="badge badge-warning" data-tone="warning">Archived<\/span>/);
+      const management = sectionOf(page.body, "Record management");
+      assert.match(management, /<div class="archive-notice" role="status">/, "an inherited meeting shows the reason");
+      const ancestor = anchorLabelled(management, "Northwind");
+      assert.equal(ancestor.href, `/clients/${seeded.clientId}`, "the notice links the responsible ancestor");
+      // A meeting carries no flag and no endpoint: zero direct archive or restore forms.
+      assert.doesNotMatch(management, /<form\b/, "an inherited meeting has no direct archive or restore form");
+      assert.equal(page.body.split("Restore").length - 1, 0, "no Restore anywhere on the meeting page");
+      assert.doesNotMatch(page.body, /\/meetings\/[^"]*\/(un)?archive/, "no meeting archive endpoint is linked");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps an active meeting free of an archive badge and an empty archive section", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const page = await send(server.origin, { path: `/meetings/${seeded.meetingId}` });
+      assert.doesNotMatch(page.body, /data-tone="warning">Archived<\/span>/, "an active meeting has no archive badge");
+      assert.ok(!headingsOf(page.body).includes("Archive"), "no empty archive section is rendered");
+      assert.deepEqual(headingsOf(page.body), ["Notes", "Identity and parents", "Sources"]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the archive disclosure of an active task and item targeting its own record", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      for (const leaf of [
+        { path: `/tasks/${seeded.taskId}`, archive: `/tasks/${seeded.taskId}/archive` },
+        { path: `/items/${seeded.itemId}`, archive: `/items/${seeded.itemId}/archive` },
+      ]) {
+        const page = await send(server.origin, { path: leaf.path });
+        const management = sectionOf(page.body, "Record management");
+        assert.doesNotMatch(management, /class="archive-notice"/, `${leaf.path} shows no notice while active`);
+        const disclosure = /<details class="archive-control">([\s\S]*?)<\/details>/.exec(management);
+        assert.notEqual(disclosure, null, `${leaf.path} keeps its closed archive disclosure`);
+        assert.match(disclosure![1], /<summary>Archive…<\/summary>/);
+        const form = /<form\b([^>]*)>/.exec(disclosure![1]);
+        assert.notEqual(form, null, "the disclosure carries the archive form");
+        assert.equal(unescapeHtml(/\baction="([^"]*)"/.exec(form![1])![1]), leaf.archive, "the form targets its record");
+        assert.equal(management.split("Restore").length - 1, 0, "an active record offers no Restore");
+      }
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("leaf record pages: scoped history rows", () => {
+  it("keeps every record's title, detail href and edit href in its own row, including done and closed work", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const engagement = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
+      assert.equal(engagement.status, 200);
+      // The engagement-only task and the closed item are in their own rows.
+      for (const record of [
+        { href: `/tasks/${seeded.taskId}`, title: "Write <brief>", edit: `/tasks/${seeded.taskId}/edit` },
+        { href: `/items/${seeded.itemId}`, title: "Chase the brief", edit: `/items/${seeded.itemId}/edit` },
+      ]) {
+        const row = rowFor(engagement.body, record.href);
+        assert.ok(row.includes(`href="${escapeHtml(record.href)}"`), `${record.href} is the row's detail link`);
+        assert.ok(row.includes(escapeHtml(record.title)), `${record.href}'s row carries its title`);
+        assert.ok(row.includes(`href="${escapeHtml(record.edit)}"`), `${record.href}'s row carries its edit link`);
+      }
+      // The project's own lists keep its own tasks, done or not, with their edit links.
+      const project = await send(server.origin, { path: `/projects/${seeded.projectId}` });
+      assert.equal(project.status, 200);
+      const projectRow = rowFor(project.body, `/tasks/${seeded.taskId}`);
+      assert.ok(projectRow.includes(`href="/tasks/${seeded.taskId}/edit"`), "the project task keeps its edit link");
+      // The done task belongs to no project, so its own row lives on the
+      // engagement page beside the engagement-only work, with its edit link.
+      const doneRow = rowFor(engagement.body, `/tasks/${seeded.doneTaskId}`);
+      assert.ok(doneRow.includes(escapeHtml("Sent the brief")), "the done task's row carries its title");
+      assert.ok(doneRow.includes(`href="/tasks/${seeded.doneTaskId}/edit"`), "the done task keeps its edit link");
+      assert.match(doneRow, /data-tone="success">Done<\/span>/, "the done task shows its done status");
+      // A meeting history keeps its own detail and edit destinations.
+      const kickoff = rowFor(engagement.body, `/meetings/${seeded.meetingId}`);
+      assert.ok(kickoff.includes(`href="/meetings/${seeded.meetingId}/edit"`), "the meeting row keeps its edit link");
+      assert.ok(kickoff.includes('<time datetime="2028-02-29">Tue 29 Feb 2028</time>'), "the row's date is semantic");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("puts one correctly labelled Add link above the rows of a list given a creation destination", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const project = await send(server.origin, { path: `/projects/${seeded.projectId}` });
+      assert.equal(project.status, 200);
+      const taskSection = sectionOf(project.body, "Tasks");
+      assert.equal(anchorsOf(taskSection).filter((a) => a.label === "Add task").length, 1, "one Add task above the rows");
+      assert.equal(
+        anchorLabelled(taskSection, "Add task").href,
+        `/projects/${seeded.projectId}/tasks/new`,
+        "Add task names the scoped creation destination",
+      );
+      assert.ok(taskSection.indexOf("Add task") < taskSection.indexOf('<li class="row">'), "Add task sits above the rows");
+      const itemSection = sectionOf(project.body, "Work items");
+      assert.equal(anchorsOf(itemSection).filter((a) => a.label === "Add work item").length, 1);
+      assert.ok(itemSection.indexOf("Add work item") < itemSection.indexOf("No work items recorded yet."), "Add work item precedes the missing-content sentence");
+      // The meeting history leads with its own Add meeting when it can create
+      // one, and keeps the scoped import destination beside it.
+      const meetingSection = sectionOf(project.body, "Meeting history");
+      assert.equal(anchorsOf(meetingSection).filter((a) => a.label === "Add meeting").length, 1);
+      assert.equal(anchorsOf(meetingSection).filter((a) => a.label === "Import transcript").length, 1);
+      assert.equal(anchorLabelled(meetingSection, "Add meeting").href, `/projects/${seeded.projectId}/meetings/new`);
+      // With a meeting in scope, Add meeting sits above its row.
+      const withMeeting = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
+      const history = sectionOf(withMeeting.body, "Meeting history");
+      assert.ok(history.indexOf("Add meeting") < history.indexOf('<li class="row">'), "Add meeting sits above the rows");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("names the missing records of an empty scoped list next to its single Add action", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      // A fresh project has no work at all: each list says what is missing and
+      // keeps its creation action adjacent, never the shared `None yet.` text.
+      const empty = await server.store.createProject({
+        engagementId: seeded.engagementId,
+        name: "Nothing yet",
+        status: "planned",
+      });
+      const page = await send(server.origin, { path: `/projects/${empty.id}` });
+      assert.equal(page.status, 200);
+      assert.equal(sectionText(page.body, "Tasks"), "Add task\nNo tasks recorded yet.");
+      assert.equal(sectionText(page.body, "Work items"), "Add work item\nNo work items recorded yet.");
+      assert.equal(sectionText(page.body, "Meeting history"), "Add meeting\nImport transcript\nNo meetings recorded yet.");
+      assert.ok(!page.body.includes("None yet."), "an empty work list never says None yet.");
+      assert.equal(anchorsOf(sectionOf(page.body, "Tasks")).filter((a) => a.label === "Add task").length, 1);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("leaf record pages: structured dates and one reference day per page", () => {
+  it("reads the day once for the whole engagement page and marks exactly the +7 window", async () => {
+    let reads = 0;
+    const countingClock = (): Date => {
+      reads += 1;
+      // Every read answers the same day, so the assertions are about the count,
+      // not about a shifting date.
+      return new Date(2028, 2, 1, 12, 0, 0);
+    };
+    const server = await running({ now: countingClock });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const second = await server.store.createProject({
+        engagementId: seeded.engagementId,
+        name: "Second",
+        status: "active",
+      });
+      // Dated tasks spread over two project lists, plus an undated one and the
+      // done task, so the page has several groups to resolve.
+      const cases = [
+        { title: "Yesterday", dueDate: "2028-02-29", status: "open" as const, projectId: seeded.projectId },
+        { title: "Today", dueDate: "2028-03-01", status: "open" as const, projectId: seeded.projectId },
+        { title: "Day seven", dueDate: "2028-03-08", status: "open" as const, projectId: second.id },
+        { title: "Day eight", dueDate: "2028-03-09", status: "open" as const, projectId: second.id },
+        { title: "Undated", status: "open" as const, projectId: second.id },
+      ];
+      const created: Record<string, string> = {};
+      for (const entry of cases) {
+        const task = await server.store.createTask({
+          clientId: seeded.clientId,
+          engagementId: seeded.engagementId,
+          projectId: entry.projectId,
+          title: entry.title,
+          status: entry.status,
+          owner: "Sam",
+          ...(entry.dueDate === undefined ? {} : { dueDate: entry.dueDate }),
+        });
+        created[entry.title] = task.id;
+      }
+      // An owner carrying date-shaped text must stay literal.
+      const shaped = await server.store.createTask({
+        clientId: seeded.clientId,
+        engagementId: seeded.engagementId,
+        projectId: seeded.projectId,
+        title: "Owner shaped",
+        status: "open",
+        owner: "Pat 2028-03-15",
+        dueDate: "2028-03-08",
+      });
+      reads = 0;
+      const page = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
+      assert.equal(page.status, 200);
+      assert.equal(reads, 1, "the page reads its reference day exactly once");
+      const row = (id: string): string => rowFor(page.body, `/tasks/${id}`);
+      assert.match(row(created["Yesterday"]), /data-tone="danger">Overdue<\/span>/, "yesterday is overdue");
+      assert.match(row(created["Today"]), /data-tone="warning">Due soon<\/span>/, "today is due soon");
+      assert.match(row(created["Day seven"]), /data-tone="warning">Due soon<\/span>/, "day +7 is due soon");
+      assert.doesNotMatch(row(created["Day eight"]), /class="badge badge-(warning|danger)"/, "day +8 needs no marker");
+      assert.doesNotMatch(row(seeded.doneTaskId), /data-tone="(warning|danger)"/, "a done task needs no marker");
+      assert.doesNotMatch(row(created["Undated"]), /data-tone="(warning|danger)"/, "an undated task needs no marker");
+      assert.doesNotMatch(row(created["Undated"]), /<time\b/, "an undated task carries no time element");
+      // The shaped owner is literal text; only the stored due date is a `time`.
+      const shapedRow = row(shaped.id);
+      assert.ok(shapedRow.includes("Pat 2028-03-15"), "the owner text stays literal");
+      assert.ok(!shapedRow.includes('<time datetime="2028-03-15"'), "the owner never becomes a time element");
+      const times = [...shapedRow.matchAll(/<time datetime="([^"]*)">/g)].map((m) => m[1]);
+      assert.deepEqual(times, ["2028-03-08"], "only the stored due date is a time element");
+    } finally {
+      await server.close();
+    }
+  });
+});

@@ -288,9 +288,13 @@ function sourceListItem(meetingId: string, transcriptId: string, source: Transcr
       return `<a href="${escapeHtml(href)}">${label}</a>`;
     })
     .join(" ");
+  // One compact inner row inside the source list-item hook the shared
+  // transcript HTTP fixture reads, so the stored filename, its format and the
+  // three read-only destinations stay reachable exactly as before.
   return (
-    `<li class="card"><span class="source-filename">${escapeHtml(source.filename)}</span> ` +
-    `<span class="source-format">${escapeHtml(source.format)}</span> ${views}</li>`
+    `<li class="card"><span class="row">` +
+    `<span class="source-filename">${escapeHtml(source.filename)}</span> ` +
+    `<span class="source-format">${escapeHtml(source.format)}</span> ${views}</span></li>`
   );
 }
 
