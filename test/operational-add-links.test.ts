@@ -20,14 +20,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { get, parseForm, unescapeHtml, type Reply } from "./fixtures/transcript-http.ts";
-import { ADD_CLIENT_PREREQUISITE, renderDashboard } from "../src/dashboard.ts";
+import { renderDashboard } from "../src/dashboard.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
-import { RESTORE_BEFORE_ADDING } from "../src/kanban-pages.ts";
+
 import { startServer } from "../src/server.ts";
 import { NO_CLIENT_SENTENCE } from "../src/create-start-pages.ts";
 import { renderSearchPassages } from "../src/search-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
+
+// The two guidance sentences the operational pages show when a creation flow is
+// not open yet, written out here so the suite reads them as a user would and
+// does not depend on production constants being exported.
+const ADD_CLIENT_PREREQUISITE = "Add a client before adding an engagement.";
+const RESTORE_BEFORE_ADDING = "Restore this scope before adding tasks.";
 
 // ---------------------------------------------------------------------------
 // Temporary workspaces, the fixed clock and HTTP

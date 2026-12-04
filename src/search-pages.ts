@@ -18,7 +18,7 @@
  */
 import { isEffectivelyArchived } from "./archive.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import type { Snapshot } from "./store.ts";
 import { passageSearchLinks } from "./transcript-source-pages.ts";
@@ -114,15 +114,6 @@ function renderGroup(
 }
 
 /**
- * One offered creation action: an outlined secondary anchor in its own
- * paragraph, after the group's heading and count line and before its rows. The
- * completed href is escaped as an attribute and the whole label as text.
- */
-function actionLink(href: string, label: string): string {
-  return `<p><a class="action-secondary" href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`;
-}
-
-/**
  * The creation actions one rendered record group offers, in stored order, or an
  * empty list for a family that has no creation flow of its own. The four work
  * and client families name their one fixed destination through
@@ -137,18 +128,18 @@ function groupActions(
 ): readonly string[] {
   switch (family.group) {
     case "clients":
-      return [actionLink("/clients/new", "Add client")];
+      return [secondaryAction("/clients/new", "Add client")];
     case "tasks":
-      return [actionLink(createStartHref("task"), "Add task")];
+      return [secondaryAction(createStartHref("task"), "Add task")];
     case "items":
-      return [actionLink(createStartHref("work-item"), "Add work item")];
+      return [secondaryAction(createStartHref("work-item"), "Add work item")];
     case "meetings":
-      return [actionLink(createStartHref("meeting"), "Add meeting")];
+      return [secondaryAction(createStartHref("meeting"), "Add meeting")];
     case "engagements":
       return snapshot.clients
         .filter((client) => !isEffectivelyArchived(snapshot, client))
         .map((client) =>
-          actionLink(
+          secondaryAction(
             `/clients/${encodeURIComponent(client.id)}/engagements/new`,
             `Add engagement for ${client.name}`,
           ),
@@ -157,7 +148,7 @@ function groupActions(
       return snapshot.engagements
         .filter((engagement) => !isEffectivelyArchived(snapshot, engagement))
         .map((engagement) =>
-          actionLink(
+          secondaryAction(
             `/engagements/${encodeURIComponent(engagement.id)}/projects/new`,
             `Add project to ${engagement.name}`,
           ),

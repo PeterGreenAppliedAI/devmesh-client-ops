@@ -20,7 +20,7 @@ import {
   selectDueTasks,
 } from "./dashboard.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
 import { statusBadge, enumLabel, readableDate } from "./ui-values.ts";
 import { layoutContextFor, type LayoutClient } from "./layout.ts";
 import type { Snapshot, Task } from "./store.ts";
@@ -84,16 +84,6 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
 }
 
 /**
- * One offered creation action: an outlined secondary anchor in its own
- * paragraph, after the group's heading and range caption and before the first
- * row or the empty-state sentence. The href is escaped as an attribute and the
- * label as text.
- */
-function actionLink(href: string): string {
-  return `<p><a class="action-secondary" href="${escapeHtml(href)}">Add task</a></p>`;
-}
-
-/**
  * One labelled group of rows, or its explanatory sentence when it is empty.
  * `caption` is already-composed markup (the shared `time` helper's output), so
  * it is placed as given and never escaped a second time; only the title and the
@@ -110,7 +100,7 @@ function renderGroup(
   empty: string,
 ): string {
   const heading = `<div class="group-heading"><h2>${escapeHtml(title)}</h2><p class="range">${caption}</p></div>`;
-  const lead = `${heading}${actionLink(action)}`;
+  const lead = `${heading}${secondaryAction(action, "Add task")}`;
   if (tasks.length === 0) {
     return `<section class="due-group">${lead}<p>${escapeHtml(empty)}</p></section>`;
   }

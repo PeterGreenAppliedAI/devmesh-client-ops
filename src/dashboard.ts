@@ -22,7 +22,7 @@
 import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
 import { selectRecentActivity, type ActivityEvent, type ActivityTargetKind } from "./activity.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
 import type { Client, Snapshot, Task, WorkItem } from "./store.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { link } from "./work-pages.ts";
@@ -634,18 +634,8 @@ interface RenderContext {
   readonly activeClients: readonly Client[];
 }
 
-/**
- * One offered creation action: an outlined secondary anchor in its own
- * paragraph, so the list below keeps its own reading order and the action sits
- * with the heading rather than inside a row, a count link or a write form.
- * The completed href is escaped as an attribute and the whole label as text.
- */
-function actionLink(href: string, label: string): string {
-  return `<p><a class="action-secondary" href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`;
-}
-
 /** The sentence Home shows for a workspace with no active client at all. */
-export const ADD_CLIENT_PREREQUISITE = "Add a client before adding an engagement.";
+const ADD_CLIENT_PREREQUISITE = "Add a client before adding an engagement.";
 
 /**
  * The creation actions one section offers, placed after its heading and range
@@ -662,20 +652,20 @@ function sectionActions(section: DashboardSection, context: RenderContext): stri
     case "due_soon":
     case "high_priority":
     case "waiting_tasks":
-      return actionLink(createStartHref("task"), "Add task");
+      return secondaryAction(createStartHref("task"), "Add task");
     case "blocker":
     case "question":
     case "commitment":
     case "waiting":
     case "follow_up":
-      return actionLink(createStartHref("work-item"), "Add work item");
+      return secondaryAction(createStartHref("work-item"), "Add work item");
     case "engagement": {
       if (context.activeClients.length === 0) {
-        return `${actionLink("/clients/new", "Add client")}\n<p>${escapeHtml(ADD_CLIENT_PREREQUISITE)}</p>`;
+        return `${secondaryAction("/clients/new", "Add client")}\n<p>${escapeHtml(ADD_CLIENT_PREREQUISITE)}</p>`;
       }
       return context.activeClients
         .map((client) =>
-          actionLink(
+          secondaryAction(
             `/clients/${encodeURIComponent(client.id)}/engagements/new`,
             `Add engagement for ${client.name}`,
           ),

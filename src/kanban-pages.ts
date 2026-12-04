@@ -33,6 +33,7 @@ import {
   FormError,
   redirect,
   renderPage,
+  secondaryAction,
   type FieldSpec,
   type Page,
   type Redirect,
@@ -342,59 +343,32 @@ function moveForm(
   }<label for="${id}">Move to</label><select id="${id}" name="status">${options}</select><button type="submit">Move</button></form>`;
 }
 
-/** The sentence every empty column of an archived scope shows instead of an Add link. */
-export const RESTORE_BEFORE_ADDING = "Restore this scope before adding tasks.";
+/** The sentence an archived scope's board shows instead of an Add link. */
+const RESTORE_BEFORE_ADDING = "Restore this scope before adding tasks.";
 
 /**
- * The creation availability of one board, resolved once from the validated
- * scope, its scope record and the effective archive state: an active board
- * offers the same scoped Add task destination in every column, while a hidden
- * scope offers no link at all and says what restores it.
+ * The creation markup one validated board scope offers its columns, returned
+ * already rendered so a caller never has to branch a second time on an absent
+ * href: the shared outlined `Add task` anchor for an active board, or the
+ * restore sentence for a hidden one. A directly or effectively archived scope
+ * record hides its board and every scoped creation form with it, so the columns
+ * name what restores the scope instead of linking a write; the whole-workspace
+ * board always starts `/new/task` and a narrowed board passes its own tagged
+ * scope to `createStartHref`, which encodes the raw id exactly once.
  */
-interface BoardCreation {
-  /** The Add task destination every column shares, or undefined when hidden. */
-  readonly taskHref?: string;
-  /** The restore sentence shown in each empty column of an archived scope. */
-  readonly restoreSentence?: string;
-}
-
-/**
- * The creation availability of one validated board scope. A directly or
- * effectively archived scope record hides its board and every scoped creation
- * form with it, so the columns offer restoration guidance instead of a link;
- * the whole-workspace board always starts `/new/task` and a narrowed board
- * passes its own tagged scope to `createStartHref`, which encodes the raw id
- * exactly once.
- */
-function boardCreation(snapshot: Snapshot, board: KanbanBoard): BoardCreation {
+function boardCreation(snapshot: Snapshot, board: KanbanBoard): string {
   const scope = board.scope;
   if (scope.kind !== "all") {
     const record = scopeRecord(snapshot, board);
     if (record !== undefined && isEffectivelyArchived(snapshot, record)) {
-      return { restoreSentence: RESTORE_BEFORE_ADDING };
+      return `<p>${escapeHtml(RESTORE_BEFORE_ADDING)}</p>`;
     }
   }
   const href =
     scope.kind === "all"
       ? createStartHref("task")
       : createStartHref("task", { kind: scope.kind, id: scope.id });
-  return { taskHref: href };
-}
-
-/** One offered creation action: an outlined secondary anchor in its own paragraph. */
-function actionLink(href: string, label: string): string {
-  return `<p><a class="action-secondary" href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`;
-}
-
-/**
- * One column's creation markup, placed above the cards or the empty message:
- * the scope's Add task anchor, or the restore sentence that names what must be
- * restored before the hidden scope can be added to.
- */
-function columnCreation(creation: BoardCreation): string {
-  if (creation.taskHref !== undefined) return actionLink(creation.taskHref, "Add task");
-  if (creation.restoreSentence !== undefined) return `<p>${escapeHtml(creation.restoreSentence)}</p>`;
-  return "";
+  return secondaryAction(href, "Add task");
 }
 
 /** The markup of one board column: its heading, its creation action, empty state and cards. */
@@ -407,14 +381,13 @@ function column(
     readonly projects: ReadonlyMap<string, Project>;
   },
   today: string,
-  creation: BoardCreation,
+  creation: string,
 ): string {
   // The heading names the column's own status; the actionable/completed reading
   // of that status accompanies it only where it adds information to the heading.
   const heading = `<h2>${escapeHtml(enumLabel(group.kind))}</h2>${columnContext(group.kind)}`;
-  const action = columnCreation(creation);
   if (group.tasks.length === 0) {
-    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${action}<p class="empty-state">No ${escapeHtml(GROUP_LABELS[group.kind].toLowerCase())} tasks.</p></section>`;
+    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${creation}<p class="empty-state">No ${escapeHtml(GROUP_LABELS[group.kind].toLowerCase())} tasks.</p></section>`;
   }
   const cards = group.tasks
     .map((task, index) => {
@@ -430,7 +403,7 @@ function column(
       );
     })
     .join("");
-  return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${action}<ul class="rows">${cards}</ul></section>`;
+  return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${creation}<ul class="rows">${cards}</ul></section>`;
 }
 
 /** The archive route family of each record scope kind. */
