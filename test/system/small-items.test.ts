@@ -112,9 +112,9 @@ function homeActivityDetails(document: string): string[] {
   assert.ok(start >= 0, "Home carries the recent-activity section");
   const end = document.indexOf("</section>", start);
   const section = document.slice(start, end < 0 ? undefined : end);
-  return [...section.matchAll(/<span class="detail">([^<]+)<\/span>/g)].map((match) =>
-    unescapeHtml(match[1]),
-  );
+  // Each activity row's instant is a semantic `time` that keeps the canonical
+  // stored instant in `datetime` and shows readable UTC text.
+  return [...section.matchAll(/<time datetime="([^"]+)">/g)].map((match) => unescapeHtml(match[1]));
 }
 
 /** A valid schema-6 document with 50 clients and one task under the first. */

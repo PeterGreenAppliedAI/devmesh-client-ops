@@ -52,6 +52,8 @@ import {
 import { MissingRecordError, ValidationError, type Task, type TaskIdentityExpectation } from "./model.ts";
 import type { Client, Engagement, Project, Snapshot, Store } from "./store.ts";
 import { archiveNotice } from "./archive-pages.ts";
+import { createStartHref } from "./create-start-pages.ts";
+import { enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { link } from "./work-pages.ts";
 
 /** The result of rendering one board page, or a fixed redirect after a move. */
@@ -134,20 +136,25 @@ export function routeForKanbanPattern(
 // Rendering helpers
 // ---------------------------------------------------------------------------
 
-/** The visible text label of each board group: actionable, waiting or completed. */
-const GROUP_LABELS: Readonly<Record<KanbanGroupKind, string>> = Object.freeze({
-  open: "Actionable",
-  in_progress: "Actionable",
-  waiting: "Waiting",
-  done: "Completed",
-});
+/**
+ * The heading of each column: its kind, with an em dash for the two actionable
+ * ones (so the two are distinguishable) and the completed column naming its
+ * own status once. The status wording comes from the shared `enumLabel`, so a
+ * board heading and a select option can never spell a status differently.
+ */
+function groupHeading(kind: KanbanGroupKind): string {
+  const status = enumLabel(kind);
+  if (kind === "open" || kind === "in_progress") return `Actionable \u2014 ${status}`;
+  if (kind === "done") return `Completed \u2014 ${status}`;
+  return status;
+}
 
-/** The status text shown in each group's heading, beside its label. */
-const GROUP_STATUS_TEXT: Readonly<Record<KanbanGroupKind, string>> = Object.freeze({
-  open: "open",
-  in_progress: "in progress",
-  waiting: "waiting",
-  done: "done",
+/** The one-line explanation of which tasks belong in an empty column. */
+const GROUP_EMPTY: Readonly<Record<KanbanGroupKind, string>> = Object.freeze({
+  open: "No open tasks. Tasks waiting to start belong here.",
+  in_progress: "No in-progress tasks. Tasks being worked on belong here.",
+  waiting: "No waiting tasks. Tasks blocked on someone else belong here.",
+  done: "No done tasks. Completed tasks belong here.",
 });
 
 /**
@@ -242,10 +249,49 @@ function findScopeName<T extends { readonly id: string; readonly name: string }>
 }
 
 /**
- * One linked card: the task title links to its detail page, then its status,
- * priority, owner, due date and its actual client, engagement and optional
- * project are shown as escaped text links to those records, and its own move
- * form follows inside the same card.
+ * The Add destination of one board column, derived once from the board's
+ * validated scope through `createStartHref`. The one exception is a client
+ * board whose client is archived: the client-filtered chooser answers 404 until
+ * restoration and there is no direct client task form, so the entry leads to
+ * that client's own page, where the `Restore` control lives.
+ */
+function addHrefFor(snapshot: Snapshot, board: KanbanBoard): string {
+  const scope = board.scope;
+  if (scope.kind === "client") {
+    const record = scopeRecord(snapshot, board);
+    if (record === undefined || isEffectivelyArchived(snapshot, record)) {
+      return `/clients/${encodeURIComponent(scope.id)}`;
+    }
+  }
+  return createStartHref("task", scope.kind === "all" ? undefined : scope);
+}
+
+/** The restoration sentence shown beside an archived client board's Add task. */
+function addGuidance(snapshot: Snapshot, board: KanbanBoard): string {
+  const scope = board.scope;
+  if (scope.kind !== "client") return "";
+  const record = scopeRecord(snapshot, board);
+  if (record === undefined || !isEffectivelyArchived(snapshot, record)) return "";
+  return "Restore this client first; the Add task link leads to its record.";
+}
+
+/** A stored calendar day as a semantic `time`, both parts escaped. */
+function cardTime(day: string): string {
+  return `<time datetime="${escapeHtml(day)}">${escapeHtml(readableDate(day))}</time>`;
+}
+
+/**
+ * One label and the value it names, emitted as the existing shared `dt`/`dd`
+ * pair the shared stylesheet already styles; no board-only wrapper is added.
+ */
+function pair(labelText: string, value: string): string {
+  return `<dt>${escapeHtml(labelText)}</dt><dd>${value}</dd>`;
+}
+
+/**
+ * One linked card: the task title links to its detail page, then its parent
+ * links, its owner, its readable optional date, its human priority and its
+ * shared status badge, and its own move form follows inside the same card.
  */
 function card(
   task: Task,
@@ -266,17 +312,19 @@ function card(
     project === undefined
       ? "<em>(no project)</em>"
       : link(`/projects/${encodeURIComponent(project.id)}`, project.name);
+  const due =
+    task.dueDate === undefined || task.dueDate === "" ? "<em>(no date)</em>" : cardTime(task.dueDate);
   return [
     `<li class="card board-card">`,
     `<p class="card-title">${link(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,
     `<dl class="card-fields">`,
-    `<dt>Status</dt><dd><span class="badge">${escapeHtml(task.status)}</span></dd>`,
-    `<dt>Priority</dt><dd><span class="badge">${escapeHtml(task.priority)}</span></dd>`,
-    `<dt>Owner</dt><dd>${fieldValue(task.owner)}</dd>`,
-    `<dt>Due date</dt><dd>${fieldValue(task.dueDate)}</dd>`,
-    `<dt>Client</dt><dd>${clientLink}</dd>`,
-    `<dt>Engagement</dt><dd>${engagementLink}</dd>`,
-    `<dt>Project</dt><dd>${projectLink}</dd>`,
+    pair("Status", statusBadge(task.status)),
+    pair("Priority", escapeHtml(enumLabel(task.priority))),
+    pair("Owner", fieldValue(task.owner)),
+    pair("Due date", due),
+    pair("Client", clientLink),
+    pair("Engagement", engagementLink),
+    pair("Project", projectLink),
     `</dl>`,
     move,
     `</li>`,
@@ -315,35 +363,53 @@ function moveForm(
   const hidden = (name: string, value: string): string =>
     `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`;
   const id = `field-status-${escapeHtml(task.id)}`;
+  const labelId = `move-label-${escapeHtml(task.id)}`;
   const options = moveStatusOptions()
     .map((option) => {
       const selected = option.value === status ? " selected" : "";
       return `<option value="${escapeHtml(option.value)}"${selected}>${escapeHtml(option.label)}</option>`;
     })
     .join("");
-  return `<form class="move-form" method="post" action="${escapeHtml(`/tasks/${encodeURIComponent(task.id)}/move`)}">${
+  // The form keeps the protected `class`, `method` and `action` in that exact
+  // order, then names itself with `aria-labelledby` pointing at its own
+  // task-specific label; the owner exception recorded in ARCHITECTURE.md let
+  // the protected matcher in test/app-frame.test.ts accept that one added
+  // attribute while keeping its submission and recovery checks. The label names
+  // the task and its control, so a reader of the form and of the select hears
+  // one name. The label and select ids are unique per task.
+  return `<form class="move-form" method="post" action="${escapeHtml(`/tasks/${encodeURIComponent(task.id)}/move`)}" aria-labelledby="${labelId}">${
     hidden("scopeKind", scope.kind) +
     hidden("scopeId", scope.kind === "all" ? "" : scope.id) +
     hidden("id", task.id) +
     hidden("clientId", task.clientId) +
     hidden("engagementId", task.engagementId) +
     hidden("projectId", task.projectId ?? "")
-  }<label for="${id}">Move to</label><select id="${id}" name="status">${options}</select><button type="submit">Move</button></form>`;
+  }<label id="${labelId}" for="${id}">Move ${escapeHtml(task.title)} to</label><select id="${id}" name="status">${options}</select><button type="submit">Move task</button></form>`;
 }
 
-/** The markup of one board column: its heading, empty state and cards. */
+/** The markup of one board column: its heading, its Add entry, its empty state and cards. */
 function column(
   group: KanbanGroup,
   board: KanbanBoard,
+  snapshot: Snapshot,
   lookup: {
     readonly clients: ReadonlyMap<string, Client>;
     readonly engagements: ReadonlyMap<string, Engagement>;
     readonly projects: ReadonlyMap<string, Project>;
   },
 ): string {
-  const heading = `<h2>${escapeHtml(GROUP_LABELS[group.kind])}: ${escapeHtml(GROUP_STATUS_TEXT[group.kind])}</h2>`;
+  const heading = `<h2>${escapeHtml(groupHeading(group.kind))}</h2>`;
+  const guidance = addGuidance(snapshot, board);
+  // The Add entry is the same plain secondary-action paragraph Home and Due
+  // use, with the shared `note` class for the archived-client guidance, so no
+  // board-only Add styling exists.
+  const add = `<p><a class="action-secondary" href="${escapeHtml(addHrefFor(snapshot, board))}">Add task</a>${
+    guidance === "" ? "" : ` <span class="note">${escapeHtml(guidance)}</span>`
+  }</p>`;
   if (group.tasks.length === 0) {
-    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}<p class="empty-state">No ${escapeHtml(GROUP_LABELS[group.kind].toLowerCase())} tasks.</p></section>`;
+    // An empty column's sentence is the shared plain paragraph, the same body
+    // text every empty list on Home and Due reads, so it keeps full contrast.
+    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${add}<p>${escapeHtml(GROUP_EMPTY[group.kind])}</p></section>`;
   }
   const cards = group.tasks
     .map((task) =>
@@ -356,7 +422,7 @@ function column(
       ),
     )
     .join("");
-  return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}<ul class="card-list">${cards}</ul></section>`;
+  return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${add}<ul class="card-list">${cards}</ul></section>`;
 }
 
 /** The archive route family of each record scope kind. */
@@ -382,10 +448,10 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
   const projects = new Map(snapshot.projects.map((project) => [project.id, project]));
   const notice = boardNotice(snapshot, board);
   const columns = board.groups
-    .map((group) => column(group, board, { clients, engagements, projects }))
+    .map((group) => column(group, board, snapshot, { clients, engagements, projects }))
     .join("\n");
   const body = [
-    `<p>${link("/", "Home")}${link("/kanban", "All work")}</p>`,
+    `<p>${link("/", "Home")} · ${link("/kanban", "All work")}</p>`,
     notice,
     `<section class="board-scopes"><h2>Scopes</h2>${scopeNavigation(snapshot, board)}</section>`,
     `<style>${BOARD_STYLE}</style>`,
@@ -411,7 +477,11 @@ export const BOARD_STYLE = [
   ".board-column{min-width:0;border:1px solid var(--border);border-radius:6px;padding:var(--space-2);background:var(--surface-muted);overflow-wrap:anywhere}",
   ".board-column h2{font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-1) var(--space-0) var(--space-2)}",
   ".board-column .card-list{display:block;list-style:none;margin:var(--space-0);padding:var(--space-0)}",
-  ".board-card{list-style:none;margin:var(--space-0) var(--space-0) var(--space-3);padding:var(--space-2);border:1px solid var(--border);border-radius:4px;background:var(--surface);overflow-wrap:anywhere}",
+  // The column is the grouping surface, so a task is a compact row divided by
+  // a border rather than a card of its own: the same row treatment the shared
+  // stylesheet gives `.row`, expressed with the board's own existing tokens
+  // and the protected `.board-card` hook.
+  ".board-card{list-style:none;margin:var(--space-0);padding:var(--space-2) var(--space-1);border-bottom:1px solid var(--border);overflow-wrap:anywhere}",
   ".board-card p,.board-card dd,.board-card dt{max-width:none}",
   ".board-card .card-title{font-weight:var(--weight-semibold)}",
   ".board-card .card-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-0) var(--space-2);margin:var(--space-1) var(--space-0)}",
@@ -446,7 +516,7 @@ export const BOARD_STYLE = [
 function moveStatusOptions(): readonly { readonly value: string; readonly label: string }[] {
   return (["open", "in_progress", "waiting", "done"] as const).map((status) => ({
     value: status,
-    label: `${GROUP_LABELS[status]} (${status})`,
+    label: enumLabel(status),
   }));
 }
 
@@ -596,7 +666,7 @@ export function kanbanRoutes(store: Store): KanbanRoutes {
         fieldErrorsFor(message, values, fields, { field: "status", value: submittedStatus }),
         fields,
         taskMoveAction(task.id),
-      );
+      ).withPresentation({ submitLabel: "Move task" });
     }
     const status = requireBoardStatus(submittedStatus);
     // The store validates the scope record, the assertions and the membership

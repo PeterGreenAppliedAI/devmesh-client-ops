@@ -20,7 +20,8 @@ import {
   selectDueTasks,
 } from "./dashboard.ts";
 import { escapeHtml, renderPage, type Page } from "./html.ts";
-import { statusBadge, enumLabel, readableDate } from "./ui-values.ts";
+import { statusBadge, enumLabel, readableDate, dueLabel } from "./ui-values.ts";
+import { createStartHref } from "./create-start-pages.ts";
 import { layoutContextFor, type LayoutClient } from "./layout.ts";
 import type { Snapshot, Task } from "./store.ts";
 import { link, showValue } from "./work-pages.ts";
@@ -53,13 +54,24 @@ function time(day: string): string {
 }
 
 /**
+ * The attention badge for one dated task at the reference day: `Overdue` for a
+ * day before today and `Due soon` through today plus the shared horizon, taken
+ * from the shared `dueLabel` so the badge and the group classification agree.
+ */
+function attentionBadge(task: Task, today: string): string {
+  const label = dueLabel(task.status, task.dueDate, today);
+  if (label === "") return "";
+  return statusBadge(label === "Overdue" ? "overdue" : "due_soon");
+}
+
+/**
  * One task row: its title link, then its due date, owner, priority, status and
  * the names of its actual client, engagement and (optional) project. The date
  * is a semantic `time` holding the stored calendar date, with readable text.
  * Every stored value is escaped and the title link points at the existing
  * detail page, with the task id encoded as one URL segment.
  */
-function renderTaskRow(task: Task, snapshot: Snapshot): string {
+function renderTaskRow(task: Task, snapshot: Snapshot, attention: string): string {
   const dueDate = task.dueDate ?? "";
   const clientName = nameOf(snapshot.clients, task.clientId);
   const engagementName = nameOf(snapshot.engagements, task.engagementId);
@@ -71,6 +83,7 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
       `/tasks/${encodeURIComponent(task.id)}`,
       task.title,
     )}</span></div>`,
+    field("Attention", attention),
     field("Due", time(dueDate)),
     field("Owner", showValue(task.owner)),
     field("Priority", escapeHtml(enumLabel(task.priority))),
@@ -94,16 +107,22 @@ function renderGroup(
   tasks: readonly Task[],
   snapshot: Snapshot,
   empty: string,
+  today: string,
 ): string {
   const heading = `<div class="group-heading"><h2>${escapeHtml(title)}</h2><p class="range">${caption}</p></div>`;
+  // One leading Add task link, before either the rows or the empty sentence:
+  // the task chooser is global, because a filter can name an unknown client
+  // and the chooser then offers every active client's engagements.
+  const add = `<p><a class="action-secondary" href="${escapeHtml(createStartHref("task"))}">Add task</a></p>`;
   if (tasks.length === 0) {
-    return `<section class="due-group">${heading}<p>${escapeHtml(empty)}</p></section>`;
+    return `<section class="due-group">${heading}${add}<p>${escapeHtml(empty)}</p></section>`;
   }
   return [
     `<section class="due-group">`,
     heading,
+    add,
     `<ul class="due-list">`,
-    ...tasks.map((task) => renderTaskRow(task, snapshot)),
+    ...tasks.map((task) => renderTaskRow(task, snapshot, attentionBadge(task, today))),
     `</ul></section>`,
   ].join("");
 }
@@ -181,12 +200,14 @@ export function renderDuePage(
   const body = [
     `<p>Tasks needing attention as of ${time(today)}.</p>`,
     renderFilterForm(layout.clients, ownerOptionsOf(unfiltered), owner, clientId),
+    `<p class="due-summary">${selected.overdue.length} overdue \u00b7 ${selected.dueSoon.length} due this week</p>`,
     renderGroup(
       "Overdue",
       `Before ${time(today)}`,
       selected.overdue,
       snapshot,
       "No tasks are overdue for this filter.",
+      today,
     ),
     renderGroup(
       "Due this week",
@@ -194,6 +215,7 @@ export function renderDuePage(
       selected.dueSoon,
       snapshot,
       "No tasks are due in this range for this filter.",
+      today,
     ),
   ].join("\n");
   return renderPage("Due", body, layout);

@@ -47,6 +47,7 @@ import { appRoutes, startServer, type StartedServer } from "../src/server.ts";
 import { registerRoutes } from "../src/index.ts";
 import { escapeHtml } from "../src/html.ts";
 import { localCalendarToday } from "../src/dashboard.ts";
+import { readableDate } from "../src/ui-values.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { acquireWorkspaceLock } from "../src/workspace-lock.ts";
 import type { ActivityEvent } from "../src/activity.ts";
@@ -753,7 +754,11 @@ describe("F2 daily operations integration", () => {
       const home = await send(base, { path: "/" });
       assert.equal(home.status, 200);
       assert.match(String(home.headers["content-type"]), /^text\/html; charset=utf-8/);
-      assert.ok(home.body.includes(escapeHtml(`Attention across the workspace as of ${TODAY}.`)), "the fixed day is shown");
+      assert.ok(
+        home.body.includes(`<time datetime="${escapeHtml(TODAY)}">`),
+        "the fixed day is shown readably",
+      );
+      assert.ok(home.body.includes(escapeHtml(readableDate(TODAY))), "the as-of day reads as a calendar date");
       // The dashboard is a read-only page: it offers no form.
       assert.ok(!mainContentOf(home.body).includes("<form"));
       // All eleven sections are present, in order.
@@ -774,13 +779,19 @@ describe("F2 daily operations integration", () => {
       // yesterday.
       const overdue = sectionOf(home.body, "Overdue tasks");
       assert.deepEqual(idsLinked(overdue, "/tasks"), [ids.high]);
-      assert.ok(overdue.includes(escapeHtml(`${day(-1)} to ${day(-1)}`)));
+      assert.match(
+        overdue,
+        new RegExp(`<time datetime="${escapeHtml(day(-1))}">${escapeHtml(readableDate(day(-1)))}<\\/time> to <time datetime="${escapeHtml(day(-1))}">`),
+      );
       // Due soon: today..today+7, holding the dated waiting task, the other
       // client's high task and the normal-priority task, ordered by due date,
       // with the range text.
       const dueSoon = sectionOf(home.body, "Tasks due soon");
       assert.deepEqual(idsLinked(dueSoon, "/tasks"), [ids.tasks[5], ids.tasks[2], ids.tasks[4]]);
-      assert.ok(dueSoon.includes(escapeHtml(`${TODAY} to ${day(7)}`)));
+      assert.ok(
+        dueSoon.includes(escapeHtml(readableDate(TODAY))) && dueSoon.includes(escapeHtml(readableDate(day(7)))),
+        "both range endpoints keep their actual calendar dates",
+      );
       assert.ok(!dueSoon.includes(`href="/tasks/${ids.done}"`), "a done task is never due");
       // Open blockers: the engagement-scoped blocker only (not the closed one).
       assert.deepEqual(idsLinked(sectionOf(home.body, "Open blockers"), "/items"), [ids.items[0]]);
@@ -804,7 +815,7 @@ describe("F2 daily operations integration", () => {
       assert.ok(!high.includes(`href="/tasks/${ids.tasks[2]}"`), "a waiting task is not actionable");
       assert.ok(!high.includes(`href="/tasks/${ids.done}"`), "a done task is not actionable");
       assert.ok(!high.includes(`href="/tasks/${ids.tasks[5]}"`), "a normal-priority task is never high-priority");
-      assert.ok(high.includes('<span class="badge">high</span>'));
+      assert.ok(high.includes('<span class="priority">High priority</span>'));
       // Waiting tasks: the engagement-scoped waiting task.
       assert.deepEqual(idsLinked(sectionOf(home.body, "Waiting tasks"), "/tasks"), [ids.tasks[2]]);
       // Unfinished engagements: active and planned, ordered by client name,
@@ -814,10 +825,13 @@ describe("F2 daily operations integration", () => {
       assert.ok(engagementsSection.includes(`href="/clients/${ids.betaClient}"`));
       // Recent activity lists current records, newest first: the last creates.
       const activity = sectionOf(home.body, "Recent activity");
-      assert.ok(activity.includes('<span class="action">create</span>'));
-      // The newest row is the last create, stamped by the journal clock.
-      const latest = /<span class="detail">([^<]+)<\/span>/.exec(activity)?.[1];
-      assert.equal(latest, escapeHtml(instant(journalOf(app.store.snapshot()).length).toISOString()));
+      assert.ok(activity.includes('<span class="action">Created</span>'));
+      // The newest row is the last create, stamped by the journal clock: the
+      // exact instant stays in the machine attribute and the visible text is
+      // the readable UTC day and minute.
+      const latest = /<time datetime="([^"]+)">([^<]+)<\/time>/.exec(activity);
+      assert.equal(latest?.[1], escapeHtml(instant(journalOf(app.store.snapshot()).length).toISOString()));
+      assert.match(latest?.[2] ?? "", /^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC$/);
       // Every dated due-soon task, high or not, is listed; the priority section
       // holds exactly the high ones, so a non-high task is never there.
       assert.deepEqual(
@@ -827,7 +841,7 @@ describe("F2 daily operations integration", () => {
       // The completed engagement is never an unfinished engagement, though its
       // create is recent activity like any other.
       assert.ok(!engagementsSection.includes(`href="/engagements/${created.completedEngagement}"`));
-      const newestCreate = activity.slice(activity.indexOf('<li class="card">'), activity.indexOf("</li>"));
+      const newestCreate = activity.slice(activity.indexOf('<li class="row">'), activity.indexOf("</li>"));
 
       // -- Reads change nothing: read every scope, then compare the store. --
       // Every page of the workspace, including those linked from the pages
@@ -933,10 +947,10 @@ describe("F2 daily operations integration", () => {
         // Every visible task of the scope is in exactly one column.
         const cards = new Map<string, string>();
         const groupStatus: Record<string, string> = {
-          "Actionable: open": "open",
-          "Actionable: in progress": "in_progress",
-          "Waiting: waiting": "waiting",
-          "Completed: done": "done",
+          "Actionable — Open": "open",
+          "Actionable — In progress": "in_progress",
+          "Waiting": "waiting",
+          "Completed — Done": "done",
         };
         for (const title of Object.keys(groupStatus)) {
           const column = columnOf(board, title);
@@ -1021,7 +1035,10 @@ describe("F2 daily operations integration", () => {
       const onHoldHome = await readPage(base, app.store, "/");
       const onHoldSection = sectionOf(onHoldHome.body, "Engagements in progress");
       assert.deepEqual(idsLinked(onHoldSection, "/engagements"), [ids.betaEngagement, ids.alphaEngagement]);
-      assert.ok(onHoldSection.includes('<span class="badge">on_hold</span>'));
+      assert.ok(
+        onHoldSection.includes('<span class="badge badge-warning" data-tone="warning">On hold</span>'),
+        "the engagement reads its status as a human badge",
+      );
       assert.ok(!onHoldSection.includes(`href="/engagements/${ids.completedEngagement}"`));
       const onHoldEvent = journalOf(onHoldState)[journalOf(onHoldState).length - 1];
       assert.deepEqual(
@@ -1032,7 +1049,7 @@ describe("F2 daily operations integration", () => {
       // -- A high-priority actionable task to waiting, then to done. --------
       const beforeMove = app.store.snapshot();
       const allBoard = await readPage(base, app.store, "/kanban");
-      const card = boardCards(columnOf(allBoard.body, "Actionable: open")).get(ids.high);
+      const card = boardCards(columnOf(allBoard.body, "Actionable — Open")).get(ids.high);
       assert.ok(card !== undefined, "the high task is actionable on all work");
       const moveForm = parseForm(card, `/tasks/${ids.high}/move`);
       // The rendered select offers every status the milestone uses, on the
@@ -1076,20 +1093,21 @@ describe("F2 daily operations integration", () => {
       const afterWaitingHome = await readPage(base, app.store, "/");
       assert.ok(!sectionOf(afterWaitingHome.body, "High-priority tasks").includes(`href="/tasks/${ids.high}"`));
       assert.ok(sectionOf(afterWaitingHome.body, "Overdue tasks").includes(`href="/tasks/${ids.high}"`));
-      assert.ok(sectionOf(afterWaitingHome.body, "Overdue tasks").includes(escapeHtml(`${day(-1)} to ${day(-1)}`)));
+      assert.ok(sectionOf(afterWaitingHome.body, "Overdue tasks").includes(`<time datetime="${escapeHtml(day(-1))}">`));
+      assert.ok(sectionOf(afterWaitingHome.body, "Overdue tasks").includes(escapeHtml(readableDate(day(-1)))));
       const waitingSection = sectionOf(afterWaitingHome.body, "Waiting tasks");
       assert.deepEqual(idsLinked(waitingSection, "/tasks"), [ids.high, ids.tasks[2]]);
       // Recent activity now shows the movement as its newest action, linking
       // the task's current record.
       const activityAfter = sectionOf(afterWaitingHome.body, "Recent activity");
-      const newest = activityAfter.slice(activityAfter.indexOf('<li class="card">'), activityAfter.indexOf("</li>"));
-      assert.ok(newest.includes('<span class="action">edit</span>'));
+      const newest = activityAfter.slice(activityAfter.indexOf('<li class="row">'), activityAfter.indexOf("</li>"));
+      assert.ok(newest.includes('<span class="action">Edited</span>'));
       assert.ok(newest.includes(`href="/tasks/${ids.high}"`));
       assert.ok(newest.includes(escapeHtml(instant(journalOf(afterWaiting).length).toISOString())));
       // The board shows it in the waiting column.
       const waitingBoard = await readPage(base, app.store, "/kanban");
-      assert.ok(boardCards(columnOf(waitingBoard.body, "Waiting: waiting")).has(ids.high));
-      assert.ok(!boardCards(columnOf(waitingBoard.body, "Actionable: open")).has(ids.high));
+      assert.ok(boardCards(columnOf(waitingBoard.body, "Waiting")).has(ids.high));
+      assert.ok(!boardCards(columnOf(waitingBoard.body, "Actionable — Open")).has(ids.high));
 
       // A movement that the scope check refuses leaves the records and the
       // journal untouched. The stale card's form asserts the task's identity,
@@ -1124,7 +1142,7 @@ describe("F2 daily operations integration", () => {
 
       // -- Then to done, from the freshly rendered waiting card. -------------
       const doneForm = parseForm(
-        boardCards(columnOf(waitingBoard.body, "Waiting: waiting")).get(ids.high)!,
+        boardCards(columnOf(waitingBoard.body, "Waiting")).get(ids.high)!,
         `/tasks/${ids.high}/move`,
       );
       assert.equal(doneForm.controls.get("status"), "waiting", "the waiting card starts on waiting");

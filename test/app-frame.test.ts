@@ -488,7 +488,11 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       const board = await send(server.origin, { path: `/clients/${s.clients[1].id}/kanban` });
       assert.equal(board.status, 200);
       assertHtmlResponse(board, "the move form's board");
-      const rendered = /<form class="move-form" method="post" action="([^"]*)">([\s\S]*?)<\/form>/.exec(board.body);
+      // The matcher reads the form's protected `class`, `method` and `action` in
+      // their exact order, then allows the owner-approved `aria-labelledby` that
+      // names the form by its own task label; the submission and recovery checks
+      // below are unchanged.
+      const rendered = /<form class="move-form" method="post" action="([^"]*)"(?: aria-labelledby="[^"]*")?>([\s\S]*?)<\/form>/.exec(board.body);
       assert.ok(rendered !== null, "the board renders a move form");
       const moveForm: Record<string, string> = {};
       for (const [, name, value] of rendered[2].matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)">/g)) {
