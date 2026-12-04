@@ -1443,9 +1443,9 @@ describe("meeting pages: client overview", () => {
       assert.match(emptyPage.body, /No engagements yet\./);
       assert.match(emptyPage.body, /No current tasks\./);
       assert.match(emptyPage.body, /No decisions recorded yet\./);
-      // A client with no engagement is told to choose or create one before it
-      // can add work, and the engagement's own page is the only next step.
-      assert.match(emptyPage.body, /choose an engagement/i);
+      // A client with no engagement is told to create one before it can add
+      // work, and the client's own new-engagement form is the next step.
+      assert.match(emptyPage.body, /Add an engagement before adding projects\./);
       assert.ok(!emptyPage.body.includes("/engagements//"));
       assert.match(emptyPage.body, /No open follow-ups\./);
       assert.match(emptyPage.body, /No open commitments\./);
