@@ -113,7 +113,7 @@ function renderGroup(
   // One leading Add task link, before either the rows or the empty sentence:
   // the task chooser is global, because a filter can name an unknown client
   // and the chooser then offers every active client's engagements.
-  const add = `<p class="group-add"><a class="action-secondary" href="${escapeHtml(createStartHref("task"))}">Add task</a></p>`;
+  const add = `<p><a class="action-secondary" href="${escapeHtml(createStartHref("task"))}">Add task</a></p>`;
   if (tasks.length === 0) {
     return `<section class="due-group">${heading}${add}<p>${escapeHtml(empty)}</p></section>`;
   }

@@ -123,13 +123,6 @@ export const UI_STYLE = [
   ".due-row{border-top:1px solid var(--border);padding:var(--space-2) var(--space-0);min-width:0;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}",
   ".due-row>*{min-width:0;overflow-wrap:anywhere}",
   ".group-heading h2{margin-bottom:var(--space-1)}",
-  // A list's leading Add action: one outlined link above its rows or its empty
-  // copy, with the per-client engagement choices wrapping in one row.
-  ".section-add{margin:var(--space-2) var(--space-0)}",
-  ".section-add a,.group-add a,.column-add a{display:inline-block;padding:var(--space-1) var(--space-3);min-height:44px;border-radius:4px}",
-  ".section-add-list{list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);margin:var(--space-1) var(--space-0) var(--space-2);padding:var(--space-0)}",
-  ".section-add-list li{max-width:none;overflow-wrap:anywhere}",
-  ".group-add{margin:var(--space-1) var(--space-0) var(--space-2)}",
   ".field{display:flex;flex-wrap:wrap;gap:0 var(--space-2);min-width:0}",
   ".field-label{font-weight:var(--weight-semibold);color:var(--muted)}",
   ".field-value{min-width:0;overflow-wrap:anywhere}",

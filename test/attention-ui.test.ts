@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { escapeHtml } from "../src/html.ts";
-import { openStore, type Snapshot, type Store } from "../src/store.ts";
+import { openStore, type Store } from "../src/store.ts";
 import { appRoutes, startServer } from "../src/server.ts";
 import { registerRoutes } from "../src/index.ts";
 import { readableDate } from "../src/ui-values.ts";
@@ -341,13 +341,13 @@ describe("attention surfaces: Home and Due at 2028-02-28", () => {
       ];
       for (const [title, href] of sections) {
         const section = sectionOf(home, title);
-        const adds = [...section.matchAll(/<p class="section-add"><a class="action-secondary" href="([^"]*)">([^<]*)<\/a><\/p>/g)];
+        const adds = [...section.matchAll(/<p><a class="action-secondary" href="([^"]*)">([^<]*)<\/a>/g)];
         assert.equal(adds.length, 1, `${title} carries exactly one leading Add link`);
         assert.equal(unescapeHtml(adds[0][1]), href, `${title} leads to ${href}`);
         const label = unescapeHtml(adds[0][2]);
         assert.equal(label, href === "/new/task" ? "Add task" : "Add work item", title);
         // It comes before the rows or the empty copy.
-        assert.ok(section.indexOf('class="section-add"') < section.search(/<ul class="rows">|<p>No /), title);
+        assert.ok(section.indexOf('class="action-secondary"') < section.search(/<ul class="rows">|<p>No /), title);
       }
       for (const href of ["/new/task", "/new/work-item"]) {
         const reply = await send(app.origin, { path: href });
@@ -356,7 +356,7 @@ describe("attention surfaces: Home and Due at 2028-02-28", () => {
       // An empty Home list keeps its Add link and its empty sentence.
       const empties = mainOf((await send(app.origin, { path: "/" })).body);
       const questions = sectionOf(empties, "Open questions");
-      assert.match(questions, /<p class="section-add"><a class="action-secondary" href="\/new\/work-item">Add work item<\/a><\/p>/);
+      assert.match(questions, /<p><a class="action-secondary" href="\/new\/work-item">Add work item<\/a>/);
       assert.ok(questions.includes("Nothing needs attention here."));
     } finally {
       await app.close();
@@ -382,7 +382,6 @@ describe("attention surfaces: Home and Due at 2028-02-28", () => {
         assert.equal(reply.status, 200, `${href} is a working creation form`);
       }
       // With no active client the section offers the client prerequisite.
-      const bare = { ...store.snapshot(), clients: [], engagements: [], projects: [], tasks: [], items: [] } as Snapshot;
       const emptyDir = tempDir();
       const emptyStore = await openStore(emptyDir);
       const emptyApp = await running(emptyStore);
@@ -395,7 +394,6 @@ describe("attention surfaces: Home and Due at 2028-02-28", () => {
         await emptyApp.close();
         await emptyStore.close();
       }
-      void bare;
     } finally {
       await app.close();
       await store.close();
@@ -545,12 +543,12 @@ describe("attention surfaces: the boards", () => {
         const headings = [...board.matchAll(/<h2>([^<]*)<\/h2>/g)].map((match) => unescapeHtml(match[1]));
         assert.deepEqual(
           headings,
-          ["Actionable — Open", "Actionable — In progress", "Waiting", "Done"],
+          ["Actionable — Open", "Actionable — In progress", "Waiting", "Completed — Done"],
           `${path} keeps the four groups in order`,
         );
         for (const heading of headings) {
           const column = sectionOf(board, heading);
-          const adds = [...column.matchAll(/<p class="column-add"><a class="action-secondary" href="([^"]*)">([^<]*)<\/a><\/p>/g)];
+          const adds = [...column.matchAll(/<p class="column-add"><a class="action-secondary" href="([^"]*)">([^<]*)<\/a>/g)];
           assert.equal(adds.length, 1, `${path} ${heading} carries exactly one Add task link`);
           assert.equal(unescapeHtml(adds[0][1]), href, `${path} ${heading} leads to its own scoped form`);
           assert.equal(unescapeHtml(adds[0][2]), "Add task");
@@ -585,12 +583,26 @@ describe("attention surfaces: the boards", () => {
     try {
       const reply = await send(app.origin, { path: `/projects/${f.project}/kanban` });
       const body = mainOf(reply.body);
-      const forms = [...body.matchAll(/<form class="move-form" method="post" action="([^"]*)">[\s\S]*?<\/form>/g)];
+      const forms = [...body.matchAll(/<form class="move-form"[^>]*action="([^"]*)">[\s\S]*?<\/form>/g)];
       assert.equal(forms.length, 1, "one form for the project board's one row");
       const rendered = forms.find((match) => unescapeHtml(match[1]) === `/tasks/${f.overdue}/move`);
       assert.ok(rendered !== undefined, "the row's form posts to its own move endpoint");
       const html = rendered[0];
-      assert.match(html, new RegExp(`<label for="field-status-${f.overdue}">Move Blocked &quot;now&quot; &lt;open&gt; to<\\/label>`));
+      // The form names itself through its own task-specific label, and the
+      // label it points at is the one the select is labelled by.
+      assert.match(
+        html,
+        new RegExp(`<form class="move-form" aria-labelledby="move-label-${f.overdue}" method="post"`),
+      );
+      assert.match(
+        html,
+        new RegExp(
+          `<label id="move-label-${f.overdue}" for="field-status-${f.overdue}">Move Blocked &quot;now&quot; &lt;open&gt; to<\\/label>`,
+        ),
+      );
+      const labelledBy = /aria-labelledby="([^"]*)"/.exec(html)?.[1];
+      assert.ok(labelledBy !== undefined, "the form carries its accessible name");
+      assert.match(html, new RegExp(`<label id="${labelledBy}" for="field-status-${f.overdue}">`));
       assert.match(html, new RegExp(`<select id="field-status-${f.overdue}" name="status">`));
       assert.match(html, /<option value="in_progress" selected>In progress<\/option>/);
       const options = [...html.matchAll(/<option value="([^"]*)"[^>]*>([^<]*)<\/option>/g)].map((m) => [m[1], unescapeHtml(m[2])]);
@@ -664,9 +676,14 @@ describe("attention surfaces: the boards", () => {
       assert.ok(!body.includes(`href="/tasks/${task.id}"`), "the archived board hides its task");
       // Every column's Add entry leads to the client's own page, where
       // restoration lives, because the filtered chooser answers 404 until then.
-      for (const heading of ["Actionable — Open", "Actionable — In progress", "Waiting", "Done"]) {
+      for (const heading of ["Actionable — Open", "Actionable — In progress", "Waiting", "Completed — Done"]) {
         const column = sectionOf(body, heading);
-        assert.match(column, new RegExp(`<a class="action-secondary" href="/clients/${client.id}">Restore this client to add a task</a>`));
+        assert.match(
+          column,
+          new RegExp(
+            `<p class="column-add"><a class="action-secondary" href="/clients/${client.id}">Add task</a> <span class="note">Restore this client first; the Add task link leads to its record\\.</span></p>`,
+          ),
+        );
       }
       const restore = await send(app.origin, { path: `/clients/${client.id}` });
       assert.equal(restore.status, 200);

@@ -137,21 +137,16 @@ export function routeForKanbanPattern(
 // ---------------------------------------------------------------------------
 
 /**
- * The human status wording of each board group, spelled as people write it.
- * The two actionable columns carry their own status, so the heading says which
- * one is which and the single waiting column says its status once.
+ * The heading of each column: its kind, with an em dash for the two actionable
+ * ones (so the two are distinguishable) and the completed column naming its
+ * own status once. The status wording comes from the shared `enumLabel`, so a
+ * board heading and a select option can never spell a status differently.
  */
-const GROUP_STATUS_TEXT: Readonly<Record<KanbanGroupKind, string>> = Object.freeze({
-  open: "Open",
-  in_progress: "In progress",
-  waiting: "Waiting",
-  done: "Done",
-});
-
-/** The heading of each column: its kind, with an em dash for the two actionable ones. */
 function groupHeading(kind: KanbanGroupKind): string {
-  const status = GROUP_STATUS_TEXT[kind];
-  return kind === "open" || kind === "in_progress" ? `Actionable — ${status}` : status;
+  const status = enumLabel(kind);
+  if (kind === "open" || kind === "in_progress") return `Actionable \u2014 ${status}`;
+  if (kind === "done") return `Completed \u2014 ${status}`;
+  return status;
 }
 
 /** The one-line explanation of which tasks belong in an empty column. */
@@ -254,33 +249,30 @@ function findScopeName<T extends { readonly id: string; readonly name: string }>
 }
 
 /**
- * The Add destination of one board column: the whole board and an engagement or
- * project scope reach the family's own scoped creation form, while a client
- * scope reaches the client-filtered chooser. An archived engagement or project
- * scope keeps its own direct scoped form. A client scope whose client is
- * archived has no client-filtered chooser (it answers 404 until restoration),
- * so its Add entry leads to that client's own page, where restoration lives.
+ * The Add destination of one board column, derived once from the board's
+ * validated scope through `createStartHref`. The one exception is a client
+ * board whose client is archived: the client-filtered chooser answers 404 until
+ * restoration and there is no direct client task form, so the entry leads to
+ * that client's own page, where the `Restore` control lives.
  */
 function addHrefFor(snapshot: Snapshot, board: KanbanBoard): string {
   const scope = board.scope;
-  if (scope.kind === "all") return createStartHref("task");
-  const id = encodeURIComponent(scope.id);
-  if (scope.kind === "engagement") return `/engagements/${id}/tasks/new`;
-  if (scope.kind === "project") return `/projects/${id}/tasks/new`;
-  const client = snapshot.clients.find((candidate) => candidate.id === scope.id);
-  if (client !== undefined && isEffectivelyArchived(snapshot, client)) {
-    return `/clients/${id}`;
+  if (scope.kind === "client") {
+    const record = scopeRecord(snapshot, board);
+    if (record === undefined || isEffectivelyArchived(snapshot, record)) {
+      return `/clients/${encodeURIComponent(scope.id)}`;
+    }
   }
-  return createStartHref("task", { kind: "client", id: scope.id });
+  return createStartHref("task", scope.kind === "all" ? undefined : scope);
 }
 
-/** The sentence accompanying a client board's Add entry when it leads to the record. */
+/** The restoration sentence shown beside an archived client board's Add task. */
 function addGuidance(snapshot: Snapshot, board: KanbanBoard): string {
   const scope = board.scope;
-  if (scope.kind !== "client") return "Add task";
-  const client = snapshot.clients.find((candidate) => candidate.id === scope.id);
-  if (client === undefined || !isEffectivelyArchived(snapshot, client)) return "Add task";
-  return "Restore this client to add a task";
+  if (scope.kind !== "client") return "";
+  const record = scopeRecord(snapshot, board);
+  if (record === undefined || !isEffectivelyArchived(snapshot, record)) return "";
+  return "Restore this client first; the Add task link leads to its record.";
 }
 
 /** A stored calendar day as a semantic `time`, both parts escaped. */
@@ -363,25 +355,25 @@ function moveForm(
   const hidden = (name: string, value: string): string =>
     `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`;
   const id = `field-status-${escapeHtml(task.id)}`;
+  const labelId = `move-label-${escapeHtml(task.id)}`;
   const options = moveStatusOptions()
     .map((option) => {
       const selected = option.value === status ? " selected" : "";
       return `<option value="${escapeHtml(option.value)}"${selected}>${escapeHtml(option.label)}</option>`;
     })
     .join("");
-  // The form's open tag stays exactly `class="move-form" method="post"
-  // action="..."`, the shape the protected frame assertion pins, so the
-  // task-specific accessible name is carried by the select's own label (which
-  // names the task, its column's status and the control) and by the submit
-  // button's wording; the select id is unique per task.
-  return `<form class="move-form" method="post" action="${escapeHtml(`/tasks/${encodeURIComponent(task.id)}/move`)}">${
+  // The form names itself through its own task-specific label: the label names
+  // the task and its control, and `aria-labelledby` points the form at that
+  // same label, so a reader of the form and of the select hears one name. The
+  // label and select ids are unique per task.
+  return `<form class="move-form" aria-labelledby="${labelId}" method="post" action="${escapeHtml(`/tasks/${encodeURIComponent(task.id)}/move`)}">${
     hidden("scopeKind", scope.kind) +
     hidden("scopeId", scope.kind === "all" ? "" : scope.id) +
     hidden("id", task.id) +
     hidden("clientId", task.clientId) +
     hidden("engagementId", task.engagementId) +
     hidden("projectId", task.projectId ?? "")
-  }<label for="${id}">Move ${escapeHtml(task.title)} to</label><select id="${id}" name="status">${options}</select><button type="submit">Move task</button></form>`;
+  }<label id="${labelId}" for="${id}">Move ${escapeHtml(task.title)} to</label><select id="${id}" name="status">${options}</select><button type="submit">Move task</button></form>`;
 }
 
 /** The markup of one board column: its heading, its Add entry, its empty state and cards. */
@@ -396,7 +388,10 @@ function column(
   },
 ): string {
   const heading = `<h2>${escapeHtml(groupHeading(group.kind))}</h2>`;
-  const add = `<p class="column-add"><a class="action-secondary" href="${escapeHtml(addHrefFor(snapshot, board))}">${escapeHtml(addGuidance(snapshot, board))}</a></p>`;
+  const guidance = addGuidance(snapshot, board);
+  const add = `<p class="column-add"><a class="action-secondary" href="${escapeHtml(addHrefFor(snapshot, board))}">Add task</a>${
+    guidance === "" ? "" : ` <span class="note">${escapeHtml(guidance)}</span>`
+  }</p>`;
   if (group.tasks.length === 0) {
     return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${add}<p class="empty-state">${escapeHtml(GROUP_EMPTY[group.kind])}</p></section>`;
   }
@@ -466,12 +461,16 @@ export const BOARD_STYLE = [
   ".board-column{min-width:0;border:1px solid var(--border);border-radius:6px;padding:var(--space-2);background:var(--surface-muted);overflow-wrap:anywhere}",
   ".board-column h2{font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-1) var(--space-0) var(--space-2)}",
   ".board-column .card-list{display:block;list-style:none;margin:var(--space-0);padding:var(--space-0)}",
-  ".board-card{list-style:none;margin:var(--space-0) var(--space-0) var(--space-3);padding:var(--space-2);border:1px solid var(--border);border-radius:4px;background:var(--surface);overflow-wrap:anywhere}",
+  ".board-card{list-style:none;margin:var(--space-0) var(--space-0) var(--space-2);padding:var(--space-2);border:1px solid var(--border);border-radius:4px;background:var(--surface);overflow-wrap:anywhere}",
   ".board-card p,.board-card dd,.board-card dt{max-width:none}",
-  ".board-card .card-title{font-weight:var(--weight-semibold)}",
-  ".board-card .card-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-0) var(--space-2);margin:var(--space-1) var(--space-0)}",
-  ".board-card .card-fields dt{font-weight:var(--weight-semibold);color:var(--muted)}",
-  ".board-card .card-fields dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".board-card .card-title{font-weight:var(--weight-semibold);margin:var(--space-0);overflow-wrap:break-word}",
+  // The card reads as one compact wrapping row: each label sits beside its own
+  // value and the next pair starts after a wider gap, so a label never drifts
+  // away from the value it names.
+  ".board-card .card-fields{display:flex;flex-wrap:wrap;gap:var(--space-0);margin:var(--space-1) var(--space-0) var(--space-0)}",
+  ".board-card .card-fields dt{flex:none;font-weight:var(--weight-semibold);color:var(--muted);margin-right:var(--space-1)}",
+  ".board-card .card-fields dt:not(:first-child){margin-left:var(--space-3)}",
+  ".board-card .card-fields dd{margin:var(--space-0) var(--space-0) var(--space-0);min-width:0;overflow-wrap:anywhere}",
   ".move-form{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-1)}",
   ".move-form label{margin-top:var(--space-0)}",
   ".move-form button{margin-top:var(--space-0);width:100%;min-height:44px}",
@@ -488,7 +487,7 @@ export const BOARD_STYLE = [
   // A column's own Add entry is a plain secondary link above its cards or its
   // empty sentence, so every column offers the same creation path.
   ".column-add{margin:var(--space-1) var(--space-0) var(--space-2)}",
-  ".column-add a{display:inline-block;padding:var(--space-1) var(--space-2);border-radius:4px}",
+  ".column-add a{display:inline-block;padding:var(--space-1) var(--space-2);border-radius:4px;min-height:44px}",
   ".scope-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-3);padding:var(--space-0)}",
   ".scope-nav li{margin:var(--space-1) var(--space-0);overflow-wrap:anywhere}",
   ".scope-nav a[aria-current=page]{font-weight:var(--weight-bold);color:var(--accent)}",
@@ -505,7 +504,7 @@ export const BOARD_STYLE = [
 function moveStatusOptions(): readonly { readonly value: string; readonly label: string }[] {
   return (["open", "in_progress", "waiting", "done"] as const).map((status) => ({
     value: status,
-    label: GROUP_STATUS_TEXT[status],
+    label: enumLabel(status),
   }));
 }
 

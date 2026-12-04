@@ -950,7 +950,7 @@ describe("F2 daily operations integration", () => {
           "Actionable — Open": "open",
           "Actionable — In progress": "in_progress",
           "Waiting": "waiting",
-          "Done": "done",
+          "Completed — Done": "done",
         };
         for (const title of Object.keys(groupStatus)) {
           const column = columnOf(board, title);

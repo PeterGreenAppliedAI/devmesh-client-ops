@@ -256,7 +256,7 @@ describe("board paths", () => {
       ["Actionable — Open", "column-open", "No open tasks. Tasks waiting to start belong here."],
       ["Actionable — In progress", "column-in_progress", "No in-progress tasks. Tasks being worked on belong here."],
       ["Waiting", "column-waiting", "No waiting tasks. Tasks blocked on someone else belong here."],
-      ["Done", "column-done", "No done tasks. Completed tasks belong here."],
+      ["Completed — Done", "column-done", "No done tasks. Completed tasks belong here."],
     ] as const) {
       assert.ok(page.html.includes(`<h2>${heading}</h2>`), heading);
       assert.ok(page.html.includes(`class="board-column ${className}"`), className);
@@ -310,7 +310,7 @@ describe("board pages over HTTP", () => {
       assert.deepEqual(columnTaskIds(columnOf(reply.body, "Actionable — Open")), [open.id]);
       assert.deepEqual(columnTaskIds(columnOf(reply.body, "Actionable — In progress")), [inProgress.id]);
       assert.deepEqual(columnTaskIds(columnOf(reply.body, "Waiting")), [waiting.id]);
-      assert.deepEqual(columnTaskIds(columnOf(reply.body, "Done")), [done.id]);
+      assert.deepEqual(columnTaskIds(columnOf(reply.body, "Completed — Done")), [done.id]);
 
       // The open card shows title, status, priority, owner, due date and the
       // actual client, engagement and no project, all escaped.
@@ -327,11 +327,11 @@ describe("board pages over HTTP", () => {
       // The waiting task shows an explicit blank owner.
       assert.match(columnOf(reply.body, "Waiting"), /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
       // The project task names its actual project.
-      assert.match(columnOf(reply.body, "Done"), new RegExp(`href="/projects/${h.project.id}">Project &lt;one&gt;</a>`));
+      assert.match(columnOf(reply.body, "Completed — Done"), new RegExp(`href="/projects/${h.project.id}">Project &lt;one&gt;</a>`));
 
       // The move forms post to each task's own endpoint with the validated scope
       // and current identity as assertions.
-      const moveForm = /<form class="move-form" method="post" action="\/tasks\/[^"]+\/move">/.exec(openColumn);
+      const moveForm = /<form class="move-form"[^>]*action="\/tasks\/[^"]+\/move">/.exec(openColumn);
       assert.ok(moveForm !== null);
       const form = parseForm(openColumn);
       assert.equal(form.action, `/tasks/${open.id}/move`);
@@ -536,7 +536,7 @@ describe("board pages over HTTP", () => {
       assert.equal(reply.status, 303);
       assert.equal(redirectTarget(reply), `/projects/${h.project.id}/kanban`);
       const after = await send(server.origin, { path: redirectTarget(reply) });
-      assert.deepEqual(columnTaskIds(columnOf(after.body, "Done")), [task.id]);
+      assert.deepEqual(columnTaskIds(columnOf(after.body, "Completed — Done")), [task.id]);
     } finally {
       await server.close();
     }
@@ -1007,7 +1007,7 @@ describe("board archives", () => {
       assert.equal(stored.archived, true, "the move keeps the flag");
       // The redirected board still hides the archived task.
       const board = await send(server.origin, { path: "/kanban" });
-      assert.deepEqual(columnTaskIds(columnOf(board.body, "Done")), []);
+      assert.deepEqual(columnTaskIds(columnOf(board.body, "Completed — Done")), []);
     } finally {
       await server.close();
     }

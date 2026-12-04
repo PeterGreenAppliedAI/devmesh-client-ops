@@ -74,8 +74,6 @@ export interface DashboardRow {
   readonly action?: string;
   /** For a recent-activity row, the record family of its current target. */
   readonly targetKind?: ActivityTargetKind;
-  /** The task or work item's stored owner, shown as the actual owner. */
-  readonly owner?: string;
 }
 
 /** One section: its kind, title, rows (in display order) and range text. */
@@ -345,7 +343,6 @@ export function selectDashboard(
       engagementName: names.engagementName,
       detail: task.dueDate ?? "",
       badges: [task.status, task.priority],
-      owner: task.owner,
     };
     return project === null ? row : { ...row, ...project };
   };
@@ -365,7 +362,6 @@ export function selectDashboard(
       engagementName: names.engagementName,
       detail: item.kind,
       badges: [item.kind, item.state],
-      owner: "",
     };
     return project === null ? row : { ...row, ...project };
   };
@@ -614,37 +610,15 @@ function actionLabel(action: string): string {
   return ACTION_LABELS[action] ?? action;
 }
 
-const ACTIVITY_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
-const ACTIVITY_MONTHS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-] as const;
-
 /**
- * One canonical UTC instant as the calendar day and hour people read: the
- * stored components are read directly, through UTC arithmetic for the weekday,
- * so no local time zone can shift either the day or the hour. The result is
+ * One canonical UTC instant as the calendar day and hour people read, built
+ * from the shared `readableDate` on the stored calendar day plus the stored UTC
+ * hour and minute, so the day's weekday and month wording is never duplicated
+ * and no local time zone can shift either part. The result is
  * `Ddd D Mon YYYY, HH:mm UTC`, never a locale-formatted string.
  */
 function activityTime(instant: string): string {
-  const year = Number(instant.slice(0, 4));
-  const month = Number(instant.slice(5, 7));
-  const date = Number(instant.slice(8, 10));
-  const at = new Date(0);
-  at.setUTCFullYear(year, month - 1, date);
-  const hours = instant.slice(11, 13);
-  const minutes = instant.slice(14, 16);
-  return `${ACTIVITY_WEEKDAYS[at.getUTCDay()]} ${date} ${ACTIVITY_MONTHS[month - 1]} ${instant.slice(0, 4)}, ${hours}:${minutes} UTC`;
+  return `${readableDate(instant.slice(0, 10))}, ${instant.slice(11, 13)}:${instant.slice(14, 16)} UTC`;
 }
 
 /** One stored calendar day as a semantic `time`, both parts escaped. */
@@ -667,7 +641,7 @@ function attentionBadge(row: DashboardRow, today: string): string {
 
 /** The engagement creation link one active client offers, in stored order. */
 function addClientEngagement(clientId: string, clientName: string): string {
-  return `<li>${link(`/clients/${encodeURIComponent(clientId)}/engagements/new`, `Add engagement for ${clientName}`)}</li>`;
+  return `<li class="row">${link(`/clients/${encodeURIComponent(clientId)}/engagements/new`, `Add engagement for ${clientName}`)}</li>`;
 }
 
 /** The leading Add action of one section, before its rows or its empty copy. */
@@ -679,14 +653,14 @@ function sectionAdd(
     ADDABLE_TASK_SECTIONS.has(section.kind) ? "task" : ADDABLE_ITEM_SECTIONS.has(section.kind) ? "work-item" : null;
   if (family !== null) {
     const label = family === "task" ? "Add task" : "Add work item";
-    return `<p class="section-add"><a class="action-secondary" href="${escapeHtml(createStartHref(family))}">${label}</a></p>`;
+    return `<p><a class="action-secondary" href="${escapeHtml(createStartHref(family))}">${label}</a></p>`;
   }
   if (section.kind !== "engagement") return "";
   const active = snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client));
   if (active.length === 0) {
-    return `<p class="section-add">${link("/clients/new", "Add client")} to start an engagement.</p>`;
+    return `<p>${link("/clients/new", "Add client")} to start an engagement.</p>`;
   }
-  return `<p class="section-add">Add an engagement for</p><ul class="section-add-list">${active
+  return `<p>Add an engagement for</p><ul class="rows">${active
     .map((client) => addClientEngagement(client.id, client.name))
     .join("")}</ul>`;
 }
@@ -748,7 +722,11 @@ function ancestry(row: DashboardRow): string {
  * owner and its linked ancestry. A task's due date is a semantic `time`; an
  * item's kind is plain text.
  */
-function renderRecordRow(row: DashboardRow, today: string): string {
+function renderRecordRow(
+  row: DashboardRow,
+  today: string,
+  ownerOf: (id: string) => string,
+): string {
   const status = row.kind === "task" ? row.badges[0] : row.badges[1];
   const other = row.kind === "task" ? enumLabel(row.badges[1] ?? "") : enumLabel(row.badges[0] ?? "");
   const attention = attentionBadge(row, today);
@@ -759,9 +737,7 @@ function renderRecordRow(row: DashboardRow, today: string): string {
         : `<span class="detail">due ${dayTime(row.detail)}</span>`
       : `<span class="detail">${escapeHtml(other)}</span>`;
   const owner =
-    row.kind === "task"
-      ? `<span class="owner">owner ${showValue(row.owner ?? "")}</span>`
-      : "";
+    row.kind === "task" ? `<span class="owner">owner ${showValue(ownerOf(row.id))}</span>` : "";
   return [
     `<li class="row">`,
     link(row.href, row.title),
@@ -809,14 +785,17 @@ function renderActivityRow(row: DashboardRow): string {
   ].join("");
 }
 
-function renderRow(row: DashboardRow, today: string): string {
+/** The actual owner of one task, read from the snapshot's own task records. */
+type OwnerLookup = (id: string) => string;
+
+function renderRow(row: DashboardRow, today: string, ownerOf: OwnerLookup): string {
   switch (row.kind) {
     case "engagement":
       return renderEngagementRow(row);
     case "activity":
       return renderActivityRow(row);
     default:
-      return renderRecordRow(row, today);
+      return renderRecordRow(row, today, ownerOf);
   }
 }
 
@@ -824,7 +803,12 @@ function renderRow(row: DashboardRow, today: string): string {
  * One section: its heading, its readable range, its leading Add action and
  * then either its compact rows or its empty sentence.
  */
-function renderSection(section: DashboardSection, snapshot: Snapshot, today: string): string {
+function renderSection(
+  section: DashboardSection,
+  snapshot: Snapshot,
+  today: string,
+  ownerOf: OwnerLookup,
+): string {
   const heading = `<h2>${escapeHtml(section.title)}</h2>`;
   const range =
     section.range === null
@@ -837,7 +821,7 @@ function renderSection(section: DashboardSection, snapshot: Snapshot, today: str
   if (section.rows.length === 0) {
     return `<section>${heading}${range}${add}<p>${escapeHtml(emptyMessage(section))}</p>${emptyNextStep(section)}</section>`;
   }
-  return `<section>${heading}${range}${add}<ul class="rows">${section.rows.map((row) => renderRow(row, today)).join("")}</ul></section>`;
+  return `<section>${heading}${range}${add}<ul class="rows">${section.rows.map((row) => renderRow(row, today, ownerOf)).join("")}</ul></section>`;
 }
 
 /**
@@ -859,10 +843,14 @@ export function renderDashboard(
       "/due",
       `${countOf("overdue")} overdue \u00b7 ${countOf("due_soon")} due this week`,
     )}</p>`;
+  // The task-owner lookup is built once per render from the snapshot, so a row
+  // shows the stored owner without the exported selector carrying a new field.
+  const owners = new Map(snapshot.tasks.map((task) => [task.id, task.owner]));
+  const ownerOf: OwnerLookup = (id) => owners.get(id) ?? "";
   const body = [
     `<p class="as-of">Attention across the workspace as of ${dayTime(dashboard.today)}.</p>`,
     summary,
-    ...dashboard.sections.map((section) => renderSection(section, snapshot, dashboard.today)),
+    ...dashboard.sections.map((section) => renderSection(section, snapshot, dashboard.today, ownerOf)),
   ].join("\n");
   return renderPage("Client operations", body);
 }
