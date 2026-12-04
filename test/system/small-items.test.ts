@@ -201,8 +201,8 @@ describe("small items: corrected form and retained journal", () => {
       values.dueDate = "2026-02-30";
       const reply = await post(origin, `/tasks/${TASK_ID}/edit`, values);
       assert.equal(reply.status, 400);
-      assert.match(alertText(reply.body), /Due date must be a real calendar date/);
-      assert.equal(inlineMessage(reply.body, "dueDate"), "Due date must be a real calendar date");
+      assert.match(alertText(reply.body), /Enter a valid date for due date/);
+      assert.equal(inlineMessage(reply.body, "dueDate"), "Enter a valid date for due date");
       assert.deepEqual(markedFields(reply.body), ["dueDate"]);
       assert.match(
         reply.body,
@@ -228,8 +228,8 @@ describe("small items: corrected form and retained journal", () => {
       createValues.status = "not-a-status";
       const createReply = await post(origin, `/engagements/${ENGAGEMENT_ID}/tasks/new`, createValues);
       assert.equal(createReply.status, 400);
-      assert.match(alertText(createReply.body), /Status must be one of/);
-      assert.match(inlineMessage(createReply.body, "status"), /^Status must be one of/);
+      assert.match(alertText(createReply.body), /Choose a valid status/);
+      assert.equal(inlineMessage(createReply.body, "status"), "Choose a valid status");
       const createCorrection = formValues(createReply.body);
       assert.equal(createCorrection.title, "New task");
       assert.equal(createCorrection.status, "not-a-status");
@@ -246,8 +246,8 @@ describe("small items: corrected form and retained journal", () => {
       itemValues.state = "closed-ish";
       const itemReply = await post(origin, `/engagements/${ENGAGEMENT_ID}/items/new`, itemValues);
       assert.equal(itemReply.status, 400);
-      assert.match(alertText(itemReply.body), /State must be one of/);
-      assert.match(inlineMessage(itemReply.body, "state"), /^State must be one of/);
+      assert.match(alertText(itemReply.body), /Choose a valid state/);
+      assert.equal(inlineMessage(itemReply.body, "state"), "Choose a valid state");
       const itemCorrection = formValues(itemReply.body);
       assert.equal(itemCorrection.title, "New item");
       assert.equal(itemCorrection.context, "");
@@ -260,8 +260,8 @@ describe("small items: corrected form and retained journal", () => {
         priority: "urgent",
       });
       assert.equal(partial.status, 400);
-      assert.match(alertText(partial.body), /Priority must be one of/);
-      assert.match(inlineMessage(partial.body, "priority"), /^Priority must be one of/);
+      assert.match(alertText(partial.body), /Choose a valid priority/);
+      assert.equal(inlineMessage(partial.body, "priority"), "Choose a valid priority");
       const partialCorrection = formValues(partial.body);
       assert.equal(partialCorrection.title, "Partial change");
       assert.equal(partialCorrection.priority, "urgent");

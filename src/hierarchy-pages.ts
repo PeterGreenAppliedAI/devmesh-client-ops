@@ -15,7 +15,10 @@ import {
   renderForm,
   renderFormError,
   renderPage,
+  recordPresentation,
   type FieldSpec,
+  type FormPresentation,
+  type RecordFormDefinition,
   type Page,
   type Redirect,
 } from "./html.ts";
@@ -269,36 +272,72 @@ const STATUS_OPTIONS: readonly { readonly value: string; readonly label: string 
 
 const CLIENT_FIELDS: readonly FieldSpec[] = [
   { name: "name", label: "Name", required: true },
-  { name: "background", label: "Background", type: "textarea" },
-  { name: "contacts", label: "Contacts", type: "textarea" },
-  { name: "stakeholders", label: "Stakeholders", type: "textarea" },
-  { name: "requirements", label: "Requirements", type: "textarea" },
-  { name: "objectives", label: "Objectives", type: "textarea" },
+  { name: "background", label: "Background", type: "textarea", optional: true },
+  { name: "contacts", label: "Contacts", type: "textarea", optional: true },
+  { name: "stakeholders", label: "Stakeholders", type: "textarea", optional: true },
+  { name: "requirements", label: "Requirements", type: "textarea", optional: true },
+  { name: "objectives", label: "Objectives", type: "textarea", optional: true },
 ];
 
 const ENGAGEMENT_FIELDS: readonly FieldSpec[] = [
   { name: "name", label: "Name", required: true },
-  { name: "objectives", label: "Objectives", type: "textarea" },
+  { name: "objectives", label: "Objectives", type: "textarea", optional: true },
   {
     name: "status",
     label: "Status",
     type: "select",
     options: STATUS_OPTIONS,
+    enumOptions: true,
     presentation: { badge: true },
   },
 ];
 
 const PROJECT_FIELDS: readonly FieldSpec[] = [
   { name: "name", label: "Name", required: true },
-  { name: "objectives", label: "Objectives", type: "textarea" },
+  { name: "objectives", label: "Objectives", type: "textarea", optional: true },
   {
     name: "status",
     label: "Status",
     type: "select",
     options: STATUS_OPTIONS,
+    enumOptions: true,
     presentation: { badge: true },
   },
 ];
+
+/**
+ * The presentation of each record form, defined once per family: the ordered
+ * groups its controls are shown under and the wording of its one filled button
+ * in each mode. A route supplies the presentation of the mode it renders, so a
+ * family's GET and its correction page share one definition. The groups name
+ * the controls the existing field definitions supply, so the profile views and
+ * the stored values are untouched; only the form's layout and wording change.
+ */
+const CLIENT_FORM: RecordFormDefinition = {
+  groups: [
+    { legend: "Client details", fields: ["name", "background", "requirements", "objectives"] },
+    { legend: "People", fields: ["contacts", "stakeholders"] },
+  ],
+  labels: { create: "Create client", save: "Save client" },
+};
+const ENGAGEMENT_FORM: RecordFormDefinition = {
+  groups: [{ legend: "Engagement details", fields: ["name", "objectives", "status"] }],
+  labels: { create: "Create engagement", save: "Save engagement" },
+};
+const PROJECT_FORM: RecordFormDefinition = {
+  groups: [{ legend: "Project details", fields: ["name", "objectives", "status"] }],
+  labels: { create: "Create project", save: "Save project" },
+};
+
+// The presentation each route renders: the family's groups with the wording of
+// the mode it shows. The GET and the correction page of one mode ask for the
+// same value, so they can never drift apart.
+const CLIENT_CREATE = recordPresentation(CLIENT_FORM, "create");
+const CLIENT_SAVE = recordPresentation(CLIENT_FORM, "save");
+const ENGAGEMENT_CREATE = recordPresentation(ENGAGEMENT_FORM, "create");
+const ENGAGEMENT_SAVE = recordPresentation(ENGAGEMENT_FORM, "save");
+const PROJECT_CREATE = recordPresentation(PROJECT_FORM, "create");
+const PROJECT_SAVE = recordPresentation(PROJECT_FORM, "save");
 
 // The page, form and list helpers now live in `work-pages.ts` so the work
 // pages and the hierarchy pages render with the same escaped helpers.
@@ -719,14 +758,14 @@ function renderHierarchyForm(
   action: string,
   fields: readonly FieldSpec[],
   values: Readonly<Record<string, string>>,
-  submitLabel: string,
+  presentation: FormPresentation,
   cancelHref: string,
   notice = "",
 ): Page {
   const body = [
     `<nav>${link("/", "Home")}${link(cancelHref, "Cancel")}</nav>`,
     notice,
-    renderForm({ action, fields, values, submitLabel }),
+    renderForm({ action, fields, values, presentation }),
   ].join("\n");
   return renderPage(title, body);
 }
@@ -759,8 +798,9 @@ function formFailure(
   values: Readonly<Record<string, string>>,
   fields: readonly FieldSpec[],
   action: string,
-  record?: object,
-  notice = "",
+  record: object | undefined,
+  notice: string,
+  presentation: FormPresentation,
 ): FormError | null {
   if (!(error instanceof ValidationError)) return null;
   const base = record === undefined ? {} : editFormValues(record);
@@ -777,7 +817,9 @@ function formFailure(
     }
   }
   const errors = fieldErrorsFor(error.message, filled, fields);
-  return new FormError(error.message, filled, errors, fields, action).withNotice(notice);
+  return new FormError(error.message, filled, errors, fields, action)
+    .withNotice(notice)
+    .withPresentation(presentation);
 }
 
 function text(form: Readonly<Record<string, string>>, name: string): string {
@@ -857,7 +899,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
       const client = await store.createClient(values as unknown as ClientCreate);
       return redirect(`/clients/${encodeURIComponent(client.id)}`);
     } catch (error) {
-      const failure = formFailure(error, values, CLIENT_FIELDS, "/clients/new");
+      const failure = formFailure(error, values, CLIENT_FIELDS, "/clients/new", undefined, "", CLIENT_CREATE);
       if (failure !== null) throw failure;
       throw error;
     }
@@ -886,6 +928,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
         action,
         client,
         archiveNoticeFor(snapshot(), client, "clients"),
+        CLIENT_SAVE,
       );
       if (failure !== null) throw failure;
       throw error;
@@ -913,6 +956,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
         "/engagements/new",
         undefined,
         archiveNoticeFor(snapshot(), client, "clients"),
+        ENGAGEMENT_CREATE,
       );
       if (failure !== null) throw failure;
       throw error;
@@ -938,6 +982,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
         action,
         engagement,
         archiveNoticeFor(snapshot(), engagement, "engagements"),
+        ENGAGEMENT_SAVE,
       );
       if (failure !== null) throw failure;
       throw error;
@@ -963,6 +1008,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
         "/projects/new",
         undefined,
         archiveNoticeFor(snapshot(), engagement, "engagements"),
+        PROJECT_CREATE,
       );
       if (failure !== null) throw failure;
       throw error;
@@ -988,6 +1034,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
         action,
         project,
         archiveNoticeFor(snapshot(), project, "projects"),
+        PROJECT_SAVE,
       );
       if (failure !== null) throw failure;
       throw error;
@@ -1002,7 +1049,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
       get: {
         method: "GET",
         render: () =>
-          renderHierarchyForm("New client", "/clients/new", CLIENT_FIELDS, createFormValues(CLIENT_FIELDS), "Create", "/clients"),
+          renderHierarchyForm("New client", "/clients/new", CLIENT_FIELDS, createFormValues(CLIENT_FIELDS), CLIENT_CREATE, "/clients"),
       },
       post: {
         method: "POST",
@@ -1036,7 +1083,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
             `/clients/${encodeURIComponent(client.id)}/edit`,
             fields,
             editFormValues({ ...client, id: client.id }),
-            "Save",
+            CLIENT_SAVE,
             `/clients/${encodeURIComponent(client.id)}`,
             archiveNotice(snap, client, { family: "clients" }),
           );
@@ -1068,7 +1115,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
             `/engagements/new`,
             fields,
             createFormValues(fields),
-            "Create",
+            ENGAGEMENT_CREATE,
             `/clients/${encodeURIComponent(client.id)}`,
             archiveNotice(snap, client, { family: "clients" }),
           );
@@ -1108,7 +1155,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
             `/engagements/${encodeURIComponent(engagement.id)}/edit`,
             fields,
             editFormValues({ ...engagement, id: engagement.id }),
-            "Save",
+            ENGAGEMENT_SAVE,
             `/engagements/${encodeURIComponent(engagement.id)}`,
             archiveNotice(snap, engagement, { family: "engagements" }),
           );
@@ -1138,7 +1185,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
             `/projects/new`,
             fields,
             createFormValues(fields),
-            "Create",
+            PROJECT_CREATE,
             `/engagements/${encodeURIComponent(engagement.id)}`,
             archiveNotice(snap, engagement, { family: "engagements" }),
           );
@@ -1178,7 +1225,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
             `/projects/${encodeURIComponent(project.id)}/edit`,
             fields,
             editFormValues({ ...project, id: project.id }),
-            "Save",
+            PROJECT_SAVE,
             `/projects/${encodeURIComponent(project.id)}`,
             archiveNotice(snap, project, { family: "projects" }),
           );

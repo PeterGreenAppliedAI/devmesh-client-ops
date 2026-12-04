@@ -547,12 +547,12 @@ describe("work pages: tasks", () => {
       assert.match(invalid.body, /<option value="active" selected>active \(not a valid choice\)<\/option>/);
       // Fail-fast validation names the first problem, the blank title, and that
       // visible control is marked invalid with its own message.
-      assert.match(invalid.body, /Title must be nonblank/);
+      assert.match(invalid.body, /<li>Title is required<\/li>/);
       assert.match(
         invalid.body,
         /<input type="text" id="field-title" name="title" value="   " required aria-invalid="true" aria-describedby="field-title-error">/,
       );
-      assert.match(invalid.body, /<p id="field-title-error">Title must be nonblank<\/p>/);
+      assert.match(invalid.body, /<p id="field-title-error">Title is required<\/p>/);
 
       // Correct the title and resubmit the rendered form; it redirects.
       form.controls.set("title", "Fixed");
@@ -584,21 +584,21 @@ describe("work pages: tasks", () => {
           { title: "T", status: "active", priority: "high", owner: "", dueDate: "", context: "", projectId: "" },
           "status",
           "select",
-          /Status must be one of/,
+          /Choose a valid status/,
         ],
         [
           `/engagements/${h.engagement.id}/tasks/new`,
           { title: "T", status: "open", priority: "high", owner: "", dueDate: "not-a-date", context: "", projectId: "" },
           "dueDate",
           "input",
-          /Due date must be a YYYY-MM-DD date/,
+          /Enter a valid date for due date/,
         ],
         [
           `/engagements/${h.engagement.id}/items/new`,
           { kind: "question", title: "I", context: "", state: "closed-ish", projectId: "" },
           "state",
           "select",
-          /State must be one of/,
+          /Choose a valid state/,
         ],
       ] as const) {
         const before = JSON.stringify(server.store.snapshot());
@@ -635,7 +635,9 @@ describe("work pages: tasks", () => {
       const createPage = await send(server.origin, { path: `/engagements/${h.engagement.id}/tasks/new` });
       const createForm = parseForm(createPage.body);
       assert.equal(createForm.controls.get("status"), "open");
-      assert.match(createPage.body, /<option value="waiting">waiting<\/option>/);
+      // The offered status is shown with its common human wording; the exact
+      // stored token stays the option's value.
+      assert.match(createPage.body, /<option value="waiting">Waiting<\/option>/);
       // A create form saves a submitted waiting status.
       createForm.controls.set("title", "Waits");
       createForm.controls.set("status", "waiting");
@@ -656,7 +658,7 @@ describe("work pages: tasks", () => {
       });
       const editPage = await send(server.origin, { path: `/tasks/${task.id}/edit` });
       assert.equal(editPage.status, 200);
-      assert.match(editPage.body, /<option value="waiting">waiting<\/option>/);
+      assert.match(editPage.body, /<option value="waiting">Waiting<\/option>/);
       const editForm = parseForm(editPage.body);
       editForm.controls.set("status", "waiting");
       const edited = await send(server.origin, {
@@ -1084,8 +1086,12 @@ describe("work pages: tasks", () => {
         assert.equal(reply.status, 400, path);
         assert.match(reply.body, /not the (parent engagement|client) of this/, path);
         assert.doesNotMatch(reply.body, /is not a project of this engagement/, path);
+        // Neither the raw validator wording nor a translated instruction about
+        // the untouched enum and date controls appears: the conflict wins.
         assert.doesNotMatch(reply.body, /must be one of/, path);
         assert.doesNotMatch(reply.body, /must be a YYYY-MM-DD date/, path);
+        assert.doesNotMatch(reply.body, /Choose a valid status/, path);
+        assert.doesNotMatch(reply.body, /Enter a valid date for due date/, path);
         // A quoted submitted value that reads like a field never marks it.
         assert.equal((reply.body.match(/aria-invalid="true"/g) ?? []).length, 0, path);
       }
@@ -1109,6 +1115,7 @@ describe("work pages: tasks", () => {
       assert.doesNotMatch(precedence.body, /not the parent engagement/);
       assert.doesNotMatch(precedence.body, /not the client of this engagement/);
       assert.doesNotMatch(precedence.body, /must be nonblank/);
+      assert.doesNotMatch(precedence.body, /Title is required/);
       assert.equal(JSON.stringify(server.store.snapshot()), editBefore);
     } finally {
       await server.close();
@@ -1345,7 +1352,7 @@ describe("work pages: tasks", () => {
       // project select: the control is marked invalid, its own message carries
       // the text and the summary carries the same text. The rejected project
       // stays selected for correction.
-      assert.match(invalidEdit.body, /role="alert"><p>No project with id &quot;project-99&quot;<\/p>/);
+      assert.match(invalidEdit.body, /role="alert"><ul><li>No project with id &quot;project-99&quot;<\/li><\/ul>/);
       assert.equal((invalidEdit.body.match(/aria-invalid="true"/g) ?? []).length, 1);
       const editInvalid = invalidControls(invalidEdit.body);
       assert.equal(editInvalid.length, 1);
@@ -1415,7 +1422,7 @@ describe("work pages: tasks", () => {
         form: { id: storedItem.id, projectId: "project-99" },
       });
       assert.equal(invalidItemEdit.status, 400);
-      assert.match(invalidItemEdit.body, /role="alert"><p>No project with id &quot;project-99&quot;<\/p>/);
+      assert.match(invalidItemEdit.body, /role="alert"><ul><li>No project with id &quot;project-99&quot;<\/li><\/ul>/);
       assert.equal((invalidItemEdit.body.match(/aria-invalid="true"/g) ?? []).length, 1);
       assert.equal(invalidControls(invalidItemEdit.body).length, 1);
       assert.equal(invalidControls(invalidItemEdit.body)[0].field, "projectId");
@@ -1596,7 +1603,7 @@ describe("work pages: tasks", () => {
       });
       assert.equal(invalid.status, 400);
       assert.doesNotMatch(invalid.body, /Not found/);
-      assert.match(invalid.body, /role="alert"><p>No project with id &quot;project-99&quot;<\/p>/);
+      assert.match(invalid.body, /role="alert"><ul><li>No project with id &quot;project-99&quot;<\/li><\/ul>/);
       assert.equal((invalid.body.match(/aria-invalid="true"/g) ?? []).length, 1);
       const marked = invalidControls(invalid.body);
       assert.equal(marked.length, 1);
@@ -1660,7 +1667,7 @@ describe("work pages: tasks", () => {
       });
       assert.equal(invalid.status, 400);
       assert.doesNotMatch(invalid.body, /Not found/);
-      assert.match(invalid.body, /role="alert"><p>No project with id &quot;project-99&quot;<\/p>/);
+      assert.match(invalid.body, /role="alert"><ul><li>No project with id &quot;project-99&quot;<\/li><\/ul>/);
       assert.equal((invalid.body.match(/aria-invalid="true"/g) ?? []).length, 1);
       const marked = invalidControls(invalid.body);
       assert.equal(marked.length, 1);
@@ -1731,7 +1738,7 @@ describe("work pages: tasks", () => {
         form: { id: task.id, title: "project-99", projectId: "project-99" },
       });
       assert.equal(collisionEdit.status, 400);
-      assert.match(collisionEdit.body, /role="alert"><p>No project with id &quot;project-99&quot;<\/p>/);
+      assert.match(collisionEdit.body, /role="alert"><ul><li>No project with id &quot;project-99&quot;<\/li><\/ul>/);
       assert.equal((collisionEdit.body.match(/aria-invalid="true"/g) ?? []).length, 1);
       const collisionMarked = invalidControls(collisionEdit.body);
       assert.equal(collisionMarked.length, 1);
@@ -1821,7 +1828,7 @@ describe("work pages: tasks", () => {
         });
         assert.equal(reply.status, 400, JSON.stringify(value));
         assert.doesNotMatch(reply.body, /Not found/);
-        assert.match(reply.body, /role="alert"><p>No project with id /, JSON.stringify(value));
+        assert.match(reply.body, /role="alert"><ul><li>No project with id /, JSON.stringify(value));
         assert.equal((reply.body.match(/aria-invalid="true"/g) ?? []).length, 1, JSON.stringify(value));
         const marked = invalidControls(reply.body);
         assert.equal(marked.length, 1, JSON.stringify(value));
@@ -1873,7 +1880,7 @@ describe("work pages: tasks", () => {
         });
         assert.equal(reply.status, 400, JSON.stringify(value));
         assert.doesNotMatch(reply.body, /Not found/);
-        assert.match(reply.body, /role="alert"><p>No project with id /, JSON.stringify(value));
+        assert.match(reply.body, /role="alert"><ul><li>No project with id /, JSON.stringify(value));
         assert.equal((reply.body.match(/aria-invalid="true"/g) ?? []).length, 1, JSON.stringify(value));
         const marked = invalidControls(reply.body);
         assert.equal(marked.length, 1, JSON.stringify(value));

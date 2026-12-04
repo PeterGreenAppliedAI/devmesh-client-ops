@@ -442,7 +442,7 @@ describe("meeting pages: creation", () => {
           impossibleDate,
         );
         assert.equal(parseForm(impossible.body).controls.get("date"), impossibleDate, impossibleDate);
-        assert.match(impossible.body, /must be a real calendar date/, impossibleDate);
+        assert.match(impossible.body, /<li>Enter a valid date for date<\/li>/, impossibleDate);
         assert.equal(JSON.stringify(server.store.snapshot()), before, impossibleDate);
       }
 
@@ -462,7 +462,7 @@ describe("meeting pages: creation", () => {
           refusedZero,
         );
         assert.equal(parseForm(zero.body).controls.get("date"), refusedZero, refusedZero);
-        assert.match(zero.body, /must be a real calendar date/, refusedZero);
+        assert.match(zero.body, /<li>Enter a valid date for date<\/li>/, refusedZero);
         assert.equal(parseForm(zero.body).controls.get("notes"), "keep", refusedZero);
         assert.equal(JSON.stringify(server.store.snapshot()), before, refusedZero);
       }
@@ -594,7 +594,11 @@ describe("meeting pages: creation", () => {
       assert.equal(precedence.status, 400);
       assert.match(precedence.body, /does not match this URL/);
       assert.doesNotMatch(precedence.body, /not the parent engagement/);
+      // The winning conflict is the only problem: neither the raw validator
+      // wording nor its translated instruction reaches the page.
       assert.doesNotMatch(precedence.body, /must be nonblank/);
+      assert.doesNotMatch(precedence.body, /Title is required/);
+      assert.doesNotMatch(precedence.body, /Enter a valid date for date/);
       assert.equal((precedence.body.match(/aria-invalid="true"/g) ?? []).length, 0);
       assert.equal(JSON.stringify(server.store.snapshot()), editBefore);
     } finally {
@@ -1000,7 +1004,7 @@ describe("meeting pages: editing", () => {
       assert.equal(unknownEdit.status, 400);
       assert.doesNotMatch(unknownEdit.body, /Not found/);
       assert.match(String(unknownEdit.headers["content-type"]), /^text\/html/);
-      assert.match(unknownEdit.body, /role="alert"><p>No project with id &quot;project-99&quot;<\/p>/);
+      assert.match(unknownEdit.body, /role="alert"><ul><li>No project with id &quot;project-99&quot;<\/li><\/ul>/);
       assert.equal((unknownEdit.body.match(/aria-invalid="true"/g) ?? []).length, 1);
       const editMarked = invalidControls(unknownEdit.body);
       assert.equal(editMarked.length, 1);
@@ -1047,7 +1051,7 @@ describe("meeting pages: editing", () => {
         form: { id: meeting.id, title: "project-99", projectId: "project-99" },
       });
       assert.equal(collisionEdit.status, 400);
-      assert.match(collisionEdit.body, /role="alert"><p>No project with id &quot;project-99&quot;<\/p>/);
+      assert.match(collisionEdit.body, /role="alert"><ul><li>No project with id &quot;project-99&quot;<\/li><\/ul>/);
       assert.equal((collisionEdit.body.match(/aria-invalid="true"/g) ?? []).length, 1);
       const collisionMarked = invalidControls(collisionEdit.body);
       assert.equal(collisionMarked.length, 1);

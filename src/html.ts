@@ -27,6 +27,7 @@ export function escapeHtml(value: string): string {
 
 import { renderLayoutDocument, type LayoutContext } from "./layout.ts";
 import { UI_STYLE } from "./ui-style.ts";
+import { enumLabel } from "./ui-values.ts";
 
 /**
  * A rendered page: the document and the response headers it must carry.
@@ -107,6 +108,50 @@ export interface FieldError {
 }
 
 /**
+ * One presentation group of a record form: the legend a group of related
+ * controls is shown under, and the control names that belong to it, in the
+ * order they are shown.
+ *
+ * The groups describe the form only. The field array still drives the profile
+ * views, so the requested order and grouping are carried as optional metadata
+ * beside the fields and never by reordering the field definitions.
+ */
+export interface FormGroup {
+  readonly legend: string;
+  readonly fields: readonly string[];
+}
+
+/**
+ * Optional presentation metadata for a record form: the ordered groups its
+ * visible controls are shown under and the primary button's wording ("Create
+ * client", "Save task"). Both are optional, so a caller that omits them keeps
+ * the flat form and `Save` wording it had before.
+ */
+export interface FormPresentation {
+  readonly groups?: readonly FormGroup[];
+  readonly submitLabel?: string;
+}
+
+/**
+ * One record family's presentation, defined once: the ordered groups its
+ * controls are shown under and the wording of its filled button in each mode.
+ * A route asks for the presentation of the mode it renders, so a family's GET
+ * and its correction page are drawn from the same definition.
+ */
+export interface RecordFormDefinition {
+  readonly groups: readonly FormGroup[];
+  readonly labels: { readonly create: string; readonly save: string };
+}
+
+/** The presentation of a record family in one mode: its creation or edit form. */
+export function recordPresentation(
+  definition: RecordFormDefinition,
+  mode: "create" | "save",
+): FormPresentation {
+  return { groups: definition.groups, submitLabel: definition.labels[mode] };
+}
+
+/**
  * A form problem that the user can correct. It carries the submitted values so
  * the form can be shown again with them filled in. `message` is a summary for
  * the whole form; when it is absent the field messages stand alone.
@@ -118,6 +163,12 @@ export class FormError extends Error {
   readonly fields: readonly FieldSpec[];
   /** The fixed internal destination the form posted to. */
   readonly action: string;
+  /**
+   * The presentation a record form was rendered with (its groups and its
+   * button wording), so a corrected form looks exactly like the form that was
+   * refused. Absent for a form that has no such metadata.
+   */
+  presentation?: FormPresentation;
   /**
    * An escaped notice shown above the corrected form, such as a record's
    * archive notice. A route sets it only when the record it corrects is
@@ -167,6 +218,14 @@ export class FormError extends Error {
     this.enctype = enctype;
     return this;
   }
+  /**
+   * Attach the presentation the refused form was rendered with, so the
+   * correction form keeps its groups, optional suffixes and button wording.
+   */
+  withPresentation(presentation: FormPresentation): this {
+    this.presentation = presentation;
+    return this;
+  }
 }
 
 /**
@@ -186,7 +245,11 @@ export function renderFormError(
     values: error.values,
     errors: error.fieldErrors,
     summary: error.message,
-    submitLabel: "Try again",
+    // A record form keeps its own primary wording and grouping; a form without
+    // that metadata keeps the `Try again` default it has always had.
+    ...(error.presentation === undefined
+      ? { submitLabel: "Try again" }
+      : { presentation: error.presentation }),
     ...(error.enctype === "" ? {} : { enctype: error.enctype }),
   });
   // A notice a route attached to the refusal is shown above the form; it is
@@ -230,9 +293,22 @@ export interface FieldSpec {
   readonly presentation?: FieldPresentation;
   /** Options for a select control. */
   readonly options?: readonly { readonly value: string; readonly label: string }[];
+  /**
+   * True when the options are a model enum: each is shown with its common
+   * human wording (`In progress` for `in_progress`) while the exact stored
+   * token stays the option's value. The label is resolved when the form is
+   * rendered, so no module initialisation depends on the label table.
+   */
+  readonly enumOptions?: boolean;
   /** Value shown when the form is first displayed. */
   readonly value?: string;
   readonly required?: boolean;
+  /**
+   * True for a genuinely optional text, date or project control. Its label is
+   * shown with an `(optional)` suffix; a required control and a fixed-set
+   * choice that always takes a value are never marked optional.
+   */
+  readonly optional?: boolean;
   /**
    * True for a fixed, server-chosen field that must still appear in the
    * submitted values (for example a record id an edit posts back) but is not
@@ -251,21 +327,114 @@ export function renderFormSummary(
   summary: string,
   errors: readonly FieldError[] = [],
   fields: readonly FieldSpec[] = [],
+  presentation?: FormPresentation,
 ): string {
-  const shown = displayMessages(fields);
-  const shownSummary = shown(summary);
-  return `<div role="alert"><p>${escapeHtml(shownSummary)}</p>${
-    errors.length === 0
-      ? ""
-      : `<ul>${errors.map((error) => `<li>${escapeHtml(shown(error.message))}</li>`).join("")}</ul>`
-  }</div>`;
+  const shown = displayMessages(fields, presentation !== undefined);
+  const items = errors.map((error) => {
+    const field = fields.find((candidate) => candidate.name === error.field && candidate.hidden !== true);
+    return `<li>${escapeHtml(shown(error.message, field))}</li>`;
+  });
+  // The alert lists every reported problem in the user's own words. The form's
+  // own message is the alert's sentence only when no listed field error carries
+  // that same raw message, so a problem the list already states is never
+  // repeated above it as a raw sentence. The test is on the message itself, so
+  // it holds for a grouped record form and for a plain one alike; a
+  // summary-only problem (an unattributable conflict, a hidden link, an unknown
+  // selected value) carries no such listed error and keeps its sentence.
+  const represented = errors.some((error) => error.message === summary);
+  const sentence = represented ? "" : `<p>${escapeHtml(shown(summary))}</p>`;
+  return `<div role="alert">${sentence}${items.length === 0 ? "" : `<ul>${items.join("")}</ul>`}</div>`;
 }
 
-/** Translate a refusal message for display with the form's own field labels. */
+/**
+ * Translate a refusal message for display with the form's own field labels.
+ * A missing value and an unoffered enum choice become plain instructions for
+ * every caller, so a board movement's refusal and a record form's alike read
+ * the user's own words. The date wording is scoped to record forms (a form
+ * rendered with presentation metadata), so a form that is not one keeps the
+ * date reason it has always shown.
+ */
 function displayMessages(
   fields: readonly FieldSpec[],
-): (message: string) => string {
-  return (message) => displayMessage(message, fields);
+  recordForm: boolean,
+): (message: string, field?: FieldSpec) => string {
+  return (message, field) =>
+    (field === undefined ? undefined : recordReason(message, field, fields, recordForm)) ??
+    displayMessage(message, fields);
+}
+
+/**
+ * The user's own words for a field's refusal, when the message names exactly
+ * that field and states one of the reasons the validator is known to use: a
+ * missing value, a date it cannot read, or a value outside the offered set.
+ * The instruction is built from the field's base label (its `(optional)`
+ * suffix left out), so it reads the same in the alert and beside the control.
+ * A message about another control, a quoted value, or any other reason returns
+ * undefined and is translated word for word as before.
+ */
+function recordReason(
+  message: string,
+  field: FieldSpec,
+  fields: readonly FieldSpec[],
+  recordForm: boolean,
+): string | undefined {
+  if (namedVisibleField(message, fields) !== field.name) return undefined;
+  // Only the validator's complete messages are recognised: the whole message is
+  // `<field> must be <reason>`, with no leading or trailing text. The subject is
+  // the record-qualified field path (`task.dueDate`, `work item.title`). A
+  // refusal that names another record's field, quotes a value or carries any
+  // other reason is not one of these shapes and falls through to the
+  // quote-aware label substitution.
+  const complete = /^(.*\S) must be (.+)$/u.exec(message);
+  if (complete === null || !subjectNamesField(complete[1], field)) return undefined;
+  const reason = complete[2];
+  if (reason === "nonblank") return `${field.label} is required`;
+  if (
+    recordForm &&
+    field.type === "date" &&
+    (reason === "a YYYY-MM-DD date" || reason === "a real calendar date")
+  ) {
+    return `Enter a valid date for ${lowerLabel(field)}`;
+  }
+  const choice = /^one of (.+)$/u.exec(reason);
+  if (choice !== null && offeredChoice(field, choice[1])) {
+    return `Choose a valid ${lowerLabel(field)}`;
+  }
+  return undefined;
+}
+
+/**
+ * True when a refusal's subject is exactly the field's own name: a bare control
+ * name (`dueDate`) on its own, or the record-qualified path the store writes
+ * (`task.dueDate`, `work item.title`), whose leading words are the record's own
+ * family words.
+ */
+function subjectNamesField(subject: string, field: FieldSpec): boolean {
+  const words = subject.split(/\s+/u);
+  const last = words[words.length - 1] ?? "";
+  if (fieldName(last) !== field.name) return false;
+  if (!last.includes(".")) return words.length === 1;
+  return words.slice(0, -1).every((word) => RECORD_PREFIXES.has(word));
+}
+
+/**
+ * True when an enum refusal's allowed list is exactly the values the select
+ * offers. A message that lists another set (a refusal about a value from
+ * another enum, which the validator states with this enum's own values only
+ * when the field itself is the select's) is not an instruction about the
+ * offered choices, so it falls through to the label substitution.
+ */
+function offeredChoice(field: FieldSpec, allowed: string): boolean {
+  if (field.type !== "select") return false;
+  const offered = (field.options ?? []).map((option) => option.value);
+  const listed = allowed.split(/, /u);
+  if (offered.length === 0 || listed.length !== offered.length) return false;
+  return listed.every((value, index) => value === offered[index]);
+}
+
+/** A field's base label in lower case, for an instruction such as `due date`. */
+function lowerLabel(field: FieldSpec): string {
+  return field.label.toLowerCase();
 }
 
 /**
@@ -808,88 +977,162 @@ export function renderForm(options: {
    * absent, the form keeps the browser's default url-encoded submission.
    */
   readonly enctype?: string;
+  /**
+   * Optional record-form presentation: the ordered groups its visible controls
+   * are shown under, and the primary button's own wording. Absent, the form is
+   * the flat, ungrouped form every existing caller renders, and the button
+   * keeps the `Save` default or the caller's own `submitLabel`.
+   */
+  readonly presentation?: FormPresentation;
 }): string {
   const values = options.values ?? {};
   const errors = options.errors ?? [];
-  const shown = displayMessages(options.fields);
+  const presentation = options.presentation;
+  const shown = displayMessages(options.fields, presentation !== undefined);
   const parts: string[] = [];
   if (options.summary !== undefined) {
-    parts.push(renderFormSummary(options.summary, errors, options.fields));
+    parts.push(renderFormSummary(options.summary, errors, options.fields, presentation));
   }
   const enctype = options.enctype === undefined ? "" : ` enctype="${escapeHtml(options.enctype)}"`;
   parts.push(`<form method="post" action="${escapeHtml(options.action)}"${enctype}>`);
+  // The hidden identity and parent controls are rendered once, from the fixed
+  // field and value data, before any visible control.
   for (const field of options.fields) {
-    const value = values[field.name] ?? field.value ?? "";
-    if (field.hidden) {
-      // A hidden control carries the server-chosen value; the submitted value
-      // is shown if the form was re-rendered after an error, otherwise the
-      // fixed value the server put on the form.
-      const hiddenValue = values[field.name] ?? field.value ?? "";
-      parts.push(
-        `<input type="hidden" name="${escapeHtml(field.name)}" value="${escapeHtml(hiddenValue)}">`,
-      );
-      continue;
-    }
-    const error = errors.find((candidate) => candidate.field === field.name);
-    // A reported problem names the exact control, so a message that happens
-    // to quote another submitted value (or a word that reads like a field
-    // name) never marks that other control invalid.
-    const id = `field-${escapeHtml(field.name)}`;
-    const errorId = `${id}-error`;
-    parts.push(`<div>`);
-    parts.push(`<label for="${id}">${escapeHtml(field.label)}</label>`);
-    const invalid =
-      error === undefined ? "" : ` aria-invalid="true" aria-describedby="${errorId}"`;
-    const required = field.required ? " required" : "";
-    if (field.type === "textarea") {
-      // The HTML parser discards one line feed immediately after the opening
-      // tag, so a value starting with CR or LF needs an extra literal LF for
-      // the user's first line break to survive a re-render.
-      const leadingLineFeed = value.startsWith("\r") || value.startsWith("\n") ? "\n" : "";
-      parts.push(
-        `<textarea id="${id}" name="${escapeHtml(field.name)}"${required}${invalid}>${leadingLineFeed}${escapeHtml(value)}</textarea>`,
-      );
-    } else if (field.type === "select") {
-      const options = field.options ?? [];
-      const choices = options.map((option) => {
-        const selected = option.value === value ? " selected" : "";
-        return `<option value="${escapeHtml(option.value)}"${selected}>${escapeHtml(option.label)}</option>`;
-      });
-      // A re-rendered form shows exactly what was submitted. A value that is
-      // not one of the known choices (an explicitly empty one included) is kept
-      // as a visible, selected, marked option rather than silently showing a
-      // different choice, so the user can see the rejected value and correct it.
-      if (!options.some((option) => option.value === value)) {
-        choices.push(
-          `<option value="${escapeHtml(value)}" selected>${escapeHtml(value === "" ? "(not a valid choice)" : value + " (not a valid choice)")}</option>`,
-        );
-      }
-      parts.push(
-        `<select id="${id}" name="${escapeHtml(field.name)}"${required}${invalid}>${choices.join("")}</select>`,
-      );
-    } else if (field.type === "file") {
-      // A file control carries no value: the browser sends the selected file as
-      // its own multipart part, and an unchanged one shows nothing. A rejected
-      // file is named beside the control, escaped, so the user knows which file
-      // was refused; the file itself is never re-submitted by the browser.
-      parts.push(
-        `<input type="file" id="${id}" name="${escapeHtml(field.name)}"${required}${invalid}>`,
-      );
-      if (value !== "") {
-        parts.push(`<p>Submitted file: ${escapeHtml(value)}</p>`);
-      }
-    } else {
-      parts.push(
-        `<input type="${inputType(field, value)}" id="${id}" name="${escapeHtml(field.name)}" value="${escapeHtml(value)}"${required}${invalid}>`,
-      );
-    }
-    if (error !== undefined) {
-      parts.push(`<p id="${errorId}">${escapeHtml(shown(error.message))}</p>`);
-    }
-    parts.push(`</div>`);
+    if (!field.hidden) continue;
+    const hiddenValue = values[field.name] ?? field.value ?? "";
+    parts.push(
+      `<input type="hidden" name="${escapeHtml(field.name)}" value="${escapeHtml(hiddenValue)}">`,
+    );
   }
-  parts.push(`<button type="submit">${escapeHtml(options.submitLabel ?? "Save")}</button>`);
+  if (presentation === undefined) {
+    for (const field of options.fields) {
+      if (field.hidden) continue;
+      parts.push(renderControl(field, values, errors, shown));
+    }
+  } else {
+    // Each control is rendered at its first occurrence only. A name that a
+    // group repeats, or that a later group names again, is never rendered a
+    // second time, so a control id appears exactly once and no form nests in
+    // another fieldset.
+    const renderedNames = new Set<string>();
+    const visible = options.fields.filter((field) => !field.hidden);
+    for (const group of presentation.groups ?? []) {
+      const controls: string[] = [];
+      for (const name of group.fields) {
+        if (renderedNames.has(name)) continue;
+        const field = visible.find((candidate) => candidate.name === name);
+        if (field === undefined) continue;
+        renderedNames.add(name);
+        controls.push(renderControl(field, values, errors, shown));
+      }
+      // A group with no available control is left out entirely, so a legend
+      // never heads an empty fieldset.
+      if (controls.length === 0) continue;
+      parts.push(`<fieldset>`);
+      parts.push(`<legend>${escapeHtml(group.legend)}</legend>`);
+      parts.push(controls.join("\n"));
+      parts.push(`</fieldset>`);
+    }
+    // A visible control no group names is still shown once, so no submitted
+    // value is ever silently dropped from the form.
+    const ungrouped = visible.filter((field) => !renderedNames.has(field.name));
+    if (ungrouped.length > 0) {
+      parts.push(`<fieldset>`);
+      parts.push(`<legend>Other details</legend>`);
+      parts.push(ungrouped.map((field) => renderControl(field, values, errors, shown)).join("\n"));
+      parts.push(`</fieldset>`);
+    }
+  }
+  const label = presentation?.submitLabel ?? options.submitLabel ?? "Save";
+  // A record form's one filled button carries the stylesheet's existing
+  // primary class. A form rendered without presentation metadata keeps the
+  // plain button it has always had, so its markup is unchanged.
+  const primary = presentation === undefined ? "" : ` class="action-primary"`;
+  parts.push(`<button${primary} type="submit">${escapeHtml(label)}</button>`);
   parts.push("</form>");
+  return parts.join("\n");
+}
+
+/**
+ * Render one visible control: its label above the control, the control itself
+ * marked invalid and linked to its own message when the form reports a problem
+ * for it, and every attributable message immediately below it. A field with
+ * several reported problems keeps every message and every id distinct, and the
+ * control's `aria-describedby` names them all.
+ */
+function renderControl(
+  field: FieldSpec,
+  values: Readonly<Record<string, string>>,
+  errors: readonly FieldError[],
+  shown: (message: string, field?: FieldSpec) => string,
+): string {
+  const parts: string[] = [];
+  const value = values[field.name] ?? field.value ?? "";
+  // The id and its error ids are built from the raw field name; each one is
+  // escaped exactly once, where it is emitted into an attribute.
+  const id = `field-${field.name}`;
+  const fieldErrors = errors.filter((candidate) => candidate.field === field.name);
+  const errorIds = fieldErrors.map((_, index) => (index === 0 ? `${id}-error` : `${id}-error-${index + 1}`));
+  const described = errorIds.map((errorId) => escapeHtml(errorId)).join(" ");
+  const invalid =
+    errorIds.length === 0
+      ? ""
+      : ` aria-invalid="true" aria-describedby="${described}"`;
+  const escapedId = escapeHtml(id);
+  const required = field.required ? " required" : "";
+  const label = field.optional === true ? `${field.label} (optional)` : field.label;
+  parts.push(`<div>`);
+  parts.push(`<label for="${escapedId}">${escapeHtml(label)}</label>`);
+  if (field.type === "textarea") {
+    // The HTML parser discards one line feed immediately after the opening
+    // tag, so a value starting with CR or LF needs an extra literal LF for
+    // the user's first line break to survive a re-render.
+    const leadingLineFeed = value.startsWith("\r") || value.startsWith("\n") ? "\n" : "";
+    parts.push(
+      `<textarea id="${escapedId}" name="${escapeHtml(field.name)}"${required}${invalid}>${leadingLineFeed}${escapeHtml(value)}</textarea>`,
+    );
+  } else if (field.type === "select") {
+    const options = field.options ?? [];
+    const choices = options.map((option) => {
+      const selected = option.value === value ? " selected" : "";
+      // A model enum option keeps its exact stored token as the value and is
+      // shown with its common human wording; every other option keeps the
+      // label it was given (a project name, a blank choice).
+      const label = field.enumOptions === true ? enumLabel(option.value) : option.label;
+      return `<option value="${escapeHtml(option.value)}"${selected}>${escapeHtml(label)}</option>`;
+    });
+    // A re-rendered form shows exactly what was submitted. A value that is
+    // not one of the known choices (an explicitly empty one included) is kept
+    // as a visible, selected, marked option rather than silently showing a
+    // different choice, so the user can see the rejected value and correct it.
+    if (!options.some((option) => option.value === value)) {
+      choices.push(
+        `<option value="${escapeHtml(value)}" selected>${escapeHtml(value === "" ? "(not a valid choice)" : value + " (not a valid choice)")}</option>`,
+      );
+    }
+    parts.push(
+      `<select id="${escapedId}" name="${escapeHtml(field.name)}"${required}${invalid}>${choices.join("")}</select>`,
+    );
+  } else if (field.type === "file") {
+    // A file control carries no value: the browser sends the selected file as
+    // its own multipart part, and an unchanged one shows nothing. A rejected
+    // file is named beside the control, escaped, so the user knows which file
+    // was refused; the file itself is never re-submitted by the browser.
+    parts.push(
+      `<input type="file" id="${escapedId}" name="${escapeHtml(field.name)}"${required}${invalid}>`,
+    );
+    if (value !== "") {
+      parts.push(`<p>Submitted file: ${escapeHtml(value)}</p>`);
+    }
+  } else {
+    parts.push(
+      `<input type="${inputType(field, value)}" id="${escapedId}" name="${escapeHtml(field.name)}" value="${escapeHtml(value)}"${required}${invalid}>`,
+    );
+  }
+  for (let index = 0; index < fieldErrors.length; index += 1) {
+    parts.push(`<p id="${escapeHtml(errorIds[index])}">${escapeHtml(shown(fieldErrors[index].message, field))}</p>`);
+  }
+  parts.push(`</div>`);
   return parts.join("\n");
 }
 

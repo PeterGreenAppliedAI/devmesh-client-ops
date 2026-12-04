@@ -630,7 +630,10 @@ describe("board movement refusals", () => {
       assert.equal(reply.status, 400);
       assert.equal(reply.headers["cache-control"], "no-store");
       assert.match(reply.body, /role="alert"/);
-      assert.match(reply.body, /Status must be one of open, in_progress, waiting, done/);
+      // The refusal reads as the user's own instruction, not the raw validator
+      // sentence: one alert names the corrected status problem in one list entry.
+      assert.match(reply.body, /<div role="alert"><ul><li>Choose a valid status<\/li><\/ul><\/div>/);
+      assert.doesNotMatch(reply.body, /must be one of open/);
       // The submitted status and the validated scope are kept on the form.
       assert.match(reply.body, /<option value="paused" selected>paused \(not a valid choice\)<\/option>/);
       const form = parseForm(reply.body);

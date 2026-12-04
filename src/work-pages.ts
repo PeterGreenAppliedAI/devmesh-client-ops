@@ -18,9 +18,12 @@ import {
   renderForm,
   renderPage,
   renderFormSummary,
+  recordPresentation,
   type DisplayValue,
   type FieldSpec,
   type FieldPresentation,
+  type FormPresentation,
+  type RecordFormDefinition,
   type Page,
   type Redirect,
 } from "./html.ts";
@@ -517,6 +520,8 @@ export function workSection(
 
 // Every task status is offered, `waiting` included: the temporary gate that
 // refused a submitted waiting value is gone now the boards expose it.
+// The offered enum options keep the exact stored token as each option's value;
+// their common human wording is resolved when the form is rendered.
 const STATUS_OPTIONS = TASK_FORM_STATUSES.map((status) => ({ value: status, label: status }));
 const PRIORITY_OPTIONS = TASK_PRIORITIES.map((priority) => ({ value: priority, label: priority }));
 const KIND_OPTIONS = ITEM_KINDS.map((kind) => ({ value: kind, label: kind }));
@@ -547,19 +552,49 @@ function projectOptions(
 
 const TASK_FIELDS: readonly FieldSpec[] = [
   { name: "title", label: "Title", required: true },
-  { name: "status", label: "Status", type: "select", options: STATUS_OPTIONS, presentation: BADGE },
-  { name: "priority", label: "Priority", type: "select", options: PRIORITY_OPTIONS, presentation: BADGE },
-  { name: "owner", label: "Owner" },
-  { name: "dueDate", label: "Due date", type: "date" },
-  { name: "context", label: "Context", type: "textarea" },
+  { name: "status", label: "Status", type: "select", options: STATUS_OPTIONS, enumOptions: true, presentation: BADGE },
+  { name: "priority", label: "Priority", type: "select", options: PRIORITY_OPTIONS, enumOptions: true, presentation: BADGE },
+  { name: "owner", label: "Owner", optional: true },
+  { name: "dueDate", label: "Due date", type: "date", optional: true },
+  { name: "context", label: "Context", type: "textarea", optional: true },
 ];
 
 const ITEM_FIELDS: readonly FieldSpec[] = [
-  { name: "kind", label: "Kind", type: "select", options: KIND_OPTIONS, presentation: BADGE },
+  { name: "kind", label: "Kind", type: "select", options: KIND_OPTIONS, enumOptions: true, presentation: BADGE },
   { name: "title", label: "Title", required: true },
-  { name: "context", label: "Context", type: "textarea" },
-  { name: "state", label: "State", type: "select", options: STATE_OPTIONS, presentation: BADGE },
+  { name: "context", label: "Context", type: "textarea", optional: true },
+  { name: "state", label: "State", type: "select", options: STATE_OPTIONS, enumOptions: true, presentation: BADGE },
 ];
+
+/**
+ * The presentation of each work form, defined once per family: the ordered
+ * groups its controls are shown under and the wording of its one filled button
+ * in each mode. A route supplies the presentation of the mode it renders, so a
+ * family's GET and its correction page share one definition. The groups name
+ * the controls the existing field definitions supply, so profile views and
+ * stored values are unchanged.
+ */
+const TASK_FORM: RecordFormDefinition = {
+  groups: [
+    { legend: "Task details", fields: ["title", "context"] },
+    { legend: "Planning", fields: ["status", "priority", "owner", "dueDate", "projectId"] },
+  ],
+  labels: { create: "Create task", save: "Save task" },
+};
+const ITEM_FORM: RecordFormDefinition = {
+  groups: [
+    { legend: "Work item details", fields: ["title", "kind", "state", "context"] },
+    { legend: "Placement", fields: ["projectId"] },
+  ],
+  labels: { create: "Create work item", save: "Save work item" },
+};
+
+// The presentation each route renders: the family's groups with the wording of
+// the mode it shows.
+const TASK_CREATE = recordPresentation(TASK_FORM, "create");
+const TASK_SAVE = recordPresentation(TASK_FORM, "save");
+const ITEM_CREATE = recordPresentation(ITEM_FORM, "create");
+const ITEM_SAVE = recordPresentation(ITEM_FORM, "save");
 
 const TASK_PROFILE_FIELDS: readonly FieldSpec[] = [
   { name: "title", label: "Title" },
@@ -624,7 +659,7 @@ function taskFields(
       ? []
       : [{ name: "clientId", label: "Client", hidden: true, value: clientId }]),
     ...TASK_FIELDS,
-    { name: "projectId", label: "Project", type: "select", options: projectOptions(projects, snapshot) },
+    { name: "projectId", label: "Project", type: "select", options: projectOptions(projects, snapshot), optional: true },
   ];
 }
 
@@ -642,7 +677,7 @@ function itemFields(
       ? []
       : [{ name: "clientId", label: "Client", hidden: true, value: clientId }]),
     ...ITEM_FIELDS,
-    { name: "projectId", label: "Project", type: "select", options: projectOptions(projects, snapshot) },
+    { name: "projectId", label: "Project", type: "select", options: projectOptions(projects, snapshot), optional: true },
   ];
 }
 
@@ -774,11 +809,12 @@ function formFailure(
   values: Readonly<Record<string, string>>,
   fields: readonly FieldSpec[],
   action: string,
-  record?: ArchiveRecord | undefined,
-  selected?: string,
-  snapshot?: Snapshot,
-  recordFamily: ArchiveFamily | null = null,
-  notice = "",
+  record: ArchiveRecord | undefined,
+  selected: string | undefined,
+  snapshot: Snapshot | undefined,
+  recordFamily: ArchiveFamily | null,
+  notice: string,
+  presentation: FormPresentation,
 ): FormError | null {
   if (!(error instanceof ValidationError) && !(error instanceof MissingRecordError)) {
     return null;
@@ -804,7 +840,8 @@ function formFailure(
     record === undefined || snapshot === undefined || recordFamily === null
       ? ""
       : archiveNoticeFor(snapshot, record, recordFamily);
-  return new FormError(error.message, filled, errors, fields, action).withNotice(archive + notice);
+  const failure = new FormError(error.message, filled, errors, fields, action).withNotice(archive + notice);
+  return failure.withPresentation(presentation);
 }
 
 /**
@@ -1073,13 +1110,14 @@ export function workRoutes(store: Store): WorkRoutes {
     fields: readonly FieldSpec[],
     values: Readonly<Record<string, string>>,
     cancelHref: string,
+    presentation: FormPresentation,
   ): Page {
     return renderPage(
       title,
       [
         `<nav>${link("/", "Home")}${link(cancelHref, "Cancel")}</nav>`,
         noticeText(snap, scope),
-        renderForm({ action, fields, values, submitLabel: "Create" }),
+        renderForm({ action, fields, values, presentation }),
       ].join("\n"),
     );
   }
@@ -1106,7 +1144,16 @@ export function workRoutes(store: Store): WorkRoutes {
       : `/engagements/${encodeURIComponent(scope.engagement.id)}`;
     // A creation form under an archived scope stays usable; the notice names
     // the archived parent so the user knows the new record inherits its hiding.
-    return newPage(snap, scope, title, createAction(scope, base), fields, values, cancelHref);
+    return newPage(
+      snap,
+      scope,
+      title,
+      createAction(scope, base),
+      fields,
+      values,
+      cancelHref,
+      base === "tasks" ? TASK_CREATE : ITEM_CREATE,
+    );
   }
 
   /**
@@ -1161,6 +1208,7 @@ export function workRoutes(store: Store): WorkRoutes {
         snap,
         "tasks",
         createFormNotice(snap, scope, text(request.form, "projectId"), urlProject),
+        TASK_CREATE,
       );
       if (failure !== null) throw failure;
       throw error;
@@ -1206,6 +1254,7 @@ export function workRoutes(store: Store): WorkRoutes {
         snap,
         "items",
         createFormNotice(snap, scope, text(request.form, "projectId"), urlProject),
+        ITEM_CREATE,
       );
       if (failure !== null) throw failure;
       throw error;
@@ -1283,6 +1332,7 @@ export function workRoutes(store: Store): WorkRoutes {
         target.snap,
         "tasks",
         "",
+        TASK_SAVE,
       );
       if (failure !== null) throw failure;
       throw error;
@@ -1309,6 +1359,8 @@ export function workRoutes(store: Store): WorkRoutes {
         values["projectId"],
         target.snap,
         "items",
+        "",
+        ITEM_SAVE,
       );
       if (failure !== null) throw failure;
       throw error;
@@ -1330,7 +1382,7 @@ export function workRoutes(store: Store): WorkRoutes {
           action: target.action,
           fields: target.fields,
           values: taskFormValues(task),
-          submitLabel: "Save",
+          presentation: TASK_SAVE,
         }),
         `<p>${link(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
       ].join("\n"),
@@ -1351,7 +1403,7 @@ export function workRoutes(store: Store): WorkRoutes {
           action: target.action,
           fields: target.fields,
           values: itemFormValues(item),
-          submitLabel: "Save",
+          presentation: ITEM_SAVE,
         }),
         `<p>${link(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
       ].join("\n"),

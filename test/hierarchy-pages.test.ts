@@ -966,7 +966,8 @@ describe("hierarchy pages", () => {
       // The invalid-status response itself is a correctable form, not the
       // earlier client response.
       assert.match(badStatus.body, /role="alert"/);
-      assert.match(badStatus.body, /must be one of planned, active, on_hold, completed/);
+      // The refusal is stated in the user's words, from the field's own label.
+      assert.match(badStatus.body, /<li>Choose a valid status<\/li>/);
       // The submitted values are kept, including the hidden parent, and the
       // rejected status is shown as the selected option so it can be corrected.
       assert.ok(containsEscaped(badStatus.body, "keep me"));
@@ -1136,19 +1137,19 @@ describe("hierarchy pages", () => {
           path: `/clients/${client.id}/edit`,
           fields: { name: "   " },
           expected: { field: "name" },
-          message: /Name must be nonblank/,
+          message: /^Name is required$/,
         },
         {
           path: `/engagements/${engagement.id}/edit`,
           fields: { status: "nope" },
           expected: { field: "status" },
-          message: /Status must be one of planned, active, on_hold, completed/,
+          message: /^Choose a valid status$/,
         },
         {
           path: `/projects/${project.id}/edit`,
           fields: { status: "" },
           expected: { field: "status" },
-          message: /Status must be one of planned, active, on_hold, completed/,
+          message: /^Choose a valid status$/,
         },
       ] as const;
       for (const item of inline) {
@@ -1161,7 +1162,9 @@ describe("hierarchy pages", () => {
         assert.equal(reply.status, 400, item.path);
         // The summary alert names the problem, and the control is associated
         // with a message of its own that carries the same text.
-        assert.match(reply.body, /<div role="alert"><p>[^<]*<\/p><ul>/);
+        // The alert lists the translated problem; its own sentence is kept only
+        // when the message names no visible control.
+        assert.match(reply.body, /<div role="alert"><ul>/);
         const associated = invalidControl(reply.body, item.expected.field);
         assert.ok(associated !== null, `${item.path} marks ${item.expected.field} invalid`);
         const message = messageWithId(reply.body, associated.describedBy);
@@ -1758,7 +1761,7 @@ describe("hierarchy pages", () => {
       });
       assert.equal(emptyStatus.status, 400);
       assert.match(emptyStatus.body, /role="alert"/);
-      assert.match(emptyStatus.body, /must be one of planned, active, on_hold, completed/);
+      assert.match(emptyStatus.body, /<li>Choose a valid status<\/li>/);
       // The explicitly empty status is retained as the selected option, not
       // silently replaced by the first valid status.
       assert.match(emptyStatus.body, /<option value="" selected>\(not a valid choice\)<\/option>/);
