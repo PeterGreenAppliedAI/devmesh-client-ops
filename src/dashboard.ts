@@ -632,32 +632,31 @@ interface RenderContext {
 }
 
 /** A stored calendar day as a semantic `time` element, both parts escaped. */
-export function dayTime(day: string): string {
+function dayTime(day: string): string {
   return `<time datetime="${escapeHtml(day)}">${escapeHtml(readableDate(day))}</time>`;
 }
 
 /**
  * A section's two range endpoints as separate semantic dates, derived from the
  * request-local day and the stored due dates the section's selection holds,
- * never from the selector's display string. A null range has no endpoints.
+ * never from the selector's display string. A null range has no endpoints, and
+ * neither does an overdue section whose first selected task carries no stored
+ * due date to start from.
  */
 function rangeMarkup(section: DashboardSection, context: RenderContext): string {
   if (section.range === null) return "";
-  const first = section.rows[0];
   // The overdue range starts at the earliest selected overdue task's own stored
-  // due date, through yesterday. A degenerate render whose selected rows have
-  // no visible record left falls back to the selector's own range string, so
-  // the endpoints never invent a day.
-  const from =
-    section.kind === "overdue"
-      ? first === undefined
-        ? (section.range.split(" to ")[0] ?? context.today)
-        : context.tasks.get(first.id)?.dueDate ?? context.today
-      : context.today;
-  const to =
-    section.kind === "overdue"
-      ? addCalendarDays(context.today, -1)
-      : addCalendarDays(context.today, DUE_SOON_DAYS);
+  // due date, through yesterday. Without that stored date there is no start to
+  // show, so the range is omitted rather than invented.
+  let from = context.today;
+  let to = addCalendarDays(context.today, DUE_SOON_DAYS);
+  if (section.kind === "overdue") {
+    const first = section.rows[0];
+    const start = first === undefined ? undefined : context.tasks.get(first.id)?.dueDate;
+    if (start === undefined || start === "") return "";
+    from = start;
+    to = addCalendarDays(context.today, -1);
+  }
   return `<p class="range">${dayTime(from)} to ${dayTime(to)}</p>`;
 }
 

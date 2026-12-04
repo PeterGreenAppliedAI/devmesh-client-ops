@@ -17,7 +17,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { unescapeHtml } from "./fixtures/transcript-http.ts";
+import { parseForm, unescapeHtml } from "./fixtures/transcript-http.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { renderBoard } from "../src/kanban-pages.ts";
@@ -201,18 +201,24 @@ function titleIdsOf(cards: readonly string[]): string[] {
 }
 
 /** The hidden and chosen controls of the first move form inside `scope`. */
-function moveFormOf(scope: string): { readonly action: string; readonly controls: Map<string, string>; readonly text: string } {
-  const form = /<form class="move-form"[\s\S]*?<\/form>/.exec(scope);
-  assert.notEqual(form, null, "a move form is rendered");
-  const action = /<form\b[^>]*\baction="([^"]*)"/.exec(form![0]);
-  assert.notEqual(action, null, "the form names its action");
+function moveFormOf(scope: string): {
+  readonly action: string;
+  readonly method: string;
+  readonly controls: Map<string, string>;
+  readonly text: string;
+} {
+  const at = scope.search(/<form class="move-form"/);
+  assert.ok(at >= 0, "a move form is rendered");
+  const text = scope.slice(at, scope.indexOf("</form>", at) + "</form>".length);
+  // The emitted form's own markup goes through the fixture's existing form
+  // reader, so the action and the enabled control values that are submitted are
+  // exactly the ones a browser would submit, never a re-derived copy.
+  const form = parseForm(text);
   const controls = new Map<string, string>();
-  for (const [, name, value] of form![0].matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)">/g)) {
-    controls.set(unescapeHtml(name), unescapeHtml(value));
+  for (const [name, control] of form.controls) {
+    if (control.enabled) controls.set(name, control.value);
   }
-  const selected = /<option value="([^"]+)" selected>/.exec(form![0]);
-  if (selected !== null) controls.set("status", unescapeHtml(selected[1]));
-  return { action: unescapeHtml(action![1]), controls, text: form![0] };
+  return { action: form.action, method: form.method, controls, text };
 }
 
 // ---------------------------------------------------------------------------
