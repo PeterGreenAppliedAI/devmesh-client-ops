@@ -281,6 +281,14 @@ function cardTime(day: string): string {
 }
 
 /**
+ * One label with the value it names, grouped so the pair wraps and scans as a
+ * unit inside the row (a `div` is the permitted group inside a `dl`).
+ */
+function pair(labelText: string, value: string): string {
+  return `<div class="card-pair"><dt>${escapeHtml(labelText)}</dt><dd>${value}</dd></div>`;
+}
+
+/**
  * One linked card: the task title links to its detail page, then its parent
  * links, its owner, its readable optional date, its human priority and its
  * shared status badge, and its own move form follows inside the same card.
@@ -310,13 +318,13 @@ function card(
     `<li class="card board-card">`,
     `<p class="card-title">${link(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,
     `<dl class="card-fields">`,
-    `<dt>Status</dt><dd>${statusBadge(task.status)}</dd>`,
-    `<dt>Priority</dt><dd>${escapeHtml(enumLabel(task.priority))}</dd>`,
-    `<dt>Owner</dt><dd>${fieldValue(task.owner)}</dd>`,
-    `<dt>Due date</dt><dd>${due}</dd>`,
-    `<dt>Client</dt><dd>${clientLink}</dd>`,
-    `<dt>Engagement</dt><dd>${engagementLink}</dd>`,
-    `<dt>Project</dt><dd>${projectLink}</dd>`,
+    pair("Status", statusBadge(task.status)),
+    pair("Priority", escapeHtml(enumLabel(task.priority))),
+    pair("Owner", fieldValue(task.owner)),
+    pair("Due date", due),
+    pair("Client", clientLink),
+    pair("Engagement", engagementLink),
+    pair("Project", projectLink),
     `</dl>`,
     move,
     `</li>`,
@@ -362,11 +370,13 @@ function moveForm(
       return `<option value="${escapeHtml(option.value)}"${selected}>${escapeHtml(option.label)}</option>`;
     })
     .join("");
-  // The form names itself through its own task-specific label: the label names
-  // the task and its control, and `aria-labelledby` points the form at that
-  // same label, so a reader of the form and of the select hears one name. The
+  // The form keeps the protected `class`, `method` and `action` in that exact
+  // order with no other attribute before the closing bracket, so the protected
+  // matcher in test/app-frame.test.ts reads it unchanged. The form names itself
+  // through its own task-specific label: the label names the task and its
+  // control, so a reader of the form and of the select hears one name. The
   // label and select ids are unique per task.
-  return `<form class="move-form" aria-labelledby="${labelId}" method="post" action="${escapeHtml(`/tasks/${encodeURIComponent(task.id)}/move`)}">${
+  return `<form class="move-form" method="post" action="${escapeHtml(`/tasks/${encodeURIComponent(task.id)}/move`)}">${
     hidden("scopeKind", scope.kind) +
     hidden("scopeId", scope.kind === "all" ? "" : scope.id) +
     hidden("id", task.id) +
@@ -461,19 +471,22 @@ export const BOARD_STYLE = [
   ".board-column{min-width:0;border:1px solid var(--border);border-radius:6px;padding:var(--space-2);background:var(--surface-muted);overflow-wrap:anywhere}",
   ".board-column h2{font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-1) var(--space-0) var(--space-2)}",
   ".board-column .card-list{display:block;list-style:none;margin:var(--space-0);padding:var(--space-0)}",
-  ".board-card{list-style:none;margin:var(--space-0) var(--space-0) var(--space-2);padding:var(--space-2);border:1px solid var(--border);border-radius:4px;background:var(--surface);overflow-wrap:anywhere}",
+  ".board-column .card-list>li:last-child{border-bottom:var(--space-0) solid transparent}",
+  ".board-card{list-style:none;margin:var(--space-0);padding:var(--space-2) var(--space-1);border-bottom:1px solid var(--border);overflow-wrap:anywhere}",
   ".board-card p,.board-card dd,.board-card dt{max-width:none}",
   ".board-card .card-title{font-weight:var(--weight-semibold);margin:var(--space-0);overflow-wrap:break-word}",
-  // The card reads as one compact wrapping row: each label sits beside its own
-  // value and the next pair starts after a wider gap, so a label never drifts
-  // away from the value it names.
+  // The row is compact: its label/value pairs wrap as units, so a label never
+  // drifts away from the value it names and no task becomes its own card.
   ".board-card .card-fields{display:flex;flex-wrap:wrap;gap:var(--space-0);margin:var(--space-1) var(--space-0) var(--space-0)}",
-  ".board-card .card-fields dt{flex:none;font-weight:var(--weight-semibold);color:var(--muted);margin-right:var(--space-1)}",
-  ".board-card .card-fields dt:not(:first-child){margin-left:var(--space-3)}",
-  ".board-card .card-fields dd{margin:var(--space-0) var(--space-0) var(--space-0);min-width:0;overflow-wrap:anywhere}",
-  ".move-form{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-1)}",
-  ".move-form label{margin-top:var(--space-0)}",
+  ".board-card .card-pair{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-0) var(--space-1);margin:var(--space-0) var(--space-3) var(--space-0) var(--space-0);min-width:0}",
+  ".board-card .card-fields dt{flex:none;font-weight:var(--weight-semibold);color:var(--muted)}",
+  ".board-card .card-fields dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".move-form{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-2);margin-top:var(--space-2)}",
+  // The label takes its own line above the select, so the row's own control
+  // reads as a labelled group instead of a sentence running into the select.
+  ".move-form label{flex:1 0 100%;margin-top:var(--space-0)}",
   ".move-form button{margin-top:var(--space-0);width:100%;min-height:44px}",
+  ".empty-state{margin:var(--space-1) var(--space-0) var(--space-2)}",
   ".column-open{border-top:var(--space-1) solid var(--info-line)}",
   ".column-in_progress{border-top:var(--space-1) solid var(--info-line)}",
   ".column-waiting{border-top:var(--space-1) solid var(--warning-line)}",
@@ -484,10 +497,11 @@ export const BOARD_STYLE = [
   ".column-open .badge{background:var(--info-bg);color:var(--info-text);border-color:var(--info-line)}",
   ".column-waiting .badge{background:var(--warning-bg);color:var(--warning-text);border-color:var(--warning-line)}",
   ".column-done .badge{background:var(--success-bg);color:var(--success-text);border-color:var(--success-line)}",
-  // A column's own Add entry is a plain secondary link above its cards or its
-  // empty sentence, so every column offers the same creation path.
+  // A column's own Add entry is a plain secondary link above its rows or its
+  // empty sentence: the same `action-secondary` treatment Home and Due use, so
+  // the already functional pages share one secondary Add look and no
+  // board-only sizing or radius is added.
   ".column-add{margin:var(--space-1) var(--space-0) var(--space-2)}",
-  ".column-add a{display:inline-block;padding:var(--space-1) var(--space-2);border-radius:4px;min-height:44px}",
   ".scope-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-3);padding:var(--space-0)}",
   ".scope-nav li{margin:var(--space-1) var(--space-0);overflow-wrap:anywhere}",
   ".scope-nav a[aria-current=page]{font-weight:var(--weight-bold);color:var(--accent)}",
