@@ -36,6 +36,7 @@ import {
   parseForm,
   send,
   submit,
+  unescapeHtml as unescape,
   type ParsedForm,
   type Reply,
 } from "./fixtures/transcript-http.ts";
@@ -127,15 +128,6 @@ function groupsOf(form: string): Group[] {
     const guidance = /<p class="group-guidance">([^<]*)<\/p>/.exec(inner)?.[1] ?? "";
     return { legend: unescape(legend), guidance: unescape(guidance), inner };
   });
-}
-
-function unescape(value: string): string {
-  return value
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&");
 }
 
 /** The control names of a fieldset, in the order they are rendered. */
