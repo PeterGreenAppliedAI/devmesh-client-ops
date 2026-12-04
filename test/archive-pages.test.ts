@@ -577,7 +577,10 @@ describe("archived discovery page", () => {
       assert.match(reply.body, /<section><h2>Clients<\/h2>/);
       assert.ok(containsEscaped(reply.body, s.client.name));
       assert.match(reply.body, new RegExp(`href="/clients/${s.client.id}"`));
-      assert.match(reply.body, /archived itself/);
+      // The row carries the shared warning badge and, outside it, the own-flag
+      // explanation; the raw reason is still "self" in the groups helper.
+      assert.match(reply.body, /data-tone="warning">Archived<\/span>/);
+      assert.match(reply.body, /This record carries its own archive flag\./);
 
       // The sibling engagement is explicitly archived under Engagements.
       assert.ok(containsEscaped(reply.body, s.siblingEngagement.name));
@@ -907,6 +910,21 @@ describe("record pages stay usable when archived", () => {
       assert.equal(detail.status, 200);
       assert.ok(!detail.body.includes("This record is archived"), "active record has no notice");
       assert.match(detail.body, new RegExp(`action="/clients/${s.client.id}/archive"`), "archive control offered");
+      // The control is a closed native disclosure: `Archive…` first, then the
+      // exact sentence and the danger-styled confirmation in the POST form.
+      const disclosure = /<details class="archive-control">\s*<summary>Archive…<\/summary>([\s\S]*?)<\/details>/.exec(detail.body);
+      assert.ok(disclosure !== null, "one closed archive disclosure");
+      assert.ok(!/^<details class="archive-control" open/.test(detail.body), "it starts closed");
+      assert.ok(
+        disclosure![1].includes("Archiving hides this record from normal lists. You can restore it later."),
+        "the disclosure carries the exact explanatory sentence",
+      );
+      assert.match(
+        disclosure![1],
+        new RegExp(`<form method="post" action="/clients/${s.client.id}/archive"><button type="submit" class="action-danger">Confirm archive<\\/button></form>`),
+        "the confirmation is the existing fieldless POST form",
+      );
+      assert.ok(!disclosure![1].includes("name="), "the confirmation posts no fields");
     } finally {
       await server.close();
     }
@@ -1111,7 +1129,7 @@ describe("restoring ancestors preserves child flags", () => {
       );
       assert.match(
         page.body,
-        new RegExp(`<li><a href="/tasks/${s.task.id}">[\\s\\S]*?Client: <a href="/clients/${s.client.id}">`),
+        new RegExp(`<li class="row"><a href="/tasks/${s.task.id}">[\\s\\S]*?Client: <a href="/clients/${s.client.id}">`),
         "the task's stored ancestry names the client it links to",
       );
     } finally {
