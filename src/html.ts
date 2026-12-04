@@ -327,8 +327,9 @@ export function renderFormSummary(
   summary: string,
   errors: readonly FieldError[] = [],
   fields: readonly FieldSpec[] = [],
+  presentation?: FormPresentation,
 ): string {
-  const shown = displayMessages(fields);
+  const shown = displayMessages(fields, presentation !== undefined);
   const items = errors.map((error) => {
     const field = fields.find((candidate) => candidate.name === error.field && candidate.hidden !== true);
     return `<li>${escapeHtml(shown(error.message, field))}</li>`;
@@ -345,12 +346,20 @@ export function renderFormSummary(
   return `<div role="alert">${sentence}${items.length === 0 ? "" : `<ul>${items.join("")}</ul>`}</div>`;
 }
 
-/** Translate a refusal message for display with the form's own field labels. */
+/**
+ * Translate a refusal message for display with the form's own field labels.
+ * A missing value and an unoffered enum choice become plain instructions for
+ * every caller, so a board movement's refusal and a record form's alike read
+ * the user's own words. The date wording is scoped to record forms (a form
+ * rendered with presentation metadata), so a form that is not one keeps the
+ * date reason it has always shown.
+ */
 function displayMessages(
   fields: readonly FieldSpec[],
+  recordForm: boolean,
 ): (message: string, field?: FieldSpec) => string {
   return (message, field) =>
-    (field === undefined ? undefined : recordReason(message, field, fields)) ??
+    (field === undefined ? undefined : recordReason(message, field, fields, recordForm)) ??
     displayMessage(message, fields);
 }
 
@@ -367,6 +376,7 @@ function recordReason(
   message: string,
   field: FieldSpec,
   fields: readonly FieldSpec[],
+  recordForm: boolean,
 ): string | undefined {
   if (namedVisibleField(message, fields) !== field.name) return undefined;
   // Only the validator's complete messages are recognised: the whole message is
@@ -380,6 +390,7 @@ function recordReason(
   const reason = complete[2];
   if (reason === "nonblank") return `${field.label} is required`;
   if (
+    recordForm &&
     field.type === "date" &&
     (reason === "a YYYY-MM-DD date" || reason === "a real calendar date")
   ) {
@@ -977,10 +988,10 @@ export function renderForm(options: {
   const values = options.values ?? {};
   const errors = options.errors ?? [];
   const presentation = options.presentation;
-  const shown = displayMessages(options.fields);
+  const shown = displayMessages(options.fields, presentation !== undefined);
   const parts: string[] = [];
   if (options.summary !== undefined) {
-    parts.push(renderFormSummary(options.summary, errors, options.fields));
+    parts.push(renderFormSummary(options.summary, errors, options.fields, presentation));
   }
   const enctype = options.enctype === undefined ? "" : ` enctype="${escapeHtml(options.enctype)}"`;
   parts.push(`<form method="post" action="${escapeHtml(options.action)}"${enctype}>`);

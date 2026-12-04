@@ -802,6 +802,19 @@ describe("record forms: translated refusals and their values", () => {
     assert.doesNotMatch(plainPage.body!, /must be one of open/);
     assert.match(plainPage.body!, /<button type="submit">Try again<\/button>/);
     assert.doesNotMatch(plainPage.body!, /<fieldset>/);
+    // The date wording is a record form's instruction only. A form rendered
+    // without presentation metadata keeps the validator's date reason, so a
+    // transcript import refusal reads exactly as it always has.
+    const plainDate = new FormError(
+      "date must be a real calendar date",
+      { date: "2026-02-30" },
+      [{ field: "date", message: "date must be a real calendar date" }],
+      [{ name: "date", label: "Date", type: "date" as const, required: true }],
+      "/meetings/m-1/transcripts/import",
+    );
+    const plainDatePage = renderFormError(plainDate);
+    assert.match(plainDatePage.body!, /real calendar date/);
+    assert.doesNotMatch(plainDatePage.body!, /Enter a valid date for date/);
     assert.equal(translate("task.title must be one of \"a b\"", "title"), 'Title must be one of "a b"');
   });
 });
