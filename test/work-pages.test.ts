@@ -21,6 +21,7 @@ import {
   primaryAction,
   projectWork,
   routeForWorkPattern,
+  showParagraph,
   taskStatusCounts,
   workRoutes,
 } from "../src/work-pages.ts";
@@ -2617,6 +2618,12 @@ describe("work pages: presentation helpers", () => {
       primaryAction("/new", "New <x>"),
       '<p class="primary-action"><a href="/new">New &lt;x&gt;</a></p>',
     );
+
+    // One paragraph renderer carries the stored text, escaped, and the same
+    // blank-field placeholder; a caller never branches on emptiness itself.
+    assert.equal(showParagraph("Keep 2027-01-01"), "<p>Keep 2027-01-01</p>");
+    assert.equal(showParagraph("<notes>"), "<p>&lt;notes&gt;</p>");
+    assert.equal(showParagraph(""), "<p><em>(none)</em></p>");
 
     // Client guidance always asks the user to choose an engagement, and links
     // only engagements it was given.

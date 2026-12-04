@@ -355,6 +355,15 @@ export function showValue(value: string): string {
 }
 
 /**
+ * A stored free-text value shown as one paragraph, with the same placeholder
+ * for a blank value. Callers that show notes or context never branch on
+ * emptiness themselves: this is the one paragraph renderer.
+ */
+export function showParagraph(value: string): string {
+  return `<p>${showValue(value)}</p>`;
+}
+
+/**
  * The display values of a record's fields. A field marked as a badge in its
  * presentation metadata is shown as a text badge; every other field is plain
  * text. Identity and parent fields are left out: they are shown separately, as
@@ -1658,12 +1667,7 @@ export function workRoutes(
       editLabel: "Edit task",
       layout: layoutContextFor(request.path, snap),
       sections: [
-        {
-          title: "Context",
-          body: task.context === ""
-            ? `<p>${showValue("")}</p>`
-            : `<p>${escapeHtml(task.context)}</p>`,
-        },
+        { title: "Context", body: showParagraph(task.context) },
         {
           title: "Identity and parents",
           body: parentBody(client, engagement, project),
@@ -1702,12 +1706,7 @@ export function workRoutes(
       editLabel: "Edit work item",
       layout: layoutContextFor(request.path, snap),
       sections: [
-        {
-          title: "Context",
-          body: item.context === ""
-            ? `<p>${showValue("")}</p>`
-            : `<p>${escapeHtml(item.context)}</p>`,
-        },
+        { title: "Context", body: showParagraph(item.context) },
         {
           title: "Identity and parents",
           body: parentBody(client, engagement, project),

@@ -45,6 +45,7 @@ import {
   emptyState,
   link,
   recordPage,
+  showParagraph,
   showValue,
   type PageSection,
   type SummaryFact,
@@ -962,7 +963,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
       sections: [
         {
           title: "Notes",
-          body: meeting.notes === "" ? `<p>${showValue("")}</p>` : `<p>${escapeHtml(meeting.notes)}</p>`,
+          body: showParagraph(meeting.notes),
         },
         {
           title: "Identity and parents",

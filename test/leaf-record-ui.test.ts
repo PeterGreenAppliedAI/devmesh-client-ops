@@ -994,3 +994,57 @@ describe("leaf record pages: a legacy row keeps its caller-supplied detail", () 
     assert.deepEqual(edits.map((m) => m[1]), ["/tasks/task-1/edit", "/tasks/task-2/edit"]);
   });
 });
+
+describe("leaf record pages: a blank body keeps the one placeholder", () => {
+  it("renders an empty task context, work-item context and meeting notes as one placeholder paragraph", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const client = await server.store.createClient({ name: "Blank" });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Empty",
+        status: "active",
+      });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "No context",
+        status: "open",
+        priority: "normal",
+        owner: "",
+        context: "",
+      });
+      const item = await server.store.createItem({
+        clientId: client.id,
+        engagementId: engagement.id,
+        kind: "question",
+        title: "No context either",
+        context: "",
+        state: "open",
+      });
+      const meeting = await server.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "No notes",
+        date: "2028-02-29",
+        notes: "",
+      });
+      // Each page renders its free-text body through the one paragraph
+      // renderer, so a blank stored value is the shared placeholder.
+      for (const [path, heading] of [
+        [`/tasks/${task.id}`, "Context"],
+        [`/items/${item.id}`, "Context"],
+        [`/meetings/${meeting.id}`, "Notes"],
+      ] as const) {
+        const page = await send(server.origin, { path });
+        assert.equal(page.status, 200, `${path} answers`);
+        const body = sectionOf(page.body, heading);
+        assert.equal(sectionText(page.body, heading), "(none)", `${path} reads as the placeholder`);
+        const paragraphs = [...body.matchAll(/<p>[\s\S]*?<\/p>/g)].map((match) => match[0]);
+        assert.deepEqual(paragraphs, ["<p><em>(none)</em></p>"], `${path} shows one placeholder paragraph`);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+});
