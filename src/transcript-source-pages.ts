@@ -279,6 +279,24 @@ export function meetingSourceSection(snapshot: Snapshot, meetingId: string): str
   return `<ul class="card-list">${items.join("")}</ul>`;
 }
 
+/** The human-readable name of each stored source format. */
+const FORMAT_DESCRIPTIONS: Readonly<Record<TranscriptSource["format"], string>> = {
+  paste: "Pasted text",
+  txt: "Plain text",
+  markdown: "Markdown document",
+  docx: "Word document",
+  pdf: "PDF document",
+};
+
+/**
+ * The readable name of one stored source format, shown before the original
+ * short code so sighted and assistive-technology users both read what the file
+ * is. The lookup covers every stored format.
+ */
+function formatDescription(format: TranscriptSource["format"]): string {
+  return FORMAT_DESCRIPTIONS[format];
+}
+
 /** One listed source: its stored filename, its format and its three views. */
 function sourceListItem(meetingId: string, transcriptId: string, source: TranscriptSource): string {
   const views = (["original", "text", "passages"] as const)
@@ -294,7 +312,8 @@ function sourceListItem(meetingId: string, transcriptId: string, source: Transcr
   return (
     `<li class="card"><span class="row">` +
     `<span class="source-filename">${escapeHtml(source.filename)}</span> ` +
-    `<span class="source-format">${escapeHtml(source.format)}</span> ${views}</span></li>`
+    `<span class="source-format-label">${escapeHtml(formatDescription(source.format))} (` +
+    `<span class="source-format">${escapeHtml(source.format)}</span>)</span> ${views}</span></li>`
   );
 }
 
@@ -604,7 +623,7 @@ function passagesHeader(source: PassageSourceMetadata, meetingId: string): strin
   const textHref = sourceHref(meetingId, source.transcriptId, source.sourceId, "text");
   const originalHref = sourceHref(meetingId, source.transcriptId, source.sourceId, "original");
   return [
-    `<p>Source: ${escapeHtml(source.filename)} (${escapeHtml(source.format)})</p>`,
+    `<p>Source: ${escapeHtml(source.filename)} ${escapeHtml(formatDescription(source.format))} (${escapeHtml(source.format)})</p>`,
     `<p><a href="${escapeHtml(textHref)}">Extracted text</a> · <a href="${escapeHtml(originalHref)}">Download original</a></p>`,
   ].join("\n");
 }

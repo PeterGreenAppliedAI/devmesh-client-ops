@@ -941,8 +941,13 @@ describe("transcript import forms", () => {
       assert.ok(!formOf(reply.body).includes('name="date"'));
       assert.ok(!formOf(reply.body).includes('name="notes"'));
       assert.ok(!formOf(reply.body).includes('name="projectId"'));
-      // The page names the meeting it attaches to, escaped.
-      assert.ok(mainOf(reply.body).includes(escapeHtml("2026-01-10 — Manual meeting")));
+      // The page names the meeting it attaches to: a machine-readable time
+      // element, the readable date and the escaped stored title, in one link.
+      assert.ok(
+        mainOf(reply.body).includes(
+          `<a href="/meetings/${server.meetingId}"><time datetime="2026-01-10">Sat 10 Jan 2026</time> — Manual meeting</a>`,
+        ),
+      );
       assert.match(formOf(reply.body), attribute("action", meetingImportHref(server.meetingId)));
     } finally {
       await server.close();
@@ -1091,9 +1096,13 @@ describe("transcript import submissions", () => {
       assert.equal(created.projectId, undefined);
       assert.equal(created.date, "2026-02-02");
       assert.equal(created.notes, "Agenda");
-      // The result links the created meeting and escapes its stored title.
-      assert.match(page, new RegExp(`href="/meetings/${created.id}"`));
-      assert.ok(page.includes(escapeHtml("2026-02-02 — Kickoff <notes>")));
+      // The result links the created meeting, with the readable date and the
+      // escaped stored title.
+      assert.ok(
+        page.includes(
+          `<a href="/meetings/${created.id}"><time datetime="2026-02-02">Mon 2 Feb 2026</time> — Kickoff &lt;notes&gt;</a>`,
+        ),
+      );
       assert.ok(!page.includes("<notes>"));
 
       // The created meeting is reachable and its history shows it.

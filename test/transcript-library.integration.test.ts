@@ -358,10 +358,49 @@ function resultExplanation(resultPage: string): string | null {
   return match === null ? null : unescapeHtml(match[1]);
 }
 
-/** The preserved-metadata conflicts a result page reports, as `field: supplied -> preserved`. */
-function resultConflicts(resultPage: string): string[] {
+/** One reported conflict as the result page renders it. */
+interface ConflictEntry {
+  readonly field: string;
+  readonly supplied: string;
+  readonly kept: string;
+  readonly suppliedDatetime: string;
+  readonly keptDatetime: string;
+  readonly suppliedProject: string;
+  readonly keptProject: string;
+}
+
+/**
+ * The preserved-metadata conflicts a result page reports, read before any text
+ * entity is decoded: each item's visible supplied and kept text, the exact
+ * machine value of each dated value and the href of each linked project are
+ * captured from the markup, so a readable label and a machine value are checked
+ * independently.
+ */
+function resultConflicts(resultPage: string): ConflictEntry[] {
   const section = sectionOf(resultPage, "Result");
-  return [...section.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((match) => unescapeHtml(match[1]));
+  return [...section.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((match) => {
+    const raw = match[1];
+    const split = /^([^:<]+): submitted ([\s\S]*?), kept ([\s\S]*)$/.exec(raw);
+    assert.notEqual(split, null, `a conflict item reads as labelled supplied and kept values: ${raw}`);
+    const times = [...raw.matchAll(/<time datetime="([^"]+)">([\s\S]*?)<\/time>/g)].map((time) => ({
+      datetime: unescapeHtml(time[1]),
+      text: unescapeHtml(time[2]),
+    }));
+    const links = [...raw.matchAll(/<a href="([^"]+)">([\s\S]*?)<\/a>/g)].map((anchor) => ({
+      href: unescapeHtml(anchor[1]),
+      text: unescapeHtml(anchor[2]),
+    }));
+    const plain = (value: string): string => unescapeHtml(value.replace(/<[^>]+>/g, ""));
+    return {
+      field: split![1],
+      supplied: plain(split![2]),
+      kept: plain(split![3]),
+      suppliedDatetime: times[0]?.datetime ?? "",
+      keptDatetime: times[1]?.datetime ?? "",
+      suppliedProject: links[0]?.href ?? "",
+      keptProject: links[1]?.href ?? "",
+    };
+  });
 }
 
 /** The project a result page names, as a path, or "". */
@@ -598,13 +637,21 @@ describe("transcript library over loopback HTTP", () => {
       // selection) is reported and never written; the meeting keeps the first
       // metadata the paste import gave it.
       assert.deepEqual(
-        resultConflicts(distinctResult).sort(),
+        resultConflicts(distinctResult),
         [
-          "date: submitted 2026-02-02, kept 2026-01-10",
-          "notes: submitted A different note, kept Imported notes",
-          `projectId: submitted ${siblingProjectId}, kept `,
-          "title: submitted A different title, kept Paste meeting",
-        ].sort(),
+          { field: "Title", supplied: "A different title", kept: "Paste meeting", suppliedDatetime: "", keptDatetime: "", suppliedProject: "", keptProject: "" },
+          { field: "Date", supplied: "Mon 2 Feb 2026", kept: "Sat 10 Jan 2026", suppliedDatetime: "2026-02-02", keptDatetime: "2026-01-10", suppliedProject: "", keptProject: "" },
+          {
+            field: "Project",
+            supplied: "Sibling project",
+            kept: "(no project)",
+            suppliedDatetime: "",
+            keptDatetime: "",
+            suppliedProject: `/projects/${encodeURIComponent(siblingProjectId)}`,
+            keptProject: "",
+          },
+          { field: "Notes", supplied: "A different note", kept: "Imported notes", suppliedDatetime: "", keptDatetime: "", suppliedProject: "", keptProject: "" },
+        ],
         "the distinct original's conflicting metadata is reported",
       );
       assert.equal(resultPageProject(distinctResult), "", "the result keeps no project, the preserved value");
@@ -763,13 +810,21 @@ describe("transcript library over loopback HTTP", () => {
       assert.equal(resultMeetingLink(conflictResult), pasteMeeting, "the canonical meeting is reused");
       assert.match(resultExplanation(conflictResult) ?? "", /exact original is already stored/i);
       assert.deepEqual(
-        resultConflicts(conflictResult).sort(),
+        resultConflicts(conflictResult),
         [
-          "date: submitted 2026-02-01, kept 2026-01-10",
-          `projectId: submitted ${projectId}, kept `,
-          "notes: submitted A different note, kept Imported notes",
-          "title: submitted A different title, kept Paste meeting",
-        ].sort(),
+          { field: "Title", supplied: "A different title", kept: "Paste meeting", suppliedDatetime: "", keptDatetime: "", suppliedProject: "", keptProject: "" },
+          { field: "Date", supplied: "Sun 1 Feb 2026", kept: "Sat 10 Jan 2026", suppliedDatetime: "2026-02-01", keptDatetime: "2026-01-10", suppliedProject: "", keptProject: "" },
+          {
+            field: "Project",
+            supplied: "Alpha project",
+            kept: "(no project)",
+            suppliedDatetime: "",
+            keptDatetime: "",
+            suppliedProject: `/projects/${encodeURIComponent(projectId)}`,
+            keptProject: "",
+          },
+          { field: "Notes", supplied: "A different note", kept: "Imported notes", suppliedDatetime: "", keptDatetime: "", suppliedProject: "", keptProject: "" },
+        ],
         "every supplied metadata difference is reported",
       );
       // The preserved meeting still shows its own metadata.

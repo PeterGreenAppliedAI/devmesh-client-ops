@@ -43,7 +43,7 @@ import {
 import { engagementImportHref, meetingImportHref, projectImportHref } from "./meeting-pages.ts";
 import { MissingRecordError, ValidationError } from "./model.ts";
 import type { Client, Engagement, Meeting, Project, Snapshot, Store } from "./store.ts";
-import { transcriptService as buildTranscriptService, type TranscriptImportResult, type TranscriptStore } from "./transcript-store.ts";
+import { transcriptService as buildTranscriptService, type TranscriptConflict, type TranscriptImportResult, type TranscriptStore } from "./transcript-store.ts";
 import { submitTranscript } from "./transcript-import.ts";
 import {
   FILE_CONTROL,
@@ -54,6 +54,7 @@ import {
   type MultipartFile,
 } from "./transcript-multipart.ts";
 import { link, pageWith, showValue } from "./work-pages.ts";
+import { readableDate } from "./ui-values.ts";
 
 /** What a transcript import route may read from an accepted request. */
 export interface TranscriptImportRequest {
@@ -482,6 +483,33 @@ function fieldsWithValues(
 }
 
 // ---------------------------------------------------------------------------
+// Readable meeting presentation
+// ---------------------------------------------------------------------------
+
+/**
+ * One stored day as a machine-readable `time` element: the stored value stays
+ * exact in `datetime`, and the visible text is the `readableDate` spelling every
+ * other page uses. Both halves are escaped, so a stored value can never bring
+ * markup into the page.
+ */
+function timeElement(day: string): string {
+  return `<time datetime="${escapeHtml(day)}">${escapeHtml(readableDate(day))}</time>`;
+}
+
+/**
+ * A dated meeting link: the time element above, then the stored title, joined
+ * by an em dash and wrapped in one anchor to the meeting's own path. The anchor
+ * is built here rather than through `link`, whose single label is escaped whole
+ * and would therefore show the time element's markup as text.
+ */
+function meetingLink(meetingId: string, day: string, title: string): string {
+  return (
+    `<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}">` +
+    `${timeElement(day)} — ${escapeHtml(title)}</a>`
+  );
+}
+
+// ---------------------------------------------------------------------------
 // The transient result page
 // ---------------------------------------------------------------------------
 
@@ -493,9 +521,7 @@ function fieldsWithValues(
 function resultLines(result: TranscriptImportResult, snapshot: Snapshot): string[] {
   const meeting = result.meeting;
   const lines: string[] = [];
-  lines.push(
-    `<p>Meeting: ${link(`/meetings/${encodeURIComponent(meeting.id)}`, `${meeting.date} — ${meeting.title}`)}</p>`,
-  );
+  lines.push(`<p>Meeting: ${meetingLink(meeting.id, meeting.date, meeting.title)}</p>`);
   const project =
     meeting.projectId === undefined ? undefined : snapshot.projects.find((candidate) => candidate.id === meeting.projectId);
   lines.push(`<p>Project: ${project === undefined ? showValue("") : link(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`);
@@ -508,16 +534,49 @@ function resultLines(result: TranscriptImportResult, snapshot: Snapshot): string
     );
   }
   if (result.conflicts.length > 0) {
-    const items = result.conflicts
-      .map(
-        (conflict) =>
-          `<li>${escapeHtml(conflict.field)}: submitted ${escapeHtml(conflict.supplied)}, ` +
-          `kept ${escapeHtml(conflict.preserved)}</li>`,
-      )
-      .join("");
+    const items = result.conflicts.map((conflict) => conflictItem(conflict, snapshot)).join("");
     lines.push(`<div role="status"><p>The stored meeting keeps these values; the submitted ones were not written.</p><ul>${items}</ul></div>`);
   }
   return lines;
+}
+
+/** The readable label of one conflict field. */
+const CONFLICT_LABELS: Readonly<Record<TranscriptConflict["field"], string>> = {
+  title: "Title",
+  date: "Date",
+  notes: "Notes",
+  projectId: "Project",
+};
+
+/**
+ * One project value of a conflict: the record's own name and link when the id
+ * resolves in the post-commit snapshot, `(no project)` for an empty id, and the
+ * stored id itself (escaped, unlinked) when no name can be resolved.
+ */
+function conflictProject(projectId: string, snapshot: Snapshot): string {
+  if (projectId === "") return escapeHtml("(no project)");
+  const project = snapshot.projects.find((candidate) => candidate.id === projectId);
+  return project === undefined
+    ? escapeHtml(projectId)
+    : link(`/projects/${encodeURIComponent(project.id)}`, project.name);
+}
+
+/**
+ * One conflict entry: the field's readable name and the supplied and preserved
+ * values, formatted independently by that field. Titles and notes are escaped
+ * text, dates keep their exact machine value in a time element, and projects
+ * are resolved against the post-commit snapshot.
+ */
+function conflictItem(conflict: TranscriptConflict, snapshot: Snapshot): string {
+  const value = (raw: string): string => {
+    if (conflict.field === "date") return timeElement(raw);
+    if (conflict.field === "projectId") return conflictProject(raw, snapshot);
+    return escapeHtml(raw);
+  };
+  return (
+    `<li>${CONFLICT_LABELS[conflict.field]}: submitted ${value(conflict.supplied)}, ` +
+    `kept ${value(conflict.preserved)}</li>`
+  );
 }
 
 /** The breadcrumbs of a result page, from the scope's stored records. */
@@ -721,7 +780,7 @@ export function transcriptImportRoutes(store: Store): TranscriptImportRoutes {
           notice,
           [],
           undefined,
-          `<p>This attaches one transcript to the meeting ${link(cancelHref(scope), `${scope.meeting!.date} — ${scope.meeting!.title}`)}. Its title, date, notes and project are kept.</p>`,
+          `<p>This attaches one transcript to the meeting ${meetingLink(scope.meeting!.id, scope.meeting!.date, scope.meeting!.title)}. Its title, date, notes and project are kept.</p>`,
         ),
       ].join("\n"),
     );
