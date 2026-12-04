@@ -45,6 +45,14 @@ These are the composition targets for the desktop (1366 px) and phone (390 px) f
 - **Tasks** uses one five-column semantic table (title, status, owner, due date, client), reflowing at 560px and narrower into divided rows ordered title, status/due date, owner/client, with phone labels, a wrapping strip of three sort links and a named focusable region that fits without sideways scrolling. This is the only responsive exception to the table rule; every other wide table retains local scrolling.
 - **A record** has one h1, summary facts and a trailing Edit, linked ancestry in Location, and 2:1 detail panels that stack in DOM order.
 
+## Components
+- **UI-24 Links.** Navigation (primary nav, client shortcuts, the New menu), the Location breadcrumb, the wordmark, a record title (a compact row's title and a Due row's title), a table title or sort link, and an action have no resting underline; each takes an underline and the shared focus outline on hover and keyboard focus, and stays identifiable by its position and typography. An inline prose link — in a paragraph, an inherited archive notice or a row's ancestry — stays underlined. A standalone link wraps as its own inline-block target of at least 24×24 px.
+- **UI-25 Panels and rows.** A panel (`.summary`) is a solid `--surface` with a 1px `--divider` boundary, 12px `--radius-panel` corners and 16px padding; no panel states a shadow. A collection is flat: compact rows (`.row`, `.due-row`) are separated by a bottom `--divider` rule, never a card, and may run past the prose measure.
+- **UI-26 Tables.** A collection table has a muted `--surface-muted` header fill with semibold `--muted` labels, aligned, wrapping cells and tabular numerals in every date and figure. A short column heading keeps its label on one line; the table's own named, focusable `.table-scroll` accommodates any extra width, and a record title inside a cell still wraps anywhere.
+- **UI-27 Badges.** A status badge is a pill (`--radius-pill`) carrying a readable word in its semantic bg/text/line triple; an unknown status takes the neutral pair (`--surface-muted`/`--text`/`--border`). Status is never colour alone.
+- **UI-28 Forms in place.** Labels sit above their controls and are semibold; inputs, selects and textareas are surface-filled with the surface/text pair, a `--control-border` boundary and 8px `--radius-control` corners; a group is a bounded `fieldset` with a visible `legend` and the same corners; a field error sits under its control, linked by `aria-describedby`, with the summary alert before the fields; the principal submit is the one filled primary action.
+- **UI-29 Dates and counts.** Dates read as `Tue 25 Nov` in a `time` element and counts read as number-first sentences; both use tabular numerals, which the body inherits so an ordinary tally in a paragraph or a list lines up like a table cell.
+
 ## Actions
 - **UI-10 Actions are buttons; navigation is links.**
   - Anything that creates, edits, archives or saves is a button.
@@ -52,9 +60,14 @@ These are the composition targets for the desktop (1366 px) and phone (390 px) f
   - Every action shares one font, semibold weight, 8px radius, alignment, padding and wrapping rule, so a link form and a button form of the same variant resolve to the same box.
   - Three variants: primary is solid accent/on-accent, default and secondary are surface/text with a 1px control border, danger is the danger pair behind a closed confirmation.
   - Each variant states its resting, visited, hover and keyboard-focus treatment; no action acquires prose underlining or a visited colour that breaks its pair.
+  - Primary (`.action-primary`, `--accent`/`--on-accent`): resting accent fill; hover a muted-surface fill with an accent label; visited keeps the on-accent label; focus takes the 3px outline. Principal create, save and import submissions only.
+  - Default button and secondary (`.action-secondary`, `--surface`/`--text` with a 1px `--control-border`): resting outlined surface; hover a `--surface-muted` fill with the same text; visited keeps the text pair; focus takes the 3px outline. Add, Edit, picker, Move, filter and Restore actions.
+  - Danger (`.action-danger`, `--danger-bg`/`--danger-text` behind a `--danger-line` boundary): resting danger pair; hover the inverse pair with the boundary kept; visited keeps the danger-text label; focus takes the 3px outline. Archive only, behind the existing closed confirmation.
+  - Each variant owns its hover treatment: there is no shared or form-scoped hover rule that could re-point an action's fill, and a row's own action link is excluded from the row-title rules.
   - Each page body has at most one primary (filled accent) action — its principal create, save or import submission. Others are secondary (outlined).
-  - Primary touch actions have a 44×44 minimum; other interactive targets at least 24×24.
-- **UI-11 Add where you look.** Every list shows its own add button at the top of that list: "Add task" on every task list, "Add meeting" on the meetings section. There is one secondary Add per distinct creation destination in its relevant area — never two actions offering the same destination on one page.
+  - Primary touch actions have a 44×44 minimum; other interactive targets at least 24×24, including a link inside a compact row after its children shrink.
+  - This part ships the shared visual system and the standard. The markup conversions that move a list's Add and a record's trailing Edit onto the secondary variant arrive with the owning list and record parts of goal #133; until then those anchors keep the primary class their markup already carries.
+- **UI-11 Add where you look.** Every list shows its own add button at the top of that list: "Add task" on every task list, "Add meeting" on the meetings section. The governing rule is **one Add per distinct creation destination**: an area offers one secondary Add for each destination a reader can create there and never two actions for the same destination on one page — a list's Add and a section's Add to the same form are the same action, so only one of them stays.
 - **UI-12 Empty states lead to the action.**
   - A standalone empty collection says what would be there, in a sentence, and offers its Add next step. Never just "None".
   - An empty dashboard group is suppressed rather than shown empty.
@@ -65,7 +78,7 @@ These are the composition targets for the desktop (1366 px) and phone (390 px) f
   - "In progress", not `in_progress`; "On hold", not `on_hold`.
   - Dates are readable ("Tue 25 Nov"), with overdue and due-soon marked, and read in tabular numerals.
   - Counts read as sentences or labelled figures in tabular numerals, never `open: 3 in_progress: 1`.
-  - Each record fact and each attention row appears once on a page.
+  - Each record fact and each attention row appears once on a page; purposeful breadcrumbs, accessible names, validation messages and activity history are not repetition and stay.
 - **UI-14 Status is a badge:** a small pill label carrying a readable word, in its semantic pair, the same everywhere for the same status.
 - **UI-15 Errors are plain and placed.** A field error sits under its field, in plain language ("Name is required"), and is linked to the field for screen readers. A form with errors also lists them at the top in a summary alert before the controls. Never a developer message such as `client.name must be nonblank`.
 - **UI-16 No repeated labels.** A section heading and the button inside it never say the same word ("Archive" above "Archive"). Purposeful breadcrumbs, accessible names and activity history are not repetition and stay.
@@ -103,5 +116,5 @@ These are the composition targets for the desktop (1366 px) and phone (390 px) f
   - charts without a decision behind them.
 
 ## Sample data and screenshots
-- **UI-22 Synthetic sample data only.** The preview command (`node src/preview.ts --port {port}`, or as the registration names it) starts the app with a fixture under `test/` that exercises every page: overdue and due-soon tasks, each work-item kind, a meeting, an archived record and a long name. Never real client data.
+- **UI-22 Synthetic sample data only.** The review starts the app with the synthetic workspace the test fixture under `test/` seeds — overdue and due-soon tasks, each work-item kind, a meeting, an archived record and a long name — through the ordinary `openStore`/`startServer` entry points, as `test/grouped-form-style.test.ts` and `test/ui-style.test.ts` do. Never real client data.
 - **UI-23 Inspect served HTML and applicable CSS, not browser captures.** At each of the four combinations — 390/light, 390/dark, 1366/light and 1366/dark — over UI-22's synthetic data, read the served document and the CSS that actually applies to it: resolve the computed font, size, weight, leading, colour, radius, padding, decoration and outline of the real h1, labels, inputs, fieldsets, submits, actions, links, rows, panels, tables, badges and focus targets. The check covers the pages the change touches: a record page, a populated list, a sortable table, a form with an error, a paragraph with an inline link and a wide table. Record what was measured and keep the measurement with the change; the factory's acceptance is this inspection rather than a screenshot.

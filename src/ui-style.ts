@@ -48,18 +48,32 @@ export const UI_STYLE = [
   "html{font-size:100%;background:var(--ground)}",
   // Headings and the wordmark take the heading stack; body text, controls and
   // tables take the body stack. Both resolve through the shared tokens.
-  "body{font-family:var(--font-sans);font-size:var(--size-base);font-weight:var(--weight-normal);line-height:var(--line-height);margin:0;color:var(--text);background:var(--ground)}",
+  // Dates and counts read in tabular numerals through inheritance: the body is
+  // the shared ancestor of every ordinary tally a page states in a paragraph,
+  // a list item, a table cell or a summary, so a figure lines up in a column
+  // and never shifts as it changes.
+  "body{font-family:var(--font-sans);font-size:var(--size-base);font-weight:var(--weight-normal);line-height:var(--line-height);margin:0;color:var(--text);background:var(--ground);font-variant-numeric:tabular-nums}",
   "h1,h2,h3{font-family:var(--font-heading)}",
   // A standalone link carries its own wrapping inline-block target of at
   // least 24x24 px, so a prose or list link is as easy to hit as a button.
   "a{color:var(--link);display:inline-block;min-width:24px;min-height:24px;text-decoration:underline}",
   "a:visited{color:var(--visited)}",
-  // Structural links carry no resting underline: navigation, the wordmark, a
-  // row title and a table title or sort link are identifiable by their
-  // position and typography, and take an underline on hover. An inline prose
-  // link, which carries none of these, keeps the underline it has.
-  ".primary-nav a,.client-shortcuts a,.new-menu a,.product-name a,.row a,th a{text-decoration:none}",
-  ".primary-nav a:hover,.client-shortcuts a:hover,.new-menu a:hover,.product-name a:hover,.row a:hover,th a:hover{text-decoration:underline}",
+  // Structural links carry no resting underline: primary navigation, the
+  // client shortcuts, the New menu, the Location breadcrumb, the wordmark, a
+  // record title (a row's own title or a Due row's title), a table title or
+  // sort link, and an action, which states its own treatment. They are
+  // identifiable by their position and typography and take an underline on
+  // hover and on keyboard focus. An inline prose link, which carries none of
+  // these — the ancestry link inside a row, or a link in an inherited archive
+  // notice — keeps the underline it has. Action classes are excluded from the
+  // row-title rules, so a row's own Edit action never acquires a prose
+  // underline and keeps the hover treatment its variant owns.
+  ".primary-nav a,.client-shortcuts a,.new-menu a,.product-name a,.breadcrumb a,th a,td>a{text-decoration:none}",
+  ".row>a:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)),.row .field-value a,.due-row .field-value a{text-decoration:none}",
+  ".primary-nav a:hover,.client-shortcuts a:hover,.new-menu a:hover,.product-name a:hover,.breadcrumb a:hover,th a:hover,td>a:hover{text-decoration:underline}",
+  ".row>a:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)):hover,.row .field-value a:hover,.due-row .field-value a:hover{text-decoration:underline}",
+  ".primary-nav a:focus-visible,.client-shortcuts a:focus-visible,.new-menu a:focus-visible,.product-name a:focus-visible,.breadcrumb a:focus-visible,th a:focus-visible,td>a:focus-visible{text-decoration:underline}",
+  ".row>a:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)):focus-visible,.row .field-value a:focus-visible,.due-row .field-value a:focus-visible{text-decoration:underline}",
   // A visible 3 px outline, 2 px off, on every interactive control and the
   // table scroller, its colour the `--focus` token in both themes and no
   // literal fallback anywhere in the component rules.
@@ -74,7 +88,7 @@ export const UI_STYLE = [
   ".product-name{margin:0;font-family:var(--font-heading);font-size:var(--size-md);font-weight:var(--weight-bold);letter-spacing:var(--tracking-heading);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
   ".sidebar{display:none}",
   ".content{grid-area:content;min-width:0}",
-  ".phone-menu,.new-menu{margin:var(--space-0)}",
+  ".phone-menu,.new-menu{margin:var(--space-0);flex:0 0 auto;min-width:0}",
   ".phone-menu>summary,.new-menu>summary{display:block;font-weight:var(--weight-semibold);font-size:var(--size-base);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);min-width:44px;min-height:44px}",
   ".phone-menu>summary{background:var(--surface-muted)}",
   ".phone-menu[open],.new-menu[open]{display:block;flex-basis:100%;min-width:0}",
@@ -135,7 +149,7 @@ export const UI_STYLE = [
   // pair, so no hover state drops a label onto a background it does not
   // contrast with. `:where()` adds no specificity, so the primary and danger
   // rules always win over the neutral fill.
-  "button:where(:not(.action-primary)):where(:not(.action-danger)):hover{background:var(--surface-muted)}",
+  "button:where(:not(.action-primary)):where(:not(.action-danger)):where(:not(.action-secondary)):hover{background:var(--surface-muted)}",
   // The three action surfaces. Every one shares the button's font, semibold
   // weight, radius, alignment, padding and wrapping rule, so a link form and a
   // button form of the same variant resolve to the same box.
@@ -159,10 +173,11 @@ export const UI_STYLE = [
   // A danger action darkens its own pair on hover and keeps both the text and
   // the boundary visible there.
   ".action-danger:hover{background:var(--danger-text);color:var(--danger-bg);border-color:var(--danger-text)}",
-  // The filled primary treatment: the New client submit keeps its own rule so
-  // the served create form is filled even where the primary class is absent.
-  // At most one primary action stands in a page body.
-  "form[action=\"/clients/new\"] button[type=submit]{background:var(--accent);color:var(--on-accent);border-color:var(--accent);min-height:44px;min-width:44px;font-weight:var(--weight-semibold)}",
+  // The filled primary treatment belongs to `.action-primary` alone: a
+  // principal create, save or import submit carries that class, so no second
+  // form-scoped override repeats the accent fill. At most one primary action
+  // stands in a page body.
+
   "[role=alert]{color:var(--danger-text);font-weight:var(--weight-semibold)}",
   // A panel is a solid surface with a 1 px decorative divider and 16 px padding.
   ".summary{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-4);margin:var(--space-4) 0}",
@@ -173,6 +188,11 @@ export const UI_STYLE = [
   // panel, a card or a shadow.
   ".row{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);align-items:baseline;border-bottom:1px solid var(--divider);padding:var(--space-2) var(--space-0);min-width:0}",
   ".row>*{min-width:0;overflow-wrap:anywhere}",
+  // The row-child shrink rule lets a long stored value wrap inside its row;
+  // the anchor's own 24x24 minimum is restored after it, so a compact row's
+  // title or Edit link keeps a usable target. The `:where()` exclusion adds no
+  // specificity and keeps a primary action's own 44x44 minimum untouched.
+  ".row>a:where(:not(.action-primary)):where(:not(.action-danger)),.due-row>a:where(:not(.action-primary)):where(:not(.action-danger)){min-width:24px;min-height:24px}",
   // Wide content scrolls in its own container, leaving room for focus outlines.
   ".table-scroll{max-width:100%;overflow-x:auto;overflow-y:visible;padding:var(--space-2);scroll-padding:var(--space-2)}",
   "table{width:100%;border-collapse:collapse;min-width:32rem}",

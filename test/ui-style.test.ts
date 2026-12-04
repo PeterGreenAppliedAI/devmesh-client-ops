@@ -576,11 +576,12 @@ describe("ui-style: component and board values resolve through the shared tokens
     assert.equal(declaration(link, "display"), "inline-block");
     assert.equal(declaration(link, "min-width"), "24px");
     assert.equal(declaration(link, "min-height"), "24px");
-    // The neutral hover fill is scoped to secondary buttons alone.
+    // The neutral hover fill is scoped to the plain button alone: every action
+    // variant owns its own hover treatment, so no variant is overridden here.
     assert.ok(!/(?:^|[},])button:hover\{/.test(UI_STYLE), "no unscoped hover fill on every button");
     const hover = rule(
       UI_STYLE,
-      "button:where(:not(.action-primary)):where(:not(.action-danger)):hover",
+      "button:where(:not(.action-primary)):where(:not(.action-danger)):where(:not(.action-secondary)):hover",
     );
     assert.match(declaration(hover, "background"), /var\(--surface-muted\)/);
     // The primary action's own hover pair keeps an accent label on the muted
@@ -608,7 +609,7 @@ describe("ui-style: component and board values resolve through the shared tokens
     // Visible controls are at least 24x24 and primary touch actions 44x44.
     assert.equal(declaration(rule(UI_STYLE, "button"), "min-height"), "24px");
     assert.equal(declaration(rule(UI_STYLE, "button"), "min-width"), "24px");
-    assert.equal(declaration(rule(UI_STYLE, 'form[action="/clients/new"] button[type=submit]'), "min-height"), "44px");
+    assert.equal(declaration(rule(UI_STYLE, ".action-primary"), "min-height"), "44px");
     assert.equal(declaration(rule(UI_STYLE, ".primary-nav a"), "min-height"), "44px");
     // The outlined secondary action carries a complete border, as a button and
     // as a link, so the bare fixture's outlined link is visibly outlined.
@@ -622,10 +623,15 @@ describe("ui-style: component and board values resolve through the shared tokens
     const button = rule(UI_STYLE, "button");
     assert.match(declaration(button, "background"), /var\(--surface\)/);
     assert.match(declaration(button, "color"), /var\(--text\)/);
-    // The one filled primary action is the New client submit, on the accent.
-    const newClient = rule(UI_STYLE, 'form[action="/clients/new"] button[type=submit]');
-    assert.match(declaration(newClient, "background"), /var\(--accent\)/);
-    assert.match(declaration(newClient, "color"), /var\(--on-accent\)/);
+    // The one filled primary action is the `.action-primary` class a form's
+    // principal submit carries; no second form-scoped rule repeats the fill.
+    const primaryAction = rule(UI_STYLE, ".action-primary");
+    assert.match(declaration(primaryAction, "background"), /var\(--accent\)/);
+    assert.match(declaration(primaryAction, "color"), /var\(--on-accent\)/);
+    assert.ok(
+      !UI_STYLE.includes('form[action="/clients/new"] button[type=submit]'),
+      "no redundant client-form override repeats the primary fill",
+    );
     // The current navigation item and the skip link use the accent too.
     assert.match(declaration(rule(UI_STYLE, ".primary-nav a[aria-current=page]"), "background"), /var\(--accent\)/);
     assert.match(declaration(rule(UI_STYLE, ".skip-link:link,.skip-link:visited"), "background"), /var\(--accent\)/);
@@ -661,7 +667,7 @@ describe("ui-style: component and board values resolve through the shared tokens
         const property = propertyOf(text);
         const value = valueOf(text);
         if (property === "font-size") {
-          assert.ok([13, 14, 16, 20, 24, 30].includes(pxOf(value)), `board type scale in ${theme}: ${value}`);
+          assert.ok([13, 14, 16, 20, 24, 32].includes(pxOf(value)), `board type scale in ${theme}: ${value}`);
         }
         if (property === "font-weight") assert.match(value, /^(400|600|700)$/, `board weights in ${theme}`);
         if (/^(padding|margin|gap)/.test(property)) {

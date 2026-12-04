@@ -18,7 +18,7 @@
  * fails one of them on its own.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -992,6 +992,188 @@ describe("grouped-form-style: short labels stay on one line", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Structural links, action hover ownership and target minima
+// ---------------------------------------------------------------------------
+
+/** The same element in another interaction state. */
+function inState(one: Element, states: readonly string[]): Element {
+  return element(one.tag, { classes: one.classes, attrs: one.attrs, states, parent: one.parent });
+}
+
+/** The effective text decoration of an element, reading the longhand first. */
+function decorationOf(
+  style: string,
+  one: Element,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): string {
+  const css = effectiveCss(style, one, options);
+  return css.get("text-decoration-line") ?? css.get("text-decoration") ?? "";
+}
+
+describe("grouped-form-style: structural links, action hovers and target minima", () => {
+  it("scopes structural underlines to titles and navigation, leaving row prose underlined", async () => {
+    const pages = await served();
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+        // Navigation and the breadcrumb are structural: no resting underline,
+        // an underline on hover and on keyboard focus.
+        const nav = element("a", { attrs: { href: "/due" }, states: ["link"], parent: element("nav", { classes: ["primary-nav"], parent: shell() }) });
+        assert.equal(decorationOf(pages.style, nav, options), "none", `${theme} ${width}: navigation has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(nav, ["link", "hover"]), options), "underline", `${theme} ${width}: navigation underlines on hover`);
+        assert.equal(decorationOf(pages.style, inState(nav, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: navigation underlines on focus`);
+        const crumb = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: element("li", { parent: element("ol", { parent: element("nav", { classes: ["breadcrumb"], parent: element("header", { classes: ["location"], parent: shell() }) }) }) }) });
+        assert.equal(decorationOf(pages.style, crumb, options), "none", `${theme} ${width}: a breadcrumb has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(crumb, ["link", "hover"]), options), "underline", `${theme} ${width}: a breadcrumb underlines on hover`);
+        // A row's own title is structural; a Due row's title, inside its
+        // labelled field value, is structural too — as is a table sort link.
+        const title = element("a", { attrs: { href: "/tasks/x" }, states: ["link"], parent: row });
+        assert.equal(decorationOf(pages.style, title, options), "none", `${theme} ${width}: a row title has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(title, ["link", "hover"]), options), "underline", `${theme} ${width}: a row title underlines on hover`);
+        const dueRow = element("li", { classes: ["due-row"], parent: element("ul", { classes: ["due-list"], parent: shell() }) });
+        const dueTitle = element("a", {
+          attrs: { href: "/tasks/x" },
+          states: ["link"],
+          parent: element("span", { classes: ["field-value"], parent: element("div", { classes: ["field", "due-title"], parent: dueRow }) }),
+        });
+        assert.equal(decorationOf(pages.style, dueTitle, options), "none", `${theme} ${width}: a Due title has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(dueTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: a Due title underlines on hover`);
+        const sort = element("a", { attrs: { href: "?sort=title" }, states: ["link"], parent: element("th", { attrs: { scope: "col" }, parent: element("tr", { parent: element("thead", { parent: element("table", { parent: element("div", { classes: ["table-scroll"], parent: shell() }) }) }) }) }) });
+        assert.equal(decorationOf(pages.style, sort, options), "none", `${theme} ${width}: a sort link has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(sort, ["link", "hover"]), options), "underline", `${theme} ${width}: a sort link underlines on hover`);
+        // Row prose keeps its underline: the ancestry link a row carries, and
+        // the inline link of an inherited archive notice.
+        const ancestry = element("a", {
+          attrs: { href: "/clients/c" },
+          states: ["link"],
+          parent: element("span", { classes: ["ancestry"], parent: row }),
+        });
+        assert.equal(decorationOf(pages.style, ancestry, options), "underline", `${theme} ${width}: a row's ancestry link stays underlined`);
+        const prose = element("a", {
+          attrs: { href: "/clients/c" },
+          states: ["link"],
+          parent: element("p", { parent: element("div", { classes: ["archive-notice"], parent: shell() }) }),
+        });
+        assert.equal(decorationOf(pages.style, prose, options), "underline", `${theme} ${width}: an inline prose link stays underlined`);
+      }
+    }
+  });
+
+  it("lets each action variant own its hover and keeps a row action unlined", async () => {
+    const pages = await served();
+    // No second, form-scoped rule repeats the primary fill: the class alone owns it.
+    assert.ok(!pages.style.includes('form[action="/clients/new"] button[type=submit]'), "no redundant client-form override");
+    const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const map = themeTokens(pages.style, theme);
+        // Each variant's hover paint is its own: primary moves to the muted
+        // surface with an accent label, secondary keeps its text pair on the
+        // muted surface, danger inverts its own pair. None takes the plain
+        // button's fill blindly, and each keeps its label contrasting.
+        for (const name of ["action-primary", "action-secondary", "action-danger"]) {
+          const hovered = element("a", { classes: [name], attrs: { href: "/x" }, states: ["link", "hover"], parent: row });
+          const css = effectiveCss(pages.style, hovered, options);
+          assert.equal(decorationOf(pages.style, hovered, options), "none", `${theme} ${width}: ${name} hover has no prose underline`);
+          assert.ok(contrast(css.get("color") ?? "", css.get("background-color") ?? "") >= 4.5, `${theme} ${width}: ${name} hover label contrasts`);
+          // The resting fill and the hover fill are the variant's own, not the
+          // plain button's neutral fill leaking through a shared rule.
+          const resting = element("a", { classes: [name], attrs: { href: "/x" }, states: ["link"], parent: row });
+          const restingFill = effectiveCss(pages.style, resting, options).get("background-color");
+          if (name === "action-secondary") {
+            assert.equal(restingFill, map.get("--surface"), `${theme} ${width}: secondary rests on the surface`);
+            assert.equal(css.get("background-color"), map.get("--surface-muted"), `${theme} ${width}: secondary hovers on the muted surface`);
+          }
+          if (name === "action-primary") {
+            assert.equal(restingFill, map.get("--accent"), `${theme} ${width}: primary rests on the accent`);
+            assert.equal(css.get("background-color"), map.get("--surface-muted"), `${theme} ${width}: primary hovers on the muted surface`);
+            assert.equal(css.get("color"), map.get("--accent"), `${theme} ${width}: primary hover keeps the accent label`);
+          }
+          if (name === "action-danger") {
+            assert.equal(restingFill, map.get("--danger-bg"), `${theme} ${width}: danger rests on its bg`);
+            assert.equal(css.get("background-color"), map.get("--danger-text"), `${theme} ${width}: danger hovers on its text`);
+          }
+        }
+        // A row's own Edit action is excluded from the row-title hover rule,
+        // so a hovered row action keeps its variant fill and gets no prose
+        // underline; it is still a visible, outlined control.
+        const edit = element("a", { classes: ["action-secondary", "row-edit"], attrs: { href: "/x/edit" }, states: ["link", "hover"], parent: row });
+        const editCss = effectiveCss(pages.style, edit, options);
+        assert.equal(decorationOf(pages.style, edit, options), "none", `${theme} ${width}: a row Edit action never underlines`);
+        assert.equal(editCss.get("background-color"), map.get("--surface-muted"), `${theme} ${width}: a row Edit keeps its own hover fill`);
+      }
+    }
+    // The served create form's one submit is a filled primary action.
+    assert.match(pages.clientCreate, /<button class="action-primary" type="submit">Create client<\/button>/);
+  });
+
+  it("keeps the anchor minimum after the row-child shrink rule", async () => {
+    const pages = await served();
+    assert.ok(parseRules(pages.style).some((one) => one.selectors.includes(".row>*")), "the shrink rule is still emitted");
+    // The shrink rule lets a row child wrap; the anchor rule that follows it
+    // restores the 24x24 minimum on the same element, so the later, equally
+    // weighted declaration wins and a compact row's title or Edit link keeps a
+    // usable target.
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+        for (const one of [
+          element("a", { attrs: { href: "/tasks/x" }, states: ["link"], parent: row }),
+          element("a", { classes: ["action-secondary"], attrs: { href: "/tasks/x/edit" }, states: ["link"], parent: row }),
+        ]) {
+          const css = effectiveCss(pages.style, one, options);
+          assert.equal(css.get("min-width"), "24px", `${theme} ${width}: a row anchor keeps 24 px width`);
+          assert.equal(css.get("min-height"), "24px", `${theme} ${width}: a row anchor keeps 24 px height`);
+          assert.equal(css.get("overflow-wrap"), "anywhere", `${theme} ${width}: the row child still wraps`);
+        }
+        const dueRow = element("li", { classes: ["due-row"], parent: element("ul", { classes: ["due-list"], parent: shell() }) });
+        const dueAnchor = element("a", { attrs: { href: "/tasks/x" }, states: ["link"], parent: dueRow });
+        assert.ok(px(effectiveCss(pages.style, dueAnchor, options).get("min-width") ?? "") >= 24, `${theme} ${width}: a Due row anchor keeps its target`);
+      }
+    }
+  });
+
+  it("documents the component treatments and the one-Add rule in the numbered standard", () => {
+    const standard = readFileSync(new URL("../docs/UI_STANDARD.md", import.meta.url), "utf8");
+    for (const id of Array.from({ length: 23 }, (_, index) => `UI-${index + 1}`)) {
+      assert.ok(standard.includes(`**${id} `), `the standard keeps ${id}`);
+    }
+    // The five target layouts and the Tasks-only responsive exception.
+    for (const heading of ["Home", "Kanban", "Client", "Tasks", "A record"]) {
+      assert.ok(new RegExp(`^- \\*\\*${heading}\\*\\*`, "m").test(standard), `the standard documents the ${heading} layout`);
+    }
+    assert.match(standard, /This is the only responsive exception to the table rule/);
+    assert.match(standard, /reflowing at 560px and narrower into divided rows/);
+    // The revised empty-section, duplicate-content and Add-action rules.
+    assert.match(standard, /A standalone empty collection says what would be there/);
+    assert.match(standard, /An empty dashboard group is suppressed/);
+    assert.match(standard, /a single compact line says so/);
+    assert.match(standard, /one Add per distinct creation destination/i);
+    assert.match(standard, /appears once on a page/);
+    // The component treatments the standard must carry beside the rules.
+    for (const treatment of [
+      /no resting underline/,
+      /stays underlined/,
+      /12px `--radius-panel` corners and 16px padding/,
+      /semibold `--muted` labels/,
+      /tabular numerals/i,
+      /pill \(`--radius-pill`\)/,
+      /bounded `fieldset` with a visible `legend`/,
+      /owns its hover treatment/,
+    ]) {
+      assert.match(standard, treatment, `the standard documents ${treatment}`);
+    }
+    // The four-case served-HTML inspection, over synthetic data.
+    assert.match(standard, /390\/light, 390\/dark, 1366\/light and 1366\/dark/);
+    assert.match(standard, /Synthetic sample data only/);
+    assert.ok(!standard.includes("src/preview.ts"), "UI-22 names the fixture the suite actually serves");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // The visual system: resolved type, colour, radius and states at four cases
 // ---------------------------------------------------------------------------
 
@@ -1110,6 +1292,14 @@ describe("grouped-form-style: the served design resolves at both widths and them
         // Dates and counts take tabular numerals; a collection row may exceed the measure.
         const date = element("time", { attrs: { datetime: "2026-06-30" }, parent: row });
         assert.equal(effectiveCss(pages.style, date, options).get("font-variant-numeric"), "tabular-nums", `${theme} ${width}: dates use tabular numerals`);
+        // A count stated in ordinary text — a tally in a paragraph or a list
+        // item with no numeric element of its own — inherits tabular numerals
+        // from the shared ancestor, so the figures line up wherever they read.
+        assert.equal(
+          effectiveCss(pages.style, element("body"), options).get("font-variant-numeric"),
+          "tabular-nums",
+          `${theme} ${width}: the body sets tabular numerals for inherited counts`,
+        );
         assert.equal(effectiveCss(pages.style, row, options).get("max-width"), undefined, `${theme} ${width}: a row is not measured`);
         // Panels take a solid surface with a 1 px decorative divider and 16 px padding.
         const panel = effectiveCss(pages.style, element("div", { classes: ["summary"], parent: shell() }), options);
