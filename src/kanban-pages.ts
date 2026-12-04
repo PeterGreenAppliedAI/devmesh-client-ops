@@ -52,6 +52,8 @@ import {
 import { MissingRecordError, ValidationError, type Task, type TaskIdentityExpectation } from "./model.ts";
 import type { Client, Engagement, Project, Snapshot, Store } from "./store.ts";
 import { archiveNotice } from "./archive-pages.ts";
+import { localCalendarToday } from "./dashboard.ts";
+import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { link } from "./work-pages.ts";
 
 /** The result of rendering one board page, or a fixed redirect after a move. */
@@ -241,11 +243,31 @@ function findScopeName<T extends { readonly id: string; readonly name: string }>
   return found.name;
 }
 
+/** A stored calendar day as a semantic `time` element, both parts escaped. */
+function dayTime(day: string): string {
+  return `<time datetime="${escapeHtml(day)}">${escapeHtml(readableDate(day))}</time>`;
+}
+
 /**
- * One linked card: the task title links to its detail page, then its status,
- * priority, owner, due date and its actual client, engagement and optional
- * project are shown as escaped text links to those records, and its own move
- * form follows inside the same card.
+ * One task's date facts at one reference day: a readable `time` element for a
+ * stored due date with the shared attention badge it earns, or the literal
+ * `No due date` for a blank one.
+ */
+function taskDate(task: Task, today: string): string {
+  const dueDate = task.dueDate ?? "";
+  if (dueDate === "") return "No due date";
+  const label = dueLabel(task.status, dueDate, today);
+  const attention =
+    label === "" ? "" : ` ${statusBadge(label === "Overdue" ? "overdue" : "due_soon")}`;
+  return `${dayTime(dueDate)}${attention}`;
+}
+
+/**
+ * One linked card: the task title links to its detail page, then its status
+ * badge, plain priority wording, literal owner, semantic date with its attention
+ * badge and its actual client, engagement and optional project are shown as
+ * escaped text links to those records, and its own move form follows inside the
+ * same card.
  */
 function card(
   task: Task,
@@ -253,6 +275,8 @@ function card(
   engagement: Engagement | undefined,
   project: Project | undefined,
   move: string,
+  today: string,
+  titleId: string,
 ): string {
   const clientLink =
     client === undefined
@@ -268,12 +292,12 @@ function card(
       : link(`/projects/${encodeURIComponent(project.id)}`, project.name);
   return [
     `<li class="card board-card">`,
-    `<p class="card-title">${link(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,
+    `<p class="card-title" id="${escapeHtml(titleId)}">${link(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,
     `<dl class="card-fields">`,
-    `<dt>Status</dt><dd><span class="badge">${escapeHtml(task.status)}</span></dd>`,
-    `<dt>Priority</dt><dd><span class="badge">${escapeHtml(task.priority)}</span></dd>`,
+    `<dt>Status</dt><dd>${statusBadge(task.status)}</dd>`,
+    `<dt>Priority</dt><dd>${escapeHtml(enumLabel(task.priority))}</dd>`,
     `<dt>Owner</dt><dd>${fieldValue(task.owner)}</dd>`,
-    `<dt>Due date</dt><dd>${fieldValue(task.dueDate)}</dd>`,
+    `<dt>Due date</dt><dd>${taskDate(task, today)}</dd>`,
     `<dt>Client</dt><dd>${clientLink}</dd>`,
     `<dt>Engagement</dt><dd>${engagementLink}</dd>`,
     `<dt>Project</dt><dd>${projectLink}</dd>`,
@@ -311,17 +335,18 @@ function moveForm(
   task: Task,
   status: KanbanGroupKind,
   scope: BoardScope,
+  titleId: string,
 ): string {
   const hidden = (name: string, value: string): string =>
     `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`;
-  const id = `field-status-${escapeHtml(task.id)}`;
+  const id = `field-status-${escapeHtml(titleId)}`;
   const options = moveStatusOptions()
     .map((option) => {
       const selected = option.value === status ? " selected" : "";
       return `<option value="${escapeHtml(option.value)}"${selected}>${escapeHtml(option.label)}</option>`;
     })
     .join("");
-  return `<form class="move-form" method="post" action="${escapeHtml(`/tasks/${encodeURIComponent(task.id)}/move`)}">${
+  return `<form class="move-form" method="post" aria-labelledby="${escapeHtml(titleId)}" action="${escapeHtml(`/tasks/${encodeURIComponent(task.id)}/move`)}">${
     hidden("scopeKind", scope.kind) +
     hidden("scopeId", scope.kind === "all" ? "" : scope.id) +
     hidden("id", task.id) +
@@ -340,21 +365,28 @@ function column(
     readonly engagements: ReadonlyMap<string, Engagement>;
     readonly projects: ReadonlyMap<string, Project>;
   },
+  today: string,
 ): string {
-  const heading = `<h2>${escapeHtml(GROUP_LABELS[group.kind])}: ${escapeHtml(GROUP_STATUS_TEXT[group.kind])}</h2>`;
+  // The heading names the column's own status; the actionable/completed reading
+  // of that status accompanies it as plain text, so no heading repeats a stored
+  // token or a machine-shaped label.
+  const heading = `<h2>${escapeHtml(enumLabel(group.kind))}</h2><p class="column-context">${escapeHtml(GROUP_LABELS[group.kind])}</p>`;
   if (group.tasks.length === 0) {
     return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}<p class="empty-state">No ${escapeHtml(GROUP_LABELS[group.kind].toLowerCase())} tasks.</p></section>`;
   }
   const cards = group.tasks
-    .map((task) =>
-      card(
+    .map((task, index) => {
+      const titleId = `card-${group.kind}-row-${index + 1}`;
+      return card(
         task,
         lookup.clients.get(task.clientId),
         lookup.engagements.get(task.engagementId),
         task.projectId === undefined ? undefined : lookup.projects.get(task.projectId),
-        moveForm(task, group.kind, board.scope),
-      ),
-    )
+        moveForm(task, group.kind, board.scope, titleId),
+        today,
+        titleId,
+      );
+    })
     .join("");
   return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}<ul class="card-list">${cards}</ul></section>`;
 }
@@ -377,15 +409,16 @@ function boardNotice(snapshot: Snapshot, board: KanbanBoard): string {
 /** Render one board page from its validated scope and the current snapshot. */
 export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
   const board = selectKanban(snapshot, scope);
+  const today = localCalendarToday();
   const clients = new Map(snapshot.clients.map((client) => [client.id, client]));
   const engagements = new Map(snapshot.engagements.map((engagement) => [engagement.id, engagement]));
   const projects = new Map(snapshot.projects.map((project) => [project.id, project]));
   const notice = boardNotice(snapshot, board);
   const columns = board.groups
-    .map((group) => column(group, board, { clients, engagements, projects }))
+    .map((group) => column(group, board, { clients, engagements, projects }, today))
     .join("\n");
   const body = [
-    `<p>${link("/", "Home")}${link("/kanban", "All work")}</p>`,
+    `<p>${link("/", "Home")} \u00b7 ${link("/kanban", "All work")}</p>`,
     notice,
     `<section class="board-scopes"><h2>Scopes</h2>${scopeNavigation(snapshot, board)}</section>`,
     `<style>${BOARD_STYLE}</style>`,
@@ -402,14 +435,17 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
  * This is a board-only addition. It declares no base tokens: every colour,
  * font and spacing value resolves through the shared tokens `UI_STYLE` defines,
  * so a rendered board contains exactly one definition of each token per theme.
- * Move buttons are ordinary buttons, which the shared stylesheet styles as
- * outlined secondary actions; a board with many move forms therefore never has
- * more than one filled primary action.
+ * A status or attention badge takes its own shared tone pair from
+ * `statusBadge`; no column rule recolours every badge inside it. Move buttons
+ * are ordinary buttons, which the shared stylesheet styles as outlined
+ * secondary actions; a board with many move forms therefore never has more
+ * than one filled primary action.
  */
 export const BOARD_STYLE = [
   ".board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-4);align-items:start}",
   ".board-column{min-width:0;border:1px solid var(--border);border-radius:6px;padding:var(--space-2);background:var(--surface-muted);overflow-wrap:anywhere}",
-  ".board-column h2{font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-1) var(--space-0) var(--space-2)}",
+  ".board-column h2{font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-1) var(--space-0) var(--space-1)}",
+  ".board-column .column-context{font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted);margin:var(--space-0) var(--space-0) var(--space-2)}",
   ".board-column .card-list{display:block;list-style:none;margin:var(--space-0);padding:var(--space-0)}",
   ".board-card{list-style:none;margin:var(--space-0) var(--space-0) var(--space-3);padding:var(--space-2);border:1px solid var(--border);border-radius:4px;background:var(--surface);overflow-wrap:anywhere}",
   ".board-card p,.board-card dd,.board-card dt{max-width:none}",
@@ -427,9 +463,6 @@ export const BOARD_STYLE = [
   ".column-open h2,.column-in_progress h2{color:var(--info-text)}",
   ".column-waiting h2{color:var(--warning-text)}",
   ".column-done h2{color:var(--success-text)}",
-  ".column-open .badge{background:var(--info-bg);color:var(--info-text);border-color:var(--info-line)}",
-  ".column-waiting .badge{background:var(--warning-bg);color:var(--warning-text);border-color:var(--warning-line)}",
-  ".column-done .badge{background:var(--success-bg);color:var(--success-text);border-color:var(--success-line)}",
   ".scope-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-3);padding:var(--space-0)}",
   ".scope-nav li{margin:var(--space-1) var(--space-0);overflow-wrap:anywhere}",
   ".scope-nav a[aria-current=page]{font-weight:var(--weight-bold);color:var(--accent)}",
@@ -446,7 +479,7 @@ export const BOARD_STYLE = [
 function moveStatusOptions(): readonly { readonly value: string; readonly label: string }[] {
   return (["open", "in_progress", "waiting", "done"] as const).map((status) => ({
     value: status,
-    label: `${GROUP_LABELS[status]} (${status})`,
+    label: enumLabel(status),
   }));
 }
 
@@ -596,7 +629,7 @@ export function kanbanRoutes(store: Store): KanbanRoutes {
         fieldErrorsFor(message, values, fields, { field: "status", value: submittedStatus }),
         fields,
         taskMoveAction(task.id),
-      );
+      ).withPresentation({ submitLabel: "Move" });
     }
     const status = requireBoardStatus(submittedStatus);
     // The store validates the scope record, the assertions and the membership

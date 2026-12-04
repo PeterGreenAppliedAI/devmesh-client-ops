@@ -106,13 +106,13 @@ function markedFields(document: string): string[] {
   return fields;
 }
 
-/** The timestamps of the recent-activity rows Home renders, in order. */
+/** The full instants of the recent-activity rows Home renders, in document order. */
 function homeActivityDetails(document: string): string[] {
   const start = document.indexOf("<h2>Recent activity</h2>");
   assert.ok(start >= 0, "Home carries the recent-activity section");
   const end = document.indexOf("</section>", start);
   const section = document.slice(start, end < 0 ? undefined : end);
-  return [...section.matchAll(/<span class="detail">([^<]+)<\/span>/g)].map((match) =>
+  return [...section.matchAll(/<time datetime="([^"]+)">/g)].map((match) =>
     unescapeHtml(match[1]),
   );
 }

@@ -23,6 +23,7 @@ import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
 import { selectRecentActivity, type ActivityEvent, type ActivityTargetKind } from "./activity.ts";
 import { escapeHtml, renderPage, type Page } from "./html.ts";
 import type { Snapshot, Task, WorkItem } from "./store.ts";
+import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { link } from "./work-pages.ts";
 
 /** The attention sections, in the order the home page shows them. */
@@ -607,41 +608,122 @@ function emptyMessage(section: DashboardSection): string {
   }
 }
 
-/** One task or item row as a card: its record link, then its ancestry. */
-function renderRecordRow(row: DashboardRow): string {
-  const badges = row.badges.map((text) => `<span class="badge">${escapeHtml(text)}</span>`).join(" ");
+/** The past-tense wording of each typed activity action. */
+const ACTION_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  create: "Created",
+  edit: "Edited",
+  archive: "Archived",
+  restore: "Restored",
+});
+
+/**
+ * The request-local record lookups a dashboard render needs: the typed records
+ * the selector's rows name, resolved once from the same snapshot the selection
+ * read, so a row is rendered from its record's own fields and never from a
+ * concatenated display string.
+ */
+interface RenderContext {
+  /** The one reference day the whole page is rendered against. */
+  readonly today: string;
+  readonly tasks: ReadonlyMap<string, Task>;
+  readonly items: ReadonlyMap<string, WorkItem>;
+  readonly engagements: ReadonlyMap<string, Snapshot["engagements"][number]>;
+  readonly events: ReadonlyMap<string, ActivityEvent>;
+}
+
+/** A stored calendar day as a semantic `time` element, both parts escaped. */
+function dayTime(day: string): string {
+  return `<time datetime="${escapeHtml(day)}">${escapeHtml(readableDate(day))}</time>`;
+}
+
+/**
+ * A range as its two separate semantic endpoints: the selector's own raw range
+ * text is split into the start and end days, each rendered as a `time` element
+ * carrying the day it came from. A null range has no endpoints at all.
+ */
+function rangeMarkup(range: string | null): string {
+  if (range === null) return "";
+  const parts = range.split(" to ");
+  const from = parts[0] ?? "";
+  const to = parts[1] ?? from;
+  return `<p class="range">${dayTime(from)} to ${dayTime(to)}</p>`;
+}
+
+/** The client, engagement and (when present) project links of a record row. */
+function ancestry(row: DashboardRow): string {
   const client = `client ${link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName)}`;
   const engagement = `engagement ${link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName)}`;
   const project =
     row.projectId === undefined
       ? ""
       : ` · project ${link(`/projects/${encodeURIComponent(row.projectId)}`, row.projectName ?? "")}`;
-  const detail = row.kind === "task" ? `due ${row.detail}` : row.detail;
+  return `<span class="ancestry">${client} · ${engagement}${project}</span>`;
+}
+
+/**
+ * One task's date facts: a readable `time` element for a stored due date, the
+ * shared attention badge the date earns at the reference day, or the literal
+ * `No due date` for a task that carries none.
+ */
+function taskDate(task: Task, today: string): string {
+  const dueDate = task.dueDate ?? "";
+  if (dueDate === "") return `<span class="detail">No due date</span>`;
+  const label = dueLabel(task.status, dueDate, today);
+  const attention =
+    label === "" ? "" : ` ${statusBadge(label === "Overdue" ? "overdue" : "due_soon")}`;
+  return `${dayTime(dueDate)}${attention}`;
+}
+
+/**
+ * One task row: its record link, its status badge, its plain priority wording,
+ * its stored owner literally, its semantic date and attention badge, and its
+ * actual client, engagement and optional project links.
+ */
+function renderTaskRow(row: DashboardRow, task: Task, context: RenderContext): string {
+  const owner = task.owner === "" ? "" : ` ${escapeHtml(task.owner)}`;
   return [
-    `<li class="card">`,
+    `<li class="row">`,
     link(row.href, row.title),
-    ` ${badges}`,
-    ` <span class="detail">${escapeHtml(detail)}</span>`,
-    ` <span class="ancestry">${client} · ${engagement}${project}</span>`,
+    ` ${statusBadge(task.status)}`,
+    ` ${escapeHtml(enumLabel(task.priority))}`,
+    owner,
+    ` ${taskDate(task, context.today)}`,
+    ` ${ancestry(row)}`,
     `</li>`,
   ].join("");
 }
 
-/** One engagement row as a card: its engagement link, then its client link. */
-function renderEngagementRow(row: DashboardRow): string {
+/** One work-item row: its record link, its plain kind, its state badge and ancestry. */
+function renderItemRow(row: DashboardRow, item: WorkItem): string {
+  return [
+    `<li class="row">`,
+    link(row.href, row.title),
+    ` ${escapeHtml(enumLabel(item.kind))}`,
+    ` ${statusBadge(item.state)}`,
+    ` ${ancestry(row)}`,
+    `</li>`,
+  ].join("");
+}
+
+/** One engagement row: its engagement link, its status badge and its client link. */
+function renderEngagementRow(
+  row: DashboardRow,
+  engagement: Snapshot["engagements"][number],
+): string {
   const client = `client ${link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName)}`;
   return [
-    `<li class="card">`,
+    `<li class="row">`,
     link(row.href, row.title),
-    ` <span class="badge">${escapeHtml(row.detail)}</span>`,
+    ` ${statusBadge(engagement.status)}`,
     ` <span class="ancestry">${client}</span>`,
     `</li>`,
   ].join("");
 }
 
 /**
- * One recent-activity row as a card: the current target's record link with its
- * current label, the action, the timestamp and the ancestry links.
+ * One recent-activity row: the past-tense action, the current target's record
+ * link, its stored instant as a machine-readable `time` element whose visible
+ * text is the UTC day and time, and the target's ancestry links.
  */
 function renderActivityRow(row: DashboardRow): string {
   const target = link(row.href, row.title);
@@ -650,49 +732,76 @@ function renderActivityRow(row: DashboardRow): string {
     row.targetKind === "client"
       ? `client ${client}`
       : `client ${client} · engagement ${link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName)}`;
+  const at = row.detail;
+  const clock = `${at.slice(11, 19)} UTC`;
   return [
-    `<li class="card">`,
-    `<span class="action">${escapeHtml(row.action ?? "")}</span> `,
+    `<li class="row">`,
+    `<span class="action">${escapeHtml(ACTION_LABELS[row.action ?? ""] ?? row.action ?? "")}</span> `,
     `<span class="target">${target}</span>`,
-    ` <span class="detail">${escapeHtml(row.detail)}</span>`,
+    ` <time datetime="${escapeHtml(at)}">${escapeHtml(readableDate(at.slice(0, 10)))}, ${escapeHtml(clock)}</time>`,
     ` <span class="ancestry">${ancestry}</span>`,
     `</li>`,
   ].join("");
 }
 
-function renderRow(row: DashboardRow): string {
+/**
+ * One selected row as a compact list row. A record row renders from the typed
+ * record the same snapshot holds; a row whose record is absent from the
+ * snapshot is not rendered at all.
+ */
+function renderRow(row: DashboardRow, context: RenderContext): string {
   switch (row.kind) {
-    case "engagement":
-      return renderEngagementRow(row);
-    case "activity":
-      return renderActivityRow(row);
-    default:
-      return renderRecordRow(row);
+    case "task": {
+      const task = context.tasks.get(row.id);
+      return task === undefined ? "" : renderTaskRow(row, task, context);
+    }
+    case "item": {
+      const item = context.items.get(row.id);
+      return item === undefined ? "" : renderItemRow(row, item);
+    }
+    case "engagement": {
+      const engagement = context.engagements.get(row.id);
+      return engagement === undefined ? "" : renderEngagementRow(row, engagement);
+    }
+    case "activity": {
+      const event = context.events.get(row.id);
+      return event === undefined ? "" : renderActivityRow(row);
+    }
   }
 }
 
-function renderSection(section: DashboardSection): string {
+/** One section: its heading, its two range endpoints and its compact rows. */
+function renderSection(section: DashboardSection, context: RenderContext): string {
   const heading = `<h2>${escapeHtml(section.title)}</h2>`;
-  const range = section.range === null ? "" : `<p class="range">${escapeHtml(section.range)}</p>`;
+  const range = rangeMarkup(section.range);
   if (section.rows.length === 0) {
     const browse =
       section.attention === false ? "" : `\n<p>${link("/clients", "Browse clients")}</p>`;
     return `<section>${heading}${range}<p>${escapeHtml(emptyMessage(section))}</p>${browse}</section>`;
   }
-  return `<section>${heading}${range}<ul class="card-list">${section.rows.map(renderRow).join("")}</ul></section>`;
+  const rows = section.rows.map((row) => renderRow(row, context)).join("");
+  return `<section>${heading}${range}<ul class="rows">${rows}</ul></section>`;
 }
 
 /**
  * Render the dashboard as a page. The snapshot is read once; the reference day
- * is the given clock's local calendar day. The page is built through
- * `renderPage` so the server wraps it in the shared shell exactly as the other
- * pages are, and every stored value is escaped.
+ * is the given clock's local calendar day. The typed record lookups are built
+ * from that same snapshot, so a row is rendered from its record's own fields.
+ * The page is built through `renderPage` so the server wraps it in the shared
+ * shell exactly as the other pages are, and every stored value is escaped.
  */
 export function renderDashboard(
   snapshot: Snapshot,
   now: Date = new Date(),
 ): Page {
   const dashboard = selectDashboard(snapshot, localCalendarToday(now));
+  const context: RenderContext = {
+    today: dashboard.today,
+    tasks: byId(snapshot.tasks),
+    items: byId(snapshot.items),
+    engagements: byId(snapshot.engagements),
+    events: new Map((snapshot.activity ?? []).map((event) => [String(event.id), event])),
+  };
   const countOf = (kind: DashboardSectionKind): number =>
     dashboard.sections.find((section) => section.kind === kind)?.rows.length ?? 0;
   const summary =
@@ -701,9 +810,9 @@ export function renderDashboard(
       `${countOf("overdue")} overdue \u00b7 ${countOf("due_soon")} due this week`,
     )}</p>`;
   const body = [
-    `<p>Attention across the workspace as of ${escapeHtml(dashboard.today)}.</p>`,
+    `<p>Attention across the workspace as of ${dayTime(dashboard.today)}.</p>`,
     summary,
-    ...dashboard.sections.map(renderSection),
+    ...dashboard.sections.map((section) => renderSection(section, context)),
   ].join("\n");
   return renderPage("Client operations", body);
 }
