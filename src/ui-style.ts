@@ -65,6 +65,15 @@ export const UI_STYLE = [
   ".primary-nav,.client-shortcuts{display:block;min-width:0;margin-top:var(--space-2)}",
   ".new-menu>ul,.primary-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-0);padding:var(--space-0);min-width:0}",
   ".new-menu a,.client-shortcuts a,.primary-nav a{display:block;padding:var(--space-2);border-radius:4px;min-height:44px;min-width:44px;overflow-wrap:anywhere}",
+  // Adjacent links in one navigation group are separate targets, so they take
+  // a token-sized gap between them rather than running together. A wrapping
+  // flex column keeps that gap while the group itself wraps its own lines on a
+  // narrow screen: `min-width:0` on the items lets a long name shrink.
+  ".new-menu>ul,.client-shortcuts{display:flex;flex-direction:column;flex-wrap:wrap;gap:var(--space-1);min-width:0}",
+  // The inline Home/Cancel pairs on the create, edit and import pages are plain
+  // links directly in a `nav`; they take the same token gap between them so
+  // they never run together, and the pair reflows its own line on a phone.
+  "nav:not([class]){display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-2);min-width:0}",
   ".primary-nav a[aria-current=page]{background:var(--accent);font-weight:var(--weight-bold);color:var(--on-accent)}",
   ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited{color:var(--on-accent)}",
   ".client-shortcuts a[aria-current=location]{font-weight:var(--weight-bold);border-left:3px solid var(--accent);padding-left:var(--space-2)}",
@@ -90,7 +99,9 @@ export const UI_STYLE = [
   "fieldset{min-inline-size:0;max-inline-size:100%;margin:var(--space-0) var(--space-0) var(--space-4);padding:var(--space-3);border:1px solid var(--control-border);border-radius:4px}",
   // The legend heads its group in the shared type scale and wraps a long
   // heading inside the fieldset rather than widening it.
-  "legend{font-size:var(--size-md);font-weight:var(--weight-semibold);max-inline-size:100%;overflow-wrap:anywhere;padding:var(--space-0) var(--space-1)}",
+  // The legend's own block padding keeps its text clear of the fieldset's top
+  // border, and its inline padding spaces it from the group's side edge.
+  "legend{font-size:var(--size-md);font-weight:var(--weight-semibold);max-inline-size:100%;overflow-wrap:anywhere;padding:var(--space-1) var(--space-2)}",
   "input,textarea,select{width:100%;max-width:100%;min-height:24px;padding:var(--space-2);font:inherit;border:1px solid var(--control-border);border-radius:4px;background:var(--surface);color:var(--text)}",
   "textarea{min-height:5rem}",
   // Buttons are outlined secondary actions by default, so several forms on one
@@ -134,6 +145,12 @@ export const UI_STYLE = [
   ".table-scroll{max-width:100%;overflow-x:auto;overflow-y:visible;padding:var(--space-2);scroll-padding:var(--space-2)}",
   "table{width:100%;border-collapse:collapse;min-width:32rem}",
   "th,td{padding:var(--space-2);border-bottom:1px solid var(--border);text-align:left;vertical-align:top;overflow-wrap:anywhere}",
+  // A short column heading keeps its label whole and on one line, so the
+  // table's own horizontal scroller, not the text, accommodates any extra
+  // width. `text-wrap` is used rather than `white-space`, so nothing is
+  // clipped or truncated. A cell's stored value still wraps anywhere, because
+  // a record title is prose.
+  "th{overflow-wrap:normal;text-wrap:nowrap}",
   "th{font-weight:var(--weight-semibold);background:var(--surface-muted);color:var(--text)}",
   ".due-summary{font-weight:var(--weight-semibold)}",
   ".due-filter{max-width:32rem}",
@@ -152,7 +169,10 @@ export const UI_STYLE = [
   ".archive-notice{border:1px solid var(--warning-line);border-left-width:var(--space-1);background:var(--warning-bg);color:var(--warning-text);padding:var(--space-2) var(--space-3);margin:var(--space-3) 0;border-radius:4px}",
   // Labelled rounded badges: the text label stays visible and the pair carries
   // the semantic meaning in both themes.
-  ".badge{display:inline-block;border-radius:999px;padding:var(--space-0) var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);line-height:var(--line-height-badge);background:var(--info-bg);color:var(--info-text);border:1px solid var(--info-line)}",
+  // A short status label stays on one line: the badge offers no mid-word break
+  // point and keeps its own single line, while the collection table's scroller
+  // accommodates any extra width.
+  ".badge{display:inline-block;overflow-wrap:normal;text-wrap:nowrap;border-radius:999px;padding:var(--space-0) var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);line-height:var(--line-height-badge);background:var(--info-bg);color:var(--info-text);border:1px solid var(--info-line)}",
   ".badge-info{background:var(--info-bg);color:var(--info-text);border-color:var(--info-line)}",
   ".badge-success{background:var(--success-bg);color:var(--success-text);border-color:var(--success-line)}",
   ".badge-warning{background:var(--warning-bg);color:var(--warning-text);border-color:var(--warning-line)}",

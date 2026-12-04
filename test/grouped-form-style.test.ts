@@ -1,0 +1,952 @@
+/**
+ * The served styling of the grouped record forms, the primary/secondary action
+ * anchors and the Archive disclosure: what a reader actually gets from the
+ * pages the application registers, not from a detached declaration.
+ *
+ * The suite seeds one populated workspace (a client, an engagement, a project
+ * with a 200-character unbroken name and a task assigned to it), fetches the
+ * pages over ordinary loopback HTTP, and then evaluates the emitted stylesheet
+ * the way a browser would: it walks the rules in document order, keeps only the
+ * ones whose media query applies at the tested width and theme, matches the
+ * selectors against the real markup (including link and focus state), resolves
+ * `var()` through the emitted token map and picks the winner by specificity and
+ * source order. Padding is read through its shorthand, and text colours are
+ * checked against the nearest painted background of the element in question.
+ *
+ * The three regression cases are independent: removing the primary anchor's
+ * padding, the fieldset's shrinkability or the Archive summary's target each
+ * fails one of them on its own.
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import { escapeHtml } from "../src/html.ts";
+import { registerRoutes } from "../src/index.ts";
+import { startServer } from "../src/server.ts";
+import { openStore, type Store } from "../src/store.ts";
+
+// ---------------------------------------------------------------------------
+// Fixtures and HTTP helpers
+// ---------------------------------------------------------------------------
+
+const roots: string[] = [];
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "grouped-form-style-"));
+  roots.push(dir);
+  return dir;
+}
+
+interface Running {
+  readonly origin: string;
+  readonly store: Store;
+  close(): Promise<void>;
+}
+
+async function running(): Promise<Running> {
+  const store = await openStore(tempDir());
+  const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
+  return {
+    origin: server.origin,
+    store,
+    async close() {
+      await server.close();
+      await store.close();
+    },
+  };
+}
+
+interface Reply {
+  readonly status: number;
+  readonly headers: Record<string, string | string[] | undefined>;
+  readonly body: string;
+}
+
+function send(
+  base: string,
+  options: { readonly method?: string; readonly path?: string; readonly form?: Record<string, string> } = {},
+): Promise<Reply> {
+  const url = new URL(base);
+  const method = options.method ?? "GET";
+  const body = options.form === undefined ? "" : new URLSearchParams(options.form).toString();
+  const headers: Record<string, string | number> = { host: url.host, "content-length": Buffer.byteLength(body) };
+  if (method === "POST") {
+    headers["content-type"] = "application/x-www-form-urlencoded";
+    headers.origin = base;
+  }
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: url.hostname, port: Number(url.port), method, path: options.path ?? "/", headers, agent: false },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }),
+        );
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/** Every inline stylesheet of a document, in document order. */
+function styleBlocks(html: string): string[] {
+  return [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1]);
+}
+
+/** The 200-character unbroken project name the fixture stores. */
+const LONG_PROJECT_NAME = "Project" + "z".repeat(193);
+assert.equal(LONG_PROJECT_NAME.length, 200, "the project name is 200 characters");
+assert.ok(!/\s/.test(LONG_PROJECT_NAME) && !/[-_/]/.test(LONG_PROJECT_NAME), "the name is one unbroken token");
+
+/** The stored values of one seeded workspace. */
+interface Seed {
+  readonly clientId: string;
+  readonly engagementId: string;
+  readonly taskId: string;
+}
+
+async function seed(store: Store): Promise<Seed> {
+  const client = await store.createClient({ name: "Acme" });
+  const engagement = await store.createEngagement({ clientId: client.id, name: "Discovery" });
+  const project = await store.createProject({ engagementId: engagement.id, name: LONG_PROJECT_NAME });
+  const task = await store.createTask({
+    clientId: client.id,
+    engagementId: engagement.id,
+    projectId: project.id,
+    title: "Review plan",
+    status: "open",
+  });
+  return { clientId: client.id, engagementId: engagement.id, taskId: task.id };
+}
+
+/** The submitted form values of one served form: every named control's value. */
+function formValues(form: string): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const match of form.matchAll(/<(?:input|textarea|select)([^>]*)>/g)) {
+    const attrs = match[1];
+    const name = /name="([^"]+)"/.exec(attrs)?.[1];
+    if (name === undefined) continue;
+    const value = /value="([^"]*)"/.exec(attrs)?.[1] ?? "";
+    values[unescapeHtml(name)] = unescapeHtml(value);
+  }
+  return values;
+}
+
+function unescapeHtml(value: string): string {
+  return value
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/** The one form of a page, as its own markup. */
+function formOf(document: string): string {
+  const forms = document.match(/<form[\s\S]*?<\/form>/g) ?? [];
+  assert.equal(forms.length, 1, "the page carries exactly one form");
+  return forms[0] ?? "";
+}
+
+// ---------------------------------------------------------------------------
+// The emitted stylesheet, parsed for the cascade
+// ---------------------------------------------------------------------------
+
+interface Rule {
+  readonly selectors: readonly string[];
+  readonly body: string;
+  readonly media: string | null;
+  readonly order: number;
+}
+
+/** Split a stylesheet into its rules, recording each one's media context. */
+function parseRules(style: string): Rule[] {
+  const rules: Rule[] = [];
+  const stack: (string | null)[] = [null];
+  let order = 0;
+  let index = 0;
+  while (index < style.length) {
+    if (style[index] === "@") {
+      const brace = style.indexOf("{", index);
+      stack.push(style.slice(index, brace).trim());
+      index = brace + 1;
+      continue;
+    }
+    if (style[index] === "}") {
+      stack.pop();
+      index += 1;
+      continue;
+    }
+    const brace = style.indexOf("{", index);
+    const end = style.indexOf("}", brace);
+    if (brace < 0 || end < 0) break;
+    rules.push({
+      selectors: style
+        .slice(index, brace)
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0),
+      body: style.slice(brace + 1, end),
+      media: stack[stack.length - 1],
+      order: (order += 1),
+    });
+    index = end + 1;
+  }
+  return rules;
+}
+
+/** True when one media query applies at the width and theme under test. */
+function mediaApplies(query: string | null, width: number, theme: "light" | "dark"): boolean {
+  if (query === null) return true;
+  for (const condition of query.matchAll(/\(([^)]*)\)/g)) {
+    const text = condition[1].replace(/\s+/g, "");
+    const range = /^(min|max)-width:(\d+)px$/.exec(text);
+    if (range !== null) {
+      const value = Number(range[2]);
+      if (range[1] === "min" && width < value) return false;
+      if (range[1] === "max" && width > value) return false;
+      continue;
+    }
+    if (text === "prefers-color-scheme:dark") {
+      if (theme !== "dark") return false;
+      continue;
+    }
+    // An unknown query is not assumed to apply.
+    return false;
+  }
+  return true;
+}
+
+/** One element of the served markup, with the ancestors a selector can read. */
+interface Element {
+  readonly tag: string;
+  readonly classes: readonly string[];
+  readonly attrs: Readonly<Record<string, string>>;
+  readonly states: readonly string[];
+  readonly parent?: Element;
+}
+
+function element(
+  tag: string,
+  options: {
+    readonly classes?: readonly string[];
+    readonly attrs?: Readonly<Record<string, string>>;
+    readonly states?: readonly string[];
+    readonly parent?: Element;
+  } = {},
+): Element {
+  return {
+    tag,
+    classes: options.classes ?? [],
+    attrs: options.attrs ?? {},
+    states: options.states ?? [],
+    parent: options.parent,
+  };
+}
+
+/** The page shell around one body element: main, the content column and body. */
+function shell(parent: Element = element("body")): Element {
+  return element("main", {
+    attrs: { id: "main" },
+    parent: element("div", { classes: ["content"], parent: element("div", { classes: ["layout"], parent }) }),
+  });
+}
+
+/** The markup of an anchor as the element a selector matches. */
+function anchor(markup: string, parent: Element): Element {
+  const attrs: Record<string, string> = {};
+  for (const match of markup.matchAll(/([\w-]+)="([^"]*)"/g)) {
+    if (match[1] === "class") continue;
+    attrs[match[1]] = unescapeHtml(match[2]);
+  }
+  const classes = unescapeHtml(/class="([^"]*)"/.exec(markup)?.[1] ?? "").split(/\s+/).filter(Boolean);
+  return element("a", { classes, attrs, parent });
+}
+
+interface Match {
+  readonly a: number;
+  readonly b: number;
+}
+
+/** Split a selector into its compound parts and the combinators between them. */
+function selectorParts(selector: string): { compounds: string[]; combinators: string[] } {
+  const compounds: string[] = [];
+  const combinators: string[] = [];
+  let current = "";
+  let depth = 0;
+  for (const char of selector) {
+    if (char === "(") depth += 1;
+    if (char === ")") depth -= 1;
+    if (depth === 0 && (char === ">" || char === " ")) {
+      if (current.trim().length > 0) {
+        compounds.push(current.trim());
+        if (char === ">") combinators.push(">");
+      } else if (char === ">" && compounds.length > 0) {
+        combinators[combinators.length - 1] = ">";
+      }
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  if (current.trim().length > 0) compounds.push(current.trim());
+  while (combinators.length < compounds.length - 1) combinators.push(" ");
+  return { compounds, combinators };
+}
+
+/** Specificity of one compound selector, or null when it does not match. */
+function matchCompound(one: Element, compound: string): Match | null {
+  let a = 0;
+  let b = 0;
+  const tokens = compound.match(/\*|[.#]?[\w-]+|\[[^\]]*\]|::?[\w-]+(?:\((?:[^()]|\([^()]*\))*\))?/g) ?? [];
+  for (const token of tokens) {
+    if (token === "*") continue;
+    if (token.startsWith(".")) {
+      if (!one.classes.includes(token.slice(1))) return null;
+      a += 1;
+    } else if (token.startsWith("[")) {
+      const body = token.slice(1, -1);
+      const equals = body.indexOf("=");
+      const name = equals < 0 ? body : body.slice(0, equals);
+      const value = equals < 0 ? undefined : body.slice(equals + 1).replace(/^["']|["']$/g, "");
+      assert.ok(true);
+      if (one.attrs[name] === undefined) return null;
+      if (value !== undefined && one.attrs[name] !== value) return null;
+      a += 1;
+    } else if (token.startsWith(":")) {
+      const name = /^::?([\w-]+)/.exec(token)?.[1] ?? "";
+      if (name === "where" || name === "is" || name === "not") {
+        const inner = token.slice(token.indexOf("(") + 1, token.lastIndexOf(")"));
+        const branches = inner.split(",").map((part) => part.trim());
+        let best: Match | null = null;
+        for (const branch of branches) {
+          const matched = matchCompound(one, branch);
+          if (matched === null) continue;
+          if (best === null || matched.a > best.a || (matched.a === best.a && matched.b > best.b)) best = matched;
+        }
+        if (name === "not") {
+          if (best !== null) return null;
+          // `:not()` takes the specificity of its most specific argument.
+          const inner0 = matchCompound(one, branches[0] ?? "");
+          if (inner0 !== null) {
+            a += inner0.a;
+            b += inner0.b;
+          }
+          continue;
+        }
+        if (best === null) return null;
+        if (name === "is") {
+          a += best.a;
+          b += best.b;
+        }
+        continue; // `:where()` adds no specificity
+      }
+      if (!one.states.includes(name)) return null;
+      a += 1;
+    } else {
+      if (one.tag !== token) return null;
+      b += 1;
+    }
+  }
+  return { a, b };
+}
+
+/** Match a whole selector against an element, or null when it does not apply. */
+function matchSelector(selector: string, one: Element): Match | null {
+  const { compounds, combinators } = selectorParts(selector);
+  const specificity = { a: 0, b: 0 };
+  const matched = matchCompound(one, compounds[compounds.length - 1] ?? "");
+  if (matched === null) return null;
+  specificity.a += matched.a;
+  specificity.b += matched.b;
+  let scope: Element | undefined = one;
+  for (let index = compounds.length - 2; index >= 0; index -= 1) {
+    const combinator = combinators[index] ?? " ";
+    const compound = compounds[index] ?? "";
+    if (combinator === ">") {
+      scope = scope?.parent;
+      const direct = scope === undefined ? null : matchCompound(scope, compound);
+      if (direct === null) return null;
+      specificity.a += direct.a;
+      specificity.b += direct.b;
+      continue;
+    }
+    let found: Match | null = null;
+    let ancestor = scope?.parent;
+    while (ancestor !== undefined && found === null) {
+      found = matchCompound(ancestor, compound);
+      if (found === null) ancestor = ancestor.parent;
+    }
+    if (found === null) return null;
+    scope = ancestor;
+    specificity.a += found.a;
+    specificity.b += found.b;
+  }
+  return specificity;
+}
+
+/** Parse a rule body into its declarations, later duplicates winning. */
+function declarationsOf(body: string): Map<string, string> {
+  const declared = new Map<string, string>();
+  for (const part of body.split(";")) {
+    const index = part.indexOf(":");
+    if (index < 0) continue;
+    const name = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    if (name.length > 0 && value.length > 0) declared.set(name, value);
+  }
+  return declared;
+}
+
+/** The winning declarations for one element, with the shorthand padding expanded. */
+function winningDeclarations(style: string, one: Element, width: number, theme: "light" | "dark"): Map<string, string> {
+  const winners = new Map<string, { value: string; a: number; b: number; order: number }>();
+  const set = (property: string, value: string, specificity: Match, order: number): void => {
+    const held = winners.get(property);
+    if (
+      held !== undefined &&
+      (held.a > specificity.a ||
+        (held.a === specificity.a && held.b > specificity.b) ||
+        (held.a === specificity.a && held.b === specificity.b && held.order > order))
+    ) {
+      return;
+    }
+    winners.set(property, { value, a: specificity.a, b: specificity.b, order });
+  };
+  for (const rule of parseRules(style)) {
+    if (!mediaApplies(rule.media, width, theme)) continue;
+    let specificity: Match | null = null;
+    for (const selector of rule.selectors) {
+      const match = matchSelector(selector, one);
+      if (match !== null && (specificity === null || match.a > specificity.a || (match.a === specificity.a && match.b > specificity.b))) {
+        specificity = match;
+      }
+    }
+    if (specificity === null) continue;
+    for (const [property, value] of declarationsOf(rule.body)) {
+      set(property, value, specificity, rule.order);
+    }
+  }
+  // The `padding` shorthand sets the four sides; a later longhand still wins.
+  const shorthand = winners.get("padding")?.value;
+  if (shorthand !== undefined) {
+    const parts = shorthand.split(/\s+/);
+    const sides: Record<string, string> = {
+      "padding-top": parts[0] ?? "0",
+      "padding-right": parts[1] ?? parts[0] ?? "0",
+      "padding-bottom": parts[2] ?? parts[0] ?? "0",
+      "padding-left": parts[3] ?? parts[1] ?? parts[0] ?? "0",
+    };
+    for (const [property, value] of Object.entries(sides)) {
+      if (!winners.has(property)) {
+        winners.set(property, { value, a: 0, b: 0, order: -1 });
+      }
+    }
+  }
+  // The `margin` shorthand fills in the longhands it sets, but a longhand the
+  // element states for itself always wins over the shorthand.
+  const margin = winners.get("margin")?.value;
+  if (margin !== undefined) {
+    const parts = margin.split(/\s+/);
+    const sides: Record<string, string> = {
+      "margin-top": parts[0] ?? "0",
+      "margin-right": parts[1] ?? parts[0] ?? "0",
+      "margin-bottom": parts[2] ?? parts[0] ?? "0",
+      "margin-left": parts[3] ?? parts[1] ?? parts[0] ?? "0",
+    };
+    for (const [property, value] of Object.entries(sides)) {
+      if (!winners.has(property)) winners.set(property, { value, a: 0, b: 0, order: -1 });
+    }
+  }
+  // The `background` shorthand paints the fill the `background-color` longhand
+  // reads; a colour token or hex is the painted colour the text sits on.
+  const fill = winners.get("background")?.value;
+  if (fill !== undefined && !winners.has("background-color")) {
+    winners.set("background-color", { value: fill, a: 0, b: 0, order: -1 });
+  }
+  // The `border` shorthand and `border-inline`/`border-block` set their sides.
+  const expandBorder = (source: string, sides: readonly string[]): void => {
+    const parts = source.split(/\s+/);
+    const width = parts.find((part) => /^\d/.test(part)) ?? "0";
+    const style_ =
+      parts.find((part) => /^(none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset)$/.test(part)) ?? "none";
+    const colour = parts.find((part) => part.startsWith("var(") || part.startsWith("#")) ?? "currentColor";
+    for (const side of sides) {
+      if (winners.has(`${side}-width`)) continue;
+      winners.set(`${side}-width`, { value: width, a: 0, b: 0, order: -1 });
+      winners.set(`${side}-style`, { value: style_, a: 0, b: 0, order: -1 });
+      winners.set(`${side}-color`, { value: colour, a: 0, b: 0, order: -1 });
+    }
+  };
+  const border = winners.get("border")?.value;
+  if (border !== undefined) expandBorder(border, ["border-top", "border-right", "border-bottom", "border-left"]);
+  const borderInline = winners.get("border-inline")?.value;
+  if (borderInline !== undefined) expandBorder(borderInline, ["border-left", "border-right"]);
+  const borderBlock = winners.get("border-block")?.value;
+  if (borderBlock !== undefined) expandBorder(borderBlock, ["border-top", "border-bottom"]);
+  const result = new Map<string, string>();
+  for (const [property, winner] of winners) result.set(property, winner.value);
+  return result;
+}
+
+/** The effective declarations for an element, resolved through the theme. */
+function effectiveCss(
+  style: string,
+  one: Element,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): Map<string, string> {
+  const tokens = themeTokens(style, options.theme);
+  const resolved = new Map<string, string>();
+  for (const [property, value] of winningDeclarations(style, one, options.width, options.theme)) {
+    resolved.set(property, resolveValue(value, tokens));
+  }
+  return resolved;
+}
+
+interface TokenMaps {
+  readonly base: ReadonlyMap<string, string>;
+  readonly dark: ReadonlyMap<string, string>;
+}
+
+/** The emitted token maps: the light palette and the dark override. */
+function tokenMaps(style: string): TokenMaps {
+  const dark = /@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}\}/.exec(style);
+  assert.ok(dark !== null, "the stylesheet overrides colour tokens for the dark theme");
+  const light = /(?:^|[}]):root\{([^}]*)\}/.exec(style);
+  assert.ok(light !== null, "the stylesheet declares the default tokens on :root");
+  const read = (block: string): Map<string, string> => {
+    const map = new Map<string, string>();
+    for (const part of block.split(";")) {
+      const index = part.indexOf(":");
+      if (index < 0) continue;
+      const name = part.slice(0, index).trim();
+      if (!name.startsWith("--")) continue;
+      map.set(name, part.slice(index + 1).trim());
+    }
+    return map;
+  };
+  return { base: read(light![1] ?? ""), dark: read(dark![1] ?? "") };
+}
+
+/** One theme's complete token map: light, or light overridden by dark. */
+function themeTokens(style: string, theme: "light" | "dark"): ReadonlyMap<string, string> {
+  const maps = tokenMaps(style);
+  return theme === "light" ? maps.base : new Map([...maps.base, ...maps.dark]);
+}
+
+/** Resolve every `var()` of a declaration value. */
+function resolveValue(value: string, tokens: ReadonlyMap<string, string>): string {
+  const resolved = value.replace(/var\((--[A-Za-z0-9-]+)\)/g, (whole, name: string) => tokens.get(name) ?? whole);
+  return resolved === value ? value : resolveValue(resolved, tokens);
+}
+
+/** The px length of a resolved length value. */
+function px(value: string): number {
+  const match = /^(-?[\d.]+)(px|rem)?$/.exec(value.trim());
+  assert.ok(match !== null, `expected a length, got ${value}`);
+  const number = Number(match![1]);
+  return match![2] === "rem" ? number * 16 : number;
+}
+
+/** A `#rrggbb` colour's channels. */
+function rgb(hex: string): [number, number, number] {
+  const value = hex.replace("#", "");
+  assert.equal(value.length, 6, `expected a six-digit hex colour, got ${hex}`);
+  return [0, 2, 4].map((offset) => Number.parseInt(value.slice(offset, offset + 2), 16)) as [number, number, number];
+}
+
+/** WCAG relative luminance of an sRGB colour. */
+function luminance(hex: string): number {
+  const channels = rgb(hex).map((channel) => {
+    const value = channel / 255;
+    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
+}
+
+/** WCAG contrast ratio between two colours. */
+function contrast(foreground: string, background: string): number {
+  const lighter = Math.max(luminance(foreground), luminance(background));
+  const darker = Math.min(luminance(foreground), luminance(background));
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/**
+ * The nearest painted background of an element: its own `background` if it sets
+ * one, otherwise the first ancestor that does. The shell's ground is the last
+ * painted surface, so a page always has one.
+ */
+function paintedBackground(
+  style: string,
+  one: Element,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): string {
+  let scope: Element | undefined = one;
+  while (scope !== undefined) {
+    const css = effectiveCss(style, scope, options);
+    const painted = css.get("background-color") ?? css.get("background") ?? "";
+    const hex = /#[0-9a-f]{6}/i.exec(painted)?.[0];
+    if (hex !== undefined) return hex;
+    scope = scope.parent;
+  }
+  assert.fail("the element has a painted background");
+}
+
+/**
+ * The text colour an element paints, taking the inherited colour from its
+ * ancestors when it states none itself, so a legend or a label is measured on
+ * the colour it actually renders.
+ */
+function textColour(
+  style: string,
+  one: Element,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): string {
+  let scope: Element | undefined = one;
+  while (scope !== undefined) {
+    const css = effectiveCss(style, scope, options);
+    const hex = /#[0-9a-f]{6}/i.exec(css.get("color") ?? "")?.[0];
+    if (hex !== undefined) return hex;
+    scope = scope.parent;
+  }
+  const fallback = themeTokens(style, options.theme).get("--text") ?? "";
+  assert.match(fallback, /^#[0-9a-f]{6}$/i, "the shell inherits its text colour from the --text token");
+  return fallback;
+}
+
+const THEMES = ["light", "dark"] as const;
+const WIDTHS = [390, 1366] as const;
+
+// ---------------------------------------------------------------------------
+// The served pages
+// ---------------------------------------------------------------------------
+
+interface Served {
+  readonly style: string;
+  readonly tasksList: string;
+  readonly clientDetail: string;
+  readonly taskDetail: string;
+  readonly taskEdit: string;
+  readonly taskCorrection: string;
+  readonly transcriptImport: string;
+  readonly clientCreate: string;
+}
+
+/** Every page this suite reads, fetched once from one seeded workspace. */
+async function served(): Promise<Served> {
+  const server = await running();
+  try {
+    const ids = await seed(server.store);
+    const page = async (path: string): Promise<string> => {
+      const reply = await send(server.origin, { path });
+      assert.equal(reply.status, 200, path);
+      return reply.body;
+    };
+    const taskEdit = await page(`/tasks/${ids.taskId}/edit`);
+    const submitted = formValues(formOf(taskEdit));
+    submitted.title = "   ";
+    const refused = await send(server.origin, {
+      method: "POST",
+      path: `/tasks/${ids.taskId}/edit`,
+      form: submitted,
+    });
+    assert.equal(refused.status, 400, "an empty title is refused with the correction page");
+    const tasksList = await page("/tasks");
+    const blocks = styleBlocks(tasksList);
+    assert.equal(blocks.length, 1, "the served page carries one inline stylesheet");
+    return {
+      style: blocks[0] ?? "",
+      tasksList,
+      clientDetail: await page(`/clients/${ids.clientId}`),
+      taskDetail: await page(`/tasks/${ids.taskId}`),
+      taskEdit,
+      taskCorrection: refused.body,
+      transcriptImport: await page(`/engagements/${ids.engagementId}/transcripts/import`),
+      clientCreate: await page("/clients/new"),
+    };
+  } finally {
+    await server.close();
+  }
+}
+
+/** The one anchor of a document with this class, in document order. */
+function anchorWithClass(document: string, className: string): string {
+  const found = [...document.matchAll(/<a[^>]*>/g)].filter((match) =>
+    (/(?:^|\s)class="([^"]*)"/.exec(match[0])?.[1] ?? "").split(/\s+/).includes(className),
+  );
+  assert.ok(found.length >= 1, `the page carries an ${className} anchor`);
+  return found[0]![0];
+}
+
+/** The fieldsets and legends of a form, as markup. */
+function fieldsetsOf(form: string): string[] {
+  return form.match(/<fieldset[\s\S]*?<\/fieldset>/g) ?? [];
+}
+
+// ---------------------------------------------------------------------------
+// Action links: the primary and secondary anchors
+// ---------------------------------------------------------------------------
+
+describe("grouped-form-style: action anchors", () => {
+  it("pads the primary Add task anchor and keeps its accent pair in both link states", async () => {
+    const pages = await served();
+    const markup = anchorWithClass(pages.tasksList, "action-primary");
+    assert.match(markup, /href="\/new\/task"/, "the list's one primary action is Add task");
+    const link = anchor(markup, shell(element("p", { classes: ["primary-action"], parent: shell() })));
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const state = element("a", {
+          classes: ["action-primary"],
+          attrs: { href: "/new/task" },
+          states: ["link"],
+          parent: link.parent,
+        });
+        const css = effectiveCss(pages.style, state, { width, theme });
+        assert.equal(px(css.get("padding-top") ?? ""), 8, `${theme} ${width}: block padding`);
+        assert.equal(px(css.get("padding-bottom") ?? ""), 8, `${theme} ${width}: block padding`);
+        assert.equal(px(css.get("padding-left") ?? ""), 16, `${theme} ${width}: inline padding`);
+        assert.equal(px(css.get("padding-right") ?? ""), 16, `${theme} ${width}: inline padding`);
+        assert.equal(px(css.get("min-width") ?? ""), 44, `${theme} ${width}: minimum width`);
+        assert.equal(px(css.get("min-height") ?? ""), 44, `${theme} ${width}: minimum height`);
+        assert.equal(css.get("max-width"), "100%", `${theme} ${width}: bounded by the column`);
+        assert.equal(css.get("overflow-wrap"), "anywhere", `${theme} ${width}: an unbroken label wraps`);
+        // The fill is the accent token, not the page ground: the label sits on
+        // the accent in both link states.
+        const tokens = themeTokens(pages.style, theme);
+        const background = css.get("background-color") ?? "";
+        assert.equal(background, tokens.get("--accent"), `${theme} ${width}: the accent fill is painted`);
+        const foreground = css.get("color") ?? "";
+        assert.equal(foreground, tokens.get("--on-accent"), `${theme} ${width}: on-accent text`);
+        assert.ok(contrast(foreground, background) >= 4.5, `${theme} ${width}: the label contrasts with its fill`);
+        // The visited state keeps the same pair rather than the link colour.
+        const visited = element("a", { classes: ["action-primary"], states: ["visited"], parent: link.parent });
+        const visitedCss = effectiveCss(pages.style, visited, { width, theme });
+        assert.equal(visitedCss.get("color"), foreground, `${theme} ${width}: visited keeps its pair`);
+      }
+    }
+  });
+
+  it("pads and outlines the client page's secondary Add task anchor", async () => {
+    const pages = await served();
+    const markup = anchorWithClass(pages.clientDetail, "action-secondary");
+    const link = anchor(markup, shell(element("p", { parent: shell() })));
+    const href = link.attrs["href"] ?? "";
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const state = element("a", { classes: ["action-secondary"], attrs: { href }, states: ["link"], parent: link.parent });
+        const css = effectiveCss(pages.style, state, { width, theme });
+        assert.equal(px(css.get("padding-top") ?? ""), 8, `${theme} ${width}: block padding`);
+        assert.equal(px(css.get("padding-left") ?? ""), 16, `${theme} ${width}: inline padding`);
+        assert.ok(px(css.get("min-width") ?? "") >= 24, `${theme} ${width}: minimum width`);
+        assert.ok(px(css.get("min-height") ?? "") >= 24, `${theme} ${width}: minimum height`);
+        assert.equal(css.get("border-top-style"), "solid", `${theme} ${width}: an outlined boundary`);
+        assert.equal(px(css.get("border-top-width") ?? ""), 1, `${theme} ${width}: a one pixel boundary`);
+        const background = paintedBackground(pages.style, state, { width, theme });
+        const border = css.get("border-top-color") ?? "";
+        // The boundary clears 3:1 against its own surface, and the label 4.5:1.
+        assert.ok(contrast(border, background) >= 3, `${theme} ${width}: the boundary contrasts with its surface`);
+        assert.ok(contrast(textColour(pages.style, state, { width, theme }), background) >= 4.5, `${theme} ${width}: the label contrasts`);
+        const visited = element("a", { classes: ["action-secondary"], states: ["visited"], parent: link.parent });
+        assert.equal(effectiveCss(pages.style, visited, { width, theme }).get("color"), css.get("color"));
+      }
+    }
+  });
+
+  it("keeps adjacent navigation links apart and lets the groups wrap", async () => {
+    const pages = await served();
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const shortcuts = element("nav", {
+          classes: ["client-shortcuts"],
+          attrs: { "aria-label": "Client shortcuts" },
+          parent: element("details", { classes: ["phone-menu"], parent: shell() }),
+        });
+        const css = effectiveCss(pages.style, shortcuts, { width, theme });
+        assert.match(css.get("display") ?? "", /flex/, `${theme} ${width}: the group lays its links out`);
+        assert.match(css.get("flex-wrap") ?? "", /wrap/, `${theme} ${width}: the group wraps`);
+        assert.ok(px(css.get("gap") ?? "") > 0, `${theme} ${width}: a token-sized gap`);
+        // The plain Home/Cancel pairs on the create, edit and import pages take
+        // the same token gap, and wrap their own line on a narrow phone.
+        const pair = element("nav", { parent: shell() });
+        const pairCss = effectiveCss(pages.style, pair, { width, theme });
+        assert.match(pairCss.get("display") ?? "", /flex/, `${theme} ${width}: the pair lays out as a group`);
+        assert.match(pairCss.get("flex-wrap") ?? "", /wrap/, `${theme} ${width}: the pair wraps`);
+        assert.ok(px((pairCss.get("gap") ?? "").split(/\s+/)[0] ?? "") > 0, `${theme} ${width}: pair gap`);
+      }
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Grouped forms: fieldsets, legends and labels
+// ---------------------------------------------------------------------------
+
+describe("grouped-form-style: grouped record forms shrink and stay bounded", () => {
+  it("gives every rendered fieldset a zero minimum inline size and a token boundary", async () => {
+    const pages = await served();
+    const forms: [string, string][] = [
+      ["GET /clients/new", formOf(pages.clientCreate)],
+      ["the task edit form", formOf(pages.taskEdit)],
+      ["the refused task form", formOf(pages.taskCorrection)],
+      ["the transcript import form", formOf(pages.transcriptImport)],
+    ];
+    for (const [name, form] of forms) {
+      const fieldsets = fieldsetsOf(form);
+      assert.ok(fieldsets.length >= 1, `${name} renders at least one fieldset`);
+      const host = element("form", { parent: shell() });
+      for (const markup of fieldsets) {
+        assert.match(markup, /<legend>/, `${name}: each fieldset opens with its legend`);
+        const fieldset = element("fieldset", { parent: host });
+        for (const theme of THEMES) {
+          for (const width of WIDTHS) {
+            const css = effectiveCss(pages.style, fieldset, { width, theme });
+            assert.equal(css.get("min-inline-size"), "0", `${name} ${theme} ${width}: the group shrinks`);
+            assert.equal(css.get("max-inline-size"), "100%", `${name} ${theme} ${width}: the group is bounded`);
+            assert.equal(px(css.get("margin-left") ?? ""), 0, `${name} ${theme} ${width}: no inline margin`);
+            assert.equal(px(css.get("margin-right") ?? ""), 0, `${name} ${theme} ${width}: no inline margin`);
+            assert.equal(px(css.get("padding-left") ?? ""), 12, `${name} ${theme} ${width}: token padding`);
+            assert.equal(px(css.get("margin-bottom") ?? ""), 16, `${name} ${theme} ${width}: token separation`);
+            assert.equal(css.get("border-top-style"), "solid", `${name} ${theme} ${width}: a visible boundary`);
+            const background = paintedBackground(pages.style, fieldset, { width, theme });
+            assert.ok(
+              contrast(css.get("border-top-color") ?? "", background) >= 3,
+              `${name} ${theme} ${width}: the boundary contrasts with the page`,
+            );
+            // The legend heads its group in the shared type scale and wraps.
+            const legend = element("legend", { parent: fieldset });
+            const legendCss = effectiveCss(pages.style, legend, { width, theme });
+            assert.equal(px(legendCss.get("font-size") ?? ""), 20, `${name} ${theme} ${width}: legend size`);
+            assert.equal(Number(legendCss.get("font-weight")), 600, `${name} ${theme} ${width}: legend weight`);
+            assert.equal(legendCss.get("max-inline-size"), "100%", `${name} ${theme} ${width}: legend bounded`);
+            assert.equal(legendCss.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: long legends wrap`);
+            assert.ok(
+              contrast(textColour(pages.style, legend, { width, theme }), background) >= 4.5,
+              `${name} ${theme} ${width}: the legend contrasts with the page`,
+            );
+            // Labels stay block elements above their controls.
+            const label = element("label", { parent: element("div", { parent: fieldset }) });
+            assert.equal(effectiveCss(pages.style, label, { width, theme }).get("display"), "block", `${name}: block label`);
+          }
+        }
+      }
+    }
+    // The edit and correction pages keep the whole 200-character project name.
+    for (const html of [pages.taskEdit, pages.taskCorrection]) {
+      assert.ok(html.includes(escapeHtml(LONG_PROJECT_NAME)), "the project option keeps all 200 characters");
+    }
+  });
+
+  it("keeps the refusal's alert before the controls, with each error linked to its control", async () => {
+    const pages = await served();
+    const form = formOf(pages.taskCorrection);
+    const alert = pages.taskCorrection.indexOf('role="alert"');
+    const firstFieldset = pages.taskCorrection.indexOf("<fieldset>");
+    assert.ok(alert >= 0, "the correction page carries one alert");
+    assert.ok(alert < firstFieldset, "the alert precedes the grouped controls");
+    // Every invalid control's `aria-describedby` resolves to its own visible text.
+    const invalid = [...form.matchAll(/<(?:input|textarea|select)[^>]*aria-describedby="([^"]*)"[^>]*>/g)];
+    assert.ok(invalid.length >= 1, "at least one control is marked invalid and linked to its message");
+    for (const match of invalid) {
+      for (const id of unescapeHtml(match[1] ?? "").split(/\s+/).filter(Boolean)) {
+        const message = new RegExp(`id="${id}"[^>]*>([\\s\\S]*?)<`).exec(form);
+        assert.ok(message !== null, `the described-by id ${id} resolves inside the form`);
+        assert.ok((message![1] ?? "").trim().length > 0, `the message ${id} has visible text`);
+      }
+    }
+    for (const theme of THEMES) {
+      const background = paintedBackground(pages.style, element("main", { parent: element("body") }), {
+        width: 390,
+        theme,
+      });
+      const alertStyle = element("div", { attrs: { role: "alert" }, parent: shell() });
+      const css = effectiveCss(pages.style, alertStyle, { width: 390, theme });
+      assert.ok(contrast(textColour(pages.style, alertStyle, { width: 390, theme }), background) >= 4.5, `${theme}: the alert text is readable`);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The Archive disclosure
+// ---------------------------------------------------------------------------
+
+describe("grouped-form-style: the Archive disclosure's summary is actionable", () => {
+  it("sizes the closed Archive summary and gives it the shared focus ring", async () => {
+    const pages = await served();
+    const disclosure = /<details class="archive-control">([\s\S]*?)<\/details>/.exec(pages.taskDetail);
+    assert.ok(disclosure !== null, "an active task offers the Archive disclosure");
+    assert.ok(!/<details class="archive-control" open/.test(pages.taskDetail), "the disclosure starts closed");
+    assert.match(disclosure![1] ?? "", /^[\s]*<summary>Archive…<\/summary>/, "the summary reads Archive…");
+    assert.match(disclosure![1] ?? "", /Confirm archive<\/button>/, "the open contents carry the POST");
+    assert.match(disclosure![1] ?? "", /action="\/tasks\/[^"]+\/archive"/, "the POST targets the archive route");
+
+    const details = element("details", { classes: ["archive-control"], parent: shell() });
+    const summary = element("summary", { parent: details });
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const css = effectiveCss(pages.style, summary, options);
+        assert.equal(px(css.get("padding-top") ?? ""), 8, `${theme} ${width}: block padding`);
+        assert.equal(px(css.get("padding-left") ?? ""), 12, `${theme} ${width}: inline padding`);
+        assert.ok(px(css.get("min-width") ?? "") >= 24, `${theme} ${width}: minimum width`);
+        assert.ok(px(css.get("min-height") ?? "") >= 24, `${theme} ${width}: minimum height`);
+        assert.equal(css.get("cursor"), "pointer", `${theme} ${width}: an actionable disclosure`);
+        // The shared focus rule supplies its ring: 3 px, 2 px off, on --focus.
+        const focused = element("summary", { states: ["focus-visible"], parent: details });
+        const focusCss = effectiveCss(pages.style, focused, options);
+        const outline = focusCss.get("outline") ?? "";
+        assert.match(outline, /^3px solid #[0-9a-f]{6}$/i, `${theme} ${width}: a 3 px outline`);
+        assert.equal(px(focusCss.get("outline-offset") ?? ""), 2, `${theme} ${width}: 2 px offset`);
+        const focusColour = /#[0-9a-f]{6}/i.exec(outline)?.[0] ?? "";
+        const background = paintedBackground(pages.style, details, options);
+        assert.ok(contrast(focusColour, background) >= 3, `${theme} ${width}: the ring contrasts with the page`);
+        // The native disclosure marker is kept: the display is not overridden.
+        assert.ok(!css.has("display") || css.get("display") === "list-item", `${theme} ${width}: native marker kept`);
+      }
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Short labels stay on one line
+// ---------------------------------------------------------------------------
+
+describe("grouped-form-style: short labels stay on one line", () => {
+  it("keeps status badges and collection headings on one line while record titles wrap", async () => {
+    const pages = await served();
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const badge = element("span", {
+          classes: ["badge", "badge-info"],
+          attrs: { "data-tone": "info" },
+          parent: element("li", { classes: ["row"], parent: shell() }),
+        });
+        const badgeCss = effectiveCss(pages.style, badge, options);
+        assert.equal(badgeCss.get("text-wrap"), "nowrap", `${theme} ${width}: a short status badge stays on one line`);
+        assert.equal(badgeCss.get("overflow-wrap"), "normal", `${theme} ${width}: a badge never breaks mid-word`);
+        const heading = element("th", { attrs: { scope: "col" }, parent: element("tr", { parent: element("tbody", { parent: element("table", { parent: element("div", { classes: ["table-scroll"], parent: shell() }) }) }) }) });
+        const headingCss = effectiveCss(pages.style, heading, options);
+        assert.equal(headingCss.get("text-wrap"), "nowrap", `${theme} ${width}: a short heading stays on one line`);
+        assert.equal(headingCss.get("overflow-wrap"), "normal", `${theme} ${width}: a heading never breaks mid-word`);
+        // A record title is prose: it keeps wrapping inside its cell.
+        const cell = element("td", { parent: heading.parent });
+        const cellCss = effectiveCss(pages.style, cell, options);
+        assert.equal(cellCss.get("overflow-wrap"), "anywhere", `${theme} ${width}: a record title wraps`);
+        assert.ok(!(cellCss.get("text-wrap") ?? "").includes("nowrap"), `${theme} ${width}: titles never nowrap`);
+        assert.ok(!(cellCss.get("white-space") ?? "").includes("nowrap"), `${theme} ${width}: a title never keeps one line`);
+      }
+    }
+    // The table sits in its own focusable scroller, which carries the extra width.
+    assert.match(pages.tasksList, /<div class="table-scroll" role="region" aria-label="[^"]+" tabindex="0">/);
+    assert.match(effectiveCss(pages.style, element("div", { classes: ["table-scroll"], parent: shell() }), { width: 390, theme: "light" }).get("overflow-x") ?? "", /auto/);
+  });
+});
