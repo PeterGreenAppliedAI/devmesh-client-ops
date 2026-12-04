@@ -749,7 +749,10 @@ describe("canonical origin and Host checks", () => {
       assert.match(sectionOf("Tasks due soon"), new RegExp(`href="/tasks/${dueSoon.id}"`));
       // A waiting task with a due date is eligible in the due sections too.
       assert.match(sectionOf("Tasks due soon"), new RegExp(`href="/tasks/${waiting.id}"`));
-      assert.ok(sectionOf("Tasks due soon").includes("2026-11-22 to 2026-11-29"));
+      assert.match(
+        sectionOf("Tasks due soon"),
+        /<time datetime="2026-11-22">[^<]*22 Nov 2026<\/time> to <time datetime="2026-11-29">[^<]*29 Nov 2026<\/time>/,
+      );
       // An open blocker is shown; the question on the archived client is not.
       assert.match(sectionOf("Open blockers"), new RegExp(`href="/items/${blocker.id}"`));
       assert.ok(!sectionOf("Open questions").includes(`href="/items/${archivedItem.id}"`));
@@ -805,7 +808,7 @@ describe("canonical origin and Host checks", () => {
       // A high open task and a dated waiting task; both are shown, and the
       // waiting task also qualifies for the due-soon range.
       assert.match(sectionOf("High-priority tasks"), new RegExp(`href="/tasks/${high.id}"`));
-      assert.match(sectionOf("High-priority tasks"), /<span class="badge">high<\/span>/);
+      assert.match(sectionOf("High-priority tasks"), /<span class="priority">High priority<\/span>/);
       assert.match(sectionOf("Waiting tasks"), new RegExp(`href="/tasks/${waiting.id}"`));
       assert.match(sectionOf("Tasks due soon"), new RegExp(`href="/tasks/${waiting.id}"`));
       // Open follow-ups have their own section.
@@ -818,7 +821,7 @@ describe("canonical origin and Host checks", () => {
       assert.match(sectionOf("High-priority tasks"), new RegExp(`client <a href="/clients/${client.id}">Acme</a>`));
       assert.match(sectionOf("High-priority tasks"), new RegExp(`engagement <a href="/engagements/${engagement.id}">Delivery</a>`));
       // The waiting task is ordered after nothing here; it links its record.
-      assert.match(sectionOf("Waiting tasks"), /<span class="badge">waiting<\/span>/);
+      assert.match(sectionOf("Waiting tasks"), /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
       // Recent activity lists the current records, newest first, and the
       // engagement's project create resolves its client through the
       // engagement, so every family links its current target.
@@ -826,7 +829,7 @@ describe("canonical origin and Host checks", () => {
       assert.match(activity, new RegExp(`href="/items/${followUp.id}"`));
       assert.match(activity, new RegExp(`href="/tasks/${high.id}"`));
       assert.match(activity, new RegExp(`href="/projects/${project.id}"`));
-      assert.match(activity, /<span class="action">create<\/span>/);
+      assert.match(activity, /<span class="action">Created<\/span>/);
       // The engagement's own create event targets the engagement record, so
       // its detail link and label are the engagement's, with its client link.
       const engagementAt = activity.indexOf(`href="/engagements/${engagement.id}"`);
@@ -836,7 +839,7 @@ describe("canonical origin and Host checks", () => {
         activity.indexOf("</li>", engagementAt),
       );
       assert.match(engagementCard, new RegExp(`href="/clients/${client.id}"`));
-      assert.match(engagementCard, /<span class="action">create<\/span>/);
+      assert.match(engagementCard, /<span class="action">Created<\/span>/);
       assert.ok(
         activity.indexOf(`href="/items/${followUp.id}"`) < activity.indexOf(`href="/tasks/${high.id}"`),
         "the follow-up create is newer than the task create",

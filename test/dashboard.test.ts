@@ -499,7 +499,11 @@ describe("dashboard rendering", () => {
       // The actual due date is shown.
       assert.ok(overdue.includes("2026-11-21"));
       // The range names the real calendar dates.
-      assert.ok(overdue.includes("2026-11-21 to 2026-11-21"));
+      // The range names the real calendar dates, readably.
+      assert.match(
+        overdue,
+        /<time datetime="2026-11-21">[^<]*21 Nov 2026<\/time> to <time datetime="2026-11-21">[^<]*21 Nov 2026<\/time>/,
+      );
       // Stored markup is escaped, never emitted raw.
       assert.ok(!document.includes("<Ltd>"));
       assert.ok(!document.includes('<span class="badge">overdue'));
@@ -507,7 +511,10 @@ describe("dashboard rendering", () => {
       const soon = sectionOf(document, "Tasks due soon");
       assert.match(soon, new RegExp(`<a href="/tasks/${ids.dueSoon}">Soon &amp; task</a>`));
       assert.match(soon, new RegExp(`client <a href="/clients/${ids.otherClient}">Other &lt;client&gt;</a>`));
-      assert.ok(soon.includes("2026-11-22 to 2026-11-29"));
+      assert.match(
+        soon,
+        /<time datetime="2026-11-22">[^<]*22 Nov 2026<\/time> to <time datetime="2026-11-29">[^<]*29 Nov 2026<\/time>/,
+      );
       assert.ok(soon.includes("2026-11-25"));
 
       const blockers = sectionOf(document, "Open blockers");
@@ -579,7 +586,7 @@ describe("dashboard rendering", () => {
       assert.ok(!activity.includes("No recorded activity yet."));
       const engagements = sectionOf(document, "Engagements in progress");
       assert.match(engagements, new RegExp(`<a href="/engagements/${ids.engagement}">`));
-      assert.ok(engagements.includes('<span class="badge">planned</span>'));
+      assert.ok(engagements.includes('<span class="badge badge-info" data-tone="info">Planned</span>'));
       // Empty added sections that are not attention sets say so explicitly.
       const empty = renderDashboard(
         { ...store.snapshot(), engagements: [], activity: [] },
@@ -589,8 +596,11 @@ describe("dashboard rendering", () => {
         "No unfinished engagements (planned, active or on hold).",
       ));
       assert.ok(!sectionOf(empty, "Engagements in progress").includes('href="/clients"'));
+      // The journal's empty state explains which record actions generate an
+      // entry and offers the client list as the place to start recording.
       assert.ok(sectionOf(empty, "Recent activity").includes("No recorded activity yet."));
-      assert.ok(!sectionOf(empty, "Recent activity").includes('href="/clients"'));
+      assert.ok(sectionOf(empty, "Recent activity").includes("Creating, editing, archiving or restoring"));
+      assert.ok(sectionOf(empty, "Recent activity").includes('href="/clients"'));
       void ids;
     } finally {
       await store.close();
@@ -670,7 +680,7 @@ describe("dashboard rendering", () => {
       const section = sectionOf(document, "Engagements in progress");
       assert.match(section, new RegExp(`<a href="/engagements/${engagement.id}">Discovery &amp; design</a>`));
       assert.match(section, new RegExp(`client <a href="/clients/${client.id}">Acme &lt;Ltd&gt;</a>`));
-      assert.ok(section.includes('<span class="badge">planned</span>'));
+      assert.ok(section.includes('<span class="badge badge-info" data-tone="info">Planned</span>'));
       assert.ok(!section.includes("Completed one"));
     } finally {
       await store.close();
@@ -694,11 +704,11 @@ describe("dashboard rendering", () => {
       assert.match(section, new RegExp(`<a href="/tasks/${task.id}">Current &lt;task&gt;</a>`));
       assert.match(section, new RegExp(`href="/clients/${client.id}">Acme &lt;Ltd&gt;</a>`));
       assert.match(section, new RegExp(`href="/engagements/${engagement.id}">Discovery &amp; design</a>`));
-      assert.ok(section.includes('<span class="action">edit</span>'));
-      assert.ok(section.includes('<span class="action">create</span>'));
+      assert.ok(section.includes('<span class="action">Edited</span>'));
+      assert.ok(section.includes('<span class="action">Created</span>'));
       assert.ok(!section.includes("Renamed task"));
       // Every recorded event carries a timestamp shown as text.
-      assert.match(section, /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
+      assert.match(section, /<time datetime="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z">[^<]+ UTC<\/time>/);
     } finally {
       await store.close();
     }

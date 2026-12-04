@@ -21,9 +21,11 @@
  */
 import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
 import { selectRecentActivity, type ActivityEvent, type ActivityTargetKind } from "./activity.ts";
+import { createStartHref } from "./create-start-pages.ts";
 import { escapeHtml, renderPage, type Page } from "./html.ts";
 import type { Snapshot, Task, WorkItem } from "./store.ts";
-import { link } from "./work-pages.ts";
+import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
+import { link, showValue } from "./work-pages.ts";
 
 /** The attention sections, in the order the home page shows them. */
 export type DashboardSectionKind =
@@ -72,6 +74,8 @@ export interface DashboardRow {
   readonly action?: string;
   /** For a recent-activity row, the record family of its current target. */
   readonly targetKind?: ActivityTargetKind;
+  /** The task or work item's stored owner, shown as the actual owner. */
+  readonly owner?: string;
 }
 
 /** One section: its kind, title, rows (in display order) and range text. */
@@ -341,6 +345,7 @@ export function selectDashboard(
       engagementName: names.engagementName,
       detail: task.dueDate ?? "",
       badges: [task.status, task.priority],
+      owner: task.owner,
     };
     return project === null ? row : { ...row, ...project };
   };
@@ -360,6 +365,7 @@ export function selectDashboard(
       engagementName: names.engagementName,
       detail: item.kind,
       badges: [item.kind, item.state],
+      owner: "",
     };
     return project === null ? row : { ...row, ...project };
   };
@@ -591,6 +597,117 @@ function compareTasks(
   return 0;
 }
 
+/**
+ * The past-tense wording of each stored activity action token. A token the
+ * table does not know is shown exactly as it is stored, so an unexpected
+ * action never disappears from the journal.
+ */
+const ACTION_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  create: "Created",
+  edit: "Edited",
+  archive: "Archived",
+  restore: "Restored",
+});
+
+/** A stored action token as the sentence people read. */
+function actionLabel(action: string): string {
+  return ACTION_LABELS[action] ?? action;
+}
+
+const ACTIVITY_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+const ACTIVITY_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+/**
+ * One canonical UTC instant as the calendar day and hour people read: the
+ * stored components are read directly, through UTC arithmetic for the weekday,
+ * so no local time zone can shift either the day or the hour. The result is
+ * `Ddd D Mon YYYY, HH:mm UTC`, never a locale-formatted string.
+ */
+function activityTime(instant: string): string {
+  const year = Number(instant.slice(0, 4));
+  const month = Number(instant.slice(5, 7));
+  const date = Number(instant.slice(8, 10));
+  const at = new Date(0);
+  at.setUTCFullYear(year, month - 1, date);
+  const hours = instant.slice(11, 13);
+  const minutes = instant.slice(14, 16);
+  return `${ACTIVITY_WEEKDAYS[at.getUTCDay()]} ${date} ${ACTIVITY_MONTHS[month - 1]} ${instant.slice(0, 4)}, ${hours}:${minutes} UTC`;
+}
+
+/** One stored calendar day as a semantic `time`, both parts escaped. */
+function dayTime(day: string): string {
+  return `<time datetime="${escapeHtml(day)}">${escapeHtml(readableDate(day))}</time>`;
+}
+
+/**
+ * An attention badge for one dated task at the reference day, or nothing when
+ * the task needs no attention. The label comes from `dueLabel`, so the badge
+ * and the groups always agree; the tone class follows the label through the
+ * shared badge vocabulary.
+ */
+function attentionBadge(row: DashboardRow, today: string): string {
+  if (row.kind !== "task") return "";
+  const label = dueLabel(row.badges[0] ?? "", row.detail === "" ? undefined : row.detail, today);
+  if (label === "") return "";
+  return statusBadge(label === "Overdue" ? "overdue" : "due_soon");
+}
+
+/** The engagement creation link one active client offers, in stored order. */
+function addClientEngagement(clientId: string, clientName: string): string {
+  return `<li>${link(`/clients/${encodeURIComponent(clientId)}/engagements/new`, `Add engagement for ${clientName}`)}</li>`;
+}
+
+/** The leading Add action of one section, before its rows or its empty copy. */
+function sectionAdd(
+  section: DashboardSection,
+  snapshot: Snapshot,
+): string {
+  const family =
+    ADDABLE_TASK_SECTIONS.has(section.kind) ? "task" : ADDABLE_ITEM_SECTIONS.has(section.kind) ? "work-item" : null;
+  if (family !== null) {
+    const label = family === "task" ? "Add task" : "Add work item";
+    return `<p class="section-add"><a class="action-secondary" href="${escapeHtml(createStartHref(family))}">${label}</a></p>`;
+  }
+  if (section.kind !== "engagement") return "";
+  const active = snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client));
+  if (active.length === 0) {
+    return `<p class="section-add">${link("/clients/new", "Add client")} to start an engagement.</p>`;
+  }
+  return `<p class="section-add">Add an engagement for</p><ul class="section-add-list">${active
+    .map((client) => addClientEngagement(client.id, client.name))
+    .join("")}</ul>`;
+}
+
+/** The task sections whose rows are tasks and which offer the task chooser. */
+const ADDABLE_TASK_SECTIONS: ReadonlySet<DashboardSectionKind> = new Set([
+  "overdue",
+  "due_soon",
+  "high_priority",
+  "waiting_tasks",
+]);
+
+/** The work-item sections whose rows are items and which offer the item chooser. */
+const ADDABLE_ITEM_SECTIONS: ReadonlySet<DashboardSectionKind> = new Set([
+  "blocker",
+  "question",
+  "commitment",
+  "waiting",
+  "follow_up",
+]);
+
 /** The empty-state sentence for a section: nothing needs attention there. */
 function emptyMessage(section: DashboardSection): string {
   switch (section.kind) {
@@ -599,7 +716,7 @@ function emptyMessage(section: DashboardSection): string {
     case "due_soon":
       return "No tasks are due in this range. Nothing needs attention here.";
     case "recent_activity":
-      return "No recorded activity yet.";
+      return "No recorded activity yet. Creating, editing, archiving or restoring a record adds an entry here.";
     case "engagement":
       return "No unfinished engagements (planned, active or on hold).";
     default:
@@ -607,86 +724,128 @@ function emptyMessage(section: DashboardSection): string {
   }
 }
 
-/** One task or item row as a card: its record link, then its ancestry. */
-function renderRecordRow(row: DashboardRow): string {
-  const badges = row.badges.map((text) => `<span class="badge">${escapeHtml(text)}</span>`).join(" ");
+/** The trailing next-step link of an empty section. */
+function emptyNextStep(section: DashboardSection): string {
+  if (section.kind === "recent_activity") return `\n<p>${link("/clients", "Open Clients")}</p>`;
+  if (section.attention === false) return "";
+  return `\n<p>${link("/clients", "Browse clients")}</p>`;
+}
+
+/** One row's ancestry: its client, engagement and optional project, linked. */
+function ancestry(row: DashboardRow): string {
   const client = `client ${link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName)}`;
   const engagement = `engagement ${link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName)}`;
   const project =
     row.projectId === undefined
       ? ""
-      : ` · project ${link(`/projects/${encodeURIComponent(row.projectId)}`, row.projectName ?? "")}`;
-  const detail = row.kind === "task" ? `due ${row.detail}` : row.detail;
+      : `<span class="ancestry-project">project ${link(`/projects/${encodeURIComponent(row.projectId)}`, row.projectName ?? "")}</span>`;
+  return `<span class="ancestry">${client} · ${engagement}${project === "" ? "" : ` · ${project}`}</span>`;
+}
+
+/**
+ * One task or item row as a compact row: its record link, then the human
+ * status badge, the plain enum labels of its other stored values, the actual
+ * owner and its linked ancestry. A task's due date is a semantic `time`; an
+ * item's kind is plain text.
+ */
+function renderRecordRow(row: DashboardRow, today: string): string {
+  const status = row.kind === "task" ? row.badges[0] : row.badges[1];
+  const other = row.kind === "task" ? enumLabel(row.badges[1] ?? "") : enumLabel(row.badges[0] ?? "");
+  const attention = attentionBadge(row, today);
+  const detail =
+    row.kind === "task"
+      ? row.detail === ""
+        ? `<span class="detail">no due date</span>`
+        : `<span class="detail">due ${dayTime(row.detail)}</span>`
+      : `<span class="detail">${escapeHtml(other)}</span>`;
+  const owner =
+    row.kind === "task"
+      ? `<span class="owner">owner ${showValue(row.owner ?? "")}</span>`
+      : "";
   return [
-    `<li class="card">`,
+    `<li class="row">`,
     link(row.href, row.title),
-    ` ${badges}`,
-    ` <span class="detail">${escapeHtml(detail)}</span>`,
-    ` <span class="ancestry">${client} · ${engagement}${project}</span>`,
+    ` ${statusBadge(status)}`,
+    attention === "" ? "" : ` ${attention}`,
+    ` ${detail}`,
+    row.kind === "task" ? ` <span class="priority">${escapeHtml(other)} priority</span>` : "",
+    owner === "" ? "" : ` ${owner}`,
+    ` ${ancestry(row)}`,
     `</li>`,
   ].join("");
 }
 
-/** One engagement row as a card: its engagement link, then its client link. */
+/** One engagement row as a compact row: its link, its status and its client. */
 function renderEngagementRow(row: DashboardRow): string {
-  const client = `client ${link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName)}`;
   return [
-    `<li class="card">`,
+    `<li class="row">`,
     link(row.href, row.title),
-    ` <span class="badge">${escapeHtml(row.detail)}</span>`,
-    ` <span class="ancestry">${client}</span>`,
+    ` ${statusBadge(row.detail)}`,
+    ` <span class="ancestry">client ${link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName)}</span>`,
     `</li>`,
   ].join("");
 }
 
 /**
- * One recent-activity row as a card: the current target's record link with its
- * current label, the action, the timestamp and the ancestry links.
+ * One recent-activity row as a compact row: the past-tense action, the current
+ * target's record link with its current label, the instant as a semantic
+ * `time` keeping the stored instant in `datetime`, and the ancestry links.
  */
 function renderActivityRow(row: DashboardRow): string {
   const target = link(row.href, row.title);
   const client = link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName);
-  const ancestry =
+  const ancestryText =
     row.targetKind === "client"
       ? `client ${client}`
       : `client ${client} · engagement ${link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName)}`;
+  const at = `<time datetime="${escapeHtml(row.detail)}">${escapeHtml(activityTime(row.detail))}</time>`;
   return [
-    `<li class="card">`,
-    `<span class="action">${escapeHtml(row.action ?? "")}</span> `,
+    `<li class="row">`,
+    `<span class="action">${escapeHtml(actionLabel(row.action ?? ""))}</span> `,
     `<span class="target">${target}</span>`,
-    ` <span class="detail">${escapeHtml(row.detail)}</span>`,
-    ` <span class="ancestry">${ancestry}</span>`,
+    ` ${at}`,
+    ` <span class="ancestry">${ancestryText}</span>`,
     `</li>`,
   ].join("");
 }
 
-function renderRow(row: DashboardRow): string {
+function renderRow(row: DashboardRow, today: string): string {
   switch (row.kind) {
     case "engagement":
       return renderEngagementRow(row);
     case "activity":
       return renderActivityRow(row);
     default:
-      return renderRecordRow(row);
+      return renderRecordRow(row, today);
   }
 }
 
-function renderSection(section: DashboardSection): string {
+/**
+ * One section: its heading, its readable range, its leading Add action and
+ * then either its compact rows or its empty sentence.
+ */
+function renderSection(section: DashboardSection, snapshot: Snapshot, today: string): string {
   const heading = `<h2>${escapeHtml(section.title)}</h2>`;
-  const range = section.range === null ? "" : `<p class="range">${escapeHtml(section.range)}</p>`;
+  const range =
+    section.range === null
+      ? ""
+      : `<p class="range">${section.range
+          .split(" to ")
+          .map((end) => dayTime(end))
+          .join(" to ")}</p>`;
+  const add = sectionAdd(section, snapshot);
   if (section.rows.length === 0) {
-    const browse =
-      section.attention === false ? "" : `\n<p>${link("/clients", "Browse clients")}</p>`;
-    return `<section>${heading}${range}<p>${escapeHtml(emptyMessage(section))}</p>${browse}</section>`;
+    return `<section>${heading}${range}${add}<p>${escapeHtml(emptyMessage(section))}</p>${emptyNextStep(section)}</section>`;
   }
-  return `<section>${heading}${range}<ul class="card-list">${section.rows.map(renderRow).join("")}</ul></section>`;
+  return `<section>${heading}${range}${add}<ul class="rows">${section.rows.map((row) => renderRow(row, today)).join("")}</ul></section>`;
 }
 
 /**
  * Render the dashboard as a page. The snapshot is read once; the reference day
- * is the given clock's local calendar day. The page is built through
- * `renderPage` so the server wraps it in the shared shell exactly as the other
- * pages are, and every stored value is escaped.
+ * is the given clock's local calendar day, derived exactly once so a render
+ * makes one clock call. The page is built through `renderPage` so the server
+ * wraps it in the shared shell exactly as the other pages are, and every stored
+ * value is escaped.
  */
 export function renderDashboard(
   snapshot: Snapshot,
@@ -701,9 +860,9 @@ export function renderDashboard(
       `${countOf("overdue")} overdue \u00b7 ${countOf("due_soon")} due this week`,
     )}</p>`;
   const body = [
-    `<p>Attention across the workspace as of ${escapeHtml(dashboard.today)}.</p>`,
+    `<p class="as-of">Attention across the workspace as of ${dayTime(dashboard.today)}.</p>`,
     summary,
-    ...dashboard.sections.map(renderSection),
+    ...dashboard.sections.map((section) => renderSection(section, snapshot, dashboard.today)),
   ].join("\n");
   return renderPage("Client operations", body);
 }
