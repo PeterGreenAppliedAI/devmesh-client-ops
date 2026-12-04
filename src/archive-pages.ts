@@ -30,7 +30,8 @@ import type {
   Task,
   WorkItem,
 } from "./store.ts";
-import { childList, emptyState, link, pageWith, type ListEntry } from "./work-pages.ts";
+import { readableDate, statusBadge } from "./ui-values.ts";
+import { emptyState, link, pageWith, type ListEntry } from "./work-pages.ts";
 
 /** The five flag-carrying route families, in hierarchy order. */
 export type ArchiveFamily = "clients" | "engagements" | "projects" | "tasks" | "items";
@@ -319,18 +320,44 @@ export type ArchiveResult = Redirect;
 // Archive notice and forms on record pages
 // ---------------------------------------------------------------------------
 
+/** The explanatory sentence beside the closed archive confirmation. */
+const ARCHIVE_SENTENCE = "Archiving hides this record from normal lists. You can restore it later.";
+
 /**
- * The archive or restore control for a record with its own flag: a small POST
- * form to the record's exact endpoint. A record that is explicitly archived is
- * offered restoration (removing its own flag); any other record is offered
- * archiving. The control posts no fields: the URL chooses the target and the
- * action, and an omitted field is valid. The path is escaped.
+ * The archive control for a record whose own flag is unset: one closed native
+ * disclosure holding the explanatory sentence and a fieldless POST form whose
+ * danger-styled `Confirm archive` button is the only way to submit. A closed
+ * disclosure keeps its submit button out of the tab order and cancels the
+ * action without a request, so confirmation happens at the point of human
+ * interaction and needs no script. The form posts no fields: the URL chooses
+ * the target and the action, and an omitted field is valid. The path is escaped.
+ *
+ * A record carrying its own archive flag gets an empty string: restoration is
+ * offered once, by `archiveNotice`, which every flag-carrying detail page
+ * renders beside this control. Callers that render the notice alone (edit and
+ * correction pages) therefore still offer the single `Restore`.
  */
 export function archiveControl(family: ArchiveFamily, id: string, archived: boolean): string {
-  const action = `/${family}/${encodeURIComponent(id)}/${archived ? "unarchive" : "archive"}`;
-  return `<form method="post" action="${escapeHtml(action)}"><button type="submit">${
-    archived ? "Restore" : "Archive"
-  }</button></form>`;
+  if (archived) return "";
+  const action = `/${family}/${encodeURIComponent(id)}/archive`;
+  return [
+    '<details class="archive-control">',
+    "<summary>Archive…</summary>",
+    `<p>${ARCHIVE_SENTENCE}</p>`,
+    `<form method="post" action="${escapeHtml(action)}"><button type="submit" class="action-danger">Confirm archive</button></form>`,
+    "</details>",
+  ].join("\n");
+}
+
+/**
+ * The one `Restore` control of a directly archived record: a fieldless POST to
+ * the record's exact `/unarchive` endpoint, styled as the ordinary secondary
+ * action. The `archiveNotice` renders it, so the notice is the sole owner of
+ * restoration and a detail page never repeats it.
+ */
+function archiveRestoreControl(family: ArchiveFamily, id: string): string {
+  const action = `/${family}/${encodeURIComponent(id)}/unarchive`;
+  return `<form method="post" action="${escapeHtml(action)}"><button type="submit" class="action-secondary">Restore</button></form>`;
 }
 
 /**
@@ -361,7 +388,7 @@ export function archiveNotice(
   if (reason === "self") {
     parts.push("<p>This record carries its own archive flag.</p>");
     if (options.family !== undefined) {
-      parts.push(archiveControl(options.family, record.id, true));
+      parts.push(archiveRestoreControl(options.family, record.id));
     }
   } else if (nearest !== undefined && nearestFamily !== undefined) {
     const name = (nearest as { readonly name?: string }).name ?? nearest.id;
@@ -400,7 +427,38 @@ export interface ArchivedEntry {
    * detail link is to that archived ancestor, where restoration is offered.
    */
   readonly inheritedOnly: boolean;
-  /** The detail link, with its reason badge and, when inherited, the ancestry. */
+  /** The record's stored name and encoded detail href, as the row shows them. */
+  readonly label: string;
+  readonly href: string;
+  /**
+   * A meeting's stored `YYYY-MM-DD` date, carried separately from the row's
+   * text so `archivedPage` can render it readably inside a semantic `time`.
+   * Absent for every other family, which carries no stored date.
+   */
+  readonly date?: string;
+  /**
+   * The explanation shown outside the badge: an own-flag sentence, or for an
+   * inherited entry the first archived ancestor's name and exact detail link.
+   * Kept separate from the chain and the restoration guidance.
+   */
+  readonly explanation: string;
+  /**
+   * The restoration guidance for an inherited entry, linking every flagged
+   * ancestor of the stored chain: the singular sentence when one flag hides the
+   * record, the plural one when several do. Empty for an own-flag entry, whose
+   * own detail page restores its own flag.
+   */
+  readonly restoration: string;
+  /**
+   * The complete, ordered ancestry chain (client · engagement · project) built
+   * by the one `ancestryChain` helper direct and inherited rows share, so an
+   * inherited row can never omit part of its ancestry. Empty when the record
+   * has no stored ancestors.
+   */
+  readonly chain: string;
+  /** Every flagged ancestor of the stored chain, most significant first. */
+  readonly restorationTargets: readonly ListEntry[];
+  /** The detail link, kept for callers that compose it themselves. */
   readonly entry: ListEntry;
 }
 
@@ -416,7 +474,7 @@ const FAMILY_HEADINGS: readonly { readonly family: ArchivedGroupFamily; readonly
   { family: "meetings", title: "Meetings" },
 ];
 
-/** A human phrase for a record's archive reason. */
+/** A human phrase for a record's archive reason, shown as the row's badge text. */
 function reasonText(reason: string): string {
   if (reason === "self") return "archived itself";
   const [kind, ...rest] = reason.split(":");
@@ -466,6 +524,23 @@ function archivedAncestorLinks(snapshot: Snapshot, record: ArchiveRecord): reado
   }
   return links;
 }
+
+/**
+ * The restoration guidance for an entry hidden through ancestors: every
+ * archived ancestor of the record's current stored ancestry is a restoration
+ * target, most significant first, and each is linked to its own detail page.
+ * One flag hides the record, so the singular instruction applies; when several
+ * ancestors are flagged, every one of them must be restored, so the guidance
+ * says that instead and never promises that one restoration is enough. It is
+ * kept separate from `ancestryChain`, which stays the complete ordered chain.
+ */
+function restorationGuidance(targets: readonly ListEntry[]): string {
+  if (targets.length === 0) return "";
+  const linked = targets.map((ancestor) => link(ancestor.href, ancestor.label)).join(", ");
+  return targets.length === 1
+    ? `Restoring that archived ancestor reveals it here: ${linked}.`
+    : `All ${targets.length} linked archived ancestors must be restored to reveal this record: ${linked}.`;
+}
 /** One record to place on the discovery page. */
 interface DiscoveryCandidate {
   /** The record's own family heading ("meetings" for a meeting). */
@@ -475,8 +550,8 @@ interface DiscoveryCandidate {
   readonly label: string;
   /** The detail link to the record itself. */
   readonly href: string;
-  /** Extra badges beside the reason (a meeting's date, for example). */
-  readonly badges?: readonly string[];
+  /** The meeting's stored date, carried separately from the row's text. */
+  readonly date?: string;
 }
 
 /**
@@ -516,26 +591,40 @@ export function archivedGroups(snapshot: Snapshot): readonly {
     // to the ancestor's heading, so the groups are the families' own archives.
     const group = byFamily.get(candidate.family);
     if (group === undefined) return;
-    // Every entry renders its stored ancestry; an inherited-only entry also
-    // links each current stored archived ancestor as a restoration target.
+    // An own-flag record says so in one plain sentence. An inherited record
+    // names and links the first archived ancestor of its own stored ancestry in
+    // client–engagement–project order, then gives its restoration guidance and
+    // the same complete, ordered ancestry chain every direct row uses. The
+    // explanation is plain markup beside the badge, never a badge itself, and it
+    // reuses the first restoration target's own href and label instead of
+    // repeating the ancestor walk. The chain stays a separate call.
     const chain = ancestryChain(snapshot, record);
-    const restore = ownFlag ? [] : archivedAncestorLinks(snapshot, record);
-    const trailing = [
-      chain,
-      restore.length === 0
+    const restorationTargets = ownFlag ? [] : archivedAncestorLinks(snapshot, record);
+    const first = restorationTargets[0];
+    const explanation = ownFlag
+      ? "This record carries its own archive flag."
+      : first === undefined
         ? ""
-        : `${restore.map((ancestor) => link(ancestor.href, ancestor.label)).join(", ")} — restore archived ancestors there`,
-    ].filter((part) => part !== "").join(" · ");
+        : `It is hidden through an archived ancestor: ${link(first.href, first.label)}.`;
+    const restoration = restorationGuidance(restorationTargets);
+    const trailing = [explanation, restoration, chain].filter((part) => part !== "").join(" · ");
     const entry: ListEntry = {
       href: candidate.href,
       label: candidate.label,
-      badges: [...(candidate.badges ?? []), reasonText(reason)],
+      badges: [reasonText(reason)],
       ...(trailing === "" ? {} : { trailing }),
     };
     group.entries.push({
       family: candidate.family,
       reason,
       inheritedOnly: !ownFlag,
+      label: candidate.label,
+      href: candidate.href,
+      ...(candidate.date === undefined ? {} : { date: candidate.date }),
+      explanation,
+      restoration,
+      chain,
+      restorationTargets,
       entry,
     });
   };
@@ -561,7 +650,7 @@ export function archivedGroups(snapshot: Snapshot): readonly {
       id: meeting.id,
       label: meeting.title,
       href: `/meetings/${encodeURIComponent(meeting.id)}`,
-      badges: [`meeting ${meeting.date}`],
+      date: meeting.date,
     });
   }
   return groups.filter((group) => group.entries.length > 0);
@@ -591,6 +680,24 @@ function recordFor(
   return records.find((record) => record.id === id);
 }
 
+/**
+ * One discovery row: the record's own link, the shared `Archived` warning badge,
+ * then the explanation outside the badge, its restoration guidance, and the
+ * complete ancestry chain, and for a meeting its stored date written readably
+ * inside a semantic `time` whose `datetime` is the escaped stored day. No
+ * reason or date is ever a badge.
+ */
+function archiveRow(entry: ArchivedEntry): string {
+  const date = entry.date === undefined
+    ? ""
+    : ` <time datetime="${escapeHtml(entry.date)}">${escapeHtml(readableDate(entry.date))}</time>`;
+  const rest = [entry.explanation, entry.restoration, entry.chain]
+    .filter((part) => part !== "")
+    .map((part) => ` · ${part}`)
+    .join("");
+  return `<li class="row">${link(entry.href, entry.label)} ${statusBadge("archived")}${date}${rest}</li>`;
+}
+
 /** The discovery page: archived records grouped by family, or an empty state. */
 export function archivedPage(store: Store): Page {
   const snapshot = store.snapshot();
@@ -602,7 +709,7 @@ export function archivedPage(store: Store): Page {
   ];
   const sections = groups.map((group) => ({
     title: group.title,
-    body: childList(group.entries.map((entry) => entry.entry)),
+    body: [`<ul class="rows">`, ...group.entries.map((entry) => archiveRow(entry)), `</ul>`].join("\n"),
   }));
   if (sections.length === 0) {
     sections.push({
