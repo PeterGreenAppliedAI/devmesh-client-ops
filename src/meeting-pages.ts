@@ -14,7 +14,7 @@
  */
 import { isEffectivelyArchived } from "./archive.ts";
 import { layoutContextFor } from "./layout.ts";
-import { enumLabel, readableDate, statusBadge } from "./ui-values.ts";
+import { readableDate, statusBadge } from "./ui-values.ts";
 import { archiveNotice } from "./archive-pages.ts";
 import {
   escapeHtml,
@@ -334,8 +334,11 @@ export function meetingSection(
 ): PageSection {
   const body: string[] = [];
   // Creation leads the section when the scope has one; the scoped import
-  // destination follows it as the secondary action of the same scope.
-  if (newHref !== "") body.push(meetingList([], { newHref }).split("\n")[0]);
+  // destination follows it as the secondary action of the same scope. The
+  // creation anchor is written directly, never read back out of a list.
+  if (newHref !== "") {
+    body.push(`<p><a class="action-secondary" href="${escapeHtml(newHref)}">Add meeting</a></p>`);
+  }
   if (importHref !== "") {
     body.push(
       `<p><a class="action-secondary" href="${escapeHtml(importHref)}">Import transcript</a></p>`,

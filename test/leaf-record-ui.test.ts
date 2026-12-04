@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { escapeHtml } from "../src/html.ts";
-import { workList } from "../src/work-pages.ts";
+import { showParagraph, workList } from "../src/work-pages.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -992,6 +992,16 @@ describe("leaf record pages: a legacy row keeps its caller-supplied detail", () 
     // Every row's Edit anchor is a real GET link styled as a secondary action.
     const edits = [...html.matchAll(/<a class="action-secondary row-edit" href="([^"]*)">Edit<\/a>/g)];
     assert.deepEqual(edits.map((m) => m[1]), ["/tasks/task-1/edit", "/tasks/task-2/edit"]);
+  });
+});
+
+describe("leaf record pages: one paragraph renderer for stored text", () => {
+  it("escapes a stored free-text value and answers the shared blank placeholder", () => {
+    // One paragraph renderer carries the stored text, escaped, and the same
+    // blank-field placeholder; a caller never branches on emptiness itself.
+    assert.equal(showParagraph("Keep 2027-01-01"), "<p>Keep 2027-01-01</p>");
+    assert.equal(showParagraph("<notes>"), "<p>&lt;notes&gt;</p>");
+    assert.equal(showParagraph(""), "<p><em>(none)</em></p>");
   });
 });
 

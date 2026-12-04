@@ -237,13 +237,40 @@ function historyCardFor(historySection: string, label: string, meetingPath: stri
 }
 
 /**
+ * One page's `main` surface, so a lookup never reads the shell around it.
+ */
+function mainOf(document: string): string {
+  const start = document.indexOf("<main");
+  assert.ok(start >= 0, "the page renders a main landmark");
+  const open = document.indexOf(">", start);
+  const end = document.indexOf("</main>", open);
+  assert.ok(end > 0, "the main landmark is closed");
+  return document.slice(open + 1, end);
+}
+
+/**
+ * The record's `.summary` surface inside `main`: the first div of that class,
+ * so the shell's h1 can never stand in for the summary's own title.
+ */
+function summaryOf(document: string): string {
+  const body = mainOf(document);
+  const start = body.indexOf('<div class="summary">');
+  assert.ok(start >= 0, "main opens on the summary surface");
+  const end = body.indexOf("</div>", start);
+  assert.ok(end > 0, "the summary surface is closed");
+  return body.slice(start, end + "</div>".length);
+}
+
+/**
  * Verify a followed meeting's own summary repeats the date and title its
  * history row showed, so the row and the record agree on both.
  */
 async function summaryMatchesRow(base: string, href: string, card: HistoryCard): Promise<void> {
   const detail = await get(base, href);
   assert.equal(detail.status, 200, `${href} is readable`);
-  const summary = sectionOf(detail.body, "") === "" ? detail.body : detail.body;
+  // The followed record's own `.summary` surface is what must repeat the row:
+  // the whole body would let the shell's h1 satisfy the title check.
+  const summary = summaryOf(detail.body);
   assert.ok(summary.includes(`<time datetime="${card.date}">${card.shown}</time>`), "the summary repeats the row's date");
   assert.ok(summary.includes(`>${escapeHtml(card.title)}<`), "the summary repeats the row's title");
 }

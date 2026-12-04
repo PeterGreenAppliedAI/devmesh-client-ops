@@ -552,9 +552,17 @@ export function workList(
       }
       // A caller-supplied detail and detail badges are never dropped: the
       // structured fields decide the typed values, and whatever else the
-      // caller carried still renders after them, escaped.
+      // caller carried still renders after them, escaped. The one exception is
+      // a legacy caller's detail that only repeats the facts already rendered
+      // from the structured fields (`describeTask`'s own wording): repeating
+      // them would show the owner and raw due date twice. Anything else the
+      // caller wrote is kept verbatim.
       for (const text of entry.detailBadges ?? []) pieces.push(badge(text));
-      if (entry.detail !== "") pieces.push(`<span class="detail">${escapeHtml(entry.detail)}</span>`);
+      const redundant =
+        known && entry.detail !== "" && entry.detail === generatedTaskDetail(owner!, dueDate);
+      if (entry.detail !== "" && !redundant) {
+        pieces.push(`<span class="detail">${escapeHtml(entry.detail)}</span>`);
+      }
       pieces.push(
         `<a class="action-secondary row-edit" href="${escapeHtml(`${href}/edit`)}">Edit</a>`,
       );
@@ -567,9 +575,19 @@ export function workList(
 
 /** The plain detail text of a task: owner and due date, when present. */
 export function describeTask(task: Task): string {
+  return generatedTaskDetail(task.owner, task.dueDate);
+}
+
+/**
+ * The detail text `describeTask` writes for an owner and a due date. A row
+ * that already renders those same facts from its structured fields drops a
+ * caller detail that is exactly this text, so nothing is shown twice; the
+ * helper is here so the two spellings cannot drift apart.
+ */
+function generatedTaskDetail(owner: string, dueDate: string | undefined): string {
   const parts: string[] = [];
-  if (task.owner.trim() !== "") parts.push(`owner ${task.owner}`);
-  if (task.dueDate !== undefined) parts.push(`due ${task.dueDate}`);
+  if (owner.trim() !== "") parts.push(`owner ${owner}`);
+  if (dueDate !== undefined) parts.push(`due ${dueDate}`);
   return parts.join(", ");
 }
 
