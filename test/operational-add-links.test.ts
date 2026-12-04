@@ -1,0 +1,996 @@
+/**
+ * The list-local creation actions of the four operational pages — Home, Due,
+ * Kanban and Search — read through the registered loopback HTTP routes at one
+ * fixed local day, from synthetic data.
+ *
+ * Every assertion is scoped to the individual list it is about (the section or
+ * board column inside `main`), so the shell's global `New…` disclosure can
+ * never satisfy an expectation, and every destination is the real href the
+ * page rendered. The tests follow the rendered links into the existing creation
+ * flows: a project column's Add task link opens the form whose Project select
+ * is that project, and each workspace Add link opens the chooser whose rows
+ * name the eligible engagements.
+ *
+ * A rendered GET is read-only: every sequence is bracketed by an authoritative
+ * stored snapshot (records and journal) taken straight from the store.
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import { parseForm, unescapeHtml } from "./fixtures/transcript-http.ts";
+import { ADD_CLIENT_PREREQUISITE, renderDashboard } from "../src/dashboard.ts";
+import { escapeHtml } from "../src/html.ts";
+import { registerRoutes } from "../src/index.ts";
+import { RESTORE_BEFORE_ADDING } from "../src/kanban-pages.ts";
+import { startServer } from "../src/server.ts";
+import { NO_CLIENT_SENTENCE } from "../src/create-start-pages.ts";
+import { renderSearchPassages } from "../src/search-pages.ts";
+import { openStore, type Snapshot, type Store } from "../src/store.ts";
+
+// ---------------------------------------------------------------------------
+// Temporary workspaces, the fixed clock and HTTP
+// ---------------------------------------------------------------------------
+
+const roots: string[] = [];
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "operational-add-links-"));
+  roots.push(dir);
+  return dir;
+}
+
+/** A clock pinned at midday on 2028-03-01, so no time zone can move the day. */
+function fixedClock(): () => Date {
+  return () => new Date(2028, 2, 1, 12, 0, 0);
+}
+
+/** Install one fixed system clock for the pages that read the system day. */
+function withSystemClock(read: () => Date): () => void {
+  const Real = Date;
+  class FixedDate extends Real {
+    constructor(...args: unknown[]) {
+      if (args.length === 0) super(read().getTime());
+      else super(...(args as [number]));
+    }
+
+    static override now(): number {
+      return read().getTime();
+    }
+  }
+  globalThis.Date = FixedDate as unknown as DateConstructor;
+  return () => {
+    globalThis.Date = Real;
+  };
+}
+
+interface Reply {
+  readonly status: number;
+  readonly headers: Record<string, string | string[] | undefined>;
+  readonly body: string;
+}
+
+/** Send one request over loopback HTTP with the canonical Host header. */
+function send(base: string, path: string, method = "GET"): Promise<Reply> {
+  const url = new URL(base);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: url.hostname,
+        port: Number(url.port),
+        method,
+        path,
+        headers: { host: url.host, "content-length": 0 },
+        agent: false,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+interface Running {
+  readonly origin: string;
+  readonly store: Store;
+  close(): Promise<void>;
+}
+
+/** Start the real registered routes over an on-disk store on an ephemeral port. */
+async function running(options: { readonly now?: () => Date } = {}): Promise<Running> {
+  const restore = options.now === undefined ? () => {} : withSystemClock(options.now);
+  const store = await openStore(tempDir());
+  const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
+  return {
+    origin: server.origin,
+    store,
+    async close() {
+      await server.close();
+      await store.close();
+      restore();
+    },
+  };
+}
+
+/** The authoritative stored state, records and journal, as one comparable value. */
+function stored(store: Store): string {
+  return JSON.stringify(store.snapshot());
+}
+
+// ---------------------------------------------------------------------------
+// Reading a rendered document
+// ---------------------------------------------------------------------------
+
+/** One anchor: its label as a reader sees it, its classes and its href. */
+interface Anchor {
+  readonly label: string;
+  readonly classes: readonly string[];
+  readonly href: string;
+  /** The anchor's offset inside the slice it was read from. */
+  readonly at: number;
+}
+
+/** Every anchor inside `scope`, in document order, with decoded labels and hrefs. */
+function anchorsOf(scope: string): Anchor[] {
+  return [...scope.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].map((match) => {
+    const classAttribute = /\sclass="([^"]*)"/.exec(match[1]);
+    const hrefAttribute = /\shref="([^"]*)"/.exec(match[1]);
+    return {
+      label: unescapeHtml(match[2].replace(/<[^>]*>/g, "")),
+      classes: classAttribute === null ? [] : unescapeHtml(classAttribute[1]).split(/\s+/).filter(Boolean),
+      href: hrefAttribute === null ? "" : unescapeHtml(hrefAttribute[1]),
+      at: match.index ?? 0,
+    };
+  });
+}
+
+/** The creation actions of one scope: focusable `a.action-secondary[href]` anchors. */
+function addActionsOf(scope: string): Anchor[] {
+  return anchorsOf(scope).filter(
+    (anchor) => anchor.classes.includes("action-secondary") && anchor.href !== "",
+  );
+}
+
+/** One `Add task`/`Add work item` action, asserted native and uniquely placed. */
+function assertOneAction(scope: string, label: string, href: string): void {
+  const actions = addActionsOf(scope);
+  const matching = actions.filter((anchor) => anchor.label === label);
+  assert.equal(matching.length, 1, `${label} appears exactly once in this list`);
+  assert.equal(matching[0].href, href, `${label} targets ${href}`);
+  // The action sits after its own heading and before the first row or the
+  // empty-state sentence: never inside a row, a count link or a form.
+  const rowAt = scope.search(/<li class="row(?:\s[^"]*)?">/);
+  const emptyAt = scope.indexOf("<p>No ");
+  const bodyAt = [rowAt, emptyAt].filter((at) => at >= 0).sort((a, b) => a - b)[0] ?? scope.length;
+  assert.ok(matching[0].at < bodyAt, `${label} is placed before the list body`);
+  assert.ok(!scope.slice(0, matching[0].at).includes("<li"), `${label} is outside the rows`);
+  assert.ok(!scope.slice(0, matching[0].at).includes("<form"), `${label} is outside any form`);
+}
+
+/** One Home section: from its heading to the close of its section. */
+function sectionOf(document: string, title: string): string {
+  const at = document.indexOf(`<h2>${escapeHtml(title)}</h2>`);
+  assert.ok(at >= 0, `the page shows ${title}`);
+  const end = document.indexOf("</section>", at);
+  return document.slice(at, end < 0 ? undefined : end);
+}
+
+/** The `<li class="row">` rows of one section, in document order. */
+function rowsOf(section: string): string[] {
+  return [...section.matchAll(/<li class="row(?:\s[^"]*)?">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+}
+
+/** The page's `main` content: every scoped expectation reads this, never the shell. */
+function mainOf(document: string): string {
+  const start = document.indexOf("<main");
+  assert.ok(start >= 0, "the page carries a main landmark");
+  const end = document.indexOf("</main>", start);
+  return document.slice(start, end < 0 ? undefined : end);
+}
+
+/** One board column, from its own `<section class="board-column">` to its close. */
+function columnOf(document: string, heading: string): string {
+  const at = document.indexOf(`<h2>${escapeHtml(heading)}</h2>`);
+  assert.ok(at >= 0, `the board shows the ${heading} column`);
+  const start = document.lastIndexOf('<section class="board-column', at);
+  assert.ok(start >= 0, `the ${heading} heading sits inside its column`);
+  const end = document.indexOf("</section>", at);
+  return document.slice(start, end < 0 ? undefined : end);
+}
+
+/** The `<h2>` heading texts of one rendered document, in order. */
+function headingsOf(document: string): string[] {
+  return [...document.matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => unescapeHtml(match[1]));
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+interface Seeded {
+  readonly alphaId: string;
+  readonly betaId: string;
+  readonly alphaEngagementId: string;
+  readonly betaEngagementId: string;
+  readonly projectId: string;
+  readonly reviewTaskId: string;
+  readonly reviewItemId: string;
+  readonly reviewMeetingId: string;
+  readonly archivedClientId: string;
+  readonly archivedEngagementId: string;
+  readonly archivedTaskId: string;
+}
+
+/**
+ * One populated workspace in which every record family matches the query
+ * `review`: two active clients with their own engagements, a project under the
+ * first engagement, a task, a work item and a meeting that carry the word, and
+ * an archived client whose own engagement and task match too. The second
+ * client's engagement does not match, so an eligible parent need not be a hit.
+ */
+async function seedWorkspace(store: Store): Promise<Seeded> {
+  const alpha = await store.createClient({ name: "Alpha review" });
+  const beta = await store.createClient({ name: "Beta review" });
+  const alphaEngagement = await store.createEngagement({
+    clientId: alpha.id,
+    name: "Alpha retainer",
+  });
+  const betaEngagement = await store.createEngagement({
+    clientId: beta.id,
+    name: "Beta review",
+  });
+  const project = await store.createProject({ engagementId: alphaEngagement.id, name: "Review rollout" });
+  const reviewTask = await store.createTask({
+    clientId: alpha.id,
+    engagementId: alphaEngagement.id,
+    title: "Review the deck",
+    priority: "high",
+    status: "in_progress",
+    owner: "Sam",
+    dueDate: "2028-02-29",
+  });
+  const reviewItem = await store.createItem({
+    clientId: beta.id,
+    engagementId: betaEngagement.id,
+    kind: "question",
+    title: "Review question",
+    state: "open",
+  });
+  const reviewMeeting = await store.createMeeting({
+    clientId: beta.id,
+    engagementId: betaEngagement.id,
+    title: "Review meeting",
+    date: "2028-03-02",
+  });
+  // A second task on the same active parents, with no query match of its own.
+  await store.createTask({
+    clientId: beta.id,
+    engagementId: betaEngagement.id,
+    title: "Quiet work",
+    priority: "normal",
+    status: "open",
+  });
+
+  const archivedClient = await store.createClient({ name: "Review archive" });
+  const archivedEngagement = await store.createEngagement({
+    clientId: archivedClient.id,
+    name: "Review dormant",
+  });
+  const archivedTask = await store.createTask({
+    clientId: archivedClient.id,
+    engagementId: archivedEngagement.id,
+    title: "Review hidden",
+    priority: "normal",
+    status: "open",
+  });
+  await store.setArchived("client", archivedClient.id, true);
+
+  return {
+    alphaId: alpha.id,
+    betaId: beta.id,
+    alphaEngagementId: alphaEngagement.id,
+    betaEngagementId: betaEngagement.id,
+    projectId: project.id,
+    reviewTaskId: reviewTask.id,
+    reviewItemId: reviewItem.id,
+    reviewMeetingId: reviewMeeting.id,
+    archivedClientId: archivedClient.id,
+    archivedEngagementId: archivedEngagement.id,
+    archivedTaskId: archivedTask.id,
+  };
+}
+
+/** One board fixture: a client with an engagement, a project and two hidden projects. */
+interface BoardSeed {
+  readonly clientId: string;
+  readonly engagementId: string;
+  readonly projectId: string;
+  readonly archivedProjectId: string;
+  readonly inheritedProjectId: string;
+  readonly archivedEngagementId: string;
+}
+
+/** A board with an active project, a directly archived project and one hidden by an archived engagement. */
+async function seedBoard(store: Store): Promise<BoardSeed> {
+  const client = await store.createClient({ name: "Acme" });
+  const engagement = await store.createEngagement({ clientId: client.id, name: "Delivery" });
+  const project = await store.createProject({ engagementId: engagement.id, name: "Phase" });
+  await store.createTask({
+    clientId: client.id,
+    engagementId: engagement.id,
+    projectId: project.id,
+    title: "Active card",
+    priority: "normal",
+    status: "open",
+  });
+  const archivedProject = await store.createProject({ engagementId: engagement.id, name: "Closed phase" });
+  await store.setArchived("project", archivedProject.id, true);
+  const paused = await store.createEngagement({ clientId: client.id, name: "Paused" });
+  await store.setArchived("engagement", paused.id, true);
+  const inheritedProject = await store.createProject({ engagementId: paused.id, name: "Paused phase" });
+  return {
+    clientId: client.id,
+    engagementId: engagement.id,
+    projectId: project.id,
+    archivedProjectId: archivedProject.id,
+    inheritedProjectId: inheritedProject.id,
+    archivedEngagementId: paused.id,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Home
+// ---------------------------------------------------------------------------
+
+const TASK_SECTIONS = ["Overdue tasks", "Tasks due soon", "High-priority tasks", "Waiting tasks"];
+const ITEM_SECTIONS = [
+  "Open blockers",
+  "Open questions",
+  "Open commitments",
+  "Open waiting items",
+  "Open follow-ups",
+];
+
+describe("home: every attention list offers its own Add action", () => {
+  it("offers one Add task and one Add work item per section, empty and populated", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      // An empty workspace first: every attention section is empty but still
+      // offers its action, and keeps its explanatory sentence and next step.
+      const empty = await send(server.origin, "/");
+      assert.equal(empty.status, 200);
+      for (const title of TASK_SECTIONS) {
+        assertOneAction(sectionOf(empty.body, title), "Add task", "/new/task");
+      }
+      for (const title of ITEM_SECTIONS) {
+        assertOneAction(sectionOf(empty.body, title), "Add work item", "/new/work-item");
+      }
+      assert.ok(
+        sectionOf(empty.body, "Overdue tasks").includes("No tasks are overdue. Nothing needs attention here."),
+      );
+      assert.ok(sectionOf(empty.body, "Open follow-ups").includes("No open follow-ups here. Nothing needs attention here."));
+      assert.ok(sectionOf(empty.body, "Open follow-ups").includes("Browse clients"));
+
+      // A populated workspace: the same actions, unchanged by the rows.
+      const seeded = await seedWorkspace(server.store);
+      const before = stored(server.store);
+      const populated = await send(server.origin, "/");
+      assert.equal(populated.status, 200);
+      for (const title of TASK_SECTIONS) {
+        assertOneAction(sectionOf(populated.body, title), "Add task", "/new/task");
+      }
+      for (const title of ITEM_SECTIONS) {
+        assertOneAction(sectionOf(populated.body, title), "Add work item", "/new/work-item");
+      }
+      assert.ok(populated.body.includes(`href="/tasks/${seeded.reviewTaskId}"`), "the review task is listed");
+
+      // Recent activity is a journal, not a creatable list: no action at all.
+      const activity = sectionOf(populated.body, "Recent activity");
+      assert.equal(addActionsOf(activity).length, 0, "Recent activity offers no creation action");
+      assert.ok(rowsOf(activity).length > 0, "the journal lists what happened");
+      assert.ok(!activity.includes("No recorded activity yet."));
+
+      // The main-content Due count link is still the summary's own link.
+      const summary = /<p class="due-summary"><a href="\/due">([^<]+)<\/a><\/p>/.exec(populated.body);
+      assert.notEqual(summary, null, "Home keeps its Due count link");
+      assert.match(summary![1], /^\d+ overdue · \d+ due this week$/);
+
+      assert.equal(stored(server.store), before, "reading Home writes nothing");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the empty journal guidance when nothing has been recorded", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const home = await send(server.origin, "/");
+      assert.equal(home.status, 200);
+      const activity = sectionOf(home.body, "Recent activity");
+      assert.ok(activity.includes("No recorded activity yet."), "the empty journal keeps its guidance");
+      assert.equal(addActionsOf(activity).length, 0);
+      assert.ok(!activity.includes("Add task"));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("offers one client-scoped engagement link per active client, in stored order", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const home = await send(server.origin, "/");
+      assert.equal(home.status, 200);
+      const engagement = sectionOf(home.body, "Engagements in progress");
+      const actions = addActionsOf(engagement);
+      assert.deepEqual(
+        actions.map((anchor) => anchor.label),
+        ["Add engagement for Alpha review", "Add engagement for Beta review"],
+        "one action per active client, in stored order",
+      );
+      assert.deepEqual(
+        actions.map((anchor) => anchor.href),
+        [`/clients/${seeded.alphaId}/engagements/new`, `/clients/${seeded.betaId}/engagements/new`],
+      );
+      assert.ok(!home.body.includes('href="/engagements/new"'), "no GET write endpoint is offered");
+      assert.ok(rowsOf(engagement).length > 0, "the unfinished engagements are listed beside their actions");
+
+      // An archived client leaves only the active one.
+      await server.store.setArchived("client", seeded.betaId, true);
+      const narrowed = await send(server.origin, "/");
+      assert.equal(narrowed.status, 200);
+      assert.deepEqual(
+        addActionsOf(sectionOf(narrowed.body, "Engagements in progress")).map((anchor) => anchor.href),
+        [`/clients/${seeded.alphaId}/engagements/new`],
+      );
+      assert.ok(!narrowed.body.includes(`/clients/${seeded.betaId}/engagements/new`));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("offers Add client and the prerequisite sentence when no client is active", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const home = await send(server.origin, "/");
+      assert.equal(home.status, 200);
+      const engagement = sectionOf(home.body, "Engagements in progress");
+      assert.deepEqual(
+        addActionsOf(engagement).map((anchor) => [anchor.label, anchor.href]),
+        [["Add client", "/clients/new"]],
+      );
+      assert.ok(engagement.includes(escapeHtml(ADD_CLIENT_PREREQUISITE)), "the prerequisite names the client");
+      assert.ok(engagement.includes("No unfinished engagements (planned, active or on hold)."));
+      assert.ok(!home.body.includes('href="/engagements/new"'));
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Due
+// ---------------------------------------------------------------------------
+
+describe("due: both groups offer Add task, scoped only by an active client filter", () => {
+  it("offers the workspace destination for an absent, empty, unknown or archived client filter", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      for (const path of [
+        "/due",
+        "/due?client=",
+        "/due?client=unknown",
+        `/due?client=${encodeURIComponent(seeded.archivedClientId)}`,
+      ]) {
+        const page = await send(server.origin, path);
+        assert.equal(page.status, 200, path);
+        for (const title of ["Overdue", "Due this week"]) {
+          assertOneAction(sectionOf(page.body, title), "Add task", "/new/task");
+        }
+        assert.equal(
+          addActionsOf(page.body).filter((anchor) => anchor.href.startsWith("/new/task?")).length,
+          0,
+          `${path} names no client scope`,
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("scopes both groups to the active client, even when no row matches, and keeps the filter", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const before = stored(server.store);
+      const scoped = await send(server.origin, `/due?client=${seeded.alphaId}&owner=Sam`);
+      assert.equal(scoped.status, 200);
+      for (const title of ["Overdue", "Due this week"]) {
+        assertOneAction(sectionOf(scoped.body, title), "Add task", `/new/task?client=${seeded.alphaId}`);
+      }
+      assert.ok(
+        sectionOf(scoped.body, "Due this week").includes("No tasks are due in this range for this filter."),
+        "the empty group keeps its guidance",
+      );
+
+      // No row matches: the action is still there and still scoped.
+      const empty = await send(server.origin, `/due?client=${seeded.betaId}&owner=Sam`);
+      assert.equal(empty.status, 200);
+      for (const title of ["Overdue", "Due this week"]) {
+        assertOneAction(sectionOf(empty.body, title), "Add task", `/new/task?client=${seeded.betaId}`);
+      }
+      assert.ok(sectionOf(empty.body, "Overdue").includes("No tasks are overdue for this filter."));
+
+      // The page carries one GET filter form and no POST form at all.
+      const form = parseForm(scoped.body);
+      assert.equal(form.method, "get");
+      assert.equal(form.action, "/due");
+      assert.doesNotMatch(scoped.body, /<form[^>]*method="post"/);
+      assert.equal(scoped.body.match(/<form\b/g)?.length, 1);
+      // The rendered option order and the submitted selections survive.
+      assert.deepEqual(form.options.get("client"), ["", seeded.alphaId, seeded.betaId]);
+      assert.equal(form.controls.get("client")?.value, seeded.alphaId);
+      assert.equal(form.controls.get("owner")?.value, "Sam");
+      assert.deepEqual(form.options.get("owner"), ["", "Sam"]);
+
+      // Submitting the rendered GET filter reaches the same page state.
+      const query = new URLSearchParams({
+        owner: form.controls.get("owner")!.value,
+        client: form.controls.get("client")!.value,
+      }).toString();
+      const submitted = await send(server.origin, `/due?${query}`);
+      assert.equal(submitted.status, 200);
+      for (const title of ["Overdue", "Due this week"]) {
+        assertOneAction(sectionOf(submitted.body, title), "Add task", `/new/task?client=${seeded.alphaId}`);
+      }
+      assert.equal(parseForm(submitted.body).controls.get("client")?.value, seeded.alphaId);
+
+      // The range captions and the ordered row links are untouched.
+      const overdue = sectionOf(submitted.body, "Overdue");
+      assert.ok(overdue.includes('datetime="2028-03-01"'), "the range keeps its semantic dates");
+      assert.deepEqual(
+        [...overdue.matchAll(/href="\/tasks\/([^"]+)"/g)].map((match) => unescapeHtml(match[1])),
+        [seeded.reviewTaskId],
+        "the rows keep their order",
+      );
+      assert.equal(stored(server.store), before, "reading Due writes nothing");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Kanban
+// ---------------------------------------------------------------------------
+
+describe("kanban: every column of an active board offers the scope's Add task", () => {
+  it("scopes the link to All work, a client, an engagement and a project", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedBoard(server.store);
+      const before = stored(server.store);
+      const expectations = [
+        ["/kanban", "/new/task"],
+        [`/clients/${seeded.clientId}/kanban`, `/new/task?client=${seeded.clientId}`],
+        [`/engagements/${seeded.engagementId}/kanban`, `/engagements/${seeded.engagementId}/tasks/new`],
+        [`/projects/${seeded.projectId}/kanban`, `/projects/${seeded.projectId}/tasks/new`],
+      ] as const;
+      for (const [path, href] of expectations) {
+        const board = await send(server.origin, path);
+        assert.equal(board.status, 200, path);
+        for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
+          const column = columnOf(board.body, heading);
+          assertOneAction(column, "Add task", href);
+          assert.ok(column.includes(`<h2>${heading}</h2>`));
+          assert.doesNotMatch(column, /[?&]status=/, `${heading} names no status`);
+        }
+        // Empty columns keep their own sentence beside the action.
+        assert.ok(columnOf(board.body, "Done").includes("No completed tasks."));
+        assert.ok(columnOf(board.body, "Waiting").includes("No waiting tasks."));
+      }
+      // A populated column still leads with its action.
+      const allWork = await send(server.origin, "/kanban");
+      const open = columnOf(allWork.body, "Open");
+      assert.ok(rowsOf(open).length > 0, "the open column holds a card");
+      assertOneAction(open, "Add task", "/new/task");
+
+      // Following the project column's own href opens the form for that project.
+      const projectBoard = await send(server.origin, `/projects/${seeded.projectId}/kanban`);
+      const projectAction = addActionsOf(columnOf(projectBoard.body, "Open")).filter(
+        (anchor) => anchor.label === "Add task",
+      )[0];
+      assert.equal(projectAction.href, `/projects/${seeded.projectId}/tasks/new`);
+      const formPage = await send(server.origin, projectAction.href);
+      assert.equal(formPage.status, 200);
+      const form = parseForm(formPage.body);
+      assert.equal(form.controls.get("projectId")?.type, "select");
+      assert.equal(form.controls.get("projectId")?.value, seeded.projectId);
+      assert.equal(form.controls.get("engagementId")?.value, seeded.engagementId);
+      assert.equal(form.action, `/engagements/${seeded.engagementId}/tasks/new`);
+      assert.equal(form.method, "post");
+
+      assert.equal(stored(server.store), before, "reading a board writes nothing");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("hides every column's Add link on an archived scope and names what restores it", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedBoard(server.store);
+      const direct = await send(server.origin, `/projects/${seeded.archivedProjectId}/kanban`);
+      assert.equal(direct.status, 200);
+      for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
+        const column = columnOf(direct.body, heading);
+        assert.equal(addActionsOf(column).length, 0, `${heading} offers no Add link for a hidden scope`);
+        assert.ok(column.includes(escapeHtml(RESTORE_BEFORE_ADDING)), `${heading} names the restoration prerequisite`);
+      }
+      assert.match(direct.body, /<form method="post" action="\/projects\/[^"]+\/unarchive">/);
+
+      const inherited = await send(server.origin, `/projects/${seeded.inheritedProjectId}/kanban`);
+      assert.equal(inherited.status, 200);
+      for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
+        const column = columnOf(inherited.body, heading);
+        assert.equal(addActionsOf(column).length, 0, `${heading} offers no Add link for an inherited hidden scope`);
+        assert.ok(column.includes(escapeHtml(RESTORE_BEFORE_ADDING)));
+      }
+      assert.match(
+        inherited.body,
+        new RegExp(`hidden through an archived ancestor: <a href="/engagements/${seeded.archivedEngagementId}">`),
+      );
+      assert.doesNotMatch(inherited.body, /unarchive/, "an inherited hiding offers no restore form here");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+describe("search: a rendered result group offers its own creation actions", () => {
+  it("offers the fixed Add links and the per-parent parent links, only in rendered groups", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const before = stored(server.store);
+      const page = await send(server.origin, "/search?q=review");
+      assert.equal(page.status, 200);
+      const document = page.body;
+
+      const fixed = [
+        ["Clients", "Add client", "/clients/new"],
+        ["Tasks", "Add task", "/new/task"],
+        ["Work items", "Add work item", "/new/work-item"],
+        ["Meetings", "Add meeting", "/new/meeting"],
+      ] as const;
+      for (const [heading, label, href] of fixed) {
+        const scope = sectionOf(document, heading);
+        assert.ok(scope.length > 0, `${heading} matched`);
+        const actions = addActionsOf(scope);
+        assert.equal(actions.length, 1, `${heading} offers exactly one action`);
+        assert.deepEqual([actions[0].label, actions[0].href], [label, href]);
+        assert.match(scope, /<p class="range">Showing \d+ of \d+<\/p>/);
+        assert.ok(
+          scope.indexOf('class="action-secondary"') < scope.indexOf('<li class="row">'),
+          `${heading}'s action precedes its rows`,
+        );
+      }
+
+      // Engagements: every eligible client, in stored order, including a parent
+      // whose engagement does not match the query, and never the archived one.
+      const engagements = sectionOf(document, "Engagements");
+      assert.deepEqual(
+        addActionsOf(engagements).map((anchor) => anchor.href),
+        [`/clients/${seeded.alphaId}/engagements/new`, `/clients/${seeded.betaId}/engagements/new`],
+      );
+
+      // Projects: every effectively visible engagement, in stored order.
+      const projects = sectionOf(document, "Projects");
+      assert.deepEqual(
+        addActionsOf(projects).map((anchor) => [anchor.label, anchor.href]),
+        [
+          ["Add project to Alpha retainer", `/engagements/${seeded.alphaEngagementId}/projects/new`],
+          ["Add project to Beta review", `/engagements/${seeded.betaEngagementId}/projects/new`],
+        ],
+      );
+      assert.ok(
+        !document.includes(`/engagements/${seeded.archivedEngagementId}/projects/new`),
+        "an archived parent is not offered",
+      );
+
+      // The existing counts and record hrefs are unchanged.
+      assert.ok(document.includes(`/tasks/${seeded.reviewTaskId}`));
+      assert.ok(document.includes(`/items/${seeded.reviewItemId}`));
+      assert.ok(document.includes(`/meetings/${seeded.reviewMeetingId}`));
+      assert.ok(!document.includes(`/tasks/${seeded.archivedTaskId}`), "an archived task is not a hit");
+      assert.deepEqual(headingsOf(document), [
+        "Clients",
+        "Engagements",
+        "Projects",
+        "Tasks",
+        "Work items",
+        "Meetings",
+      ]);
+
+      // A subset of matching groups renders only those groups.
+      const subset = await send(server.origin, "/search?q=deck");
+      assert.equal(subset.status, 200);
+      assert.deepEqual(headingsOf(subset.body), ["Tasks"]);
+      assert.ok(sectionOf(subset.body, "Tasks").includes('class="action-secondary"'));
+      assert.ok(!subset.body.includes("No results."));
+
+      assert.equal(stored(server.store), before, "reading Search writes nothing");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("gives a Passages section no Add action, only its reader links", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      await seedWorkspace(server.store);
+      // A workspace with no transcript has no Passages group at all, so the
+      // reader section is rendered here from a fabricated ranked group: it is
+      // the same renderer the page calls, and it offers no creation action.
+      const rendered = renderSearchPassages(server.store.snapshot(), {
+        total: 1,
+        hits: [
+          {
+            id: "passage-1",
+            title: "notes.txt",
+            excerpt: "review notes",
+            meetingId: "meeting-1",
+            meetingTitle: "Review meeting",
+            transcriptId: "transcript-1",
+            sourceId: "source-1",
+            client: "Beta review",
+            engagement: "Beta review",
+          },
+        ],
+      });
+      assert.match(rendered, /<h2>Passages<\/h2>/);
+      assert.equal(addActionsOf(rendered).length, 0, "Passages offers no creation action");
+      assert.ok(rendered.includes("Beta review"), "the reader row keeps its ancestors");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the prompt and the no-results sentence with a usable search form", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      await seedWorkspace(server.store);
+      for (const [path, sentence] of [
+        ["/search", "Enter a word or phrase to search the workspace."],
+        ["/search?q=", "Enter a word or phrase to search the workspace."],
+        ["/search?q=%20%20", "Enter a word or phrase to search the workspace."],
+        ["/search?q=zzzznothing", "No results. Try another word or phrase."],
+      ] as const) {
+        const page = await send(server.origin, path);
+        assert.equal(page.status, 200, path);
+        assert.ok(page.body.includes(escapeHtml(sentence)), `${path} shows its sentence`);
+        assert.equal(addActionsOf(page.body).length, 0, `${path} offers no result-group action`);
+        const form = parseForm(page.body);
+        assert.equal(form.action, "/search");
+        assert.equal(form.method, "get");
+        assert.equal(form.controls.get("q")?.type, "text");
+        assert.equal(form.controls.get("q")?.enabled, true);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Escaping, encoding and following the rendered links
+// ---------------------------------------------------------------------------
+
+describe("labels and destinations keep special characters literal and encoded once", () => {
+  it("escapes labels and encodes each raw id exactly once, keeping distinct links distinct", () => {
+    const snapshot = {
+      clients: [
+        { id: "c&1", name: "A & B", archived: false },
+        { id: "c/2", name: "<Clients>", archived: false },
+      ],
+      engagements: [
+        { id: "e<1>", clientId: "c&1", name: "Same", status: "active", archived: false },
+        { id: "e?2", clientId: "c&1", name: "Same", status: "active", archived: false },
+        { id: "e%3", clientId: "c/2", name: "Other & more", status: "active", archived: false },
+      ],
+      projects: [],
+      tasks: [],
+      items: [],
+      meetings: [],
+      activity: [],
+      nextIds: {},
+      nextActivityId: 1,
+      transcripts: [],
+    } as unknown as Snapshot;
+    const home = renderDashboard(snapshot, new Date(2028, 2, 1, 12)).body ?? "";
+    const actions = addActionsOf(home).filter((anchor) => anchor.href.startsWith("/clients/"));
+    // Client names with `&` and `<` read literally, and are escaped as markup.
+    assert.deepEqual(
+      actions.map((anchor) => anchor.label),
+      ["Add engagement for A & B", "Add engagement for <Clients>"],
+    );
+    assert.ok(home.includes("A &amp; B"));
+    assert.ok(home.includes("&lt;Clients&gt;"));
+    assert.ok(!home.includes("<Clients>"), "the label never becomes markup");
+    assert.deepEqual(
+      actions.map((anchor) => anchor.href),
+      ["/clients/c%261/engagements/new", "/clients/c%2F2/engagements/new"],
+    );
+    const main: string = home;
+    for (const raw of ["c&1", "c/2"]) {
+      const once = encodeURIComponent(raw);
+      assert.ok(main.includes(once), `${raw} reaches its destinations encoded`);
+      assert.ok(!main.includes(encodeURIComponent(once)), `${raw} is never encoded twice`);
+      assert.ok(!new RegExp(`/clients/${raw.replace(/[&/]/g, ".")}/`).test(main), `${raw} never appears raw`);
+    }
+  });
+
+  it("keeps same-named parents with distinct ids on distinct links, in stored order", () => {
+    const snapshot = {
+      clients: [{ id: "C1", name: "Client & Co", archived: false }],
+      engagements: [
+        { id: "E1", clientId: "C1", name: "Same", status: "active", archived: false },
+        { id: "E2", clientId: "C1", name: "Same", status: "planned", archived: false },
+        { id: "E3", clientId: "C1", name: "Same", status: "active", archived: true },
+      ],
+      projects: [],
+      tasks: [],
+      items: [],
+      meetings: [],
+      activity: [],
+      nextIds: {},
+      nextActivityId: 1,
+      transcripts: [],
+    } as unknown as Snapshot;
+    const page = renderDashboard(snapshot, new Date(2028, 2, 1, 12)).body ?? "";
+    assert.deepEqual(
+      addActionsOf(page).map((anchor) => anchor.href).filter((href) => !href.startsWith("/new/")),
+      ["/clients/C1/engagements/new"],
+    );
+    // A completed engagement is unfinished-work-free but still an eligible
+    // parent for a new one; the archived one is never offered.
+    // Both visible engagements keep their own distinct engagement page links.
+    const engagementLinks = anchorsOf(page)
+      .map((anchor) => anchor.href)
+      .filter((href) => /^\/engagements\/E\d$/.test(href));
+    assert.deepEqual(engagementLinks, ["/engagements/E1", "/engagements/E2"]);
+  });
+
+  it("keeps distinct project links for same-named engagements through Search", () => {
+    const snapshot = {
+      clients: [{ id: "C1", name: "Client & Co", archived: false }],
+      engagements: [
+        { id: "E1", clientId: "C1", name: "Same & more", status: "active", archived: false },
+        { id: "E2", clientId: "C1", name: "Same & more", status: "active", archived: false },
+        { id: "E3", clientId: "C1", name: "Same & more", status: "active", archived: true },
+      ],
+      projects: [{ id: "P1", engagementId: "E1", name: "Same & more project", archived: false }],
+      tasks: [],
+      items: [],
+      meetings: [],
+      activity: [],
+      nextIds: {},
+      nextActivityId: 1,
+      transcripts: [],
+    } as unknown as Snapshot;
+    const body = renderDashboard(snapshot, new Date(2028, 2, 1, 12)).body ?? "";
+    assert.ok(body.includes("Add engagement for Client &amp; Co"));
+    // The two same-named engagements are distinct records with distinct links.
+    const links = anchorsOf(body).filter((anchor) => anchor.href.startsWith("/engagements/"));
+    assert.deepEqual(links.map((anchor) => anchor.href), ["/engagements/E1", "/engagements/E2"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Following the rendered workspace Add links
+// ---------------------------------------------------------------------------
+
+describe("following the rendered workspace Add links reaches the real creation forms", () => {
+  it("offers both eligible engagement choices for tasks, work items and meetings", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const before = stored(server.store);
+      for (const [href, family] of [
+        ["/new/task", "tasks"],
+        ["/new/work-item", "items"],
+        ["/new/meeting", "meetings"],
+      ] as const) {
+        const chooser = await send(server.origin, href);
+        assert.equal(chooser.status, 200, href);
+        const rows = anchorsOf(chooser.body).filter((anchor) => anchor.href.includes(`/${family}/new`));
+        assert.equal(rows.length, 2, `${href} offers both engagements`);
+        const expected = [seeded.alphaEngagementId, seeded.betaEngagementId];
+        for (const [index, destination] of rows.map((anchor) => anchor.href).entries()) {
+          assert.equal(destination, `/engagements/${expected[index]}/${family}/new`);
+          const formPage = await send(server.origin, destination);
+          assert.equal(formPage.status, 200, destination);
+          const form = parseForm(formPage.body);
+          assert.equal(form.method, "post");
+          assert.equal(form.controls.get("engagementId")?.value, expected[index], `${destination} names its own engagement`);
+        }
+        // A client-scoped Add link narrows the chooser to that one client.
+        const scoped = await send(server.origin, `${href}?client=${seeded.betaId}`);
+        assert.equal(scoped.status, 200);
+        const scopedRows = anchorsOf(scoped.body).filter((anchor) => anchor.href.includes(`/${family}/new`));
+        assert.deepEqual(scopedRows.map((anchor) => anchor.label), ["Beta review — Beta review"]);
+      }
+      assert.equal(stored(server.store), before, "following a creation link writes nothing");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("shows the client prerequisite when no eligible client exists", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const chooser = await send(server.origin, "/new/task");
+      assert.equal(chooser.status, 200);
+      assert.ok(chooser.body.includes(escapeHtml(NO_CLIENT_SENTENCE)));
+      const addClient = anchorsOf(chooser.body).filter((anchor) => anchor.label === "Add client");
+      assert.deepEqual(addClient.map((anchor) => anchor.href), ["/clients/new"]);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("every offered action is a native focusable anchor after its own heading", () => {
+  it("carries an href and sits outside rows, count links and forms on all four pages", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      await seedWorkspace(server.store);
+      const [home, due, kanban, search] = await Promise.all([
+        send(server.origin, "/"),
+        send(server.origin, "/due"),
+        send(server.origin, "/kanban"),
+        send(server.origin, "/search?q=review"),
+      ]);
+      for (const page of [home, due, kanban, search]) {
+        assert.equal(page.status, 200);
+        const actions = addActionsOf(page.body);
+        assert.ok(actions.length > 0, "the page offers creation actions");
+        for (const anchor of actions) {
+          assert.ok(anchor.classes.includes("action-secondary"), "the action is an outlined secondary action");
+          assert.ok(anchor.href.length > 0, "the action is a real link");
+          assert.doesNotMatch(anchor.href, /^(javascript|#)/);
+        }
+      }
+      // Every Home action sits inside a paragraph of its own, after its heading.
+      for (const section of [...TASK_SECTIONS, ...ITEM_SECTIONS]) {
+        const scope = sectionOf(home.body, section);
+        for (const anchor of addActionsOf(scope)) {
+          assert.match(scope, new RegExp(`<p><a class="action-secondary" href="${escapeHtml(anchor.href)}">`));
+        }
+      }
+    } finally {
+      await server.close();
+    }
+  });
+});
