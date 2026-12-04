@@ -384,17 +384,28 @@ export function displayValues(
 }
 
 /** Render display values as a description list, escaped, badges as badges. */
-export function displayList(values: readonly DisplayValue[]): string {
+export function displayList(
+  values: readonly DisplayValue[],
+  renderBadge: (value: string) => string = badge,
+): string {
   const rows = values.map(
     (value) =>
-      `<dt>${escapeHtml(value.label)}</dt><dd>${value.badge ? badge(value.value) : showValue(value.value)}</dd>`,
+      `<dt>${escapeHtml(value.label)}</dt><dd>${value.badge ? renderBadge(value.value) : showValue(value.value)}</dd>`,
   );
   return `<dl>${rows.join("")}</dl>`;
 }
 
-/** Render every profile field of a record, escaped; badges stay badges. */
-export function profileFields(fields: readonly FieldSpec[], record: object): string {
-  return displayList(displayValues(fields, record));
+/**
+ * Render every profile field of a record, escaped; badges stay badges. A caller
+ * that knows the field's vocabulary passes its own badge renderer, so a stored
+ * value such as `in_progress` is shown as the readable label it stands for.
+ */
+export function profileFields(
+  fields: readonly FieldSpec[],
+  record: object,
+  renderBadge: (value: string) => string = badge,
+): string {
+  return displayList(displayValues(fields, record), renderBadge);
 }
 
 /** One linked list entry: where it links, what it says and its text badges. */

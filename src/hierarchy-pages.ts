@@ -650,7 +650,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   const overview: PageSection = {
     title: "Overview",
     body: [
-      nested("Profile", profileFields(ENGAGEMENT_FIELDS, engagement)),
+      nested("Profile", profileFields(ENGAGEMENT_FIELDS, engagement, statusBadge)),
       archiveNotice(snapshot, engagement, { family: "engagements" }),
       archiveControl("engagements", engagement.id, engagement.archived === true),
       nested(
@@ -705,7 +705,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
         },
         today,
       ),
-      `<h3>Counts</h3>`,
+      `<h3>Project totals</h3>`,
       statusTally(taskStatusCounts(store, clientId, { engagementId, projectId: project.id })),
       openItemPhrase(openItemCount(store, clientId, { engagementId, projectId: project.id })),
     ].join("\n");
@@ -788,7 +788,7 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
   const overview: PageSection = {
     title: "Overview",
     body: [
-      nested("Profile", profileFields(PROJECT_FIELDS, project)),
+      nested("Profile", profileFields(PROJECT_FIELDS, project, statusBadge)),
       archiveNotice(snapshot, project, { family: "projects" }),
       archiveControl("projects", project.id, project.archived === true),
       nested(

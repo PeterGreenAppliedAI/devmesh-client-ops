@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, describe, it } from "node:test";
 import { escapeHtml, renderForm } from "../src/html.ts";
+import { enumLabel } from "../src/ui-values.ts";
 import { matchHierarchyPath } from "../src/hierarchy-pages.ts";
 import {
   DEFAULT_PORT,
@@ -1228,8 +1229,12 @@ describe("hierarchy pages", () => {
       ] as const) {
         const page = await send(server.origin, { path });
         assert.equal(page.status, 200, path);
-        // The status is its own labelled value, shown as escaped text in a badge.
-        assert.match(page.body, new RegExp(`<dt>Status<\\/dt><dd><span class="badge">${status}<\\/span><\\/dd>`), path);
+        // The status is its own labelled value, shown as a readable badge label.
+        assert.match(
+          page.body,
+          new RegExp(`<dt>Status<\\/dt><dd><span class="badge badge-[a-z]+" data-tone="[a-z]+">${enumLabel(status)}<\\/span><\\/dd>`),
+          path,
+        );
       }
       // A client page groups its sections and asks the user to choose an
       // engagement before adding work.
