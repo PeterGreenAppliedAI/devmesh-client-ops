@@ -16,11 +16,10 @@
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
-import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { parseForm, unescapeHtml } from "./fixtures/transcript-http.ts";
+import { get, parseForm, unescapeHtml, type Reply } from "./fixtures/transcript-http.ts";
 import { ADD_CLIENT_PREREQUISITE, renderDashboard } from "../src/dashboard.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
@@ -67,43 +66,6 @@ function withSystemClock(read: () => Date): () => void {
   return () => {
     globalThis.Date = Real;
   };
-}
-
-interface Reply {
-  readonly status: number;
-  readonly headers: Record<string, string | string[] | undefined>;
-  readonly body: string;
-}
-
-/** Send one request over loopback HTTP with the canonical Host header. */
-function send(base: string, path: string, method = "GET"): Promise<Reply> {
-  const url = new URL(base);
-  return new Promise((resolve, reject) => {
-    const req = httpRequest(
-      {
-        host: url.hostname,
-        port: Number(url.port),
-        method,
-        path,
-        headers: { host: url.host, "content-length": 0 },
-        agent: false,
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () =>
-          resolve({
-            status: res.statusCode ?? 0,
-            headers: res.headers,
-            body: Buffer.concat(chunks).toString("utf8"),
-          }),
-        );
-        res.on("error", reject);
-      },
-    );
-    req.on("error", reject);
-    req.end();
-  });
 }
 
 interface Running {
@@ -183,19 +145,6 @@ function assertOneAction(scope: string, label: string, href: string): void {
   assert.ok(!scope.slice(0, matching[0].at).includes("<form"), `${label} is outside any form`);
 }
 
-/** One Home section: from its heading to the close of its section. */
-function sectionOf(document: string, title: string): string {
-  const at = document.indexOf(`<h2>${escapeHtml(title)}</h2>`);
-  assert.ok(at >= 0, `the page shows ${title}`);
-  const end = document.indexOf("</section>", at);
-  return document.slice(at, end < 0 ? undefined : end);
-}
-
-/** The `<li class="row">` rows of one section, in document order. */
-function rowsOf(section: string): string[] {
-  return [...section.matchAll(/<li class="row(?:\s[^"]*)?">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
-}
-
 /** The page's `main` content: every scoped expectation reads this, never the shell. */
 function mainOf(document: string): string {
   const start = document.indexOf("<main");
@@ -204,19 +153,41 @@ function mainOf(document: string): string {
   return document.slice(start, end < 0 ? undefined : end);
 }
 
-/** One board column, from its own `<section class="board-column">` to its close. */
-function columnOf(document: string, heading: string): string {
-  const at = document.indexOf(`<h2>${escapeHtml(heading)}</h2>`);
-  assert.ok(at >= 0, `the board shows the ${heading} column`);
-  const start = document.lastIndexOf('<section class="board-column', at);
-  assert.ok(start >= 0, `the ${heading} heading sits inside its column`);
-  const end = document.indexOf("</section>", at);
-  return document.slice(start, end < 0 ? undefined : end);
+/**
+ * One Home section: from its heading to the close of its section, read inside
+ * `main` so a shell region can never satisfy the expectation. A section that is
+ * not inside `main` is not found at all.
+ */
+function sectionOf(document: string, title: string): string {
+  const main = mainOf(document);
+  const at = main.indexOf(`<h2>${escapeHtml(title)}</h2>`);
+  assert.ok(at >= 0, `the page shows ${title} in main`);
+  const end = main.indexOf("</section>", at);
+  return main.slice(at, end < 0 ? undefined : end);
 }
 
-/** The `<h2>` heading texts of one rendered document, in order. */
+/** The `<li class="row">` rows of one section, in document order. */
+function rowsOf(section: string): string[] {
+  return [...section.matchAll(/<li class="row(?:\s[^"]*)?">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+}
+
+/**
+ * One board column, from its own `<section class="board-column">` to its close,
+ * read inside `main` so a shell region can never satisfy the expectation.
+ */
+function columnOf(document: string, heading: string): string {
+  const main = mainOf(document);
+  const at = main.indexOf(`<h2>${escapeHtml(heading)}</h2>`);
+  assert.ok(at >= 0, `the board shows the ${heading} column in main`);
+  const start = main.lastIndexOf('<section class="board-column', at);
+  assert.ok(start >= 0, `the ${heading} heading sits inside its column`);
+  const end = main.indexOf("</section>", at);
+  return main.slice(start, end < 0 ? undefined : end);
+}
+
+/** The `<h2>` heading texts of one page's `main`, in order. */
 function headingsOf(document: string): string[] {
-  return [...document.matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => unescapeHtml(match[1]));
+  return [...mainOf(document).matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => unescapeHtml(match[1]));
 }
 
 // ---------------------------------------------------------------------------
@@ -373,7 +344,7 @@ describe("home: every attention list offers its own Add action", () => {
     try {
       // An empty workspace first: every attention section is empty but still
       // offers its action, and keeps its explanatory sentence and next step.
-      const empty = await send(server.origin, "/");
+      const empty = await get(server.origin, "/");
       assert.equal(empty.status, 200);
       for (const title of TASK_SECTIONS) {
         assertOneAction(sectionOf(empty.body, title), "Add task", "/new/task");
@@ -390,7 +361,7 @@ describe("home: every attention list offers its own Add action", () => {
       // A populated workspace: the same actions, unchanged by the rows.
       const seeded = await seedWorkspace(server.store);
       const before = stored(server.store);
-      const populated = await send(server.origin, "/");
+      const populated = await get(server.origin, "/");
       assert.equal(populated.status, 200);
       for (const title of TASK_SECTIONS) {
         assertOneAction(sectionOf(populated.body, title), "Add task", "/new/task");
@@ -420,7 +391,7 @@ describe("home: every attention list offers its own Add action", () => {
   it("keeps the empty journal guidance when nothing has been recorded", async () => {
     const server = await running({ now: fixedClock() });
     try {
-      const home = await send(server.origin, "/");
+      const home = await get(server.origin, "/");
       assert.equal(home.status, 200);
       const activity = sectionOf(home.body, "Recent activity");
       assert.ok(activity.includes("No recorded activity yet."), "the empty journal keeps its guidance");
@@ -435,7 +406,7 @@ describe("home: every attention list offers its own Add action", () => {
     const server = await running({ now: fixedClock() });
     try {
       const seeded = await seedWorkspace(server.store);
-      const home = await send(server.origin, "/");
+      const home = await get(server.origin, "/");
       assert.equal(home.status, 200);
       const engagement = sectionOf(home.body, "Engagements in progress");
       const actions = addActionsOf(engagement);
@@ -453,7 +424,7 @@ describe("home: every attention list offers its own Add action", () => {
 
       // An archived client leaves only the active one.
       await server.store.setArchived("client", seeded.betaId, true);
-      const narrowed = await send(server.origin, "/");
+      const narrowed = await get(server.origin, "/");
       assert.equal(narrowed.status, 200);
       assert.deepEqual(
         addActionsOf(sectionOf(narrowed.body, "Engagements in progress")).map((anchor) => anchor.href),
@@ -468,13 +439,21 @@ describe("home: every attention list offers its own Add action", () => {
   it("offers Add client and the prerequisite sentence when no client is active", async () => {
     const server = await running({ now: fixedClock() });
     try {
-      const home = await send(server.origin, "/");
+      const home = await get(server.origin, "/");
       assert.equal(home.status, 200);
       const engagement = sectionOf(home.body, "Engagements in progress");
       assert.deepEqual(
         addActionsOf(engagement).map((anchor) => [anchor.label, anchor.href]),
         [["Add client", "/clients/new"]],
       );
+      // The link comes first and the prerequisite follows it, both after the
+      // heading and before the empty-state sentence.
+      const addClientAt = engagement.indexOf('<a class="action-secondary" href="/clients/new">');
+      const prerequisiteAt = engagement.indexOf(escapeHtml(ADD_CLIENT_PREREQUISITE));
+      const emptyAt = engagement.indexOf("<p>No unfinished engagements");
+      assert.ok(addClientAt >= 0 && prerequisiteAt >= 0 && emptyAt >= 0, "the list shows its link, prerequisite and empty sentence");
+      assert.ok(addClientAt < prerequisiteAt, "Add client comes before the prerequisite");
+      assert.ok(prerequisiteAt < emptyAt, "both sit before the empty-state sentence");
       assert.ok(engagement.includes(escapeHtml(ADD_CLIENT_PREREQUISITE)), "the prerequisite names the client");
       assert.ok(engagement.includes("No unfinished engagements (planned, active or on hold)."));
       assert.ok(!home.body.includes('href="/engagements/new"'));
@@ -499,7 +478,7 @@ describe("due: both groups offer Add task, scoped only by an active client filte
         "/due?client=unknown",
         `/due?client=${encodeURIComponent(seeded.archivedClientId)}`,
       ]) {
-        const page = await send(server.origin, path);
+        const page = await get(server.origin, path);
         assert.equal(page.status, 200, path);
         for (const title of ["Overdue", "Due this week"]) {
           assertOneAction(sectionOf(page.body, title), "Add task", "/new/task");
@@ -520,7 +499,7 @@ describe("due: both groups offer Add task, scoped only by an active client filte
     try {
       const seeded = await seedWorkspace(server.store);
       const before = stored(server.store);
-      const scoped = await send(server.origin, `/due?client=${seeded.alphaId}&owner=Sam`);
+      const scoped = await get(server.origin, `/due?client=${seeded.alphaId}&owner=Sam`);
       assert.equal(scoped.status, 200);
       for (const title of ["Overdue", "Due this week"]) {
         assertOneAction(sectionOf(scoped.body, title), "Add task", `/new/task?client=${seeded.alphaId}`);
@@ -531,7 +510,7 @@ describe("due: both groups offer Add task, scoped only by an active client filte
       );
 
       // No row matches: the action is still there and still scoped.
-      const empty = await send(server.origin, `/due?client=${seeded.betaId}&owner=Sam`);
+      const empty = await get(server.origin, `/due?client=${seeded.betaId}&owner=Sam`);
       assert.equal(empty.status, 200);
       for (const title of ["Overdue", "Due this week"]) {
         assertOneAction(sectionOf(empty.body, title), "Add task", `/new/task?client=${seeded.betaId}`);
@@ -555,7 +534,7 @@ describe("due: both groups offer Add task, scoped only by an active client filte
         owner: form.controls.get("owner")!.value,
         client: form.controls.get("client")!.value,
       }).toString();
-      const submitted = await send(server.origin, `/due?${query}`);
+      const submitted = await get(server.origin, `/due?${query}`);
       assert.equal(submitted.status, 200);
       for (const title of ["Overdue", "Due this week"]) {
         assertOneAction(sectionOf(submitted.body, title), "Add task", `/new/task?client=${seeded.alphaId}`);
@@ -594,7 +573,7 @@ describe("kanban: every column of an active board offers the scope's Add task", 
         [`/projects/${seeded.projectId}/kanban`, `/projects/${seeded.projectId}/tasks/new`],
       ] as const;
       for (const [path, href] of expectations) {
-        const board = await send(server.origin, path);
+        const board = await get(server.origin, path);
         assert.equal(board.status, 200, path);
         for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
           const column = columnOf(board.body, heading);
@@ -607,18 +586,18 @@ describe("kanban: every column of an active board offers the scope's Add task", 
         assert.ok(columnOf(board.body, "Waiting").includes("No waiting tasks."));
       }
       // A populated column still leads with its action.
-      const allWork = await send(server.origin, "/kanban");
+      const allWork = await get(server.origin, "/kanban");
       const open = columnOf(allWork.body, "Open");
       assert.ok(rowsOf(open).length > 0, "the open column holds a card");
       assertOneAction(open, "Add task", "/new/task");
 
       // Following the project column's own href opens the form for that project.
-      const projectBoard = await send(server.origin, `/projects/${seeded.projectId}/kanban`);
+      const projectBoard = await get(server.origin, `/projects/${seeded.projectId}/kanban`);
       const projectAction = addActionsOf(columnOf(projectBoard.body, "Open")).filter(
         (anchor) => anchor.label === "Add task",
       )[0];
       assert.equal(projectAction.href, `/projects/${seeded.projectId}/tasks/new`);
-      const formPage = await send(server.origin, projectAction.href);
+      const formPage = await get(server.origin, projectAction.href);
       assert.equal(formPage.status, 200);
       const form = parseForm(formPage.body);
       assert.equal(form.controls.get("projectId")?.type, "select");
@@ -637,7 +616,7 @@ describe("kanban: every column of an active board offers the scope's Add task", 
     const server = await running({ now: fixedClock() });
     try {
       const seeded = await seedBoard(server.store);
-      const direct = await send(server.origin, `/projects/${seeded.archivedProjectId}/kanban`);
+      const direct = await get(server.origin, `/projects/${seeded.archivedProjectId}/kanban`);
       assert.equal(direct.status, 200);
       for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
         const column = columnOf(direct.body, heading);
@@ -646,7 +625,7 @@ describe("kanban: every column of an active board offers the scope's Add task", 
       }
       assert.match(direct.body, /<form method="post" action="\/projects\/[^"]+\/unarchive">/);
 
-      const inherited = await send(server.origin, `/projects/${seeded.inheritedProjectId}/kanban`);
+      const inherited = await get(server.origin, `/projects/${seeded.inheritedProjectId}/kanban`);
       assert.equal(inherited.status, 200);
       for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
         const column = columnOf(inherited.body, heading);
@@ -674,7 +653,7 @@ describe("search: a rendered result group offers its own creation actions", () =
     try {
       const seeded = await seedWorkspace(server.store);
       const before = stored(server.store);
-      const page = await send(server.origin, "/search?q=review");
+      const page = await get(server.origin, "/search?q=review");
       assert.equal(page.status, 200);
       const document = page.body;
 
@@ -734,7 +713,7 @@ describe("search: a rendered result group offers its own creation actions", () =
       ]);
 
       // A subset of matching groups renders only those groups.
-      const subset = await send(server.origin, "/search?q=deck");
+      const subset = await get(server.origin, "/search?q=deck");
       assert.equal(subset.status, 200);
       assert.deepEqual(headingsOf(subset.body), ["Tasks"]);
       assert.ok(sectionOf(subset.body, "Tasks").includes('class="action-secondary"'));
@@ -787,7 +766,7 @@ describe("search: a rendered result group offers its own creation actions", () =
         ["/search?q=%20%20", "Enter a word or phrase to search the workspace."],
         ["/search?q=zzzznothing", "No results. Try another word or phrase."],
       ] as const) {
-        const page = await send(server.origin, path);
+        const page = await get(server.origin, path);
         assert.equal(page.status, 200, path);
         assert.ok(page.body.includes(escapeHtml(sentence)), `${path} shows its sentence`);
         assert.equal(addActionsOf(page.body).length, 0, `${path} offers no result-group action`);
@@ -922,21 +901,21 @@ describe("following the rendered workspace Add links reaches the real creation f
         ["/new/work-item", "items"],
         ["/new/meeting", "meetings"],
       ] as const) {
-        const chooser = await send(server.origin, href);
+        const chooser = await get(server.origin, href);
         assert.equal(chooser.status, 200, href);
         const rows = anchorsOf(chooser.body).filter((anchor) => anchor.href.includes(`/${family}/new`));
         assert.equal(rows.length, 2, `${href} offers both engagements`);
         const expected = [seeded.alphaEngagementId, seeded.betaEngagementId];
         for (const [index, destination] of rows.map((anchor) => anchor.href).entries()) {
           assert.equal(destination, `/engagements/${expected[index]}/${family}/new`);
-          const formPage = await send(server.origin, destination);
+          const formPage = await get(server.origin, destination);
           assert.equal(formPage.status, 200, destination);
           const form = parseForm(formPage.body);
           assert.equal(form.method, "post");
           assert.equal(form.controls.get("engagementId")?.value, expected[index], `${destination} names its own engagement`);
         }
         // A client-scoped Add link narrows the chooser to that one client.
-        const scoped = await send(server.origin, `${href}?client=${seeded.betaId}`);
+        const scoped = await get(server.origin, `${href}?client=${seeded.betaId}`);
         assert.equal(scoped.status, 200);
         const scopedRows = anchorsOf(scoped.body).filter((anchor) => anchor.href.includes(`/${family}/new`));
         assert.deepEqual(scopedRows.map((anchor) => anchor.label), ["Beta review — Beta review"]);
@@ -950,7 +929,7 @@ describe("following the rendered workspace Add links reaches the real creation f
   it("shows the client prerequisite when no eligible client exists", async () => {
     const server = await running({ now: fixedClock() });
     try {
-      const chooser = await send(server.origin, "/new/task");
+      const chooser = await get(server.origin, "/new/task");
       assert.equal(chooser.status, 200);
       assert.ok(chooser.body.includes(escapeHtml(NO_CLIENT_SENTENCE)));
       const addClient = anchorsOf(chooser.body).filter((anchor) => anchor.label === "Add client");
@@ -967,10 +946,10 @@ describe("every offered action is a native focusable anchor after its own headin
     try {
       await seedWorkspace(server.store);
       const [home, due, kanban, search] = await Promise.all([
-        send(server.origin, "/"),
-        send(server.origin, "/due"),
-        send(server.origin, "/kanban"),
-        send(server.origin, "/search?q=review"),
+        get(server.origin, "/"),
+        get(server.origin, "/due"),
+        get(server.origin, "/kanban"),
+        get(server.origin, "/search?q=review"),
       ]);
       for (const page of [home, due, kanban, search]) {
         assert.equal(page.status, 200);

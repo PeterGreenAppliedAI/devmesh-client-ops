@@ -671,7 +671,7 @@ function sectionActions(section: DashboardSection, context: RenderContext): stri
       return actionLink(createStartHref("work-item"), "Add work item");
     case "engagement": {
       if (context.activeClients.length === 0) {
-        return `<p>${escapeHtml(ADD_CLIENT_PREREQUISITE)}</p>\n${actionLink("/clients/new", "Add client")}`;
+        return `${actionLink("/clients/new", "Add client")}\n<p>${escapeHtml(ADD_CLIENT_PREREQUISITE)}</p>`;
       }
       return context.activeClients
         .map((client) =>
