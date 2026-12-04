@@ -186,11 +186,6 @@ function rowFor(fragment: string, href: string): string {
   return found[0];
 }
 
-/** True when a page contains the escaped form of `value`. */
-function containsEscaped(document: string, value: string): boolean {
-  return document.includes(escapeHtml(value));
-}
-
 /** Start one server with the application's own routes. */
 async function running(): Promise<{ readonly origin: string; readonly store: Store; close(): Promise<void> }> {
   const store = await openStore(tempDir());
@@ -742,6 +737,14 @@ describe("hierarchy: archive inheritance", () => {
         assert.ok(!section.includes(`/engagements/${s.e1.id}/projects/new`), title);
         assert.ok(!section.includes(`/clients/${s.client.id}/engagements/new`), title);
       }
+      // An archived client still has engagements on file: they are merely
+      // hidden, so the new-engagement instruction must not reappear beside the
+      // Restore prerequisite. Restoring brings the engagement's own project
+      // choice back rather than the client's new-engagement form.
+      assert.ok(
+        !sectionOf(hidden.body, "Projects").includes("Add an engagement before adding projects."),
+        "an archived client never asks for a new engagement before projects",
+      );
       // The three nested next-step groups each name the same prerequisite and
       // offer no work-item chooser of their own.
       const nextSteps = sectionOf(hidden.body, "Next steps");

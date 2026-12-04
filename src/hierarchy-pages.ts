@@ -583,21 +583,21 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   // (each an outlined secondary action labelled with its engagement), or the
   // client's own new-engagement action first, then the prerequisite sentence,
   // then the empty list's sentence.
-  const projectChoices =
-    engagements.length === 0
+  // The archived case comes first: an archived client hides its engagements
+  // from `visibleRecords`, so the new-engagement instruction belongs only to an
+  // active client that has no visible engagement yet.
+  const projectChoices = archived
+    ? restorePrerequisite()
+    : engagements.length === 0
       ? [
-          archived ? restorePrerequisite() : addAction(newEngagementHref(clientId), "Add engagement"),
+          addAction(newEngagementHref(clientId), "Add engagement"),
           `<p>${escapeHtml("Add an engagement before adding projects.")}</p>`,
         ].join("\n")
-      : [
-          archived
-            ? restorePrerequisite()
-            : engagements
-                .map((engagement) =>
-                  addAction(newProjectHref(engagement.id), `Add project to ${engagement.name}`),
-                )
-                .join("\n"),
-        ].join("\n");
+      : engagements
+          .map((engagement) =>
+            addAction(newProjectHref(engagement.id), `Add project to ${engagement.name}`),
+          )
+          .join("\n");
   // Per-engagement task totals stay together, each counted once by its own
   // scope so a project's tasks are never summed twice.
   const countRows = engagements.map(
