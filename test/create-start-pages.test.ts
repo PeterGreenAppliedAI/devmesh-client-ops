@@ -630,7 +630,7 @@ describe("create start: the chooser layout", () => {
         assert.ok(mainOf(reply.body).includes("A".repeat(80)), "the long name is rendered");
         assert.ok(!mainOf(reply.body).includes("<client>"), "the long name's markup is escaped");
         assert.ok(
-          UI_STYLE.includes("a{color:var(--link);display:inline-block;min-width:24px;min-height:24px}"),
+          UI_STYLE.includes("a{color:var(--link);display:inline-block;min-width:24px;min-height:24px;text-decoration:underline}"),
           "every link carries a 24x24 px target",
         );
         assert.ok(UI_STYLE.includes("a:focus-visible,button:focus-visible"), "a visible focus outline is styled");

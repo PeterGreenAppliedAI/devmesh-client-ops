@@ -1005,7 +1005,7 @@ describe("layout: presentation", () => {
       assert.ok(laptop.includes(".sidebar{display:block"), "sidebar is persistent on laptops");
       assert.ok(laptop.includes("grid-template-columns:16rem minmax(0,1fr)"));
       // A narrow phone still reflows without clipping actions.
-      assert.ok(style.includes("@media (max-width:400px)"));
+      assert.ok(style.includes("@media (max-width:560px)"));
       // Long unbroken stored names wrap instead of overflowing the sidebar or
       // the viewport into the content and its actions.
       assert.match(rule(style, ".primary-nav a"), /overflow-wrap:anywhere/);
@@ -1096,8 +1096,8 @@ describe("layout: presentation", () => {
       }
 
       // System fonts only: no external font asset, and the family is the
-      // shared token's system stack.
-      assert.match(resolvedBy(declaration(rule(style, "body"), "font-family"), tokens.light), /system-ui/);
+      // shared token's Segoe-first system stack.
+      assert.match(resolvedBy(declaration(rule(style, "body"), "font-family"), tokens.light), /^'Segoe UI',Roboto/);
       assert.ok(!style.includes("@font-face"));
     } finally {
       await server.close();

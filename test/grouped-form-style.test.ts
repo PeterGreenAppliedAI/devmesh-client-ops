@@ -990,3 +990,133 @@ describe("grouped-form-style: short labels stay on one line", () => {
     assert.match(effectiveCss(pages.style, element("div", { classes: ["table-scroll"], parent: shell() }), { width: 390, theme: "light" }).get("overflow-x") ?? "", /auto/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// The visual system: resolved type, colour, radius and states at four cases
+// ---------------------------------------------------------------------------
+
+describe("grouped-form-style: the served design resolves at both widths and themes", () => {
+  it("resolves the h1, label, input, fieldset and submit from the served CSS", async () => {
+    const pages = await served();
+    const tokens = (theme: "light" | "dark"): ReadonlyMap<string, string> => themeTokens(pages.style, theme);
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const map = tokens(theme);
+        const h1 = effectiveCss(pages.style, element("h1", { parent: shell() }), options);
+        const h1Px = width <= 560 ? 28 : 32;
+        assert.equal(px(h1.get("font-size") ?? ""), h1Px, `${theme} ${width}: the h1 is ${h1Px} px`);
+        assert.equal(Number(h1.get("font-weight")), 700, `${theme} ${width}: the h1 is bold`);
+        assert.equal(Number(h1.get("line-height")), 1.2, `${theme} ${width}: 1.2 leading`);
+        assert.equal(h1.get("letter-spacing")?.replace(/^-(?=\.)/, "-0"), "-0.025em", `${theme} ${width}: -0.025em tracking`);
+        assert.match(h1.get("font-family") ?? "", /^'Trebuchet MS'/, `${theme} ${width}: the Trebuchet-first stack`);
+        const body = effectiveCss(pages.style, element("body"), options);
+        assert.equal(body.get("font-family"), "'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif");
+        assert.equal(px(body.get("font-size") ?? ""), 16, `${theme} ${width}: a 16 px base`);
+        const label = effectiveCss(pages.style, element("label", { parent: element("div", { parent: element("form", { parent: shell() }) }) }), options);
+        assert.equal(Number(label.get("font-weight")), 600, `${theme} ${width}: labels are semibold`);
+        const input = effectiveCss(pages.style, element("input", { attrs: { type: "text" }, parent: element("div", { parent: element("form", { parent: shell() }) }) }), options);
+        assert.equal(px((input.get("border-radius") ?? "").split(/\s+/)[0] ?? ""), 8, `${theme} ${width}: inputs take 8 px corners`);
+        assert.equal(input.get("background-color"), map.get("--surface"), `${theme} ${width}: the surface fill`);
+        assert.equal(input.get("color"), map.get("--text"), `${theme} ${width}: the text pair`);
+        const fieldset = effectiveCss(pages.style, element("fieldset", { parent: element("form", { parent: shell() }) }), options);
+        assert.equal(px((fieldset.get("border-radius") ?? "").split(/\s+/)[0] ?? ""), 8, `${theme} ${width}: fieldsets take 8 px corners`);
+        const submit = element("button", {
+          classes: ["action-primary"],
+          attrs: { type: "submit" },
+          parent: element("form", { attrs: { action: "/clients/new" }, parent: shell() }),
+        });
+        const submitCss = effectiveCss(pages.style, submit, options);
+        assert.equal(submitCss.get("background-color"), map.get("--accent"), `${theme} ${width}: a filled primary submit`);
+        assert.equal(submitCss.get("color"), map.get("--on-accent"), `${theme} ${width}: on-accent label`);
+        assert.equal(Number(submitCss.get("font-weight")), 600, `${theme} ${width}: submits are semibold`);
+        assert.equal(px((submitCss.get("border-radius") ?? "").split(/\s+/)[0] ?? ""), 8, `${theme} ${width}: 8 px corners`);
+      }
+    }
+    // The h1 breakpoint is exact: 28 px at 560, 32 px at 561.
+    const at = (width: number): number =>
+      px(effectiveCss(pages.style, element("h1", { parent: shell() }), { width, theme: "light" }).get("font-size") ?? "");
+    assert.equal(at(560), 28, "28 px at 560");
+    assert.equal(at(561), 32, "32 px at 561");
+  });
+
+  it("matches an outlined Add link with an ordinary secondary button and keeps every action pair", async () => {
+    const pages = await served();
+    const markup = anchorWithClass(pages.clientDetail, "action-secondary");
+    const linkParent = shell(element("p", { parent: shell() }));
+    const link = anchor(markup, linkParent);
+    const button = element("button", { classes: ["action-secondary"], attrs: { type: "button" }, parent: linkParent });
+    const properties = ["background-color", "color", "border-top-color", "border-top-width", "border-top-style", "border-radius", "padding-top", "padding-right", "padding-bottom", "padding-left", "font-weight", "font-family", "font-size", "text-align"];
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const map = themeTokens(pages.style, theme);
+        const linkCss = effectiveCss(pages.style, element("a", { classes: ["action-secondary"], attrs: { href: link.attrs["href"] ?? "" }, states: ["link"], parent: link.parent }), options);
+        const buttonCss = effectiveCss(pages.style, button, options);
+        for (const property of properties) {
+          assert.equal(linkCss.get(property), buttonCss.get(property), `${theme} ${width}: the link and button agree on ${property}`);
+        }
+        assert.equal(buttonCss.get("background-color"), map.get("--surface"), `${theme} ${width}: secondary fill`);
+        assert.equal(buttonCss.get("color"), map.get("--text"), `${theme} ${width}: secondary text`);
+        assert.equal(px((buttonCss.get("border-radius") ?? "").split(/\s+/)[0] ?? ""), 8, `${theme} ${width}: 8 px corners`);
+        // The resting, hover and focus states of all three variants, link and
+        // button, each keep their own pair and never take a prose underline.
+        const variants: Array<[string, string, string]> = [
+          ["action-primary", "--on-accent", "--accent"],
+          ["action-secondary", "--text", "--surface"],
+          ["action-danger", "--danger-text", "--danger-bg"],
+        ];
+        for (const [name, foreground, background] of variants) {
+          for (const state of ["link", "visited", "hover"]) {
+            const one = element("a", { classes: [name], attrs: { href: "/x" }, states: state === "link" ? ["link"] : [state === "visited" ? "visited" : "link", state], parent: link.parent });
+            const css = effectiveCss(pages.style, one, options);
+            assert.equal(css.get("text-decoration-line") ?? css.get("text-decoration"), "none", `${name} ${state}: no prose underline`);
+            const painted = css.get("background-color") ?? "";
+            const text = css.get("color") ?? "";
+            assert.ok(contrast(text, painted) >= 4.5, `${name} ${state} ${theme} ${width}: its own pair contrasts`);
+          }
+          for (const state of ["focus-visible"]) {
+            const focused = element("button", { classes: [name], states: [state], parent: link.parent });
+            const css = effectiveCss(pages.style, focused, options);
+            assert.match(css.get("outline") ?? "", /^3px solid #[0-9a-f]{6}$/, `${name}: a 3 px focus outline`);
+            assert.equal(px(css.get("outline-offset") ?? ""), 2, `${name}: 2 px offset`);
+            assert.ok(contrast(textColour(pages.style, focused, options), paintedBackground(pages.style, focused, options)) >= 4.5, `${name}: focus label contrast`);
+          }
+        }
+        // Primary touch actions keep a 44x44 target; other targets 24x24.
+        const primary = effectiveCss(pages.style, element("a", { classes: ["action-primary"], states: ["link"], parent: link.parent }), options);
+        assert.ok(px(primary.get("min-width") ?? "") >= 44 && px(primary.get("min-height") ?? "") >= 44, `${theme} ${width}: primary touch target`);
+        assert.ok(px(buttonCss.get("min-width") ?? "") >= 24 && px(buttonCss.get("min-height") ?? "") >= 24, `${theme} ${width}: ordinary target`);
+      }
+    }
+  });
+
+  it("keeps structural links unlined and prose links underlined", async () => {
+    const pages = await served();
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+        const title = element("a", { attrs: { href: "/tasks/x" }, states: ["link"], parent: row });
+        assert.equal(effectiveCss(pages.style, title, options).get("text-decoration-line") ?? effectiveCss(pages.style, title, options).get("text-decoration"), "none", `${theme} ${width}: a row title has no resting underline`);
+        const nav = element("a", { attrs: { href: "/tasks" }, states: ["link"], parent: element("nav", { classes: ["primary-nav"], parent: shell() }) });
+        assert.equal(effectiveCss(pages.style, nav, options).get("text-decoration-line") ?? effectiveCss(pages.style, nav, options).get("text-decoration"), "none", `${theme} ${width}: navigation has no resting underline`);
+        // The hover state offers a visible treatment.
+        const hovered = element("a", { attrs: { href: "/tasks/x" }, states: ["hover"], parent: row });
+        assert.equal(effectiveCss(pages.style, hovered, options).get("text-decoration-line") ?? effectiveCss(pages.style, hovered, options).get("text-decoration"), "underline", `${theme} ${width}: a row title underlines on hover`);
+        // An inline prose link keeps its underline, as an inherited archive notice does.
+        const prose = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: element("p", { parent: element("div", { classes: ["archive-notice"], parent: shell() }) }) });
+        assert.equal(effectiveCss(pages.style, prose, options).get("text-decoration-line") ?? effectiveCss(pages.style, prose, options).get("text-decoration"), "underline", `${theme} ${width}: an inline prose link stays underlined`);
+        // Dates and counts take tabular numerals; a collection row may exceed the measure.
+        const date = element("time", { attrs: { datetime: "2026-06-30" }, parent: row });
+        assert.equal(effectiveCss(pages.style, date, options).get("font-variant-numeric"), "tabular-nums", `${theme} ${width}: dates use tabular numerals`);
+        assert.equal(effectiveCss(pages.style, row, options).get("max-width"), undefined, `${theme} ${width}: a row is not measured`);
+        // Panels take a solid surface with a 1 px decorative divider and 16 px padding.
+        const panel = effectiveCss(pages.style, element("div", { classes: ["summary"], parent: shell() }), options);
+        assert.equal(panel.get("background-color"), themeTokens(pages.style, theme).get("--surface"), `${theme} ${width}: a panel is a solid surface`);
+        assert.equal(px(panel.get("padding-top") ?? ""), 16, `${theme} ${width}: 16 px panel padding`);
+        assert.equal(px((panel.get("border-radius") ?? "").split(/\s+/)[0] ?? ""), 12, `${theme} ${width}: 12 px panel corners`);
+      }
+    }
+  });
+});
