@@ -706,9 +706,14 @@ describe("archived discovery page", () => {
         assert.ok(trailing.includes(escapeHtml(name)), `ancestry labels ${path}`);
       }
       // The restoration link is the archived client only; the active
-      // intermediates are shown but are not restoration targets.
-      assert.match(trailing, /restore archived ancestors there/);
-      assert.ok(trailing.indexOf(`href="/clients/${s.client.id}"`) < trailing.indexOf("restore archived ancestors there"));
+      // intermediates are shown but are not restoration targets. The row also
+      // carries the whole stored ancestry chain in client–engagement–project
+      // order, exactly as a direct row does.
+      assert.match(trailing, /Restoring that archived ancestor reveals it here: <a href="\/clients\//);
+      assert.ok(trailing.indexOf(`href="/clients/${s.client.id}"`) < trailing.indexOf("Restoring that archived ancestor"));
+      assert.match(trailing, /Client: <a href="\/clients\//);
+      assert.match(trailing, /Engagement: <a href="\/engagements\//);
+      assert.match(trailing, /Project: <a href="\/projects\//);
       assert.equal(inherited.reason, `client:${s.client.id}`);
 
       // An explicitly archived task also renders its stored ancestry, even
@@ -724,7 +729,8 @@ describe("archived discovery page", () => {
       assert.ok(ownTrailing.includes(`Client: <a href="/clients/${s.client.id}">`), "explicit entry shows its client ancestry");
       assert.ok(ownTrailing.includes(`Engagement: <a href="/engagements/${s.engagement.id}">`), "explicit entry shows its engagement ancestry");
       assert.ok(ownTrailing.includes(`Project: <a href="/projects/${s.project.id}">`), "explicit entry shows its project ancestry");
-      assert.ok(!ownTrailing.includes("restore archived ancestors there"), "an explicit entry has no restoration link");
+      assert.ok(!ownTrailing.includes("Restoring that archived ancestor"), "an explicit entry has no restoration link");
+      assert.ok(!ownTrailing.includes("must be restored"), "an explicit entry needs no ancestor restoration");
     } finally {
       await server.close();
     }

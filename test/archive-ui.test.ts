@@ -21,7 +21,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { archivedGroups, archivedPage, ARCHIVE_SENTENCE } from "../src/archive-pages.ts";
+import { archivedGroups, archivedPage } from "../src/archive-pages.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
@@ -212,7 +212,12 @@ describe("archive confirmation is a closed native disclosure", () => {
         disclosure!.startsWith('<details class="archive-control">\n<summary>Archive…</summary>'),
         "Archive… is the first summary of the closed disclosure",
       );
-      assert.ok(disclosure!.includes(`<p>${ARCHIVE_SENTENCE}</p>`), "the exact explanatory sentence is shown");
+      assert.ok(
+        disclosure!.includes(
+          "<p>Archiving hides this record from normal lists. You can restore it later.</p>",
+        ),
+        "the exact explanatory sentence is shown",
+      );
       assert.ok(
         disclosure!.includes(
           `<form method="post" action="/tasks/${s.task.id}/archive"><button type="submit" class="action-danger">Confirm archive</button></form>`,
@@ -414,12 +419,17 @@ describe("archived discovery rows are compact and readable", () => {
         row.includes('<time datetime="2028-02-29">Tue 29 Feb 2028</time>'),
         "the stored date is readable, inside a semantic time",
       );
+      const projectLink = `<a href="/projects/${s.project.id}">${escapeHtml(s.project.name)}</a>`;
       assert.ok(
-        row.includes(
-          `It is hidden through an archived ancestor: <a href="/projects/${s.project.id}">${escapeHtml(s.project.name)}</a>.`,
-        ),
+        row.includes(`It is hidden through an archived ancestor: ${projectLink}.`),
         "the explanation names and links the archived project",
       );
+      assert.ok(
+        row.includes(`Restoring that archived ancestor reveals it here: ${projectLink}.`),
+        "one flag hides the record, so the singular restoration instruction is used",
+      );
+      assert.ok(!/must be restored/.test(row), "the plural instruction is not used for a single flag");
+      assert.ok(row.includes(`Project: ${projectLink}`), "the stored ancestry chain is kept beside the explanation");
       const badges = [...row.matchAll(/<span class="badge[^"]*"[^>]*>([\s\S]*?)<\/span>/g)].map((badge) => badge[1]);
       assert.deepEqual(badges, ["Archived"], "the row carries one badge, and it is the shared Archived badge");
       assert.ok(!row.includes("meeting 2028-02-29"), "the stored date is not a raw badge");
@@ -474,6 +484,28 @@ describe("archived discovery rows are compact and readable", () => {
           assert.equal(entry.inheritedOnly, entry.reason !== "self", `${entry.family} inheritance`);
           assert.equal(entry.href, entry.entry.href, "the row keeps its own detail href");
           assert.ok(entry.explanation !== "", "every row carries an explanation");
+          if (entry.inheritedOnly) {
+            // The explanation, the restoration targets and the ordered chain are
+            // separate fields: the explanation names only the first ancestor,
+            // every target is linked, and the chain is the whole ancestry.
+            assert.match(entry.explanation, /^It is hidden through an archived ancestor: /, entry.family);
+            assert.ok(!entry.explanation.includes(" · "), `${entry.family} explanation holds no chain`);
+            assert.ok(!entry.explanation.includes("must be restored"), `${entry.family} explanation holds no guidance`);
+            assert.ok(entry.restorationTargets.length > 0, `${entry.family} names its restoration targets`);
+            assert.ok(
+              entry.restoration.startsWith(
+                entry.restorationTargets.length === 1
+                  ? "Restoring that archived ancestor reveals it here: "
+                  : `All ${entry.restorationTargets.length} linked archived ancestors must be restored to reveal this record: `,
+              ),
+              `${entry.family} guidance matches its target count`,
+            );
+            assert.match(entry.chain, /^Client: <a href="\/clients\//, `${entry.family} chain starts at the client`);
+          } else {
+            assert.equal(entry.explanation, "This record carries its own archive flag.");
+            assert.equal(entry.restoration, "", "an own-flag row offers no ancestor guidance");
+            assert.equal(entry.restorationTargets.length, 0);
+          }
         }
       }
 
@@ -493,8 +525,35 @@ describe("archived discovery rows are compact and readable", () => {
         ),
         "the explanation names the first archived ancestor in client–engagement–project order",
       );
-      assert.ok(itemRow.includes(`href="/projects/${s.project.id}"`), "the second flagged ancestor is linked");
-      assert.match(itemRow, /restore archived ancestors there/);
+      assert.ok(
+        itemRow.includes(
+          `All 2 linked archived ancestors must be restored to reveal this record: <a href="/clients/${s.client.id}">${escapeHtml(s.client.name)}</a>, <a href="/projects/${s.project.id}">${escapeHtml(s.project.name)}</a>.`,
+        ),
+        "two flags hide the record, so every linked archived ancestor is named as a restoration target",
+      );
+      assert.ok(!/Restoring that archived ancestor reveals it here/.test(itemRow), "the singular form is not used");
+      const itemEntry = groups.find((group) => group.family === "items")!.entries[0];
+      assert.deepEqual(
+        itemEntry.restorationTargets.map((target) => target.href),
+        [`/clients/${s.client.id}`, `/projects/${s.project.id}`],
+        "both flagged ancestors are restoration targets, in stored order",
+      );
+      assert.equal(itemEntry.explanation.endsWith("."), true);
+      assert.ok(!itemEntry.chain.includes("must be restored"), "the chain carries no guidance");
+      for (const [path, name] of [
+        [`/clients/${s.client.id}`, s.client.name],
+        [`/engagements/${s.engagement.id}`, s.engagement.name],
+        [`/projects/${s.project.id}`, s.project.name],
+      ] as const) {
+        assert.ok(itemRow.includes(`href="${path}"`), `the complete ancestry chain links ${path}`);
+        assert.ok(itemRow.includes(escapeHtml(name)), `the complete ancestry chain names ${path}`);
+      }
+      assert.ok(
+        itemRow.includes(`Client: <a href="/clients/${s.client.id}">`)
+          && itemRow.includes(`Engagement: <a href="/engagements/${s.engagement.id}">`)
+          && itemRow.includes(`Project: <a href="/projects/${s.project.id}">`),
+        "inherited rows carry the same complete, ordered ancestry chain direct rows render",
+      );
       assert.ok(
         itemRow.indexOf(`href="/clients/${s.client.id}"`) < itemRow.indexOf(`href="/projects/${s.project.id}"`),
         "the stored ancestry order is kept",
