@@ -431,12 +431,11 @@ interface WorkGroup {
  * repeats a placeholder beside its own wording.
  */
 function workGroupSection(group: WorkGroup, today: string): string {
-  const label = group.base === "/tasks" ? "Add task" : "Add work item";
-  // The shared row renderer owns the action, the rows and the sentence, so a
-  // group that has its own wording passes it the same `newHref` and day.
+  // The shared row renderer owns the action, its wording for both families, the
+  // rows and the sentence, so a group that has its own wording passes it only
+  // the same `newHref` and day.
   const list = workList(group.base, group.entries, {
     newHref: group.href,
-    newLabel: label,
     today,
     empty: group.empty,
   });
