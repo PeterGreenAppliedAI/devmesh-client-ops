@@ -17,6 +17,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { unescapeHtml } from "./fixtures/transcript-http.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { renderBoard } from "../src/kanban-pages.ts";
@@ -151,16 +152,6 @@ async function running(options: { readonly now?: () => Date; readonly onRead?: (
 // Reading a rendered document
 // ---------------------------------------------------------------------------
 
-function unescapeHtml(value: string): string {
-  return value
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&");
-}
-
-/** The one section Home renders under `title`, from its heading to its close. */
 function sectionOf(document: string, title: string): string {
   const at = document.indexOf(`<h2>${escapeHtml(title)}</h2>`);
   assert.ok(at >= 0, `Home shows ${title}`);
@@ -195,9 +186,9 @@ function columnOf(document: string, heading: string): string {
   return document.slice(start, end < 0 ? undefined : end);
 }
 
-/** The `<li class="card board-card">` cards of one column, in document order. */
+/** The `<li class="row board-card">` rows of one column, in document order. */
 function cardsOf(column: string): string[] {
-  return [...column.matchAll(/<li class="card board-card">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+  return [...column.matchAll(/<li class="row board-card">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
 }
 
 /** The title element id each card carries and the form that names it. */
@@ -713,6 +704,17 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       assert.ok(text.includes("In progress"), "in progress is actionable");
       assert.ok(text.includes("Waiting"), "waiting is its own state");
       assert.ok(text.includes("Done"), "done is completed");
+      // The actionable/completed wording follows its heading only where it says
+      // something the heading does not: Waiting repeats its heading, so no
+      // context paragraph is emitted there.
+      assert.ok(columnOf(text, "Open").includes('<p class="column-context">Actionable</p>'));
+      assert.ok(columnOf(text, "In progress").includes('<p class="column-context">Actionable</p>'));
+      assert.ok(columnOf(text, "Done").includes('<p class="column-context">Completed</p>'));
+      assert.ok(!columnOf(text, "Waiting").includes('class="column-context"'), "a repeated label is not repeated");
+      // A populated column is one ul.rows of compact li.row.board-card rows,
+      // and the old per-task panel list is gone.
+      assert.ok(columnOf(text, "Done").includes('<ul class="rows"><li class="row board-card">'), "a populated column is list rows");
+      assert.ok(!text.includes('class="card-list"'), "no column keeps the panel list");
       // An empty column keeps its own sentence; a populated one does not.
       assert.ok(columnOf(text, "Open").includes("No actionable tasks."));
       assert.equal(cardsOf(columnOf(text, "Open")).length, 0, "the open column is empty");

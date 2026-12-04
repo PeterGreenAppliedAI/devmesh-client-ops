@@ -127,6 +127,30 @@ function send(base: string, options: RequestOptions = {}): Promise<Reply> {
   });
 }
 
+/** Install one fixed system clock for a test, restoring it afterwards. */
+function withSystemClock(read: () => Date): () => void {
+  const Real = Date;
+  class FixedDate extends Real {
+    constructor(...args: unknown[]) {
+      if (args.length === 0) super(read().getTime());
+      else super(...(args as [number]));
+    }
+
+    static override now(): number {
+      return read().getTime();
+    }
+  }
+  globalThis.Date = FixedDate as unknown as DateConstructor;
+  return () => {
+    globalThis.Date = Real;
+  };
+}
+
+/** A clock pinned at midday on 2026-07-01, so 2026-06-30 is literally yesterday. */
+function fixedClock(): () => Date {
+  return () => new Date(2026, 6, 1, 12, 0, 0);
+}
+
 /** Follow one redirect from the reply, returning the target's path. */
 function redirectTarget(reply: Reply): string {
   assert.equal(reply.status, 303);
@@ -275,6 +299,10 @@ describe("board paths", () => {
 
 describe("board pages over HTTP", () => {
   it("shows linked cards with their fields and every scope link", async () => {
+    // The board reads the local reference day itself, so the card's exact date
+    // and its Overdue expectation are pinned to one deterministic clock and the
+    // real clock is restored afterwards.
+    const restore = withSystemClock(fixedClock());
     const server = await running();
     try {
       const h = await hierarchy(server.store);
@@ -364,6 +392,7 @@ describe("board pages over HTTP", () => {
       assert.match(reply.body, /<a href="\/clients\/[^"]+\/kanban">Other<\/a>/);
     } finally {
       await server.close();
+      restore();
     }
   });
 

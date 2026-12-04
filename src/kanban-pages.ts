@@ -52,8 +52,8 @@ import {
 import { MissingRecordError, ValidationError, type Task, type TaskIdentityExpectation } from "./model.ts";
 import type { Client, Engagement, Project, Snapshot, Store } from "./store.ts";
 import { archiveNotice } from "./archive-pages.ts";
-import { localCalendarToday } from "./dashboard.ts";
-import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
+import { localCalendarToday, taskDate } from "./dashboard.ts";
+import { enumLabel, statusBadge } from "./ui-values.ts";
 import { link } from "./work-pages.ts";
 
 /** The result of rendering one board page, or a fixed redirect after a move. */
@@ -144,13 +144,17 @@ const GROUP_LABELS: Readonly<Record<KanbanGroupKind, string>> = Object.freeze({
   done: "Completed",
 });
 
-/** The status text shown in each group's heading, beside its label. */
-const GROUP_STATUS_TEXT: Readonly<Record<KanbanGroupKind, string>> = Object.freeze({
-  open: "open",
-  in_progress: "in progress",
-  waiting: "waiting",
-  done: "done",
-});
+/**
+ * The context sentence a column adds beneath its heading, or an empty string
+ * when the group label repeats the heading and so adds no information. The
+ * heading already reads `enumLabel(group.kind)`; only `Actionable` and
+ * `Completed` say something the heading does not.
+ */
+function columnContext(group: KanbanGroupKind): string {
+  const label = GROUP_LABELS[group];
+  if (label === enumLabel(group)) return "";
+  return `<p class="column-context">${escapeHtml(label)}</p>`;
+}
 
 /**
  * The server-built, redirect-safe path of a validated scope: the whole board,
@@ -243,25 +247,6 @@ function findScopeName<T extends { readonly id: string; readonly name: string }>
   return found.name;
 }
 
-/** A stored calendar day as a semantic `time` element, both parts escaped. */
-function dayTime(day: string): string {
-  return `<time datetime="${escapeHtml(day)}">${escapeHtml(readableDate(day))}</time>`;
-}
-
-/**
- * One task's date facts at one reference day: a readable `time` element for a
- * stored due date with the shared attention badge it earns, or the literal
- * `No due date` for a blank one.
- */
-function taskDate(task: Task, today: string): string {
-  const dueDate = task.dueDate ?? "";
-  if (dueDate === "") return "No due date";
-  const label = dueLabel(task.status, dueDate, today);
-  const attention =
-    label === "" ? "" : ` ${statusBadge(label === "Overdue" ? "overdue" : "due_soon")}`;
-  return `${dayTime(dueDate)}${attention}`;
-}
-
 /**
  * One linked card: the task title links to its detail page, then its status
  * badge, plain priority wording, literal owner, semantic date with its attention
@@ -291,7 +276,7 @@ function card(
       ? "<em>(no project)</em>"
       : link(`/projects/${encodeURIComponent(project.id)}`, project.name);
   return [
-    `<li class="card board-card">`,
+    `<li class="row board-card">`,
     `<p class="card-title" id="${escapeHtml(titleId)}">${link(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,
     `<dl class="card-fields">`,
     `<dt>Status</dt><dd>${statusBadge(task.status)}</dd>`,
@@ -368,9 +353,8 @@ function column(
   today: string,
 ): string {
   // The heading names the column's own status; the actionable/completed reading
-  // of that status accompanies it as plain text, so no heading repeats a stored
-  // token or a machine-shaped label.
-  const heading = `<h2>${escapeHtml(enumLabel(group.kind))}</h2><p class="column-context">${escapeHtml(GROUP_LABELS[group.kind])}</p>`;
+  // of that status accompanies it only where it adds information to the heading.
+  const heading = `<h2>${escapeHtml(enumLabel(group.kind))}</h2>${columnContext(group.kind)}`;
   if (group.tasks.length === 0) {
     return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}<p class="empty-state">No ${escapeHtml(GROUP_LABELS[group.kind].toLowerCase())} tasks.</p></section>`;
   }
@@ -388,7 +372,7 @@ function column(
       );
     })
     .join("");
-  return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}<ul class="card-list">${cards}</ul></section>`;
+  return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}<ul class="rows">${cards}</ul></section>`;
 }
 
 /** The archive route family of each record scope kind. */
@@ -445,12 +429,11 @@ export const BOARD_STYLE = [
   ".board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-4);align-items:start}",
   ".board-column{min-width:0;border:1px solid var(--border);border-radius:6px;padding:var(--space-2);background:var(--surface-muted);overflow-wrap:anywhere}",
   ".board-column h2{font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-1) var(--space-0) var(--space-1)}",
-  ".board-column .column-context{font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted);margin:var(--space-0) var(--space-0) var(--space-2)}",
-  ".board-column .card-list{display:block;list-style:none;margin:var(--space-0);padding:var(--space-0)}",
-  ".board-card{list-style:none;margin:var(--space-0) var(--space-0) var(--space-3);padding:var(--space-2);border:1px solid var(--border);border-radius:4px;background:var(--surface);overflow-wrap:anywhere}",
+  ".board-column .column-context{font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--text);margin:var(--space-0) var(--space-0) var(--space-2)}",
+  ".board-card{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;padding:var(--space-1) var(--space-0);overflow-wrap:anywhere}",
   ".board-card p,.board-card dd,.board-card dt{max-width:none}",
-  ".board-card .card-title{font-weight:var(--weight-semibold)}",
-  ".board-card .card-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-0) var(--space-2);margin:var(--space-1) var(--space-0)}",
+  ".board-card .card-title{font-weight:var(--weight-semibold);margin:var(--space-0)}",
+  ".board-card .card-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2);margin:var(--space-1) var(--space-0) var(--space-0)}",
   ".board-card .card-fields dt{font-weight:var(--weight-semibold);color:var(--muted)}",
   ".board-card .card-fields dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
   ".move-form{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-1)}",

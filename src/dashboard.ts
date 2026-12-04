@@ -632,20 +632,32 @@ interface RenderContext {
 }
 
 /** A stored calendar day as a semantic `time` element, both parts escaped. */
-function dayTime(day: string): string {
+export function dayTime(day: string): string {
   return `<time datetime="${escapeHtml(day)}">${escapeHtml(readableDate(day))}</time>`;
 }
 
 /**
- * A range as its two separate semantic endpoints: the selector's own raw range
- * text is split into the start and end days, each rendered as a `time` element
- * carrying the day it came from. A null range has no endpoints at all.
+ * A section's two range endpoints as separate semantic dates, derived from the
+ * request-local day and the stored due dates the section's selection holds,
+ * never from the selector's display string. A null range has no endpoints.
  */
-function rangeMarkup(range: string | null): string {
-  if (range === null) return "";
-  const parts = range.split(" to ");
-  const from = parts[0] ?? "";
-  const to = parts[1] ?? from;
+function rangeMarkup(section: DashboardSection, context: RenderContext): string {
+  if (section.range === null) return "";
+  const first = section.rows[0];
+  // The overdue range starts at the earliest selected overdue task's own stored
+  // due date, through yesterday. A degenerate render whose selected rows have
+  // no visible record left falls back to the selector's own range string, so
+  // the endpoints never invent a day.
+  const from =
+    section.kind === "overdue"
+      ? first === undefined
+        ? (section.range.split(" to ")[0] ?? context.today)
+        : context.tasks.get(first.id)?.dueDate ?? context.today
+      : context.today;
+  const to =
+    section.kind === "overdue"
+      ? addCalendarDays(context.today, -1)
+      : addCalendarDays(context.today, DUE_SOON_DAYS);
   return `<p class="range">${dayTime(from)} to ${dayTime(to)}</p>`;
 }
 
@@ -663,9 +675,10 @@ function ancestry(row: DashboardRow): string {
 /**
  * One task's date facts: a readable `time` element for a stored due date, the
  * shared attention badge the date earns at the reference day, or the literal
- * `No due date` for a task that carries none.
+ * `No due date` for a task that carries none. This is the one task-date
+ * renderer both surfaces use, each passing its own request-local day.
  */
-function taskDate(task: Task, today: string): string {
+export function taskDate(task: Task, today: string): string {
   const dueDate = task.dueDate ?? "";
   if (dueDate === "") return `<span class="detail">No due date</span>`;
   const label = dueLabel(task.status, dueDate, today);
@@ -725,18 +738,18 @@ function renderEngagementRow(
  * link, its stored instant as a machine-readable `time` element whose visible
  * text is the UTC day and time, and the target's ancestry links.
  */
-function renderActivityRow(row: DashboardRow): string {
+function renderActivityRow(row: DashboardRow, event: ActivityEvent): string {
   const target = link(row.href, row.title);
   const client = link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName);
   const ancestry =
     row.targetKind === "client"
       ? `client ${client}`
       : `client ${client} · engagement ${link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName)}`;
-  const at = row.detail;
+  const at = event.at;
   const clock = `${at.slice(11, 19)} UTC`;
   return [
     `<li class="row">`,
-    `<span class="action">${escapeHtml(ACTION_LABELS[row.action ?? ""] ?? row.action ?? "")}</span> `,
+    `<span class="action">${escapeHtml(ACTION_LABELS[event.action] ?? event.action)}</span> `,
     `<span class="target">${target}</span>`,
     ` <time datetime="${escapeHtml(at)}">${escapeHtml(readableDate(at.slice(0, 10)))}, ${escapeHtml(clock)}</time>`,
     ` <span class="ancestry">${ancestry}</span>`,
@@ -765,7 +778,7 @@ function renderRow(row: DashboardRow, context: RenderContext): string {
     }
     case "activity": {
       const event = context.events.get(row.id);
-      return event === undefined ? "" : renderActivityRow(row);
+      return event === undefined ? "" : renderActivityRow(row, event);
     }
   }
 }
@@ -773,7 +786,7 @@ function renderRow(row: DashboardRow, context: RenderContext): string {
 /** One section: its heading, its two range endpoints and its compact rows. */
 function renderSection(section: DashboardSection, context: RenderContext): string {
   const heading = `<h2>${escapeHtml(section.title)}</h2>`;
-  const range = rangeMarkup(section.range);
+  const range = rangeMarkup(section, context);
   if (section.rows.length === 0) {
     const browse =
       section.attention === false ? "" : `\n<p>${link("/clients", "Browse clients")}</p>`;

@@ -311,7 +311,7 @@ function idsLinked(body: string, prefix: string): readonly string[] {
  */
 function boardCards(board: string): ReadonlyMap<string, string> {
   const cards = new Map<string, string>();
-  for (const match of board.matchAll(/<li class="card board-card">([\s\S]*?)<\/li>/g)) {
+  for (const match of board.matchAll(/<li class="row board-card">([\s\S]*?)<\/li>/g)) {
     const id = /<a href="\/tasks\/([^"/]+)"/.exec(match[1])?.[1];
     if (id !== undefined) cards.set(unescapeHtml(id), match[0]);
   }
