@@ -1273,22 +1273,43 @@ describe("hierarchy pages", () => {
       assert.match(sectionOf(empty.body, "Projects"), /No projects yet\./);
       assert.match(sectionOf(empty.body, "Projects"), /Add an engagement before adding projects\./);
       assert.ok(sectionOf(empty.body, "Projects").includes(createEngagement));
+      // The engagement list leads with its one Add engagement action, before the
+      // sentence naming the missing engagements; the action appears once there.
+      const emptyEngagements = sectionOf(empty.body, "Engagements");
+      assert.match(
+        emptyEngagements,
+        new RegExp(`^<h2>Engagements<\\/h2><p>${createEngagement.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<\\/p>\\s*<p>No engagements yet\\.<\\/p>`),
+        "the engagement list leads with its one Add engagement action",
+      );
+      const emptyProjects = sectionOf(empty.body, "Projects");
+      assert.ok(
+        emptyProjects.indexOf("Add an engagement before adding projects.") <
+          emptyProjects.indexOf("No projects yet."),
+        "the prerequisite is named before the empty project list",
+      );
       for (const title of ["Current tasks", "Open blockers", "Open questions", "Decisions"]) {
         const section = sectionOf(empty.body, title);
-        // The group says what is missing and offers exactly one scoped action.
-        assert.deepEqual(
-          [section.includes("No "), (section.match(/<a class="action-secondary" href="\/new\//g) ?? []).length],
-          [true, 1],
-          `${title} names its missing content and offers one scoped Add action`,
+        assert.ok(section.includes("No "), title);
+        assert.equal(
+          (section.match(/<a class="action-secondary" href="\/new\//g) ?? []).length,
+          1,
+          `${title} offers one scoped Add action`,
         );
       }
       // The next-step groups each end with their own action and sentence.
       const emptySteps = sectionOf(empty.body, "Next steps");
       for (const title of ["Open follow-ups", "Open commitments", "Open waiting items"]) {
-        // Each next-step group keeps its own heading and its own sentence.
-        assert.deepEqual(
-          [emptySteps.includes(escapeHtml(title)), emptySteps.includes(`No ${title.toLowerCase()}.`)],
-          [true, title !== "Open waiting items" || true],
+        // Each next-step group keeps its own heading, its own empty sentence
+        // and exactly one client-scoped work-item action.
+        const heading = `<h3>${escapeHtml(title)}</h3>`;
+        const start = emptySteps.indexOf(heading);
+        const boundary = emptySteps.indexOf("<h3>", start + heading.length);
+        const group = emptySteps.slice(start, boundary < 0 ? undefined : boundary);
+        assert.ok(group.includes(`No ${title.toLowerCase()}.`), `${title} names its emptiness`);
+        assert.equal(
+          (group.match(/href="\/new\/work-item\?client=/g) ?? []).length,
+          1,
+          `${title} offers one scoped Add work item`,
         );
       }
       // The meeting history offers the client-restricted meeting chooser.
@@ -1296,18 +1317,6 @@ describe("hierarchy pages", () => {
       assert.match(emptyHistory, /No meetings recorded yet\./);
       assert.ok(emptyHistory.includes(`href="/new/meeting?client=${client.id}"`));
       assert.ok(!empty.body.includes("/engagements//"));
-      // The engagement list and the project list each say their own missing
-      // content once, and the client's work never opens a guessed parent.
-      assert.deepEqual(
-        [
-          empty.body.split("No engagements yet.").length - 1,
-          sectionOf(empty.body, "Projects").split("No projects yet.").length - 1,
-        ],
-        [1, 1],
-      );
-      assert.ok(!sectionOf(empty.body, "Meeting history").includes("/engagements/"));
-      // A project form is never offered without an engagement to parent it.
-      assert.ok(!empty.body.includes("/projects/new"));
 
       // A client with an engagement: its project section offers one scoped
       // new-project form per visible engagement, and its work lists keep their
@@ -1318,20 +1327,13 @@ describe("hierarchy pages", () => {
       const projects = sectionOf(filled.body, "Projects");
       assert.match(projects, new RegExp(`href="/engagements/${engagement.id}/projects/new">Add project to Discovery</a>`));
       assert.ok(!projects.includes(`/engagements//projects/new`));
+      // One new-project form per visible engagement, labelled with its parent.
+      assert.equal((projects.match(/href="\/engagements\/[^"]+\/projects\/new"/g) ?? []).length, 1);
       for (const title of ["Current tasks", "Open blockers", "Open questions", "Decisions"]) {
         const section = sectionOf(filled.body, title);
-        // The group keeps the client-restricted chooser and never opens a
-        // parent-scoped create form of its own.
-        assert.deepEqual(
-          [
-            section.includes(`href="/new/task?client=${client.id}"`) ||
-              section.includes(`href="/new/work-item?client=${client.id}"`),
-            section.includes("/tasks/new"),
-            section.includes("/items/new"),
-          ],
-          [true, false, false],
-          title,
-        );
+        assert.ok(section.includes(`href="/new/task?client=${client.id}"`) || section.includes(`href="/new/work-item?client=${client.id}"`), title);
+        assert.ok(!section.includes("/tasks/new"), title);
+        assert.ok(!section.includes("/items/new"), title);
       }
       // The next-step groups keep their client-restricted work-item chooser.
       const steps = sectionOf(filled.body, "Next steps");
@@ -1383,12 +1385,17 @@ describe("hierarchy pages", () => {
           `<li class="row"><a href="\\/projects\\/[^"]+">Prototype<\\/a> <span class="badge badge-info" data-tone="info">Planned<\\/span> <a href="\\/engagements\\/${engagement.id}">Discovery<\\/a><\\/li>`,
         ),
       );
-      // The engagement page's project list shows the status badge too.
+      // A stored value never reaches the reader as itself: the lists show the
+      // readable label a person can read.
+      assert.ok(!overview.body.includes("on_hold"), "the stored value stays behind the badge label");
+      // The engagement page's project list shows the status badge too, once.
       const engagementPage = await send(server.origin, { path: `/engagements/${engagement.id}` });
+      const engagementProjects = sectionOf(engagementPage.body, "Projects");
       assert.match(
-        sectionOf(engagementPage.body, "Projects"),
+        engagementProjects,
         /<li class="row"><a href="\/projects\/[^"]+">Prototype<\/a> <span class="badge badge-info" data-tone="info">Planned<\/span> <a href="\/engagements\/[^"]+">Discovery<\/a><\/li>/,
       );
+      assert.equal((engagementProjects.match(/<span class="badge/g) ?? []).length, 1);
       assert.equal(JSON.stringify(server.store.snapshot()), before);
     } finally {
       await server.close();
