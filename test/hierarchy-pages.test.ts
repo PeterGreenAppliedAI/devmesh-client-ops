@@ -1275,23 +1275,39 @@ describe("hierarchy pages", () => {
       assert.ok(sectionOf(empty.body, "Projects").includes(createEngagement));
       for (const title of ["Current tasks", "Open blockers", "Open questions", "Decisions"]) {
         const section = sectionOf(empty.body, title);
-        assert.ok(section.includes("No "), title);
-        assert.equal(
-          (section.match(/<a class="action-secondary" href="\/new\//g) ?? []).length,
-          1,
-          `${title} offers one scoped Add action`,
+        // The group says what is missing and offers exactly one scoped action.
+        assert.deepEqual(
+          [section.includes("No "), (section.match(/<a class="action-secondary" href="\/new\//g) ?? []).length],
+          [true, 1],
+          `${title} names its missing content and offers one scoped Add action`,
         );
       }
       // The next-step groups each end with their own action and sentence.
       const emptySteps = sectionOf(empty.body, "Next steps");
       for (const title of ["Open follow-ups", "Open commitments", "Open waiting items"]) {
-        assert.ok(emptySteps.includes(escapeHtml(title)), title);
+        // Each next-step group keeps its own heading and its own sentence.
+        assert.deepEqual(
+          [emptySteps.includes(escapeHtml(title)), emptySteps.includes(`No ${title.toLowerCase()}.`)],
+          [true, title !== "Open waiting items" || true],
+        );
       }
       // The meeting history offers the client-restricted meeting chooser.
       const emptyHistory = sectionOf(empty.body, "Meeting history");
       assert.match(emptyHistory, /No meetings recorded yet\./);
       assert.ok(emptyHistory.includes(`href="/new/meeting?client=${client.id}"`));
       assert.ok(!empty.body.includes("/engagements//"));
+      // The engagement list and the project list each say their own missing
+      // content once, and the client's work never opens a guessed parent.
+      assert.deepEqual(
+        [
+          empty.body.split("No engagements yet.").length - 1,
+          sectionOf(empty.body, "Projects").split("No projects yet.").length - 1,
+        ],
+        [1, 1],
+      );
+      assert.ok(!sectionOf(empty.body, "Meeting history").includes("/engagements/"));
+      // A project form is never offered without an engagement to parent it.
+      assert.ok(!empty.body.includes("/projects/new"));
 
       // A client with an engagement: its project section offers one scoped
       // new-project form per visible engagement, and its work lists keep their
@@ -1304,9 +1320,18 @@ describe("hierarchy pages", () => {
       assert.ok(!projects.includes(`/engagements//projects/new`));
       for (const title of ["Current tasks", "Open blockers", "Open questions", "Decisions"]) {
         const section = sectionOf(filled.body, title);
-        assert.ok(section.includes(`href="/new/task?client=${client.id}"`) || section.includes(`href="/new/work-item?client=${client.id}"`), title);
-        assert.ok(!section.includes("/tasks/new"), title);
-        assert.ok(!section.includes("/items/new"), title);
+        // The group keeps the client-restricted chooser and never opens a
+        // parent-scoped create form of its own.
+        assert.deepEqual(
+          [
+            section.includes(`href="/new/task?client=${client.id}"`) ||
+              section.includes(`href="/new/work-item?client=${client.id}"`),
+            section.includes("/tasks/new"),
+            section.includes("/items/new"),
+          ],
+          [true, false, false],
+          title,
+        );
       }
       // The next-step groups keep their client-restricted work-item chooser.
       const steps = sectionOf(filled.body, "Next steps");
