@@ -15,8 +15,10 @@ import {
   renderForm,
   renderFormError,
   renderPage,
+  recordPresentation,
   type FieldSpec,
   type FormPresentation,
+  type RecordFormDefinition,
   type Page,
   type Redirect,
 } from "./html.ts";
@@ -304,42 +306,38 @@ const PROJECT_FIELDS: readonly FieldSpec[] = [
 ];
 
 /**
- * The presentation of each record form: the ordered groups its controls are
- * shown under, and the wording of its one filled button. The groups name the
- * controls the existing field definitions supply, so the profile views and the
- * stored values are untouched; only the form's layout and wording change.
+ * The presentation of each record form, defined once per family: the ordered
+ * groups its controls are shown under and the wording of its one filled button
+ * in each mode. A route supplies the presentation of the mode it renders, so a
+ * family's GET and its correction page share one definition. The groups name
+ * the controls the existing field definitions supply, so the profile views and
+ * the stored values are untouched; only the form's layout and wording change.
  */
-const CLIENT_CREATE: FormPresentation = {
+const CLIENT_FORM: RecordFormDefinition = {
   groups: [
     { legend: "Client details", fields: ["name", "background", "requirements", "objectives"] },
     { legend: "People", fields: ["contacts", "stakeholders"] },
   ],
-  submitLabel: "Create client",
+  labels: { create: "Create client", save: "Save client" },
 };
-const CLIENT_SAVE: FormPresentation = {
-  groups: [
-    { legend: "Client details", fields: ["name", "background", "requirements", "objectives"] },
-    { legend: "People", fields: ["contacts", "stakeholders"] },
-  ],
-  submitLabel: "Save client",
+const ENGAGEMENT_FORM: RecordFormDefinition = {
+  groups: [{ legend: "Engagement details", fields: ["name", "objectives", "status"] }],
+  labels: { create: "Create engagement", save: "Save engagement" },
+};
+const PROJECT_FORM: RecordFormDefinition = {
+  groups: [{ legend: "Project details", fields: ["name", "objectives", "status"] }],
+  labels: { create: "Create project", save: "Save project" },
 };
 
-const ENGAGEMENT_CREATE: FormPresentation = {
-  groups: [{ legend: "Engagement details", fields: ["name", "objectives", "status"] }],
-  submitLabel: "Create engagement",
-};
-const ENGAGEMENT_SAVE: FormPresentation = {
-  groups: [{ legend: "Engagement details", fields: ["name", "objectives", "status"] }],
-  submitLabel: "Save engagement",
-};
-const PROJECT_CREATE: FormPresentation = {
-  groups: [{ legend: "Project details", fields: ["name", "objectives", "status"] }],
-  submitLabel: "Create project",
-};
-const PROJECT_SAVE: FormPresentation = {
-  groups: [{ legend: "Project details", fields: ["name", "objectives", "status"] }],
-  submitLabel: "Save project",
-};
+// The presentation each route renders: the family's groups with the wording of
+// the mode it shows. The GET and the correction page of one mode ask for the
+// same value, so they can never drift apart.
+const CLIENT_CREATE = recordPresentation(CLIENT_FORM, "create");
+const CLIENT_SAVE = recordPresentation(CLIENT_FORM, "save");
+const ENGAGEMENT_CREATE = recordPresentation(ENGAGEMENT_FORM, "create");
+const ENGAGEMENT_SAVE = recordPresentation(ENGAGEMENT_FORM, "save");
+const PROJECT_CREATE = recordPresentation(PROJECT_FORM, "create");
+const PROJECT_SAVE = recordPresentation(PROJECT_FORM, "save");
 
 // The page, form and list helpers now live in `work-pages.ts` so the work
 // pages and the hierarchy pages render with the same escaped helpers.
@@ -800,9 +798,9 @@ function formFailure(
   values: Readonly<Record<string, string>>,
   fields: readonly FieldSpec[],
   action: string,
-  record?: object,
-  notice = "",
-  presentation?: FormPresentation,
+  record: object | undefined,
+  notice: string,
+  presentation: FormPresentation,
 ): FormError | null {
   if (!(error instanceof ValidationError)) return null;
   const base = record === undefined ? {} : editFormValues(record);
@@ -819,8 +817,9 @@ function formFailure(
     }
   }
   const errors = fieldErrorsFor(error.message, filled, fields);
-  const failure = new FormError(error.message, filled, errors, fields, action).withNotice(notice);
-  return presentation === undefined ? failure : failure.withPresentation(presentation);
+  return new FormError(error.message, filled, errors, fields, action)
+    .withNotice(notice)
+    .withPresentation(presentation);
 }
 
 function text(form: Readonly<Record<string, string>>, name: string): string {

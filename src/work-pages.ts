@@ -18,10 +18,12 @@ import {
   renderForm,
   renderPage,
   renderFormSummary,
+  recordPresentation,
   type DisplayValue,
   type FieldSpec,
   type FieldPresentation,
   type FormPresentation,
+  type RecordFormDefinition,
   type Page,
   type Redirect,
 } from "./html.ts";
@@ -565,38 +567,34 @@ const ITEM_FIELDS: readonly FieldSpec[] = [
 ];
 
 /**
- * The presentation of each work form: its ordered groups and the wording of
- * its one filled button. The groups name the controls the existing field
- * definitions supply, so profile views and stored values are unchanged.
+ * The presentation of each work form, defined once per family: the ordered
+ * groups its controls are shown under and the wording of its one filled button
+ * in each mode. A route supplies the presentation of the mode it renders, so a
+ * family's GET and its correction page share one definition. The groups name
+ * the controls the existing field definitions supply, so profile views and
+ * stored values are unchanged.
  */
-const TASK_CREATE: FormPresentation = {
+const TASK_FORM: RecordFormDefinition = {
   groups: [
     { legend: "Task details", fields: ["title", "context"] },
     { legend: "Planning", fields: ["status", "priority", "owner", "dueDate", "projectId"] },
   ],
-  submitLabel: "Create task",
+  labels: { create: "Create task", save: "Save task" },
 };
-const TASK_SAVE: FormPresentation = {
-  groups: [
-    { legend: "Task details", fields: ["title", "context"] },
-    { legend: "Planning", fields: ["status", "priority", "owner", "dueDate", "projectId"] },
-  ],
-  submitLabel: "Save task",
-};
-const ITEM_CREATE: FormPresentation = {
+const ITEM_FORM: RecordFormDefinition = {
   groups: [
     { legend: "Work item details", fields: ["title", "kind", "state", "context"] },
     { legend: "Placement", fields: ["projectId"] },
   ],
-  submitLabel: "Create work item",
+  labels: { create: "Create work item", save: "Save work item" },
 };
-const ITEM_SAVE: FormPresentation = {
-  groups: [
-    { legend: "Work item details", fields: ["title", "kind", "state", "context"] },
-    { legend: "Placement", fields: ["projectId"] },
-  ],
-  submitLabel: "Save work item",
-};
+
+// The presentation each route renders: the family's groups with the wording of
+// the mode it shows.
+const TASK_CREATE = recordPresentation(TASK_FORM, "create");
+const TASK_SAVE = recordPresentation(TASK_FORM, "save");
+const ITEM_CREATE = recordPresentation(ITEM_FORM, "create");
+const ITEM_SAVE = recordPresentation(ITEM_FORM, "save");
 
 const TASK_PROFILE_FIELDS: readonly FieldSpec[] = [
   { name: "title", label: "Title" },
@@ -811,12 +809,12 @@ function formFailure(
   values: Readonly<Record<string, string>>,
   fields: readonly FieldSpec[],
   action: string,
-  record?: ArchiveRecord | undefined,
-  selected?: string,
-  snapshot?: Snapshot,
-  recordFamily: ArchiveFamily | null = null,
-  notice = "",
-  presentation?: FormPresentation,
+  record: ArchiveRecord | undefined,
+  selected: string | undefined,
+  snapshot: Snapshot | undefined,
+  recordFamily: ArchiveFamily | null,
+  notice: string,
+  presentation: FormPresentation,
 ): FormError | null {
   if (!(error instanceof ValidationError) && !(error instanceof MissingRecordError)) {
     return null;
@@ -843,7 +841,7 @@ function formFailure(
       ? ""
       : archiveNoticeFor(snapshot, record, recordFamily);
   const failure = new FormError(error.message, filled, errors, fields, action).withNotice(archive + notice);
-  return presentation === undefined ? failure : failure.withPresentation(presentation);
+  return failure.withPresentation(presentation);
 }
 
 /**

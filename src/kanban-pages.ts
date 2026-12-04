@@ -31,9 +31,11 @@ import {
   escapeHtml,
   fieldErrorsFor,
   FormError,
+  recordPresentation,
   redirect,
   renderPage,
   type FieldSpec,
+  type RecordFormDefinition,
   type Page,
   type Redirect,
 } from "./html.ts";
@@ -590,13 +592,17 @@ export function kanbanRoutes(store: Store): KanbanRoutes {
       const values = moveValues(submittedStatus, scope, expected);
       const fields = moveFields(scope, expected);
       const message = `task.status must be one of ${TASK_STATUS_VALUES.join(", ")}`;
+      // The correction is a record form: it carries the same presentation as a
+      // task's own correction, so a refused status reads as the user's own
+      // instruction (`Choose a valid status`) in one alert rather than as the
+      // validator's raw `task.status must be one of …` sentence.
       throw new FormError(
         message,
         values,
         fieldErrorsFor(message, values, fields, { field: "status", value: submittedStatus }),
         fields,
         taskMoveAction(task.id),
-      );
+      ).withPresentation(MOVE_PRESENTATION);
     }
     const status = requireBoardStatus(submittedStatus);
     // The store validates the scope record, the assertions and the membership
@@ -622,6 +628,20 @@ export function kanbanRoutes(store: Store): KanbanRoutes {
 
 /** The known task statuses in board order, for the refusal message. */
 const TASK_STATUS_VALUES = ["open", "in_progress", "waiting", "done"] as const;
+
+/**
+ * The presentation of a board movement's correction form, defined once: the
+ * one visible status control with the task's own status wording. The move
+ * correction is the task's own refusal, so it shares the family's button
+ * wording and reads its status problem in the user's words.
+ */
+const MOVE_FORM: RecordFormDefinition = {
+  groups: [{ legend: "Task details", fields: ["status"] }],
+  labels: { create: "Save task", save: "Save task" },
+};
+
+/** The presentation a board movement's correction form renders. */
+const MOVE_PRESENTATION = recordPresentation(MOVE_FORM, "save");
 
 /** The fixed destination one task's movement posts to. */
 function taskMoveAction(id: string): string {

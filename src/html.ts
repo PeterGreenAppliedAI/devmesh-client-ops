@@ -133,6 +133,25 @@ export interface FormPresentation {
 }
 
 /**
+ * One record family's presentation, defined once: the ordered groups its
+ * controls are shown under and the wording of its filled button in each mode.
+ * A route asks for the presentation of the mode it renders, so a family's GET
+ * and its correction page are drawn from the same definition.
+ */
+export interface RecordFormDefinition {
+  readonly groups: readonly FormGroup[];
+  readonly labels: { readonly create: string; readonly save: string };
+}
+
+/** The presentation of a record family in one mode: its creation or edit form. */
+export function recordPresentation(
+  definition: RecordFormDefinition,
+  mode: "create" | "save",
+): FormPresentation {
+  return { groups: definition.groups, submitLabel: definition.labels[mode] };
+}
+
+/**
  * A form problem that the user can correct. It carries the submitted values so
  * the form can be shown again with them filled in. `message` is a summary for
  * the whole form; when it is absent the field messages stand alone.
@@ -310,26 +329,28 @@ export function renderFormSummary(
   fields: readonly FieldSpec[] = [],
   recordForm = false,
 ): string {
-  const shown = displayMessages(fields, recordForm);
-  const shownSummary = shown(summary);
+  const shown = displayMessages(fields);
   const items = errors.map((error) => {
     const field = fields.find((candidate) => candidate.name === error.field && candidate.hidden !== true);
     return `<li>${escapeHtml(shown(error.message, field))}</li>`;
   });
   // A record form's alert lists every reported problem, translated into the
   // user's own words. The form's own message stays as the alert's sentence only
-  // when it names no visible control (an unattributable conflict, a hidden
-  // link, an unknown selected value), so a problem that the list already states
-  // in the user's words is never repeated beside its raw wording.
-  const named = recordForm && errors.length > 0 ? namedVisibleField(summary, fields) : undefined;
-  const sentence = named === undefined ? `<p>${escapeHtml(shownSummary)}</p>` : "";
+  // when no listed field error carries that same raw message, so a problem the
+  // list already states in the user's words is never repeated as a raw sentence
+  // beside it. The test is on the message itself, so it holds whatever grouping
+  // the fields were rendered under; a summary-only problem (an unattributable
+  // conflict, a hidden link, an unknown selected value) keeps its sentence.
+  const represented = recordForm
+    ? errors.some((error) => error.message === summary)
+    : false;
+  const sentence = represented ? "" : `<p>${escapeHtml(shown(summary))}</p>`;
   return `<div role="alert">${sentence}${items.length === 0 ? "" : `<ul>${items.join("")}</ul>`}</div>`;
 }
 
 /** Translate a refusal message for display with the form's own field labels. */
 function displayMessages(
   fields: readonly FieldSpec[],
-  recordForm = false,
 ): (message: string, field?: FieldSpec) => string {
   return (message, field) =>
     (field === undefined ? undefined : recordReason(message, field, fields)) ??
@@ -351,16 +372,56 @@ function recordReason(
   fields: readonly FieldSpec[],
 ): string | undefined {
   if (namedVisibleField(message, fields) !== field.name) return undefined;
-  const text = wordsOutsideQuotes(message).join(" ");
-  if (/^.*\bmust be nonblank\b/.test(text)) return `${field.label} is required`;
-  if (field.type !== "date") {
-    if (/^.*\bmust be one of\b/.test(text)) return `Choose a valid ${lowerLabel(field)}`;
-    return undefined;
-  }
-  if (/\bmust be a (YYYY-MM-DD date|real calendar date)\b/.test(text)) {
+  // Only the validator's complete messages are recognised: the whole message is
+  // `<field> must be <reason>`, with no leading or trailing text. The subject is
+  // the record-qualified field path (`task.dueDate`, `work item.title`). A
+  // refusal that names another record's field, quotes a value or carries any
+  // other reason is not one of these shapes and falls through to the
+  // quote-aware label substitution.
+  const complete = /^(.*\S) must be (.+)$/u.exec(message);
+  if (complete === null || !subjectNamesField(complete[1], field)) return undefined;
+  const reason = complete[2];
+  if (reason === "nonblank") return `${field.label} is required`;
+  if (
+    field.type === "date" &&
+    (reason === "a YYYY-MM-DD date" || reason === "a real calendar date")
+  ) {
     return `Enter a valid date for ${lowerLabel(field)}`;
   }
+  const choice = /^one of (.+)$/u.exec(reason);
+  if (choice !== null && offeredChoice(field, choice[1])) {
+    return `Choose a valid ${lowerLabel(field)}`;
+  }
   return undefined;
+}
+
+/**
+ * True when a refusal's subject is exactly the field's own name: a bare control
+ * name (`dueDate`) on its own, or the record-qualified path the store writes
+ * (`task.dueDate`, `work item.title`), whose leading words are the record's own
+ * family words.
+ */
+function subjectNamesField(subject: string, field: FieldSpec): boolean {
+  const words = subject.split(/\s+/u);
+  const last = words[words.length - 1] ?? "";
+  if (fieldName(last) !== field.name) return false;
+  if (!last.includes(".")) return words.length === 1;
+  return words.slice(0, -1).every((word) => RECORD_PREFIXES.has(word));
+}
+
+/**
+ * True when an enum refusal's allowed list is exactly the values the select
+ * offers. A message that lists another set (a refusal about a value from
+ * another enum, which the validator states with this enum's own values only
+ * when the field itself is the select's) is not an instruction about the
+ * offered choices, so it falls through to the label substitution.
+ */
+function offeredChoice(field: FieldSpec, allowed: string): boolean {
+  if (field.type !== "select") return false;
+  const offered = (field.options ?? []).map((option) => option.value);
+  const listed = allowed.split(/, /u);
+  if (offered.length === 0 || listed.length !== offered.length) return false;
+  return listed.every((value, index) => value === offered[index]);
 }
 
 /** A field's base label in lower case, for an instruction such as `due date`. */
@@ -919,7 +980,7 @@ export function renderForm(options: {
   const values = options.values ?? {};
   const errors = options.errors ?? [];
   const presentation = options.presentation;
-  const shown = displayMessages(options.fields, presentation !== undefined);
+  const shown = displayMessages(options.fields);
   const parts: string[] = [];
   if (options.summary !== undefined) {
     parts.push(renderFormSummary(options.summary, errors, options.fields, presentation !== undefined));
@@ -941,16 +1002,19 @@ export function renderForm(options: {
       parts.push(renderControl(field, values, errors, shown));
     }
   } else {
-    const grouped = new Set<string>();
-    for (const group of presentation.groups ?? []) {
-      for (const name of group.fields) grouped.add(name);
-    }
+    // Each control is rendered at its first occurrence only. A name that a
+    // group repeats, or that a later group names again, is never rendered a
+    // second time, so a control id appears exactly once and no form nests in
+    // another fieldset.
+    const renderedNames = new Set<string>();
     const visible = options.fields.filter((field) => !field.hidden);
     for (const group of presentation.groups ?? []) {
       const controls: string[] = [];
       for (const name of group.fields) {
+        if (renderedNames.has(name)) continue;
         const field = visible.find((candidate) => candidate.name === name);
         if (field === undefined) continue;
+        renderedNames.add(name);
         controls.push(renderControl(field, values, errors, shown));
       }
       // A group with no available control is left out entirely, so a legend
@@ -961,9 +1025,9 @@ export function renderForm(options: {
       parts.push(controls.join("\n"));
       parts.push(`</fieldset>`);
     }
-    // A visible control the presentation does not name is still shown once, so
-    // no submitted value is ever silently dropped from the form.
-    const ungrouped = visible.filter((field) => !grouped.has(field.name));
+    // A visible control no group names is still shown once, so no submitted
+    // value is ever silently dropped from the form.
+    const ungrouped = visible.filter((field) => !renderedNames.has(field.name));
     if (ungrouped.length > 0) {
       parts.push(`<fieldset>`);
       parts.push(`<legend>Other details</legend>`);
@@ -996,24 +1060,28 @@ function renderControl(
 ): string {
   const parts: string[] = [];
   const value = values[field.name] ?? field.value ?? "";
-  const id = `field-${escapeHtml(field.name)}`;
+  // The id and its error ids are built from the raw field name; each one is
+  // escaped exactly once, where it is emitted into an attribute.
+  const id = `field-${field.name}`;
   const fieldErrors = errors.filter((candidate) => candidate.field === field.name);
   const errorIds = fieldErrors.map((_, index) => (index === 0 ? `${id}-error` : `${id}-error-${index + 1}`));
+  const described = errorIds.map((errorId) => escapeHtml(errorId)).join(" ");
   const invalid =
     errorIds.length === 0
       ? ""
-      : ` aria-invalid="true" aria-describedby="${errorIds.map((errorId) => escapeHtml(errorId)).join(" ")}"`;
+      : ` aria-invalid="true" aria-describedby="${described}"`;
+  const escapedId = escapeHtml(id);
   const required = field.required ? " required" : "";
   const label = field.optional === true ? `${field.label} (optional)` : field.label;
   parts.push(`<div>`);
-  parts.push(`<label for="${id}">${escapeHtml(label)}</label>`);
+  parts.push(`<label for="${escapedId}">${escapeHtml(label)}</label>`);
   if (field.type === "textarea") {
     // The HTML parser discards one line feed immediately after the opening
     // tag, so a value starting with CR or LF needs an extra literal LF for
     // the user's first line break to survive a re-render.
     const leadingLineFeed = value.startsWith("\r") || value.startsWith("\n") ? "\n" : "";
     parts.push(
-      `<textarea id="${id}" name="${escapeHtml(field.name)}"${required}${invalid}>${leadingLineFeed}${escapeHtml(value)}</textarea>`,
+      `<textarea id="${escapedId}" name="${escapeHtml(field.name)}"${required}${invalid}>${leadingLineFeed}${escapeHtml(value)}</textarea>`,
     );
   } else if (field.type === "select") {
     const options = field.options ?? [];
@@ -1035,7 +1103,7 @@ function renderControl(
       );
     }
     parts.push(
-      `<select id="${id}" name="${escapeHtml(field.name)}"${required}${invalid}>${choices.join("")}</select>`,
+      `<select id="${escapedId}" name="${escapeHtml(field.name)}"${required}${invalid}>${choices.join("")}</select>`,
     );
   } else if (field.type === "file") {
     // A file control carries no value: the browser sends the selected file as
@@ -1043,18 +1111,18 @@ function renderControl(
     // file is named beside the control, escaped, so the user knows which file
     // was refused; the file itself is never re-submitted by the browser.
     parts.push(
-      `<input type="file" id="${id}" name="${escapeHtml(field.name)}"${required}${invalid}>`,
+      `<input type="file" id="${escapedId}" name="${escapeHtml(field.name)}"${required}${invalid}>`,
     );
     if (value !== "") {
       parts.push(`<p>Submitted file: ${escapeHtml(value)}</p>`);
     }
   } else {
     parts.push(
-      `<input type="${inputType(field, value)}" id="${id}" name="${escapeHtml(field.name)}" value="${escapeHtml(value)}"${required}${invalid}>`,
+      `<input type="${inputType(field, value)}" id="${escapedId}" name="${escapeHtml(field.name)}" value="${escapeHtml(value)}"${required}${invalid}>`,
     );
   }
   for (let index = 0; index < fieldErrors.length; index += 1) {
-    parts.push(`<p id="${errorIds[index]}">${escapeHtml(shown(fieldErrors[index].message, field))}</p>`);
+    parts.push(`<p id="${escapeHtml(errorIds[index])}">${escapeHtml(shown(fieldErrors[index].message, field))}</p>`);
   }
   parts.push(`</div>`);
   return parts.join("\n");

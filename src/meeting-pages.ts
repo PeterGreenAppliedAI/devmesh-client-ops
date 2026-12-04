@@ -21,8 +21,10 @@ import {
   redirect,
   renderForm,
   renderPage,
+  recordPresentation,
   type FieldSpec,
   type FormPresentation,
+  type RecordFormDefinition,
   type Page,
   type Redirect,
 } from "./html.ts";
@@ -332,24 +334,24 @@ const MEETING_FIELDS: readonly FieldSpec[] = [
 ];
 
 /**
- * The presentation of each meeting form: its ordered groups and the wording of
- * its one filled button. The groups name the controls the existing field
+ * The presentation of each meeting form, defined once: the ordered groups its
+ * controls are shown under and the wording of its one filled button in each
+ * mode. The GET and the correction page ask for the same definition, so they
+ * cannot drift apart. The groups name the controls the existing field
  * definitions supply, so the profile view and stored values are unchanged.
  */
-const MEETING_CREATE: FormPresentation = {
+const MEETING_FORM: RecordFormDefinition = {
   groups: [
     { legend: "Meeting details", fields: ["title", "date", "projectId"] },
     { legend: "Notes", fields: ["notes"] },
   ],
-  submitLabel: "Create meeting",
+  labels: { create: "Create meeting", save: "Save meeting" },
 };
-const MEETING_SAVE: FormPresentation = {
-  groups: [
-    { legend: "Meeting details", fields: ["title", "date", "projectId"] },
-    { legend: "Notes", fields: ["notes"] },
-  ],
-  submitLabel: "Save meeting",
-};
+
+// The presentation each route renders: the family's groups with the wording of
+// the mode it shows.
+const MEETING_CREATE = recordPresentation(MEETING_FORM, "create");
+const MEETING_SAVE = recordPresentation(MEETING_FORM, "save");
 
 const MEETING_PROFILE_FIELDS: readonly FieldSpec[] = [
   { name: "title", label: "Title" },
@@ -463,9 +465,9 @@ function formFailure(
   values: Readonly<Record<string, string>>,
   fields: readonly FieldSpec[],
   action: string,
-  record?: Readonly<Record<string, string>>,
-  notice = "",
-  presentation?: FormPresentation,
+  record: Readonly<Record<string, string>> | undefined,
+  notice: string,
+  presentation: FormPresentation,
 ): FormError | null {
   if (!(error instanceof ValidationError) && !(error instanceof MissingRecordError)) {
     return null;
@@ -491,8 +493,9 @@ function formFailure(
     ? undefined
     : { field: "projectId", value: selectedProject };
   const errors = fieldErrorsFor(error.message, filled, fields, selected);
-  const failure = new FormError(error.message, filled, errors, fields, action).withNotice(notice);
-  return presentation === undefined ? failure : failure.withPresentation(presentation);
+  return new FormError(error.message, filled, errors, fields, action)
+    .withNotice(notice)
+    .withPresentation(presentation);
 }
 
 /** A record id from a path that names no record: a missing record. */

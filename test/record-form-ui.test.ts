@@ -545,7 +545,11 @@ describe("record forms: translated refusals and their values", () => {
       // The hierarchy statuses and the work-item choices share the same labels.
       const engagement = formOf((await send(server.origin, { path: `/engagements/${h.engagement.id}/edit` })).body);
       assert.match(engagement, /<option value="on_hold">On hold<\/option>/);
-      assert.match(engagement, /<option value="on_hold">On hold<\/option>/);
+      // A project offers the same hierarchy statuses, with the same wording.
+      const project = formOf((await send(server.origin, { path: `/projects/${h.project.id}/edit` })).body);
+      assert.match(project, /<option value="on_hold">On hold<\/option>/);
+      assert.match(project, /<option value="active">Active<\/option>/);
+      assert.match(project, /<option value="planned" selected>Planned<\/option>/);
       const item = formOf((await send(server.origin, { path: `/engagements/${h.engagement.id}/items/new` })).body);
       assert.match(item, /<option value="follow_up">Follow-up<\/option>/);
       const task = formOf((await send(server.origin, { path: `/engagements/${h.engagement.id}/tasks/new` })).body);
@@ -692,5 +696,97 @@ describe("record forms: translated refusals and their values", () => {
     const plain = renderForm({ action: "/x", fields, values: {} });
     assert.match(plain, /<button type="submit">Save<\/button>/);
     assert.doesNotMatch(plain, /<fieldset>/);
+  });
+
+  it("escapes each control id once and renders a repeated control at its first group", () => {
+    // A field name carrying markup characters is emitted escaped exactly once in
+    // every attribute, so the browser reads the literal name and a parser that
+    // unescapes once finds the id it was told to expect.
+    const fields = [
+      { name: `odd"<name`, label: "Odd", required: true },
+      { name: "second", label: "Second" },
+    ];
+    const page = renderForm({
+      action: "/x",
+      fields,
+      values: { [`odd"<name`]: "v" },
+      errors: [{ field: `odd"<name`, message: `odd"<name must be nonblank` }],
+      summary: `odd"<name must be nonblank`,
+      presentation: {
+        // The second group names the first group's own control: it is rendered
+        // once, at its first occurrence, so no id is emitted twice.
+        groups: [
+          { legend: "First", fields: [`odd"<name`, "second"] },
+          { legend: "Again", fields: ["second", `odd"<name`] },
+        ],
+        submitLabel: "Save",
+      },
+    });
+    const escapedId = escapeHtml(`field-odd"<name`);
+    assert.equal((page.match(/aria-invalid="true"/g) ?? []).length, 1, "one control is marked");
+    assert.equal((page.match(/id="field-odd&quot;&lt;name"/g) ?? []).length, 1, "one control id");
+    assert.equal((page.match(/aria-describedby="field-odd&quot;&lt;name-error"/g) ?? []).length, 1, "one description");
+    assert.ok(page.includes(`id="${escapedId}-error"`));
+    assert.ok(!page.includes("&amp;quot;"), "no id is escaped twice");
+    for (const name of [`field-${`odd"<name`}`, "field-second"]) {
+      assert.equal((page.match(new RegExp(`id="${escapeHtml(name)}"`, "g")) ?? []).length, 1, `${name} once`);
+    }
+    // The first group shows both controls; the second group names only controls
+    // it has not shown, so it is left out entirely rather than repeated.
+    assert.deepEqual([...page.matchAll(/<legend>([^<]*)<\/legend>/g)].map((match) => match[1]), ["First"]);
+    assert.equal((page.match(/name="second"/g) ?? []).length, 1);
+    assert.equal((page.match(/<fieldset>/g) ?? []).length, 1);
+    assert.doesNotMatch(page, /<form[^>]*>[\s\S]*<form/);
+  });
+
+  it("recognises only the validator's complete messages and matches an enum's offered values", () => {
+    const fields = [
+      { name: "name", label: "Name", required: true },
+      { name: "title", label: "Title", required: true },
+      { name: "dueDate", label: "Due date", type: "date" as const, optional: true },
+      {
+        name: "status",
+        label: "Status",
+        type: "select" as const,
+        enumOptions: true,
+        options: [
+          { value: "open", label: "open" },
+          { value: "in_progress", label: "in_progress" },
+          { value: "waiting", label: "waiting" },
+          { value: "done", label: "done" },
+        ],
+      },
+    ];
+    const translate = (message: string, field?: string): string => {
+      const error = new FormError(
+        message,
+        { name: "", dueDate: "x", title: "", status: "active" },
+        field === undefined ? [] : [{ field, message }],
+        fields,
+        "/x",
+      ).withPresentation({ submitLabel: "Save" });
+      const page = renderFormError(error);
+      const block = /<div role="alert">([\s\S]*?)<\/div>/.exec(page.body!)![1];
+      return unescapeHtml(block.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+    };
+    // The complete validator messages become the user's instructions.
+    assert.equal(translate("task.title must be nonblank", "title"), "Title is required");
+    assert.equal(translate("name must be nonblank", "name"), "Name is required");
+    assert.equal(translate("task.dueDate must be a YYYY-MM-DD date", "dueDate"), "Enter a valid date for due date");
+    assert.equal(translate("task.dueDate must be a real calendar date", "dueDate"), "Enter a valid date for due date");
+    // An enum refusal is an instruction only when it lists this select's own
+    // offered values; a value from another enum keeps the label substitution
+    // and its own quoted detail, never a `Choose a valid` instruction.
+    assert.equal(
+      translate("task.status must be one of open, in_progress, waiting, done", "status"),
+      "Choose a valid status",
+    );
+    const foreign = translate("task.status must be one of planned, active", "status");
+    assert.doesNotMatch(foreign, /Choose a valid/, "an unoffered enum list is not an instruction");
+    assert.match(foreign, /Status must be one of planned, active/);
+    // A message that only resembles the shape, or that quotes submitted text,
+    // keeps the quote-aware substitution instead of becoming an instruction.
+    assert.doesNotMatch(translate("task.title must be nonblank because it is empty", "title"), /is required/);
+    assert.equal(translate("task.title must be one of \"a b\"", "title"), 'Title must be one of "a b"');
   });
 });
