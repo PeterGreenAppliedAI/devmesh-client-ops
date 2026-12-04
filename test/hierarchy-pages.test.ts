@@ -1941,7 +1941,7 @@ describe("hierarchy pages link to their boards", () => {
       assert.ok(start >= 0, "the current-task heading names waiting");
       const section = overview.body.slice(start, overview.body.indexOf("</section>", start));
       assert.match(section, new RegExp(`href="/tasks/${waiting.id}"`));
-      assert.match(section, /<span class="badge">waiting<\/span>/);
+      assert.match(section, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
     } finally {
       await server.close();
     }

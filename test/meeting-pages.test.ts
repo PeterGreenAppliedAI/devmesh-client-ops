@@ -1227,8 +1227,9 @@ describe("meeting pages: histories", () => {
         assert.match(engagementPage.body, new RegExp(`href="/meetings/${meeting.id}"`), meeting.title);
         assert.match(engagementPage.body, new RegExp(`href="/meetings/${meeting.id}/edit"`), meeting.title);
       }
-      assert.ok(containsEscaped(engagementPage.body, "2026-03-01 — In P"));
-      assert.ok(containsEscaped(engagementPage.body, "2026-01-10 — Engagement only"));
+      // A row renders the readable date and its title separately, in order.
+      assert.ok(engagementPage.body.includes(`<time datetime="2026-03-01">Sun 1 Mar 2026</time>`), "a row shows its readable stored date");
+      assert.ok(engagementPage.body.includes(`<time datetime="2026-01-10">Sat 10 Jan 2026</time>`), "a row shows its readable stored date");
       // Each meeting appears exactly once in the engagement history.
       for (const meeting of [only, inP, inP2, tieOld, tieNew]) {
         const occurrences = engagementPage.body.split(`href="/meetings/${meeting.id}"`).length - 1;

@@ -28,6 +28,9 @@ import {
   type Redirect,
 } from "./html.ts";
 import { isEffectivelyArchived, type ArchiveRecord } from "./archive.ts";
+import { layoutContextFor, type LayoutContext } from "./layout.ts";
+import { localCalendarToday } from "./dashboard.ts";
+import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { archiveControl, archiveNotice, archiveNoticeFor, visibleRecords, type ArchiveFamily } from "./archive-pages.ts";
 import {
   ITEM_KINDS,
@@ -248,27 +251,116 @@ export function clientGuidance(
     .join(" ")}</p>`;
 }
 
-/** Render a page from its title, fixed navigation links and section list. */
+/**
+ * Resolve the deferred attention slots a list emits: each slot carries the
+ * structured status and due date of one task, and this resolves them all with
+ * the single reference day the page reads, so a page never reads the clock
+ * once per row and its markers cannot disagree.
+ */
+export function resolveAttentionSlots(body: string, today: string): string {
+  return body.replace(
+    /<span class="attention" data-due-slot data-status="([^"]*)" data-due-date="([^"]*)"><\/span>/g,
+    (_match, status: string, dueDate: string) => {
+      const label = dueLabel(status, dueDate, today);
+      return label === "" ? "" : statusBadge(label === "Overdue" ? "overdue" : "due_soon");
+    },
+  );
+}
+
+/**
+ * Render a page from its title, fixed navigation links and section list.
+ *
+ * All the attention markers a page's lists deferred are resolved here, once,
+ * with this page's single reference day: the day is read from the system clock
+ * at most once (or taken from the explicit `today` a direct caller supplies),
+ * so a page with several lists cannot render two rows against two different
+ * days. Nothing below `pageWith` reads the clock for a marker.
+ */
 export function pageWith(
   title: string,
   links: readonly { readonly label: string; readonly href: string }[],
   sections: readonly PageSection[],
+  options: { readonly today?: string } = {},
 ): Page {
   const nav = links
     .map((entry) => `<a href="${escapeHtml(entry.href)}">${escapeHtml(entry.label)}</a>`)
     .join("");
-  const body = sections
+  const rendered = sections
     .map(
       (section) =>
         `<section><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`,
     )
     .join("\n");
+  const today = options.today ?? localCalendarToday();
+  const body = resolveAttentionSlots(rendered, today);
   return renderPage(title, `<nav>${nav}</nav>\n${body}`);
+}
+
+/**
+ * A record page's summary fact: a label and its already-escaped value. The
+ * caller escapes stored text (and may pass a badge, a link or a semantic
+ * `time` element as the value), so the summary never brings raw markup into
+ * the page.
+ */
+export interface SummaryFact {
+  readonly label: string;
+  readonly value: string;
+}
+
+/**
+ * One reusable record page: a summary surface, one Edit action and the ordered
+ * detail sections that follow it. It is the single renderer for the task,
+ * work-item and meeting detail GETs, so those pages cannot drift apart in
+ * where their title, key facts and edit workflow appear.
+ *
+ * The shell owns the document's single `h1` and the `Location` breadcrumb; the
+ * summary repeats the record title as an ordinary labelled fact and carries
+ * the page's one filled action (its Edit link). Detail sections are rendered
+ * with the existing `.section` class and an `h2` heading, and an empty section
+ * body is skipped, so a page never shows a heading with nothing under it.
+ */
+export interface RecordPageOptions {
+  readonly title: string;
+  readonly facts: readonly SummaryFact[];
+  readonly editHref: string;
+  readonly editLabel: string;
+  readonly sections: readonly PageSection[];
+  readonly layout?: LayoutContext;
+}
+
+/** Render one record page: summary first, then the nonempty headed sections. */
+export function recordPage(options: RecordPageOptions): Page {
+  const facts = options.facts
+    .map((fact) => `<dt>${escapeHtml(fact.label)}</dt><dd>${fact.value}</dd>`)
+    .join("");
+  const summary = [
+    '<div class="summary">',
+    `<dl>${facts}</dl>`,
+    `<p><a class="action-primary" href="${escapeHtml(options.editHref)}">${escapeHtml(options.editLabel)}</a></p>`,
+    "</div>",
+  ].join("\n");
+  const sections = options.sections
+    .filter((section) => section.body.trim() !== "")
+    .map(
+      (section) =>
+        `<section class="section"><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`,
+    )
+    .join("\n");
+  return renderPage(options.title, [summary, sections].join("\n"), options.layout);
 }
 
 /** A stored value shown as escaped text, with a placeholder when blank. */
 export function showValue(value: string): string {
   return value === "" ? "<em>(none)</em>" : escapeHtml(value);
+}
+
+/**
+ * A stored free-text value shown as one paragraph, with the same placeholder
+ * for a blank value. Callers that show notes or context never branch on
+ * emptiness themselves: this is the one paragraph renderer.
+ */
+export function showParagraph(value: string): string {
+  return `<p>${showValue(value)}</p>`;
 }
 
 /**
@@ -346,37 +438,176 @@ export interface WorkEntry {
   readonly detail: string;
   /** The detail's own text badges, after the entry's badges. */
   readonly detailBadges?: readonly string[];
+  /**
+   * The structured fields of a task row, when the caller knows them. The row
+   * renders its owner, semantic due date and attention marker from these
+   * fields alone: a date-shaped owner is never mistaken for a due date. A row
+   * without them falls back to its escaped detail text, so legacy callers that
+   * forward only an id, a title, badges and a detail keep working.
+   */
+  readonly status?: string;
+  readonly owner?: string;
+  readonly dueDate?: string;
+  /**
+   * The structured fields of a work-item row: its stored kind and its state.
+   * The kind is stored vocabulary and renders as neutral plain text, while the
+   * state is a workflow status and renders through `statusBadge`, so a kind
+   * `waiting` never borrows a waiting task status's warning tone.
+   */
+  readonly kind?: string;
+  readonly state?: string;
 }
 
 /**
- * Render a list of work records as cards. Every card links to its detail page
- * and, separately, offers its edit workflow, so a closed or completed record is
- * just as reachable as an open one. The title, badges and detail are escaped.
+ * The empty sentence of a scoped work list: it names what is missing, so an
+ * empty list says which family it is rather than a shared placeholder.
  */
-export function workList(base: "/tasks" | "/items", entries: readonly WorkEntry[]): string {
-  if (entries.length === 0) return "<p>None yet.</p>";
-  return `<ul class="card-list">${entries
+function workEmptyMessage(base: "/tasks" | "/items"): string {
+  return base === "/tasks" ? "No tasks recorded yet." : "No work items recorded yet.";
+}
+
+/**
+ * The attention marker of a dated task row: a deferred slot the page resolves
+ * once, with its one reference day, or the resolved badge when the caller
+ * supplies that day directly.
+ */
+function attentionSlot(status: string, dueDate: string, today?: string): string {
+  if (dueDate === "" || status === "done") return "";
+  if (today !== undefined) {
+    const label = dueLabel(status, dueDate, today);
+    if (label === "") return "";
+    return ` ${statusBadge(label === "Overdue" ? "overdue" : "due_soon")}`;
+  }
+  return ` <span class="attention" data-due-slot data-status="${escapeHtml(status)}" data-due-date="${escapeHtml(dueDate)}"></span>`;
+}
+
+/**
+ * Render a list of work records as compact rows. Every row links to its detail
+ * page and, separately, offers its edit workflow, so a closed or completed
+ * record is just as reachable as an open one. A row with structured fields
+ * renders its badges, owner, semantic `time` element and attention marker from
+ * those fields; a legacy row renders its already-prepared escaped detail. A
+ * list with a creation destination puts one outlined add action above its rows
+ * (or above its missing-content sentence), so the next step sits with the list.
+ */
+export function workList(
+  base: "/tasks" | "/items",
+  entries: readonly WorkEntry[],
+  options: { readonly today?: string; readonly newHref?: string; readonly newLabel?: string } = {},
+): string {
+  const parts: string[] = [];
+  if (options.newHref !== undefined && options.newHref !== "") {
+    parts.push(
+      `<p><a class="action-secondary" href="${escapeHtml(options.newHref)}">${escapeHtml(options.newLabel ?? (base === "/tasks" ? "Add task" : "Add work item"))}</a></p>`,
+    );
+  }
+  if (entries.length === 0) {
+    parts.push(`<p>${escapeHtml(workEmptyMessage(base))}</p>`);
+    return parts.join("\n");
+  }
+  const rows = entries
     .map((entry) => {
       const href = `${base}/${encodeURIComponent(entry.id)}`;
-      const badges = entry.badges.map(badge).join(" ");
-      const detailBadges = (entry.detailBadges ?? []).map((text) => ` ${badge(text)}`).join("");
-      const detail = entry.detail === "" ? "" : ` <span class="detail">${escapeHtml(entry.detail)}</span>`;
-      return `<li class="card">${link(href, entry.title)} ${badges}${detailBadges}${detail} ${link(`${href}/edit`, "Edit")}</li>`;
+      const pieces: string[] = [link(href, entry.title)];
+      // The structured metadata a badge helper carries on its result is read
+      // here, so a caller that forwards only `taskBadges`/`itemBadges` (the
+      // hierarchy pages' legacy adapter) still renders typed fields; a caller
+      // that supplies the fields itself wins.
+      const carried = entry.badges as readonly string[] & {
+        readonly status?: string;
+        readonly owner?: string;
+        readonly dueDate?: string;
+        readonly kind?: string;
+        readonly state?: string;
+      };
+      const status = entry.status ?? carried.status;
+      const owner = entry.owner ?? carried.owner;
+      const dueDate = entry.dueDate ?? carried.dueDate;
+      const kind = entry.kind ?? carried.kind;
+      const state = entry.state ?? carried.state;
+      const known = status !== undefined && owner !== undefined;
+      const itemKnown = kind !== undefined && state !== undefined;
+      if (known) {
+        // Every status renders with the shared semantic badge and its human
+        // wording, so a done row is as readable as an open one.
+        // The task priority rides in the second badge the helper returns.
+        const priority = entry.badges[1];
+        pieces.push(statusBadge(status));
+        if (priority !== undefined) pieces.push(escapeHtml(enumLabel(priority)));
+        if (owner !== "") pieces.push(escapeHtml(owner));
+        if (dueDate !== undefined && dueDate !== "") {
+          pieces.push(
+            `<time datetime="${escapeHtml(dueDate)}">${escapeHtml(readableDate(dueDate))}</time>`,
+          );
+          const slot = attentionSlot(status, dueDate, options.today);
+          if (slot !== "") pieces.push(slot.trim());
+        }
+      } else if (itemKnown) {
+        // The kind is plain text; the state is a workflow status and takes the
+        // shared semantic badge, exactly as the item's own summary does.
+        pieces.push(escapeHtml(enumLabel(kind)));
+        pieces.push(statusBadge(state));
+      } else {
+        for (const text of entry.badges) pieces.push(badge(text));
+      }
+      // A caller-supplied detail and detail badges are never dropped: the
+      // structured fields decide the typed values, and whatever else the
+      // caller carried still renders after them, escaped. The one exception is
+      // a legacy caller's detail that only repeats the facts already rendered
+      // from the structured fields (`describeTask`'s own wording): repeating
+      // them would show the owner and raw due date twice. Anything else the
+      // caller wrote is kept verbatim.
+      for (const text of entry.detailBadges ?? []) pieces.push(badge(text));
+      const redundant =
+        known && entry.detail !== "" && entry.detail === generatedTaskDetail(owner!, dueDate);
+      if (entry.detail !== "" && !redundant) {
+        pieces.push(`<span class="detail">${escapeHtml(entry.detail)}</span>`);
+      }
+      pieces.push(
+        `<a class="action-secondary row-edit" href="${escapeHtml(`${href}/edit`)}">Edit</a>`,
+      );
+      return `<li class="row">${pieces.filter((piece) => piece !== "").join(" ")}</li>`;
     })
-    .join("")}</ul>`;
+    .join("\n");
+  parts.push(`<ul class="rows">${rows}</ul>`);
+  return parts.join("\n");
 }
 
 /** The plain detail text of a task: owner and due date, when present. */
 export function describeTask(task: Task): string {
+  return generatedTaskDetail(task.owner, task.dueDate);
+}
+
+/**
+ * The detail text `describeTask` writes for an owner and a due date. A row
+ * that already renders those same facts from its structured fields drops a
+ * caller detail that is exactly this text, so nothing is shown twice; the
+ * helper is here so the two spellings cannot drift apart.
+ */
+function generatedTaskDetail(owner: string, dueDate: string | undefined): string {
   const parts: string[] = [];
-  if (task.owner.trim() !== "") parts.push(`owner ${task.owner}`);
-  if (task.dueDate !== undefined) parts.push(`due ${task.dueDate}`);
+  if (owner.trim() !== "") parts.push(`owner ${owner}`);
+  if (dueDate !== undefined) parts.push(`due ${dueDate}`);
   return parts.join(", ");
 }
 
-/** The text badges of a task: its status and its priority. */
-export function taskBadges(task: Task): readonly string[] {
-  return [task.status, task.priority];
+/**
+ * The text badges of a task: its status and its priority, in that fixed order.
+ * The structured status, owner and due date ride on the same result as optional
+ * properties, so a row renderer reads the typed fields instead of parsing the
+ * detail text; the two array elements stay exactly as they were for callers
+ * that only want the badges.
+ */
+export function taskBadges(task: Task): readonly string[] & {
+  readonly status: string;
+  readonly owner: string;
+  readonly dueDate?: string;
+} {
+  return Object.assign([task.status, task.priority], {
+    status: task.status,
+    owner: task.owner,
+    ...(task.dueDate === undefined ? {} : { dueDate: task.dueDate }),
+  });
 }
 
 /** The plain detail text of a work item: none beyond its kind and state badges. */
@@ -384,9 +615,18 @@ export function describeItem(item: WorkItem): string {
   return "";
 }
 
-/** The text badges of a work item: its kind and its state. */
-export function itemBadges(item: WorkItem): readonly string[] {
-  return [item.kind, item.state];
+/**
+ * The text badges of a work item: its kind and its state, in that fixed order.
+ * The structured kind and state ride on the same result as optional properties,
+ * so a row renders the kind as neutral text and the state as a status badge
+ * instead of treating two different vocabularies alike; the two array elements
+ * stay exactly as they were for callers that only want the badges.
+ */
+export function itemBadges(item: WorkItem): readonly string[] & {
+  readonly kind: string;
+  readonly state: string;
+} {
+  return Object.assign([item.kind, item.state], { kind: item.kind, state: item.state });
 }
 
 /** One row of a tally. */
@@ -478,13 +718,16 @@ export function projectWork(
   };
 }
 
-/** The card entries for a set of tasks. */
+/** The row entries for a set of tasks, with their structured fields. */
 export function taskEntries(tasks: readonly Task[]): readonly WorkEntry[] {
   return tasks.map((task) => ({
     id: task.id,
     title: task.title,
     badges: taskBadges(task),
     detail: describeTask(task),
+    status: task.status,
+    owner: task.owner,
+    ...(task.dueDate === undefined ? {} : { dueDate: task.dueDate }),
   }));
 }
 
@@ -495,22 +738,29 @@ export function itemEntries(items: readonly WorkItem[]): readonly WorkEntry[] {
     title: item.title,
     badges: itemBadges(item),
     detail: describeItem(item),
+    kind: item.kind,
+    state: item.state,
   }));
 }
 
-/** One linked work section: a heading, a creation link and the list. */
+/**
+ * One linked work section: a heading, one outlined creation action and the
+ * compact rows. The creation link sits above the rows, or above the missing
+ * content sentence when the list is empty, so the next step stays adjacent.
+ */
 export function workSection(
   title: string,
   base: "/tasks" | "/items",
   newHref: string,
   entries: readonly WorkEntry[],
+  options: { readonly today?: string } = {},
 ): PageSection {
   return {
     title,
-    body: [
-      `<p>${link(newHref, base === "/tasks" ? "New task" : "New item")}</p>`,
-      workList(base, entries),
-    ].join("\n"),
+    body: workList(base, entries, {
+      ...(options.today === undefined ? {} : { today: options.today }),
+      ...(newHref === "" ? {} : { newHref }),
+    }),
   };
 }
 
@@ -595,22 +845,6 @@ const TASK_CREATE = recordPresentation(TASK_FORM, "create");
 const TASK_SAVE = recordPresentation(TASK_FORM, "save");
 const ITEM_CREATE = recordPresentation(ITEM_FORM, "create");
 const ITEM_SAVE = recordPresentation(ITEM_FORM, "save");
-
-const TASK_PROFILE_FIELDS: readonly FieldSpec[] = [
-  { name: "title", label: "Title" },
-  { name: "status", label: "Status", presentation: BADGE },
-  { name: "priority", label: "Priority", presentation: BADGE },
-  { name: "owner", label: "Owner" },
-  { name: "dueDate", label: "Due date" },
-  { name: "context", label: "Context" },
-];
-
-const ITEM_PROFILE_FIELDS: readonly FieldSpec[] = [
-  { name: "kind", label: "Kind", presentation: BADGE },
-  { name: "title", label: "Title" },
-  { name: "context", label: "Context" },
-  { name: "state", label: "State", presentation: BADGE },
-];
 
 /** The form values of a stored task, plus the id its edit posts back. */
 function taskFormValues(task: Task): Record<string, string> {
@@ -893,28 +1127,6 @@ function projectChoices(snapshot: Snapshot, engagementId: string): readonly Proj
     .sort((a, b) => (a.name === b.name ? a.id.localeCompare(b.id) : a.name.localeCompare(b.name)));
 }
 
-/** The breadcrumb links for a work record, with its project when it has one. */
-function workBreadcrumbs(
-  client: Client,
-  engagement: Engagement,
-  projectId: string | undefined,
-  snapshot: Snapshot,
-): { readonly label: string; readonly href: string }[] {
-  const links = [
-    { label: "Home", href: "/" },
-    { label: "Clients", href: "/clients" },
-    { label: client.name, href: `/clients/${encodeURIComponent(client.id)}` },
-    { label: engagement.name, href: `/engagements/${encodeURIComponent(engagement.id)}` },
-  ];
-  if (projectId !== undefined) {
-    const project = snapshot.projects.find((candidate) => candidate.id === projectId);
-    if (project !== undefined) {
-      links.push({ label: project.name, href: `/projects/${encodeURIComponent(project.id)}` });
-    }
-  }
-  return links;
-}
-
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
@@ -932,8 +1144,13 @@ interface CreateScope {
 }
 
 /** Build the work routes for a store. */
-export function workRoutes(store: Store): WorkRoutes {
+export function workRoutes(
+  store: Store,
+  options: { readonly now?: () => Date } = {},
+): WorkRoutes {
   const snapshot = (): Snapshot => store.snapshot();
+  /** The page's one reference day, from the injected clock when given. */
+  const today = (): string => localCalendarToday(options.now?.() ?? new Date());
 
   /** The engagement and client a creation path names. */
   function engagementScope(snap: Snapshot, engagementId: string): CreateScope {
@@ -1410,6 +1627,44 @@ export function workRoutes(store: Store): WorkRoutes {
     );
   }
 
+  /** The summary facts of a task, from its stored fields and the one day. */
+  function taskSummaryFacts(task: Task, today: string): readonly SummaryFact[] {
+    const facts: SummaryFact[] = [
+      { label: "Title", value: escapeHtml(task.title) },
+      { label: "Status", value: statusBadge(task.status) },
+      { label: "Priority", value: escapeHtml(enumLabel(task.priority)) },
+      { label: "Owner", value: showValue(task.owner) },
+      { label: "Due date", value: showValue(task.dueDate ?? "") },
+    ];
+    if (task.dueDate !== undefined && task.dueDate !== "") {
+      facts[4] = {
+        label: "Due date",
+        value: `<time datetime="${escapeHtml(task.dueDate)}">${escapeHtml(readableDate(task.dueDate))}</time>`,
+      };
+      const label = dueLabel(task.status, task.dueDate, today);
+      if (label !== "") {
+        facts.push({
+          label: "Attention",
+          value: statusBadge(label === "Overdue" ? "overdue" : "due_soon"),
+        });
+      }
+    }
+    return facts;
+  }
+
+  /** The parent links of a work record, as the shared Identity body. */
+  function parentBody(
+    client: Client,
+    engagement: Engagement,
+    project: Project | undefined,
+  ): string {
+    return [
+      `<p>Client: ${link(`/clients/${encodeURIComponent(client.id)}`, client.name)}</p>`,
+      `<p>Engagement: ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
+      `<p>Project: ${project === undefined ? showValue("") : link(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
+    ].join("\n");
+  }
+
   function showTask(request: WorkRequest): Page {
     const snap = snapshot();
     const id = decodeId(idFromPath(request.path), "task");
@@ -1420,39 +1675,30 @@ export function workRoutes(store: Store): WorkRoutes {
       task.projectId === undefined
         ? undefined
         : findRecord(snap.projects, task.projectId, "project");
-    const profile: Record<string, string> = {
+    // One reference day for this page: the summary's attention marker and
+    // every marker its sections carry are resolved from it.
+    const day = today();
+    return recordPage({
       title: task.title,
-      status: task.status,
-      priority: task.priority,
-      owner: task.owner,
-      dueDate: task.dueDate ?? "",
-      context: task.context,
-    };
-    return pageWith(
-      task.title,
-      [
-        ...workBreadcrumbs(client, engagement, task.projectId, snap),
-        { label: "Edit task", href: `/tasks/${encodeURIComponent(task.id)}/edit` },
-      ],
-      [
-        {
-          title: "Archive",
-          body: [archiveNotice(snap, task, { family: "tasks" }), archiveControl("tasks", task.id, task.archived === true)].join("\n"),
-        },
-        {
-          title: "Task",
-          body: displayList(displayValues(TASK_PROFILE_FIELDS, profile)),
-        },
+      facts: taskSummaryFacts(task, day),
+      editHref: `/tasks/${encodeURIComponent(task.id)}/edit`,
+      editLabel: "Edit task",
+      layout: layoutContextFor(request.path, snap),
+      sections: [
+        { title: "Context", body: showParagraph(task.context) },
         {
           title: "Identity and parents",
+          body: parentBody(client, engagement, project),
+        },
+        {
+          title: "Record management",
           body: [
-            `<p>Client: ${link(`/clients/${encodeURIComponent(client.id)}`, client.name)}</p>`,
-            `<p>Engagement: ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
-            `<p>Project: ${project === undefined ? showValue("") : link(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
+            archiveNotice(snap, task, { family: "tasks" }),
+            archiveControl("tasks", task.id, task.archived === true),
           ].join("\n"),
         },
       ],
-    );
+    });
   }
 
   function showItem(request: WorkRequest): Page {
@@ -1465,37 +1711,33 @@ export function workRoutes(store: Store): WorkRoutes {
       item.projectId === undefined
         ? undefined
         : findRecord(snap.projects, item.projectId, "project");
-    const profile: Record<string, string> = {
-      kind: item.kind,
+    return recordPage({
       title: item.title,
-      context: item.context,
-      state: item.state,
-    };
-    return pageWith(
-      item.title,
-      [
-        ...workBreadcrumbs(client, engagement, item.projectId, snap),
-        { label: "Edit item", href: `/items/${encodeURIComponent(item.id)}/edit` },
+      facts: [
+        { label: "Title", value: escapeHtml(item.title) },
+        // Kind is stored vocabulary, not a workflow state: it is shown as
+        // plain text, so a kind `waiting` never borrows a status's warning tone.
+        { label: "Kind", value: escapeHtml(enumLabel(item.kind)) },
+        { label: "State", value: statusBadge(item.state) },
       ],
-      [
-        {
-          title: "Archive",
-          body: [archiveNotice(snap, item, { family: "items" }), archiveControl("items", item.id, item.archived === true)].join("\n"),
-        },
-        {
-          title: "Work item",
-          body: displayList(displayValues(ITEM_PROFILE_FIELDS, profile)),
-        },
+      editHref: `/items/${encodeURIComponent(item.id)}/edit`,
+      editLabel: "Edit work item",
+      layout: layoutContextFor(request.path, snap),
+      sections: [
+        { title: "Context", body: showParagraph(item.context) },
         {
           title: "Identity and parents",
+          body: parentBody(client, engagement, project),
+        },
+        {
+          title: "Record management",
           body: [
-            `<p>Client: ${link(`/clients/${encodeURIComponent(client.id)}`, client.name)}</p>`,
-            `<p>Engagement: ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
-            `<p>Project: ${project === undefined ? showValue("") : link(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
+            archiveNotice(snap, item, { family: "items" }),
+            archiveControl("items", item.id, item.archived === true),
           ].join("\n"),
         },
       ],
-    );
+    });
   }
 
   return {

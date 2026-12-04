@@ -425,7 +425,9 @@ describe("workspace integration: linked overview and restart", () => {
       // stays linked from the engagement's own work-item list.
       const closedBlockerPage = await send(base, { path: `/items/${ids.items[2]}` });
       assert.equal(closedBlockerPage.status, 200);
-      assert.ok(closedBlockerPage.body.includes("closed"));
+      // The closed state is shown with the shared semantic badge and its
+      // human wording, not the raw stored token.
+      assert.ok(closedBlockerPage.body.includes('<span class="badge badge-success" data-tone="success">Closed</span>'));
 
       const editMeeting = parseForm((await send(base, { path: `/meetings/${alphaEngagementMeeting}/edit` })).body);
       assert.equal(editMeeting.controls.get("date"), "2026-01-15");
@@ -612,8 +614,10 @@ describe("workspace integration: linked overview and restart", () => {
       assert.ok(!current.includes(`href="/tasks/${ids.tasks[3]}"`)); // done from the start
       assert.ok(!current.includes("Beta done task"));
       // The task status and priority are shown as text badges beside the title.
-      assert.match(current, /<a href="\/tasks\/[^"]+">[^<]*<\/a> <span class="badge">open<\/span> <span class="badge">high<\/span>/);
-      assert.match(current, /<span class="badge">in_progress<\/span>/);
+      // A task row shows the shared semantic status badge and the human
+      // priority wording, both from the row's structured fields.
+      assert.match(current, /<a href="\/tasks\/[^"]+">[^<]*<\/a> <span class="badge badge-info" data-tone="info">Open<\/span> High/);
+      assert.match(current, /<span class="badge badge-info" data-tone="info">In progress<\/span>/);
       assert.ok(current.includes(escapeHtml("Alpha engagement task")));
       assert.ok(current.includes(escapeHtml("Alpha project task")));
 
@@ -625,7 +629,7 @@ describe("workspace integration: linked overview and restart", () => {
       const betaBlocker = ids.items[9];
       assert.match(blockers, new RegExp(`href="/items/${betaBlocker}"`));
       // There is exactly one blocker card, and it links its record once.
-      assert.equal(blockers.split('class="card"').length - 1, 1);
+      assert.equal(blockers.split('class="row"').length - 1, 1);
       assert.equal(blockers.split(`href="/items/${betaBlocker}"`).length - 1, 1);
       const questions = sectionOf(overview.body, "Open questions");
       assert.match(questions, new RegExp(`href="/items/${ids.items[1]}"`));
@@ -639,13 +643,14 @@ describe("workspace integration: linked overview and restart", () => {
         [...decisions.matchAll(/href="\/items\/([^"/]+)"/g)].map((match) => match[1]),
         [ids.items[0], ids.items[6], ids.items[7]],
       );
-      // A decision's kind and state are text badges in its card.
-      assert.match(decisions, /<span class="badge">decision<\/span> <span class="badge">closed<\/span>/);
-      assert.match(decisions, /<span class="badge">decision<\/span> <span class="badge">open<\/span>/);
+      // A decision's kind is plain stored vocabulary and its state carries the
+      // shared semantic badge, both read from the row's structured fields.
+      assert.match(decisions, /Decision <span class="badge badge-success" data-tone="success">Closed<\/span>/);
+      assert.match(decisions, /Decision <span class="badge badge-info" data-tone="info">Open<\/span>/);
       // The closed decision is reachable and shows its closed state.
       const closedDecisionPage = await send(base, { path: `/items/${ids.items[6]}` });
       assert.equal(closedDecisionPage.status, 200);
-      assert.match(closedDecisionPage.body, /<dd><span class="badge">closed<\/span><\/dd>/);
+      assert.match(closedDecisionPage.body, /<dd><span class="badge badge-success" data-tone="success">Closed<\/span><\/dd>/);
 
       // Next steps: three identifiable groups, each with its own heading and
       // list, containing only this client's open items of that kind.
@@ -701,7 +706,14 @@ describe("workspace integration: linked overview and restart", () => {
         const occurrences = clientHistory.split(`href="/meetings/${meeting}"`).length - 1;
         assert.equal(occurrences, 1);
       }
-      assert.ok(clientHistory.includes(escapeHtml("2026-01-20 — Alpha kickoff (edited)")));
+      // A history row renders its stored date semantically and its title as
+      // the meeting's own link.
+      assert.ok(
+        clientHistory.includes(
+          `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${alphaEngagementMeeting}">Alpha kickoff (edited)</a>`,
+        ),
+        "the edited meeting's row shows its readable date and title",
+      );
       // Dates: 2026-03-02 (alpha project), 2026-02-01 (two ties), 2026-01-20
       // (the edited alpha engagement meeting). Ties order by id descending.
       const clientOrder = [alphaProjectMeeting, alphaTieNew, alphaTieOld, alphaEngagementMeeting]
@@ -774,10 +786,10 @@ describe("workspace integration: linked overview and restart", () => {
       // Every listed record links somewhere reachable.
       const closedBlocker = await send(base, { path: `/items/${ids.items[2]}` });
       assert.equal(closedBlocker.status, 200);
-      assert.match(closedBlocker.body, /<dd><span class="badge">closed<\/span><\/dd>/);
+      assert.match(closedBlocker.body, /<dd><span class="badge badge-success" data-tone="success">Closed<\/span><\/dd>/);
       const closedDecisionAfterBlockers = await send(base, { path: `/items/${ids.items[6]}` });
       assert.equal(closedDecisionAfterBlockers.status, 200);
-      assert.match(closedDecisionAfterBlockers.body, /<dd><span class="badge">closed<\/span><\/dd>/);
+      assert.match(closedDecisionAfterBlockers.body, /<dd><span class="badge badge-success" data-tone="success">Closed<\/span><\/dd>/);
 
       // -- A task completed after the overviews were read. -------------------
       // Completing a task is a state change the overview's current-task list
@@ -797,7 +809,9 @@ describe("workspace integration: linked overview and restart", () => {
       );
       const completedTaskPage = await send(base, { path: `/tasks/${ids.tasks[2]}` });
       assert.equal(completedTaskPage.status, 200);
-      assert.ok(completedTaskPage.body.includes("done"));
+      // The completed task's page shows its done status with the shared
+      // success tone and human wording.
+      assert.ok(completedTaskPage.body.includes('<span class="badge badge-success" data-tone="success">Done</span>'));
       const alphaAfter = await send(base, { path: `/engagements/${alpha}` });
       assert.match(alphaAfter.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
 
@@ -929,13 +943,22 @@ describe("workspace integration: linked overview and restart", () => {
       assert.equal(overview.status, 200);
       // The edited meeting values survived and appear in the client-wide and
       // the engagement histories.
-      assert.ok(overview.body.includes(escapeHtml("2026-01-20 — Alpha kickoff (edited)")));
+      assert.ok(
+        overview.body.includes(
+          `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${ids.meetings[0]}">Alpha kickoff (edited)</a>`,
+        ),
+        "the client history keeps the edited meeting's date and title",
+      );
       // The engagement page keeps the edited meeting in its history, and the
       // completed task in its own task list, the closed blocker and the closed
       // project decision in its work-item lists: closed and completed work
       // stays reachable after the restart.
       const engagementPage = await send(app.url, { path: `/engagements/${ids.engagements[0]}` });
-      assert.ok(sectionOf(engagementPage.body, "Meeting history").includes(escapeHtml("2026-01-20 — Alpha kickoff (edited)")));
+      assert.ok(
+        sectionOf(engagementPage.body, "Meeting history").includes(
+          `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${ids.meetings[0]}">Alpha kickoff (edited)</a>`,
+        ),
+      );
       assert.match(engagementPage.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
       assert.match(engagementPage.body, new RegExp(`href="/items/${ids.items[2]}"`));
       assert.match(engagementPage.body, new RegExp(`href="/items/${ids.items[6]}"`));
@@ -952,11 +975,11 @@ describe("workspace integration: linked overview and restart", () => {
       // The state changes (a closed decision, a closed blocker, a completed
       // task) survived.
       const closedDecisionPage = await send(app.url, { path: `/items/${ids.items[6]}` });
-      assert.match(closedDecisionPage.body, /closed/);
+      assert.match(closedDecisionPage.body, /data-tone="success">Closed<\/span>/);
       const closedBlocker = await send(app.url, { path: `/items/${ids.items[2]}` });
-      assert.ok(closedBlocker.body.includes("closed"));
+      assert.ok(closedBlocker.body.includes('data-tone="success">Closed</span>'));
       const completedTask = await send(app.url, { path: `/tasks/${ids.tasks[2]}` });
-      assert.ok(completedTask.body.includes("done"));
+      assert.ok(completedTask.body.includes('data-tone="success">Done</span>'));
 
       // Counts after the restart: Alpha has 1 open, 1 in progress and 1 done
       // task, counted once each in their engagement's scope (the project task
@@ -994,7 +1017,7 @@ describe("workspace integration: linked overview and restart", () => {
         [...restartedDecisions.matchAll(/href="\/items\/([^"/]+)"/g)].map((match) => match[1]),
         [ids.items[0], ids.items[6], ids.items[7]],
       );
-      assert.match(restartedDecisions, /<span class="badge">decision<\/span> <span class="badge">closed<\/span>/);
+      assert.match(restartedDecisions, /Decision <span class="badge badge-success" data-tone="success">Closed<\/span>/);
       // The completed and closed work is still reachable in the record lists.
       const restartedAlpha = await send(app.url, { path: `/engagements/${ids.engagements[0]}` });
       assert.match(restartedAlpha.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
