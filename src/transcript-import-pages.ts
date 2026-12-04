@@ -36,6 +36,8 @@ import {
   renderPage,
   type FieldError,
   type FieldSpec,
+  type FormGroup,
+  type FormPresentation,
   type Page,
 } from "./html.ts";
 import { engagementImportHref, meetingImportHref, projectImportHref } from "./meeting-pages.ts";
@@ -200,14 +202,52 @@ const SOURCE_FIELDS: readonly FieldSpec[] = [
 const CREATE_FIELDS: readonly FieldSpec[] = [
   { name: "title", label: "Title", required: true },
   { name: "date", label: "Date", type: "date", required: true },
-  { name: "notes", label: "Notes", type: "textarea" },
+  { name: "notes", label: "Notes", type: "textarea", optional: true },
 ];
+
+/** The guidance on the source group, shown once below its legend. */
+const SOURCE_GUIDANCE = "Paste text or choose one file.";
+
+/** The one source group both import modes show: the two alternatives in order. */
+const SOURCE_GROUP: FormGroup = {
+  legend: "Transcript source",
+  fields: [PASTE_CONTROL, FILE_CONTROL],
+  guidance: SOURCE_GUIDANCE,
+};
+
+/**
+ * The create presentation: the meeting metadata first, then the source. It is
+ * defined once here, so the engagement and project GET forms and every refused
+ * create submission are drawn from the same definition.
+ */
+const CREATE_PRESENTATION: FormPresentation = Object.freeze({
+  groups: [
+    { legend: "Meeting details", fields: ["title", "date", "notes", "projectId"] },
+    SOURCE_GROUP,
+  ],
+  submitLabel: "Import transcript",
+});
+
+/**
+ * The attachment presentation: the meeting's own metadata is kept, so its only
+ * group is the source. It is the same value on the GET and on a correction.
+ */
+const ATTACH_PRESENTATION: FormPresentation = Object.freeze({
+  groups: [SOURCE_GROUP],
+  submitLabel: "Attach transcript",
+});
 
 /** The controls of the create forms: the metadata, the project select and the source. */
 function createFields(projects: readonly Project[], snapshot: Snapshot): readonly FieldSpec[] {
   return [
     ...CREATE_FIELDS,
-    { name: "projectId", label: "Project (inside this engagement)", type: "select", options: projectOptions(projects, snapshot) },
+    {
+      name: "projectId",
+      label: "Project (inside this engagement)",
+      type: "select",
+      options: projectOptions(projects, snapshot),
+      optional: true,
+    },
     ...SOURCE_FIELDS,
   ];
 }
@@ -275,7 +315,7 @@ function formPageBody(
   action: string,
   fields: readonly FieldSpec[],
   values: Readonly<Record<string, string>>,
-  submitLabel: string,
+  presentation: FormPresentation,
   notice: string,
   errors: readonly FieldError[] = [],
   summary?: string,
@@ -292,7 +332,7 @@ function formPageBody(
       values,
       errors,
       ...(summary === undefined ? {} : { summary }),
-      submitLabel,
+      presentation,
       enctype: MULTIPART_FORM_ENCTYPE,
     }),
     extraBelow,
@@ -529,19 +569,51 @@ function formFailure(
   error: unknown,
   values: Readonly<Record<string, string>>,
   fields: readonly FieldSpec[],
+  presentation: FormPresentation,
   action: string,
   notice: string,
+  scope: ImportScope,
 ): FormError | null {
   if (!(error instanceof ValidationError) && !(error instanceof MissingRecordError)) return null;
   const filled: Record<string, string> = {};
   for (const field of fields) {
     if (!field.hidden && Object.hasOwn(values, field.name)) filled[field.name] = values[field.name];
   }
-  const errors = fieldErrorsFor(error.message, filled, fields);
+  const errors = fieldErrorsFor(error.message, filled, fields).map((fieldError) =>
+    withDisplayText(fieldError, filled, scope),
+  );
   const shownNotice = notice === "" ? importGuidance() : `${notice}\n${importGuidance()}`;
   return new FormError(error.message, filled, errors, fields, action)
     .withNotice(shownNotice)
-    .withEnctype(MULTIPART_FORM_ENCTYPE);
+    .withEnctype(MULTIPART_FORM_ENCTYPE)
+    .withPresentation(presentation);
+}
+
+/**
+ * The wording a transcript import field problem is shown with, when — and only
+ * when — the whole refusal is one this page's own fields explain. The raw
+ * `message` is kept untouched on the returned error, so summary deduplication,
+ * programmatic callers and the shared wording fallback all still read the
+ * validator's own reason; `display` adds the page's own sentence.
+ */
+function withDisplayText(
+  error: FieldError,
+  values: Readonly<Record<string, string>>,
+  scope: ImportScope,
+): FieldError {
+  if (error.field === "title" && error.message === "transcript target.create.title must be a nonblank string") {
+    return { ...error, display: "Title is required" };
+  }
+  if (error.field === "projectId" && scope.kind !== "meeting") {
+    const supplied = values.projectId ?? "";
+    const refused =
+      `Submitted projectId ${JSON.stringify(supplied)} ` +
+      `is not a project of engagement ${JSON.stringify(scope.engagement.id)}`;
+    if (supplied !== "" && error.message === refused) {
+      return { ...error, display: "Choose a project in this engagement" };
+    }
+  }
+  return error;
 }
 
 /**
@@ -594,12 +666,25 @@ export function transcriptImportRoutes(store: Store): TranscriptImportRoutes {
    * submission's input (a persistence failure, a programming error) is reported
    * unchanged, never as a form.
    */
+  /** The presentation the URL scope's form is drawn with; one per mode. */
+  function presentationFor(scope: ImportScope): FormPresentation {
+    return scope.kind === "meeting" ? ATTACH_PRESENTATION : CREATE_PRESENTATION;
+  }
+
   function refuse(error: unknown, scope: ImportScope, request: TranscriptImportRequest): FormError {
     const snap = snapshot();
     const fields = fieldsForScope(scope, snap);
     const values = { ...createValues(scope.project), ...submittedControls(request.form, request.file) };
     const shown = fieldsWithValues(fields, values);
-    const failure = formFailure(error, values, shown, importAction(scope), scopeNotice(snap, scope, shown));
+    const failure = formFailure(
+      error,
+      values,
+      shown,
+      presentationFor(scope),
+      importAction(scope),
+      scopeNotice(snap, scope, shown),
+      scope,
+    );
     if (failure === null) throw error;
     return failure;
   }
@@ -613,8 +698,8 @@ export function transcriptImportRoutes(store: Store): TranscriptImportRoutes {
     return renderPage(
       "Import transcript",
       [
-        `<nav>${link("/", "Home")}${link(cancelHref(scope), "Cancel")}</nav>`,
-        formPageBody(importAction(scope), shown, values, "Import transcript", notice),
+        `<p>${link("/", "Home")} · ${link(cancelHref(scope), "Cancel")}</p>`,
+        formPageBody(importAction(scope), shown, values, CREATE_PRESENTATION, notice),
       ].join("\n"),
     );
   }
@@ -627,12 +712,12 @@ export function transcriptImportRoutes(store: Store): TranscriptImportRoutes {
     return renderPage(
       "Import transcript",
       [
-        `<nav>${link("/", "Home")}${link(cancelHref(scope), "Cancel")}</nav>`,
+        `<p>${link("/", "Home")} · ${link(cancelHref(scope), "Cancel")}</p>`,
         formPageBody(
           importAction(scope),
           shown,
           values,
-          "Attach transcript",
+          ATTACH_PRESENTATION,
           notice,
           [],
           undefined,
