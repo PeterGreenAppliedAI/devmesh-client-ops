@@ -919,7 +919,7 @@ describe("workspace integration: linked overview and restart", () => {
       // the current records it names.
       const homeActivity = sectionOf(home.body, "Recent activity");
       assert.match(homeActivity, new RegExp(`href="/engagements/${alpha}"`));
-      assert.match(homeActivity, /<span class="action">(create|edit|archive|restore)<\/span>/);
+      assert.match(homeActivity, /<span class="action">(Created|Edited|Archived|Restored)<\/span>/);
       // Empty sections explain and link to /clients; none is empty here, so
       // the dashboard offers the client list from its own navigation instead.
       assert.ok(home.body.includes('href="/clients"'));

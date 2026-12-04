@@ -768,8 +768,17 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     // The actionable in-progress column shares the info pair with its heading.
     assert.match(BOARD_STYLE, /\.column-in_progress\{border-top:var\(--space-1\) solid var\(--info-line\)\}/);
     assert.match(BOARD_STYLE, /\.column-done h2\{color:var\(--success-text\)\}/);
-    assert.match(BOARD_STYLE, /\.column-waiting \.badge\{[^}]*var\(--warning-bg\)/);
-    assert.match(BOARD_STYLE, /\.column-done \.badge\{[^}]*var\(--success-bg\)/);
+    // No column rule recolours every badge inside it: each status badge takes
+    // its own shared tone pair, so a waiting task's Overdue badge stays danger.
+    const waitingBadge = rule(UI_STYLE, ".badge-warning");
+    assert.equal(declaration(waitingBadge, "background"), "var(--warning-bg)");
+    assert.equal(declaration(waitingBadge, "color"), "var(--warning-text)");
+    assert.equal(declaration(waitingBadge, "border-color"), "var(--warning-line)");
+    const doneBadge = rule(UI_STYLE, ".badge-success");
+    assert.equal(declaration(doneBadge, "background"), "var(--success-bg)");
+    assert.equal(declaration(doneBadge, "color"), "var(--success-text)");
+    assert.equal(declaration(doneBadge, "border-color"), "var(--success-line)");
+    assert.doesNotMatch(BOARD_STYLE, /\.column-(open|in_progress|waiting|done) \.badge\{/, "no column-wide badge rule");
     // Long names wrap and grid children shrink.
     assert.match(BOARD_STYLE, /\.board-column\{[^}]*overflow-wrap:anywhere/);
     assert.match(BOARD_STYLE, /\.board-card \.card-fields dd\{[^}]*min-width:0/);

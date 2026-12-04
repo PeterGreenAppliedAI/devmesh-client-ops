@@ -127,6 +127,30 @@ function send(base: string, options: RequestOptions = {}): Promise<Reply> {
   });
 }
 
+/** Install one fixed system clock for a test, restoring it afterwards. */
+function withSystemClock(read: () => Date): () => void {
+  const Real = Date;
+  class FixedDate extends Real {
+    constructor(...args: unknown[]) {
+      if (args.length === 0) super(read().getTime());
+      else super(...(args as [number]));
+    }
+
+    static override now(): number {
+      return read().getTime();
+    }
+  }
+  globalThis.Date = FixedDate as unknown as DateConstructor;
+  return () => {
+    globalThis.Date = Real;
+  };
+}
+
+/** A clock pinned at midday on 2026-07-01, so 2026-06-30 is literally yesterday. */
+function fixedClock(): () => Date {
+  return () => new Date(2026, 6, 1, 12, 0, 0);
+}
+
 /** Follow one redirect from the reply, returning the target's path. */
 function redirectTarget(reply: Reply): string {
   assert.equal(reply.status, 303);
@@ -253,10 +277,10 @@ describe("board paths", () => {
     // Each column shows its text label plus its class, so status is readable
     // without relying on colour alone.
     for (const [heading, className, empty] of [
-      ["Actionable: open", "column-open", "No actionable tasks."],
-      ["Actionable: in progress", "column-in_progress", "No actionable tasks."],
-      ["Waiting: waiting", "column-waiting", "No waiting tasks."],
-      ["Completed: done", "column-done", "No completed tasks."],
+      ["Open", "column-open", "No actionable tasks."],
+      ["In progress", "column-in_progress", "No actionable tasks."],
+      ["Waiting", "column-waiting", "No waiting tasks."],
+      ["Done", "column-done", "No completed tasks."],
     ] as const) {
       assert.ok(page.html.includes(`<h2>${heading}</h2>`), heading);
       assert.ok(page.html.includes(`class="board-column ${className}"`), className);
@@ -275,6 +299,10 @@ describe("board paths", () => {
 
 describe("board pages over HTTP", () => {
   it("shows linked cards with their fields and every scope link", async () => {
+    // The board reads the local reference day itself, so the card's exact date
+    // and its Overdue expectation are pinned to one deterministic clock and the
+    // real clock is restored afterwards.
+    const restore = withSystemClock(fixedClock());
     const server = await running();
     try {
       const h = await hierarchy(server.store);
@@ -307,31 +335,35 @@ describe("board pages over HTTP", () => {
       assert.ok(!reply.body.includes("<script"));
 
       // Each task is in exactly one column, linked from its title.
-      assert.deepEqual(columnTaskIds(columnOf(reply.body, "Actionable: open")), [open.id]);
-      assert.deepEqual(columnTaskIds(columnOf(reply.body, "Actionable: in progress")), [inProgress.id]);
-      assert.deepEqual(columnTaskIds(columnOf(reply.body, "Waiting: waiting")), [waiting.id]);
-      assert.deepEqual(columnTaskIds(columnOf(reply.body, "Completed: done")), [done.id]);
+      assert.deepEqual(columnTaskIds(columnOf(reply.body, "Open")), [open.id]);
+      assert.deepEqual(columnTaskIds(columnOf(reply.body, "In progress")), [inProgress.id]);
+      assert.deepEqual(columnTaskIds(columnOf(reply.body, "Waiting")), [waiting.id]);
+      assert.deepEqual(columnTaskIds(columnOf(reply.body, "Done")), [done.id]);
 
       // The open card shows title, status, priority, owner, due date and the
       // actual client, engagement and no project, all escaped.
-      const openColumn = columnOf(reply.body, "Actionable: open");
+      const openColumn = columnOf(reply.body, "Open");
       assert.ok(openColumn.includes(escapeHtml("Open <task>")));
       assert.ok(!openColumn.includes("<task>"));
-      assert.match(openColumn, /<span class="badge">open<\/span>/);
-      assert.match(openColumn, /<span class="badge">high<\/span>/);
+      assert.match(openColumn, /<dt>Status<\/dt><dd><span class="badge badge-info" data-tone="info">Open<\/span><\/dd>/);
+      assert.match(openColumn, /<dt>Priority<\/dt><dd>High<\/dd>/);
       assert.match(openColumn, /<dt>Owner<\/dt><dd>Ada<\/dd>/);
-      assert.match(openColumn, /<dt>Due date<\/dt><dd>2026-06-30<\/dd>/);
+      assert.match(
+        openColumn,
+        /<dt>Due date<\/dt><dd><time datetime="2026-06-30">Tue 30 Jun 2026<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/dd>/,
+      );
       assert.match(openColumn, new RegExp(`<dt>Client</dt><dd><a href="/clients/${h.client.id}">Acme &lt;client&gt;</a></dd>`));
       assert.match(openColumn, new RegExp(`<dt>Engagement</dt><dd><a href="/engagements/${h.engagement.id}">Delivery</a></dd>`));
       assert.match(openColumn, /<dt>Project<\/dt><dd><em>\(no project\)<\/em><\/dd>/);
       // The waiting task shows an explicit blank owner.
-      assert.match(columnOf(reply.body, "Waiting: waiting"), /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
+      assert.match(columnOf(reply.body, "Waiting"), /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
       // The project task names its actual project.
-      assert.match(columnOf(reply.body, "Completed: done"), new RegExp(`href="/projects/${h.project.id}">Project &lt;one&gt;</a>`));
+      assert.match(columnOf(reply.body, "Done"), new RegExp(`href="/projects/${h.project.id}">Project &lt;one&gt;</a>`));
 
       // The move forms post to each task's own endpoint with the validated scope
       // and current identity as assertions.
-      const moveForm = /<form class="move-form" method="post" action="\/tasks\/[^"]+\/move">([\s\S]*?)<button/.exec(openColumn);
+      const moveForm =
+        /<form class="move-form" method="post" aria-labelledby="[^"]+" action="\/tasks\/[^"]+\/move">([\s\S]*?)<button/.exec(openColumn);
       assert.ok(moveForm !== null);
       const form = parseForm(openColumn);
       assert.equal(form.action, `/tasks/${open.id}/move`);
@@ -347,7 +379,7 @@ describe("board pages over HTTP", () => {
       assert.match(openColumn, /<button type="submit">Move<\/button>/);
       assert.match(
         openColumn,
-        /<select id="field-status-[^"]+" name="status"><option value="open" selected>Actionable \(open\)<\/option>/,
+        /<select id="field-status-[^"]+" name="status"><option value="open" selected>Open<\/option>/,
       );
       for (const value of ["in_progress", "waiting", "done"]) {
         assert.match(openColumn, new RegExp(`<option value="${value}">`), value);
@@ -360,6 +392,7 @@ describe("board pages over HTTP", () => {
       assert.match(reply.body, /<a href="\/clients\/[^"]+\/kanban">Other<\/a>/);
     } finally {
       await server.close();
+      restore();
     }
   });
 
@@ -437,7 +470,7 @@ describe("board pages over HTTP", () => {
         status: "open",
       });
       const board = await send(server.origin, { path: "/kanban" });
-      const form = parseForm(columnOf(board.body, "Actionable: open"));
+      const form = parseForm(columnOf(board.body, "Open"));
       // The rendered control is a native select on the card's own status.
       assert.equal(form.controls.get("status"), "open");
       // Submit it unchanged: a movement to the status the card already holds
@@ -466,9 +499,9 @@ describe("board pages over HTTP", () => {
       assert.ok(moved !== undefined);
       assert.equal(moved.status, "waiting");
       const after = await send(server.origin, { path: "/kanban" });
-      assert.deepEqual(columnTaskIds(columnOf(after.body, "Waiting: waiting")), [task.id]);
+      assert.deepEqual(columnTaskIds(columnOf(after.body, "Waiting")), [task.id]);
       // The waiting card's rendered select shows the new status selected.
-      assert.match(columnOf(after.body, "Waiting: waiting"), /<option value="waiting" selected>/);
+      assert.match(columnOf(after.body, "Waiting"), /<option value="waiting" selected>/);
     } finally {
       await server.close();
     }
@@ -485,7 +518,7 @@ describe("board pages over HTTP", () => {
         status: "open",
       });
       const board = await send(server.origin, { path: "/kanban" });
-      const form = parseForm(columnOf(board.body, "Actionable: open"));
+      const form = parseForm(columnOf(board.body, "Open"));
       // The rendered form shows the card's own status; the movement submits a
       // different one through the status select a browser would submit.
       assert.equal(form.controls.get("status"), "open");
@@ -505,8 +538,8 @@ describe("board pages over HTTP", () => {
       assert.equal(stored.owner, "");
       // The in-progress column now holds the task.
       const after = await send(server.origin, { path: "/kanban" });
-      assert.deepEqual(columnTaskIds(columnOf(after.body, "Actionable: in progress")), [task.id]);
-      assert.deepEqual(columnTaskIds(columnOf(after.body, "Actionable: open")), []);
+      assert.deepEqual(columnTaskIds(columnOf(after.body, "In progress")), [task.id]);
+      assert.deepEqual(columnTaskIds(columnOf(after.body, "Open")), []);
     } finally {
       await server.close();
     }
@@ -523,7 +556,7 @@ describe("board pages over HTTP", () => {
         title: "Project task",
       });
       const board = await send(server.origin, { path: `/projects/${h.project.id}/kanban` });
-      const form = parseForm(columnOf(board.body, "Actionable: open"));
+      const form = parseForm(columnOf(board.body, "Open"));
       assert.equal(form.controls.get("scopeKind"), "project");
       assert.equal(form.controls.get("scopeId"), h.project.id);
       assert.equal(form.controls.get("status"), "open");
@@ -536,7 +569,7 @@ describe("board pages over HTTP", () => {
       assert.equal(reply.status, 303);
       assert.equal(redirectTarget(reply), `/projects/${h.project.id}/kanban`);
       const after = await send(server.origin, { path: redirectTarget(reply) });
-      assert.deepEqual(columnTaskIds(columnOf(after.body, "Completed: done")), [task.id]);
+      assert.deepEqual(columnTaskIds(columnOf(after.body, "Done")), [task.id]);
     } finally {
       await server.close();
     }
@@ -583,7 +616,7 @@ describe("board pages over HTTP", () => {
         status: "waiting",
       })).id;
       const board = await send(first.origin, { path: "/kanban" });
-      assert.deepEqual(columnTaskIds(columnOf(board.body, "Waiting: waiting")), [taskId]);
+      assert.deepEqual(columnTaskIds(columnOf(board.body, "Waiting")), [taskId]);
     } finally {
       await first.close();
     }
@@ -591,7 +624,7 @@ describe("board pages over HTTP", () => {
     try {
       const board = await send(second.origin, { path: "/kanban" });
       assert.equal(board.status, 200);
-      assert.deepEqual(columnTaskIds(columnOf(board.body, "Waiting: waiting")), [taskId]);
+      assert.deepEqual(columnTaskIds(columnOf(board.body, "Waiting")), [taskId]);
     } finally {
       await second.close();
     }
@@ -703,7 +736,7 @@ describe("board movement refusals", () => {
       });
       // The rendered card form carries assertions; dropping some or all keeps
       // them optional in the submission, as the interface says they are.
-      const rendered = parseForm(columnOf((await send(server.origin, { path: "/kanban" })).body, "Actionable: open"));
+      const rendered = parseForm(columnOf((await send(server.origin, { path: "/kanban" })).body, "Open"));
       const submissions: Record<string, string>[] = [
         { status: "paused", scopeKind: "all", scopeId: "" },
         { status: "paused", scopeKind: "all", scopeId: "", id: task.id },
@@ -1007,7 +1040,7 @@ describe("board archives", () => {
       assert.equal(stored.archived, true, "the move keeps the flag");
       // The redirected board still hides the archived task.
       const board = await send(server.origin, { path: "/kanban" });
-      assert.deepEqual(columnTaskIds(columnOf(board.body, "Completed: done")), []);
+      assert.deepEqual(columnTaskIds(columnOf(board.body, "Done")), []);
     } finally {
       await server.close();
     }
