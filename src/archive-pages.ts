@@ -482,11 +482,6 @@ function reasonText(reason: string): string {
   return `archived through ${label} ${rest.join(":")}`;
 }
 
-/** The stored name of an ancestor, falling back to its id when a record has none. */
-function ancestorName(ancestor: ArchiveRecord): string {
-  return (ancestor as { readonly name?: string }).name ?? ancestor.id;
-}
-
 /** The archived ancestor's family by hierarchy position: client, engagement, project. */
 const ANCESTOR_FAMILIES: readonly ArchiveFamily[] = ["clients", "engagements", "projects"];
 
@@ -600,17 +595,17 @@ export function archivedGroups(snapshot: Snapshot): readonly {
     // names and links the first archived ancestor of its own stored ancestry in
     // client–engagement–project order, then gives its restoration guidance and
     // the same complete, ordered ancestry chain every direct row uses. The
-    // explanation is plain markup beside the badge, never a badge itself.
-    const ancestors = ancestorsOf(snapshot, record);
-    const flagged = ancestors.findIndex((ancestor) => hasArchivedFlag(ancestor));
-    const first = flagged === -1 ? undefined : ancestors[flagged];
+    // explanation is plain markup beside the badge, never a badge itself, and it
+    // reuses the first restoration target's own href and label instead of
+    // repeating the ancestor walk. The chain stays a separate call.
     const chain = ancestryChain(snapshot, record);
     const restorationTargets = ownFlag ? [] : archivedAncestorLinks(snapshot, record);
+    const first = restorationTargets[0];
     const explanation = ownFlag
       ? "This record carries its own archive flag."
       : first === undefined
         ? ""
-        : `It is hidden through an archived ancestor: ${link(detailPath(ANCESTOR_FAMILIES[flagged], first.id), ancestorName(first))}.`;
+        : `It is hidden through an archived ancestor: ${link(first.href, first.label)}.`;
     const restoration = restorationGuidance(restorationTargets);
     const trailing = [explanation, restoration, chain].filter((part) => part !== "").join(" · ");
     const entry: ListEntry = {
