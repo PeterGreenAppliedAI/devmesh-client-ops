@@ -371,12 +371,13 @@ function moveForm(
     })
     .join("");
   // The form keeps the protected `class`, `method` and `action` in that exact
-  // order with no other attribute before the closing bracket, so the protected
-  // matcher in test/app-frame.test.ts reads it unchanged. The form names itself
-  // through its own task-specific label: the label names the task and its
-  // control, so a reader of the form and of the select hears one name. The
-  // label and select ids are unique per task.
-  return `<form class="move-form" method="post" action="${escapeHtml(`/tasks/${encodeURIComponent(task.id)}/move`)}">${
+  // order, then names itself with `aria-labelledby` pointing at its own
+  // task-specific label; the owner exception recorded in ARCHITECTURE.md let
+  // the protected matcher in test/app-frame.test.ts accept that one added
+  // attribute while keeping its submission and recovery checks. The label names
+  // the task and its control, so a reader of the form and of the select hears
+  // one name. The label and select ids are unique per task.
+  return `<form class="move-form" method="post" action="${escapeHtml(`/tasks/${encodeURIComponent(task.id)}/move`)}" aria-labelledby="${labelId}">${
     hidden("scopeKind", scope.kind) +
     hidden("scopeId", scope.kind === "all" ? "" : scope.id) +
     hidden("id", task.id) +

@@ -331,7 +331,7 @@ describe("board pages over HTTP", () => {
 
       // The move forms post to each task's own endpoint with the validated scope
       // and current identity as assertions.
-      const moveForm = /<form class="move-form"[^>]*action="\/tasks\/[^"]+\/move">/.exec(openColumn);
+      const moveForm = /<form class="move-form"[^>]*action="\/tasks\/[^"]+\/move"/.exec(openColumn);
       assert.ok(moveForm !== null);
       const form = parseForm(openColumn);
       assert.equal(form.action, `/tasks/${open.id}/move`);

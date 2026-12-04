@@ -583,27 +583,31 @@ describe("attention surfaces: the boards", () => {
     try {
       const reply = await send(app.origin, { path: `/projects/${f.project}/kanban` });
       const body = mainOf(reply.body);
-      const forms = [...body.matchAll(/<form class="move-form"[^>]*action="([^"]*)">[\s\S]*?<\/form>/g)];
+      const forms = [...body.matchAll(/<form class="move-form"[^>]*action="([^"]*)"[^>]*>[\s\S]*?<\/form>/g)];
       assert.equal(forms.length, 1, "one form for the project board's one row");
       const rendered = forms.find((match) => unescapeHtml(match[1]) === `/tasks/${f.overdue}/move`);
       assert.ok(rendered !== undefined, "the row's form posts to its own move endpoint");
       const html = rendered[0];
-      // The row's form names itself through its own task-specific label, and
-      // that label is the one the native select is labelled by, so each row has
-      // its own named control. The form's opening tag keeps the protected
-      // `class`/`method`/`action` order that the protected matcher in
-      // test/app-frame.test.ts reads, and that file is unchanged.
-      assert.match(html, new RegExp(`<form class="move-form" method="post" action="/tasks/${f.overdue}/move">`));
+      // The form's opening tag keeps the protected `class`/`method`/`action`
+      // order and carries the owner-approved `aria-labelledby` that names the
+      // form by its own task-specific label.
+      assert.match(html, new RegExp(`<form class="move-form" method="post" action="/tasks/${f.overdue}/move" aria-labelledby="move-label-${f.overdue}">`));
       assert.match(
         html,
         new RegExp(
           `<label id="move-label-${f.overdue}" for="field-status-${f.overdue}">Move Blocked &quot;now&quot; &lt;open&gt; to<\\/label>`,
         ),
       );
-      // Every row's select is labelled by that row's own task-specific label,
-      // so each row is individually named and the ids are unique per task; the
-      // form's protected opening tag keeps its exact protected shape.
-      assert.equal(/aria-labelledby=/.test(html), false, "the protected opening tag is unchanged");
+      // Every row's select is labelled by that row's own task-specific label
+      // and its form is named by the very same label, so the reference resolves
+      // to that task's label element and the ids are unique per task.
+      const labelledBy = /<form[^>]*\saria-labelledby="([^"]*)"/.exec(html)?.[1] ?? "";
+      assert.equal(labelledBy, `move-label-${f.overdue}`, "the form is named by its own task label");
+      const labels = [...html.matchAll(/<label id="([^"]*)"/g)].map((m) => m[1]);
+      assert.deepEqual(labels, [`move-label-${f.overdue}`], "the reference resolves to that task's one label");
+      assert.equal(labels.filter((id) => id === labelledBy).length, 1, "exactly one label carries the referenced id");
+      const labelText = new RegExp(`<label id="${labelledBy}"[^>]*>([^<]*)<\\/label>`).exec(html)?.[1] ?? "";
+      assert.equal(unescapeHtml(labelText), 'Move Blocked "now" <open> to', "the referenced label names this task");
       assert.match(html, new RegExp(`<select id="field-status-${f.overdue}" name="status">`));
       assert.match(html, /<option value="in_progress" selected>In progress<\/option>/);
       const options = [...html.matchAll(/<option value="([^"]*)"[^>]*>([^<]*)<\/option>/g)].map((m) => [m[1], unescapeHtml(m[2])]);
