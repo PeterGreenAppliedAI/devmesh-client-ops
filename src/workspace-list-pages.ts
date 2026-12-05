@@ -16,7 +16,7 @@
  * value is escaped and each raw id is encoded once as one URL segment.
  */
 import { createStartHref, type CreateStartFamily } from "./create-start-pages.ts";
-import { actionLink, escapeHtml, renderPage, type Page } from "./html.ts";
+import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import { localCalendarToday } from "./dashboard.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
@@ -104,15 +104,22 @@ function activeSort(family: WorkspaceListFamily, requested: string | undefined):
 }
 
 /** A column heading that is also a sort link, escaped, marked when active. */
-function sortableHeader(label: string, sort: SortLink, active: SortLink): string {
+function sortableHeader(label: string, sort: SortLink, active: SortLink, hook = "", role = ""): string {
   const arrow =
     sort.sort === active.sort ? (sort.ascending ? ' aria-sort="ascending"' : ' aria-sort="descending"') : "";
-  return `<th scope="col"${arrow}>${titleLink(`?sort=${sort.sort}`, label)}</th>`;
+  const cls = hook === "" ? "" : ` class="${hook}"`;
+  const roleAttr = role === "" ? "" : ` role="${role}"`;
+  return `<th scope="col"${roleAttr}${arrow}${cls}>${titleLink(`?sort=${sort.sort}`, label)}</th>`;
 }
 
-/** A plain, escaped column heading: one the family cannot order by. */
-function plainHeader(label: string): string {
-  return `<th scope="col">${escapeHtml(label)}</th>`;
+/**
+ * A plain, escaped column heading: one the family cannot order by. A `hook`
+ * names the column for the phone layout, where the Tasks table visually hides
+ * the Status and Owner headings but keeps them in the accessibility tree.
+ */
+function plainHeader(label: string, hook = ""): string {
+  const cls = hook === "" ? "" : ` class="${hook}"`;
+  return `<th scope="col"${cls}>${escapeHtml(label)}</th>`;
 }
 
 /**
@@ -151,7 +158,21 @@ function attention(task: { readonly status: string; readonly dueDate?: string },
   return "";
 }
 
-/** One task row: title, status badge, owner, date with attention, client. */
+/**
+ * A visible, `aria-hidden` phone label for one field: real HTML text that the
+ * phone layout shows above the value, and that assistive technology ignores
+ * because the column header already names the field at both widths.
+ */
+function phoneLabel(label: string): string {
+  return `<span class="phone-label" aria-hidden="true">${escapeHtml(label)}</span>`;
+}
+
+/**
+ * One task row: title, status badge, owner, date with attention, client. Each
+ * cell carries a layout hook and, for the three fields whose header cannot be
+ * read beside a stacked value, a phone label; every stored value stays in its
+ * own cell, in the desktop column order Title, Status, Owner, Due date, Client.
+ */
 function taskRow(
   task: Snapshot["tasks"][number],
   today: string,
@@ -160,12 +181,12 @@ function taskRow(
   const dueDate = task.dueDate ?? "";
   const dateCell = dueDate === "" ? unavailable("Not set") : `${time(dueDate)} ${attention(task, today)}`;
   return [
-    "<tr>",
-    `<td>${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</td>`,
-    `<td>${statusBadge(task.status)}</td>`,
-    `<td>${task.owner === "" ? unavailable("Not set") : escapeHtml(task.owner)}</td>`,
-    `<td>${dateCell}</td>`,
-    `<td>${clientCell(clientNames, task.clientId)}</td>`,
+    '<tr role="row">',
+    `<td role="cell" class="cell cell-title">${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</td>`,
+    `<td role="cell" class="cell cell-status">${statusBadge(task.status)}</td>`,
+    `<td role="cell" class="cell cell-owner">${phoneLabel("Owner")}${task.owner === "" ? unavailable("Not set") : escapeHtml(task.owner)}</td>`,
+    `<td role="cell" class="cell cell-due">${phoneLabel("Due date")}${dateCell}</td>`,
+    `<td role="cell" class="cell cell-client">${phoneLabel("Client")}${clientCell(clientNames, task.clientId)}</td>`,
     "</tr>",
   ].join("");
 }
@@ -217,10 +238,18 @@ function tableBody(
   active: SortLink,
 ): string {
   const spec = FAMILIES[family];
+  const phone = family === "tasks";
   const links = sortLinks(family);
   const linkFor = (key: WorkspaceSort): SortLink | undefined => links.find((one) => one.sort === key);
-  const headerFor = (label: string, sort: SortLink | undefined): string =>
-    sort === undefined ? plainHeader(label) : sortableHeader(label, sort, active);
+  const headerFor = (label: string, sort: SortLink | undefined, hook = ""): string =>
+    sort === undefined ? plainHeader(label, hook) : sortableHeader(label, sort, active, hook, phone ? "columnheader" : "");
+  // Only the Tasks table reflows to a phone grid, so only it needs the role
+  // attributes that survive the CSS display overrides; the other two families
+  // keep their untouched native table markup.
+  const header = phone
+    ? '<th scope="col" role="columnheader" class="col col-status visually-hidden">Status</th>'
+    : plainHeader("Status");
+  const roleOf = (name: string): string => (phone ? ` role="${name}"` : "");
   const clientNames = new Map<string, string>();
   for (const client of snapshot.clients) clientNames.set(client.id, client.name);
   const rows: string[] = [];
@@ -235,15 +264,15 @@ function tableBody(
   }
   return [
     `<div class="table-scroll" role="region" aria-label="${escapeHtml(spec.title)}" tabindex="0">`,
-    "<table>",
-    "<thead><tr>",
-    headerFor("Title", linkFor("title")),
-    plainHeader("Status"),
-    plainHeader("Owner"),
-    headerFor(spec.dateHeading, linkFor("date")),
-    headerFor("Client", linkFor("client")),
+    phone ? '<table class="tasks-table" role="table">' : "<table>",
+    `<thead${roleOf("rowgroup")}><tr${roleOf("row")}>`,
+    headerFor("Title", linkFor("title"), phone ? "col col-title" : ""),
+    header,
+    phone ? '<th scope="col" role="columnheader" class="col col-owner visually-hidden">Owner</th>' : plainHeader("Owner"),
+    headerFor(spec.dateHeading, linkFor("date"), phone ? "col col-due" : ""),
+    headerFor("Client", linkFor("client"), phone ? "col col-client" : ""),
     "</tr></thead>",
-    "<tbody>",
+    `<tbody${roleOf("rowgroup")}>`,
     ...rows,
     "</tbody>",
     "</table>",
@@ -273,7 +302,7 @@ export function renderWorkspaceListPage(
   const records = selectWorkspaceRecords(snapshot, family, requested);
   const addHref = createStartHref(spec.add);
   const body = [
-    `<p class="primary-action">${actionLink("action-primary ui-link", addHref, spec.addLabel)}</p>`,
+    secondaryAction(addHref, spec.addLabel, true),
     records.length === 0
       ? `<p>${escapeHtml(spec.empty)}</p>`
       : tableBody(family, records, today, snapshot, active),

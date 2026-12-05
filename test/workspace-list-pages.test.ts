@@ -253,18 +253,30 @@ function headersOf(main: string): { text: string; tag: string }[] {
 /** The body rows of the table, each as its list of cells. */
 function rowsOf(main: string): string[][] {
   const table = regionOf(main);
-  const body = /<tbody>([\s\S]*?)<\/tbody>/.exec(table);
+  const body = /<tbody[^>]*>([\s\S]*?)<\/tbody>/.exec(table);
   assert.ok(body !== null, "the table has a body");
-  const rows = [...body[1].matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map((m) =>
-    [...m[1].matchAll(/<td>([\s\S]*?)<\/td>/g)].map((cell) => cell[1]),
+  const rows = [...body[1].matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map((m) =>
+    [...m[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((cell) => cell[1]),
   );
   assert.ok(rows.length > 0, "the table has rows");
   return rows;
 }
 
-/** One row's five visible cells, tags stripped. */
+/** One cell's text without its hidden-at-desktop phone label. */
+function valueOf(cell: string): string {
+  return textOf(cell.replace(/<span class="phone-label" aria-hidden="true">[^<]*<\/span>/g, ""));
+}
+
+/** One row's five visible cells, tags stripped and phone labels removed. */
 function textsOf(row: string[]): string[] {
-  return row.map((cell) => textOf(cell));
+  return row.map((cell) => valueOf(cell));
+}
+
+/** The phone labels of one row, in cell order, as their visible words. */
+function labelsOf(row: string[]): string[] {
+  return [...row.join("").matchAll(/<span class="phone-label" aria-hidden="true">([^<]*)<\/span>/g)].map(
+    (m) => textOf(m[1]),
+  );
 }
 
 /** The detail ids a table links, in document order. */
@@ -327,10 +339,10 @@ describe("workspace lists: the empty production indices", () => {
         assert.deepEqual(headingsOf(reply.body), [index.title], `${index.path} has exactly one h1`);
         const after = afterTitle(mainOf(reply.body));
         assert.ok(
-          after.startsWith(`<p class="primary-action"><a href="${index.href}" class="action-primary ui-link">${index.add}</a></p>`),
-          `${index.path} puts the Add link immediately below the title: ${after.slice(0, 160)}`,
+          after.startsWith(`<p><a href="${index.href}" class="action-secondary ui-link">${index.add}</a></p>`),
+          `${index.path} puts the one secondary Add link immediately below the title: ${after.slice(0, 160)}`,
         );
-        assert.equal(after.match(/class="action-primary/g)?.length, 1, `${index.path} offers one primary action`);
+        assert.equal(after.match(/<a /g)?.length, 1, `${index.path} offers one Add action in main`);
         assert.ok(after.includes(index.empty), `${index.path} says ${index.empty}`);
         assert.ok(!/<table/.test(after), `${index.path} renders no empty table`);
         assert.ok(!/<script/i.test(reply.body), "the page carries no client script");
@@ -599,7 +611,7 @@ describe("workspace lists: ids and free text", () => {
     // The owner is stored text, never an enum: it is escaped verbatim.
     const tasks = renderWorkspaceListPage("tasks", snapshot, NOW);
     const owner = rowsOf(mainOf(tasks.html))[0][2];
-    assert.equal(textOf(owner), "<i>Sam</i>");
+    assert.equal(valueOf(owner), "<i>Sam</i>");
     assert.ok(owner.includes("&lt;i&gt;Sam&lt;/i&gt;"));
   });
 });
@@ -995,11 +1007,87 @@ describe("workspace lists: the scroll region", () => {
       const reply = await send(app.origin, { path: "/tasks" });
       const main = mainOf(reply.body);
       assert.equal(main.match(/role="region"/g)?.length, 1, "exactly one named region");
-      assert.equal(main.match(/<table>/g)?.length, 1, "exactly one semantic table");
+      assert.equal(main.match(/<table[ >]/g)?.length, 1, "exactly one semantic table");
       assert.match(main, /<div class="table-scroll" role="region" aria-label="Tasks" tabindex="0">/);
       assert.ok(reply.body.includes(".table-scroll{max-width:100%;overflow-x:auto"), "the region scrolls itself");
       assert.ok(reply.body.includes(".table-scroll:focus-visible"), "the region shows visible focus");
       assert.ok(!reply.body.includes("body{overflow-x"), "the page itself never scrolls sideways");
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The Tasks-specific phone reflow markup
+// ---------------------------------------------------------------------------
+
+describe("workspace lists: the phone reflow hooks", () => {
+  it("marks only the Tasks table for the phone grid and keeps every field in its own cell", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      // The acceptance's local day: 2028-03-01, so a 2028-02-29 due date is overdue.
+      app.ticks.set(new Date(2028, 2, 1, 12, 0, 0));
+      const a = await seedClient(app.store, "A");
+      const task = await app.store.createTask({
+        clientId: a.clientId,
+        engagementId: a.engagementId,
+        title: "Renew",
+        owner: "Sam",
+        dueDate: "2028-02-29",
+      });
+      const reply = await send(app.origin, { path: "/tasks" });
+      const main = mainOf(reply.body);
+      // One table, one header row, one body row, one copy of each stored field.
+      assert.equal(main.match(/<table/g)?.length, 1, "one table");
+      assert.equal(main.match(/<thead role="rowgroup">/g)?.length, 1, "one header row group");
+      assert.equal(main.match(/<tr role="row">/g)?.length, 2, "one header and one body row");
+      assert.match(main, /<table class="tasks-table" role="table">/);
+      assert.match(main, /<tbody role="rowgroup">/);
+      assert.equal(main.match(/role="columnheader"/g)?.length, 5, "five columnheader roles");
+      assert.equal(main.match(/role="cell"/g)?.length, 5, "five cell roles");
+      const row = rowsOf(main)[0];
+      assert.deepEqual(textsOf(row), ["Renew", "Open", "Sam", "Tue 29 Feb 2028 Overdue", "A"]);
+      assert.deepEqual(labelsOf(row), ["Owner", "Due date", "Client"]);
+      assert.match(row[3], /<time datetime="2028-02-29">Tue 29 Feb 2028<\/time>/);
+      assert.deepEqual(badgesOf(row[3]), [{ label: "Overdue", tone: "danger" }]);
+      assert.deepEqual(linkOf(row[0]), { href: `/tasks/${task.id}`, text: "Renew" });
+      assert.deepEqual(linkOf(row[4]), { href: `/clients/${a.clientId}`, text: "A" });
+      for (const hook of ["cell-title", "cell-status", "cell-owner", "cell-due", "cell-client"]) {
+        assert.equal(main.match(new RegExp(`class="cell ${hook}"`, "g"))?.length, 1, `${hook} appears once`);
+      }
+      // A missing owner and due date each show a visible em dash named Not set.
+      const blank = await app.store.createTask({
+        clientId: a.clientId,
+        engagementId: a.engagementId,
+        title: "Blank",
+        status: "open",
+      });
+      const second = rowsOf(mainOf((await send(app.origin, { path: "/tasks?sort=title" })).body));
+      const missing = second.find((one) => linkOf(one[0]).text === "Blank")!;
+      assert.deepEqual(marksOf(missing[2]), ["Not set:\u2014"]);
+      assert.deepEqual(marksOf(missing[3]), ["Not set:\u2014"]);
+      assert.ok(blank.id !== "");
+      // The other two families keep their untouched native table markup.
+      await app.store.createItem({
+        clientId: a.clientId,
+        engagementId: a.engagementId,
+        kind: "decision",
+        title: "An item",
+      });
+      await app.store.createMeeting({
+        clientId: a.clientId,
+        engagementId: a.engagementId,
+        title: "A meeting",
+        date: "2028-02-29",
+      });
+      for (const family of ["items", "meetings"] as const) {
+        const page = mainOf((await send(app.origin, { path: `/${family}` })).body);
+        assert.ok(!page.includes("tasks-table"), `${family} carries no Tasks phone hook`);
+        assert.ok(!page.includes('role="cell"'), `${family} keeps its native table semantics`);
+        assert.ok(!page.includes("phone-label"), `${family} carries no phone label`);
+        assert.match(page, /<div class="table-scroll" role="region"/);
+      }
     } finally {
       await app.close();
     }
