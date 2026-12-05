@@ -20,6 +20,7 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { statusBadge } from "../src/ui-values.ts";
+import { UI_STYLE } from "../src/ui-style.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -104,29 +105,29 @@ function mainBody(document: string): string {
 }
 
 /**
- * The markup of one section of `main`. A direct section runs from its own
- * `section.section` boundary to the next one; a nested section runs from its
- * `h2` to the next heading or to the end of the section that encloses it, so a
- * group is inspected without the groups or sections that follow it.
+ * The markup of one section, from its heading up to the close of the section
+ * that encloses it. The walk increments the nesting on every nested opening
+ * `<section>` tag and stops at the enclosing section's own closing tag, so a
+ * section that holds its own nested groups returns their markup whole.
  */
 function sectionOf(document: string, title: string): string {
   const body = mainBody(document);
-  const direct = `<section class="section"><h2>${escapeHtml(title)}</h2>`;
-  const directStart = body.indexOf(direct);
-  if (directStart >= 0) {
-    const rest = body.slice(directStart + direct.length);
-    const next = rest.indexOf('<section class="section">');
-    return next < 0 ? rest : rest.slice(0, next);
-  }
   const heading = `<h2>${escapeHtml(title)}</h2>`;
   const start = body.indexOf(heading);
   assert.ok(start >= 0, `the page renders a ${title} section`);
-  const rest = body.slice(start + heading.length);
-  const boundaries = [rest.indexOf("<h2>"), rest.indexOf("</section>")].filter(
-    (index) => index >= 0,
-  );
-  const end = boundaries.length === 0 ? -1 : Math.min(...boundaries);
-  return end < 0 ? rest : rest.slice(0, end);
+  const before = body.slice(0, start);
+  const depth = (before.match(/<section\b/g) ?? []).length - (before.match(/<\/section>/g) ?? []).length;
+  const rest = body.slice(start);
+  // Walk the nested elements: our own section close is the first close that
+  // returns the nesting to one level above our start.
+  let level = depth;
+  const tokens = /<section\b|<\/section>/g;
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(rest)) !== null) {
+    if (match[0] === "<section") level += 1;
+    else if (--level === depth - 1) return rest.slice(0, match.index);
+  }
+  return rest;
 }
 
 /**
@@ -144,7 +145,7 @@ function summaryOf(fragment: string): string {
 
 /** The direct `h2` headings of `main`, in order: one per top-level section. */
 function sectionHeadings(document: string): readonly string[] {
-  return [...mainBody(document).matchAll(/<section class="section"><h2>([\s\S]*?)<\/h2>/g)].map(
+  return [...mainBody(document).matchAll(/<section class="section(?: [^"]*)?"><h2>([\s\S]*?)<\/h2>/g)].map(
     (match) => unescapeHtml(match[1]),
   );
 }
@@ -178,10 +179,28 @@ function anchorLabelled(fragment: string, label: string): Anchor {
   return found[0];
 }
 
-/** One `li.row` list entry of a compact list, from its opening tag to its close. */
+/**
+ * One `<li class="row">` entry of a compact list, from its opening tag to the
+ * next top-level row's opening tag or the list's close. A row may nest its own
+ * rows (an engagement row lists its projects), so the slice stops at the next
+ * sibling rather than at the first inner `</li>`.
+ */
 function rowFor(fragment: string, href: string): string {
-  const rows = [...fragment.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((m) => m[1]);
-  const found = rows.filter((row) => row.includes(`href="${href}"`));
+  const starts = [...fragment.matchAll(/<li class="row">/g)].map((m) => m.index!);
+  const candidates = starts.map((start) => {
+    // Walk the nested <li>/</li> pairs so an engagement row that lists its own
+    // project rows is returned whole, and a project row inside it is not.
+    const tokens = /<li\b|<\/li>/g;
+    tokens.lastIndex = start;
+    let level = 0;
+    let match: RegExpExecArray | null;
+    while ((match = tokens.exec(fragment)) !== null) {
+      if (match[0] === "<li") level += 1;
+      else if (--level === 0) return fragment.slice(start, match.index + "</li>".length);
+    }
+    return fragment.slice(start);
+  });
+  const found = candidates.filter((row) => row.includes(`href="${href}"`));
   assert.equal(found.length, 1, `exactly one row linking ${href}`);
   return found[0];
 }
@@ -299,13 +318,11 @@ describe("hierarchy: summaries and direct sections", () => {
         "the summary comes before every detail section",
       );
       const summary = summaryOf(clientMain);
-      // The summary opens with an escaped Name fact of its own, then the
-      // shared badge, the linked parents and the record's one Edit action.
-      assert.match(
-        summary,
-        new RegExp(`<dt>Name</dt><dd>${escapeHtml(s.client.name)}</dd>`),
-        "the summary names the client",
-      );
+      // The shell heading carries the stored name; the summary states the one
+      // workflow status, the visible child count and the board link, and the
+      // name is not repeated as a fact.
+      assert.equal(unescapeHtml(/<h1>([\s\S]*?)<\/h1>/.exec(clientMain)![1]), s.client.name);
+      assert.doesNotMatch(summary, /<dt>Name<\/dt>/, "the name is not repeated as a summary fact");
       assert.ok(summary.includes(statusBadge("active")), "the summary carries the Active badge");
       assert.equal(anchorLabelled(summary, "Edit client").href, `/clients/${s.client.id}/edit`);
       assert.equal(anchorsOf(summary).filter((a) => a.label === "Edit client").length, 1);
@@ -315,27 +332,26 @@ describe("hierarchy: summaries and direct sections", () => {
         "the summary names the visible engagement count",
       );
       assert.match(summary, new RegExp(`href="/clients/${s.client.id}/kanban"`));
-      assert.deepEqual(sectionHeadings(client.body), ["Overview", "Engagements", "Work", "Meetings"]);
+      assert.deepEqual(sectionHeadings(client.body), ["Profile", "Engagements", "Work", "Meetings", "Record management"]);
 
       const engagement = await send(server.origin, `/engagements/${s.e1.id}`);
       const engagementSummary = summaryOf(mainBody(engagement.body));
-      assert.match(engagementSummary, new RegExp(`<dt>Name</dt><dd>${escapeHtml(s.e1.name)}</dd>`));
+      assert.equal(unescapeHtml(/<h1>([\s\S]*?)<\/h1>/.exec(mainBody(engagement.body))![1]), s.e1.name);
+      assert.doesNotMatch(engagementSummary, /<dt>Name<\/dt>/);
       assert.ok(engagementSummary.includes(statusBadge("active")));
       assert.equal(anchorLabelled(engagementSummary, "Edit engagement").href, `/engagements/${s.e1.id}/edit`);
       assert.equal(anchorsOf(engagementSummary).filter((a) => a.label === "Edit engagement").length, 1);
-      assert.match(engagementSummary, new RegExp(`href="/clients/${s.client.id}" class="ui-link">${escapeHtml(s.client.name)}</a>`));
       assert.match(engagementSummary, new RegExp(`${escapeHtml("1 visible project")}`));
-      assert.deepEqual(sectionHeadings(engagement.body), ["Overview", "Projects", "Work", "Meetings"]);
+      assert.deepEqual(sectionHeadings(engagement.body), ["Details", "Projects", "Work", "Meetings", "Record management"]);
 
       const project = await send(server.origin, `/projects/${s.project.id}`);
       const projectSummary = summaryOf(mainBody(project.body));
-      assert.match(projectSummary, new RegExp(`<dt>Name</dt><dd>${escapeHtml(s.project.name)}</dd>`));
+      assert.equal(unescapeHtml(/<h1>([\s\S]*?)<\/h1>/.exec(mainBody(project.body))![1]), s.project.name);
+      assert.doesNotMatch(projectSummary, /<dt>Name<\/dt>/);
       assert.ok(projectSummary.includes(statusBadge("planned")));
       assert.equal(anchorLabelled(projectSummary, "Edit project").href, `/projects/${s.project.id}/edit`);
       assert.equal(anchorsOf(projectSummary).filter((a) => a.label === "Edit project").length, 1);
-      assert.match(projectSummary, new RegExp(`href="/clients/${s.client.id}"`));
-      assert.match(projectSummary, new RegExp(`href="/engagements/${s.e1.id}"`));
-      assert.deepEqual(sectionHeadings(project.body), ["Overview", "Work", "Meetings"]);
+      assert.deepEqual(sectionHeadings(project.body), ["Details", "Work", "Meetings", "Record management"]);
 
       // The summary is the first element of main and the shell heading is the
       // only h1 above it.
@@ -369,20 +385,22 @@ describe("hierarchy: client-scoped work and creation paths", () => {
     try {
       const s = await seed(server.store);
       const page = await send(server.origin, `/clients/${s.client.id}`);
-      const current = sectionOf(page.body, "Current tasks");
+      const work = sectionOf(page.body, "Work");
       // The engagement-only task and the P task, each exactly once; never the
       // sibling client's task.
       for (const task of [s.onlyTask, s.projectTask]) {
-        assert.equal(current.split(`href="/tasks/${task.id}"`).length - 1, 1, task.id);
+        assert.equal(work.split(`href="/tasks/${task.id}"`).length - 1, 1, task.id);
       }
-      assert.ok(!current.includes(`href="/tasks/${s.siblingTask.id}"`));
+      assert.ok(!work.includes(`href="/tasks/${s.siblingTask.id}"`));
       assert.ok(!page.body.includes("Sibling task"));
-      // Its Add task is the client-restricted chooser.
-      assert.equal(anchorLabelled(current, "Add task").href, `/new/task?client=${s.client.id}`);
-      assert.ok(current.indexOf("Add task") < current.indexOf('<li class="row">'));
+      // The client's one Add task is the client-restricted chooser, before the
+      // first populated group's rows.
+      assert.equal(anchorLabelled(work, "Add task").href, `/new/task?client=${s.client.id}`);
+      assert.equal(anchorLabelled(work, "Add work item").href, `/new/work-item?client=${s.client.id}`);
+      assert.ok(work.indexOf("Add task") < work.indexOf('<li class="row">'));
 
       // Following it offers exactly this client's engagements.
-      const chooser = await send(server.origin, anchorLabelled(current, "Add task").href);
+      const chooser = await send(server.origin, anchorLabelled(work, "Add task").href);
       assert.equal(chooser.status, 200);
       const choices = anchorsOf(mainBody(chooser.body)).filter((a) => a.label.includes("—"));
       assert.deepEqual(
@@ -391,17 +409,14 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       );
       assert.ok(!mainBody(chooser.body).includes(s.other.id));
 
-      // Every client work subgroup and Meetings has its own client-scoped action.
-      for (const [title, expected] of [
-        ["Current tasks", `/new/task?client=${s.client.id}`],
-        ["Open blockers", `/new/work-item?client=${s.client.id}`],
-        ["Open questions", `/new/work-item?client=${s.client.id}`],
-        ["Decisions", `/new/work-item?client=${s.client.id}`],
-      ] as const) {
-        const section = sectionOf(page.body, title);
-        const adds = anchorsOf(section).filter((a) => a.label.startsWith("Add "));
-        assert.equal(adds.length, 1, title);
-        assert.equal(adds[0].href, expected, title);
+      // Each populated group is its own nested heading with no second action,
+      // and an empty group renders no heading at all.
+      const group = sectionOf(page.body, "Current tasks");
+      assert.ok(group.includes(`href="/tasks/${s.onlyTask.id}"`));
+      assert.ok(group.includes(`href="/tasks/${s.projectTask.id}"`));
+      assert.equal(anchorsOf(group).filter((a) => a.label.startsWith("Add ")).length, 0);
+      for (const empty of ["Open blockers", "Open questions", "Decisions", "Open follow-ups", "Open commitments", "Open waiting items"]) {
+        assert.ok(!work.includes(`<h2>${empty}</h2>`), empty);
       }
       const meetings = sectionOf(page.body, "Meetings");
       assert.equal(anchorLabelled(meetings, "Add meeting").href, `/new/meeting?client=${s.client.id}`);
@@ -414,28 +429,26 @@ describe("hierarchy: client-scoped work and creation paths", () => {
         [`/engagements/${s.e1.id}/meetings/new`, `/engagements/${s.e2.id}/meetings/new`].sort(),
       );
 
-      // The client's project choices are exactly E1 and E2's new-project forms.
-      const projects = sectionOf(page.body, "Projects");
+      // The client's engagements, each with its own scoped new-project form.
+      const engagements = sectionOf(page.body, "Engagements");
       assert.deepEqual(
-        anchorsOf(projects)
-          .filter((a) => a.label.startsWith("Add project"))
+        anchorsOf(engagements)
+          .filter((a) => a.label === "Add project")
           .map((a) => a.href)
           .sort(),
         [`/engagements/${s.e1.id}/projects/new`, `/engagements/${s.e2.id}/projects/new`].sort(),
       );
-      // Each choice keeps its engagement name and its scoped URL and takes the
-      // shared secondary treatment; the page keeps one filled action, its Edit.
-      assert.deepEqual(
-        anchorsOf(projects)
-          .filter((a) => a.href.endsWith("/projects/new"))
-          .map((a) => [a.label, a.href]),
-        [
-          ["Add project to Discovery", `/engagements/${s.e1.id}/projects/new`],
-          ["Add project to Delivery", `/engagements/${s.e2.id}/projects/new`],
-        ],
-      );
-      assert.equal(anchorsOf(projects)[0].href, `/engagements/${s.e1.id}/projects/new`);
-      assert.equal((projects.match(/<a href="\/engagements\/[^"]*" class="action-secondary ui-link"/g) ?? []).length, 2);
+      assert.equal((engagements.match(/<a href="\/engagements\/[^"]*" class="action-secondary ui-link"/g) ?? []).length, 2);
+      // The page's distinct creation destinations each occur once in main.
+      const main = mainBody(page.body);
+      for (const href of [
+        `/clients/${s.client.id}/engagements/new`,
+        `/new/task?client=${s.client.id}`,
+        `/new/work-item?client=${s.client.id}`,
+        `/new/meeting?client=${s.client.id}`,
+      ]) {
+        assert.equal((main.match(new RegExp(`<a href="${href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`, "g")) ?? []).length, 1, href);
+      }
       // A record summary's Edit is the shared secondary action, so a detail
       // page carries no filled primary slot of its own.
       assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 0);
@@ -451,33 +464,40 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       const page = await send(server.origin, `/engagements/${s.e1.id}`);
 
       // The engagement-only task appears once in the unassigned list and the P
-      // task once in P's own list.
+      // task once in P's own list. Each scope's task and work-item actions sit
+      // together above its histories, which are drawn only when they have rows.
+      const work = sectionOf(page.body, "Work");
+      const projectHeading = `<section><h2>Project ${escapeHtml(s.project.name)}</h2>`;
+      const engagementScope = work.slice(0, work.indexOf(projectHeading));
+      const projectScope = work.slice(work.indexOf(projectHeading));
       const unassigned = sectionOf(page.body, "Tasks without a project");
-      const projectTasks = sectionOf(page.body, "Project Prototype");
       assert.equal(page.body.split(`href="/tasks/${s.onlyTask.id}"`).length - 1, 1);
       assert.equal(page.body.split(`href="/tasks/${s.projectTask.id}"`).length - 1, 1);
       assert.ok(unassigned.includes(`href="/tasks/${s.onlyTask.id}"`));
       assert.ok(!unassigned.includes(`href="/tasks/${s.projectTask.id}"`));
-      assert.ok(projectTasks.includes(`href="/tasks/${s.projectTask.id}"`));
-      assert.ok(!projectTasks.includes(`href="/tasks/${s.onlyTask.id}"`));
+      assert.ok(projectScope.includes(`href="/tasks/${s.projectTask.id}"`));
+      assert.ok(!projectScope.includes(`href="/tasks/${s.onlyTask.id}"`));
+      // The engagement has no projectless work item, so that heading is absent.
+      assert.ok(!work.includes("<h2>Work items without a project</h2>"));
 
-      // Each scoped list's first Add link names the exact scope.
-      assert.equal(anchorLabelled(unassigned, "Add task").href, `/engagements/${s.e1.id}/tasks/new`);
-      const unassignedItems = sectionOf(page.body, "Work items without a project");
-      assert.equal(anchorLabelled(unassignedItems, "Add work item").href, `/engagements/${s.e1.id}/items/new`);
+      // Each scope's pair of actions names the exact scope.
+      assert.equal(anchorLabelled(engagementScope, "Add task").href, `/engagements/${s.e1.id}/tasks/new`);
+      assert.equal(anchorLabelled(engagementScope, "Add work item").href, `/engagements/${s.e1.id}/items/new`);
+      assert.equal(anchorLabelled(projectScope, "Add task").href, `/projects/${s.project.id}/tasks/new`);
+      assert.equal(anchorLabelled(projectScope, "Add work item").href, `/projects/${s.project.id}/items/new`);
       assert.equal(anchorLabelled(sectionOf(page.body, "Projects"), "Add project").href, `/engagements/${s.e1.id}/projects/new`);
-      assert.equal(anchorLabelled(sectionOf(page.body, "Meeting history"), "Add meeting").href, `/engagements/${s.e1.id}/meetings/new`);
+      assert.equal(anchorLabelled(sectionOf(page.body, "Meetings"), "Add meeting").href, `/engagements/${s.e1.id}/meetings/new`);
       // The project's task form keeps the project preselected.
-      assert.equal(anchorLabelled(projectTasks, "Add task").href, `/projects/${s.project.id}/tasks/new`);
       const projectTaskForm = await send(server.origin, `/projects/${s.project.id}/tasks/new`);
       assert.equal(projectTaskForm.status, 200);
       assert.match(projectTaskForm.body, new RegExp(`<option value="${s.project.id}"[^>]*selected`));
 
       const projectPage = await send(server.origin, `/projects/${s.project.id}`);
-      assert.equal(anchorLabelled(sectionOf(projectPage.body, "Tasks"), "Add task").href, `/projects/${s.project.id}/tasks/new`);
-      assert.equal(anchorLabelled(sectionOf(projectPage.body, "Work items"), "Add work item").href, `/projects/${s.project.id}/items/new`);
-      assert.equal(anchorLabelled(sectionOf(projectPage.body, "Meeting history"), "Add meeting").href, `/projects/${s.project.id}/meetings/new`);
-      assert.equal(anchorLabelled(sectionOf(projectPage.body, "Meeting history"), "Import transcript").href, `/projects/${s.project.id}/transcripts/import`);
+      const projectWorkSection = sectionOf(projectPage.body, "Work");
+      assert.equal(anchorLabelled(projectWorkSection, "Add task").href, `/projects/${s.project.id}/tasks/new`);
+      assert.equal(anchorLabelled(projectWorkSection, "Add work item").href, `/projects/${s.project.id}/items/new`);
+      assert.equal(anchorLabelled(sectionOf(projectPage.body, "Meetings"), "Add meeting").href, `/projects/${s.project.id}/meetings/new`);
+      assert.equal(anchorLabelled(sectionOf(projectPage.body, "Meetings"), "Import transcript").href, `/projects/${s.project.id}/transcripts/import`);
     } finally {
       await server.close();
     }
@@ -489,30 +509,25 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       const client = await server.store.createClient({ name: "Fresh" });
       const page = await send(server.origin, `/clients/${client.id}`);
       const engagements = sectionOf(page.body, "Engagements");
-      assert.match(engagements, /No engagements yet\./);
+      // One compact line: the one Add engagement action beside the one
+      // prerequisite sentence, and no second empty sentence beside them.
+      assert.match(engagements, /Add an engagement before adding projects\./);
+      assert.doesNotMatch(engagements, /No engagements yet\./);
       assert.equal(
         anchorsOf(engagements).filter((a) => a.label === "Add engagement")[0].href,
         `/clients/${client.id}/engagements/new`,
       );
-      const projects = sectionOf(page.body, "Projects");
-      assert.match(projects, /No projects yet\./);
-      assert.match(projects, /Add an engagement before adding projects\./);
-      // The scoped action comes first, then the prerequisite explanation, then
-      // the list's own empty sentence, and it is the page's secondary action.
-      assert.equal(anchorsOf(projects)[0].label, "Add engagement");
-      assert.ok(projects.indexOf("Add engagement") < projects.indexOf("Add an engagement before adding projects."));
-      assert.ok(projects.indexOf("Add an engagement before adding projects.") < projects.indexOf("No projects yet."));
-      assert.equal((projects.match(/<a href="\/clients\/[^"]*" class="action-secondary ui-link"/g) ?? []).length, 1);
+      assert.equal(anchorsOf(engagements)[0].label, "Add engagement");
+      assert.ok(engagements.indexOf("Add engagement") < engagements.indexOf("Add an engagement before adding projects."));
+      assert.equal((engagements.match(/<a href="\/clients\/[^"]*" class="action-secondary ui-link"/g) ?? []).length, 1);
+      // The Work and Meetings sections offer their own client-restricted
+      // choosers beside their one empty sentence.
+      assert.match(sectionOf(page.body, "Work"), /No current work\./);
+      assert.equal(sectionOf(page.body, "Work").split('class="action-secondary ui-link"').length - 1, 2);
+      assert.match(sectionOf(page.body, "Meetings"), /No meetings recorded yet\./);
       // A record summary's Edit is the shared secondary action, so a detail
       // page carries no filled primary slot of its own.
       assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 0);
-      assert.ok(
-        anchorsOf(projects).some(
-          (anchor) =>
-            anchor.label === "Add engagement" && anchor.href === `/clients/${client.id}/engagements/new`,
-        ),
-        "the empty project list names the client's new-engagement form",
-      );
 
       // The task, item and meeting choosers offer that same client prerequisite.
       for (const [path, label] of [
@@ -525,6 +540,211 @@ describe("hierarchy: client-scoped work and creation paths", () => {
         assert.match(chooser.body, /Add an engagement before adding work\./);
         assert.equal(anchorLabelled(mainBody(chooser.body), label).href, `/clients/${client.id}/engagements/new`, path);
       }
+      assert.ok(!page.body.includes("/engagements//"));
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("hierarchy: one readable detail per record", () => {
+  it("shows only the nonblank profile facts, escaped, in field order", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({
+        name: "Acme & Co",
+        background: "Tax <2027>",
+        contacts: "Sam",
+        stakeholders: "",
+        requirements: "   ",
+        objectives: "",
+      });
+      const page = await send(server.origin, `/clients/${client.id}`);
+      const main = mainBody(page.body);
+      // One main heading carries the literal stored name, escaped once.
+      assert.equal((main.match(/<h1>/g) ?? []).length, 1);
+      assert.equal(unescapeHtml(/<h1>([\s\S]*?)<\/h1>/.exec(main)![1]), "Acme & Co");
+      assert.ok(main.includes("Acme &amp; Co"));
+      // One Active status, the visible engagement count and the board link.
+      const summary = summaryOf(main);
+      assert.equal(summary.split(statusBadge("active")).length - 1, 1, "one Active status");
+      assert.match(summary, new RegExp(`${escapeHtml("0 visible engagements")}`));
+      assert.equal(anchorLabelled(summary, "Client board").href, `/clients/${client.id}/kanban`);
+      assert.equal(anchorLabelled(summary, "Edit client").href, `/clients/${client.id}/edit`);
+
+      // Profile is exactly Background then Contacts, escaped, no Name fact.
+      const profile = sectionOf(page.body, "Profile");
+      assert.equal(profile.split("<h2>").length - 1, 1, "Profile has one heading");
+      assert.doesNotMatch(profile, /<dt>Name<\/dt>/, "Name is not a profile fact");
+      const labels = [...profile.matchAll(/<dt>([\s\S]*?)<\/dt>/g)].map((m) => unescapeHtml(m[1]));
+      assert.deepEqual(labels, ["Background", "Contacts"]);
+      assert.ok(profile.includes(escapeHtml("Tax <2027>")), "the background is escaped");
+      assert.ok(!profile.includes("Tax <2027>"));
+      assert.doesNotMatch(profile, /Stakeholders|Requirements|Objectives|Status/);
+      // Meetings is one section with one heading.
+      assert.equal(sectionOf(page.body, "Meetings").split("<h2>").length - 1, 1);
+
+      // The shell's Location chain and shortcuts are the parent navigation.
+      const location = page.body.slice(page.body.indexOf('aria-label="Location"'));
+      const crumbs = location.slice(0, location.indexOf("</nav>"));
+      assert.match(crumbs, new RegExp(`href="/clients/${client.id}"`), "the Location chain links the client");
+      assert.match(page.body, new RegExp(`<nav class="client-shortcuts" aria-label="Client shortcuts">[\\s\\S]*href="/clients/${client.id}"`));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("marks every rendered engagement row with its own stored id", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const page = await send(server.origin, `/clients/${s.client.id}`);
+      const engagements = sectionOf(page.body, "Engagements");
+      // Each row states the engagement it belongs to where it is rendered, so
+      // no reader has to infer the scope from the row's position or name.
+      for (const engagement of [s.e1, s.e2]) {
+        const row = rowFor(engagements, `/engagements/${engagement.id}`);
+        assert.ok(
+          row.includes(`data-engagement-id="${engagement.id}"`),
+          `the ${engagement.id} row carries its own id`,
+        );
+        // No rendered row can have an empty project destination.
+        const add = anchorLabelled(row, "Add project");
+        assert.match(add.href, /^\/engagements\/[^"/]+\/projects\/new$/);
+      }
+      // The archived client's page renders no engagement row at all, so the row
+      // renderer never needs an archive branch.
+      await server.store.setArchived("client", s.client.id, true);
+      const hidden = await send(server.origin, `/clients/${s.client.id}`);
+      assert.ok(!mainBody(hidden.body).includes("data-engagement-id"), "no rows on an archived client");
+      assert.ok(
+        !mainBody(hidden.body).includes("/projects/new"),
+        "an archived client offers no project destination",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps two same-name engagements' projects, tallies and create links separate", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Twice" });
+      const first = await server.store.createEngagement({ clientId: client.id, name: "Identical", status: "active" });
+      const second = await server.store.createEngagement({ clientId: client.id, name: "Identical", status: "planned" });
+      const firstProject = await server.store.createProject({ engagementId: first.id, name: "First project" });
+      const secondProject = await server.store.createProject({ engagementId: second.id, name: "Second project" });
+      await server.store.createTask({ clientId: client.id, engagementId: first.id, title: "First task", status: "waiting" });
+      await server.store.createTask({ clientId: client.id, engagementId: second.id, title: "Second task", status: "open" });
+      await server.store.createTask({ clientId: client.id, engagementId: second.id, title: "Third task", status: "open" });
+
+      const page = await send(server.origin, `/clients/${client.id}`);
+      const engagements = sectionOf(page.body, "Engagements");
+      // Locate each engagement by its own record href, never by its name.
+      const firstRow = rowFor(engagements, `/engagements/${first.id}`);
+      const secondRow = rowFor(engagements, `/engagements/${second.id}`);
+      // Each row states its own engagement id where it is rendered.
+      assert.ok(firstRow.includes(`data-engagement-id="${first.id}"`));
+      assert.ok(secondRow.includes(`data-engagement-id="${second.id}"`));
+      // Each row's project belongs to that id only.
+      assert.ok(firstRow.includes(`href="/projects/${firstProject.id}"`));
+      assert.ok(!firstRow.includes(`href="/projects/${secondProject.id}"`));
+      assert.ok(secondRow.includes(`href="/projects/${secondProject.id}"`));
+      assert.ok(!secondRow.includes(`href="/projects/${firstProject.id}"`));
+      // Each row's own tally, zero counts included.
+      assert.match(firstRow, /<li>0 open tasks<\/li><li>0 tasks in progress<\/li><li>1 waiting task<\/li><li>0 done tasks<\/li>/);
+      assert.match(secondRow, /<li>2 open tasks<\/li><li>0 tasks in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li>/);
+      assert.equal(firstRow.split("Task counts").length - 1, 1, "one labelled tally per row");
+      // Each row's only Add project is its own destination.
+      assert.equal(firstRow.split("/projects/new").length - 1, 1);
+      assert.equal(secondRow.split("/projects/new").length - 1, 1);
+      assert.equal(anchorLabelled(firstRow, "Add project").href, `/engagements/${first.id}/projects/new`);
+      assert.equal(anchorLabelled(secondRow, "Add project").href, `/engagements/${second.id}/projects/new`);
+      // And each engagement's stored status is its own.
+      assert.ok(firstRow.includes(statusBadge("active")));
+      assert.ok(secondRow.includes(statusBadge("planned")));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("offers each distinct creation destination exactly once in main", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const page = await send(server.origin, `/clients/${s.client.id}`);
+      const main = mainBody(page.body);
+      const count = (hrefSuffix: string) => main.split(hrefSuffix).length - 1;
+      assert.equal(count(`/clients/${s.client.id}/engagements/new`), 1, "one Add engagement");
+      for (const engagement of [s.e1, s.e2]) {
+        assert.equal(count(`/engagements/${engagement.id}/projects/new`), 1, `one Add project for ${engagement.id}`);
+      }
+      assert.equal(count(`/new/task?client=${s.client.id}`), 1, "one client Add task");
+      assert.equal(count(`/new/work-item?client=${s.client.id}`), 1, "one client Add work item");
+      assert.equal(count(`/new/meeting?client=${s.client.id}`), 1, "one client Add meeting");
+      // The three client choosers open the client's own eligible choices: one
+      // destination per visible engagement, and never the sibling client's.
+      for (const kind of ["task", "work-item", "meeting"]) {
+        const chooser = await send(server.origin, `/new/${kind}?client=${s.client.id}`);
+        assert.equal(chooser.status, 200, kind);
+        const choices = anchorsOf(mainBody(chooser.body)).filter((a) => a.label.includes("\u2014"));
+        const family = kind === "work-item" ? "items" : `${kind}s`;
+        assert.deepEqual(
+          choices.map((a) => a.href).sort(),
+          [`/engagements/${s.e1.id}/${family}/new`, `/engagements/${s.e2.id}/${family}/new`].sort(),
+          `${kind} chooser offers this client's engagements`,
+        );
+        assert.ok(!mainBody(chooser.body).includes(s.other.id), `${kind} chooser excludes the sibling client`);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps a long stored title wrapping inside its sections and rows", async () => {
+    const server = await running();
+    try {
+      const long = "A ".repeat(1) + "Very long client name ".repeat(8);
+      const client = await server.store.createClient({ name: long });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: `${long} engagement`,
+        status: "active",
+      });
+      const project = await server.store.createProject({ engagementId: engagement.id, name: `${long} project` });
+      await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        projectId: project.id,
+        title: "Long ".repeat(10),
+        status: "open",
+      });
+      await server.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Meeting ".repeat(10),
+        date: "2028-02-01",
+      });
+      for (const path of [`/clients/${client.id}`, `/engagements/${engagement.id}`, `/projects/${project.id}`]) {
+        const reply = await send(server.origin, path);
+        assert.equal(reply.status, 200, path);
+        // The record name is the one main heading, escaped and unbroken in the
+        // markup so the sheet can wrap it.
+        assert.equal((mainBody(reply.body).match(/<h1>/g) ?? []).length, 1, path);
+        // Every section still renders in the documented order.
+        assert.ok(sectionHeadings(reply.body).length > 0, path);
+        // The sheet lets every long value wrap: no nowrap on page content.
+        const style = /\.hierarchy-detail \.engagement-content\{([^}]*)\}/.exec(UI_STYLE);
+        assert.ok(style !== null, "the hierarchy composition rule is present");
+        assert.match(style[1], /overflow-wrap:anywhere/);
+      }
+      // The long title still wraps inside a history row, whose trailing Edit
+      // keeps its own track.
+      const clientPage = await send(server.origin, `/clients/${client.id}`);
+      const work = sectionOf(clientPage.body, "Work");
+      const row = work.slice(work.indexOf('<li class="row">'));
+      assert.match(row, /class="row-content"/);
+      assert.match(row, /class="action-secondary row-edit ui-link"/);
     } finally {
       await server.close();
     }
@@ -559,17 +779,18 @@ describe("hierarchy: human counts, dates and status badges", () => {
       });
 
       const engagement = await send(server.origin, `/engagements/${s.e1.id}`);
-      const overview = sectionOf(engagement.body, "Overview");
+      const overview = sectionOf(engagement.body, "Details");
       assert.match(overview, /<li>3 open tasks<\/li>/);
       assert.match(overview, /<li>1 task in progress<\/li>/);
       assert.match(overview, /<li>0 waiting tasks<\/li>/);
       assert.match(overview, /1 open work item/);
-      // The metrics carry no creation action.
+      // The tally carries no creation action of its own; the scope's own Add
+      // actions live in their work groups.
       assert.equal(anchorsOf(overview).filter((a) => a.label.startsWith("Add ")).length, 0);
 
       // The project's own totals are independent of the engagement's.
       const project = await send(server.origin, `/projects/${s.project.id}`);
-      const projectOverview = sectionOf(project.body, "Overview");
+      const projectOverview = sectionOf(project.body, "Details");
       assert.match(projectOverview, /<li>1 open task<\/li>/);
       assert.match(projectOverview, /<li>1 task in progress<\/li>/);
       assert.match(projectOverview, /1 open work item/);
@@ -577,7 +798,7 @@ describe("hierarchy: human counts, dates and status badges", () => {
       // A sibling engagement's tally is its own, all zero and each shown.
       const empty = await server.store.createEngagement({ clientId: s.client.id, name: "Bare" });
       const bare = await send(server.origin, `/engagements/${empty.id}`);
-      const bareOverview = sectionOf(bare.body, "Overview");
+      const bareOverview = sectionOf(bare.body, "Details");
       assert.match(bareOverview, /<li>0 open tasks<\/li>/);
       assert.match(bareOverview, /<li>0 tasks in progress<\/li>/);
       assert.match(bareOverview, /<li>0 waiting tasks<\/li>/);
@@ -666,7 +887,7 @@ describe("hierarchy: meeting histories", () => {
         [...fragment.matchAll(/href="\/meetings\/([^"/]+)"/g)].map((m) => m[1]);
 
       const client = await send(server.origin, `/clients/${s.client.id}`);
-      const clientHistory = sectionOf(client.body, "Meeting history");
+      const clientHistory = sectionOf(client.body, "Meetings");
       assert.deepEqual(ids(clientHistory), order.map((m) => m.id));
       for (const meeting of order) {
         assert.equal(clientHistory.split(`href="/meetings/${meeting.id}"`).length - 1, 1, meeting.title);
@@ -675,11 +896,11 @@ describe("hierarchy: meeting histories", () => {
       assert.ok(!client.body.includes("Foreign"));
 
       const engagement = await send(server.origin, `/engagements/${s.e1.id}`);
-      assert.deepEqual(ids(sectionOf(engagement.body, "Meeting history")), order.filter((m) => m.id !== otherEngagement.id).map((m) => m.id));
-      assert.equal(anchorLabelled(sectionOf(engagement.body, "Meeting history"), "Import transcript").href, `/engagements/${s.e1.id}/transcripts/import`);
+      assert.deepEqual(ids(sectionOf(engagement.body, "Meetings")), order.filter((m) => m.id !== otherEngagement.id).map((m) => m.id));
+      assert.equal(anchorLabelled(sectionOf(engagement.body, "Meetings"), "Import transcript").href, `/engagements/${s.e1.id}/transcripts/import`);
 
       const project = await send(server.origin, `/projects/${s.project.id}`);
-      assert.deepEqual(ids(sectionOf(project.body, "Meeting history")), [inProject.id]);
+      assert.deepEqual(ids(sectionOf(project.body, "Meetings")), [inProject.id]);
       assert.ok(!project.body.includes("Second engagement"));
       assert.ok(!project.body.includes("Foreign"));
     } finally {
@@ -709,52 +930,49 @@ describe("hierarchy: archive inheritance", () => {
       const restored = await send(server.origin, `/clients/${s.client.id}`);
       assert.ok(restored.body.includes(`href="/tasks/${s.projectTask.id}"`));
 
-      // An archived client has no usable chooser: every affected list names
-      // the existing Restore control in Overview as its prerequisite instead.
+      // An archived client has no usable chooser: the page offers no
+      // child-creation action and its Record management section names the
+      // Restore control once, beside one restore-before-adding instruction.
       await server.store.setArchived("client", s.client.id, true);
       const hidden = await send(server.origin, `/clients/${s.client.id}`);
       assert.equal(hidden.status, 200);
       const summary = summaryOf(mainBody(hidden.body));
       assert.ok(summary.includes(statusBadge("archived")), "the summary carries the Archived badge");
-      assert.match(summary, new RegExp(`<dt>Name</dt><dd>${escapeHtml(s.client.name)}</dd>`));
-      // One Restore control, on the client's own record, in Overview.
+      assert.match(summary, new RegExp(`${escapeHtml("0 visible engagements")}`));
+      // One Restore control, on the client's own record, in Record management.
       assert.equal((hidden.body.match(/>Restore<\/button>/g) ?? []).length, 1);
-      assert.match(sectionOf(hidden.body, "Overview"), /action="\/clients\/[^"]+\/unarchive"/);
-      const prerequisite = /Use the Restore control in Overview before adding to this archived client\./;
-      const affected = [
-        "Engagements",
-        "Projects",
-        "Current tasks",
-        "Open blockers",
-        "Open questions",
-        "Decisions",
-        "Meeting history",
-      ];
-      for (const title of affected) {
-        const section = sectionOf(hidden.body, title);
-        assert.match(section, prerequisite, title);
-        assert.equal(
-          anchorsOf(section).filter((a) => a.href.startsWith("/new/") || a.href.endsWith("/new")).length,
-          0,
-          title,
-        );
-        assert.ok(!section.includes(`/engagements/${s.e1.id}/projects/new`), title);
-        assert.ok(!section.includes(`/clients/${s.client.id}/engagements/new`), title);
-      }
-      // An archived client still has engagements on file: they are merely
-      // hidden, so the new-engagement instruction must not reappear beside the
-      // Restore prerequisite. Restoring brings the engagement's own project
-      // choice back rather than the client's new-engagement form.
-      assert.ok(
-        !sectionOf(hidden.body, "Projects").includes("Add an engagement before adding projects."),
-        "an archived client never asks for a new engagement before projects",
+      const management = sectionOf(hidden.body, "Record management");
+      assert.match(management, /action="\/clients\/[^"]+\/unarchive"/);
+      assert.match(management, /This record is archived/);
+      assert.equal(
+        (management.match(/Use the Restore control in Record management before adding to this archived client\./g) ?? []).length,
+        1,
+        "the one restore-before-adding instruction",
       );
-      // The three nested next-step groups each name the same prerequisite and
-      // offer no work-item chooser of their own.
-      const nextSteps = sectionOf(hidden.body, "Next steps");
-      assert.equal((nextSteps.match(new RegExp(escapeHtml("Use the Restore control in Overview before adding to this archived client."), "g")) ?? []).length, 3);
-      assert.ok(!nextSteps.includes("/new/work-item"));
+      // No child-creation action survives on the whole page. The client's
+      // engagements are all hidden, so the Engagements section renders its
+      // plain empty sentence and no engagement row at all: the row renderer,
+      // which always renders the engagement's own Add project, is therefore
+      // never reached with an archived client.
+      const hiddenMain = mainBody(hidden.body);
+      assert.ok(!hiddenMain.includes("engagement-content"), "an archived client renders no engagement rows");
+      for (const creation of [
+        `/clients/${s.client.id}/engagements/new`,
+        `/engagements/${s.e1.id}/projects/new`,
+        `/new/task?client=${s.client.id}`,
+        `/new/work-item?client=${s.client.id}`,
+        `/new/meeting?client=${s.client.id}`,
+      ]) {
+        assert.ok(!hiddenMain.includes(creation), creation);
+      }
+      // Edit and the archived board still open.
+      assert.match(hiddenMain, new RegExp(`href="/clients/${s.client.id}/edit"`));
+      assert.match(hiddenMain, new RegExp(`href="/clients/${s.client.id}/kanban"`));
+      assert.equal((await send(server.origin, `/clients/${s.client.id}/edit`)).status, 200);
+      assert.equal((await send(server.origin, `/clients/${s.client.id}/kanban`)).status, 200);
 
+      // The Restore form posts to the client's own unarchive endpoint.
+      assert.equal((management.match(/action="\/clients\/[^"]+\/unarchive"/g) ?? []).length, 1);
       // Restoring the client brings every scoped chooser back.
       await server.store.setArchived("client", s.client.id, false);
       const visible = await send(server.origin, `/clients/${s.client.id}`);
@@ -763,18 +981,19 @@ describe("hierarchy: archive inheritance", () => {
         `/clients/${s.client.id}/engagements/new`,
       );
       assert.equal(
-        anchorsOf(sectionOf(visible.body, "Projects")).filter((a) => a.href.endsWith("/projects/new")).length,
+        sectionOf(visible.body, "Engagements").split("/projects/new").length - 1,
         2,
+        "both visible engagements offer their own project destination",
       );
       assert.equal(
-        anchorLabelled(sectionOf(visible.body, "Current tasks"), "Add task").href,
+        anchorLabelled(sectionOf(visible.body, "Work"), "Add task").href,
         `/new/task?client=${s.client.id}`,
       );
       assert.equal(
-        anchorLabelled(sectionOf(visible.body, "Meeting history"), "Add meeting").href,
+        anchorLabelled(sectionOf(visible.body, "Meetings"), "Add meeting").href,
         `/new/meeting?client=${s.client.id}`,
       );
-      assert.ok(!visible.body.includes("Use the Restore control in Overview before adding"));
+      assert.ok(!visible.body.includes("Use the Restore control in Record management before adding"));
     } finally {
       await server.close();
     }

@@ -909,7 +909,13 @@ describe("F2 daily operations integration", () => {
       for (const engagementId of idsLinked(engagementsSection, "/engagements")) {
         const detail = await send(base, { path: `/engagements/${engagementId}` });
         assert.equal(detail.status, 200);
-        assert.ok(mainContentOf(detail.body).includes(`href="/clients/`));
+        // The engagement detail's parent navigation is the Location chain the
+        // shared layout renders above the main landmark, not a fact in main.
+        const location = detail.body.slice(detail.body.indexOf('aria-label="Location"'));
+        assert.ok(
+          location.slice(0, location.indexOf("</nav>")).includes(`href="/clients/`),
+          "the Location chain links the engagement's client",
+        );
       }
       // Recent-activity rows link the current target, its client and, unless
       // the target is a client, its engagement: each record page is reachable.

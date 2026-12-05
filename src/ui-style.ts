@@ -364,6 +364,16 @@ export const UI_STYLE = [
   // first track and the narrower companion, with the larger 24 px token gap;
   // a lone panel spans both tracks, including beside a quiet empty-text line.
   "@media (min-width:901px){.detail-grid{grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:var(--space-6)}.detail-grid.detail-single{grid-template-columns:minmax(0,1fr)}}",
+  // A hierarchy detail (a client, engagement or project) uses the same detail
+  // grid with two sections per row at the desktop breakpoint, and its final
+  // Record management panel spans the whole width below them. The nested
+  // engagement content shrinks and wraps inside its own row.
+  ".hierarchy-detail .engagement-content{min-width:0;overflow-wrap:anywhere}",
+  ".hierarchy-detail .engagement-content>:first-child{margin-top:var(--space-0)}",
+  ".hierarchy-detail .engagement-content ul.rows{margin-top:var(--space-1)}",
+  ".hierarchy-detail .engagement-content .scope-counts{margin-bottom:var(--space-0);font-weight:var(--weight-semibold);color:var(--muted)}",
+  ".hierarchy-detail .engagement-content ul+p{margin-bottom:var(--space-0)}",
+  "@media (min-width:901px){.detail-grid.hierarchy-detail{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-6)}.detail-grid.hierarchy-detail>.grid-span-last{grid-column:1/-1}}",
   // The phone h1 is 28 px in rem: a top-level query, sibling to the desktop
   // one above, so it narrows the shell's side gutters to 12 px and the title
   // to the phone size at 560 px and below.

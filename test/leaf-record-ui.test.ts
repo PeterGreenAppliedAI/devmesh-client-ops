@@ -866,26 +866,30 @@ describe("leaf record pages: scoped history rows", () => {
       const seeded = await seedWorkspace(server.store);
       const project = await send(server.origin, { path: `/projects/${seeded.projectId}` });
       assert.equal(project.status, 200);
-      const taskSection = sectionOf(project.body, "Tasks");
-      assert.equal(anchorsOf(taskSection).filter((a) => a.label === "Add task").length, 1, "one Add task above the rows");
+      const work = sectionOf(project.body, "Work");
+      assert.equal((work.match(/Add task/g) ?? []).length, 1, "one Add task for the scope");
       assert.equal(
-        anchorLabelled(taskSection, "Add task").href,
+        anchorLabelled(work, "Add task").href,
         `/projects/${seeded.projectId}/tasks/new`,
         "Add task names the scoped creation destination",
       );
-      assert.ok(taskSection.indexOf("Add task") < taskSection.indexOf('<li class="row">'), "Add task sits above the rows");
-      const itemSection = sectionOf(project.body, "Work items");
-      assert.equal(anchorsOf(itemSection).filter((a) => a.label === "Add work item").length, 1);
-      assert.ok(itemSection.indexOf("Add work item") < itemSection.indexOf("No work items recorded yet."), "Add work item precedes the missing-content sentence");
+      assert.equal((work.match(/Add work item/g) ?? []).length, 1);
+      // The scope's task and work-item actions sit together above the
+      // histories, which follow under their own subgroup headings.
+      assert.ok(work.indexOf("Add task") < work.indexOf("Add work item"));
+      assert.ok(
+        project.body.indexOf(`/projects/${seeded.projectId}/tasks/new`) < project.body.indexOf(`href="/tasks/${seeded.taskId}"`),
+        "the actions precede the rows",
+      );
       // The meeting history leads with its own Add meeting when it can create
       // one, and keeps the scoped import destination beside it.
-      const meetingSection = sectionOf(project.body, "Meeting history");
+      const meetingSection = sectionOf(project.body, "Meetings");
       assert.equal(anchorsOf(meetingSection).filter((a) => a.label === "Add meeting").length, 1);
       assert.equal(anchorsOf(meetingSection).filter((a) => a.label === "Import transcript").length, 1);
       assert.equal(anchorLabelled(meetingSection, "Add meeting").href, `/projects/${seeded.projectId}/meetings/new`);
       // With a meeting in scope, Add meeting sits above its row.
       const withMeeting = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
-      const history = sectionOf(withMeeting.body, "Meeting history");
+      const history = sectionOf(withMeeting.body, "Meetings");
       assert.ok(history.indexOf("Add meeting") < history.indexOf('<li class="row">'), "Add meeting sits above the rows");
     } finally {
       await server.close();
@@ -896,8 +900,8 @@ describe("leaf record pages: scoped history rows", () => {
     const server = await running({ now: fixedClock() });
     try {
       const seeded = await seedWorkspace(server.store);
-      // A fresh project has no work at all: each list says what is missing and
-      // keeps its creation action adjacent, never the shared `None yet.` text.
+      // A fresh project has no work at all: the scope shows one compact line
+      // beside its two actions, and no empty subgroup headings.
       const empty = await server.store.createProject({
         engagementId: seeded.engagementId,
         name: "Nothing yet",
@@ -905,11 +909,16 @@ describe("leaf record pages: scoped history rows", () => {
       });
       const page = await send(server.origin, { path: `/projects/${empty.id}` });
       assert.equal(page.status, 200);
-      assert.equal(sectionText(page.body, "Tasks"), "Add task\nNo tasks recorded yet.");
-      assert.equal(sectionText(page.body, "Work items"), "Add work item\nNo work items recorded yet.");
-      assert.equal(sectionText(page.body, "Meeting history"), "Add meeting\nImport transcript\nNo meetings recorded yet.");
+      const work = sectionOf(page.body, "Work");
+      assert.equal(
+        sectionText(page.body, "Work"),
+        "Add task\nAdd work item\nNo tasks or work items recorded yet.",
+      );
+      assert.ok(!work.includes("<h2>Tasks</h2>"), "no empty Tasks heading");
+      assert.ok(!work.includes("<h2>Work items</h2>"), "no empty Work items heading");
+      assert.equal(sectionText(page.body, "Meetings"), "Add meeting\nImport transcript\nNo meetings recorded yet.");
       assert.ok(!page.body.includes("None yet."), "an empty work list never says None yet.");
-      assert.equal(anchorsOf(sectionOf(page.body, "Tasks")).filter((a) => a.label === "Add task").length, 1);
+      assert.equal(anchorsOf(work).filter((a) => a.label === "Add task").length, 1);
     } finally {
       await server.close();
     }

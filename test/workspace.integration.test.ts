@@ -151,11 +151,34 @@ function mainContentOf(body: string): string {
  * section's closing tag. Anchoring on the heading tag keeps a section from
  * being confused with a link to the same title elsewhere on the page.
  */
-function sectionOf(body: string, title: string): string {
-  const start = body.indexOf(`<h2>${escapeHtml(title)}</h2>`);
+/**
+ * The markup of one section, from its heading up to its own next sibling
+ * section or the close of the section that encloses it. Nested groups inside
+ * the section are included, so a section that holds its own groups returns
+ * their markup too.
+ */
+function sectionOf(document: string, title: string): string {
+  const body = document;
+  const heading = `<h2>${escapeHtml(title)}</h2>`;
+  const start = body.indexOf(heading);
+  // A section the day's data leaves out is empty, not a failure: the home
+  // dashboard's date groups follow the server's calendar day.
   if (start < 0) return "";
-  const end = body.indexOf("</section>", start);
-  return body.slice(start, end < 0 ? undefined : end);
+  const before = body.slice(0, start);
+  const depth = (before.match(/<section\b/g) ?? []).length - (before.match(/<\/section>/g) ?? []).length;
+  const rest = body.slice(start);
+  const tokens = /<section\b|<\/section>/g;
+  let level = depth;
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(rest)) !== null) {
+    if (match[0] === "<section") {
+      if (level === depth) return rest.slice(0, match.index);
+      level += 1;
+    } else if (--level === depth - 1) {
+      return rest.slice(0, match.index);
+    }
+  }
+  return rest;
 }
 
 /**
@@ -171,11 +194,15 @@ function partOf(body: string, start: string, end: string): string {
 }
 
 /**
- * One next-step group of a client overview: from its heading to the heading of
- * the group that follows it (or to the end of the section).
+ * One next-step group of a client overview, found by the key the renderer
+ * marks it with rather than by slicing between two heading strings.
  */
-function nextStepGroup(body: string, title: string, next: string | null): string {
-  return partOf(body, escapeHtml(title), next === null ? "</section>" : escapeHtml(next));
+function nextStepGroup(body: string, slug: string): string {
+  const open = `<section data-work-group="${slug}">`;
+  const start = body.indexOf(open);
+  assert.ok(start >= 0, `page contains the ${slug} group`);
+  const end = body.indexOf("</section>", start + open.length);
+  return body.slice(start, end < 0 ? undefined : end + "</section>".length);
 }
 
 /** The current-task section of a client overview. */
@@ -570,11 +597,15 @@ describe("workspace integration: linked overview and restart", () => {
       const overview = await send(base, { path: `/clients/${ids.client}` });
       assert.equal(overview.status, 200);
 
-      // Profile: every non-name value submitted above is shown, escaped.
+      // The stored name is the page's one main h1, escaped, and never a fact.
+      const main = overview.body.slice(overview.body.indexOf('<main id="main">'));
+      assert.match(main, new RegExp(`<h1>${escapeHtml("Acme <Ltd>")}</h1>`));
+      assert.ok(main.includes("Acme &lt;Ltd&gt;"), "the name is escaped");
+      // Profile: every other value submitted above is shown, escaped, in order.
       const profile = sectionOf(overview.body, "Profile");
+      assert.ok(!profile.includes("Acme &lt;Ltd&gt;"), "Name is not a profile fact");
       // Every value the profile form supplied is on the stored record.
       for (const value of [
-        "Acme <Ltd>",
         "Founded < 1990 & grew",
         'Ada "Lovelace" <ada@example.test>',
         "Board & 'staff'",
@@ -598,23 +629,31 @@ describe("workspace integration: linked overview and restart", () => {
         engagementSection,
         /<a href="\/engagements\/[^"]+" class="ui-link">Beta<\/a> <span class="badge badge-warning" data-tone="warning">On hold<\/span>/,
       );
-      const projectSection = sectionOf(overview.body, "Projects");
-      assert.match(projectSection, new RegExp(`href="/projects/${alphaProject}"`));
-      assert.match(projectSection, new RegExp(`href="/projects/${betaProject}"`));
-      // The status is the badge; the project's engagement is a link after it,
-      // so a stored name is never read as part of the status.
+      // Each engagement row carries its own projects, so a project is listed
+      // once inside the engagement that owns it and never in a page-wide list.
+      assert.match(engagementSection, new RegExp(`href="/projects/${alphaProject}"`));
+      assert.match(engagementSection, new RegExp(`href="/projects/${betaProject}"`));
+      assert.ok(
+        overview.body.indexOf("<h2>Projects</h2>") < 0,
+        "the client page has no page-wide Projects heading; projects nest under their engagement",
+      );
+      // The status is the badge beside the project's own linked name, so a
+      // stored name is never read as part of the status.
       assert.match(
-        projectSection,
+        engagementSection,
         new RegExp(
-          `<a href="/projects/[^"]+" class="ui-link">Alpha project</a> <span class="badge badge-info" data-tone="info">Active</span> <a href="/engagements/${alpha}">Alpha</a>`,
+          `<a href="/projects/${alphaProject}" class="ui-link">Alpha project</a> <span class="badge badge-info" data-tone="info">Active</span>`,
         ),
       );
       assert.match(
-        projectSection,
+        engagementSection,
         new RegExp(
-          `<a href="/projects/[^"]+" class="ui-link">Beta project</a> <span class="badge badge-info" data-tone="info">Active</span> <a href="/engagements/${beta}">Beta</a>`,
+          `<a href="/projects/${betaProject}" class="ui-link">Beta project</a> <span class="badge badge-info" data-tone="info">Active</span>`,
         ),
       );
+      // Each engagement row's tally is its own, and its Add project is scoped.
+      assert.match(engagementSection, new RegExp(`href="/engagements/${alpha}/projects/new"`));
+      assert.match(engagementSection, new RegExp(`href="/engagements/${beta}/projects/new"`));
 
       // Current tasks: exactly the open, in-progress and waiting tasks, with
       // and without dates, and never the completed ones.
@@ -669,18 +708,24 @@ describe("workspace integration: linked overview and restart", () => {
       assert.equal(closedDecisionPage.status, 200);
       assert.match(closedDecisionPage.body, /<dd><span class="badge badge-success" data-tone="success">Closed<\/span><\/dd>/);
 
-      // Next steps: three identifiable groups, each with its own heading and
-      // list, containing only this client's open items of that kind.
-      const nextSteps = sectionOf(overview.body, "Next steps");
-      const followUps = nextStepGroup(nextSteps, "Open follow-ups", "Open commitments");
-      const commitments = nextStepGroup(nextSteps, "Open commitments", "Open waiting items");
-      const waiting = nextStepGroup(nextSteps, "Open waiting items", null);
+      // The open next-step groups sit directly in the client's Work section,
+      // each with its own heading and list, containing only this client's open
+      // items of that kind; there is no extra Next steps wrapper heading.
+      assert.ok(!overview.body.includes("<h2>Next steps</h2>"), "no extra Next steps layer");
+      const work = partOf(overview.body, "<h2>Work</h2>", "<h2>Meetings</h2>");
+      // Decisions is a Work group that lists every decision regardless of its
+      // state; the three open next-step groups follow it.
+      assert.match(work, new RegExp(`href="/items/${ids.items[6]}"`), "Decisions lists the closed decision");
+      const followUps = nextStepGroup(work, "open-follow-ups");
+      const commitments = nextStepGroup(work, "open-commitments");
+      const waiting = nextStepGroup(work, "open-waiting-items");
       assert.match(followUps, new RegExp(`href="/items/${ids.items[5]}"`));
       assert.ok(!followUps.includes(`href="/items/${ids.items[3]}"`));
       assert.match(commitments, new RegExp(`href="/items/${ids.items[3]}"`));
       assert.ok(!commitments.includes(`href="/items/${ids.items[4]}"`));
       assert.match(waiting, new RegExp(`href="/items/${ids.items[4]}"`));
       // Each next-step item is listed exactly once across the three groups.
+      const nextSteps = [followUps, commitments, waiting].join("\n");
       for (const index of [3, 4, 5]) {
         assert.equal(nextSteps.split(`href="/items/${ids.items[index]}"`).length - 1, 1, `item ${index}`);
       }
@@ -696,8 +741,9 @@ describe("workspace integration: linked overview and restart", () => {
 
       // Derived engagement counts. Alpha tasks: two open engagement tasks and
       // the in-progress project task. Beta: its single done task. Engagement
-      // project tasks are counted once, in their engagement's scope.
-      const counts = sectionOf(overview.body, "Engagement counts");
+      // project tasks are counted once, in their engagement's scope, and each
+      // engagement row carries its own labelled tally beside its own projects.
+      const counts = sectionOf(overview.body, "Engagements");
       const alphaCounts = counts.slice(counts.indexOf(`href="/engagements/${alpha}"`), counts.indexOf(`href="/engagements/${beta}"`));
       // Alpha's three tasks split into two engagement-only tasks (both open)
       // and one project task (in progress), each counted once.
@@ -717,7 +763,7 @@ describe("workspace integration: linked overview and restart", () => {
 
       // The client-wide meeting history: every meeting of this client once,
       // ordered by date descending with a stable tie order.
-      const clientHistory = sectionOf(overview.body, "Meeting history");
+      const clientHistory = sectionOf(overview.body, "Meetings");
       for (const meeting of [alphaEngagementMeeting, alphaProjectMeeting, betaMeeting, alphaTieOld, alphaTieNew]) {
         assert.match(clientHistory, new RegExp(`href="/meetings/${meeting}"`));
         const occurrences = clientHistory.split(`href="/meetings/${meeting}"`).length - 1;
@@ -760,7 +806,7 @@ describe("workspace integration: linked overview and restart", () => {
       // -- The engagement history: direct and project meetings once each. ----
       const alphaPage = await send(base, { path: `/engagements/${alpha}` });
       assert.equal(alphaPage.status, 200);
-      const alphaHistory = sectionOf(alphaPage.body, "Meeting history");
+      const alphaHistory = sectionOf(alphaPage.body, "Meetings");
       for (const meeting of [alphaEngagementMeeting, alphaProjectMeeting, alphaTieOld, alphaTieNew]) {
         const occurrences = alphaHistory.split(`href="/meetings/${meeting}"`).length - 1;
         assert.equal(occurrences, 1, meeting);
@@ -771,7 +817,7 @@ describe("workspace integration: linked overview and restart", () => {
 
       // -- The project history: only its meetings. ---------------------------
       const alphaProjectPage = await send(base, { path: `/projects/${alphaProject}` });
-      const alphaProjectHistory = sectionOf(alphaProjectPage.body, "Meeting history");
+      const alphaProjectHistory = sectionOf(alphaProjectPage.body, "Meetings");
       assert.match(alphaProjectHistory, new RegExp(`href="/meetings/${alphaProjectMeeting}"`));
       for (const meeting of [alphaEngagementMeeting, betaMeeting, alphaTieOld, alphaTieNew]) {
         assert.ok(!alphaProjectHistory.includes(`href="/meetings/${meeting}"`), meeting);
@@ -779,14 +825,14 @@ describe("workspace integration: linked overview and restart", () => {
 
       // -- The sibling engagement and project views stay scoped. -------------
       const betaPage = await send(base, { path: `/engagements/${beta}` });
-      const betaHistory = sectionOf(betaPage.body, "Meeting history");
+      const betaHistory = sectionOf(betaPage.body, "Meetings");
       assert.match(betaHistory, new RegExp(`href="/meetings/${betaMeeting}"`));
       for (const meeting of [alphaEngagementMeeting, alphaProjectMeeting, alphaTieOld, alphaTieNew]) {
         assert.ok(!betaHistory.includes(`href="/meetings/${meeting}"`), meeting);
       }
       assert.ok(!betaPage.body.includes("Alpha kickoff"));
       const betaProjectPage = await send(base, { path: `/projects/${betaProject}` });
-      assert.match(sectionOf(betaProjectPage.body, "Meeting history"), /No meetings recorded yet\./);
+      assert.match(sectionOf(betaProjectPage.body, "Meetings"), /No meetings recorded yet\./);
 
       // Closed and completed work stays reachable through its record lists.
       const alphaRecord = await send(base, { path: `/engagements/${alpha}` });
@@ -951,13 +997,19 @@ describe("workspace integration: linked overview and restart", () => {
       // no creation shortcuts that would guess a parent.
       const emptyOverview = await send(base, { path: `/clients/${ids.emptyClient}` });
       assert.equal(emptyOverview.status, 200);
-      assert.match(emptyOverview.body, /No engagements yet\./);
-      assert.match(emptyOverview.body, /No projects yet\./);
-      assert.match(currentTasks(emptyOverview.body), /No current tasks\./);
-      assert.match(sectionOf(emptyOverview.body, "Next steps"), /No open follow-ups\./);
-      assert.match(sectionOf(emptyOverview.body, "Next steps"), /No open commitments\./);
-      assert.match(sectionOf(emptyOverview.body, "Next steps"), /No open waiting items\./);
-      assert.match(sectionOf(emptyOverview.body, "Meeting history"), /No meetings recorded yet\./);
+      // With no visible engagement the Engagements section is one compact line:
+      // its one Add engagement beside the required prerequisite, with no second
+      // empty sentence and no empty project list drawn.
+      assert.doesNotMatch(emptyOverview.body, /No engagements yet\./);
+      assert.match(emptyOverview.body, /Add an engagement before adding projects\./);
+      assert.ok(!emptyOverview.body.includes("No projects yet\."));
+      // The whole work area is one compact sentence beside its two actions,
+      // and the empty next-step headings are not drawn at all.
+      assert.match(sectionOf(emptyOverview.body, "Work"), /No current work\./);
+      for (const heading of ["Open follow-ups", "Open commitments", "Open waiting items"]) {
+        assert.ok(!sectionOf(emptyOverview.body, "Work").includes(`<h2>${heading}</h2>`), heading);
+      }
+      assert.match(sectionOf(emptyOverview.body, "Meetings"), /No meetings recorded yet\./);
       assert.ok(!emptyOverview.body.includes("/engagements//"));
       // That client is not part of the first client's overview main content.
       assert.ok(!mainContentOf(overview.body).includes("Empty client"));
@@ -995,14 +1047,14 @@ describe("workspace integration: linked overview and restart", () => {
       // stays reachable after the restart.
       const engagementPage = await send(app.url, { path: `/engagements/${ids.engagements[0]}` });
       assert.ok(
-        sectionOf(engagementPage.body, "Meeting history").includes(
+        sectionOf(engagementPage.body, "Meetings").includes(
           `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${ids.meetings[0]}" class="ui-link">Alpha kickoff (edited)</a>`,
         ),
       );
       assert.match(engagementPage.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
       assert.match(engagementPage.body, new RegExp(`href="/items/${ids.items[2]}"`));
       assert.match(engagementPage.body, new RegExp(`href="/items/${ids.items[6]}"`));
-      assert.ok(sectionOf(engagementPage.body, "Meeting history").includes(escapeHtml(ids.probeTitle)));
+      assert.ok(sectionOf(engagementPage.body, "Meetings").includes(escapeHtml(ids.probeTitle)));
       const probeDetail = await send(app.url, { path: `/meetings/${ids.probe}` });
       assert.equal(probeDetail.status, 200);
       assert.ok(probeDetail.body.includes(escapeHtml(ids.probeTitle)));
@@ -1025,7 +1077,7 @@ describe("workspace integration: linked overview and restart", () => {
       // task, counted once each in their engagement's scope (the project task
       // is not also counted separately). The engagement-only lists carry the
       // completed task as well.
-      const counts = sectionOf(overview.body, "Engagement counts");
+      const counts = sectionOf(overview.body, "Engagements");
       const alphaCounts = counts.slice(counts.indexOf(`href="/engagements/${ids.engagements[0]}"`), counts.indexOf(`href="/engagements/${ids.engagements[1]}"`));
       assert.equal(countFor(alphaCounts, "open"), 1);
       assert.equal(countFor(alphaCounts, "in_progress"), 1);
@@ -1039,16 +1091,16 @@ describe("workspace integration: linked overview and restart", () => {
         [...currentTasks(overview.body).matchAll(/href="\/tasks\/([^"/]+)"/g)].map((match) => match[1]),
         [ids.tasks[0], ids.tasks[1]],
       );
-      const clientHistory = sectionOf(overview.body, "Meeting history");
+      const clientHistory = sectionOf(overview.body, "Meetings");
       assert.equal(clientHistory.split(`href="/meetings/${ids.meetings[1]}"`).length - 1, 1);
       // The probe meeting created and edited by the positive control survived
       // the restart, with its edited title, in the client-wide history and on
       // its own detail page.
       assert.equal(clientHistory.split(`href="/meetings/${ids.probe}"`).length - 1, 1);
       assert.ok(clientHistory.includes(escapeHtml(ids.probeTitle)));
-      // Next steps groups survive too.
-      const nextSteps = sectionOf(overview.body, "Next steps");
-      assert.match(nextStepGroup(nextSteps, "Open follow-ups", "Open commitments"), new RegExp(`href="/items/${ids.items[5]}"`));
+      // The open next-step groups of the Work section survive too.
+      const restartedWork = partOf(overview.body, "<h2>Work</h2>", "Record management");
+      assert.match(nextStepGroup(restartedWork, "open-follow-ups"), new RegExp(`href="/items/${ids.items[5]}"`));
 
       // The closed decision, a decision listed regardless of its state, is
       // still linked from the restarted overview, together with the open ones.
