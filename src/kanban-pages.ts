@@ -243,20 +243,6 @@ function scopeNavigation(snapshot: Snapshot, board: KanbanBoard): string {
   return `<nav class="scope-nav" aria-label="Board scopes">${groups.join("\n")}</nav>`;
 }
 
-/** The title of a board: the whole workspace, or the scope record's own name. */
-function boardTitle(snapshot: Snapshot, board: KanbanBoard): string {
-  switch (board.scope.kind) {
-    case "all":
-      return "Kanban";
-    case "client":
-      return `${findScopeName(snapshot.clients, board.scope.id, "client")} board`;
-    case "engagement":
-      return `${findScopeName(snapshot.engagements, board.scope.id, "engagement")} board`;
-    case "project":
-      return `${findScopeName(snapshot.projects, board.scope.id, "project")} board`;
-  }
-}
-
 /** The stored record the board scope names; a missing record cannot happen. */
 function findScopeName<T extends { readonly id: string; readonly name: string }>(
   records: readonly T[],

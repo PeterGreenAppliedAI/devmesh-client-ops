@@ -176,13 +176,6 @@ function headingsOf(document: string): string[] {
   return [...document.matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => unescapeHtml(match[1]));
 }
 
-/** The heading text of each lane, stripped of its count, in document order. */
-function laneHeadingOf(document: string, heading: string): string {
-  const match = new RegExp(`<h2>${escapeHtml(heading)} \\d+<\\/h2>`);
-  assert.ok(match.test(document), `the board shows the ${heading} lane`);
-  return match.exec(document)![0];
-}
-
 /** One board lane, from its counted heading to the close of its section. */
 function columnOf(document: string, heading: string): string {
   const at = document.search(new RegExp(`<h2>${escapeHtml(heading)} \\d+<\\/h2>`));
