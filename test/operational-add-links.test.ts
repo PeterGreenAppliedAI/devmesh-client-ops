@@ -400,15 +400,15 @@ describe("home: every attention list offers its own Add action", () => {
     }
   });
 
-  it("keeps the empty journal guidance when nothing has been recorded", async () => {
+  it("omits the empty feed and offers no Add action when nothing has been recorded", async () => {
     const server = await running({ now: fixedClock() });
     try {
       const home = await get(server.origin, "/");
       assert.equal(home.status, 200);
-      const activity = sectionOf(home.body, "Recent activity");
-      assert.ok(activity.includes("No recorded activity yet."), "the empty journal keeps its guidance");
-      assert.equal(addActionsOf(activity).length, 0);
-      assert.ok(!activity.includes("Add task"));
+      // An empty journal emits no Recent activity section and no guidance.
+      assert.ok(!mainOf(home.body).includes("<h2>Recent activity</h2>"));
+      assert.ok(!home.body.includes("No recorded activity yet."));
+      assert.ok(!home.body.includes('class="activity-inline"'), "no event row is rendered");
     } finally {
       await server.close();
     }

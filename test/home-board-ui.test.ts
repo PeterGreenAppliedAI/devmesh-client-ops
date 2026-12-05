@@ -567,15 +567,30 @@ describe("home rows: the same task facts as one compact row", () => {
     const empty = await running({ now: fixedClock() });
     try {
       const document = (await send(empty.origin, { path: "/" })).body;
-      assert.equal(headingsOf(document).length, 11);
+      // An empty feed emits no Recent activity section at all.
+      assert.equal(headingsOf(document).length, 10);
+      assert.deepEqual(
+        headingsOf(document),
+        [
+          "Overdue tasks",
+          "Tasks due soon",
+          "Open blockers",
+          "Open questions",
+          "Open commitments",
+          "Open waiting items",
+          "High-priority tasks",
+          "Waiting tasks",
+          "Open follow-ups",
+          "Engagements in progress",
+        ],
+      );
+      assert.ok(!document.includes("No recorded activity yet."));
       assert.ok(sectionOf(document, "Overdue tasks").includes("No tasks are overdue. Nothing needs attention here."));
-      assert.ok(sectionOf(document, "Recent activity").includes("No recorded activity yet."));
       assert.ok(
         sectionOf(document, "Engagements in progress").includes(
           "No unfinished engagements (planned, active or on hold).",
         ),
       );
-      assert.ok(!sectionOf(document, "Recent activity").includes('href="/clients"'));
       assert.ok(document.includes(">0 overdue \u00b7 0 due this week</a>"));
     } finally {
       await empty.close();
@@ -625,24 +640,48 @@ describe("home recent activity: past-tense actions and full instants", () => {
         assert.ok(row.includes(`engagement <a href="/engagements/${engagement.id}">Delivery</a>`), `${label} links its engagement`);
       }
       // Every row carries its full stored instant as the datetime attribute and
-      // a readable UTC day and clock as its visible text.
+      // a relative age, never an absolute UTC clock, as its visible text.
       for (const row of rows) {
         const time = /<time datetime="([^"]+)">([^<]+)<\/time>/.exec(row);
         assert.notEqual(time, null, "each activity row carries one time element");
         assert.match(time![1], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-        assert.match(time![2], /^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}:\d{2} UTC$/);
+        assert.match(time![2], /^(just now|in \d+ (min|hr|days?)|\d+ (min|hr|days?) ago)$/);
+        assert.doesNotMatch(time![2], /UTC/, "the visible timestamp carries no absolute UTC clock");
       }
-      // One planted instant proves the exact rendering of a known timestamp.
-      const at = "2026-02-03T04:05:06.123Z";
-      const planted = { ...server.store.snapshot(), activity: [{ id: 1, at, action: "create" as const, targetKind: "task" as const, targetId: task.id }] };
+      // Every specified instant renders exactly against one request clock,
+      // matched by its full original datetime wherever in the feed it sits.
+      const now = new Date("2026-12-04T12:00:00.000Z");
+      const examples: readonly (readonly [string, string])[] = [
+        ["2026-12-04T11:59:00.001Z", "just now"],
+        ["2026-12-04T11:59:00.000Z", "1 min ago"],
+        ["2026-12-04T11:00:00.001Z", "59 min ago"],
+        ["2026-12-04T11:00:00.000Z", "1 hr ago"],
+        ["2026-12-03T12:00:00.000Z", "1 day ago"],
+        ["2026-12-02T12:00:00.000Z", "2 days ago"],
+        ["2026-12-04T12:00:59.999Z", "just now"],
+        ["2026-12-04T12:02:00.000Z", "in 2 min"],
+        ["2026-12-06T12:00:00.000Z", "in 2 days"],
+      ];
+      const planted = {
+        ...server.store.snapshot(),
+        activity: examples.map(([at], index) => ({
+          id: index + 1,
+          at,
+          action: "create" as const,
+          targetKind: "task" as const,
+          targetId: task.id,
+        })),
+      };
       const { renderDashboard } = await import("../src/dashboard.ts");
-      const page = renderDashboard(planted as Snapshot, fixedClock()());
-      assert.ok(
-        page.html.includes(
-          '<time datetime="2026-02-03T04:05:06.123Z">Tue 3 Feb 2026, 04:05:06 UTC</time>',
-        ),
-        "the planted instant renders exactly",
-      );
+      const page = renderDashboard(planted as Snapshot, now);
+      for (const [at, label] of examples) {
+        const occurrences = page.html.split(`<time datetime="${at}">`).length - 1;
+        assert.equal(occurrences, 1, `${at} renders exactly once`);
+        assert.ok(
+          page.html.includes(`<time datetime="${at}">${label}</time>`),
+          `${at} reads ${label}`,
+        );
+      }
       assert.ok(page.html.includes('<span class="action">Created</span>'));
     } finally {
       await server.close();

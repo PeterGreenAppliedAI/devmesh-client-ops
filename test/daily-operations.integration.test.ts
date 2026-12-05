@@ -831,9 +831,13 @@ describe("F2 daily operations integration", () => {
       // Recent activity lists current records, newest first: the last creates.
       const activity = sectionOf(home.body, "Recent activity");
       assert.ok(activity.includes('<span class="action">Created</span>'));
-      // The newest row is the last create, stamped by the journal clock.
-      const latest = /<time datetime="([^"]+)">/.exec(activity)?.[1];
-      assert.equal(latest, escapeHtml(instant(journalOf(app.store.snapshot()).length).toISOString()));
+      // The newest row is the last create, stamped by the journal clock, and
+      // reads its relative age against the same request clock.
+      const latest = /<time datetime="([^"]+)">([^<]+)<\/time>/.exec(activity);
+      assert.notEqual(latest, null, "the newest row carries one time element");
+      assert.equal(latest![1], escapeHtml(instant(journalOf(app.store.snapshot()).length).toISOString()));
+      assert.match(latest![2], /^(just now|in \d+ (min|hr|days?)|\d+ (min|hr|days?) ago)$/);
+      assert.doesNotMatch(latest![2], /UTC/, "no absolute UTC clock is shown");
       // Every dated due-soon task, high or not, is listed; the priority section
       // holds exactly the high ones, so a non-high task is never there.
       assert.deepEqual(

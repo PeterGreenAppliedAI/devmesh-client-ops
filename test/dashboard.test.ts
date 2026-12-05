@@ -594,8 +594,9 @@ describe("dashboard rendering", () => {
         "No unfinished engagements (planned, active or on hold).",
       ));
       assert.ok(!sectionOf(empty, "Engagements in progress").includes('href="/clients"'));
-      assert.ok(sectionOf(empty, "Recent activity").includes("No recorded activity yet."));
-      assert.ok(!sectionOf(empty, "Recent activity").includes('href="/clients"'));
+      // An empty feed emits no section, so no guidance is rendered at all.
+      assert.equal(sectionOf(empty, "Recent activity"), "");
+      assert.ok(!empty.includes("No recorded activity yet."));
       void ids;
     } finally {
       await store.close();
@@ -623,13 +624,15 @@ describe("dashboard rendering", () => {
         ["High-priority tasks", "Nothing needs attention here."],
         ["Waiting tasks", "Nothing needs attention here."],
         ["Open follow-ups", "Nothing needs attention here."],
-        ["Recent activity", "No recorded activity yet."],
         ["Engagements in progress", "No unfinished engagements (planned, active or on hold)."],
       ] as const) {
         const section = sectionOf(document, title);
         assert.ok(section.length > 0, title);
         assert.ok(section.includes(text), title);
       }
+      // The journal is empty, so the feed is omitted rather than explained.
+      assert.equal(sectionOf(document, "Recent activity"), "");
+      assert.ok(!document.includes("No recorded activity yet."));
     } finally {
       await store.close();
     }
@@ -702,11 +705,15 @@ describe("dashboard rendering", () => {
       assert.ok(section.includes('<span class="action">Edited</span>'));
       assert.ok(section.includes('<span class="action">Created</span>'));
       assert.ok(!section.includes("Renamed task"));
-      // Every recorded event carries its full instant as a machine-readable time.
-      assert.match(
-        section,
-        /<time datetime="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z">[A-Z][a-z][a-z] \d{1,2} [A-Z][a-z][a-z] \d{4}, \d{2}:\d{2}:\d{2} UTC<\/time>/,
-      );
+      // Every recorded event carries its full instant as a machine-readable time
+      // and reads as a relative age against the request clock, never a clock.
+      const times = [...section.matchAll(/<time datetime="([^"]+)">([^<]+)<\/time>/g)];
+      assert.ok(times.length >= 2, "each event carries one time element");
+      for (const [, datetime, text] of times) {
+        assert.match(datetime, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+        assert.match(text, /^(just now|in \d+ (min|hr|days?)|\d+ (min|hr|days?) ago)$/);
+        assert.doesNotMatch(text, /UTC/);
+      }
     } finally {
       await store.close();
     }

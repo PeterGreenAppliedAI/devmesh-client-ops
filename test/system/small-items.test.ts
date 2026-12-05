@@ -117,6 +117,34 @@ function homeActivityDetails(document: string): string[] {
   );
 }
 
+/**
+ * The two portions of the feed, read separately so an event in the wrong one
+ * fails: the initial `ul.rows` before any disclosure, and the single closed
+ * `details` holding the earlier events. Both are read from the served document.
+ */
+function homeActivityPortions(document: string): {
+  readonly initial: string[];
+  readonly earlier: string[];
+  readonly summary: string | null;
+} {
+  const start = document.indexOf("<h2>Recent activity</h2>");
+  assert.ok(start >= 0, "Home carries the recent-activity section");
+  const end = document.indexOf("</section>", start);
+  const section = document.slice(start, end < 0 ? undefined : end);
+  const disclosureAt = section.indexOf("<details");
+  const initialPart = disclosureAt < 0 ? section : section.slice(0, disclosureAt);
+  const earlierPart = disclosureAt < 0 ? "" : section.slice(disclosureAt);
+  const instantsOf = (part: string): string[] =>
+    [...part.matchAll(/<time datetime="([^"]+)">/g)].map((match) => unescapeHtml(match[1]));
+  const summary = /<summary>([^<]+)<\/summary>/.exec(earlierPart);
+  assert.ok(!/<details[^>]*\sopen\b/.test(section), "the disclosure is closed in the served markup");
+  return {
+    initial: instantsOf(initialPart),
+    earlier: instantsOf(earlierPart),
+    summary: summary === null ? null : unescapeHtml(summary[1]),
+  };
+}
+
 /** A valid schema-6 document with 50 clients and one task under the first. */
 function workspaceDocument(activity: readonly unknown[] = [], nextActivityId = 1): Record<string, unknown> {
   const clients = [];
@@ -408,9 +436,22 @@ describe("small items: corrected form and retained journal", () => {
 
     const first = await startChildServer({ directory: dir });
     let firstOrigin = "";
+    let portions: ReturnType<typeof homeActivityPortions> | undefined;
     try {
       firstOrigin = await first.waitReady();
-      assert.deepEqual(homeActivityDetails((await get(firstOrigin, "/")).body), expected);
+      const firstHome = (await get(firstOrigin, "/")).body;
+      assert.deepEqual(homeActivityDetails(firstHome), expected);
+      // The five newest are the initial list and the fifteen older ones sit in
+      // the one closed disclosure, exactly matching the newest 20 in order.
+      portions = homeActivityPortions(firstHome);
+      assert.deepEqual(portions.initial, expected.slice(0, 5), "the initial list is the five newest");
+      assert.deepEqual(portions.earlier, expected.slice(5), "the disclosure holds the fifteen older");
+      assert.equal(portions.summary, "15 earlier events");
+      assert.deepEqual(
+        [...new Set([...portions.initial, ...portions.earlier])],
+        expected,
+        "no event occurs in both portions and none is missing",
+      );
 
       // A no-op task edit is a completed save at the cap: it persists the same
       // retained window and allocates no event.
@@ -430,9 +471,13 @@ describe("small items: corrected form and retained journal", () => {
     const second = await startChildServer({ directory: dir });
     try {
       const secondOrigin = await second.waitReady();
-      assert.deepEqual(homeActivityDetails((await get(secondOrigin, "/")).body), expected);
+      const secondHome = (await get(secondOrigin, "/")).body;
+      assert.deepEqual(homeActivityDetails(secondHome), expected);
+      // The same five-plus-fifteen order and the same stored instants as before
+      // the restart.
+      assert.deepEqual(homeActivityPortions(secondHome), portions, "the feed survives the restart");
       assert.deepEqual(
-        homeActivityDetails((await get(secondOrigin, "/")).body),
+        homeActivityDetails(secondHome),
         expected,
         "retained order survives the restart",
       );
