@@ -10,7 +10,7 @@ Adopted for the MVP by the owner (DevMesh Factory decision 9, 25 Nov 2026: "Appr
   - the palette is the approved mockup's (`design/mockup-2026-12-05`): the ground is cool off-white `#F5F6FA` / `#101521`, surfaces are `#FFFFFF` / `#1B2131` and the muted surface (the inset) is `#EEF0F6` / `#283144`;
   - text is `#192239` / `#F1F2FA` and muted text `#59647A` / `#B0B9CC`;
   - one indigo accent `#4559CE` / `#B1BCFF` for primary actions, with `on-accent` `#FFFFFF` / `#101521`; the link takes the accent, a visited link `#664697` / `#DAC2FF`; the navigation rail is `#172034` / `#101626` with navigation text `#C9D1E1` and white for the current item;
-  - the focus ring is `#3B4FD0` / `#FFD479`; borders and control borders are `#767F96` / `#8B94A8`; the decorative divider is `#DFE2EB` / `#364056`;
+  - the focus ring is `#3B4FD0` / `#FFD479`, and the desktop navigation rail rebinds `--focus` on `.sidebar` to the mockup's `#91A8FF` because the light ring does not clear 3:1 on navy; the shared 3 px outline with its 2 px offset is unchanged; borders and control borders are `#767F96` / `#8B94A8`; the decorative divider is `#DFE2EB` / `#364056`;
   - semantic colours only for status — danger, warning, success, info — each keeping its existing bg/text/line triple in both themes, with the neutral badge pair on `surface-muted`/`text`/`border`.
   - No gradients. The decorative divider separates things; it never carries text or a state.
 - **UI-3 Type:**

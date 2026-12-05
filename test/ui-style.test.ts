@@ -494,8 +494,18 @@ describe("ui-style: the served documents share one stylesheet", () => {
         (text.match(new RegExp(`(?:^|[;{])${name}:`, "g")) ?? []).length;
       const darkBlock = /@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}\}/.exec(all);
       assert.ok(darkBlock !== null);
+      // Count palette definitions in the token blocks alone: a component may
+      // rebind a token on itself — the desktop rail rebinds --focus for its
+      // navy surface — without becoming a second palette definition.
+      // A component may rebind a token on itself without becoming a second
+      // palette definition: the desktop rail rebinds --focus for its navy
+      // surface, so that one declaration is set aside before counting.
+      const palette = all.replace(/;--focus:var\(--focus-rail\)/g, "");
+      const lightBlock = /(?:^|[}]):root\{([^}]*)\}/.exec(palette);
+      assert.ok(lightBlock !== null);
       for (const name of tokens.base.keys()) {
-        assert.equal(count(name, all), 1 + (tokens.dark.has(name) ? 1 : 0), `${name} is defined once per theme`);
+        assert.equal(count(name, lightBlock[1]), 1, `${name} is defined once in the light palette`);
+        assert.equal(count(name, palette), 1 + (tokens.dark.has(name) ? 1 : 0), `${name} is defined once per palette`);
       }
       for (const name of tokens.dark.keys()) {
         assert.equal(count(name, darkBlock[1]), 1, `${name} has one dark override`);
@@ -1388,6 +1398,52 @@ describe("ui-style: the approved mockup's palette and typography", () => {
       assert.match(style, /button\{[^}]*min-height:24px;min-width:24px/);
       assert.match(style, /\.action-primary\{[^}]*min-height:44px;min-width:44px/);
       assert.ok(reply.body.includes("action-secondary"), "the detail page carries its Edit action");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("gives the desktop rail readable shortcut text and a rail-specific focus ring", async () => {
+    const app = await running();
+    try {
+      const client = await app.store.createClient({ name: "Acme" });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Work" });
+      await app.store.createTask({ clientId: client.id, engagementId: engagement.id, title: "Work the queue" });
+      const reply = await send(app.origin, `/clients/${client.id}`);
+      assert.equal(reply.status, 200);
+      const style = styleBlocks(reply.body)[0] ?? "";
+      assert.equal(style, UI_STYLE, "the served record carries the shared sheet");
+      const tokens = tokensOf(style);
+      for (const theme of THEMES) {
+        const map = themeTokens(tokens, theme);
+        const at = (name: string): string => resolve(`var(${name})`, map);
+        // The rail repaints its shortcuts: unvisited, visited and hover each
+        // take the rail-readable navigation text on the navy surface.
+        const rail = rule(style, ".sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover");
+        assert.equal(declaration(rail, "color"), "var(--navtext)", `${theme}: rail shortcuts take the navigation text`);
+        assert.ok(
+          contrast(resolve(declaration(rail, "color"), map), at("--nav") ) >= 4.5,
+          `${theme}: rail shortcut text on the navy rail`,
+        );
+        // The desktop rail rebinds --focus for its own dark surface, and the
+        // shared outline still names the token.
+        const sidebar = style.slice(style.indexOf("@media (min-width:901px)"));
+        assert.ok(
+          sidebar.includes(".sidebar{display:block;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}"),
+          `${theme}: the rail binds its own focus colour`,
+        );
+        assert.equal(declaration(rule(style, "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible"), "outline"), "3px solid var(--focus)", "the shared outline is preserved");
+        const railFocus = at("--focus-rail");
+        assert.ok(contrast(railFocus, at("--nav")) >= 3, `${theme}: the rail focus ring against the navy rail`);
+        assert.ok(contrast(at("--focus-rail"), at("--nav")) >= 3, `${theme}: the rail resolves --focus to a ring that clears 3:1`);
+      }
+      // The light ring alone does not clear 3:1 on the rail, so the rebinding
+      // is what makes it pass rather than a redundant declaration.
+      const light = themeTokens(tokens, "light");
+      assert.ok(contrast(resolve("var(--focus)", light), resolve("var(--nav)", light)) < 3);
+      assert.ok(reply.body.includes("<aside class=\"sidebar\">"), "the record renders the desktop rail");
+      assert.match(reply.body, /<nav class="client-shortcuts" aria-label="Client shortcuts">[\s\S]*class="ui-link"|class="ui-link"[\s\S]*<\/nav>/);
+      assert.ok(!/#[0-9a-f]{3,6}/i.test(rule(style, ".sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover")), "no literal colour in the shortcut rule");
     } finally {
       await app.close();
     }
