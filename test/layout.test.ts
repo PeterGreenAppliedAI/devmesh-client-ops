@@ -208,7 +208,7 @@ async function seed(store: Store): Promise<Records> {
 function ancestryOf(body: string): { href: string; label: string }[] {
   const header = /<header class="location">([\s\S]*?)<\/header>/.exec(body);
   if (header === null) return [];
-  return [...header[1].matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((match) => ({
+  return [...header[1].matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     label: unescapeHtml(match[2]),
   }));
@@ -240,7 +240,7 @@ function shortcutLinks(body: string): { href: string; label: string; current: bo
 function newMenuLinks(body: string): { href: string; label: string }[] {
   const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
   assert.ok(disclosure !== null, "the header carries the New… disclosure");
-  return [...disclosure[1].matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((match) => ({
+  return [...disclosure[1].matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     label: unescapeHtml(match[2]),
   }));

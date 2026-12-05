@@ -269,14 +269,14 @@ function textsOf(row: string[]): string[] {
 
 /** The detail ids a table links, in document order. */
 function rowHrefs(main: string, family: "tasks" | "items" | "meetings"): string[] {
-  return [...regionOf(main).matchAll(/<a href="([^"]*)">/g)]
+  return [...regionOf(main).matchAll(/<a href="([^"]*)"[^>]*>/g)]
     .map((m) => unescapeHtml(m[1]))
     .filter((href) => href.startsWith(`/${family}/`));
 }
 
 /** The visible text and target of the first anchor in a cell. */
 function linkOf(cell: string): { href: string; text: string } {
-  const match = /<a href="([^"]*)">([\s\S]*?)<\/a>/.exec(cell);
+  const match = /<a href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/.exec(cell);
   assert.ok(match !== null, "the cell links a record");
   return { href: unescapeHtml(match[1]), text: textOf(match[2]) };
 }
@@ -327,10 +327,10 @@ describe("workspace lists: the empty production indices", () => {
         assert.deepEqual(headingsOf(reply.body), [index.title], `${index.path} has exactly one h1`);
         const after = afterTitle(mainOf(reply.body));
         assert.ok(
-          after.startsWith(`<p class="primary-action"><a class="action-primary" href="${index.href}">${index.add}</a></p>`),
+          after.startsWith(`<p class="primary-action"><a class="action-primary ui-link" href="${index.href}">${index.add}</a></p>`),
           `${index.path} puts the Add link immediately below the title: ${after.slice(0, 160)}`,
         );
-        assert.equal(after.match(/class="action-primary"/g)?.length, 1, `${index.path} offers one primary action`);
+        assert.equal(after.match(/class="action-primary/g)?.length, 1, `${index.path} offers one primary action`);
         assert.ok(after.includes(index.empty), `${index.path} says ${index.empty}`);
         assert.ok(!/<table/.test(after), `${index.path} renders no empty table`);
         assert.ok(!/<script/i.test(reply.body), "the page carries no client script");
@@ -651,7 +651,7 @@ describe("workspace lists: ordering and headers", () => {
 
       const titleSort = headersOf(mainOf(bare.body))[0].text;
       assert.equal(titleSort, "Title");
-      const titleHref = /<a href="([^"]*)">Title<\/a>/.exec(regionOf(mainOf(bare.body)))![1];
+      const titleHref = /<a href="([^"]*)"[^>]*>Title<\/a>/.exec(regionOf(mainOf(bare.body)))![1];
       assert.equal(titleHref, "?sort=title", "the Title header links its sort");
       const byTitle = await send(app.origin, { path: `/tasks${titleHref}` });
       assert.deepEqual(
@@ -665,7 +665,7 @@ describe("workspace lists: ordering and headers", () => {
         "the Title header is the only marked one",
       );
 
-      const clientHref = /<a href="([^"]*)">Client<\/a>/.exec(regionOf(mainOf(bare.body)))![1];
+      const clientHref = /<a href="([^"]*)"[^>]*>Client<\/a>/.exec(regionOf(mainOf(bare.body)))![1];
       assert.equal(clientHref, "?sort=client", "the Client header links its sort");
       const byClient = await send(app.origin, { path: `/tasks${clientHref}` });
       assert.deepEqual(

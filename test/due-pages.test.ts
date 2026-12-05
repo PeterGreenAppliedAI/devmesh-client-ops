@@ -137,7 +137,7 @@ function fieldOf(row: string, label: string): string {
 
 /** The visible text and target of a row's title link. */
 function titleLinkOf(row: string): { href: string; text: string } {
-  const match = /<a href="([^"]*)">([^<]*)<\/a>/.exec(row);
+  const match = /<a href="([^"]*)"[^>]*>([^<]*)<\/a>/.exec(row);
   assert.ok(match !== null, "the row links its task title");
   return { href: unescapeHtml(match[1]), text: unescapeHtml(match[2]) };
 }
@@ -147,7 +147,7 @@ function countLinkOf(body: string): { href: string; text: string } {
   const main = mainContentOf(body);
   const at = main.indexOf('class="due-summary"');
   assert.ok(at >= 0, "the dashboard renders a count paragraph");
-  const match = /<a href="([^"]*)">([^<]*)<\/a>/.exec(main.slice(at));
+  const match = /<a href="([^"]*)"[^>]*>([^<]*)<\/a>/.exec(main.slice(at));
   assert.ok(match !== null, "the count paragraph links the Due page");
   return { href: unescapeHtml(match[1]), text: unescapeHtml(match[2]) };
 }
@@ -182,7 +182,7 @@ function allShortcuts(body: string): { href: string; label: string; current: boo
 function newLinks(body: string): { href: string; label: string }[] {
   const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
   assert.ok(disclosure !== null, "the header carries the New… disclosure");
-  return [...disclosure[1].matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((m) => ({
+  return [...disclosure[1].matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((m) => ({
     href: unescapeHtml(m[1]),
     label: unescapeHtml(m[2]),
   }));

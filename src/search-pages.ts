@@ -22,7 +22,7 @@ import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import type { Snapshot } from "./store.ts";
 import { passageSearchLinks } from "./transcript-source-pages.ts";
-import { link } from "./work-pages.ts";
+import { link, titleLink } from "./work-pages.ts";
 import {
   selectWorkspaceSearch,
   type WorkspaceSearchGroup,
@@ -88,7 +88,7 @@ function ancestorFields(hit: WorkspaceSearchRecordHit): string[] {
 function renderRecordRow(hit: WorkspaceSearchRecordHit, prefix: string): string {
   return [
     `<li class="row">`,
-    field("Title", link(`${prefix}/${encodeURIComponent(hit.id)}`, hit.title)),
+    field("Title", titleLink(`${prefix}/${encodeURIComponent(hit.id)}`, hit.title)),
     ...ancestorFields(hit),
     `</li>`,
   ].join("");
@@ -172,7 +172,7 @@ function renderPassageRow(hit: WorkspaceSearchPassageHit, href: string | undefin
   const label =
     href === undefined
       ? `<span class="field-value">${escapeHtml(filename)}</span>`
-      : field("Source", link(href, filename));
+      : field("Source", titleLink(href, filename));
   return [
     `<li class="row">`,
     label,

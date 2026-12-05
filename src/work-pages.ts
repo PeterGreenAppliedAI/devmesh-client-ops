@@ -20,6 +20,7 @@ import {
   renderFormSummary,
   recordPresentation,
   secondaryAction,
+  uiLink,
   type DisplayValue,
   type FieldSpec,
   type FieldPresentation,
@@ -181,6 +182,17 @@ export function link(path: string, label: string): string {
 }
 
 /**
+ * A record title, navigation destination or sort link: the structural link that
+ * carries no resting underline and takes one on hover and keyboard focus. The
+ * choice is made here, at the call site, by the link's purpose, because a task
+ * title, a breadcrumb and a reference inside an explanatory sentence can share
+ * the same href.
+ */
+export function titleLink(path: string, label: string): string {
+  return uiLink(path, label);
+}
+
+/**
  * A piece of stored text shown as a badge. The label is escaped, so a stored
  * status or state can never bring markup into the page; an unexpected value is
  * still shown as text, never hidden.
@@ -219,7 +231,7 @@ export function groupedSections(groups: readonly PageGroup[], headingLevel: 3 | 
  * where the scope is known, never to guess a parent.
  */
 export function primaryAction(href: string, label: string): string {
-  return `<p class="primary-action">${link(href, label)}</p>`;
+  return `<p class="primary-action"><a class="action-primary ui-link" href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`;
 }
 
 /**
@@ -284,7 +296,7 @@ export function pageWith(
   options: { readonly today?: string } = {},
 ): Page {
   const nav = links
-    .map((entry) => `<a href="${escapeHtml(entry.href)}">${escapeHtml(entry.label)}</a>`)
+    .map((entry) => `<a href="${escapeHtml(entry.href)}" class="ui-link">${escapeHtml(entry.label)}</a>`)
     .join("");
   const rendered = sections
     .map(
@@ -432,7 +444,7 @@ export function childList(items: readonly ListEntry[]): string {
     .map((item) => {
       const badges = (item.badges ?? []).map((text) => ` ${badge(text)}`).join("");
       const trailing = item.trailing === undefined ? "" : ` · ${item.trailing}`;
-      return `<li>${link(item.href, item.label)}${badges}${trailing}</li>`;
+      return `<li>${titleLink(item.href, item.label)}${badges}${trailing}</li>`;
     })
     .join("")}</ul>`;
 }
@@ -526,7 +538,7 @@ export function workList(
   const rows = entries
     .map((entry) => {
       const href = `${base}/${encodeURIComponent(entry.id)}`;
-      const pieces: string[] = [link(href, entry.title)];
+      const pieces: string[] = [titleLink(href, entry.title)];
       // The structured metadata a badge helper carries on its result is read
       // here, so a caller that forwards only `taskBadges`/`itemBadges` (the
       // hierarchy pages' legacy adapter) still renders typed fields; a caller
@@ -582,7 +594,7 @@ export function workList(
         pieces.push(`<span class="detail">${escapeHtml(entry.detail)}</span>`);
       }
       pieces.push(
-        `<a class="action-secondary row-edit" href="${escapeHtml(`${href}/edit`)}">Edit</a>`,
+        `<a class="action-secondary row-edit ui-link" href="${escapeHtml(`${href}/edit`)}">Edit</a>`,
       );
       return `<li class="row">${pieces.filter((piece) => piece !== "").join(" ")}</li>`;
     })

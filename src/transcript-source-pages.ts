@@ -303,7 +303,7 @@ function sourceListItem(meetingId: string, transcriptId: string, source: Transcr
     .map((view) => {
       const href = sourceHref(meetingId, transcriptId, source.id, view);
       const label = view === "original" ? "Download original" : view === "text" ? "Extracted text" : "Passages";
-      return `<a href="${escapeHtml(href)}">${label}</a>`;
+      return `<a href="${escapeHtml(href)}" class="ui-link">${label}</a>`;
     })
     .join(" ");
   // One compact inner row inside the source list-item hook the shared
@@ -624,7 +624,7 @@ function passagesHeader(source: PassageSourceMetadata, meetingId: string): strin
   const originalHref = sourceHref(meetingId, source.transcriptId, source.sourceId, "original");
   return [
     `<p>Source: ${escapeHtml(source.filename)} ${escapeHtml(formatDescription(source.format))} (${escapeHtml(source.format)})</p>`,
-    `<p><a href="${escapeHtml(textHref)}">Extracted text</a> · <a href="${escapeHtml(originalHref)}">Download original</a></p>`,
+    `<p><a href="${escapeHtml(textHref)}" class="ui-link">Extracted text</a> · <a href="${escapeHtml(originalHref)}" class="ui-link">Download original</a></p>`,
   ].join("\n");
 }
 
@@ -640,11 +640,11 @@ function passagesPager(
   if (finalPage <= 1) return "";
   const previous =
     page > 1
-      ? `<a rel="prev" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page - 1))}">Previous</a>`
+      ? `<a rel="prev" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page - 1))}" class="ui-link">Previous</a>`
       : "";
   const next =
     page < finalPage
-      ? `<a rel="next" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page + 1))}">Next</a>`
+      ? `<a rel="next" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page + 1))}" class="ui-link">Next</a>`
       : "";
   return (
     `<nav class="pager" aria-label="Passages pages">${previous}` +
@@ -664,10 +664,10 @@ function placeholderPager(source: PassageSourceMetadata, meetingId: string): str
   const longest = PAGE_NUMBER_PLACEHOLDER;
   return (
     `<nav class="pager" aria-label="Passages pages">` +
-    `<a rel="prev" href="${escapeHtml(href)}">Previous</a>` +
+    `<a rel="prev" href="${escapeHtml(href)}" class="ui-link">Previous</a>` +
     `<span class="page-number">Page ${longest} of ${longest}</span>` +
     `<span class="page-range">Rows ${longest}–${longest} of ${longest}</span>` +
-    `<a rel="next" href="${escapeHtml(href)}">Next</a></nav>`
+    `<a rel="next" href="${escapeHtml(href)}" class="ui-link">Next</a></nav>`
   );
 }
 

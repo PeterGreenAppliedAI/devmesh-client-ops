@@ -501,7 +501,7 @@ export function layoutContextForFormError(
 function primaryNav(context: LayoutContext): string {
   const items = PRIMARY_LINKS.map((link) => {
     const current = link.href === context.section ? ' aria-current="page"' : "";
-    return `<li><a href="${escapeHtml(link.href)}"${current}>${escapeHtml(link.name)}</a></li>`;
+    return `<li><a href="${escapeHtml(link.href)}"${current} class="ui-link">${escapeHtml(link.name)}</a></li>`;
   }).join("");
   return `<nav class="primary-nav" aria-label="Primary"><ul>${items}</ul></nav>`;
 }
@@ -519,7 +519,7 @@ function clientShortcuts(context: LayoutContext): string {
   const items = context.clients
     .map((client) => {
       const current = client.id === context.activeClientId ? ' aria-current="location"' : "";
-      return `<a href="/clients/${encodeURIComponent(client.id)}"${current}>${escapeHtml(client.name)}</a>`;
+      return `<a href="/clients/${encodeURIComponent(client.id)}"${current} class="ui-link">${escapeHtml(client.name)}</a>`;
     })
     .join("");
   return `<nav class="client-shortcuts" aria-label="Client shortcuts">${items}</nav>`;
@@ -533,7 +533,7 @@ function clientShortcuts(context: LayoutContext): string {
 function newMenu(): string {
   const items = NEW_ENTRIES.map((entry) => {
     const href = "family" in entry ? createStartHref(entry.family) : entry.href;
-    return `<li><a href="${escapeHtml(href)}">${escapeHtml(entry.name)}</a></li>`;
+    return `<li><a href="${escapeHtml(href)}" class="ui-link">${escapeHtml(entry.name)}</a></li>`;
   }).join("");
   return `<details class="new-menu"><summary>New…</summary><ul>${items}</ul></details>`;
 }
@@ -551,7 +551,7 @@ function locationHeader(context: LayoutContext, title: string): string {
   const items = context.ancestry
     .map(
       (link) =>
-        `<li><a href="${escapeHtml(link.href)}">${escapeHtml(link.name)}</a></li>`,
+        `<li><a href="${escapeHtml(link.href)}" class="ui-link">${escapeHtml(link.name)}</a></li>`,
     )
     .join("");
   return `<header class="location"><nav class="breadcrumb" aria-label="Location"><ol>${items}</ol></nav></header>`;
@@ -583,7 +583,7 @@ export function renderLayoutDocument(
     '<a class="skip-link" href="#main">Skip to main content</a>',
     '<div class="layout">',
     '<header class="masthead app-header">',
-    `<p class="product-name"><a href="/">${escapeHtml(PRODUCT_NAME)}</a></p>`,
+    `<p class="product-name"><a href="/" class="ui-link">${escapeHtml(PRODUCT_NAME)}</a></p>`,
     newMenu(),
     `<details class="phone-menu"><summary>Menu</summary>${nav}</details>`,
     "</header>",

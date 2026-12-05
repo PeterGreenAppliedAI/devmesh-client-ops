@@ -28,56 +28,22 @@
  * uses the accent, as a `:link` and as a `:visited` link, so overriding only
  * `--accent` changes it; a primary or danger action link keeps its own
  * text/background pair once visited, so history never leaves its label on a
- * background it does not contrast with. Structural links (navigation, the
- * wordmark, row titles, table titles, sort links and actions) carry no resting
- * underline; inline prose links keep theirs.
+ * background it does not contrast with.
+ *
+ * Link decoration is one explicit decision made in the markup, never by a
+ * selector's position: an anchor the renderer marked `ui-link` — a record
+ * title, a navigation or breadcrumb destination, a sort link or an action —
+ * carries no resting underline and takes one on hover and on keyboard focus.
+ * Every other anchor, including a reference inside an explanatory sentence and
+ * a record link beside a row's title, is an ordinary underlined prose link. The
+ * class travels with the anchor, so moving or nesting it never changes the
+ * result; `ui-link` is the sole resting-underline exemption in this sheet.
  * Every action variant — the plain button and the three action classes —
  * shares one emitted typography, radius, alignment, padding and wrapping rule;
  * each variant keeps its own colours, border and target minimum.
  * Focus is a visible 3 px outline with a 2 px offset, its colour taken from
- * the `--focus` token so it stays visible in both themes. The shared focus
- * rule authors no literal: the shell assertion that used to inspect the
- * literal now resolves `--focus` from the emitted tokens (the narrow exception
- * the review granted for that protected assertion), so no component or board
- * rule carries a colour, type or spacing literal.
- * Every link whose resting state is structural rather than prose: navigation,
- * the wordmark and breadcrumb, and a record title — a row's first anchor child,
- * the anchor a plain list item leads with, a dashboard activity target, a
- * Kanban card title, a labelled search title or source, a Due title, a table
- * title or sort link — plus the board's own `Home` and `All work` destinations,
- * which it states as plain anchors in a paragraph directly in `main`.
+ * the `--focus` token so it stays visible in both themes.
  */
-const STRUCTURAL_LINKS: readonly string[] = [
-  ".primary-nav a",
-  ".client-shortcuts a",
-  ".new-menu a",
-  ".product-name a",
-  ".breadcrumb a",
-  "nav:not([class]) a",
-  ".scope-nav a",
-  ".pager a",
-  "th a",
-  "td>a",
-  ".card-title a",
-  ".row .target a",
-  ".row>a:first-of-type:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger))",
-  // A count list and a child list put a record's title as the first child of a
-  // plain `li` — the engagement counts under a client, the child records of a
-  // work selection — so an anchor that literally opens any list item is a
-  // record title too. `:first-child` is what keeps a prose list item whose
-  // sentence starts with words, such as an import conflict's `Field: …`, out
-  // of this rule.
-  "li>a:first-child:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger))",
-  // A board states its own Home/All work pair as plain anchors in a paragraph
-  // directly in `main`, not in a `nav`: those two destinations are navigation,
-  // so both of their anchors are structural. Naming the destinations keeps a
-  // paragraph that merely mentions a record or an action out of the rule.
-  'main>p>a[href="/"]',
-  'main>p>a[href="/kanban"]',
-  ".row .field-value a",
-  ".due-row .field-value a",
-];
-
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
   ":root{color-scheme:light;--font-sans:'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;--font-heading:'Trebuchet MS',var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-pill:999px;--ground:#f4f7f5;--surface:#ffffff;--surface-muted:#e8efec;--text:#19271f;--muted:#526258;--border:#738179;--control-border:#738179;--divider:#d7e1db;--accent:#14604e;--on-accent:#ffffff;--focus:#0a6a55;--link:#14604e;--visited:#285749;--info-bg:#e6eef8;--info-text:#0b3a73;--info-line:#0b4f9c;--success-bg:#e7f4ea;--success-text:#14502b;--success-line:#1c6b3a;--warning-bg:#fff6dd;--warning-text:#5a4300;--warning-line:#8a6d00;--danger-bg:#fdeaea;--danger-text:#a40000;--danger-line:#a40000;--shadow-masthead:0 1px 3px rgba(0,0,0,.08)}",
@@ -98,28 +64,19 @@ export const UI_STYLE = [
   // least 24x24 px, so a prose or list link is as easy to hit as a button.
   "a{color:var(--link);display:inline-block;min-width:24px;min-height:24px;text-decoration:underline}",
   "a:visited{color:var(--visited)}",
-  // Structural links carry no resting underline: primary navigation, the
-  // client shortcuts, the New menu, the Location breadcrumb, the wordmark, a
-  // record title, a table title or sort link. They are identifiable by their
-  // position and typography and take an underline on hover and on keyboard
-  // focus. A record title may be wrapped by a named span or paragraph — a
-  // dashboard activity row puts its target link inside `.target` and a Kanban
-  // card puts it inside `.card-title` — and the inline Home/Cancel pairs on the
-  // create, edit and import pages are plain anchors directly in a `nav` with no
-  // class, and a board's scope picker and a transcript pager are navigation
-  // too, so those structures are named in the list above as well.
-  // A compact row's own title is its first anchor child: the archived discovery
-  // row emits the record title and then the links of its explanatory sentence
-  // as sibling anchors, so only the first one is a record title. Every later
-  // anchor in that row — the ancestry link, the explanation, the restoration
-  // guidance and the chain, and a hierarchy row's parent link — is row prose
-  // and keeps the underline it has, as does a link in an inherited archive
-  // notice. Action classes are excluded from the row-title rules, so a row's
-  // own Edit action never acquires a prose underline and keeps the hover
-  // treatment its variant owns.
-  `${STRUCTURAL_LINKS.join(",")}{text-decoration:none}`,
-  `${STRUCTURAL_LINKS.map((selector) => `${selector}:hover`).join(",")}{text-decoration:underline}`,
-  `${STRUCTURAL_LINKS.map((selector) => `${selector}:focus-visible`).join(",")}{text-decoration:underline}`,
+  // Structural links carry no resting underline. Every such anchor is marked
+  // `ui-link` where it is rendered — the wordmark, both navigation copies, the
+  // client shortcuts, the New menu, the Location breadcrumb, a record title, a
+  // table title, a sort link and an action — and this class is the sole resting
+  // underline exemption in the sheet. It takes an underline on hover and on
+  // keyboard focus, so the affordance is never lost. Because the class travels
+  // with the anchor, no position, container, header or href pattern decides
+  // decoration: an unmarked first anchor in a list item, a reference inside an
+  // explanatory sentence beside a marked title and a paragraph link to the
+  // same record all stay underlined, and moving or nesting a marked anchor
+  // changes nothing.
+  ".ui-link{text-decoration:none}",
+  ".ui-link:hover,.ui-link:focus-visible{text-decoration:underline}",
   // A visible 3 px outline, 2 px off, on every interactive control and the
   // table scroller, its colour the `--focus` token in both themes and no
   // literal fallback anywhere in the component rules.

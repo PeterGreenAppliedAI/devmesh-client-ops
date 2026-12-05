@@ -1244,18 +1244,18 @@ describe("hierarchy pages", () => {
       // The client's engagement list leads with its one Add engagement action.
       assert.match(
         overview.body,
-        /<h2>Engagements<\/h2><p><a class="action-secondary" href="[^"]+">Add engagement<\/a><\/p>/,
+        /<h2>Engagements<\/h2><p><a class="action-secondary ui-link" href="[^"]+">Add engagement<\/a><\/p>/,
       );
       // The project's status is a text badge in the project list, beside its
       // link, and its engagement is named as a link to the engagement page.
       assert.match(
         overview.body,
         new RegExp(
-          `<h2>Projects<\\/h2>[\\s\\S]*<ul class="rows"><li class="row"><a href="\\/projects\\/[^"]+">Prototype<\\/a> <span class="badge badge-success" data-tone="success">Completed<\\/span> <a href="\\/engagements\\/${engagement.id}">Discovery<\\/a><\\/li><\\/ul>`,
+          `<h2>Projects<\\/h2>[\\s\\S]*<ul class="rows"><li class="row"><a href="\\/projects\\/[^"]+\" class=\"ui-link\">Prototype<\\/a> <span class="badge badge-success" data-tone="success">Completed<\\/span> <a href="\\/engagements\\/${engagement.id}\">Discovery<\\/a><\\/li><\\/ul>`,
         ),
       );
       // The engagement list shows its status as a text badge too.
-      assert.match(overview.body, /<li class="row"><a href="\/engagements\/[^"]+">Discovery<\/a> <span class="badge badge-info" data-tone="info">Active<\/span><\/li>/);
+      assert.match(overview.body, /<li class="row"><a href="\/engagements\/[^"]+"[^>]*>Discovery<\/a> <span class="badge badge-info" data-tone="info">Active<\/span><\/li>/);
       assert.doesNotMatch(overview.body, /No projects yet\./);
     } finally {
       await server.close();
@@ -1273,7 +1273,7 @@ describe("hierarchy pages", () => {
       const empty = await send(server.origin, { path: `/clients/${client.id}` });
       assert.equal(empty.status, 200);
       assert.match(empty.body, /No engagements yet\./);
-      const createEngagement = `<a class="action-secondary" href="/clients/${client.id}/engagements/new">Add engagement</a>`;
+      const createEngagement = `<a class="action-secondary ui-link" href="/clients/${client.id}/engagements/new">Add engagement</a>`;
       assert.ok(sectionOf(empty.body, "Engagements").includes(createEngagement));
       assert.match(sectionOf(empty.body, "Projects"), /No projects yet\./);
       assert.match(sectionOf(empty.body, "Projects"), /Add an engagement before adding projects\./);
@@ -1296,7 +1296,7 @@ describe("hierarchy pages", () => {
         const section = sectionOf(empty.body, title);
         assert.ok(section.includes("No "), title);
         assert.equal(
-          (section.match(/<a class="action-secondary" href="\/new\//g) ?? []).length,
+          (section.match(/<a class="action-secondary(?: ui-link)?" href="\/new\//g) ?? []).length,
           1,
           `${title} offers one scoped Add action`,
         );
@@ -1343,7 +1343,7 @@ describe("hierarchy pages", () => {
       // The next-step groups keep their client-restricted work-item chooser.
       const steps = sectionOf(filled.body, "Next steps");
       assert.equal(
-        (steps.match(new RegExp(`<a class="action-secondary" href="/new/work-item\\?client=${client.id}">`, "g")) ?? [])
+        (steps.match(new RegExp(`<a class="action-secondary(?: ui-link)?" href="/new/work-item\\?client=${client.id}"[^>]*>`, "g")) ?? [])
           .length,
         3,
       );
@@ -1381,13 +1381,13 @@ describe("hierarchy pages", () => {
       const engagements = sectionOf(overview.body, "Engagements");
       assert.match(
         engagements,
-        /<li class="row"><a href="\/engagements\/[^"]+">Discovery<\/a> <span class="badge badge-warning" data-tone="warning">On hold<\/span><\/li>/,
+        /<li class="row"><a href="\/engagements\/[^"]+" class="ui-link">Discovery<\/a> <span class="badge badge-warning" data-tone="warning">On hold<\/span><\/li>/,
       );
       const projects = sectionOf(overview.body, "Projects");
       assert.match(
         projects,
         new RegExp(
-          `<li class="row"><a href="\\/projects\\/[^"]+">Prototype<\\/a> <span class="badge badge-info" data-tone="info">Planned<\\/span> <a href="\\/engagements\\/${engagement.id}">Discovery<\\/a><\\/li>`,
+          `<li class="row"><a href="\\/projects\\/[^"]+\" class=\"ui-link\">Prototype<\\/a> <span class="badge badge-info" data-tone="info">Planned<\\/span> <a href="\\/engagements\\/${engagement.id}\">Discovery<\\/a><\\/li>`,
         ),
       );
       // A stored value never reaches the reader as itself: the lists show the
@@ -1398,7 +1398,7 @@ describe("hierarchy pages", () => {
       const engagementProjects = sectionOf(engagementPage.body, "Projects");
       assert.match(
         engagementProjects,
-        /<li class="row"><a href="\/projects\/[^"]+">Prototype<\/a> <span class="badge badge-info" data-tone="info">Planned<\/span> <a href="\/engagements\/[^"]+">Discovery<\/a><\/li>/,
+        /<li class="row"><a href="\/projects\/[^"]+\" class=\"ui-link\">Prototype<\/a> <span class="badge badge-info" data-tone="info">Planned<\/span> <a href="\/engagements\/[^"]+">Discovery<\/a><\/li>/,
       );
       assert.equal((engagementProjects.match(/<span class="badge/g) ?? []).length, 1);
       assert.equal(JSON.stringify(server.store.snapshot()), before);

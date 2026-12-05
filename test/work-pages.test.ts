@@ -2615,7 +2615,7 @@ describe("work pages: presentation helpers", () => {
     // A primary action is one escaped link in a labelled paragraph.
     assert.equal(
       primaryAction("/new", "New <x>"),
-      '<p class="primary-action"><a href="/new">New &lt;x&gt;</a></p>',
+      '<p class="primary-action"><a class="action-primary ui-link" href="/new">New &lt;x&gt;</a></p>',
     );
 
     // Client guidance always asks the user to choose an engagement, and links

@@ -238,7 +238,7 @@ async function detailRows(server: Running, meetingId: string): Promise<DetailRow
     // that drops or mislabels the format is not silently accepted.
     const format = /<span class="source-format">(.*?)<\/span>/.exec(body)?.[1];
     assert.notEqual(format, undefined, "a row shows its stored format");
-    const anchors = [...body.matchAll(/<a href="([^"]+)">([^<]+)<\/a>/g)];
+    const anchors = [...body.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)];
     const byLabel = new Map(anchors.map((match) => [match[2], match[1]]));
     const original = byLabel.get("Download original");
     const text = byLabel.get("Extracted text");
@@ -552,7 +552,7 @@ function linkForText(read: TranscriptSourceRead, text: string): string {
   const rows = section.body.split('<li class="passage"').slice(1);
   for (const row of rows) {
     if (row.includes(`<p class="passage-text">${escapeHtml(text)}</p>`)) {
-      const href = /<a class="passage-link" href="([^"]+)">/.exec(row)?.[1];
+      const href = /<a class="passage-link" href="([^"]+)"[^>]*>/.exec(row)?.[1];
       if (href !== undefined) return href;
     }
   }

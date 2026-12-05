@@ -118,7 +118,7 @@ function profileProject(meetingPage: string): string {
   const match = /<p>Project: (.*?)<\/p>/.exec(section);
   assert.notEqual(match, null, "the Identity and parents section shows the Project field");
   const value = match![1];
-  const link = /^<a href="([^"]+)">/.exec(value);
+  const link = /^<a href="([^"]+)"[^>]*>/.exec(value);
   if (link !== null) return unescapeHtml(link[1]);
   // The no-project value is the renderer's escaped `(none)` placeholder.
   assert.equal(value, "<em>(none)</em>", "the Project field shows a project link or the no-project placeholder");
@@ -166,7 +166,7 @@ async function importThrough(
 /** The meeting link a result page renders, followed to its path. */
 function resultMeetingLink(resultPage: string): string {
   const section = sectionOf(resultPage, "Result");
-  const link = /<p>Meeting: <a href="([^"]+)">/.exec(section);
+  const link = /<p>Meeting: <a href="([^"]+)"[^>]*>/.exec(section);
   assert.ok(link !== null, "the result page links the meeting it committed to");
   const href = unescapeHtml(link![1]);
   assert.match(href, /^\/meetings\//, "the result page links a meeting path");
@@ -203,7 +203,7 @@ function historyCards(historySection: string): HistoryCard[] {
     const date = unescapeHtml(time![1]);
     const shown = unescapeHtml(time![2]);
     assert.equal(shown, readableDate(date), "a history row shows the readable stored date");
-    const anchor = /<a href="([^"]+)">([^<]*)<\/a>/.exec(match[1]);
+    const anchor = /<a href="([^"]+)"[^>]*>([^<]*)<\/a>/.exec(match[1]);
     assert.notEqual(anchor, null, "a history row links its meeting");
     const title = unescapeHtml(anchor![2]);
     return { label: `${date} — ${title}`, date, shown, title, href: unescapeHtml(anchor![1]) };
@@ -386,7 +386,7 @@ function resultConflicts(resultPage: string): ConflictEntry[] {
       datetime: unescapeHtml(time[1]),
       text: unescapeHtml(time[2]),
     }));
-    const links = [...raw.matchAll(/<a href="([^"]+)">([\s\S]*?)<\/a>/g)].map((anchor) => ({
+    const links = [...raw.matchAll(/<a href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)].map((anchor) => ({
       href: unescapeHtml(anchor[1]),
       text: unescapeHtml(anchor[2]),
     }));
@@ -405,7 +405,7 @@ function resultConflicts(resultPage: string): ConflictEntry[] {
 
 /** The project a result page names, as a path, or "". */
 function resultPageProject(resultPage: string): string {
-  const match = /<p>Project: <a href="([^"]+)">/.exec(sectionOf(resultPage, "Result"));
+  const match = /<p>Project: <a href="([^"]+)"[^>]*>/.exec(sectionOf(resultPage, "Result"));
   return match === null ? "" : unescapeHtml(match[1]);
 }
 

@@ -24,7 +24,7 @@ import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
 import { statusBadge, enumLabel, readableDate } from "./ui-values.ts";
 import { layoutContextFor, type LayoutClient } from "./layout.ts";
 import type { Snapshot, Task } from "./store.ts";
-import { link, showValue } from "./work-pages.ts";
+import { link, showValue, titleLink } from "./work-pages.ts";
 
 /** The board convention for a task without a project. */
 function showProject(name: string | undefined): string {
@@ -68,7 +68,7 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
     task.projectId === undefined ? undefined : nameOf(snapshot.projects, task.projectId);
   return [
     `<li class="due-row">`,
-    `<div class="field due-title"><span class="field-label">Task</span> <span class="field-value">${link(
+    `<div class="field due-title"><span class="field-label">Task</span> <span class="field-value">${titleLink(
       `/tasks/${encodeURIComponent(task.id)}`,
       task.title,
     )}</span></div>`,

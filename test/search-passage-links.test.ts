@@ -204,7 +204,7 @@ async function readerPages(base: string, passagesPath: string): Promise<ReaderPa
     const reply = await get(base, path);
     assert.equal(reply.status, 200, path);
     pages.push({ path, rows: renderedPassages(reply.body) });
-    const next = [...reply.body.matchAll(/<a rel="next" href="([^"]+)">Next<\/a>/g)][0];
+    const next = [...reply.body.matchAll(/<a rel="next" href="([^"]+)"[^>]*>Next<\/a>/g)][0];
     if (next === undefined) break;
     const resolved = splitLink(base, path, unescapeHtml(next[1]));
     assert.equal(resolved.fragment, "", "a Next link carries no fragment");

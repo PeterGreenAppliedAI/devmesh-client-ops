@@ -34,7 +34,20 @@ export function escapeHtml(value: string): string {
  * markup is declared once in the shared helpers.
  */
 export function secondaryAction(href: string, label: string): string {
-  return `<p><a class="action-secondary" href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`;
+  return `<p><a class="action-secondary ui-link" href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`;
+}
+
+/**
+ * One anchor opt-in to the structural link treatment: a record title, a
+ * navigation destination or a sort link, all of which read as part of the
+ * page's structure rather than as a word inside a sentence. The class, not the
+ * anchor's position, decides the decoration — a title inside a row, a card or
+ * a list is marked here, and a reference in an explanatory sentence is not,
+ * even when both point at the same record. `link()` in `work-pages.ts` stays
+ * the ordinary escaped prose link.
+ */
+export function uiLink(path: string, label: string): string {
+  return `<a href="${escapeHtml(path)}" class="ui-link">${escapeHtml(label)}</a>`;
 }
 
 import { renderLayoutDocument, type LayoutContext } from "./layout.ts";
@@ -157,6 +170,13 @@ export interface FormGroup {
 export interface FormPresentation {
   readonly groups?: readonly FormGroup[];
   readonly submitLabel?: string;
+  /**
+   * The submit button's variant. A principal create or save submission is
+   * `primary` (the default); a correction that is not the page's principal
+   * write — a refused board Move — states `secondary`, and `renderForm`
+   * honors it, keeping the same POST target and submitted values.
+   */
+  readonly submitVariant?: "primary" | "secondary";
 }
 
 /**
@@ -1077,7 +1097,10 @@ export function renderForm(options: {
   // A record form's one filled button carries the stylesheet's existing
   // primary class. A form rendered without presentation metadata keeps the
   // plain button it has always had, so its markup is unchanged.
-  const primary = presentation === undefined ? "" : ` class="action-primary"`;
+  const primary =
+    presentation === undefined
+      ? ""
+      : ` class="${presentation.submitVariant === "secondary" ? "action-secondary" : "action-primary"}"`;
   parts.push(`<button${primary} type="submit">${escapeHtml(label)}</button>`);
   parts.push("</form>");
   return parts.join("\n");

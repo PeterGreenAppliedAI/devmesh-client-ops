@@ -592,11 +592,11 @@ describe("workspace integration: linked overview and restart", () => {
       // The status is a text badge beside the link, escaped from stored text.
       assert.match(
         engagementSection,
-        /<a href="\/engagements\/[^"]+">Alpha<\/a> <span class="badge badge-info" data-tone="info">Active<\/span>/,
+        /<a href="\/engagements\/[^"]+" class="ui-link">Alpha<\/a> <span class="badge badge-info" data-tone="info">Active<\/span>/,
       );
       assert.match(
         engagementSection,
-        /<a href="\/engagements\/[^"]+">Beta<\/a> <span class="badge badge-warning" data-tone="warning">On hold<\/span>/,
+        /<a href="\/engagements\/[^"]+" class="ui-link">Beta<\/a> <span class="badge badge-warning" data-tone="warning">On hold<\/span>/,
       );
       const projectSection = sectionOf(overview.body, "Projects");
       assert.match(projectSection, new RegExp(`href="/projects/${alphaProject}"`));
@@ -606,13 +606,13 @@ describe("workspace integration: linked overview and restart", () => {
       assert.match(
         projectSection,
         new RegExp(
-          `<a href="/projects/[^"]+">Alpha project</a> <span class="badge badge-info" data-tone="info">Active</span> <a href="/engagements/${alpha}">Alpha</a>`,
+          `<a href="/projects/[^"]+" class="ui-link">Alpha project</a> <span class="badge badge-info" data-tone="info">Active</span> <a href="/engagements/${alpha}">Alpha</a>`,
         ),
       );
       assert.match(
         projectSection,
         new RegExp(
-          `<a href="/projects/[^"]+">Beta project</a> <span class="badge badge-info" data-tone="info">Active</span> <a href="/engagements/${beta}">Beta</a>`,
+          `<a href="/projects/[^"]+" class="ui-link">Beta project</a> <span class="badge badge-info" data-tone="info">Active</span> <a href="/engagements/${beta}">Beta</a>`,
         ),
       );
 
@@ -633,7 +633,7 @@ describe("workspace integration: linked overview and restart", () => {
       // The task status and priority are shown as text badges beside the title.
       // A task row shows the shared semantic status badge and the human
       // priority wording, both from the row's structured fields.
-      assert.match(current, /<a href="\/tasks\/[^"]+">[^<]*<\/a> <span class="badge badge-info" data-tone="info">Open<\/span> High/);
+      assert.match(current, /<a href="\/tasks\/[^"]+"[^>]*>[^<]*<\/a> <span class="badge badge-info" data-tone="info">Open<\/span> High/);
       assert.match(current, /<span class="badge badge-info" data-tone="info">In progress<\/span>/);
       assert.ok(current.includes(escapeHtml("Alpha engagement task")));
       assert.ok(current.includes(escapeHtml("Alpha project task")));
@@ -727,7 +727,7 @@ describe("workspace integration: linked overview and restart", () => {
       // the meeting's own link.
       assert.ok(
         clientHistory.includes(
-          `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${alphaEngagementMeeting}">Alpha kickoff (edited)</a>`,
+          `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${alphaEngagementMeeting}" class="ui-link">Alpha kickoff (edited)</a>`,
         ),
         "the edited meeting's row shows its readable date and title",
       );
@@ -875,15 +875,15 @@ describe("workspace integration: linked overview and restart", () => {
       assert.ok(!taskSections.includes(`href="/tasks/${ids.tasks[2]}"`), "a completed task is never due");
       assert.match(taskSections, new RegExp(`href="/tasks/${ids.tasks[0]}"`));
       // The row names its client and engagement, each linked.
-      assert.match(taskSections, new RegExp(`client <a href="/clients/${ids.client}">`));
-      assert.match(taskSections, new RegExp(`engagement <a href="/engagements/${alpha}">`));
+      assert.match(taskSections, new RegExp(`client <a href="/clients/${ids.client}"[^>]*>`));
+      assert.match(taskSections, new RegExp(`engagement <a href="/engagements/${alpha}"[^>]*>`));
       const homeBlockers = sectionOf(home.body, "Open blockers");
       // Alpha's closed blocker and the follow-up are excluded; Beta's open
       // blocker is included across clients, with its own ancestry.
       assert.ok(!homeBlockers.includes(`href="/items/${ids.items[2]}"`));
       assert.ok(!homeBlockers.includes(`href="/items/${ids.items[5]}"`));
       assert.match(homeBlockers, new RegExp(`href="/items/${ids.items[9]}"`));
-      assert.match(homeBlockers, new RegExp(`engagement <a href="/engagements/${beta}">Beta</a>`));
+      assert.match(homeBlockers, new RegExp(`engagement <a href="/engagements/${beta}"[^>]*>Beta</a>`));
       const homeQuestions = sectionOf(home.body, "Open questions");
       assert.match(homeQuestions, new RegExp(`href="/items/${ids.items[1]}"`));
       assert.match(homeQuestions, new RegExp(`href="/items/${ids.items[8]}"`));
@@ -912,9 +912,9 @@ describe("workspace integration: linked overview and restart", () => {
       // The unfinished engagements are listed with links to themselves and
       // their clients.
       const homeEngagements = sectionOf(home.body, "Engagements in progress");
-      assert.match(homeEngagements, new RegExp(`<a href="/engagements/${alpha}">`));
-      assert.match(homeEngagements, new RegExp(`client <a href="/clients/${ids.client}">`));
-      assert.match(homeEngagements, new RegExp(`<a href="/engagements/${ids.otherEngagement}">`));
+      assert.match(homeEngagements, new RegExp(`<a href="/engagements/${alpha}"[^>]*>`));
+      assert.match(homeEngagements, new RegExp(`client <a href="/clients/${ids.client}"[^>]*>`));
+      assert.match(homeEngagements, new RegExp(`<a href="/engagements/${ids.otherEngagement}"[^>]*>`));
       // Serving the pages recorded events, so the recent-activity section links
       // the current records it names.
       const homeActivity = sectionOf(home.body, "Recent activity");
@@ -962,7 +962,7 @@ describe("workspace integration: linked overview and restart", () => {
       // the engagement histories.
       assert.ok(
         overview.body.includes(
-          `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${ids.meetings[0]}">Alpha kickoff (edited)</a>`,
+          `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${ids.meetings[0]}" class="ui-link">Alpha kickoff (edited)</a>`,
         ),
         "the client history keeps the edited meeting's date and title",
       );
@@ -973,7 +973,7 @@ describe("workspace integration: linked overview and restart", () => {
       const engagementPage = await send(app.url, { path: `/engagements/${ids.engagements[0]}` });
       assert.ok(
         sectionOf(engagementPage.body, "Meeting history").includes(
-          `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${ids.meetings[0]}">Alpha kickoff (edited)</a>`,
+          `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${ids.meetings[0]}" class="ui-link">Alpha kickoff (edited)</a>`,
         ),
       );
       assert.match(engagementPage.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));

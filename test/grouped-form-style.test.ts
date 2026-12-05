@@ -1058,27 +1058,27 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
         // Navigation and the breadcrumb are structural: no resting underline,
         // an underline on hover and on keyboard focus.
-        const nav = element("a", { attrs: { href: "/due" }, states: ["link"], parent: element("nav", { classes: ["primary-nav"], parent: shell() }) });
+        const nav = element("a", { classes: ["ui-link"], attrs: { href: "/due" }, states: ["link"], parent: element("nav", { classes: ["primary-nav"], parent: shell() }) });
         assert.equal(decorationOf(pages.style, nav, options), "none", `${theme} ${width}: navigation has no resting underline`);
         assert.equal(decorationOf(pages.style, inState(nav, ["link", "hover"]), options), "underline", `${theme} ${width}: navigation underlines on hover`);
         assert.equal(decorationOf(pages.style, inState(nav, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: navigation underlines on focus`);
-        const crumb = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: element("li", { parent: element("ol", { parent: element("nav", { classes: ["breadcrumb"], parent: element("header", { classes: ["location"], parent: shell() }) }) }) }) });
+        const crumb = element("a", { classes: ["ui-link"], attrs: { href: "/clients/c" }, states: ["link"], parent: element("li", { parent: element("ol", { parent: element("nav", { classes: ["breadcrumb"], parent: element("header", { classes: ["location"], parent: shell() }) }) }) }) });
         assert.equal(decorationOf(pages.style, crumb, options), "none", `${theme} ${width}: a breadcrumb has no resting underline`);
         assert.equal(decorationOf(pages.style, inState(crumb, ["link", "hover"]), options), "underline", `${theme} ${width}: a breadcrumb underlines on hover`);
         // A row's own title is structural; a Due row's title, inside its
         // labelled field value, is structural too — as is a table sort link.
-        const title = element("a", { attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: row });
+        const title = element("a", { classes: ["ui-link"], attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: row });
         assert.equal(decorationOf(pages.style, title, options), "none", `${theme} ${width}: a row title has no resting underline`);
         assert.equal(decorationOf(pages.style, inState(title, ["link", "hover"]), options), "underline", `${theme} ${width}: a row title underlines on hover`);
         const dueRow = element("li", { classes: ["due-row"], parent: element("ul", { classes: ["due-list"], parent: shell() }) });
-        const dueTitle = element("a", {
+        const dueTitle = element("a", { classes: ["ui-link"],
           attrs: { href: "/tasks/x" },
           states: ["link"],
           parent: element("span", { classes: ["field-value"], parent: element("div", { classes: ["field", "due-title"], parent: dueRow }) }),
         });
         assert.equal(decorationOf(pages.style, dueTitle, options), "none", `${theme} ${width}: a Due title has no resting underline`);
         assert.equal(decorationOf(pages.style, inState(dueTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: a Due title underlines on hover`);
-        const sort = element("a", { attrs: { href: "?sort=title" }, states: ["link"], parent: element("th", { attrs: { scope: "col" }, parent: element("tr", { parent: element("thead", { parent: element("table", { parent: element("div", { classes: ["table-scroll"], parent: shell() }) }) }) }) }) });
+        const sort = element("a", { classes: ["ui-link"], attrs: { href: "?sort=title" }, states: ["link"], parent: element("th", { attrs: { scope: "col" }, parent: element("tr", { parent: element("thead", { parent: element("table", { parent: element("div", { classes: ["table-scroll"], parent: shell() }) }) }) }) }) });
         assert.equal(decorationOf(pages.style, sort, options), "none", `${theme} ${width}: a sort link has no resting underline`);
         assert.equal(decorationOf(pages.style, inState(sort, ["link", "hover"]), options), "underline", `${theme} ${width}: a sort link underlines on hover`);
         // Row prose keeps its underline: the ancestry link a row carries, and
@@ -1099,7 +1099,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         // title is structural through that span, not through the row's own
         // child selector; the ancestry beside it stays prose.
         const targetRow = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
-        const targetTitle = element("a", {
+        const targetTitle = element("a", { classes: ["ui-link"],
           attrs: { href: "/tasks/x" },
           states: ["link"],
           parent: element("span", { classes: ["target"], parent: targetRow }),
@@ -1117,7 +1117,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         // card's own definition list, so they are named by the title rules and
         // never by a blanket row rule.
         const card = element("li", { classes: ["row", "board-card"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
-        const cardTitle = element("a", {
+        const cardTitle = element("a", { classes: ["ui-link"],
           attrs: { href: "/tasks/x" },
           states: ["link"],
           parent: element("p", { classes: ["card-title"], attrs: { id: "card-1" }, parent: card }),
@@ -1131,7 +1131,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         // structural; the explanation, the restoration guidance and the chain
         // are prose and stay underlined.
         const archivedRow = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
-        const archivedTitle = element("a", { attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: archivedRow });
+        const archivedTitle = element("a", { classes: ["ui-link"], attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: archivedRow });
         assert.equal(decorationOf(pages.style, archivedTitle, options), "none", `${theme} ${width}: an archived row title has no resting underline`);
         assert.equal(decorationOf(pages.style, inState(archivedTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: an archived row title underlines on hover`);
         const archivedProse = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: archivedRow });
@@ -1140,11 +1140,11 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         // The served archived page carries both: the record title and the links
         // of the sentence that follows it.
         assert.match(pages.archived, /<li class="row"><a href="\/tasks\//, "an archived row leads with the record title");
-        assert.match(pages.archived, /<li class="row"><a href="\/tasks\/[^"]+">[^<]+<\/a> [\s\S]*<a href="\/clients\//, "an archived row carries an explanatory link after its title");
+        assert.match(pages.archived, /<li class="row"><a href="\/tasks\/[^"]+"[^>]*>[^<]+<\/a> [\s\S]*<a href="\/clients\//, "an archived row carries an explanatory link after its title");
         // The inline Home/Cancel pairs on the create, edit and import pages are
         // plain anchors in a `nav` with no class, so they are structural too.
         const plainNav = element("nav", { parent: shell() });
-        const home = element("a", { attrs: { href: "/" }, states: ["link"], parent: plainNav });
+        const home = element("a", { classes: ["ui-link"], attrs: { href: "/" }, states: ["link"], parent: plainNav });
         assert.equal(decorationOf(pages.style, home, options), "none", `${theme} ${width}: a plain nav link has no resting underline`);
         assert.equal(decorationOf(pages.style, inState(home, ["link", "hover"]), options), "underline", `${theme} ${width}: a plain nav link underlines on hover`);
         assert.equal(decorationOf(pages.style, inState(home, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: a plain nav link underlines on focus`);
@@ -1154,13 +1154,13 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         // picker is its own navigation.
         assert.ok(pages.home.includes('class="target"'), "the served home page wraps an activity title in .target");
         assert.ok(/<nav>/.test(pages.clientCreate), "the served create page carries a plain nav");
-        const scopeNav = element("a", { attrs: { href: "/kanban?scope=x" }, states: ["link"], parent: element("nav", { classes: ["scope-nav"], parent: shell() }) });
+        const scopeNav = element("a", { classes: ["ui-link"], attrs: { href: "/kanban?scope=x" }, states: ["link"], parent: element("nav", { classes: ["scope-nav"], parent: shell() }) });
         assert.equal(decorationOf(pages.style, scopeNav, options), "none", `${theme} ${width}: a scope-picker link has no resting underline`);
         // A count list states a record's title as the opening anchor of a plain
         // `li` — the client page's `Engagement counts` list is the served
         // example — so that title is structural as well, and its tally text,
         // which is not a link, is unaffected.
-        const countTitle = element("a", {
+        const countTitle = element("a", { classes: ["ui-link"],
           attrs: { href: "/engagements/e" },
           states: ["link"],
           first: true,
@@ -1182,11 +1182,11 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         // directly in `main`, and both of them are navigation.
         const boardNav = element("p", { parent: shell() });
         for (const href of ["/", "/kanban"]) {
-          const one = element("a", { attrs: { href }, states: ["link"], parent: boardNav });
+          const one = element("a", { classes: ["ui-link"], attrs: { href }, states: ["link"], parent: boardNav });
           assert.equal(decorationOf(pages.style, one, options), "none", `${theme} ${width}: a board navigation link has no resting underline`);
           assert.equal(decorationOf(pages.style, inState(one, ["link", "hover"]), options), "underline", `${theme} ${width}: a board navigation link underlines on hover`);
         }
-        assert.match(pages.kanban, /<p><a href="\/">Home<\/a> · <a href="\/kanban">All work<\/a><\/p>/, "the served board states its Home and All work pair in a paragraph in main");
+        assert.match(pages.kanban, /<p><a href="\/" class="ui-link">Home<\/a> · <a href="\/kanban" class="ui-link">All work<\/a><\/p>/, "the served board states its Home and All work pair in a paragraph in main");
         // A record link stated inside a sentence in a paragraph is prose, not
         // navigation: naming the two board destinations keeps it underlined.
         const sentenceLink = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: element("p", { parent: shell() }) });
@@ -1314,7 +1314,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
           assert.equal(css.get("overflow-wrap"), "anywhere", `${theme} ${width}: the row child still wraps`);
         }
         const dueRow = element("li", { classes: ["due-row"], parent: element("ul", { classes: ["due-list"], parent: shell() }) });
-        const dueAnchor = element("a", { attrs: { href: "/tasks/x" }, states: ["link"], parent: dueRow });
+        const dueAnchor = element("a", { classes: ["ui-link"], attrs: { href: "/tasks/x" }, states: ["link"], parent: dueRow });
         assert.ok(px(effectiveCss(pages.style, dueAnchor, options).get("min-width") ?? "") >= 24, `${theme} ${width}: a Due row anchor keeps its target`);
       }
     }
@@ -1463,12 +1463,12 @@ describe("grouped-form-style: the served design resolves at both widths and them
       for (const width of WIDTHS) {
         const options = { width, theme } as const;
         const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
-        const title = element("a", { attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: row });
+        const title = element("a", { classes: ["ui-link"], attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: row });
         assert.equal(effectiveCss(pages.style, title, options).get("text-decoration-line") ?? effectiveCss(pages.style, title, options).get("text-decoration"), "none", `${theme} ${width}: a row title has no resting underline`);
-        const nav = element("a", { attrs: { href: "/tasks" }, states: ["link"], parent: element("nav", { classes: ["primary-nav"], parent: shell() }) });
+        const nav = element("a", { classes: ["ui-link"], attrs: { href: "/tasks" }, states: ["link"], parent: element("nav", { classes: ["primary-nav"], parent: shell() }) });
         assert.equal(effectiveCss(pages.style, nav, options).get("text-decoration-line") ?? effectiveCss(pages.style, nav, options).get("text-decoration"), "none", `${theme} ${width}: navigation has no resting underline`);
         // The hover state offers a visible treatment.
-        const hovered = element("a", { attrs: { href: "/tasks/x" }, states: ["hover"], first: true, parent: row });
+        const hovered = element("a", { classes: ["ui-link"], attrs: { href: "/tasks/x" }, states: ["hover"], first: true, parent: row });
         assert.equal(effectiveCss(pages.style, hovered, options).get("text-decoration-line") ?? effectiveCss(pages.style, hovered, options).get("text-decoration"), "underline", `${theme} ${width}: a row title underlines on hover`);
         // An inline prose link keeps its underline, as an inherited archive notice does.
         const prose = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: element("p", { parent: element("div", { classes: ["archive-notice"], parent: shell() }) }) });

@@ -143,7 +143,7 @@ function choiceLinks(body: string): { href: string; text: string }[] {
   if (rows < 0) return [];
   const end = body.indexOf("</ul>", rows);
   assert.ok(end > rows, "the rows list closes");
-  return [...body.slice(rows, end).matchAll(/<a href="([^"]*)">([\s\S]*?)<\/a>/g)].map((match) => ({
+  return [...body.slice(rows, end).matchAll(/<a href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     text: unescapeHtml(match[2].replace(/<[^>]*>/g, "")),
   }));
@@ -151,7 +151,7 @@ function choiceLinks(body: string): { href: string; text: string }[] {
 
 /** Every `Add an engagement for ...` prerequisite anchor, in rendered order. */
 function prerequisiteLinks(body: string): { href: string; text: string }[] {
-  return [...body.matchAll(/<a href="([^"]*)">(Add an engagement for [\s\S]*?)<\/a>/g)].map((match) => ({
+  return [...body.matchAll(/<a href="([^"]*)"[^>]*>(Add an engagement for [\s\S]*?)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     text: unescapeHtml(match[2]),
   }));
@@ -159,7 +159,7 @@ function prerequisiteLinks(body: string): { href: string; text: string }[] {
 
 /** The one `Add client` anchor of the empty state. */
 function addClientLinks(body: string): { href: string; text: string }[] {
-  return [...body.matchAll(/<a href="([^"]*)">(Add client)<\/a>/g)].map((match) => ({
+  return [...body.matchAll(/<a href="([^"]*)"[^>]*>(Add client)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     text: unescapeHtml(match[2]),
   }));
@@ -641,7 +641,7 @@ describe("create start: the chooser layout", () => {
         assert.ok(UI_STYLE.includes(".row>*{min-width:0;overflow-wrap:anywhere}"), "row content wraps");
         assert.match(
           reply.body,
-          /<ul class="rows">\s*<li class="row"><a href="\/engagements\/[^"]+">/,
+          /<ul class="rows">\s*<li class="row"><a href="\/engagements\/[^"]+" class="ui-link">/,
           "choices are list rows of focusable anchors",
         );
       }

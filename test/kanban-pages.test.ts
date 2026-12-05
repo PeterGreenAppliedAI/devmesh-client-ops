@@ -289,7 +289,7 @@ describe("board paths", () => {
     }
     // The scope navigation is present even with no records.
     assert.match(page.html, /aria-label="Board scopes"/);
-    assert.match(page.html, /<a href="\/kanban" aria-current="page">All work<\/a>/);
+    assert.match(page.html, /<a href="\/kanban" aria-current="page" class="ui-link">All work<\/a>/);
   });
 });
 
@@ -352,8 +352,8 @@ describe("board pages over HTTP", () => {
         openColumn,
         /<dt>Due date<\/dt><dd><time datetime="2026-06-30">Tue 30 Jun 2026<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/dd>/,
       );
-      assert.match(openColumn, new RegExp(`<dt>Client</dt><dd><a href="/clients/${h.client.id}">Acme &lt;client&gt;</a></dd>`));
-      assert.match(openColumn, new RegExp(`<dt>Engagement</dt><dd><a href="/engagements/${h.engagement.id}">Delivery</a></dd>`));
+      assert.match(openColumn, new RegExp(`<dt>Client</dt><dd><a href="/clients/${h.client.id}"[^>]*>Acme &lt;client&gt;</a></dd>`));
+      assert.match(openColumn, new RegExp(`<dt>Engagement</dt><dd><a href="/engagements/${h.engagement.id}"[^>]*>Delivery</a></dd>`));
       assert.match(openColumn, /<dt>Project<\/dt><dd><em>\(no project\)<\/em><\/dd>/);
       // The waiting task shows an explicit blank owner.
       assert.match(columnOf(reply.body, "Waiting"), /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
@@ -386,10 +386,10 @@ describe("board pages over HTTP", () => {
       }
 
       // The scope navigation offers all → client → engagement → project.
-      assert.match(reply.body, /<a href="\/clients\/[^"]+\/kanban">Acme &lt;client&gt;<\/a>/);
-      assert.match(reply.body, /<a href="\/engagements\/[^"]+\/kanban">Delivery<\/a>/);
-      assert.match(reply.body, new RegExp(`<a href="/projects/${h.project.id}/kanban">Project &lt;one&gt; \\(Delivery\\)</a>`));
-      assert.match(reply.body, /<a href="\/clients\/[^"]+\/kanban">Other<\/a>/);
+      assert.match(reply.body, /<a href="\/clients\/[^"]+\/kanban" class="ui-link">Acme &lt;client&gt;<\/a>/);
+      assert.match(reply.body, /<a href="\/engagements\/[^"]+\/kanban" class="ui-link">Delivery<\/a>/);
+      assert.match(reply.body, new RegExp(`<a href="/projects/${h.project.id}/kanban" class="ui-link">Project &lt;one&gt; \\(Delivery\\)</a>`));
+      assert.match(reply.body, /<a href="\/clients\/[^"]+\/kanban" class="ui-link">Other<\/a>/);
     } finally {
       await server.close();
       restore();
@@ -1059,7 +1059,7 @@ describe("board navigation", () => {
       for (const path of ["/", "/clients", `/clients/${h.client.id}`, `/engagements/${h.engagement.id}`]) {
         const reply = await send(server.origin, { path });
         assert.equal(reply.status, 200, path);
-        assert.match(reply.body, /<li><a href="\/kanban">Kanban<\/a><\/li>/, `${path} links to Kanban`);
+        assert.match(reply.body, /<li><a href="\/kanban" class="ui-link">Kanban<\/a><\/li>/, `${path} links to Kanban`);
       }
     } finally {
       await server.close();

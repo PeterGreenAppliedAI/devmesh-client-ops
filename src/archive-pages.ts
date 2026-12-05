@@ -31,7 +31,7 @@ import type {
   WorkItem,
 } from "./store.ts";
 import { readableDate, statusBadge } from "./ui-values.ts";
-import { emptyState, link, pageWith, type ListEntry } from "./work-pages.ts";
+import { emptyState, link, pageWith, titleLink, type ListEntry } from "./work-pages.ts";
 
 /** The five flag-carrying route families, in hierarchy order. */
 export type ArchiveFamily = "clients" | "engagements" | "projects" | "tasks" | "items";
@@ -695,7 +695,7 @@ function archiveRow(entry: ArchivedEntry): string {
     .filter((part) => part !== "")
     .map((part) => ` · ${part}`)
     .join("");
-  return `<li class="row">${link(entry.href, entry.label)} ${statusBadge("archived")}${date}${rest}</li>`;
+  return `<li class="row">${titleLink(entry.href, entry.label)} ${statusBadge("archived")}${date}${rest}</li>`;
 }
 
 /** The discovery page: archived records grouped by family, or an empty state. */
