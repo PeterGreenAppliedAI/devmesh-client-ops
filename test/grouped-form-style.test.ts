@@ -820,14 +820,14 @@ function fieldsetsOf(form: string): string[] {
 describe("grouped-form-style: action anchors", () => {
   it("pads the primary Add task anchor and keeps its accent pair in both link states", async () => {
     const pages = await served();
-    const markup = anchorWithClass(pages.tasksList, "action-primary");
-    assert.match(markup, /href="\/new\/task"/, "the list's one primary action is Add task");
+    const markup = anchorWithClass(pages.taskDetail, "action-primary");
+    assert.match(markup, /href="\/tasks\/([^"/]+)\/edit"/, "the record's one primary action is Edit");
     const link = anchor(markup, shell(element("p", { classes: ["primary-action"], parent: shell() })));
     for (const theme of THEMES) {
       for (const width of WIDTHS) {
         const state = element("a", {
           classes: ["action-primary", "ui-link"],
-          attrs: { href: "/new/task" },
+          attrs: { href: "/tasks/x/edit" },
           states: ["link"],
           parent: link.parent,
         });
@@ -1566,7 +1566,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
         assert.equal(decorationOf(pages.style, visited, options), "none", `${theme} ${width}: a visited Add anchor takes no prose underline`);
         assert.equal(effectiveCss(pages.style, visited, options).get("color"), map.get("--text"), `${theme} ${width}: the visited Add keeps its text pair`);
         // The filled Add task anchor and the danger archive submit are exempt too.
-        const addTask = anchor(anchorWithClass(pages.tasksList, "action-primary"), shell(element("p", { parent: shell() })));
+        const addTask = anchor(anchorWithClass(pages.taskDetail, "action-primary"), shell(element("p", { parent: shell() })));
         const hoveredPrimary = element("a", { classes: addTask.classes, attrs: addTask.attrs, states: ["link", "hover"], parent: addTask.parent });
         assert.equal(decorationOf(pages.style, hoveredPrimary, options), "none", `${theme} ${width}: a hovered primary Add takes no prose underline`);
         assert.equal(effectiveCss(pages.style, hoveredPrimary, options).get("background-color"), map.get("--surface-muted"), `${theme} ${width}: a hovered primary Add keeps its fill`);

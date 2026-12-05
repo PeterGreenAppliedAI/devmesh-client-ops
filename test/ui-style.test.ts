@@ -960,10 +960,16 @@ describe("ui-style: reflow at the specified widths", () => {
     assert.ok(UI_STYLE.slice(sidebarEnd, sidebarEnd + sidebarRule.length + 1).startsWith(sidebarRule), "the rail list rule is in the desktop block");
     // The phone query's payload is the 12 px gutter rule, and the sheet's
     // braces balance, so nothing after it is trapped inside another block.
-    assert.equal(
-      UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2),
-      "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}}",
-      "the phone query narrows the shell gutters to 12 px and the h1 to 28 px",
+    const phoneBlock = UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2);
+    assert.ok(
+      phoneBlock.startsWith(
+        "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0",
+      ),
+      "the phone query narrows the shell gutters to 12 px, the h1 to 28 px and the Tasks table minimum to zero",
+    );
+    assert.ok(
+      phoneBlock.includes(".tasks-table>thead>tr>th.col-status,.tasks-table>thead>tr>th.col-owner{position:absolute"),
+      "the phone sort strip hides the Status and Owner headings by their column hooks",
     );
     assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
   });
@@ -1116,9 +1122,12 @@ describe("ui-style: the full-width frame", () => {
     assert.ok(!/display:none|visibility:hidden/.test(hidden), "the crumb stays in the accessibility tree");
     // The phone query narrows only the shell's own gutters and the h1.
     const phone = topLevelQuery(UI_STYLE, "(max-width:560px)");
-    assert.equal(
-      UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2),
-      "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}}",
+    const phoneBlock = UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2);
+    assert.ok(
+      phoneBlock.startsWith(
+        "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0",
+      ),
+      "the phone query narrows only the shell gutters, the h1 and the Tasks table",
     );
     assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
   });
@@ -1163,5 +1172,93 @@ describe("ui-style: Home's panel layout is scoped to Home", () => {
     // The Home rules are scoped by class, never by a bare element or the shell.
     assert.ok(!UI_STYLE.includes("main>div{display:grid"), "no unscoped layout rule");
     assert.ok(!UI_STYLE.includes(".grid{grid-template-columns:minmax(0,2fr)"), "the shared .grid is untouched");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The Tasks phone reflow, judged from a populated GET
+// ---------------------------------------------------------------------------
+
+describe("ui-style: the Tasks phone row reflow", () => {
+  it("overrides the shared table minimum and shows the phone labels only at 560 px and below", async () => {
+    const app = await running();
+    try {
+      const client = await app.store.createClient({ name: "Clientx".repeat(1) + "x".repeat(194) });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Work" });
+      await app.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Task" + "y".repeat(196),
+        owner: "Owner" + "z".repeat(195),
+        dueDate: "2028-02-29",
+      });
+      const reply = await send(app.origin, "/tasks");
+      assert.equal(reply.status, 200);
+      const style = styleBlocks(reply.body)[0] ?? "";
+      const main = /<main id="main">([\s\S]*?)<\/main>/.exec(reply.body)?.[1] ?? "";
+      // The hooks the stylesheet targets are the ones the page actually emits.
+      assert.match(main, /<table class="tasks-table" role="table">/);
+      assert.match(main, /<td role="cell" class="cell cell-title">/);
+      assert.match(main, /<td role="cell" class="cell cell-status">/);
+      assert.match(main, /<td role="cell" class="cell cell-owner"><span class="phone-label" aria-hidden="true">Owner<\/span>/);
+      assert.match(main, /<td role="cell" class="cell cell-due"><span class="phone-label" aria-hidden="true">Due date<\/span>/);
+      assert.match(main, /<td role="cell" class="cell cell-client"><span class="phone-label" aria-hidden="true">Client<\/span>/);
+      assert.match(main, /<th scope="col" role="columnheader" class="col col-status">Status<\/th>/);
+      assert.match(main, /<th scope="col" role="columnheader" class="col col-owner">Owner<\/th>/);
+      // At desktop width neither header is hidden: the markup carries no hiding
+      // hook of its own and the sheet's hiding rule lives only inside the
+      // 560 px query, where it targets the two column hooks.
+      assert.ok(!/class="[^"]*visually-hidden/.test(main), "no header or cell is hidden at desktop width");
+      assert.equal(main.match(/href="\?sort=/g)?.length, 3, "the phone sort strip keeps exactly three sort links");
+      // The shared table minimum stands at desktop, and the phone query zeroes
+      // it for the Tasks table alone.
+      assert.equal(declaration(rule(style, "table"), "min-width"), "32rem");
+      assert.match(style, /\.tasks-table\{min-width:0;width:100%;max-width:100%;display:block\}/);
+      const phone = topLevelQuery(style, "(max-width:560px)");
+      const block = style.slice(phone, style.indexOf("}}", phone));
+      // The header hiding is scoped to that one query: nothing before it or
+      // after its close targets either column hook.
+      for (const part of [style.slice(0, phone), style.slice(style.indexOf("}}", phone) + 2)]) {
+        assert.ok(!/th\.col-(?:status|owner)/.test(part), "the header hiding lives only inside the phone query");
+        assert.ok(!/col-(?:status|owner)\{[^}]*clip-path/.test(part), "no desktop-width clipping of either header");
+      }
+      assert.match(block, /\.tasks-table>thead>tr>th\.col-status,\.tasks-table>thead>tr>th\.col-owner\{position:absolute/, "both header hooks are hidden in the phone query");
+      const override = /\.tasks-table\{([^}]*)\}/.exec(block)?.[1] ?? "";
+      assert.equal(declaration(override, "min-width"), "0", "the Tasks minimum is zeroed on a phone");
+      assert.ok(override.includes("max-width:100%"), "the Tasks table is bounded to the region");
+      assert.match(block, /\.tasks-table>tbody>tr\{display:grid;grid-template-columns:minmax\(0,1fr\)/, "one shrinkable grid per record");
+      assert.match(block, /\.tasks-table>tbody>tr>td\{[^}]*overflow-wrap:anywhere/, "values wrap anywhere");
+      assert.match(block, /\.tasks-table .phone-label\{display:block/, "the phone labels are shown");
+      assert.match(block, /\.tasks-table>thead>tr\{display:flex;flex-wrap:wrap/, "the header row is a wrapping sort strip");
+      assert.match(block, /td\.cell-title\{order:1\}/);
+      assert.match(block, /td\.cell-due\{order:3\}/);
+      // The labels are hidden outside the query and the header keeps its five
+      // sort links at both widths.
+      const labels = rule(style, ".tasks-table .phone-label");
+      assert.equal(declaration(labels, "display"), "none", "phone labels are hidden at desktop");
+      for (const sort of ["title", "date", "client"]) {
+        assert.ok(main.includes(`href="?sort=${sort}"`), `the sort link ?sort=${sort} is emitted`);
+      }
+      // No fixed column width, ellipsis or clipped value is used.
+      const tasksRules = [...style.matchAll(/[^{}]*tasks-table[^{}]*\{[^}]*\}/g)].map((m) => m[0]);
+      assert.ok(tasksRules.length >= 8, "the Tasks rules are emitted");
+      // The one permitted clipped rule is the visually hidden Status and Owner
+      // heading, which stays in the accessibility tree; every other Tasks rule
+      // states no fixed width, ellipsis or masking.
+      for (const one of tasksRules) {
+        if (one.includes("clip-path:inset(50%)")) {
+          assert.match(one, /th\.col-(?:status|owner)/, "only the hidden headings are clipped");
+          continue;
+        }
+        assert.ok(!/width:\d+px|text-overflow|white-space:nowrap|overflow:hidden/.test(one), `no fixed or clipped rule: ${one}`);
+      }
+      for (const theme of THEMES) {
+        const map = themeTokens(tokensOf(style), theme);
+        assert.match(resolveStyle(block, map), /grid-template-columns:minmax\(0,1fr\)/, `${theme}: the grid resolves`);
+        assert.equal(resolveStyle(`min-width:${declaration(override, "min-width")}`, map), "min-width:0", `${theme}: the zero minimum resolves`);
+      }
+    } finally {
+      await app.close();
+    }
   });
 });
