@@ -19,6 +19,7 @@
  * overdue/due soon and waiting), but it is listed at most once within any one
  * section.
  */
+import { activityAge } from "./activity-age.ts";
 import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
 import { selectRecentActivity, type ActivityEvent, type ActivityTargetKind } from "./activity.ts";
 import { createStartHref } from "./create-start-pages.ts";
@@ -626,6 +627,8 @@ const ACTION_LABELS: Readonly<Record<string, string>> = Object.freeze({
 interface RenderContext {
   /** The one reference day the whole page is rendered against. */
   readonly today: string;
+  /** The one request clock the whole page is rendered against. */
+  readonly now: Date;
   readonly tasks: ReadonlyMap<string, Task>;
   readonly items: ReadonlyMap<string, WorkItem>;
   readonly engagements: ReadonlyMap<string, Snapshot["engagements"][number]>;
@@ -780,25 +783,35 @@ function renderEngagementRow(
 }
 
 /**
- * One recent-activity row: the past-tense action, the current target's record
- * link, its stored instant as a machine-readable `time` element whose visible
- * text is the UTC day and time, and the target's ancestry links.
+ * One recent-activity row: one inline group holding the past-tense action and
+ * the current target's record link, and one small metadata group holding the
+ * stored instant as a machine-readable `time` element whose visible text is
+ * the relative age against the request clock, and the target's ancestry links.
+ * A client target has no ancestry beyond itself; an engagement target names
+ * only its client; every other target names its resolved client and
+ * engagement.
  */
-function renderActivityRow(row: DashboardRow, event: ActivityEvent): string {
+function renderActivityRow(row: DashboardRow, event: ActivityEvent, context: RenderContext): string {
   const target = titleLink(row.href, row.title);
   const client = link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName);
   const ancestry =
     row.targetKind === "client"
-      ? `client ${client}`
-      : `client ${client} · engagement ${link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName)}`;
+      ? ""
+      : row.targetKind === "engagement"
+        ? `client ${client}`
+        : `client ${client} · engagement ${link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName)}`;
   const at = event.at;
-  const clock = `${at.slice(11, 19)} UTC`;
+  const age = activityAge(at, context.now);
   return [
     `<li class="row">`,
+    `<span class="activity-inline">`,
     `<span class="action">${escapeHtml(ACTION_LABELS[event.action] ?? event.action)}</span> `,
     `<span class="target">${target}</span>`,
-    ` <time datetime="${escapeHtml(at)}">${escapeHtml(readableDate(at.slice(0, 10)))}, ${escapeHtml(clock)}</time>`,
-    ` <span class="ancestry">${ancestry}</span>`,
+    `</span>`,
+    `<small class="activity-meta">`,
+    `<time datetime="${escapeHtml(at)}">${escapeHtml(age)}</time>`,
+    ancestry === "" ? "" : ` <span class="ancestry">${ancestry}</span>`,
+    `</small>`,
     `</li>`,
   ].join("");
 }
@@ -824,9 +837,36 @@ function renderRow(row: DashboardRow, context: RenderContext): string {
     }
     case "activity": {
       const event = context.events.get(row.id);
-      return event === undefined ? "" : renderActivityRow(row, event);
+      return event === undefined ? "" : renderActivityRow(row, event, context);
     }
   }
+}
+
+/** The number of activity rows Home shows before its disclosure. */
+const ACTIVITY_LEAD_ROWS = 5;
+
+/**
+ * The recent-activity feed: the newest `ACTIVITY_LEAD_ROWS` selected events in
+ * one `ul.rows` and every older one in a second `ul.rows` inside a single
+ * closed native `details`, whose summary names that slice's own count in
+ * singular or plural words. Both lists render through the one row renderer
+ * with the same request clock, so no event can move between portions and no
+ * row can be rendered twice.
+ */
+function renderActivityFeed(
+  section: DashboardSection,
+  lead: string,
+  context: RenderContext,
+): string {
+  const rowsOf = (slice: readonly DashboardRow[]): string =>
+    slice.map((row) => renderRow(row, context)).join("");
+  const fresh = section.rows.slice(0, ACTIVITY_LEAD_ROWS);
+  const earlier = section.rows.slice(ACTIVITY_LEAD_ROWS);
+  const disclosure =
+    earlier.length === 0
+      ? ""
+      : `<details class="activity-earlier"><summary>${earlier.length} earlier ${earlier.length === 1 ? "event" : "events"}</summary><ul class="rows">${rowsOf(earlier)}</ul></details>`;
+  return `<section>${lead}<ul class="rows">${rowsOf(fresh)}</ul>${disclosure}</section>`;
 }
 
 /**
@@ -839,6 +879,13 @@ function renderSection(section: DashboardSection, context: RenderContext): strin
   const range = rangeMarkup(section, context);
   const actions = sectionActions(section, context);
   const lead = `${heading}${range}${actions === "" ? "" : `\n${actions}`}`;
+  // Recent activity is a journal with nothing to offer and nothing to say when
+  // it holds no event, so an empty feed emits no section at all rather than an
+  // empty-state sentence.
+  if (section.kind === "recent_activity") {
+    if (section.rows.length === 0) return "";
+    return renderActivityFeed(section, lead, context);
+  }
   if (section.rows.length === 0) {
     const browse =
       section.attention === false ? "" : `\n<p>${titleLink("/clients", "Browse clients")}</p>`;
@@ -866,6 +913,7 @@ export function renderDashboard(
     items: byId(snapshot.items),
     engagements: byId(snapshot.engagements),
     events: new Map((snapshot.activity ?? []).map((event) => [String(event.id), event])),
+    now,
     // The engagement actions follow the shared navigation's own eligibility: the
     // active clients, in stored order, filtered by the effective archive test.
     activeClients: snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client)),
