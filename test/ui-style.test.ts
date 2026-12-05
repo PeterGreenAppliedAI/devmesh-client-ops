@@ -290,30 +290,30 @@ describe("ui-style: one shared stylesheet for both document shells", () => {
     ]) {
       assert.ok(tokens.base.has(name), `the light palette declares ${name}`);
     }
-    // Light: a cool off-white ground, a white surface and one teal accent,
-    // with the exact palette of issue #134.
+    // Light: the mockup's cool off-white ground, white surface and one
+    // indigo primary, with the navy navigation surface on the rail.
     assert.equal(tokens.base.get("--surface"), "#ffffff");
-    assert.equal(tokens.base.get("--accent"), "#14604e");
+    assert.equal(tokens.base.get("--accent"), "#4559ce");
     assert.deepEqual(
-      ["--ground", "--surface", "--surface-muted", "--text", "--muted", "--border", "--control-border", "--divider", "--accent", "--on-accent", "--focus", "--link", "--visited"].map((name) => tokens.base.get(name)),
-      ["#f4f7f5", "#ffffff", "#e8efec", "#19271f", "#526258", "#738179", "#738179", "#d7e1db", "#14604e", "#ffffff", "#0a6a55", "#14604e", "#285749"],
+      ["--ground", "--surface", "--surface-muted", "--text", "--muted", "--border", "--control-border", "--divider", "--accent", "--on-accent", "--focus", "--link", "--visited", "--nav", "--navtext", "--navline", "--on-nav"].map((name) => tokens.base.get(name)),
+      ["#f5f6fa", "#ffffff", "#eef0f6", "#192239", "#59647a", "#767f96", "#767f96", "#dfe2eb", "#4559ce", "#ffffff", "#3b4fd0", "#4559ce", "#664697", "#172034", "#c9d1e1", "#303a50", "#ffffff"],
       "the light palette is issue #134's exact pairs",
     );
     assert.deepEqual(
-      ["--ground", "--surface", "--surface-muted", "--text", "--muted", "--border", "--control-border", "--divider", "--accent", "--on-accent", "--focus", "--link", "--visited"].map((name) => tokens.dark.get(name)),
-      ["#101814", "#18221c", "#23312a", "#ecf4ee", "#b9c9bf", "#899c92", "#899c92", "#35463c", "#95e0c1", "#09251b", "#ffd479", "#95e0c1", "#b3e6d4"],
+      ["--ground", "--surface", "--surface-muted", "--text", "--muted", "--border", "--control-border", "--divider", "--accent", "--on-accent", "--focus", "--link", "--visited", "--nav", "--navtext", "--navline", "--on-nav"].map((name) => tokens.dark.get(name)),
+      ["#101521", "#1b2131", "#283144", "#f1f2fa", "#b0b9cc", "#8b94a8", "#8b94a8", "#364056", "#b1bcff", "#101521", "#ffd479", "#b1bcff", "#dac2ff", "#101626", "#c9d1e1", "#323a50", "#ffffff"],
       "the dark palette is issue #134's exact pairs",
     );
     // The four semantic triples are retained unchanged from main's palette:
     // info keeps its own blue pair rather than borrowing the accent.
     assert.deepEqual(
       ["--info-bg", "--info-text", "--info-line", "--success-bg", "--success-text", "--success-line", "--warning-bg", "--warning-text", "--warning-line", "--danger-bg", "--danger-text", "--danger-line"].map((name) => tokens.base.get(name)),
-      ["#e6eef8", "#0b3a73", "#0b4f9c", "#e7f4ea", "#14502b", "#1c6b3a", "#fff6dd", "#5a4300", "#8a6d00", "#fdeaea", "#a40000", "#a40000"],
+      ["#e8edff", "#344fac", "#344fac", "#e2f4e9", "#246946", "#246946", "#fff6dd", "#885616", "#885616", "#fbe8ec", "#a73449", "#a73449"],
       "the light semantic triples are main's retained pairs",
     );
     assert.deepEqual(
       ["--info-bg", "--info-text", "--info-line", "--success-bg", "--success-text", "--success-line", "--warning-bg", "--warning-text", "--warning-line", "--danger-bg", "--danger-text", "--danger-line"].map((name) => tokens.dark.get(name)),
-      ["#14263a", "#cfe3ff", "#6ea8ff", "#12291c", "#b6ecc6", "#4fbf7f", "#2e2410", "#ffe0a3", "#ffd479", "#331414", "#ffc7c2", "#ff8a80"],
+      ["#293857", "#b3c7ff", "#b3c7ff", "#213d33", "#9ce1b9", "#9ce1b9", "#2e2410", "#f4cb86", "#f4cb86", "#452c38", "#ffadba", "#ffadba"],
       "the dark semantic triples are main's retained pairs",
     );
     const ground = tokens.base.get("--ground") ?? "#000000";
@@ -336,9 +336,9 @@ describe("ui-style: one shared stylesheet for both document shells", () => {
     // block states are inherited unchanged.
     assert.deepEqual([...tokens.dark.keys()].sort(), colourNames.sort());
     for (const [name, value] of tokens.dark) {
-      assert.match(value, name === "--shadow-masthead" ? /^0 1px 3px rgba\(0,0,0,\.24\)$/ : /^#[0-9a-f]{6}$/, `${name} is a colour or the one shadow in dark`);
+      assert.match(value, name === "--shadow-masthead" ? /^0 2px 5px rgba\(0,0,0,\.24\)$/ : /^#[0-9a-f]{6}$/, `${name} is a colour or the one shadow in dark`);
     }
-    assert.ok(/^0 1px 3px rgba\(0,0,0,\.08\)$/.test(tokens.base.get("--shadow-masthead") ?? ""), "light: an 8% masthead shadow");
+    assert.ok(/^0 2px 5px rgba\(33,43,71,\.035\)$/.test(tokens.base.get("--shadow-masthead") ?? ""), "light: the mockup's restrained masthead shadow");
     assert.ok(![...tokens.dark.keys()].some((name) => /^--(size|space|radius|line-height|tracking)/.test(name)), "dark overrides no layout token");
     // Dark is a dark warm-neutral ground with a distinguishable surface.
     const darkGround = luminance(tokens.dark.get("--ground") ?? "#000000");
@@ -372,17 +372,18 @@ describe("ui-style: one shared stylesheet for both document shells", () => {
       return Math.round(Number.parseFloat(value) * 16);
     });
     assert.deepEqual(spacing, [0, 4, 8, 12, 16, 24, 32, 48]);
-    // A Segoe-first body stack, a Trebuchet-first heading stack that falls
-    // back to it, and prose limited to about 70 characters.
-    assert.equal(tokens.base.get("--font-sans"), "'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif");
-    assert.equal(tokens.base.get("--font-heading"), "'Trebuchet MS',var(--font-sans)");
+    // The mockup's one local Inter stack for headings, body text and controls,
+    // followed by the ordinary system families, and prose near 70 characters.
+    assert.equal(tokens.base.get("--font-sans"), "Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif");
+    assert.equal(tokens.base.get("--font-heading"), "Inter,var(--font-sans)");
     assert.equal(tokens.base.get("--prose-measure"), "70ch");
     assert.equal(tokens.base.get("--line-height"), "1.5");
     assert.equal(tokens.base.get("--line-height-tight"), "1.2");
     assert.equal(tokens.base.get("--tracking-heading"), "-.025em");
     assert.equal(Math.round(Number.parseFloat(tokens.base.get("--radius-control") ?? "") * 16), 8, "controls have 8 px corners");
     assert.equal(Math.round(Number.parseFloat(tokens.base.get("--radius-panel") ?? "") * 16), 12, "panels have 12 px corners");
-    assert.equal(tokens.base.get("--radius-pill"), "999px", "badges are pills");
+    assert.equal(Math.round(Number.parseFloat(tokens.base.get("--radius-badge") ?? "") * 16), 5, "badges take the mockup's 5 px corners");
+    assert.equal(tokens.base.get("--radius-pill"), "999px", "the pill radius stays as a compatible alias");
     assert.match(declaration(rule(UI_STYLE, "p,dd.prose,li.prose,dd:is(.prose)"), "max-width"), /var\(--prose-measure\)/);
     // The h1 resolves through the heading stack with the heading leading and
     // tracking, and the phone size arrives in a top-level 560 px query.
@@ -493,8 +494,18 @@ describe("ui-style: the served documents share one stylesheet", () => {
         (text.match(new RegExp(`(?:^|[;{])${name}:`, "g")) ?? []).length;
       const darkBlock = /@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}\}/.exec(all);
       assert.ok(darkBlock !== null);
+      // Count palette definitions in the token blocks alone: a component may
+      // rebind a token on itself — the desktop rail rebinds --focus for its
+      // navy surface — without becoming a second palette definition.
+      // A component may rebind a token on itself without becoming a second
+      // palette definition: the desktop rail rebinds --focus for its navy
+      // surface, so that one declaration is set aside before counting.
+      const palette = all.replace(/;--focus:var\(--focus-rail\)/g, "");
+      const lightBlock = /(?:^|[}]):root\{([^}]*)\}/.exec(palette);
+      assert.ok(lightBlock !== null);
       for (const name of tokens.base.keys()) {
-        assert.equal(count(name, all), 1 + (tokens.dark.has(name) ? 1 : 0), `${name} is defined once per theme`);
+        assert.equal(count(name, lightBlock[1]), 1, `${name} is defined once in the light palette`);
+        assert.equal(count(name, palette), 1 + (tokens.dark.has(name) ? 1 : 0), `${name} is defined once per palette`);
       }
       for (const name of tokens.dark.keys()) {
         assert.equal(count(name, darkBlock[1]), 1, `${name} has one dark override`);
@@ -1075,7 +1086,7 @@ describe("ui-style: the full-width frame", () => {
     assert.ok(desktop.includes("grid-template-columns:14rem minmax(0,1fr)"), "14 rem rail and one content track");
     assert.ok(desktop.includes("grid-template-areas:'masthead masthead' 'sidebar content'"), "the masthead spans both tracks");
     assert.ok(desktop.includes(".content{padding:var(--space-0) var(--space-8)"), "32 px content padding");
-    assert.ok(desktop.includes(".sidebar{display:block;grid-area:sidebar;background:var(--surface);border-right:1px solid var(--divider)"), "surface-backed rail with a divider");
+    assert.ok(desktop.includes(".sidebar{display:block;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "navy-backed rail with a divider");
     assert.ok(desktop.includes(".masthead .phone-menu{display:none}"), "no phone Menu on desktop");
     // The masthead keeps the one token shadow, and the wordmark is the shared ink.
     assert.match(rule(UI_STYLE, ".masthead"), /box-shadow:var\(--shadow-masthead\)/);
@@ -1100,7 +1111,7 @@ describe("ui-style: the full-width frame", () => {
     // Inactive primary destinations are quiet and un-underlined; the current
     // one keeps the accent fill, bold weight and on-accent text in both states.
     const resting = rule(UI_STYLE, ".primary-nav a:link,.primary-nav a:visited");
-    assert.equal(declaration(resting, "color"), "var(--text)", "an inactive destination is quiet ink");
+    assert.equal(declaration(resting, "color"), "var(--navtext)", "an inactive destination is the quiet navigation text");
     assert.equal(declaration(rule(UI_STYLE, ".ui-link"), "text-decoration"), "none", "and un-underlined at rest");
     assert.ok(!/text-decoration:none/.test(resting), "the resting label never suppresses the hover underline");
     const current = rule(UI_STYLE, ".primary-nav a[aria-current=page]");
@@ -1257,6 +1268,205 @@ describe("ui-style: the Tasks phone row reflow", () => {
         assert.match(resolveStyle(block, map), /grid-template-columns:minmax\(0,1fr\)/, `${theme}: the grid resolves`);
         assert.equal(resolveStyle(`min-width:${declaration(override, "min-width")}`, map), "min-width:0", `${theme}: the zero minimum resolves`);
       }
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The mockup's palette and typography, applied to the served components
+// ---------------------------------------------------------------------------
+
+describe("ui-style: the approved mockup's palette and typography", () => {
+  const MOCKUP = {
+    light: {
+      ground: "#f5f6fa", surface: "#ffffff", muted: "#eef0f6", ink: "#192239",
+      primary: "#4559ce", nav: "#172034",
+    },
+    dark: {
+      ground: "#101521", surface: "#1b2131", muted: "#283144", ink: "#f1f2fa",
+      primary: "#b1bcff", nav: "#101626",
+    },
+  } as const;
+
+  it("maps the mockup's ground, surface, ink, primary and navigation colours onto the tokens", () => {
+    const tokens = tokensOf(UI_STYLE);
+    const light = tokens.base;
+    assert.equal(light.get("--ground"), MOCKUP.light.ground, "light ground");
+    assert.equal(light.get("--surface"), MOCKUP.light.surface, "light surface");
+    assert.equal(light.get("--surface-muted"), MOCKUP.light.muted, "light inset surface");
+    assert.equal(light.get("--text"), MOCKUP.light.ink, "light ink");
+    assert.equal(light.get("--accent"), MOCKUP.light.primary, "light indigo primary");
+    assert.equal(light.get("--nav"), MOCKUP.light.nav, "light navy navigation surface");
+    assert.equal(tokens.dark.get("--ground"), MOCKUP.dark.ground, "dark ground");
+    assert.equal(tokens.dark.get("--surface"), MOCKUP.dark.surface, "dark surface");
+    assert.equal(tokens.dark.get("--surface-muted"), MOCKUP.dark.muted, "dark inset surface");
+    assert.equal(tokens.dark.get("--text"), MOCKUP.dark.ink, "dark ink");
+    assert.equal(tokens.dark.get("--accent"), MOCKUP.dark.primary, "dark indigo primary");
+    assert.equal(tokens.dark.get("--nav"), MOCKUP.dark.nav, "dark navy navigation surface");
+    assert.ok(!/#(14604e|95e0c1|f4f7f5|101814|19271f|ecf4ee|0a6a55|738179)/i.test(UI_STYLE), "the retired green theme is gone");
+    assert.equal(light.get("--link"), "#4559ce", "the link takes the mockup's indigo");
+  });
+
+  it("sets the local Inter stack for headings, body text and controls without fetching a font", () => {
+    const tokens = tokensOf(UI_STYLE);
+    assert.equal(tokens.base.get("--font-sans"), "Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif");
+    assert.equal(tokens.base.get("--font-heading"), "Inter,var(--font-sans)");
+    assert.equal(declaration(rule(UI_STYLE, "body"), "font-family"), "var(--font-sans)");
+    assert.equal(declaration(rule(UI_STYLE, "h1,h2,h3"), "font-family"), "var(--font-heading)");
+    assert.equal(declaration(rule(UI_STYLE, "input,textarea,select"), "font-family"), "var(--font-sans)");
+    assert.ok(!UI_STYLE.includes("@font-face"), "no font is fetched");
+    assert.ok(!/url\(/.test(UI_STYLE), "the sheet references no external asset");
+    assert.ok(!/Trebuchet MS|'Segoe UI',Roboto,'Helvetica Neue'/.test(UI_STYLE), "the retired font stacks are gone");
+  });
+
+  it("gives panels, inset surfaces, table headers, labels and badges the mockup's treatments", () => {
+    const panel = rule(UI_STYLE, ".summary");
+    assert.equal(declaration(panel, "border"), "1px solid var(--divider)");
+    assert.equal(declaration(panel, "border-radius"), "var(--radius-panel)");
+    assert.ok(!panel.includes("box-shadow"), "no panel carries a shadow");
+    assert.match(UI_STYLE, /th\{font-weight:var\(--weight-semibold\);background:var\(--surface-muted\);color:var\(--muted\)\}/,
+      "the table header takes the inset surface and the muted label");
+    const label = rule(UI_STYLE, "label");
+    assert.equal(declaration(label, "color"), "var(--muted)");
+    assert.equal(declaration(label, "font-weight"), "var(--weight-semibold)");
+    assert.equal(declaration(rule(UI_STYLE, ".badge"), "border-radius"), "var(--radius-badge)");
+    assert.equal(Math.round(Number.parseFloat(tokensOf(UI_STYLE).base.get("--radius-badge") ?? "") * 16), 5);
+    assert.equal(tokensOf(UI_STYLE).base.get("--radius-pill"), "999px", "the pill radius stays as a compatible alias");
+    const shadowed = [...UI_STYLE.matchAll(/([^{}]+)\{[^}]*box-shadow:/g)].map((match) => match[1].trim());
+    assert.deepEqual(shadowed, [".masthead"], "the masthead is the one shadowed component");
+  });
+
+  it("measures the create form's label, field and submit text on their applied backgrounds", async () => {
+    const app = await running();
+    try {
+      const reply = await send(app.origin, "/clients/new");
+      assert.equal(reply.status, 200);
+      const style = styleBlocks(reply.body)[0] ?? "";
+      assert.equal(style, UI_STYLE, "the served form carries the shared sheet");
+      const tokens = tokensOf(style);
+      for (const theme of THEMES) {
+        const map = themeTokens(tokens, theme);
+        const at = (name: string): string => resolve(`var(${name})`, map);
+        assert.ok(contrast(at("--muted"), at("--ground")) >= 4.5, `${theme}: the label contrast`);
+        assert.ok(contrast(at("--text"), at("--surface")) >= 4.5, `${theme}: the field text contrast`);
+        const submit = rule(style, ".action-primary");
+        assert.ok(
+          contrast(resolve(declaration(submit, "color"), map), resolve(declaration(submit, "background"), map)) >= 4.5,
+          `${theme}: the submit label contrast`,
+        );
+      }
+      assert.match(reply.body, /<label for="field-name">Name<\/label>/);
+      assert.match(reply.body, /<button class="action-primary" type="submit">/);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("shows a waiting task's detail and its actions with visible focus and usable targets", async () => {
+    const app = await running();
+    try {
+      const client = await app.store.createClient({ name: "Acme" });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Work" });
+      const task = await app.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Awaiting the client",
+        status: "waiting",
+      });
+      const reply = await send(app.origin, `/tasks/${task.id}`);
+      assert.equal(reply.status, 200);
+      const style = styleBlocks(reply.body)[0] ?? "";
+      assert.ok(
+        reply.body.includes('<span class="badge badge-warning" data-tone="warning">Waiting</span>'),
+        "the status visibly reads Waiting",
+      );
+      const tokens = tokensOf(style);
+      for (const theme of THEMES) {
+        const map = themeTokens(tokens, theme);
+        const badge = rule(style, ".badge-warning");
+        assert.ok(
+          contrast(resolve(declaration(badge, "color"), map), resolve(declaration(badge, "background"), map)) >= 4.5,
+          `${theme}: the Waiting label contrast`,
+        );
+        const focus = resolve("var(--focus)", map);
+        assert.ok(contrast(focus, resolve("var(--ground)", map)) >= 3, `${theme}: focus on the ground`);
+        assert.ok(contrast(focus, resolve("var(--surface)", map)) >= 3, `${theme}: focus on a surface`);
+      }
+      assert.match(style, /\.action-secondary\{[^}]*border:1px solid var\(--control-border\)/);
+      assert.match(style, /button\{[^}]*min-height:24px;min-width:24px/);
+      assert.match(style, /\.action-primary\{[^}]*min-height:44px;min-width:44px/);
+      assert.ok(reply.body.includes("action-secondary"), "the detail page carries its Edit action");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("gives the desktop rail readable shortcut text and a rail-specific focus ring", async () => {
+    const app = await running();
+    try {
+      const client = await app.store.createClient({ name: "Acme" });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Work" });
+      await app.store.createTask({ clientId: client.id, engagementId: engagement.id, title: "Work the queue" });
+      const reply = await send(app.origin, `/clients/${client.id}`);
+      assert.equal(reply.status, 200);
+      const style = styleBlocks(reply.body)[0] ?? "";
+      assert.equal(style, UI_STYLE, "the served record carries the shared sheet");
+      const tokens = tokensOf(style);
+      for (const theme of THEMES) {
+        const map = themeTokens(tokens, theme);
+        const at = (name: string): string => resolve(`var(${name})`, map);
+        // The rail repaints its shortcuts: unvisited, visited and hover each
+        // take the rail-readable navigation text on the navy surface.
+        const rail = rule(style, ".sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover");
+        assert.equal(declaration(rail, "color"), "var(--navtext)", `${theme}: rail shortcuts take the navigation text`);
+        assert.ok(
+          contrast(resolve(declaration(rail, "color"), map), at("--nav") ) >= 4.5,
+          `${theme}: rail shortcut text on the navy rail`,
+        );
+        // The desktop rail rebinds --focus for its own dark surface, and the
+        // shared outline still names the token.
+        const sidebar = style.slice(style.indexOf("@media (min-width:901px)"));
+        assert.ok(
+          sidebar.includes(".sidebar{display:block;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}"),
+          `${theme}: the rail binds its own focus colour`,
+        );
+        assert.equal(declaration(rule(style, "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible"), "outline"), "3px solid var(--focus)", "the shared outline is preserved");
+        const railFocus = at("--focus-rail");
+        assert.ok(contrast(railFocus, at("--nav")) >= 3, `${theme}: the rail focus ring against the navy rail`);
+        assert.ok(contrast(at("--focus-rail"), at("--nav")) >= 3, `${theme}: the rail resolves --focus to a ring that clears 3:1`);
+      }
+      // The light ring alone does not clear 3:1 on the rail, so the rebinding
+      // is what makes it pass rather than a redundant declaration.
+      const light = themeTokens(tokens, "light");
+      assert.ok(contrast(resolve("var(--focus)", light), resolve("var(--nav)", light)) < 3);
+      assert.ok(reply.body.includes("<aside class=\"sidebar\">"), "the record renders the desktop rail");
+      assert.match(reply.body, /<nav class="client-shortcuts" aria-label="Client shortcuts">[\s\S]*class="ui-link"|class="ui-link"[\s\S]*<\/nav>/);
+      assert.ok(!/#[0-9a-f]{3,6}/i.test(rule(style, ".sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover")), "no literal colour in the shortcut rule");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps a wide Meetings table inside its named, focusable scroller", async () => {
+    const app = await running();
+    try {
+      const client = await app.store.createClient({ name: "Acme" });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Work" });
+      await app.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Kickoff",
+        date: "2028-03-01",
+      });
+      const reply = await send(app.origin, "/meetings");
+      assert.equal(reply.status, 200);
+      const style = styleBlocks(reply.body)[0] ?? "";
+      assert.match(style, /\.table-scroll\{max-width:100%;overflow-x:auto/);
+      assert.match(reply.body, /<div class="table-scroll" role="region" aria-label="Meetings" tabindex="0">/);
+      assert.equal(declaration(rule(style, "table"), "min-width"), "32rem");
+      assert.ok(!/overflow-x:hidden/.test(style), "no horizontal overflow is hidden");
     } finally {
       await app.close();
     }

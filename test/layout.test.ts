@@ -1008,7 +1008,7 @@ describe("layout: presentation", () => {
       assert.ok(laptop.includes("grid-template-columns:14rem minmax(0,1fr)"), "14 rem rail beside the content track");
       assert.ok(laptop.includes("grid-template-areas:'masthead masthead' 'sidebar content'"), "the masthead spans both tracks");
       assert.match(rule(style, ".sidebar"), /display:none/);
-      assert.ok(laptop.includes("background:var(--surface);border-right:1px solid var(--divider)"), "the rail is surface-backed with a divider");
+      assert.ok(laptop.includes("background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the rail is navy-backed with a divider");
       assert.ok(laptop.includes(".content{padding:var(--space-0) var(--space-8)"), "content keeps 32 px inline padding");
       assert.ok(laptop.includes(".masthead .phone-menu{display:none}"), "the phone Menu is absent on desktop");
       // A narrow phone still reflows without clipping actions.
@@ -1102,9 +1102,10 @@ describe("layout: presentation", () => {
         assert.ok(contrast(at(declaration(alert, "color")), background) >= 4.5, `alert contrast in ${theme}`);
       }
 
-      // System fonts only: no external font asset, and the family is the
-      // shared token's Segoe-first system stack.
-      assert.match(resolvedBy(declaration(rule(style, "body"), "font-family"), tokens.light), /^'Segoe UI',Roboto/);
+      // No external font asset: the family is the shared token's local Inter
+      // stack, falling back through the ordinary system families.
+      assert.match(resolvedBy(declaration(rule(style, "body"), "font-family"), tokens.light), /^Inter,/);
+      assert.match(declaration(rule(style, "body"), "font-family"), /var\(--font-sans\)/);
       assert.ok(!style.includes("@font-face"));
     } finally {
       await server.close();
@@ -1132,7 +1133,7 @@ describe("layout: the full-width frame and its disclosures", () => {
       const laptop = style.slice(style.indexOf("@media (min-width:901px)"));
       assert.ok(laptop.includes("grid-template-columns:14rem minmax(0,1fr)"), "a 14 rem rail beside the content track");
       assert.ok(laptop.includes(".content{padding:var(--space-0) var(--space-8)"), "32 px inline padding on the desktop content");
-      assert.ok(laptop.includes(".sidebar{display:block;grid-area:sidebar;background:var(--surface);border-right:1px solid var(--divider)"), "the rail is surface-backed and divided");
+      assert.ok(laptop.includes(".sidebar{display:block;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the rail is navy-backed and divided");
       assert.ok(style.includes(".masthead{padding:var(--space-3) var(--space-6)}"), "the desktop masthead keeps its own gutter");
       // The wordmark takes the heading stack and the shared ink in both link states.
       assert.match(style, /\.product-name a:link,\.product-name a:visited\{color:var\(--text\)\}/);
