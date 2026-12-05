@@ -22,6 +22,7 @@ import {
   renderFormSummary,
   recordPresentation,
   secondaryAction,
+  secondaryLink,
   uiLink,
   type DisplayValue,
   type FieldSpec,
@@ -344,7 +345,22 @@ export interface RecordPageOptions {
   readonly layout?: LayoutContext;
 }
 
-/** Render one record page: summary first, then the nonempty headed sections. */
+/**
+ * Render one record page: one full-width summary, then the nonempty detail
+ * panels.
+ *
+ * The summary is a two-track grid: a shrinkable facts list and the record's
+ * one Edit action in an auto-width trailing track, so a long value wraps in
+ * its own track instead of pushing the action onto a line of its own. The
+ * panels below share a detail grid: one track by default, so they stack in
+ * DOM order, and at the shell's desktop breakpoint the first panel takes the
+ * wider track with a lone panel spanning the whole area.
+ *
+ * A section with an empty title is a quiet empty-text line rather than a
+ * panel: its body is the plain sentence to show, escaped into one paragraph
+ * before the remaining panels, so a blank field never leaves an empty heading
+ * or a blank placeholder pair.
+ */
 export function recordPage(options: RecordPageOptions): Page {
   const facts = options.facts
     .map((fact) => `<dt>${escapeHtml(fact.label)}</dt><dd>${fact.value}</dd>`)
@@ -352,17 +368,27 @@ export function recordPage(options: RecordPageOptions): Page {
   const summary = [
     '<div class="summary">',
     `<dl>${facts}</dl>`,
-    `<p>${actionLink("action-primary ui-link", options.editHref, options.editLabel)}</p>`,
+    secondaryLink(options.editHref, options.editLabel, true),
     "</div>",
   ].join("\n");
-  const sections = options.sections
-    .filter((section) => section.body.trim() !== "")
+  const quiet = options.sections
+    .filter((section) => section.title === "" && section.body.trim() !== "")
+    .map((section) => `<p class="record-empty">${escapeHtml(section.body)}</p>`)
+    .join("\n");
+  // The populated panels stay one array of their own, so the count that picks
+  // `detail-single` and the markup that is joined are the same length.
+  const panels = options.sections
+    .filter((section) => section.title !== "" && section.body.trim() !== "")
     .map(
       (section) =>
         `<section class="section"><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`,
-    )
-    .join("\n");
-  return renderPage(options.title, [summary, sections].join("\n"), options.layout);
+    );
+  const grid =
+    panels.length === 0
+      ? ""
+      : `<div class="detail-grid${panels.length === 1 ? " detail-single" : ""}">${panels.join("\n")}</div>`;
+  const details = [quiet, grid].filter((part) => part !== "").join("\n");
+  return renderPage(options.title, [summary, details].join("\n"), options.layout);
 }
 
 /** A stored value shown as escaped text, with a placeholder when blank. */
@@ -600,10 +626,12 @@ export function workList(
       if (entry.detail !== "" && !redundant) {
         pieces.push(`<span class="detail">${escapeHtml(entry.detail)}</span>`);
       }
-      pieces.push(
-        actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit"),
-      );
-      return `<li class="row">${pieces.filter((piece) => piece !== "").join(" ")}</li>`;
+      // The row's content is one shrinkable track and its Edit action the
+      // auto-width track beside it, so a long value wraps inside the content
+      // before it can force the action onto a line of its own.
+      const content = `<span class="row-content">${pieces.filter((piece) => piece !== "").join(" ")}</span>`;
+      const edit = actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit");
+      return `<li class="row">${content}${edit}</li>`;
     })
     .join("\n");
   parts.push(`<ul class="rows">${rows}</ul>`);
@@ -1666,18 +1694,26 @@ export function workRoutes(
 
   /** The summary facts of a task, from its stored fields and the one day. */
   function taskSummaryFacts(task: Task, today: string): readonly SummaryFact[] {
+    // The title is the shell's single h1, never a summary fact: the record's
+    // name is stated by the shell and its linked ancestry, including an
+    // assigned project, by the Location breadcrumb. The one Project fact is the
+    // absence Location cannot state.
     const facts: SummaryFact[] = [
-      { label: "Title", value: escapeHtml(task.title) },
       { label: "Status", value: statusBadge(task.status) },
       { label: "Priority", value: escapeHtml(enumLabel(task.priority)) },
       { label: "Owner", value: showValue(task.owner) },
-      { label: "Due date", value: showValue(task.dueDate ?? "") },
-    ];
-    if (task.dueDate !== undefined && task.dueDate !== "") {
-      facts[4] = {
+      {
         label: "Due date",
-        value: `<time datetime="${escapeHtml(task.dueDate)}">${escapeHtml(readableDate(task.dueDate))}</time>`,
-      };
+        value:
+          task.dueDate === undefined || task.dueDate === ""
+            ? showValue("")
+            : `<time datetime="${escapeHtml(task.dueDate)}">${escapeHtml(readableDate(task.dueDate))}</time>`,
+      },
+    ];
+    if (task.projectId === undefined) {
+      facts.push({ label: "Project", value: escapeHtml("No project") });
+    }
+    if (task.dueDate !== undefined && task.dueDate !== "") {
       const label = dueLabel(task.status, task.dueDate, today);
       if (label !== "") {
         facts.push({
@@ -1689,29 +1725,10 @@ export function workRoutes(
     return facts;
   }
 
-  /** The parent links of a work record, as the shared Identity body. */
-  function parentBody(
-    client: Client,
-    engagement: Engagement,
-    project: Project | undefined,
-  ): string {
-    return [
-      `<p>Client: ${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</p>`,
-      `<p>Engagement: ${uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
-      `<p>Project: ${project === undefined ? showValue("") : uiLink(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
-    ].join("\n");
-  }
-
   function showTask(request: WorkRequest): Page {
     const snap = snapshot();
     const id = decodeId(idFromPath(request.path), "task");
     const task = findRecord(snap.tasks, id, "task");
-    const engagement = findRecord(snap.engagements, task.engagementId, "engagement");
-    const client = findRecord(snap.clients, engagement.clientId, "client");
-    const project =
-      task.projectId === undefined
-        ? undefined
-        : findRecord(snap.projects, task.projectId, "project");
     // One reference day for this page: the summary's attention marker and
     // every marker its sections carry are resolved from it.
     const day = today();
@@ -1722,11 +1739,11 @@ export function workRoutes(
       editLabel: "Edit task",
       layout: layoutContextFor(request.path, snap),
       sections: [
-        { title: "Context", body: showParagraph(task.context) },
-        {
-          title: "Identity and parents",
-          body: parentBody(client, engagement, project),
-        },
+        // A stored context is prose under its own heading; a blank one is the
+        // single quiet sentence, with no empty heading or placeholder pair.
+        task.context === ""
+          ? { title: "", body: "No context recorded." }
+          : { title: "Context", body: showParagraph(task.context) },
         {
           title: "Record management",
           body: [
@@ -1742,30 +1759,27 @@ export function workRoutes(
     const snap = snapshot();
     const id = decodeId(idFromPath(request.path), "item");
     const item = findRecord(snap.items, id, "item");
-    const engagement = findRecord(snap.engagements, item.engagementId, "engagement");
-    const client = findRecord(snap.clients, engagement.clientId, "client");
-    const project =
-      item.projectId === undefined
-        ? undefined
-        : findRecord(snap.projects, item.projectId, "project");
     return recordPage({
       title: item.title,
+      // The item's project is its linked ancestry, stated once by the shell's
+      // Location breadcrumb; the facts state only the absence, when there is no
+      // project to link.
       facts: [
-        { label: "Title", value: escapeHtml(item.title) },
         // Kind is stored vocabulary, not a workflow state: it is shown as
         // plain text, so a kind `waiting` never borrows a status's warning tone.
         { label: "Kind", value: escapeHtml(enumLabel(item.kind)) },
         { label: "State", value: statusBadge(item.state) },
+        ...(item.projectId === undefined
+          ? [{ label: "Project", value: escapeHtml("No project") }]
+          : []),
       ],
       editHref: `/items/${encodeURIComponent(item.id)}/edit`,
       editLabel: "Edit work item",
       layout: layoutContextFor(request.path, snap),
       sections: [
-        { title: "Context", body: showParagraph(item.context) },
-        {
-          title: "Identity and parents",
-          body: parentBody(client, engagement, project),
-        },
+        item.context === ""
+          ? { title: "", body: "No context recorded." }
+          : { title: "Context", body: showParagraph(item.context) },
         {
           title: "Record management",
           body: [

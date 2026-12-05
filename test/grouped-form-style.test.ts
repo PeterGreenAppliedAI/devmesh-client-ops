@@ -738,6 +738,7 @@ const EXPECTED_DIRECT_ANCHORS = [
 interface Served {
   readonly style: string;
   readonly tasksList: string;
+  readonly clientsList: string;
   readonly clientDetail: string;
   readonly taskDetail: string;
   readonly meetingDetail: string;
@@ -782,6 +783,7 @@ async function served(): Promise<Served> {
     return {
       style: blocks[0] ?? "",
       tasksList,
+      clientsList: await page("/clients"),
       clientDetail: await page(`/clients/${ids.clientId}`),
       taskDetail: await page(`/tasks/${ids.taskId}`),
       meetingDetail: await page(`/meetings/${ids.meetingId}`),
@@ -820,8 +822,8 @@ function fieldsetsOf(form: string): string[] {
 describe("grouped-form-style: action anchors", () => {
   it("pads the primary Add task anchor and keeps its accent pair in both link states", async () => {
     const pages = await served();
-    const markup = anchorWithClass(pages.taskDetail, "action-primary");
-    assert.match(markup, /href="\/tasks\/([^"/]+)\/edit"/, "the record's one primary action is Edit");
+    const markup = anchorWithClass(pages.clientsList, "action-primary");
+    assert.match(markup, /href="\/clients\/new"/, "the collection's one filled action is Add client");
     const link = anchor(markup, shell(element("p", { classes: ["primary-action"], parent: shell() })));
     for (const theme of THEMES) {
       for (const width of WIDTHS) {
@@ -1566,7 +1568,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
         assert.equal(decorationOf(pages.style, visited, options), "none", `${theme} ${width}: a visited Add anchor takes no prose underline`);
         assert.equal(effectiveCss(pages.style, visited, options).get("color"), map.get("--text"), `${theme} ${width}: the visited Add keeps its text pair`);
         // The filled Add task anchor and the danger archive submit are exempt too.
-        const addTask = anchor(anchorWithClass(pages.taskDetail, "action-primary"), shell(element("p", { parent: shell() })));
+        const addTask = anchor(anchorWithClass(pages.clientsList, "action-primary"), shell(element("p", { parent: shell() })));
         const hoveredPrimary = element("a", { classes: addTask.classes, attrs: addTask.attrs, states: ["link", "hover"], parent: addTask.parent });
         assert.equal(decorationOf(pages.style, hoveredPrimary, options), "none", `${theme} ${width}: a hovered primary Add takes no prose underline`);
         assert.equal(effectiveCss(pages.style, hoveredPrimary, options).get("background-color"), map.get("--surface-muted"), `${theme} ${width}: a hovered primary Add keeps its fill`);
@@ -1668,7 +1670,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
     assert.equal(uiLink("/x?a=1&b=2", "A <b>"), '<a href="/x?a=1&amp;b=2" class="ui-link">A &lt;b&gt;</a>');
     // The shell's skip link and the record summary's Edit action carry the class.
     assert.ok(pages.clientCreate.includes(`${link("#main", "Skip to main content", "skip-link ui-link")}`), "the skip link is structural");
-    assert.match(pages.taskDetail, /<a href="\/tasks\/[^"]+\/edit" class="action-primary ui-link">Edit task<\/a>/, "the summary Edit action is structural");
+    assert.match(pages.taskDetail, /<a href="\/tasks\/[^"]+\/edit" class="action-secondary ui-link">Edit task<\/a>/, "the summary Edit action is the shared secondary action");
     // A hierarchy row's record anchor is byte-identical to the shared renderer:
     // no second copy of the anchor markup beside the badge.
     const projectAnchor = /<li class="row"><a href="(\/projects\/[^"]+)" class="ui-link">([^<]+)<\/a>/.exec(pages.clientDetail);
@@ -1781,8 +1783,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
     };
     for (const [document, label, href] of [
       [pages.clientDetail, "Board", "/clients/"],
-      [pages.meetingDetail, "Client", "/clients/"],
-      [pages.meetingDetail, "Engagement", "/engagements/"],
+      [pages.meetingDetail, "Project", "/projects/"],
     ] as const) {
       const field = summaryField(document, label);
       if (!field.includes("<a ")) continue;
@@ -1793,17 +1794,18 @@ describe("grouped-form-style: the served design resolves at both widths and them
         assert.match(tag, new RegExp(`${href}`), `the ${label} field links its record: ${tag}`);
       }
     }
-    // A task's labelled parent paragraphs and the edit pages' client and
-    // engagement line are navigation too, marked like the meeting page's.
+    // A task's labelled parent paragraphs were moved to the shell's Location
+    // breadcrumb, so no summary repeats them and no paragraph is left behind.
     const taskParent = /<section><h2>Identity<\/h2>([\s\S]*?)<\/section>/.exec(pages.taskDetail)?.[1] ?? "";
-    for (const label of ["Client", "Engagement", "Project"]) {
-      const one = new RegExp(`<p>${label}: ([\\s\\S]*?)<\\/p>`).exec(taskParent)?.[1] ?? "";
-      if (!one.includes("<a ")) continue;
-      assert.match(one, /class="[^"]*ui-link[^"]*"/, `the ${label} paragraph is a marked navigation link`);
-    }
-    // The client's Client board fact and the meeting's equivalent fields agree.
+    assert.equal(taskParent, "", "a leaf record page has no Identity block");
+    // A task's linked parent ancestry, including its project, is the shell's
+    // Location breadcrumb now, so the summary repeats no Project fact; the
+    // breadcrumb's own project link is the marked navigation value.
+    const taskLocation = /<nav class="breadcrumb" aria-label="Location"><ol>([\s\S]*?)<\/ol>/.exec(pages.taskDetail)?.[1] ?? "";
+    assert.match(taskLocation, /<a href="\/projects\/[^"]+" class="ui-link">/, "the task's Location project link is marked");
+    assert.equal(/<dt>Project<\/dt>/.test(pages.taskDetail), false, "a placed task carries no Project fact");
     assert.match(summaryField(pages.clientDetail, "Board"), /class="[^"]*ui-link[^"]*"/, "the client board fact is marked");
-    assert.match(summaryField(pages.meetingDetail, "Client"), /class="[^"]*ui-link[^"]*"/, "the meeting client fact is marked");
+    assert.equal(summaryField(pages.meetingDetail, "Project"), "No project", "an engagement-only meeting's Project fact states the missing project");
     // An anchor that stays prose stays classless: a row's ancestry link and a
     // paragraph sentence naming a record.
     const prose = /It is hidden through an archived ancestor: ([\s\S]*?)\./.exec(pages.archived)?.[1] ?? "";

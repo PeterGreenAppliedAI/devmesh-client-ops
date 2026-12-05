@@ -298,13 +298,17 @@ export function meetingList(
   const rows = meetings
     .map((meeting) => {
       const href = `/meetings/${encodeURIComponent(meeting.id)}`;
-      return [
-        '<li class="row">',
+      // The row's content is one shrinkable track and its Edit action the
+      // auto-width track beside it, so a long title wraps inside its own row
+      // instead of forcing the action onto a line of its own.
+      const content = [
+        '<span class="row-content">',
         `<time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time>`,
         titleLink(href, meeting.title),
-        actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit"),
-        "</li>",
+        "</span>",
       ].join(" ");
+      const edit = actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit");
+      return `<li class="row">${content}${edit}</li>`;
     })
     .join("\n");
   parts.push(`<ul class="rows">${rows}</ul>`);
@@ -931,24 +935,18 @@ export function meetingRoutes(store: Store): MeetingRoutes {
     const snap = snapshot();
     const id = decodeId(idFromPath(request.path), "meeting");
     const meeting = findRecord(snap.meetings, id, "meeting");
-    const engagement = findRecord(snap.engagements, meeting.engagementId, "engagement");
-    const client = findRecord(snap.clients, engagement.clientId, "client");
-    const project =
-      meeting.projectId === undefined
-        ? undefined
-        : findRecord(snap.projects, meeting.projectId, "project");
     const facts: SummaryFact[] = [
-      { label: "Title", value: escapeHtml(meeting.title) },
       {
         label: "Date",
         value: `<time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time>`,
       },
-      { label: "Client", value: titleLink(`/clients/${encodeURIComponent(client.id)}`, client.name) },
-      {
-        label: "Engagement",
-        value: titleLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name),
-      },
     ];
+    // The meeting's parents, including its project, are the shell's Location
+    // breadcrumb; the summary adds only the one fact Location cannot state —
+    // that an engagement-only meeting is placed on no project at all.
+    if (meeting.projectId === undefined) {
+      facts.push({ label: "Project", value: escapeHtml("No project") });
+    }
     // A meeting has no archive flag of its own, so it is hidden only through
     // its ancestors: the shared Archived badge states that, and the notice
     // names the responsible ancestor with no direct archive or restore action.
@@ -963,20 +961,15 @@ export function meetingRoutes(store: Store): MeetingRoutes {
       editLabel: "Edit meeting",
       layout: layoutContextFor(request.path, snap),
       sections: [
+        // A stored note is prose under its own heading; a blank one is the
+        // single quiet sentence, with no empty heading or placeholder pair.
+        meeting.notes === ""
+          ? { title: "", body: "No notes recorded." }
+          : { title: "Notes", body: showParagraph(meeting.notes) },
         {
-          title: "Notes",
-          body: showParagraph(meeting.notes),
-        },
-        {
-          title: "Identity and parents",
-          body: [
-            `<p>Client: ${titleLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</p>`,
-            `<p>Engagement: ${titleLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
-            `<p>Project: ${project === undefined ? showValue("") : titleLink(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
-          ].join("\n"),
-        },
-        {
-          title: "Record management",
+          // The inherited notice keeps its Record management position between
+          // the notes and the sources; a meeting carries no own archive form.
+          title: notice === "" ? "" : "Record management",
           body: notice,
         },
         {

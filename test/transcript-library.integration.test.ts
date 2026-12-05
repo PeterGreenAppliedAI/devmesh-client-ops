@@ -109,20 +109,29 @@ function pageMeetingLabel(document: string): string {
 }
 
 /**
- * The project a meeting page shows in its `Identity and parents` section: the
- * link's href, or "" for the `(none)` placeholder. Read from the page itself.
+ * The project a meeting page states in its summary's Project fact: the link's
+ * href, or "" for the `No project` wording. A meeting's linked ancestry is the
+ * shell's Location breadcrumb, so the summary states only the absence: an
+ * assigned project is named once, by Location, and a meeting with no project
+ * reads `No project` in its facts.
  */
 function profileProject(meetingPage: string): string {
-  const section = sectionOf(meetingPage, "Identity and parents");
-  assert.notEqual(section, "", "a meeting page renders its Identity and parents section");
-  const match = /<p>Project: (.*?)<\/p>/.exec(section);
-  assert.notEqual(match, null, "the Identity and parents section shows the Project field");
-  const value = match![1];
-  const link = /^<a href="([^"]+)"[^>]*>/.exec(value);
-  if (link !== null) return unescapeHtml(link[1]);
-  // The no-project value is the renderer's escaped `(none)` placeholder.
-  assert.equal(value, "<em>(none)</em>", "the Project field shows a project link or the no-project placeholder");
+  const nav = /<nav class="breadcrumb" aria-label="Location"><ol>([\s\S]*?)<\/ol>/.exec(meetingPage);
+  assert.notEqual(nav, null, "a meeting page renders its Location breadcrumb");
+  const projects = [...nav![1].matchAll(/<a href="([^"]*\/projects\/[^"]*)"[^>]*>/g)];
+  if (projects.length > 0) return unescapeHtml(projects[0][1]);
+  assert.ok(!nav![1].includes("/projects/"), "no project link when the meeting has none");
+  // No project link in Location, so the facts state the missing project once.
+  const fact = /<dt>Project<\/dt><dd>([\s\S]*?)<\/dd>/.exec(meetingPage);
+  assert.notEqual(fact, null, "the summary shows the Project fact for a meeting with no project");
+  assert.equal(fact![1], "No project", "the Project fact reads the no-project wording");
   return "";
+}
+
+/** A meeting page's own title: the shell's single h1. */
+function profileTitle(meetingPage: string): string | null {
+  const heading = /<h1>([\s\S]*?)<\/h1>/.exec(meetingPage);
+  return heading === null ? null : unescapeHtml(heading![1]);
 }
 
 /**
@@ -272,7 +281,17 @@ async function summaryMatchesRow(base: string, href: string, card: HistoryCard):
   // the whole body would let the shell's h1 satisfy the title check.
   const summary = summaryOf(detail.body);
   assert.ok(summary.includes(`<time datetime="${card.date}">${card.shown}</time>`), "the summary repeats the row's date");
-  assert.ok(summary.includes(`>${escapeHtml(card.title)}<`), "the summary repeats the row's title");
+  // The record's own title is the shell's single h1 now; the summary carries
+  // no Title fact, and the linked ancestry is the Location breadcrumb.
+  assert.equal(profileTitle(detail.body), card.title, "the meeting page's h1 names the row's title");
+  assert.ok(!summary.includes(`>${escapeHtml(card.title)}<`), "the summary repeats no title fact");
+  // The page's Project fact or its Location breadcrumb must agree with the
+  // record: a project link names the actual project, otherwise `No project`.
+  const project = profileProject(detail.body);
+  assert.ok(
+    project === "" || project.startsWith("/projects/"),
+    "the meeting page names its actual project, or none",
+  );
 }
 
 /**
@@ -339,6 +358,7 @@ function profileValue(meetingPage: string, label: string): string | null {
   // labelled fact is read from there. A calendar date renders inside a `time`
   // element: its stored `datetime` is the value, its visible text the readable
   // date.
+  if (label === "Title") return profileTitle(meetingPage);
   if (label === "Notes") {
     // The stored notes are the Notes section's own body text.
     const notes = sectionOf(meetingPage, "Notes");
