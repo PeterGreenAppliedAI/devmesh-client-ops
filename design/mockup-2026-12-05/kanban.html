@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Kanban · DevMesh Client Operations</title>
+    <link rel="stylesheet" href="style.css"></head>
+  <body><svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10H15v-7H9v7H3z"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-14 4h3"/></symbol>
+      <symbol id="i-clients" viewBox="0 0 24 24"><path d="M3 21h18M5 21V5l10-2v18m0-14h4v14M8 8h2m-2 4h2m-2 4h2"/></symbol>
+      <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7.5 12 3 3 6-7"/></symbol>
+      <symbol id="i-items" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></symbol>
+      <symbol id="i-meeting" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="3"/><path d="m16 10 5-3v10l-5-3"/></symbol>
+      <symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16m6-16v16"/></symbol>
+      <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v11h14V9m-10 4h6"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+      <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+      <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 8.5v7m5-7v7"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 4.8a2 2 0 0 1 3.4 0L21 17.3a2 2 0 0 1-1.7 3H4.7a2 2 0 0 1-1.7-3Z"/><path d="M12 9v4m0 3h.01"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+      <symbol id="i-activity" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+      <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4m0 1c5-4 9 4 15 0v10c-6 4-10-4-15 0"/></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="m4 16 11-11 4 4L8 20l-5 1zM13 7l4 4"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="20" cy="12" r="1" fill="currentColor"/></symbol>
+      <symbol id="i-scope" viewBox="0 0 24 24"><path d="M3 7h8m4 0h6M3 17h3m4 0h11"/><circle cx="13" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zm9 0v6h5M8 13h8m-8 4h5"/></symbol>
+      <symbol id="i-low" viewBox="0 0 24 24"><path d="M5 17v-3m6 3v-6m6 6V6" opacity=".3"/><path d="M5 17v-3"/></symbol>
+      <symbol id="i-high" viewBox="0 0 24 24"><path d="m6 13 6-6 6 6m-12 5 6-6 6 6"/></symbol>
+      <symbol id="i-decision" viewBox="0 0 24 24"><path d="m12 3 9 9-9 9-9-9z"/><path d="M12 8v5m0 3h.01"/></symbol>
+    </defs></svg><a class="skip" href="#main">Skip to content</a>
+    <aside class="side"><a class="brand" href="home.html"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#526cf0"/><path d="m7 25 9-16 5 8-9 16z" fill="#fff"/><path d="m18 25 9-16 5 8-9 16z" fill="#b9d5ff"/></svg><span>DevMesh<small>Client Operations</small></span></a>
+      <nav aria-label="Workspace" class="nav">
+        <div class="nav-title">Workspace</div><a href="home.html"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-home"/></svg><span>Home</span></a><a href="#"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-search"/></svg><span>Search</span></a><a href="home.html#overdue"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-calendar"/></svg><span>Due</span></a><a href="client.html"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-clients"/></svg><span>Clients</span></a><a href="#"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-tasks"/></svg><span>Tasks</span></a><a href="#"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-items"/></svg><span>Work items</span></a><a href="#"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-meeting"/></svg><span>Meetings</span></a><a href="kanban.html" aria-current="page"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-board"/></svg><span>Kanban</span></a></nav>
+      <nav aria-label="Client shortcuts" class="shortcuts">
+        <div class="nav-title">Client shortcuts</div><a class="" href="client.html"><span class="client-dot nw"></span>Northwind Advisory</a><a class="" href="#"><span class="client-dot hl"></span>Harbor Lane Studio</a></nav>
+      <div class="archive"><a href="#"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-archive"/></svg><span>Archived</span></a></div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="crumb"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-grid"/></svg><span>Workspace</span><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-right"/></svg><strong>Kanban</strong></div>
+        <div class="mobile"><a class="brand" href="home.html"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#526cf0"/><path d="m7 25 9-16 5 8-9 16z" fill="#fff"/><path d="m18 25 9-16 5 8-9 16z" fill="#b9d5ff"/></svg><span>DevMesh<small>Client Operations</small></span></a>
+          <details class="phone">
+            <summary aria-label="Navigation menu"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-menu"/></svg></summary>
+            <div>
+              <nav aria-label="Workspace" class="nav">
+                <div class="nav-title">Workspace</div><a href="home.html"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-home"/></svg><span>Home</span></a><a href="#"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-search"/></svg><span>Search</span></a><a href="home.html#overdue"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-calendar"/></svg><span>Due</span></a><a href="client.html"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-clients"/></svg><span>Clients</span></a><a href="#"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-tasks"/></svg><span>Tasks</span></a><a href="#"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-items"/></svg><span>Work items</span></a><a href="#"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-meeting"/></svg><span>Meetings</span></a><a href="kanban.html" aria-current="page"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-board"/></svg><span>Kanban</span></a></nav>
+              <nav aria-label="Client shortcuts" class="shortcuts">
+                <div class="nav-title">Client shortcuts</div><a class="" href="client.html"><span class="client-dot nw"></span>Northwind Advisory</a><a class="" href="#"><span class="client-dot hl"></span>Harbor Lane Studio</a></nav>
+              <div class="archive"><a href="#"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-archive"/></svg><span>Archived</span></a></div>
+            </div>
+          </details>
+        </div>
+        <details class="dropdown new">
+          <summary><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-plus"/></svg>New record<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-down"/></svg></summary>
+          <div class="drop-panel"><a class="" href="#">Client</a><a class="" href="#">Task</a><a class="" href="#">Work item</a><a class="" href="#">Meeting</a></div>
+        </details>
+      </header>
+      <main id="main">
+        <div class="intro">
+          <div>
+            <h1>Kanban</h1>
+            <p>6 tasks across 2 clients</p>
+          </div><a class="btn primary" href="#"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-plus"/></svg>Add task</a></div>
+        <div class="boardbar">
+          <h2><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-board"/></svg>Task board</h2>
+          <details class="dropdown scope">
+            <summary><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-scope"/></svg>Scope: All work<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-down"/></svg></summary>
+            <div class="drop-panel"><a class="" href="kanban.html">All work</a>
+              <div class="scope-group">Clients</div><a class="" href="#">Northwind Advisory</a><a class="" href="#">Harbor Lane Studio</a>
+              <div class="scope-group">Engagements</div><a class="" href="#">Q1 growth plan</a><a class="" href="#">Website refresh</a>
+              <div class="scope-group">Projects</div><a class="" href="#">Pricing review (Q1 growth plan)</a><a class="" href="#">Content audit (Website refresh)</a></div>
+          </details>
+        </div>
+        <div class="board">
+          <section class="lane open">
+            <header>
+              <h2><i></i>Open</h2><span>2</span></header>
+            <article class="board-card">
+              <div class="card-tools"><span class="priority high"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-high"/></svg>High<span class="sr"> priority</span></span>
+                <details class="options">
+                  <summary aria-label="Task options for Draft the quarterly plan"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-more"/></svg></summary>
+                  <div class="opt-panel">
+                    <dl>
+                      <dt>Client</dt>
+                      <dd><a class="" href="client.html">Northwind Advisory</a></dd>
+                      <dt>Engagement</dt>
+                      <dd><a class="" href="#">Q1 growth plan</a></dd>
+                      <dt>Project</dt>
+                      <dd><a class="" href="#">Pricing review</a></dd>
+                      <dt>Owner</dt>
+                      <dd>Sam Rivera</dd>
+                      <dt>Due date</dt>
+                      <dd><time datetime="2026-12-02" title="Wed 2 Dec 2026">Wed 2 Dec<span class="sr"> 2026</span></time></dd>
+                    </dl><label for="move-0">Move to</label><select id="move-0"><option selected>Open</option><option>In progress</option><option>Waiting</option><option>Done</option></select><a class="move" href="#">Move</a></div>
+                </details>
+              </div>
+              <h3><a class="" href="#">Draft the quarterly plan</a></h3>
+              <p class="card-client"><i class="client-dot nw"></i><a class="" href="client.html">Northwind Advisory</a></p><span class="owner"><span class="avatar purple" aria-hidden="true">SR</span>Sam Rivera</span>
+              <div class="card-bottom"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-calendar"/></svg><time datetime="2026-12-02" title="Wed 2 Dec 2026">Wed 2 Dec<span class="sr"> 2026</span></time><span class="due-tag late">Overdue</span></div>
+            </article>
+            <article class="board-card">
+              <div class="card-tools"><span class="priority low"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-low"/></svg>Low<span class="sr"> priority</span></span>
+                <details class="options">
+                  <summary aria-label="Task options for List every page on the old site"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-more"/></svg></summary>
+                  <div class="opt-panel">
+                    <dl>
+                      <dt>Client</dt>
+                      <dd><a class="" href="#">Harbor Lane Studio</a></dd>
+                      <dt>Engagement</dt>
+                      <dd><a class="" href="#">Website refresh</a></dd>
+                      <dt>Project</dt>
+                      <dd><a class="" href="#">Content audit</a></dd>
+                      <dt>Owner</dt>
+                      <dd>Mia Chen</dd>
+                      <dt>Due date</dt>
+                      <dd><time datetime="2026-12-12" title="Sat 12 Dec 2026">Sat 12 Dec<span class="sr"> 2026</span></time></dd>
+                    </dl><label for="move-3">Move to</label><select id="move-3"><option selected>Open</option><option>In progress</option><option>Waiting</option><option>Done</option></select><a class="move" href="#">Move</a></div>
+                </details>
+              </div>
+              <h3><a class="" href="#">List every page on the old site</a></h3>
+              <p class="card-client"><i class="client-dot hl"></i><a class="" href="#">Harbor Lane Studio</a></p><span class="owner"><span class="avatar rose" aria-hidden="true">MC</span>Mia Chen</span>
+              <div class="card-bottom"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-calendar"/></svg><time datetime="2026-12-12" title="Sat 12 Dec 2026">Sat 12 Dec<span class="sr"> 2026</span></time><span class="due-tag ">Due soon</span></div>
+            </article>
+          </section>
+          <section class="lane progress">
+            <header>
+              <h2><i></i>In progress</h2><span>2</span></header>
+            <article class="board-card">
+              <div class="card-tools"><span class="priority low"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-low"/></svg>Low<span class="sr"> priority</span></span>
+                <details class="options">
+                  <summary aria-label="Task options for Collect last year&#x27;s figures"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-more"/></svg></summary>
+                  <div class="opt-panel">
+                    <dl>
+                      <dt>Client</dt>
+                      <dd><a class="" href="client.html">Northwind Advisory</a></dd>
+                      <dt>Engagement</dt>
+                      <dd><a class="" href="#">Q1 growth plan</a></dd>
+                      <dt>Project</dt>
+                      <dd><a class="" href="#">Pricing review</a></dd>
+                      <dt>Owner</dt>
+                      <dd>Ana Cole</dd>
+                      <dt>Due date</dt>
+                      <dd><time datetime="2026-12-09" title="Wed 9 Dec 2026">Wed 9 Dec<span class="sr"> 2026</span></time></dd>
+                    </dl><label for="move-2">Move to</label><select id="move-2"><option>Open</option><option selected>In progress</option><option>Waiting</option><option>Done</option></select><a class="move" href="#">Move</a></div>
+                </details>
+              </div>
+              <h3><a class="" href="#">Collect last year's figures</a></h3>
+              <p class="card-client"><i class="client-dot nw"></i><a class="" href="client.html">Northwind Advisory</a></p><span class="owner"><span class="avatar mint" aria-hidden="true">AC</span>Ana Cole</span>
+              <div class="card-bottom"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-calendar"/></svg><time datetime="2026-12-09" title="Wed 9 Dec 2026">Wed 9 Dec<span class="sr"> 2026</span></time><span class="due-tag ">Due soon</span></div>
+            </article>
+            <article class="board-card">
+              <div class="card-tools"><span class="priority high"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-high"/></svg>High<span class="sr"> priority</span></span>
+                <details class="options">
+                  <summary aria-label="Task options for Interview the sales team"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-more"/></svg></summary>
+                  <div class="opt-panel">
+                    <dl>
+                      <dt>Client</dt>
+                      <dd><a class="" href="#">Harbor Lane Studio</a></dd>
+                      <dt>Engagement</dt>
+                      <dd><a class="" href="#">Website refresh</a></dd>
+                      <dt>Project</dt>
+                      <dd><a class="" href="#">Content audit</a></dd>
+                      <dt>Owner</dt>
+                      <dd>Ana Cole</dd>
+                      <dt>Due date</dt>
+                      <dd><time datetime="2026-12-05" title="Sat 5 Dec 2026">Sat 5 Dec<span class="sr"> 2026</span></time></dd>
+                    </dl><label for="move-1">Move to</label><select id="move-1"><option>Open</option><option selected>In progress</option><option>Waiting</option><option>Done</option></select><a class="move" href="#">Move</a></div>
+                </details>
+              </div>
+              <h3><a class="" href="#">Interview the sales team</a></h3>
+              <p class="card-client"><i class="client-dot hl"></i><a class="" href="#">Harbor Lane Studio</a></p><span class="owner"><span class="avatar mint" aria-hidden="true">AC</span>Ana Cole</span>
+              <div class="card-bottom"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-calendar"/></svg><time datetime="2026-12-05" title="Sat 5 Dec 2026">Sat 5 Dec<span class="sr"> 2026</span></time><span class="due-tag ">Due soon</span></div>
+            </article>
+          </section>
+          <section class="lane waiting">
+            <header>
+              <h2><i></i>Waiting</h2><span>1</span></header>
+            <article class="board-card">
+              <div class="card-tools"><span class="priority low"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-low"/></svg>Low<span class="sr"> priority</span></span>
+                <details class="options">
+                  <summary aria-label="Task options for Wait for the finance sign-off"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-more"/></svg></summary>
+                  <div class="opt-panel">
+                    <dl>
+                      <dt>Client</dt>
+                      <dd><a class="" href="client.html">Northwind Advisory</a></dd>
+                      <dt>Engagement</dt>
+                      <dd><a class="" href="#">Q1 growth plan</a></dd>
+                      <dt>Project</dt>
+                      <dd><a class="" href="#">Pricing review</a></dd>
+                      <dt>Owner</dt>
+                      <dd>Lee Park</dd>
+                      <dt>Due date</dt>
+                      <dd><time datetime="2026-12-18" title="Fri 18 Dec 2026">Fri 18 Dec<span class="sr"> 2026</span></time></dd>
+                    </dl><label for="move-4">Move to</label><select id="move-4"><option>Open</option><option>In progress</option><option selected>Waiting</option><option>Done</option></select><a class="move" href="#">Move</a></div>
+                </details>
+              </div>
+              <h3><a class="" href="#">Wait for the finance sign-off</a></h3>
+              <p class="card-client"><i class="client-dot nw"></i><a class="" href="client.html">Northwind Advisory</a></p><span class="owner"><span class="avatar sand" aria-hidden="true">LP</span>Lee Park</span>
+              <div class="card-bottom"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-calendar"/></svg><time datetime="2026-12-18" title="Fri 18 Dec 2026">Fri 18 Dec<span class="sr"> 2026</span></time><span class="due-tag "></span></div>
+            </article>
+          </section>
+          <section class="lane done">
+            <header>
+              <h2><i></i>Done</h2><span>1</span></header>
+            <article class="board-card">
+              <div class="card-tools"><span class="priority low"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-low"/></svg>Low<span class="sr"> priority</span></span>
+                <details class="options">
+                  <summary aria-label="Task options for Book the kickoff room"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-more"/></svg></summary>
+                  <div class="opt-panel">
+                    <dl>
+                      <dt>Client</dt>
+                      <dd><a class="" href="client.html">Northwind Advisory</a></dd>
+                      <dt>Engagement</dt>
+                      <dd><a class="" href="#">Q1 growth plan</a></dd>
+                      <dt>Project</dt>
+                      <dd><a class="" href="#">Pricing review</a></dd>
+                      <dt>Owner</dt>
+                      <dd>Sam Rivera</dd>
+                      <dt>Due date</dt>
+                      <dd><time datetime="2026-11-28" title="Sat 28 Nov 2026">Sat 28 Nov<span class="sr"> 2026</span></time></dd>
+                    </dl><label for="move-5">Move to</label><select id="move-5"><option>Open</option><option>In progress</option><option>Waiting</option><option selected>Done</option></select><a class="move" href="#">Move</a></div>
+                </details>
+              </div>
+              <h3><a class="" href="#">Book the kickoff room</a></h3>
+              <p class="card-client"><i class="client-dot nw"></i><a class="" href="client.html">Northwind Advisory</a></p><span class="owner"><span class="avatar purple" aria-hidden="true">SR</span>Sam Rivera</span>
+              <div class="card-bottom"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-calendar"/></svg><time datetime="2026-11-28" title="Sat 28 Nov 2026">Sat 28 Nov<span class="sr"> 2026</span></time><span class="due-tag "></span></div>
+            </article>
+          </section>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>
