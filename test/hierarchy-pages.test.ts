@@ -1298,8 +1298,8 @@ describe("hierarchy pages", () => {
       assert.ok(emptyEngagements.includes(createEngagement));
       assert.match(
         emptyEngagements,
-        new RegExp(`^<h2>Engagements<\\/h2><p>${createEngagement.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<\\/p>\\s*<p>No engagements yet\\.<\\/p>\\s*<p>Add an engagement before adding projects\\.<\\/p>`),
-        "the engagement section leads with its one Add engagement action, its empty sentence and the prerequisite",
+        new RegExp(`^<h2>Engagements<\\/h2><p>${createEngagement.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<\\/p>\\s*<p>Add an engagement before adding projects\\.<\\/p>$`),
+        "the engagement section is one Add engagement action and the one prerequisite sentence",
       );
       // The Profile section states the one quiet sentence.
       assert.match(sectionOf(empty.body, "Profile"), /No profile details yet\./);

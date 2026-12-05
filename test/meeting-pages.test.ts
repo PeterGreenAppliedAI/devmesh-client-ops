@@ -1444,7 +1444,9 @@ describe("meeting pages: client overview", () => {
       const empty = await server.store.createClient({ name: "Empty" });
       const emptyPage = await send(server.origin, { path: `/clients/${empty.id}` });
       assert.equal(emptyPage.status, 200);
-      assert.match(emptyPage.body, /No engagements yet\./);
+      // One compact Engagements line: the one Add engagement and the required
+      // prerequisite, and no second empty sentence.
+      assert.doesNotMatch(emptyPage.body, /No engagements yet\./);
       assert.match(emptyPage.body, /No current work\./);
       // A client with no engagement is told to create one before it can add
       // work, and the client's own new-engagement form is the next step.

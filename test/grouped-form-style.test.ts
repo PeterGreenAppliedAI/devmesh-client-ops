@@ -135,6 +135,7 @@ assert.ok(!/\s/.test(LONG_PROJECT_NAME) && !/[-_/]/.test(LONG_PROJECT_NAME), "th
 interface Seed {
   readonly clientId: string;
   readonly engagementId: string;
+  readonly projectId: string;
   readonly taskId: string;
   readonly meetingId: string;
 }
@@ -156,7 +157,7 @@ async function seed(store: Store): Promise<Seed> {
     title: "Kickoff",
     date: "2026-01-20",
   });
-  return { clientId: client.id, engagementId: engagement.id, taskId: task.id, meetingId: meeting.id };
+  return { clientId: client.id, engagementId: engagement.id, projectId: project.id, taskId: task.id, meetingId: meeting.id };
 }
 
 /** The submitted form values of one served form: every named control's value. */
@@ -740,6 +741,8 @@ interface Served {
   readonly tasksList: string;
   readonly clientsList: string;
   readonly clientDetail: string;
+  readonly engagementDetail: string;
+  readonly projectDetail: string;
   readonly taskDetail: string;
   readonly meetingDetail: string;
   readonly taskEdit: string;
@@ -785,6 +788,8 @@ async function served(): Promise<Served> {
       tasksList,
       clientsList: await page("/clients"),
       clientDetail: await page(`/clients/${ids.clientId}`),
+      engagementDetail: await page(`/engagements/${ids.engagementId}`),
+      projectDetail: await page(`/projects/${ids.projectId}`),
       taskDetail: await page(`/tasks/${ids.taskId}`),
       meetingDetail: await page(`/meetings/${ids.meetingId}`),
       taskEdit,
@@ -1007,6 +1012,83 @@ describe("grouped-form-style: grouped record forms shrink and stay bounded", () 
       const alertStyle = element("div", { attrs: { role: "alert" }, parent: shell() });
       const css = effectiveCss(pages.style, alertStyle, { width: 390, theme });
       assert.ok(contrast(textColour(pages.style, alertStyle, { width: 390, theme }), background) >= 4.5, `${theme}: the alert text is readable`);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The hierarchy surfaces: emitted HTML and applicable CSS
+// ---------------------------------------------------------------------------
+
+/**
+ * The hierarchy presentation surfaces the request names: the Clients index and
+ * the three hierarchy details. Each is read from its own served HTML and
+ * measured against the stylesheet the same page emits, so the sheet the reader
+ * gets is the sheet the test reads.
+ */
+describe("grouped-form-style: hierarchy surfaces at both widths and themes", () => {
+  it("lays out the Clients index and the three details in every width/theme case", async () => {
+    const pages = await served();
+    const surfaces: readonly [string, string][] = [
+      ["GET /clients", pages.clientsList],
+      ["GET /clients/:id", pages.clientDetail],
+      ["GET /engagements/:id", pages.engagementDetail],
+      ["GET /projects/:id", pages.projectDetail],
+    ];
+    for (const [name, html] of surfaces) {
+      for (const theme of THEMES) {
+        for (const width of WIDTHS) {
+          const css = effectiveCss(pages.style, shell(), { width, theme });
+          // One shrinkable content track and no page-level horizontal scroller:
+          // every hierarchy surface stacks inside the content column instead of
+          // pushing a sideways scrollbar onto the reader at either width.
+          assert.match(css.get("min-width") ?? "", /^0/, `${name} ${theme} ${width}: the content column shrinks`);
+          assert.equal(css.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: page text wraps`);
+          const main = effectiveCss(pages.style, element("main", { attrs: { id: "main" }, parent: shell() }), {
+            width,
+            theme,
+          });
+          assert.equal(main.get("max-width"), "none", `${name} ${theme} ${width}: main is unbounded`);
+          assert.equal(main.get("min-width"), "0", `${name} ${theme} ${width}: main shrinks`);
+          // The detail grid stacks at the phone width and pairs equal tracks
+          // with the 24 px gap at the laptop width.
+          const grid = element("div", { classes: ["detail-grid", "hierarchy-detail"], parent: shell() });
+          const gridCss = effectiveCss(pages.style, grid, { width, theme });
+          assert.equal(gridCss.get("display"), "grid", `${name} ${theme} ${width}: the sections are a grid`);
+          const tracks = gridCss.get("grid-template-columns") ?? "";
+          if (width === 390) assert.equal((tracks.match(/minmax/g) ?? []).length, 1, `${name} 390 ${theme}: one stacked track`);
+          else assert.equal((tracks.match(/minmax/g) ?? []).length, 2, `${name} 1366 ${theme}: two paired tracks`);
+          if (width === 1366) assert.equal(px((gridCss.get("gap") ?? "").split(/\s+/)[0] ?? ""), 24, `${name} 1366 ${theme}: the 24 px gap`);
+          // Every section and row keeps a shrinkable track, so a long stored
+          // title wraps rather than overflowing.
+          const section = element("section", { classes: ["section"], parent: shell() });
+          const rowContent = element("span", {
+            classes: ["row-content"],
+            parent: element("li", {
+              classes: ["row"],
+              parent: element("ul", { classes: ["rows"], parent: section }),
+            }),
+          });
+          const rowCss = effectiveCss(pages.style, rowContent, { width, theme });
+          assert.equal(rowCss.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: rows wrap`);
+          assert.equal(rowCss.get("min-width"), "0", `${name} ${theme} ${width}: rows shrink`);
+        }
+      }
+    }
+    // The Clients index's main carries its one Add client, and the three
+    // details each carry their one Edit, whatever the width or theme.
+    const listMain = pages.clientsList.slice(pages.clientsList.indexOf('<main id="main">'));
+    assert.equal((listMain.match(/href="\/clients\/new"/g) ?? []).length, 1, "one Add client in main");
+    for (const html of [pages.clientDetail, pages.engagementDetail, pages.projectDetail]) {
+      for (const theme of THEMES) {
+        for (const width of WIDTHS) {
+          const edit = anchorWithClass(html, "action-secondary");
+          const action = anchor(edit, shell(element("div", { classes: ["summary"], parent: shell() })));
+          const css = effectiveCss(pages.style, action, { width, theme });
+          assert.equal(px(css.get("min-height") ?? ""), 24, `${theme} ${width}: the Edit stays a visible target`);
+          assert.equal(px(css.get("min-width") ?? ""), 24, `${theme} ${width}: the Edit stays a visible target`);
+        }
+      }
     }
   });
 });

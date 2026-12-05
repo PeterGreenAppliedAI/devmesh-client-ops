@@ -433,27 +433,52 @@ function newProjectHref(engagementId: string): string {
   return `/engagements/${encodeURIComponent(engagementId)}/projects/new`;
 }
 
-/** One scoped work group: its base family, its rows and its own missing-content sentence. */
+/** One scoped work group: its base family and its rows. */
 interface WorkGroup {
   readonly title: string;
   readonly base: "/tasks" | "/items";
   readonly entries: readonly WorkEntry[];
-  readonly empty: string;
 }
 
 /**
- * One nested work group: the group's heading, then the shared work rows (or the
- * group's own missing-content sentence). A group that has rows carries no
- * empty sentence, so the two never appear together.
+ * One nested work group: the group's heading, then the shared work rows. Only
+ * populated groups are ever rendered, so a group never has to state its own
+ * emptiness beside a heading.
  */
 function workGroup(group: WorkGroup, today: string): string {
-  return nested(
-    group.title,
-    workList(group.base, group.entries, {
-      today,
-      empty: group.empty,
-    }),
-  );
+  return nested(group.title, workList(group.base, group.entries, { today }));
+}
+
+/** The one line a scope shows when both of its work histories are empty. */
+const NO_SCOPE_WORK_SENTENCE = "No tasks or work items recorded yet.";
+
+/**
+ * One scope's work: its task and work-item actions together, then only the
+ * histories that have rows, each under its own subgroup heading. When both
+ * histories are empty the scope shows one compact line beside those actions
+ * instead, so no empty heading is ever emitted.
+ */
+function scopeWork(
+  taskRows: readonly WorkEntry[],
+  itemRows: readonly WorkEntry[],
+  taskHref: string,
+  itemHref: string,
+  today: string,
+  headings: { readonly tasks: string; readonly items: string } = { tasks: "Tasks", items: "Work items" },
+  empty = NO_SCOPE_WORK_SENTENCE,
+): string {
+  const actions = [
+    taskHref === "" ? "" : secondaryAction(taskHref, "Add task", true),
+    itemHref === "" ? "" : secondaryAction(itemHref, "Add work item", true),
+  ].filter((action) => action !== "");
+  const histories: string[] = [];
+  if (taskRows.length > 0) {
+    histories.push(nested(headings.tasks, workList("/tasks", taskRows, { today })));
+  }
+  if (itemRows.length > 0) {
+    histories.push(nested(headings.items, workList("/items", itemRows, { today })));
+  }
+  return [...actions, histories.length === 0 ? `<p>${escapeHtml(empty)}</p>` : histories.join("\n")].join("\n");
 }
 
 /**
@@ -479,23 +504,17 @@ function clientWorkSections(
   const openItems = (kind: string) =>
     items.filter((item) => item.kind === kind && item.state === "open");
   const groups: readonly WorkGroup[] = [
-    { title: "Current tasks", base: "/tasks", entries: taskEntries(currentTasks), empty: "No current tasks." },
-    { title: "Open blockers", base: "/items", entries: itemEntries(openItems("blocker")), empty: "No open blockers." },
-    { title: "Open questions", base: "/items", entries: itemEntries(openItems("question")), empty: "No open questions." },
+    { title: "Current tasks", base: "/tasks", entries: taskEntries(currentTasks) },
+    { title: "Open blockers", base: "/items", entries: itemEntries(openItems("blocker")) },
+    { title: "Open questions", base: "/items", entries: itemEntries(openItems("question")) },
     {
       title: "Decisions",
       base: "/items",
       entries: itemEntries(items.filter((item) => item.kind === "decision")),
-      empty: "No decisions recorded yet.",
     },
-    { title: "Open follow-ups", base: "/items", entries: itemEntries(openItems("follow_up")), empty: "No open follow-ups." },
-    {
-      title: "Open commitments",
-      base: "/items",
-      entries: itemEntries(openItems("commitment")),
-      empty: "No open commitments.",
-    },
-    { title: "Open waiting items", base: "/items", entries: itemEntries(openItems("waiting")), empty: "No open waiting items." },
+    { title: "Open follow-ups", base: "/items", entries: itemEntries(openItems("follow_up")) },
+    { title: "Open commitments", base: "/items", entries: itemEntries(openItems("commitment")) },
+    { title: "Open waiting items", base: "/items", entries: itemEntries(openItems("waiting")) },
   ];
   // An archived client offers no child-creation action: its management section
   // states the restore prerequisite once instead.
@@ -526,21 +545,18 @@ function clientEngagementRow(
   engagement: Engagement,
   projects: readonly Project[],
   counts: readonly { readonly label: string; readonly count: number }[],
-  archived: boolean,
+  projectHref: string,
 ): string {
   const href = `/engagements/${encodeURIComponent(engagement.id)}`;
-  const projectRows = projects.map(
-    (project) =>
-      `<li class="row">${uiLink(`/projects/${encodeURIComponent(project.id)}`, project.name)} ${statusBadge(project.status)}</li>`,
+  const projectRows = projects.map((project) =>
+    statusRow(`/projects/${encodeURIComponent(project.id)}`, project.name, project.status),
   );
   const content = [
     `<p>${uiLink(href, engagement.name)} ${statusBadge(engagement.status)}</p>`,
-    projectRows.length === 0
-      ? `<p>${escapeHtml("No projects yet.")}</p>`
-      : `<ul class="rows">${projectRows.join("\n")}</ul>`,
+    rowsOr(projectRows, "No projects yet."),
     `<p class="scope-counts">${escapeHtml("Task counts")}</p>`,
     statusTally(counts),
-    archived ? "" : secondaryAction(newProjectHref(engagement.id), "Add project", true),
+    projectHref === "" ? "" : secondaryAction(projectHref, "Add project", true),
   ].filter((part) => part !== "");
   return `<li class="row"><span class="row-content engagement-content">${content.join("\n")}</span></li>`;
 }
@@ -562,11 +578,12 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
     snapshot,
     snapshot.engagements.filter((engagement) => engagement.clientId === clientId),
   );
+  // One Set of this client's visible engagement ids, so each project's
+  // membership is a lookup rather than a scan of the engagement list.
+  const engagementIds = new Set(engagements.map((engagement) => engagement.id));
   const projects = visibleRecords(
     snapshot,
-    snapshot.projects.filter((project) =>
-      engagements.some((engagement) => engagement.id === project.engagementId),
-    ),
+    snapshot.projects.filter((project) => engagementIds.has(project.engagementId)),
   );
   const tasks = visibleRecords(snapshot, store.listTasks({ clientId }));
   const items = visibleRecords(snapshot, store.listItems({ clientId }));
@@ -578,25 +595,32 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   const itemHref = archived ? "" : createStartHref("work-item", { kind: "client", id: clientId });
   const meetingHref = archived ? "" : createStartHref("meeting", { kind: "client", id: clientId });
 
+  const projectHrefFor = (engagement: Engagement): string =>
+    archived ? "" : newProjectHref(engagement.id);
   const engagementRows = engagements.map((engagement) =>
     clientEngagementRow(
       engagement,
       projects.filter((project) => project.engagementId === engagement.id),
       taskStatusCounts(store, clientId, { engagementId: engagement.id }),
-      archived,
+      projectHrefFor(engagement),
     ),
   );
 
   const profileSection: PageSection = { title: "Profile", body: clientProfile(client) };
 
+  // An active client with no visible engagement gets its one Add engagement
+  // action and the one prerequisite sentence that says why it cannot add
+  // projects yet, never a second empty sentence beside them; an archived client
+  // keeps the plain empty sentence because its management section states how to
+  // restore it.
+  const emptyEngagements = archived
+    ? `<p>${escapeHtml("No engagements yet.")}</p>`
+    : `<p>${escapeHtml("Add an engagement before adding projects.")}</p>`;
   const engagementSection: PageSection = {
     title: "Engagements",
     body: [
       archived ? "" : secondaryAction(newEngagementHref(clientId), "Add engagement", true),
-      rowsOr(engagementRows, "No engagements yet."),
-      archived || engagements.length > 0
-        ? ""
-        : `<p>${escapeHtml("Add an engagement before adding projects.")}</p>`,
+      engagements.length === 0 ? emptyEngagements : rowsOr(engagementRows, "No engagements yet."),
     ]
       .filter((part) => part !== "")
       .join("\n"),
@@ -698,19 +722,12 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
     const work = projectWork(store, clientId, engagementId, project.id);
     const body = [
       `<p>${titleLink(`/projects/${encodeURIComponent(project.id)}`, "Open project")}</p>`,
-      nested(
-        "Tasks",
-        [
-          secondaryAction(createStartHref("task", { kind: "project", id: project.id }), "Add task", true),
-          workList("/tasks", taskEntries(work.tasks), { today, empty: "No tasks recorded yet." }),
-        ].join("\n"),
-      ),
-      nested(
-        "Work items",
-        [
-          secondaryAction(createStartHref("work-item", { kind: "project", id: project.id }), "Add work item", true),
-          workList("/items", itemEntries(work.items), { today, empty: "No work items recorded yet." }),
-        ].join("\n"),
+      scopeWork(
+        taskEntries(work.tasks),
+        itemEntries(work.items),
+        createStartHref("task", { kind: "project", id: project.id }),
+        createStartHref("work-item", { kind: "project", id: project.id }),
+        today,
       ),
       nested(
         "Project totals",
@@ -726,19 +743,13 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   const workSection: PageSection = {
     title: "Work",
     body: [
-      nested(
-        "Tasks without a project",
-        [
-          secondaryAction(taskHref, "Add task", true),
-          workList("/tasks", taskEntries(only.tasks), { today, empty: "No tasks recorded yet." }),
-        ].join("\n"),
-      ),
-      nested(
-        "Work items without a project",
-        [
-          secondaryAction(itemHref, "Add work item", true),
-          workList("/items", itemEntries(only.items), { today, empty: "No work items recorded yet." }),
-        ].join("\n"),
+      scopeWork(
+        taskEntries(only.tasks),
+        itemEntries(only.items),
+        taskHref,
+        itemHref,
+        today,
+        { tasks: "Tasks without a project", items: "Work items without a project" },
       ),
       ...projectSections,
     ].join("\n"),
@@ -818,22 +829,13 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
 
   const workSection: PageSection = {
     title: "Work",
-    body: [
-      nested(
-        "Tasks",
-        [
-          secondaryAction(createStartHref("task", { kind: "project", id: projectId }), "Add task", true),
-          workList("/tasks", taskEntries(work.tasks), { today, empty: "No tasks recorded yet." }),
-        ].join("\n"),
-      ),
-      nested(
-        "Work items",
-        [
-          secondaryAction(createStartHref("work-item", { kind: "project", id: projectId }), "Add work item", true),
-          workList("/items", itemEntries(work.items), { today, empty: "No work items recorded yet." }),
-        ].join("\n"),
-      ),
-    ].join("\n"),
+    body: scopeWork(
+      taskEntries(work.tasks),
+      itemEntries(work.items),
+      createStartHref("task", { kind: "project", id: projectId }),
+      createStartHref("work-item", { kind: "project", id: projectId }),
+      today,
+    ),
   };
 
   const meetings = projectMeetings(store, clientId, engagementId, projectId);

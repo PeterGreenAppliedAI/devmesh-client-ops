@@ -467,31 +467,38 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       const page = await send(server.origin, `/engagements/${s.e1.id}`);
 
       // The engagement-only task appears once in the unassigned list and the P
-      // task once in P's own list.
+      // task once in P's own list. Each scope's task and work-item actions sit
+      // together above its histories, which are drawn only when they have rows.
+      const work = sectionOf(page.body, "Work");
+      const projectHeading = `<section><h2>Project ${escapeHtml(s.project.name)}</h2>`;
+      const engagementScope = work.slice(0, work.indexOf(projectHeading));
+      const projectScope = work.slice(work.indexOf(projectHeading));
       const unassigned = sectionOf(page.body, "Tasks without a project");
-      const projectTasks = sectionOf(page.body, "Project Prototype");
       assert.equal(page.body.split(`href="/tasks/${s.onlyTask.id}"`).length - 1, 1);
       assert.equal(page.body.split(`href="/tasks/${s.projectTask.id}"`).length - 1, 1);
       assert.ok(unassigned.includes(`href="/tasks/${s.onlyTask.id}"`));
       assert.ok(!unassigned.includes(`href="/tasks/${s.projectTask.id}"`));
-      assert.ok(projectTasks.includes(`href="/tasks/${s.projectTask.id}"`));
-      assert.ok(!projectTasks.includes(`href="/tasks/${s.onlyTask.id}"`));
+      assert.ok(projectScope.includes(`href="/tasks/${s.projectTask.id}"`));
+      assert.ok(!projectScope.includes(`href="/tasks/${s.onlyTask.id}"`));
+      // The engagement has no projectless work item, so that heading is absent.
+      assert.ok(!work.includes("<h2>Work items without a project</h2>"));
 
-      // Each scoped list's first Add link names the exact scope.
-      assert.equal(anchorLabelled(unassigned, "Add task").href, `/engagements/${s.e1.id}/tasks/new`);
-      const unassignedItems = sectionOf(page.body, "Work items without a project");
-      assert.equal(anchorLabelled(unassignedItems, "Add work item").href, `/engagements/${s.e1.id}/items/new`);
+      // Each scope's pair of actions names the exact scope.
+      assert.equal(anchorLabelled(engagementScope, "Add task").href, `/engagements/${s.e1.id}/tasks/new`);
+      assert.equal(anchorLabelled(engagementScope, "Add work item").href, `/engagements/${s.e1.id}/items/new`);
+      assert.equal(anchorLabelled(projectScope, "Add task").href, `/projects/${s.project.id}/tasks/new`);
+      assert.equal(anchorLabelled(projectScope, "Add work item").href, `/projects/${s.project.id}/items/new`);
       assert.equal(anchorLabelled(sectionOf(page.body, "Projects"), "Add project").href, `/engagements/${s.e1.id}/projects/new`);
       assert.equal(anchorLabelled(sectionOf(page.body, "Meetings"), "Add meeting").href, `/engagements/${s.e1.id}/meetings/new`);
       // The project's task form keeps the project preselected.
-      assert.equal(anchorLabelled(projectTasks, "Add task").href, `/projects/${s.project.id}/tasks/new`);
       const projectTaskForm = await send(server.origin, `/projects/${s.project.id}/tasks/new`);
       assert.equal(projectTaskForm.status, 200);
       assert.match(projectTaskForm.body, new RegExp(`<option value="${s.project.id}"[^>]*selected`));
 
       const projectPage = await send(server.origin, `/projects/${s.project.id}`);
-      assert.equal(anchorLabelled(sectionOf(projectPage.body, "Tasks"), "Add task").href, `/projects/${s.project.id}/tasks/new`);
-      assert.equal(anchorLabelled(sectionOf(projectPage.body, "Work items"), "Add work item").href, `/projects/${s.project.id}/items/new`);
+      const projectWorkSection = sectionOf(projectPage.body, "Work");
+      assert.equal(anchorLabelled(projectWorkSection, "Add task").href, `/projects/${s.project.id}/tasks/new`);
+      assert.equal(anchorLabelled(projectWorkSection, "Add work item").href, `/projects/${s.project.id}/items/new`);
       assert.equal(anchorLabelled(sectionOf(projectPage.body, "Meetings"), "Add meeting").href, `/projects/${s.project.id}/meetings/new`);
       assert.equal(anchorLabelled(sectionOf(projectPage.body, "Meetings"), "Import transcript").href, `/projects/${s.project.id}/transcripts/import`);
     } finally {
@@ -505,14 +512,14 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       const client = await server.store.createClient({ name: "Fresh" });
       const page = await send(server.origin, `/clients/${client.id}`);
       const engagements = sectionOf(page.body, "Engagements");
-      assert.match(engagements, /No engagements yet\./);
+      // One compact line: the one Add engagement action beside the one
+      // prerequisite sentence, and no second empty sentence beside them.
       assert.match(engagements, /Add an engagement before adding projects\./);
+      assert.doesNotMatch(engagements, /No engagements yet\./);
       assert.equal(
         anchorsOf(engagements).filter((a) => a.label === "Add engagement")[0].href,
         `/clients/${client.id}/engagements/new`,
       );
-      // The one Add engagement comes first, then the empty sentence, then the
-      // prerequisite, which points at the client's own engagement form.
       assert.equal(anchorsOf(engagements)[0].label, "Add engagement");
       assert.ok(engagements.indexOf("Add engagement") < engagements.indexOf("Add an engagement before adding projects."));
       assert.equal((engagements.match(/<a href="\/clients\/[^"]*" class="action-secondary ui-link"/g) ?? []).length, 1);

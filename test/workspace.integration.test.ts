@@ -993,9 +993,10 @@ describe("workspace integration: linked overview and restart", () => {
       // no creation shortcuts that would guess a parent.
       const emptyOverview = await send(base, { path: `/clients/${ids.emptyClient}` });
       assert.equal(emptyOverview.status, 200);
-      assert.match(emptyOverview.body, /No engagements yet\./);
-      // With no visible engagement there is one Add engagement and the
-      // prerequisite for adding projects, so no empty project list is drawn.
+      // With no visible engagement the Engagements section is one compact line:
+      // its one Add engagement beside the required prerequisite, with no second
+      // empty sentence and no empty project list drawn.
+      assert.doesNotMatch(emptyOverview.body, /No engagements yet\./);
       assert.match(emptyOverview.body, /Add an engagement before adding projects\./);
       assert.ok(!emptyOverview.body.includes("No projects yet\."));
       // The whole work area is one compact sentence beside its two actions,
