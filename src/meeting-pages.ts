@@ -750,7 +750,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
     return renderPage(
       title,
       [
-        `<nav>${titleLink("/", "Home")}${titleLink(cancelHref, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")} · ${titleLink(cancelHref, "Cancel")}</nav>`,
         noticeText(snap, scope),
         renderForm({ action, fields, values, presentation: MEETING_CREATE }),
       ].join("\n"),
@@ -913,7 +913,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
     return renderPage(
       "Edit meeting",
       [
-        `<nav>${titleLink("/", "Home")}${titleLink(`/meetings/${encodeURIComponent(meeting.id)}`, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")} · ${titleLink(`/meetings/${encodeURIComponent(meeting.id)}`, "Cancel")}</nav>`,
         archiveNotice(target.snap, meeting),
         renderForm({
           action: target.action,

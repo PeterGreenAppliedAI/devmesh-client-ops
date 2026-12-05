@@ -945,7 +945,7 @@ describe("transcript import forms", () => {
       // element, the readable date and the escaped stored title, in one link.
       assert.ok(
         mainOf(reply.body).includes(
-          `<a href="/meetings/${server.meetingId}" class="ui-link"><time datetime="2026-01-10">Sat 10 Jan 2026</time> — Manual meeting</a>`,
+          `<a href="/meetings/${server.meetingId}"><time datetime="2026-01-10">Sat 10 Jan 2026</time> — Manual meeting</a>`,
         ),
       );
       assert.match(formOf(reply.body), attribute("action", meetingImportHref(server.meetingId)));

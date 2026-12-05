@@ -261,7 +261,7 @@ function renderedRows(document: string): RenderedRow[] {
     assert.notEqual(position, null, "a row shows its stored position");
     const location = /<span class="location">([\s\S]*?)<\/span>/.exec(inner);
     const continuation = /<span class="continuation">([\s\S]*?)<\/span>/.exec(inner);
-    const link = /<a class="passage-link" href="([^"]+)"[^>]*>/.exec(inner);
+    const link = /<a class="[^"]*passage-link[^"]*" href="([^"]+)"[^>]*>/.exec(inner);
     assert.notEqual(link, null, "a row renders its bookmark link");
     rows.push({
       anchor: unescapeHtml(match[1]),

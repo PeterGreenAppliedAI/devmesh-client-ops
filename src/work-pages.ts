@@ -244,7 +244,7 @@ export function emptyState(
   next?: { readonly href: string; readonly label: string },
 ): string {
   const parts = [`<p>${escapeHtml(message)}</p>`];
-  if (next !== undefined) parts.push(`<p>${link(next.href, next.label)}</p>`);
+  if (next !== undefined) parts.push(`<p>${titleLink(next.href, next.label)}</p>`);
   return parts.join("\n");
 }
 
@@ -349,7 +349,7 @@ export function recordPage(options: RecordPageOptions): Page {
   const summary = [
     '<div class="summary">',
     `<dl>${facts}</dl>`,
-    `<p><a class="action-primary" href="${escapeHtml(options.editHref)}">${escapeHtml(options.editLabel)}</a></p>`,
+    `<p><a class="action-primary ui-link" href="${escapeHtml(options.editHref)}">${escapeHtml(options.editLabel)}</a></p>`,
     "</div>",
   ].join("\n");
   const sections = options.sections
@@ -1362,7 +1362,7 @@ export function workRoutes(
     return renderPage(
       title,
       [
-        `<nav>${titleLink("/", "Home")}${titleLink(cancelHref, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")} · ${titleLink(cancelHref, "Cancel")}</nav>`,
         noticeText(snap, scope),
         renderForm({ action, fields, values, presentation }),
       ].join("\n"),
@@ -1623,7 +1623,7 @@ export function workRoutes(
     return renderPage(
       "Edit task",
       [
-        `<nav>${titleLink("/", "Home")}${titleLink(`/tasks/${encodeURIComponent(task.id)}`, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")} · ${titleLink(`/tasks/${encodeURIComponent(task.id)}`, "Cancel")}</nav>`,
         archiveNotice(snapshot(), task, { family: "tasks" }),
         renderForm({
           action: target.action,
@@ -1644,7 +1644,7 @@ export function workRoutes(
     return renderPage(
       "Edit work item",
       [
-        `<nav>${titleLink("/", "Home")}${titleLink(`/items/${encodeURIComponent(item.id)}`, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")} · ${titleLink(`/items/${encodeURIComponent(item.id)}`, "Cancel")}</nav>`,
         archiveNotice(snapshot(), item, { family: "items" }),
         renderForm({
           action: target.action,

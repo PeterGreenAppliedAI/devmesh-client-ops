@@ -151,7 +151,7 @@ export const UI_STYLE = [
   // The legend's own block padding keeps its text clear of the fieldset's top
   // border, and its inline padding spaces it from the group's side edge.
   "legend{font-size:var(--size-md);font-weight:var(--weight-semibold);max-inline-size:100%;overflow-wrap:anywhere;padding:var(--space-1) var(--space-2)}",
-  "input,textarea,select{width:100%;max-width:100%;min-height:24px;padding:var(--space-2);font-family:var(--font-sans);font-size:var(--size-base);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text)}",
+  "input,textarea,select{width:100%;max-width:100%;min-height:24px;padding:var(--space-2);font-family:var(--font-sans);font-size:var(--size-base);line-height:var(--line-height);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text)}",
   "textarea{min-height:5rem}",
   // One rule carries the common declarations every action shares — the plain
   // button and the three variant classes — so a link form and a button form of

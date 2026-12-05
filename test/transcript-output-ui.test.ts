@@ -150,7 +150,7 @@ describe("transcript output: readable meeting metadata", () => {
       const page = await get(base, `/meetings/${encodeURIComponent(meetingId)}/transcripts/import`);
       assert.equal(page.status, 200);
       const expected =
-        `<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}" class="ui-link">` +
+        `<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}">` +
         `<time datetime="2026-02-02">Mon 2 Feb 2026</time> — Kickoff &lt;notes&gt;</a>`;
       assert.ok(
         page.body.includes(

@@ -17,6 +17,7 @@ import {
   renderPage,
   recordPresentation,
   secondaryAction,
+  uiLink,
   type FieldSpec,
   type FormPresentation,
   type RecordFormDefinition,
@@ -374,7 +375,7 @@ function nested(title: string, body: string): string {
 
 /** One compact hierarchy row: a linked record, its status badge and an optional tail. */
 function statusRow(href: string, name: string, status: string, tail = ""): string {
-  return `<li class="row"><a href="${escapeHtml(href)}" class="ui-link">${escapeHtml(name)}</a> ${statusBadge(status)}${
+  return `<li class="row">${uiLink(href, name)} ${statusBadge(status)}${
     tail === "" ? "" : ` ${tail}`
   }</li>`;
 }
@@ -392,7 +393,7 @@ function clientsListPage(snapshot: Snapshot): Page {
   // client stays reachable through its own URL and the Archived page.
   const rows = visibleRecords(snapshot, snapshot.clients).map(
     (client) =>
-      `<li class="row"><a href="/clients/${encodeURIComponent(client.id)}" class="ui-link">${escapeHtml(client.name)}</a></li>`,
+      `<li class="row">${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</li>`,
   );
   const body = [
     `<p class="primary-action"><a class="action-primary ui-link" href="/clients/new">Add client</a></p>`,
@@ -560,9 +561,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   // a link back to its parent engagement.
   const engagementRows = engagements.map(
     (engagement) =>
-      `<li class="row"><a href="/engagements/${encodeURIComponent(engagement.id)}" class="ui-link">${escapeHtml(
-        engagement.name,
-      )}</a> ${statusBadge(engagement.status)}</li>`,
+      `<li class="row">${uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)} ${statusBadge(engagement.status)}</li>`,
   );
   const projectRows = projects.map((project) => {
     const parent = engagements.find((engagement) => engagement.id === project.engagementId);
@@ -598,9 +597,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   // scope so a project's tasks are never summed twice.
   const countRows = engagements.map(
     (engagement) =>
-      `<li><a href="/engagements/${encodeURIComponent(engagement.id)}" class="ui-link">${escapeHtml(
-        engagement.name,
-      )}</a>${statusTally(taskStatusCounts(store, clientId, { engagementId: engagement.id }))}</li>`,
+      `<li>${uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}${statusTally(taskStatusCounts(store, clientId, { engagementId: engagement.id }))}</li>`,
   );
 
   const overview: PageSection = {
@@ -928,7 +925,7 @@ function renderHierarchyForm(
   notice = "",
 ): Page {
   const body = [
-    `<nav>${titleLink("/", "Home")}${titleLink(cancelHref, "Cancel")}</nav>`,
+    `<nav>${titleLink("/", "Home")} · ${titleLink(cancelHref, "Cancel")}</nav>`,
     notice,
     renderForm({ action, fields, values, presentation }),
   ].join("\n");

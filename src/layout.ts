@@ -580,7 +580,7 @@ export function renderLayoutDocument(
     `<style>${UI_STYLE}</style>`,
     "</head>",
     "<body>",
-    '<a class="skip-link" href="#main">Skip to main content</a>',
+    '<a class="skip-link ui-link" href="#main">Skip to main content</a>',
     '<div class="layout">',
     '<header class="masthead app-header">',
     `<p class="product-name">${uiLink("/", PRODUCT_NAME)}</p>`,

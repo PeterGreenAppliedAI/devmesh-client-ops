@@ -16,7 +16,7 @@
  * fixed workspace GETs read their query.
  */
 import { isEffectivelyArchived } from "./archive.ts";
-import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { escapeHtml, renderPage, secondaryLink, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import { MissingRecordError, type Client, type Engagement, type Snapshot } from "./store.ts";
 import { link, titleLink } from "./work-pages.ts";
@@ -145,7 +145,7 @@ function chooserBody(
   const rows = choices.flatMap((entry) =>
     entry.engagements.map(
       (engagement) =>
-        `<li class="row">${titleLink(
+        `<li class="row">${secondaryLink(
           createStartHref(family, { kind: "engagement", id: engagement.id }),
           choiceLabel(entry.client, engagement),
         )}</li>`,

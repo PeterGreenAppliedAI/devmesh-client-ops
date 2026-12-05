@@ -467,9 +467,9 @@ describe("leaf record pages: one summary before every detail section", () => {
         assert.match(form.body, /<form[^>]*method="post"/i, `${edit.href} posts natively`);
         assert.match(form.body, /<button[^>]*type="submit"/i, `${edit.href} has a native save button`);
         // At most one filled action per page, and no script anywhere.
-        assert.equal(page.body.split('class="action-primary"').length - 1, 1, `${leaf.path} has one filled action`);
+        assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1, `${leaf.path} has one filled action`);
         assert.doesNotMatch(page.body, /<script\b/i, `${leaf.path} loads no script`);
-        assert.match(page.body, /<a class="skip-link" href="#main">/, `${leaf.path} offers the skip link`);
+        assert.match(page.body, /<a class="skip-link ui-link" href="#main">/, `${leaf.path} offers the skip link`);
       }
     } finally {
       await server.close();

@@ -143,7 +143,7 @@ function choiceLinks(body: string): { href: string; text: string }[] {
   if (rows < 0) return [];
   const end = body.indexOf("</ul>", rows);
   assert.ok(end > rows, "the rows list closes");
-  return [...body.slice(rows, end).matchAll(/<a href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({
+  return [...body.slice(rows, end).matchAll(/<a [^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     text: unescapeHtml(match[2].replace(/<[^>]*>/g, "")),
   }));
@@ -625,7 +625,7 @@ describe("create start: the chooser layout", () => {
         assert.equal(reply.status, 200, `the ${width} px chooser is served`);
         assert.match(String(reply.headers["content-security-policy"]), /default-src 'none'/, "the CSP forbids scripts");
         assert.ok(!/<script/i.test(reply.body), "the document carries no script");
-        assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/, "the skip link is offered");
+        assert.match(reply.body, /<a class="skip-link ui-link" href="#main">Skip to main content<\/a>/, "the skip link is offered");
         assert.match(reply.body, /<main id="main">/, "and its target is the main landmark");
         assert.ok(mainOf(reply.body).includes("A".repeat(80)), "the long name is rendered");
         assert.ok(!mainOf(reply.body).includes("<client>"), "the long name's markup is escaped");
@@ -641,7 +641,7 @@ describe("create start: the chooser layout", () => {
         assert.ok(UI_STYLE.includes(".row>*{min-width:0;overflow-wrap:anywhere}"), "row content wraps");
         assert.match(
           reply.body,
-          /<ul class="rows">\s*<li class="row"><a href="\/engagements\/[^"]+" class="ui-link">/,
+          /<ul class="rows">\s*<li class="row"><a class="action-secondary ui-link" href="\/engagements\/[^"]+">/,
           "choices are list rows of focusable anchors",
         );
       }

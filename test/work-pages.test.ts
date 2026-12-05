@@ -2609,7 +2609,7 @@ describe("work pages: presentation helpers", () => {
 
     // An empty state names the gap and, when the scope offers one, the next
     // step; without one it never guesses a destination.
-    assert.equal(emptyState("Nothing <yet>.", { href: "/new?a=1&b=2", label: "Add" }), '<p>Nothing &lt;yet&gt;.</p>\n<p><a href="/new?a=1&amp;b=2">Add</a></p>');
+    assert.equal(emptyState("Nothing <yet>.", { href: "/new?a=1&b=2", label: "Add" }), '<p>Nothing &lt;yet&gt;.</p>\n<p><a href="/new?a=1&amp;b=2" class="ui-link">Add</a></p>');
     assert.equal(emptyState("Nothing <yet>."), "<p>Nothing &lt;yet&gt;.</p>");
 
     // A primary action is one escaped link in a labelled paragraph.

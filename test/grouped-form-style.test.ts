@@ -694,6 +694,7 @@ interface Served {
   readonly home: string;
   readonly kanban: string;
   readonly archived: string;
+  readonly createChooser: string;
 }
 
 /** Every page this suite reads, fetched once from one seeded workspace. */
@@ -736,6 +737,7 @@ async function served(): Promise<Served> {
       home: await page("/"),
       kanban: await page("/kanban"),
       archived: archivedPage,
+      createChooser: await page("/new/task"),
     };
   } finally {
     await server.close();
@@ -1537,7 +1539,53 @@ describe("grouped-form-style: the served design resolves at both widths and them
     assert.match(pager, /<a rel="prev" href="\$\{escapeHtml\(sourcePageHref/, "the pager keeps its direct markup for the rel attribute");
     assert.match(pager, /<a rel="next" href="\$\{escapeHtml\(href\)\}" class="ui-link">Next<\/a>/, "the placeholder pager keeps its direct markup");
     const importPages = readFileSync(new URL("../src/transcript-import-pages.ts", import.meta.url), "utf8");
-    assert.match(importPages, /class="ui-link">` \+\s*`\$\{timeElement\(day\)\} — /, "a dated meeting link keeps its richer content");
+    assert.match(importPages, /\$\{cls\}>` \+\s*`\$\{timeElement\(day\)\} — /, "a dated meeting link keeps its richer content");
+  });
+
+  it("marks every structural anchor at its render site and leaves prose classless", async () => {
+    const pages = await served();
+    const html = readFileSync(new URL("../src/html.ts", import.meta.url), "utf8");
+    const layout = readFileSync(new URL("../src/layout.ts", import.meta.url), "utf8");
+    const hierarchy = readFileSync(new URL("../src/hierarchy-pages.ts", import.meta.url), "utf8");
+    const source = readFileSync(new URL("../src/transcript-source-pages.ts", import.meta.url), "utf8");
+    const work = readFileSync(new URL("../src/work-pages.ts", import.meta.url), "utf8");
+    const importer = readFileSync(new URL("../src/transcript-import-pages.ts", import.meta.url), "utf8");
+    // The shared renderer emits one escaped structural anchor, and every plain
+    // anchor this suite serves comes from it.
+    assert.equal(uiLink("/x?a=1&b=2", "A <b>"), '<a href="/x?a=1&amp;b=2" class="ui-link">A &lt;b&gt;</a>');
+    // The shell's skip link and the record summary's Edit action carry the class.
+    assert.ok(pages.clientCreate.includes('<a class="skip-link ui-link" href="#main">Skip to main content</a>'), "the skip link is structural");
+    assert.match(pages.taskDetail, /<a class="action-primary ui-link" href="\/tasks\/[^"]+\/edit">Edit task<\/a>/, "the summary Edit action is structural");
+    // A hierarchy row's record anchor is byte-identical to the shared renderer:
+    // no second copy of the anchor markup beside the badge.
+    const projectAnchor = /<li class="row"><a href="(\/projects\/[^"]+)" class="ui-link">([^<]+)<\/a>/.exec(pages.clientDetail);
+    assert.notEqual(projectAnchor, null, "a hierarchy row carries its record title");
+    assert.ok(
+      pages.clientDetail.includes(uiLink(projectAnchor![1], projectAnchor![2])),
+      "a hierarchy row's anchor is byte-identical to the shared renderer",
+    );
+    assert.ok(!/class="ui-link">\$\{escapeHtml\(name\)\}/.test(hierarchy), "the hierarchy row builds no anchor of its own");
+    // The passage permalink is a standalone next step, marked at its render site.
+    assert.match(source, /class="passage-link ui-link" href=/, "the passage permalink is structural");
+    // The transcript attachment sentence keeps a classless, underlined dated
+    // link, while the import result's dated record title is marked.
+    assert.match(importer, /meetingLink\(meeting\.id, meeting\.date, meeting\.title, true\)/, "the result's dated title is structural");
+    assert.match(importer, /meetingLink\(scope\.meeting!\.id, scope\.meeting!\.date, scope\.meeting!\.title, false\)/, "the attachment sentence's link is classless");
+    // An archived row's explanatory ancestor link stays prose.
+    assert.match(pages.archived, /It is hidden through an archived ancestor: <a href="\/clients\/[^"]+">/, "the ancestor explanation stays classless");
+    // The shared input rule carries the leading token, so a control is 24 px tall.
+    assert.match(
+      pages.style,
+      /input,textarea,select\{width:100%;max-width:100%;min-height:24px;padding:var\(--space-2\);font-family:var\(--font-sans\);font-size:var\(--size-base\);line-height:var\(--line-height\);/,
+      "the shared control rule sets the body leading",
+    );
+    // The engagement choices take the shared secondary action styling, from the
+    // one renderer, not a bare title link.
+    assert.match(pages.createChooser, /<a class="action-secondary ui-link" href="\/engagements\/[^"]+\/tasks\/new">/, "an engagement choice takes the secondary action styling");
+    const chooser = readFileSync(new URL("../src/create-start-pages.ts", import.meta.url), "utf8");
+    assert.match(chooser, /secondaryLink\(/, "the engagement choices come from the shared secondary renderer");
+    assert.ok(work.length > 0);
+    assert.ok(html.includes("export function secondaryLink("), "one secondary renderer backs both its forms");
   });
 
   it("keeps structural links unlined and prose links underlined", async () => {

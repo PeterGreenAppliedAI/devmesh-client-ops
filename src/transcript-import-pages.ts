@@ -502,9 +502,10 @@ function timeElement(day: string): string {
  * is built here rather than through `link`, whose single label is escaped whole
  * and would therefore show the time element's markup as text.
  */
-function meetingLink(meetingId: string, day: string, title: string): string {
+function meetingLink(meetingId: string, day: string, title: string, structural = true): string {
+  const cls = structural ? ' class="ui-link"' : "";
   return (
-    `<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}" class="ui-link">` +
+    `<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}"${cls}>` +
     `${timeElement(day)} — ${escapeHtml(title)}</a>`
   );
 }
@@ -521,7 +522,7 @@ function meetingLink(meetingId: string, day: string, title: string): string {
 function resultLines(result: TranscriptImportResult, snapshot: Snapshot): string[] {
   const meeting = result.meeting;
   const lines: string[] = [];
-  lines.push(`<p>Meeting: ${meetingLink(meeting.id, meeting.date, meeting.title)}</p>`);
+  lines.push(`<p>Meeting: ${meetingLink(meeting.id, meeting.date, meeting.title, true)}</p>`);
   const project =
     meeting.projectId === undefined ? undefined : snapshot.projects.find((candidate) => candidate.id === meeting.projectId);
   lines.push(`<p>Project: ${project === undefined ? showValue("") : titleLink(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`);
@@ -780,7 +781,7 @@ export function transcriptImportRoutes(store: Store): TranscriptImportRoutes {
           notice,
           [],
           undefined,
-          `<p>This attaches one transcript to the meeting ${meetingLink(scope.meeting!.id, scope.meeting!.date, scope.meeting!.title)}. Its title, date, notes and project are kept.</p>`,
+          `<p>This attaches one transcript to the meeting ${meetingLink(scope.meeting!.id, scope.meeting!.date, scope.meeting!.title, false)}. Its title, date, notes and project are kept.</p>`,
         ),
       ].join("\n"),
     );

@@ -296,7 +296,7 @@ describe("search: the destination, its form and its guidance", () => {
       assert.match(String(reply.headers["content-type"]), /^text\/html; charset=utf-8/);
       assert.match(reply.body, /<title>Search<\/title>/);
       assert.match(reply.body, /<h1>Search<\/h1>/);
-      assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/);
+      assert.match(reply.body, /<a class="skip-link ui-link" href="#main">Skip to main content<\/a>/);
       assert.match(String(reply.headers["content-security-policy"]), /default-src 'none'/);
       const form = formOf(reply.body);
       assert.equal(form.action, "/search", "the form targets /search");

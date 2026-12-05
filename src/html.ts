@@ -33,8 +33,13 @@ export function escapeHtml(value: string): string {
  * destination and label and calls this one renderer, so the secondary-action
  * markup is declared once in the shared helpers.
  */
+export function secondaryLink(href: string, label: string): string {
+  return `<a class="action-secondary ui-link" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
+}
+
+/** The same secondary action in its own paragraph, for a list's leading action. */
 export function secondaryAction(href: string, label: string): string {
-  return `<p><a class="action-secondary ui-link" href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`;
+  return `<p>${secondaryLink(href, label)}</p>`;
 }
 
 /**

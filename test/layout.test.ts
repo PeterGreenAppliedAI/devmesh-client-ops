@@ -426,7 +426,7 @@ describe("layout context", () => {
       "<p>body</p>",
     );
     assert.equal(html.split('<main id="main">').length - 1, 1);
-    assert.match(html, /<a class="skip-link" href="#main">Skip to main content<\/a>/);
+    assert.match(html, /<a class="skip-link ui-link" href="#main">Skip to main content<\/a>/);
     assert.match(html, /<details class="phone-menu"><summary>Menu<\/summary>/);
     assert.match(html, /<aside class="sidebar">/);
     assert.match(html, /aria-label="Primary"/);
@@ -975,7 +975,7 @@ describe("layout: presentation", () => {
     const server = await running();
     try {
       const reply = await send(server.origin, { path: "/" });
-      assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/);
+      assert.match(reply.body, /<a class="skip-link ui-link" href="#main">Skip to main content<\/a>/);
       // A native details/summary is keyboard operable without scripts.
       assert.match(reply.body, /<details class="phone-menu"><summary>Menu<\/summary>/);
       assert.match(reply.body, /<aside class="sidebar">/);

@@ -496,7 +496,7 @@ function passageRowHtml(
     `<span class="position">line ${passage.location.line}, column ${passage.location.column}</span>`,
     ...(location === "" ? [] : [`<span class="location">${escapeHtml(location)}</span>`]),
     ...(partIndex === 1 ? [] : [`<span class="continuation">continuation ${partIndex}</span>`]),
-    `<a class="passage-link" href="${escapeHtml(`${linkHref}#${encodeURIComponent(anchor)}`)}">link to this passage</a>`,
+    `<a class="passage-link ui-link" href="${escapeHtml(`${linkHref}#${encodeURIComponent(anchor)}`)}">link to this passage</a>`,
   ].join(" ");
   return (
     `<li class="passage" id="${escapeHtml(anchor)}">` +
