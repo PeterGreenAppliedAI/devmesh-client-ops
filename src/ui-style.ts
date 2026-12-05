@@ -161,7 +161,7 @@ export const UI_STYLE = [
   // secondary action by default, so several forms on one page never all become
   // primary. Each variant's own colours, border, margin and target minimum stay
   // in its own rule below.
-  "button,.action-primary,.action-secondary,.action-danger{margin-top:var(--space-4);padding:var(--space-2) var(--space-4);font-family:var(--font-sans);font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height);text-align:center;overflow-wrap:anywhere;border-radius:var(--radius-control);text-decoration:none;max-width:100%}",
+  "button,.action-primary,.action-secondary,.action-danger{margin-top:var(--space-4);padding:var(--space-2) var(--space-4);font-family:var(--font-sans);font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height);text-align:center;overflow-wrap:anywhere;border-radius:var(--radius-control);max-width:100%}",
   "button{cursor:pointer;min-height:24px;min-width:24px;border:1px solid var(--control-border);background:var(--surface);color:var(--text)}",
   // The neutral hover fill is scoped to the plain button: every variant owns
   // its own hover paint below, so no hover state drops a label onto a
@@ -200,6 +200,11 @@ export const UI_STYLE = [
   ".rows{list-style:none;margin:var(--space-0);padding:var(--space-0)}",
   // A compact row is separated from its neighbour by a bottom rule, never a
   // panel, a card or a shadow.
+  // The pager is one wrapping flex row: previous, the page count and the row
+  // range and next sit in order with a token gap between them, so the controls
+  // never run together and the two counts stay separate from both. The markup
+  // is unchanged; only this layout rule places its children.
+  ".pager{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-2)}",
   ".row{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);align-items:baseline;border-bottom:1px solid var(--divider);padding:var(--space-2) var(--space-0);min-width:0}",
   ".row>*{min-width:0;overflow-wrap:anywhere}",
   // The row-child shrink rule lets a long stored value wrap inside its row;

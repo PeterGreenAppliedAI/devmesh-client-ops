@@ -1943,11 +1943,11 @@ describe("hierarchy pages link to their boards", () => {
       const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery" });
       const project = await server.store.createProject({ engagementId: engagement.id, name: "Project" });
       const clientPage = await send(server.origin, { path: `/clients/${client.id}` });
-      assert.match(clientPage.body, new RegExp(`href="/clients/${client.id}/kanban">Client board</a>`));
+      assert.match(clientPage.body, new RegExp(`href="/clients/${client.id}/kanban" class="ui-link">Client board</a>`));
       const engagementPage = await send(server.origin, { path: `/engagements/${engagement.id}` });
-      assert.match(engagementPage.body, new RegExp(`href="/engagements/${engagement.id}/kanban">Engagement board</a>`));
+      assert.match(engagementPage.body, new RegExp(`href="/engagements/${engagement.id}/kanban" class="ui-link">Engagement board</a>`));
       const projectPage = await send(server.origin, { path: `/projects/${project.id}` });
-      assert.match(projectPage.body, new RegExp(`href="/projects/${project.id}/kanban">Project board</a>`));
+      assert.match(projectPage.body, new RegExp(`href="/projects/${project.id}/kanban" class="ui-link">Project board</a>`));
     } finally {
       await server.close();
     }

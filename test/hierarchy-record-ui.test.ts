@@ -323,7 +323,7 @@ describe("hierarchy: summaries and direct sections", () => {
       assert.ok(engagementSummary.includes(statusBadge("active")));
       assert.equal(anchorLabelled(engagementSummary, "Edit engagement").href, `/engagements/${s.e1.id}/edit`);
       assert.equal(anchorsOf(engagementSummary).filter((a) => a.label === "Edit engagement").length, 1);
-      assert.match(engagementSummary, new RegExp(`href="/clients/${s.client.id}">${escapeHtml(s.client.name)}</a>`));
+      assert.match(engagementSummary, new RegExp(`href="/clients/${s.client.id}" class="ui-link">${escapeHtml(s.client.name)}</a>`));
       assert.match(engagementSummary, new RegExp(`${escapeHtml("1 visible project")}`));
       assert.deepEqual(sectionHeadings(engagement.body), ["Overview", "Projects", "Work", "Meetings"]);
 

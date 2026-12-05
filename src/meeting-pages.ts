@@ -17,6 +17,7 @@ import { layoutContextFor } from "./layout.ts";
 import { readableDate, statusBadge } from "./ui-values.ts";
 import { archiveNotice } from "./archive-pages.ts";
 import {
+  actionLink,
   escapeHtml,
   fieldErrorsFor,
   FormError,
@@ -301,7 +302,7 @@ export function meetingList(
         '<li class="row">',
         `<time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time>`,
         titleLink(href, meeting.title),
-        `<a class="action-secondary row-edit ui-link" href="${escapeHtml(`${href}/edit`)}">Edit</a>`,
+        actionLink("action-secondary row-edit", `${href}/edit`, "Edit"),
         "</li>",
       ].join(" ");
     })

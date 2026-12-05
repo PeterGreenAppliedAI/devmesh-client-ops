@@ -30,6 +30,7 @@ import { isEffectivelyArchived } from "./archive.ts";
 import {
   escapeHtml,
   fieldErrorsFor,
+  uiLink,
   FormError,
   redirect,
   renderPage,
@@ -268,15 +269,15 @@ function card(
   const clientLink =
     client === undefined
       ? "<em>(missing client)</em>"
-      : link(`/clients/${encodeURIComponent(client.id)}`, client.name);
+      : uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name);
   const engagementLink =
     engagement === undefined
       ? "<em>(missing engagement)</em>"
-      : link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name);
+      : uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name);
   const projectLink =
     project === undefined
       ? "<em>(no project)</em>"
-      : link(`/projects/${encodeURIComponent(project.id)}`, project.name);
+      : uiLink(`/projects/${encodeURIComponent(project.id)}`, project.name);
   return [
     `<li class="row board-card">`,
     `<p class="card-title" id="${escapeHtml(titleId)}">${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,

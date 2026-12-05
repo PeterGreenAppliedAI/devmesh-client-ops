@@ -12,7 +12,9 @@
  */
 import {
   escapeHtml,
+  actionLink,
   fieldErrorsFor,
+  link,
   FormError,
   redirect,
   renderForm,
@@ -176,10 +178,8 @@ function slotFor(routes: WorkRoutes, pattern: WorkPath): WorkPathRoute {
 // Shared rendering helpers, reused by the client overview
 // ---------------------------------------------------------------------------
 
-/** A link to one of this server's own routes, escaped. */
-export function link(path: string, label: string): string {
-  return `<a href="${escapeHtml(path)}">${escapeHtml(label)}</a>`;
-}
+/** A link to one of this server's own routes, escaped: the shared renderer. */
+export { link };
 
 /**
  * A record title, navigation destination or sort link: the structural link that
@@ -231,7 +231,7 @@ export function groupedSections(groups: readonly PageGroup[], headingLevel: 3 | 
  * where the scope is known, never to guess a parent.
  */
 export function primaryAction(href: string, label: string): string {
-  return `<p class="primary-action"><a class="action-primary ui-link" href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`;
+  return `<p class="primary-action">${actionLink("action-primary", href, label)}</p>`;
 }
 
 /**
@@ -352,7 +352,7 @@ export function recordPage(options: RecordPageOptions): Page {
   const summary = [
     '<div class="summary">',
     `<dl>${facts}</dl>`,
-    `<p><a class="action-primary ui-link" href="${escapeHtml(options.editHref)}">${escapeHtml(options.editLabel)}</a></p>`,
+    `<p>${actionLink("action-primary", options.editHref, options.editLabel)}</p>`,
     "</div>",
   ].join("\n");
   const sections = options.sections
@@ -597,7 +597,7 @@ export function workList(
         pieces.push(`<span class="detail">${escapeHtml(entry.detail)}</span>`);
       }
       pieces.push(
-        `<a class="action-secondary row-edit ui-link" href="${escapeHtml(`${href}/edit`)}">Edit</a>`,
+        actionLink("action-secondary row-edit", `${href}/edit`, "Edit"),
       );
       return `<li class="row">${pieces.filter((piece) => piece !== "").join(" ")}</li>`;
     })
@@ -1634,7 +1634,7 @@ export function workRoutes(
           values: taskFormValues(task),
           presentation: TASK_SAVE,
         }),
-        `<p>${link(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
+        `<p>${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
       ].join("\n"),
     );
   }
@@ -1655,7 +1655,7 @@ export function workRoutes(
           values: itemFormValues(item),
           presentation: ITEM_SAVE,
         }),
-        `<p>${link(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
+        `<p>${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
       ].join("\n"),
     );
   }
@@ -1692,9 +1692,9 @@ export function workRoutes(
     project: Project | undefined,
   ): string {
     return [
-      `<p>Client: ${link(`/clients/${encodeURIComponent(client.id)}`, client.name)}</p>`,
-      `<p>Engagement: ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
-      `<p>Project: ${project === undefined ? showValue("") : link(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
+      `<p>Client: ${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</p>`,
+      `<p>Engagement: ${uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
+      `<p>Project: ${project === undefined ? showValue("") : uiLink(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
     ].join("\n");
   }
 

@@ -8,6 +8,7 @@
  * added without changing the surrounding navigation, forms or child lists.
  */
 import {
+  actionLink,
   escapeHtml,
   fieldErrorsFor,
   FormError,
@@ -396,7 +397,7 @@ function clientsListPage(snapshot: Snapshot): Page {
       `<li class="row">${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</li>`,
   );
   const body = [
-    `<p class="primary-action"><a class="action-primary ui-link" href="/clients/new">Add client</a></p>`,
+    `<p class="primary-action">${actionLink("action-primary", "/clients/new", "Add client")}</p>`,
     rowsOr(rows, NO_CLIENTS_SENTENCE),
   ].join("\n");
   return renderPage("Clients", body);
@@ -652,7 +653,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
       },
       {
         label: "Board",
-        value: link(`/clients/${encodeURIComponent(clientId)}/kanban`, "Client board"),
+        value: uiLink(`/clients/${encodeURIComponent(clientId)}/kanban`, "Client board"),
       },
     ],
     editHref: `/clients/${encodeURIComponent(clientId)}/edit`,
@@ -789,14 +790,14 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
     facts: [
       { label: "Name", value: escapeHtml(engagement.name) },
       { label: "Status", value: statusBadge(engagement.status) },
-      { label: "Client", value: link(`/clients/${encodeURIComponent(clientId)}`, client.name) },
+      { label: "Client", value: uiLink(`/clients/${encodeURIComponent(clientId)}`, client.name) },
       {
         label: "Projects",
         value: escapeHtml(tallyPhrase(projects.length, "visible project", "visible projects")),
       },
       {
         label: "Board",
-        value: link(`/engagements/${encodeURIComponent(engagementId)}/kanban`, "Engagement board"),
+        value: uiLink(`/engagements/${encodeURIComponent(engagementId)}/kanban`, "Engagement board"),
       },
     ],
     editHref: `/engagements/${encodeURIComponent(engagementId)}/edit`,
@@ -880,14 +881,14 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
     facts: [
       { label: "Name", value: escapeHtml(project.name) },
       { label: "Status", value: statusBadge(project.status) },
-      { label: "Client", value: link(`/clients/${encodeURIComponent(clientId)}`, client.name) },
+      { label: "Client", value: uiLink(`/clients/${encodeURIComponent(clientId)}`, client.name) },
       {
         label: "Engagement",
-        value: link(`/engagements/${encodeURIComponent(engagementId)}`, engagement.name),
+        value: uiLink(`/engagements/${encodeURIComponent(engagementId)}`, engagement.name),
       },
       {
         label: "Board",
-        value: link(`/projects/${encodeURIComponent(projectId)}/kanban`, "Project board"),
+        value: uiLink(`/projects/${encodeURIComponent(projectId)}/kanban`, "Project board"),
       },
     ],
     editHref: `/projects/${encodeURIComponent(projectId)}/edit`,

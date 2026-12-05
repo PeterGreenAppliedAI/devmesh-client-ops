@@ -16,7 +16,7 @@
  * value is escaped and each raw id is encoded once as one URL segment.
  */
 import { createStartHref, type CreateStartFamily } from "./create-start-pages.ts";
-import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { actionLink, escapeHtml, renderPage, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import { localCalendarToday } from "./dashboard.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
@@ -273,7 +273,7 @@ export function renderWorkspaceListPage(
   const records = selectWorkspaceRecords(snapshot, family, requested);
   const addHref = createStartHref(spec.add);
   const body = [
-    `<p class="primary-action"><a class="action-primary ui-link" href="${escapeHtml(addHref)}">${escapeHtml(spec.addLabel)}</a></p>`,
+    `<p class="primary-action">${actionLink("action-primary", addHref, spec.addLabel)}</p>`,
     records.length === 0
       ? `<p>${escapeHtml(spec.empty)}</p>`
       : tableBody(family, records, today, snapshot, active),

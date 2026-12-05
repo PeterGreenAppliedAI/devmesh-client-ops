@@ -112,6 +112,7 @@ interface Seed {
   readonly clientId: string;
   readonly engagementId: string;
   readonly taskId: string;
+  readonly meetingId: string;
 }
 
 async function seed(store: Store): Promise<Seed> {
@@ -125,7 +126,13 @@ async function seed(store: Store): Promise<Seed> {
     title: "Review plan",
     status: "open",
   });
-  return { clientId: client.id, engagementId: engagement.id, taskId: task.id };
+  const meeting = await store.createMeeting({
+    clientId: client.id,
+    engagementId: engagement.id,
+    title: "Kickoff",
+    date: "2026-01-20",
+  });
+  return { clientId: client.id, engagementId: engagement.id, taskId: task.id, meetingId: meeting.id };
 }
 
 /** The submitted form values of one served form: every named control's value. */
@@ -687,6 +694,7 @@ interface Served {
   readonly tasksList: string;
   readonly clientDetail: string;
   readonly taskDetail: string;
+  readonly meetingDetail: string;
   readonly taskEdit: string;
   readonly taskCorrection: string;
   readonly transcriptImport: string;
@@ -730,6 +738,7 @@ async function served(): Promise<Served> {
       tasksList,
       clientDetail: await page(`/clients/${ids.clientId}`),
       taskDetail: await page(`/tasks/${ids.taskId}`),
+      meetingDetail: await page(`/meetings/${ids.meetingId}`),
       taskEdit,
       taskCorrection: refused.body,
       transcriptImport: await page(`/engagements/${ids.engagementId}/transcripts/import`),
@@ -771,7 +780,7 @@ describe("grouped-form-style: action anchors", () => {
     for (const theme of THEMES) {
       for (const width of WIDTHS) {
         const state = element("a", {
-          classes: ["action-primary"],
+          classes: ["action-primary", "ui-link"],
           attrs: { href: "/new/task" },
           states: ["link"],
           parent: link.parent,
@@ -794,7 +803,7 @@ describe("grouped-form-style: action anchors", () => {
         assert.equal(foreground, tokens.get("--on-accent"), `${theme} ${width}: on-accent text`);
         assert.ok(contrast(foreground, background) >= 4.5, `${theme} ${width}: the label contrasts with its fill`);
         // The visited state keeps the same pair rather than the link colour.
-        const visited = element("a", { classes: ["action-primary"], states: ["visited"], parent: link.parent });
+        const visited = element("a", { classes: ["action-primary", "ui-link"], states: ["visited"], parent: link.parent });
         const visitedCss = effectiveCss(pages.style, visited, { width, theme });
         assert.equal(visitedCss.get("color"), foreground, `${theme} ${width}: visited keeps its pair`);
       }
@@ -808,7 +817,7 @@ describe("grouped-form-style: action anchors", () => {
     const href = link.attrs["href"] ?? "";
     for (const theme of THEMES) {
       for (const width of WIDTHS) {
-        const state = element("a", { classes: ["action-secondary"], attrs: { href }, states: ["link"], parent: link.parent });
+        const state = element("a", { classes: ["action-secondary", "ui-link"], attrs: { href }, states: ["link"], parent: link.parent });
         const css = effectiveCss(pages.style, state, { width, theme });
         assert.equal(px(css.get("padding-top") ?? ""), 8, `${theme} ${width}: block padding`);
         assert.equal(px(css.get("padding-left") ?? ""), 16, `${theme} ${width}: inline padding`);
@@ -821,7 +830,7 @@ describe("grouped-form-style: action anchors", () => {
         // The boundary clears 3:1 against its own surface, and the label 4.5:1.
         assert.ok(contrast(border, background) >= 3, `${theme} ${width}: the boundary contrasts with its surface`);
         assert.ok(contrast(textColour(pages.style, state, { width, theme }), background) >= 4.5, `${theme} ${width}: the label contrasts`);
-        const visited = element("a", { classes: ["action-secondary"], states: ["visited"], parent: link.parent });
+        const visited = element("a", { classes: ["action-secondary", "ui-link"], states: ["visited"], parent: link.parent });
         assert.equal(effectiveCss(pages.style, visited, { width, theme }).get("color"), css.get("color"));
       }
     }
@@ -1236,11 +1245,17 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         const options = { width, theme } as const;
         const parent = shell(element("p", { parent: shell() }));
         for (const name of ["action-primary", "action-secondary", "action-danger"]) {
-          const linkCss = effectiveCss(pages.style, element("a", { classes: [name], attrs: { href: "/x" }, states: ["link"], parent }), options);
+          const linkCss = effectiveCss(pages.style, element("a", { classes: [name, "ui-link"], attrs: { href: "/x" }, states: ["link"], parent }), options);
           const buttonCss = effectiveCss(pages.style, element("button", { classes: [name], states: ["submit"], parent }), options);
-          for (const property of ["font-family", "font-size", "font-weight", "border-radius", "text-align", "padding-top", "padding-right", "padding-bottom", "padding-left", "text-decoration-line", "text-decoration"]) {
+          for (const property of ["font-family", "font-size", "font-weight", "border-radius", "text-align", "padding-top", "padding-right", "padding-bottom", "padding-left"]) {
             assert.equal(linkCss.get(property), buttonCss.get(property), `${theme} ${width}: ${name} link and button agree on ${property}`);
           }
+          // The resting-decoration exemption is the structural class alone: no
+          // action rule clears a decoration, and the action anchor's own class
+          // supplies the one exemption the sheet has.
+          const actionRule = rule(pages.style, "button,.action-primary,.action-secondary,.action-danger");
+          assert.ok(!/(?:^|;)text-decoration:/.test(actionRule), "no action rule clears a decoration");
+          assert.equal(linkCss.get("text-decoration-line") ?? linkCss.get("text-decoration"), "none", `${theme} ${width}: ${name} link takes no prose underline`);
         }
       }
     }
@@ -1260,13 +1275,13 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         // muted surface, danger inverts its own pair. None takes the plain
         // button's fill blindly, and each keeps its label contrasting.
         for (const name of ["action-primary", "action-secondary", "action-danger"]) {
-          const hovered = element("a", { classes: [name], attrs: { href: "/x" }, states: ["link", "hover"], parent: row });
+          const hovered = element("a", { classes: [name, "ui-link"], attrs: { href: "/x" }, states: ["link", "hover"], parent: row });
           const css = effectiveCss(pages.style, hovered, options);
           assert.equal(decorationOf(pages.style, hovered, options), "none", `${theme} ${width}: ${name} hover has no prose underline`);
           assert.ok(contrast(css.get("color") ?? "", css.get("background-color") ?? "") >= 4.5, `${theme} ${width}: ${name} hover label contrasts`);
           // The resting fill and the hover fill are the variant's own, not the
           // plain button's neutral fill leaking through a shared rule.
-          const resting = element("a", { classes: [name], attrs: { href: "/x" }, states: ["link"], parent: row });
+          const resting = element("a", { classes: [name, "ui-link"], attrs: { href: "/x" }, states: ["link"], parent: row });
           const restingFill = effectiveCss(pages.style, resting, options).get("background-color");
           if (name === "action-secondary") {
             assert.equal(restingFill, map.get("--surface"), `${theme} ${width}: secondary rests on the surface`);
@@ -1285,7 +1300,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         // A row's own Edit action is excluded from the row-title hover rule,
         // so a hovered row action keeps its variant fill and gets no prose
         // underline; it is still a visible, outlined control.
-        const edit = element("a", { classes: ["action-secondary", "row-edit"], attrs: { href: "/x/edit" }, states: ["link", "hover"], parent: row });
+        const edit = element("a", { classes: ["action-secondary", "row-edit", "ui-link"], attrs: { href: "/x/edit" }, states: ["link", "hover"], parent: row });
         const editCss = effectiveCss(pages.style, edit, options);
         assert.equal(decorationOf(pages.style, edit, options), "none", `${theme} ${width}: a row Edit action never underlines`);
         assert.equal(editCss.get("background-color"), map.get("--surface-muted"), `${theme} ${width}: a row Edit keeps its own hover fill`);
@@ -1308,7 +1323,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
         for (const one of [
           element("a", { attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: row }),
-          element("a", { classes: ["action-secondary"], attrs: { href: "/tasks/x/edit" }, states: ["link"], parent: row }),
+          element("a", { classes: ["action-secondary", "ui-link"], attrs: { href: "/tasks/x/edit" }, states: ["link"], parent: row }),
         ]) {
           const css = effectiveCss(pages.style, one, options);
           assert.equal(css.get("min-width"), "24px", `${theme} ${width}: a row anchor keeps 24 px width`);
@@ -1436,7 +1451,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
         ];
         for (const [name, foreground, background] of variants) {
           for (const state of ["link", "visited", "hover"]) {
-            const one = element("a", { classes: [name], attrs: { href: "/x" }, states: state === "link" ? ["link"] : [state === "visited" ? "visited" : "link", state], parent: link.parent });
+            const one = element("a", { classes: [name, "ui-link"], attrs: { href: "/x" }, states: state === "link" ? ["link"] : [state === "visited" ? "visited" : "link", state], parent: link.parent });
             const css = effectiveCss(pages.style, one, options);
             assert.equal(css.get("text-decoration-line") ?? css.get("text-decoration"), "none", `${name} ${state}: no prose underline`);
             const painted = css.get("background-color") ?? "";
@@ -1452,7 +1467,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
           }
         }
         // Primary touch actions keep a 44x44 target; other targets 24x24.
-        const primary = effectiveCss(pages.style, element("a", { classes: ["action-primary"], states: ["link"], parent: link.parent }), options);
+        const primary = effectiveCss(pages.style, element("a", { classes: ["action-primary", "ui-link"], states: ["link"], parent: link.parent }), options);
         assert.ok(px(primary.get("min-width") ?? "") >= 44 && px(primary.get("min-height") ?? "") >= 44, `${theme} ${width}: primary touch target`);
         assert.ok(px(buttonCss.get("min-width") ?? "") >= 24 && px(buttonCss.get("min-height") ?? "") >= 24, `${theme} ${width}: ordinary target`);
       }
@@ -1586,6 +1601,74 @@ describe("grouped-form-style: the served design resolves at both widths and them
     assert.match(chooser, /secondaryLink\(/, "the engagement choices come from the shared secondary renderer");
     assert.ok(work.length > 0);
     assert.ok(html.includes("export function secondaryLink("), "one secondary renderer backs both its forms");
+  });
+
+  it("marks standalone record-name fields and page navigation at every caller", async () => {
+    const pages = await served();
+    // A standalone record-name field on a hierarchy summary is navigation, so
+    // it is marked where the field is built — the same treatment the meeting
+    // page's equivalent fields already had, whatever element holds the value.
+    const summaryField = (document: string, label: string): string => {
+      const found = new RegExp(`<dt>${label}</dt><dd>([\\s\\S]*?)</dd>`).exec(document)?.[1] ?? "";
+      assert.notEqual(found, "", `the page states its ${label} fact`);
+      return found;
+    };
+    for (const [document, label, href] of [
+      [pages.clientDetail, "Board", "/clients/"],
+      [pages.meetingDetail, "Client", "/clients/"],
+      [pages.meetingDetail, "Engagement", "/engagements/"],
+    ] as const) {
+      const field = summaryField(document, label);
+      if (!field.includes("<a ")) continue;
+      // The class and the destination may sit in either attribute order.
+      assert.match(field, /<a[^>]*>/, `the ${label} field links its record`);
+      for (const tag of field.match(/<a[^>]*>/g) ?? []) {
+        assert.match(tag, /class="[^"]*ui-link[^"]*"/, `the ${label} field's link is marked: ${tag}`);
+        assert.match(tag, new RegExp(`${href}`), `the ${label} field links its record: ${tag}`);
+      }
+    }
+    // A task's labelled parent paragraphs and the edit pages' client and
+    // engagement line are navigation too, marked like the meeting page's.
+    const taskParent = /<section><h2>Identity<\/h2>([\s\S]*?)<\/section>/.exec(pages.taskDetail)?.[1] ?? "";
+    for (const label of ["Client", "Engagement", "Project"]) {
+      const one = new RegExp(`<p>${label}: ([\\s\\S]*?)<\\/p>`).exec(taskParent)?.[1] ?? "";
+      if (!one.includes("<a ")) continue;
+      assert.match(one, /class="[^"]*ui-link[^"]*"/, `the ${label} paragraph is a marked navigation link`);
+    }
+    // The client's Client board fact and the meeting's equivalent fields agree.
+    assert.match(summaryField(pages.clientDetail, "Board"), /class="[^"]*ui-link[^"]*"/, "the client board fact is marked");
+    assert.match(summaryField(pages.meetingDetail, "Client"), /class="[^"]*ui-link[^"]*"/, "the meeting client fact is marked");
+    // An anchor that stays prose stays classless: a row's ancestry link and a
+    // paragraph sentence naming a record.
+    const prose = /It is hidden through an archived ancestor: ([\s\S]*?)\./.exec(pages.archived)?.[1] ?? "";
+    if (prose.includes("<a ")) assert.match(prose, /<a href="[^"]+">/, "the ancestry explanation stays classless");
+    // The one renderer: `link` with a fixed class, `uiLink` as its structural
+    // form, and `titleLink` forwarding to it — never a second construction.
+    const html = readFileSync(new URL("../src/html.ts", import.meta.url), "utf8");
+    const work = readFileSync(new URL("../src/work-pages.ts", import.meta.url), "utf8");
+    assert.match(html, /export function link\(path: string, label: string, fixedClass = ""\)/, "one renderer takes an optional fixed class");
+    assert.match(html, /return `<a href="\$\{escapeHtml\(path\)\}"\$\{cls\}>\$\{escapeHtml\(label\)\}<\/a>`/, "it builds the one anchor");
+    assert.match(html, /export function uiLink\(path: string, label: string\): string \{\s*return link\(path, label, "ui-link"\);/, "uiLink is that renderer with the one class");
+    assert.ok(!/`<a href="\$\{escapeHtml\(path\)\}">\$\{escapeHtml\(label\)\}<\/a>`/.test(work), "no second anchor construction in work-pages");
+    assert.match(work, /export \{ link \};/, "work-pages re-exports the one renderer");
+    assert.equal(uiLink("/x", "Y"), '<a href="/x" class="ui-link">Y</a>', "the structural form emits the one class");
+    // A two-argument call stays the classless prose link.
+    const proseLink = (/export function link\(path: string, label: string, fixedClass = ""\): string \{\s*const cls = fixedClass === "" \? ""/.test(html));
+    assert.ok(proseLink, "a two-argument call emits no class");
+  });
+
+  it("gives the pager one wrapping flex layout with a token gap", async () => {
+    const pages = await served();
+    const pager = rule(pages.style, ".pager");
+    assert.equal(declaration(pager, "display"), "flex");
+    assert.equal(declaration(pager, "flex-wrap"), "wrap");
+    assert.equal(declaration(pager, "gap"), "var(--space-2)");
+    // The measured pager and the real pager keep the same markup: only the
+    // layout rule places their children.
+    const source = readFileSync(new URL("../src/transcript-source-pages.ts", import.meta.url), "utf8");
+    const real = /aria-label="Passages pages">\$\{previous\}` \+\s*`<span class="page-number">/;
+    assert.match(source, real, "the real pager keeps its children in order");
+    assert.match(source, /`<span class="page-range">Rows \$\{longest\}/, "the measured pager keeps the same children");
   });
 
   it("keeps structural links unlined and prose links underlined", async () => {

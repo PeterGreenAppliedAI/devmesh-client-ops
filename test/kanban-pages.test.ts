@@ -352,13 +352,13 @@ describe("board pages over HTTP", () => {
         openColumn,
         /<dt>Due date<\/dt><dd><time datetime="2026-06-30">Tue 30 Jun 2026<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/dd>/,
       );
-      assert.match(openColumn, new RegExp(`<dt>Client</dt><dd><a href="/clients/${h.client.id}"[^>]*>Acme &lt;client&gt;</a></dd>`));
-      assert.match(openColumn, new RegExp(`<dt>Engagement</dt><dd><a href="/engagements/${h.engagement.id}"[^>]*>Delivery</a></dd>`));
+      assert.match(openColumn, new RegExp(`<dt>Client</dt><dd><a href="/clients/${h.client.id}" class="ui-link">Acme &lt;client&gt;</a></dd>`));
+      assert.match(openColumn, new RegExp(`<dt>Engagement</dt><dd><a href="/engagements/${h.engagement.id}" class="ui-link">Delivery</a></dd>`));
       assert.match(openColumn, /<dt>Project<\/dt><dd><em>\(no project\)<\/em><\/dd>/);
       // The waiting task shows an explicit blank owner.
       assert.match(columnOf(reply.body, "Waiting"), /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
       // The project task names its actual project.
-      assert.match(columnOf(reply.body, "Done"), new RegExp(`href="/projects/${h.project.id}">Project &lt;one&gt;</a>`));
+      assert.match(columnOf(reply.body, "Done"), new RegExp(`href="/projects/${h.project.id}" class="ui-link">Project &lt;one&gt;</a>`));
 
       // The move forms post to each task's own endpoint with the validated scope
       // and current identity as assertions.
@@ -1071,11 +1071,11 @@ describe("board navigation", () => {
     try {
       const h = await hierarchy(server.store);
       const client = await send(server.origin, { path: `/clients/${h.client.id}` });
-      assert.match(client.body, new RegExp(`href="/clients/${h.client.id}/kanban">Client board</a>`));
+      assert.match(client.body, new RegExp(`href="/clients/${h.client.id}/kanban" class="ui-link">Client board</a>`));
       const engagement = await send(server.origin, { path: `/engagements/${h.engagement.id}` });
-      assert.match(engagement.body, new RegExp(`href="/engagements/${h.engagement.id}/kanban">Engagement board</a>`));
+      assert.match(engagement.body, new RegExp(`href="/engagements/${h.engagement.id}/kanban" class="ui-link">Engagement board</a>`));
       const project = await send(server.origin, { path: `/projects/${h.project.id}` });
-      assert.match(project.body, new RegExp(`href="/projects/${h.project.id}/kanban">Project board</a>`));
+      assert.match(project.body, new RegExp(`href="/projects/${h.project.id}/kanban" class="ui-link">Project board</a>`));
     } finally {
       await server.close();
     }

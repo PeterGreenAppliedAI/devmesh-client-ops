@@ -43,16 +43,43 @@ export function secondaryAction(href: string, label: string): string {
 }
 
 /**
+ * The one plain anchor renderer every page, helper and shell uses. It escapes
+ * the destination as an attribute and the label as text, so a stored name or a
+ * route id can never bring markup into the page.
+ *
+ * `fixedClass` is the caller's own decoration decision, not the anchor's
+ * position: a record title, a navigation or breadcrumb destination, a sort
+ * link or an action passes a class here, and a reference inside an explanatory
+ * sentence passes nothing at all. A two-argument call therefore stays exactly
+ * the classless, underlined prose link it has always been.
+ */
+export function link(path: string, label: string, fixedClass = ""): string {
+  const cls = fixedClass === "" ? "" : ` class="${escapeHtml(fixedClass)}"`;
+  return `<a href="${escapeHtml(path)}"${cls}>${escapeHtml(label)}</a>`;
+}
+
+/**
+ * One action anchor: an action variant's class beside the structural class, so
+ * an action that navigates to a flow keeps the single decoration exemption
+ * while its own hover fill and focus outline stay. It is direct markup, because
+ * an action states its own class attribute before its destination; the href and
+ * label are still escaped here and nowhere else.
+ */
+export function actionLink(actionClass: string, href: string, label: string): string {
+  return `<a class="${escapeHtml(`${actionClass} ui-link`)}" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
+}
+
+/**
  * One anchor opt-in to the structural link treatment: a record title, a
  * navigation destination or a sort link, all of which read as part of the
  * page's structure rather than as a word inside a sentence. The class, not the
  * anchor's position, decides the decoration — a title inside a row, a card or
  * a list is marked here, and a reference in an explanatory sentence is not,
- * even when both point at the same record. `link()` in `work-pages.ts` stays
- * the ordinary escaped prose link.
+ * even when both point at the same record. It is `link` with the one fixed
+ * class, so the anchor construction is declared once.
  */
 export function uiLink(path: string, label: string): string {
-  return `<a href="${escapeHtml(path)}" class="ui-link">${escapeHtml(label)}</a>`;
+  return link(path, label, "ui-link");
 }
 
 import { renderLayoutDocument, type LayoutContext } from "./layout.ts";
