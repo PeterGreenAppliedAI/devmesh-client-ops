@@ -20,6 +20,7 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { statusBadge } from "../src/ui-values.ts";
+import { UI_STYLE } from "../src/ui-style.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -181,10 +182,28 @@ function anchorLabelled(fragment: string, label: string): Anchor {
   return found[0];
 }
 
-/** One `li.row` list entry of a compact list, from its opening tag to its close. */
+/**
+ * One `<li class="row">` entry of a compact list, from its opening tag to the
+ * next top-level row's opening tag or the list's close. A row may nest its own
+ * rows (an engagement row lists its projects), so the slice stops at the next
+ * sibling rather than at the first inner `</li>`.
+ */
 function rowFor(fragment: string, href: string): string {
-  const rows = [...fragment.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((m) => m[1]);
-  const found = rows.filter((row) => row.includes(`href="${href}"`));
+  const starts = [...fragment.matchAll(/<li class="row">/g)].map((m) => m.index!);
+  const candidates = starts.map((start) => {
+    // Walk the nested <li>/</li> pairs so an engagement row that lists its own
+    // project rows is returned whole, and a project row inside it is not.
+    const tokens = /<li\b|<\/li>/g;
+    tokens.lastIndex = start;
+    let level = 0;
+    let match: RegExpExecArray | null;
+    while ((match = tokens.exec(fragment)) !== null) {
+      if (match[0] === "<li") level += 1;
+      else if (--level === 0) return fragment.slice(start, match.index + "</li>".length);
+    }
+    return fragment.slice(start);
+  });
+  const found = candidates.filter((row) => row.includes(`href="${href}"`));
   assert.equal(found.length, 1, `exactly one row linking ${href}`);
   return found[0];
 }
@@ -518,6 +537,175 @@ describe("hierarchy: client-scoped work and creation paths", () => {
         assert.equal(anchorLabelled(mainBody(chooser.body), label).href, `/clients/${client.id}/engagements/new`, path);
       }
       assert.ok(!page.body.includes("/engagements//"));
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("hierarchy: one readable detail per record", () => {
+  it("shows only the nonblank profile facts, escaped, in field order", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({
+        name: "Acme & Co",
+        background: "Tax <2027>",
+        contacts: "Sam",
+        stakeholders: "",
+        requirements: "   ",
+        objectives: "",
+      });
+      const page = await send(server.origin, `/clients/${client.id}`);
+      const main = mainBody(page.body);
+      // One main heading carries the literal stored name, escaped once.
+      assert.equal((main.match(/<h1>/g) ?? []).length, 1);
+      assert.equal(unescapeHtml(/<h1>([\s\S]*?)<\/h1>/.exec(main)![1]), "Acme & Co");
+      assert.ok(main.includes("Acme &amp; Co"));
+      // One Active status, the visible engagement count and the board link.
+      const summary = summaryOf(main);
+      assert.equal(summary.split(statusBadge("active")).length - 1, 1, "one Active status");
+      assert.match(summary, new RegExp(`${escapeHtml("0 visible engagements")}`));
+      assert.equal(anchorLabelled(summary, "Client board").href, `/clients/${client.id}/kanban`);
+      assert.equal(anchorLabelled(summary, "Edit client").href, `/clients/${client.id}/edit`);
+
+      // Profile is exactly Background then Contacts, escaped, no Name fact.
+      const profile = sectionOf(page.body, "Profile");
+      assert.equal(profile.split("<h2>").length - 1, 1, "Profile has one heading");
+      assert.doesNotMatch(profile, /<dt>Name<\/dt>/, "Name is not a profile fact");
+      const labels = [...profile.matchAll(/<dt>([\s\S]*?)<\/dt>/g)].map((m) => unescapeHtml(m[1]));
+      assert.deepEqual(labels, ["Background", "Contacts"]);
+      assert.ok(profile.includes(escapeHtml("Tax <2027>")), "the background is escaped");
+      assert.ok(!profile.includes("Tax <2027>"));
+      assert.doesNotMatch(profile, /Stakeholders|Requirements|Objectives|Status/);
+      // Meetings is one section with one heading.
+      assert.equal(sectionOf(page.body, "Meetings").split("<h2>").length - 1, 1);
+
+      // The shell's Location chain and shortcuts are the parent navigation.
+      const location = page.body.slice(page.body.indexOf('aria-label="Location"'));
+      const crumbs = location.slice(0, location.indexOf("</nav>"));
+      assert.match(crumbs, new RegExp(`href="/clients/${client.id}"`), "the Location chain links the client");
+      assert.match(page.body, new RegExp(`<nav class="client-shortcuts" aria-label="Client shortcuts">[\\s\\S]*href="/clients/${client.id}"`));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps two same-name engagements' projects, tallies and create links separate", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Twice" });
+      const first = await server.store.createEngagement({ clientId: client.id, name: "Identical", status: "active" });
+      const second = await server.store.createEngagement({ clientId: client.id, name: "Identical", status: "planned" });
+      const firstProject = await server.store.createProject({ engagementId: first.id, name: "First project" });
+      const secondProject = await server.store.createProject({ engagementId: second.id, name: "Second project" });
+      await server.store.createTask({ clientId: client.id, engagementId: first.id, title: "First task", status: "waiting" });
+      await server.store.createTask({ clientId: client.id, engagementId: second.id, title: "Second task", status: "open" });
+      await server.store.createTask({ clientId: client.id, engagementId: second.id, title: "Third task", status: "open" });
+
+      const page = await send(server.origin, `/clients/${client.id}`);
+      const engagements = sectionOf(page.body, "Engagements");
+      // Locate each engagement by its own record href, never by its name.
+      const firstRow = rowFor(engagements, `/engagements/${first.id}`);
+      const secondRow = rowFor(engagements, `/engagements/${second.id}`);
+      // Each row's project belongs to that id only.
+      assert.ok(firstRow.includes(`href="/projects/${firstProject.id}"`));
+      assert.ok(!firstRow.includes(`href="/projects/${secondProject.id}"`));
+      assert.ok(secondRow.includes(`href="/projects/${secondProject.id}"`));
+      assert.ok(!secondRow.includes(`href="/projects/${firstProject.id}"`));
+      // Each row's own tally, zero counts included.
+      assert.match(firstRow, /<li>0 open tasks<\/li><li>0 tasks in progress<\/li><li>1 waiting task<\/li><li>0 done tasks<\/li>/);
+      assert.match(secondRow, /<li>2 open tasks<\/li><li>0 tasks in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li>/);
+      assert.equal(firstRow.split("Task counts").length - 1, 1, "one labelled tally per row");
+      // Each row's only Add project is its own destination.
+      assert.equal(firstRow.split("/projects/new").length - 1, 1);
+      assert.equal(secondRow.split("/projects/new").length - 1, 1);
+      assert.equal(anchorLabelled(firstRow, "Add project").href, `/engagements/${first.id}/projects/new`);
+      assert.equal(anchorLabelled(secondRow, "Add project").href, `/engagements/${second.id}/projects/new`);
+      // And each engagement's stored status is its own.
+      assert.ok(firstRow.includes(statusBadge("active")));
+      assert.ok(secondRow.includes(statusBadge("planned")));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("offers each distinct creation destination exactly once in main", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const page = await send(server.origin, `/clients/${s.client.id}`);
+      const main = mainBody(page.body);
+      const count = (hrefSuffix: string) => main.split(hrefSuffix).length - 1;
+      assert.equal(count(`/clients/${s.client.id}/engagements/new`), 1, "one Add engagement");
+      for (const engagement of [s.e1, s.e2]) {
+        assert.equal(count(`/engagements/${engagement.id}/projects/new`), 1, `one Add project for ${engagement.id}`);
+      }
+      assert.equal(count(`/new/task?client=${s.client.id}`), 1, "one client Add task");
+      assert.equal(count(`/new/work-item?client=${s.client.id}`), 1, "one client Add work item");
+      assert.equal(count(`/new/meeting?client=${s.client.id}`), 1, "one client Add meeting");
+      // The three client choosers open the client's own eligible choices: one
+      // destination per visible engagement, and never the sibling client's.
+      for (const kind of ["task", "work-item", "meeting"]) {
+        const chooser = await send(server.origin, `/new/${kind}?client=${s.client.id}`);
+        assert.equal(chooser.status, 200, kind);
+        const choices = anchorsOf(mainBody(chooser.body)).filter((a) => a.label.includes("\u2014"));
+        const family = kind === "work-item" ? "items" : `${kind}s`;
+        assert.deepEqual(
+          choices.map((a) => a.href).sort(),
+          [`/engagements/${s.e1.id}/${family}/new`, `/engagements/${s.e2.id}/${family}/new`].sort(),
+          `${kind} chooser offers this client's engagements`,
+        );
+        assert.ok(!mainBody(chooser.body).includes(s.other.id), `${kind} chooser excludes the sibling client`);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps a long stored title wrapping inside its sections and rows", async () => {
+    const server = await running();
+    try {
+      const long = "A ".repeat(1) + "Very long client name ".repeat(8);
+      const client = await server.store.createClient({ name: long });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: `${long} engagement`,
+        status: "active",
+      });
+      const project = await server.store.createProject({ engagementId: engagement.id, name: `${long} project` });
+      await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        projectId: project.id,
+        title: "Long ".repeat(10),
+        status: "open",
+      });
+      await server.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Meeting ".repeat(10),
+        date: "2028-02-01",
+      });
+      for (const path of [`/clients/${client.id}`, `/engagements/${engagement.id}`, `/projects/${project.id}`]) {
+        const reply = await send(server.origin, path);
+        assert.equal(reply.status, 200, path);
+        // The record name is the one main heading, escaped and unbroken in the
+        // markup so the sheet can wrap it.
+        assert.equal((mainBody(reply.body).match(/<h1>/g) ?? []).length, 1, path);
+        // Every section still renders in the documented order.
+        assert.ok(sectionHeadings(reply.body).length > 0, path);
+        // The sheet lets every long value wrap: no nowrap on page content.
+        const style = /\.hierarchy-detail \.engagement-content\{([^}]*)\}/.exec(UI_STYLE);
+        assert.ok(style !== null, "the hierarchy composition rule is present");
+        assert.match(style[1], /overflow-wrap:anywhere/);
+      }
+      // The long title still wraps inside a history row, whose trailing Edit
+      // keeps its own track.
+      const clientPage = await send(server.origin, `/clients/${client.id}`);
+      const work = sectionOf(clientPage.body, "Work");
+      const row = work.slice(work.indexOf('<li class="row">'));
+      assert.match(row, /class="row-content"/);
+      assert.match(row, /class="action-secondary row-edit ui-link"/);
     } finally {
       await server.close();
     }

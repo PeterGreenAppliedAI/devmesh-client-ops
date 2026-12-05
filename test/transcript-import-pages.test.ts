@@ -824,7 +824,7 @@ describe("transcript import links", () => {
       const empty = await server.store.createEngagement({ clientId: server.clientId, name: "Empty" });
       const reply = await get(server.origin, `/engagements/${empty.id}`);
       assert.equal(reply.status, 200);
-      const start = reply.body.indexOf("<h2>Meeting history</h2>");
+      const start = reply.body.indexOf("<h2>Meetings</h2>");
       const section = reply.body.slice(start, reply.body.indexOf("</section>", start));
       assert.match(section, /No meetings recorded yet\./);
       assert.match(section, attribute("href", engagementImportHref(empty.id)));

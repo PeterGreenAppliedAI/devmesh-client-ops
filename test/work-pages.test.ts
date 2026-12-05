@@ -2516,7 +2516,7 @@ describe("work pages: lists and rollups", () => {
       assert.equal(barePage.status, 200);
       assert.ok(containsEscaped(barePage.body, "Bare task"));
       assert.ok(containsEscaped(barePage.body, "Bare item"));
-      assert.match(barePage.body, /<h2>Counts<\/h2><ul><li>0 open tasks<\/li><li>1 task in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li><\/ul>/);
+      assert.match(barePage.body, /<h2>Task counts<\/h2><ul><li>0 open tasks<\/li><li>1 task in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li><\/ul>/);
       assert.match(barePage.body, /1 open work item/);
       // The sibling's work stays off the bare engagement's page too.
       assert.ok(!barePage.body.includes("Eng A task"));
