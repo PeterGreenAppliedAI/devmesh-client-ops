@@ -1156,6 +1156,41 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         assert.ok(/<nav>/.test(pages.clientCreate), "the served create page carries a plain nav");
         const scopeNav = element("a", { attrs: { href: "/kanban?scope=x" }, states: ["link"], parent: element("nav", { classes: ["scope-nav"], parent: shell() }) });
         assert.equal(decorationOf(pages.style, scopeNav, options), "none", `${theme} ${width}: a scope-picker link has no resting underline`);
+        // A count list states a record's title as the opening anchor of a plain
+        // `li` — the client page's `Engagement counts` list is the served
+        // example — so that title is structural as well, and its tally text,
+        // which is not a link, is unaffected.
+        const countTitle = element("a", {
+          attrs: { href: "/engagements/e" },
+          states: ["link"],
+          first: true,
+          parent: element("li", { parent: element("ul", { parent: shell() }) }),
+        });
+        assert.equal(decorationOf(pages.style, countTitle, options), "none", `${theme} ${width}: a count-list title has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(countTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: a count-list title underlines on hover`);
+        assert.equal(decorationOf(pages.style, inState(countTitle, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: a count-list title underlines on focus`);
+        assert.match(pages.clientDetail, /<li><a href="\/engagements\//, "the served client page states a count list title as a plain list anchor");
+        // A list item whose sentence starts with words, such as an import
+        // conflict's `Field: …`, is prose and keeps an underlined link.
+        const proseItem = element("a", {
+          attrs: { href: "/projects/p" },
+          states: ["link"],
+          parent: element("li", { parent: element("ul", { parent: shell() }) }),
+        });
+        assert.equal(decorationOf(pages.style, proseItem, options), "underline", `${theme} ${width}: a prose list link stays underlined`);
+        // A board states its Home/All work pair as plain anchors in a paragraph
+        // directly in `main`, and both of them are navigation.
+        const boardNav = element("p", { parent: shell() });
+        for (const href of ["/", "/kanban"]) {
+          const one = element("a", { attrs: { href }, states: ["link"], parent: boardNav });
+          assert.equal(decorationOf(pages.style, one, options), "none", `${theme} ${width}: a board navigation link has no resting underline`);
+          assert.equal(decorationOf(pages.style, inState(one, ["link", "hover"]), options), "underline", `${theme} ${width}: a board navigation link underlines on hover`);
+        }
+        assert.match(pages.kanban, /<p><a href="\/">Home<\/a> · <a href="\/kanban">All work<\/a><\/p>/, "the served board states its Home and All work pair in a paragraph in main");
+        // A record link stated inside a sentence in a paragraph is prose, not
+        // navigation: naming the two board destinations keeps it underlined.
+        const sentenceLink = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: element("p", { parent: shell() }) });
+        assert.equal(decorationOf(pages.style, sentenceLink, options), "underline", `${theme} ${width}: a record link in a paragraph stays underlined`);
       }
     }
   });

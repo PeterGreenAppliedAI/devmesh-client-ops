@@ -42,8 +42,10 @@
  * rule carries a colour, type or spacing literal.
  * Every link whose resting state is structural rather than prose: navigation,
  * the wordmark and breadcrumb, and a record title — a row's first anchor child,
- * a dashboard activity target, a Kanban card title, a labelled search title or
- * source, a Due title, a table title or sort link.
+ * the anchor a plain list item leads with, a dashboard activity target, a
+ * Kanban card title, a labelled search title or source, a Due title, a table
+ * title or sort link — plus the board's own `Home` and `All work` destinations,
+ * which it states as plain anchors in a paragraph directly in `main`.
  */
 const STRUCTURAL_LINKS: readonly string[] = [
   ".primary-nav a",
@@ -59,6 +61,19 @@ const STRUCTURAL_LINKS: readonly string[] = [
   ".card-title a",
   ".row .target a",
   ".row>a:first-of-type:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger))",
+  // A count list and a child list put a record's title as the first child of a
+  // plain `li` — the engagement counts under a client, the child records of a
+  // work selection — so an anchor that literally opens any list item is a
+  // record title too. `:first-child` is what keeps a prose list item whose
+  // sentence starts with words, such as an import conflict's `Field: …`, out
+  // of this rule.
+  "li>a:first-child:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger))",
+  // A board states its own Home/All work pair as plain anchors in a paragraph
+  // directly in `main`, not in a `nav`: those two destinations are navigation,
+  // so both of their anchors are structural. Naming the destinations keeps a
+  // paragraph that merely mentions a record or an action out of the rule.
+  'main>p>a[href="/"]',
+  'main>p>a[href="/kanban"]',
   ".row .field-value a",
   ".due-row .field-value a",
 ];
