@@ -511,8 +511,16 @@ function primaryNav(context: LayoutContext): string {
  * primary destinations so a client name can never be read as a section. The
  * current page's client is marked as the current location, and an archived
  * client is absent even on its own detail page.
+ *
+ * The shortcuts are a long, per-workspace list, so they sit in one native
+ * `details` disclosure labelled `Client shortcuts` and closed on arrival: the
+ * navigation landmark and its compact anchors are unchanged inside it, and a
+ * workspace with no active client emits nothing at all rather than an empty
+ * disclosure. The fragment is shared by the rail and the phone Menu, so both
+ * presentations carry the same disclosure.
  */
 function clientShortcuts(context: LayoutContext): string {
+  if (context.clients.length === 0) return "";
   // Block anchors sit directly in the named navigation: no list wrapper, so the
   // per-client markup that the shared layout repeats in both presentations
   // stays as small as the row it draws.
@@ -522,7 +530,7 @@ function clientShortcuts(context: LayoutContext): string {
       return `<a href="/clients/${encodeURIComponent(client.id)}"${current} class="ui-link">${escapeHtml(client.name)}</a>`;
     })
     .join("");
-  return `<nav class="client-shortcuts" aria-label="Client shortcuts">${items}</nav>`;
+  return `<details class="client-shortcuts-menu"><summary>Client shortcuts</summary><nav class="client-shortcuts" aria-label="Client shortcuts">${items}</nav></details>`;
 }
 
 /**
@@ -541,12 +549,15 @@ function newMenu(): string {
 /**
  * The location header: the known ancestry chain, or, for a global page, the
  * page's own name. A global page has no ancestors, so its header carries the
- * current location alone rather than an invented chain. The page title is
- * escaped; a global page's location text is its title.
+ * current location alone rather than an invented chain. That single-item
+ * crumb repeats the page's own h1, so it is marked visually hidden while its
+ * `Location` landmark, its `aria-current="page"` item and its text stay in the
+ * accessibility tree. A record page's linked chain is a real location and is
+ * always visible, even when it holds one ancestor only.
  */
 function locationHeader(context: LayoutContext, title: string): string {
   if (context.ancestry.length === 0) {
-    return `<header class="location"><nav class="breadcrumb" aria-label="Location"><ol><li><span aria-current="page">${escapeHtml(title)}</span></li></ol></nav></header>`;
+    return `<header class="location"><nav class="breadcrumb visually-hidden" aria-label="Location"><ol><li><span aria-current="page">${escapeHtml(title)}</span></li></ol></nav></header>`;
   }
   const items = context.ancestry
     .map(

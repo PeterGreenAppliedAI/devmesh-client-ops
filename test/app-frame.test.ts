@@ -739,3 +739,96 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
     assertPrimary(document, null, "a context with no section");
   });
 });
+
+/** Every Client shortcuts disclosure of one document, as its links in order. */
+function shortcutDisclosures(body: string): Link[][] {
+  const disclosures = [...body.matchAll(/<details class="client-shortcuts-menu"><summary>Client shortcuts<\/summary>([\s\S]*?)<\/details>/g)];
+  assert.equal(disclosures.length, 2, "both presentations carry the client shortcuts disclosure");
+  return disclosures.map((match) => linksOf(/<nav[\s\S]*<\/nav>/.exec(match[1])?.[0] ?? ""));
+}
+
+describe("app frame: the full-width masthead and the collapsed shortcuts", () => {
+  it("serves a viewport-wide masthead with the wordmark home link and a closed New…", async () => {
+    const server = await running();
+    try {
+      await seed(server.store);
+      const reply = await send(server.origin, { path: "/tasks" });
+      assert.equal(reply.status, 200);
+      assertHtmlResponse(reply, "/tasks");
+      assert.match(reply.body, /<p class="product-name"><a href="\/" class="ui-link">DevMesh Client Operations<\/a><\/p>/);
+      assert.equal((reply.body.match(/<details class="new-menu">/g) ?? []).length, 1);
+      assert.ok(!reply.body.includes('<details class="new-menu" open'), "New… arrives closed");
+      // New… is at the trailing edge on the desktop presentation.
+      const desktop = UI_STYLE.slice(UI_STYLE.indexOf("@media (min-width:901px){"));
+      assert.ok(desktop.includes(".masthead .new-menu{margin-left:auto}"), "New… sits at the trailing edge on desktop");
+      // The nine ordered primary destinations are unchanged in both copies.
+      assertPrimary(reply.body, "/tasks", "/tasks");
+      // The skip link reaches the one main landmark with the one Tasks h1.
+      assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
+      const main = /<main id="main">([\s\S]*?)<\/main>/.exec(reply.body);
+      assert.ok(main !== null);
+      assert.equal(main[1].split("<h1>").length - 1, 1, "one page heading inside main");
+      assert.match(main[1], /<h1>Tasks<\/h1>/);
+      // The single-item global Location crumb stays available but hidden.
+      assert.match(reply.body, /<nav class="breadcrumb visually-hidden" aria-label="Location">/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("collapses the client shortcuts in both copies and marks only the current one", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const detail = await send(server.origin, { path: `/clients/${s.clients[1].id}` });
+      assert.equal(detail.status, 200);
+      const disclosures = [...detail.body.matchAll(/<details class="client-shortcuts-menu">([\s\S]*?)<\/details>/g)];
+      assert.equal(disclosures.length, 2, "one disclosure per presentation");
+      for (const disclosure of disclosures) {
+        assert.match(disclosure[0], /^<details class="client-shortcuts-menu"><summary>Client shortcuts<\/summary>/, "named and initially closed");
+      }
+      assertShortcuts(detail.body, s.clients.map((client) => client.id), s.clients[1].id, "the client detail page");
+      assert.ok(!detail.body.includes(`/clients/${s.archived.id}`), "the archived client is omitted");
+      // A 200-character unbroken name is carried whole and wraps.
+      const long = await server.store.createClient({ name: "N".repeat(200) });
+      const withLong = await send(server.origin, { path: `/clients/${long.id}` });
+      for (const links of shortcutDisclosures(withLong.body)) {
+        assert.ok(links.some((link) => link.label === "N".repeat(200)), "the whole long name is inside the disclosure");
+      }
+      assert.match(UI_STYLE, /overflow-wrap:anywhere/);
+      assert.match(UI_STYLE, /\.client-shortcuts-menu\[open\]\{display:block;flex-basis:100%;min-width:0;max-width:100%\}/, "an open disclosure stays in flow");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("removes the disclosure entirely when no client is active", () => {
+    const document = renderLayoutDocument({ clients: [], ancestry: [] }, "Home", "<p>body</p>");
+    assert.ok(!document.includes('class="client-shortcuts-menu"'), "no disclosure with no clients");
+    assert.ok(!document.includes('aria-label="Client shortcuts"'), "and no empty shortcut landmark");
+    assertPrimary(document, null, "a context with no clients and no section");
+  });
+
+  it("keeps one visible location breadcrumb and literal stored names on a project task", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const reply = await send(server.origin, { path: `/tasks/${s.task.id}` });
+      assert.equal(reply.status, 200);
+      assertHtmlResponse(reply, "a project task");
+      assert.equal((reply.body.match(/<nav class="breadcrumb/g) ?? []).length, 1, "one Location breadcrumb");
+      const location = /<header class="location">([\s\S]*?)<\/header>/.exec(reply.body)?.[1] ?? "";
+      const crumbs = [...location.matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)];
+      assert.deepEqual(
+        crumbs.map((match) => unescapeHtml(match[1])),
+        [`/clients/${s.clients[1].id}`, `/engagements/${s.engagement.id}`, `/projects/${s.project.id}`],
+        "the stored client, engagement and project in order",
+      );
+      assert.ok(reply.body.includes(escapeHtml(HOSTILE_CLIENT)), "a stored name with < and & reads back literally");
+      assert.ok(!reply.body.includes(HOSTILE_CLIENT), "and never raw");
+      assert.match(reply.body, /<nav class="breadcrumb" aria-label="Location">/, "the linked chain stays visible");
+    } finally {
+      await server.close();
+    }
+  });
+});

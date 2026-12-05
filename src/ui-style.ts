@@ -93,18 +93,37 @@ export const UI_STYLE = [
   ".skip-link:link,.skip-link:visited{background:var(--accent);color:var(--on-accent)}",
   ".skip-link{position:absolute;left:var(--space-2);top:-3.5rem;padding:var(--space-2) var(--space-4);z-index:10;border-radius:var(--radius-control)}",
   ".skip-link:focus{top:var(--space-2)}",
-  ".layout{display:grid;grid-template-areas:'masthead' 'content';grid-template-columns:minmax(0,1fr);gap:var(--space-4);padding:var(--space-0) var(--space-4) var(--space-8)}",
+  // A visually hidden but readable element: the single-item global Location
+  // crumb repeats the page's own h1, so it is clipped to one pixel rather than
+  // removed, and its landmark, its current item and its text stay in the
+  // accessibility tree. No layout space is reserved for it and no second title
+  // band is drawn.
+  ".visually-hidden{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%)}",
+  // The shell is one grid with no outer gutter: the masthead spans the viewport
+  // and carries its own inline padding, and the content column carries the
+  // page's inline gutter, so the surface runs edge to edge and the text never
+  // does. The track is one shrinking column on a phone.
+  ".layout{display:grid;grid-template-areas:'masthead' 'content';grid-template-columns:minmax(0,1fr);gap:var(--space-4) var(--space-0);padding:var(--space-0)}",
   // The masthead is the one surface in the shared components that carries a
   // shadow: a 1 px drop, black at 8% light / 24% dark. No panel or row does.
-  ".masthead{grid-area:masthead;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);padding:var(--space-3) var(--space-0);background:var(--surface);box-shadow:var(--shadow-masthead)}",
+  ".masthead{grid-area:masthead;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);padding:var(--space-3) var(--space-3);background:var(--surface);box-shadow:var(--shadow-masthead);min-width:0}",
+  // The product name is the wordmark: it takes the heading stack, the bold
+  // weight and the shared foreground ink in both link states, so it never
+  // borrows the link colour.
   ".product-name{margin:0;font-family:var(--font-heading);font-size:var(--size-md);font-weight:var(--weight-bold);letter-spacing:var(--tracking-heading);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
+  ".product-name a{color:var(--text)}",
+  ".product-name a:link,.product-name a:visited{color:var(--text)}",
   ".sidebar{display:none}",
-  ".content{grid-area:content;min-width:0}",
+  ".content{grid-area:content;min-width:0;padding:var(--space-0) var(--space-3)}",
   // Both header disclosures are peer controls and share the one outlined
   // surface treatment; neither is filled differently from the other.
-  ".phone-menu,.new-menu{margin:var(--space-0);flex:0 0 auto;min-width:0}",
-  ".phone-menu>summary,.new-menu>summary{display:block;font-weight:var(--weight-semibold);font-size:var(--size-base);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);min-width:44px;min-height:44px}",
-  ".phone-menu[open],.new-menu[open]{display:block;flex-basis:100%;min-width:0}",
+  ".phone-menu,.new-menu,.client-shortcuts-menu{margin:var(--space-0);flex:0 0 auto;min-width:0}",
+  ".client-shortcuts-menu{margin-top:var(--space-2)}",
+  ".phone-menu>summary,.new-menu>summary,.client-shortcuts-menu>summary{display:block;font-weight:var(--weight-semibold);font-size:var(--size-base);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);min-width:44px;min-height:44px}",
+  // An open disclosure takes the remaining width of its own row and stays in
+  // normal flow, so its links sit below the control and push the content that
+  // follows them down rather than over it.
+  ".phone-menu[open],.new-menu[open],.client-shortcuts-menu[open]{display:block;flex-basis:100%;min-width:0;max-width:100%}",
   // The primary list is a list; the client shortcuts hold block anchors directly
   // in the named navigation, so the per-client markup the frame repeats in both
   // presentations stays small enough for the passages byte budget.
@@ -120,6 +139,12 @@ export const UI_STYLE = [
   // links directly in a `nav`; they take the same token gap between them so
   // they never run together, and the pair reflows its own line on a phone.
   "nav:not([class]){display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-3);min-width:0}",
+  // An inactive primary destination is quiet: it reads in the shared ink and
+  // its `ui-link` marking already keeps it un-underlined at rest, while the
+  // structural hover and focus underline still applies. The current one takes
+  // the accent fill, the bold weight and the on-accent text in both link
+  // states, so overriding `--accent` alone changes it.
+  ".primary-nav a:link,.primary-nav a:visited{color:var(--text)}",
   ".primary-nav a[aria-current=page]{background:var(--accent);font-weight:var(--weight-bold);color:var(--on-accent)}",
   ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited{color:var(--on-accent)}",
   ".client-shortcuts a[aria-current=location]{font-weight:var(--weight-bold);border-left:3px solid var(--accent);padding-left:var(--space-2)}",
@@ -128,7 +153,10 @@ export const UI_STYLE = [
   ".breadcrumb li{min-width:0;overflow-wrap:anywhere}",
   ".breadcrumb a{overflow-wrap:anywhere}",
   ".breadcrumb li+li::before{content:'\\203A';margin-right:var(--space-2);color:var(--muted)}",
-  "main{padding:var(--space-4) 0;max-width:64rem;min-width:0;overflow-wrap:anywhere}",
+  // Main stretches across the content box: it carries no ch or rem maximum, so
+  // a table or an ordinary row can use the whole working width. The prose
+  // measure is applied below to the elements that actually hold prose.
+  "main{padding:var(--space-4) 0;max-width:none;min-width:0;overflow-wrap:anywhere}",
   "main.bare{max-width:none;padding:var(--space-6) var(--space-4)}",
   // A collection is not measured by its text: its rows may run past the prose
   // measure. Prose paragraphs, list items and definition values are.
@@ -137,7 +165,10 @@ export const UI_STYLE = [
   "h3{font-size:var(--size-md);font-weight:var(--weight-semibold);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);margin:var(--space-4) var(--space-0) var(--space-2)}",
   // The prose measure is scoped to prose: a paragraph, a prose list item and a
   // definition value. A collection row, a grid or a table takes the width.
-  "p,dd,.prose li{max-width:var(--prose-measure)}",
+  // The 70ch measure belongs to prose alone: a body paragraph, a list item or a
+  // definition value the renderer explicitly marked as prose. An ordinary row,
+  // an unmarked definition value and a table take the working width.
+  "p,dd.prose,li.prose,dd:is(.prose){max-width:var(--prose-measure)}",
   "p{margin:var(--space-2) var(--space-0)}",
   "small,.note{font-size:var(--size-sm);color:var(--muted)}",
   "form{max-width:32rem;min-width:0}",
@@ -258,7 +289,11 @@ export const UI_STYLE = [
   '.badge[data-tone="neutral"]{background:var(--surface-muted);color:var(--text);border-color:var(--border)}',
   ".grid{display:grid;gap:var(--space-4);grid-template-columns:minmax(0,1fr)}",
   ".grid>*{min-width:0}",
-  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:16rem minmax(0,1fr);gap:var(--space-0) var(--space-8);padding:var(--space-4) var(--space-8)}.masthead .phone-menu{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:block;grid-area:sidebar;padding-top:var(--space-4)}.sidebar .primary-nav ul{margin-top:var(--space-0)}}",
+  // At 901 px the masthead spans both tracks across the whole viewport, the
+  // rail becomes a visible 14 rem column backed by the surface and separated
+  // from the work area by one divider, the phone Menu is absent, and the
+  // content keeps 32 px inline padding. `New…` sits at the trailing edge.
+  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:14rem minmax(0,1fr);gap:var(--space-0) var(--space-0);padding:var(--space-0)}.masthead{padding:var(--space-3) var(--space-6)}.masthead .phone-menu{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:block;grid-area:sidebar;background:var(--surface);border-right:1px solid var(--divider);padding:var(--space-4)}.sidebar .primary-nav ul{margin-top:var(--space-0)}.content{padding:var(--space-0) var(--space-8);min-width:0}}",
   // Top level, after the desktop block closes: a rule nested inside the
   // desktop query would never apply on a phone.
   // The dark theme re-points `--focus`, so the shared outline rule already
@@ -268,5 +303,5 @@ export const UI_STYLE = [
   // The phone h1 is 28 px in rem: a top-level query, sibling to the desktop
   // one above, so it narrows the shell's side gutters to 12 px and the title
   // to the phone size at 560 px and below.
-  "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.layout{padding:var(--space-0) var(--space-3) var(--space-8)}}",
+  "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}}",
 ].join("");

@@ -634,10 +634,17 @@ describe("create start: the chooser layout", () => {
           "every link carries a 24x24 px target",
         );
         assert.ok(UI_STYLE.includes("a:focus-visible,button:focus-visible"), "a visible focus outline is styled");
-        assert.ok(
-          UI_STYLE.includes("main{padding:var(--space-4) 0;max-width:64rem;min-width:0;overflow-wrap:anywhere}"),
-          "main is bounded and wraps",
+        // Main carries no ch or rem cap, so the chooser's rows can use the
+        // whole working width, and it still wraps an unbroken stored name
+        // inside the one shrinking content track at either width.
+        assert.match(
+          UI_STYLE,
+          /main\{padding:var\(--space-4\) 0;max-width:none;min-width:0;overflow-wrap:anywhere\}/,
+          "main is uncapped and wraps",
         );
+        assert.match(UI_STYLE, /\.layout\{display:grid;[^}]*grid-template-columns:minmax\(0,1fr\)/, "the one track shrinks");
+        assert.match(UI_STYLE, /\.row\{display:flex;flex-wrap:wrap/, "ordinary rows reflow");
+        assert.ok(!/main\{[^}]*max-width:\s*(\d+ch|\d+rem)/.test(UI_STYLE), "main has no ch or rem maximum");
         assert.ok(UI_STYLE.includes(".row>*{min-width:0;overflow-wrap:anywhere}"), "row content wraps");
         assert.match(
           reply.body,
