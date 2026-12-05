@@ -295,9 +295,12 @@ export function pageWith(
   sections: readonly PageSection[],
   options: { readonly today?: string } = {},
 ): Page {
+  // The plain page navigation is a wrapping row of separate destinations, each
+  // separated by the same middle dot the breadcrumb uses, so adjacent links
+  // never read as one run-together word.
   const nav = links
     .map((entry) => titleLink(entry.href, entry.label))
-    .join("");
+    .join(" · ");
   const rendered = sections
     .map(
       (section) =>
