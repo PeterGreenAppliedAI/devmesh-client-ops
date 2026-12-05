@@ -31,13 +31,38 @@
  * background it does not contrast with. Structural links (navigation, the
  * wordmark, row titles, table titles, sort links and actions) carry no resting
  * underline; inline prose links keep theirs.
+ * Every action variant — the plain button and the three action classes —
+ * shares one emitted typography, radius, alignment, padding and wrapping rule;
+ * each variant keeps its own colours, border and target minimum.
  * Focus is a visible 3 px outline with a 2 px offset, its colour taken from
  * the `--focus` token so it stays visible in both themes. The shared focus
  * rule authors no literal: the shell assertion that used to inspect the
  * literal now resolves `--focus` from the emitted tokens (the narrow exception
  * the review granted for that protected assertion), so no component or board
  * rule carries a colour, type or spacing literal.
+ * Every link whose resting state is structural rather than prose: navigation,
+ * the wordmark and breadcrumb, and a record title — a row's first anchor child,
+ * a dashboard activity target, a Kanban card title, a labelled search title or
+ * source, a Due title, a table title or sort link.
  */
+const STRUCTURAL_LINKS: readonly string[] = [
+  ".primary-nav a",
+  ".client-shortcuts a",
+  ".new-menu a",
+  ".product-name a",
+  ".breadcrumb a",
+  "nav:not([class]) a",
+  ".scope-nav a",
+  ".pager a",
+  "th a",
+  "td>a",
+  ".card-title a",
+  ".row .target a",
+  ".row>a:first-of-type:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger))",
+  ".row .field-value a",
+  ".due-row .field-value a",
+];
+
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
   ":root{color-scheme:light;--font-sans:'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;--font-heading:'Trebuchet MS',var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-pill:999px;--ground:#f4f7f5;--surface:#ffffff;--surface-muted:#e8efec;--text:#19271f;--muted:#526258;--border:#738179;--control-border:#738179;--divider:#d7e1db;--accent:#14604e;--on-accent:#ffffff;--focus:#0a6a55;--link:#14604e;--visited:#285749;--info-bg:#e6eef8;--info-text:#0b3a73;--info-line:#0b4f9c;--success-bg:#e7f4ea;--success-text:#14502b;--success-line:#1c6b3a;--warning-bg:#fff6dd;--warning-text:#5a4300;--warning-line:#8a6d00;--danger-bg:#fdeaea;--danger-text:#a40000;--danger-line:#a40000;--shadow-masthead:0 1px 3px rgba(0,0,0,.08)}",
@@ -60,25 +85,26 @@ export const UI_STYLE = [
   "a:visited{color:var(--visited)}",
   // Structural links carry no resting underline: primary navigation, the
   // client shortcuts, the New menu, the Location breadcrumb, the wordmark, a
-  // record title (a row's own title or a Due row's title), a table title or
-  // sort link, and an action, which states its own treatment. They are
-  // identifiable by their position and typography and take an underline on
-  // hover and on keyboard focus. A record title may be wrapped by a span — a
-  // dashboard activity row puts its target link inside `.target` — and the
-  // inline Home/Cancel pairs on the create, edit and import pages are plain
-  // anchors directly in a `nav` with no class, and a board's scope picker and a
-  // transcript pager are navigation too, so those structures are named here
-  // as well. An inline prose link, which carries none of
-  // these — the ancestry link inside a row, or a link in an inherited archive
-  // notice — keeps the underline it has. Action classes are excluded from the
-  // row-title rules, so a row's own Edit action never acquires a prose
-  // underline and keeps the hover treatment its variant owns.
-  ".primary-nav a,.client-shortcuts a,.new-menu a,.product-name a,.breadcrumb a,nav:not([class]) a,.scope-nav a,.pager a,th a,td>a,.row .target a{text-decoration:none}",
-  ".row>a:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)),.row .field-value a,.due-row .field-value a{text-decoration:none}",
-  ".primary-nav a:hover,.client-shortcuts a:hover,.new-menu a:hover,.product-name a:hover,.breadcrumb a:hover,nav:not([class]) a:hover,.scope-nav a:hover,.pager a:hover,th a:hover,td>a:hover,.row .target a:hover{text-decoration:underline}",
-  ".row>a:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)):hover,.row .field-value a:hover,.due-row .field-value a:hover{text-decoration:underline}",
-  ".primary-nav a:focus-visible,.client-shortcuts a:focus-visible,.new-menu a:focus-visible,.product-name a:focus-visible,.breadcrumb a:focus-visible,nav:not([class]) a:focus-visible,.scope-nav a:focus-visible,.pager a:focus-visible,th a:focus-visible,td>a:focus-visible,.row .target a:focus-visible{text-decoration:underline}",
-  ".row>a:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)):focus-visible,.row .field-value a:focus-visible,.due-row .field-value a:focus-visible{text-decoration:underline}",
+  // record title, a table title or sort link. They are identifiable by their
+  // position and typography and take an underline on hover and on keyboard
+  // focus. A record title may be wrapped by a named span or paragraph — a
+  // dashboard activity row puts its target link inside `.target` and a Kanban
+  // card puts it inside `.card-title` — and the inline Home/Cancel pairs on the
+  // create, edit and import pages are plain anchors directly in a `nav` with no
+  // class, and a board's scope picker and a transcript pager are navigation
+  // too, so those structures are named in the list above as well.
+  // A compact row's own title is its first anchor child: the archived discovery
+  // row emits the record title and then the links of its explanatory sentence
+  // as sibling anchors, so only the first one is a record title. Every later
+  // anchor in that row — the ancestry link, the explanation, the restoration
+  // guidance and the chain, and a hierarchy row's parent link — is row prose
+  // and keeps the underline it has, as does a link in an inherited archive
+  // notice. Action classes are excluded from the row-title rules, so a row's
+  // own Edit action never acquires a prose underline and keeps the hover
+  // treatment its variant owns.
+  `${STRUCTURAL_LINKS.join(",")}{text-decoration:none}`,
+  `${STRUCTURAL_LINKS.map((selector) => `${selector}:hover`).join(",")}{text-decoration:underline}`,
+  `${STRUCTURAL_LINKS.map((selector) => `${selector}:focus-visible`).join(",")}{text-decoration:underline}`,
   // A visible 3 px outline, 2 px off, on every interactive control and the
   // table scroller, its colour the `--focus` token in both themes and no
   // literal fallback anywhere in the component rules.
@@ -146,36 +172,37 @@ export const UI_STYLE = [
   "legend{font-size:var(--size-md);font-weight:var(--weight-semibold);max-inline-size:100%;overflow-wrap:anywhere;padding:var(--space-1) var(--space-2)}",
   "input,textarea,select{width:100%;max-width:100%;min-height:24px;padding:var(--space-2);font-family:var(--font-sans);font-size:var(--size-base);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text)}",
   "textarea{min-height:5rem}",
-  // Buttons are outlined secondary actions by default, so several forms on one
-  // page never all become primary.
-  "button{margin-top:var(--space-4);padding:var(--space-2) var(--space-4);font-family:var(--font-sans);font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height);text-align:center;overflow-wrap:anywhere;min-height:24px;min-width:24px;cursor:pointer;border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text)}",
-  // The neutral hover fill is scoped to secondary buttons: the primary and
-  // danger actions and the one filled submit keep their own text/background
-  // pair, so no hover state drops a label onto a background it does not
-  // contrast with. `:where()` adds no specificity, so the primary and danger
-  // rules always win over the neutral fill.
+  // One rule carries the common declarations every action shares — the plain
+  // button and the three variant classes — so a link form and a button form of
+  // the same variant resolve to the same font, semibold weight, 8 px radius,
+  // alignment, padding and wrapping rule. A plain button is the outlined
+  // secondary action by default, so several forms on one page never all become
+  // primary. Each variant's own colours, border, margin and target minimum stay
+  // in its own rule below.
+  "button,.action-primary,.action-secondary,.action-danger{margin-top:var(--space-4);padding:var(--space-2) var(--space-4);font-family:var(--font-sans);font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height);text-align:center;overflow-wrap:anywhere;border-radius:var(--radius-control);text-decoration:none;max-width:100%}",
+  "button{cursor:pointer;min-height:24px;min-width:24px;border:1px solid var(--control-border);background:var(--surface);color:var(--text)}",
+  // The neutral hover fill is scoped to the plain button: every variant owns
+  // its own hover paint below, so no hover state drops a label onto a
+  // background it does not contrast with. `:where()` adds no specificity, so
+  // the variant rules always win over the neutral fill.
   "button:where(:not(.action-primary)):where(:not(.action-danger)):where(:not(.action-secondary)):hover{background:var(--surface-muted)}",
-  // The three action surfaces. Every one shares the button's font, semibold
-  // weight, radius, alignment, padding and wrapping rule, so a link form and a
-  // button form of the same variant resolve to the same box.
-  ".action-primary{text-decoration:none;background:var(--accent);color:var(--on-accent);border:1px solid var(--accent);border-radius:var(--radius-control);padding:var(--space-2) var(--space-4);font-family:var(--font-sans);font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height);text-align:center;overflow-wrap:anywhere;max-width:100%;min-height:44px;min-width:44px}",
+  ".action-primary{border:1px solid var(--accent);background:var(--accent);color:var(--on-accent);min-height:44px;min-width:44px}",
   // A visited action link keeps the action's own pair: `a:visited` would
   // otherwise leave the visited colour on the accent background.
   ".action-primary:link,.action-primary:visited{color:var(--on-accent)}",
   ".action-primary:hover{background:var(--surface-muted);color:var(--accent)}",
   // An outlined secondary action carries a complete border in both forms, as a
-  // button and as a link, and the same padding and radius, so a list's Add link
-  // reads as the same control the forms and the header use. Its label wraps
-  // within the column rather than clipping at an edge.
-  ".action-secondary{text-decoration:none;background:var(--surface);color:var(--text);border:1px solid var(--control-border);border-radius:var(--radius-control);padding:var(--space-2) var(--space-4);font-family:var(--font-sans);font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height);text-align:center;overflow-wrap:anywhere;max-width:100%}",
+  // button and as a link, so a list's Add link reads as the same control the
+  // forms and the header use.
+  ".action-secondary{border:1px solid var(--control-border);background:var(--surface);color:var(--text)}",
   // A secondary action link keeps its own text pair on a visited page too, so a
   // list's Add action never turns into the visited link colour, and its label
   // wraps at its spaces rather than mid-word.
   ".action-secondary:link,.action-secondary:visited{color:var(--text)}",
   ".action-secondary:hover{background:var(--surface-muted)}",
-  ".action-danger{text-decoration:none;background:var(--danger-bg);color:var(--danger-text);border:1px solid var(--danger-line);border-radius:var(--radius-control);padding:var(--space-2) var(--space-4);font-family:var(--font-sans);font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height);text-align:center;overflow-wrap:anywhere;max-width:100%;min-height:44px;min-width:44px}",
+  ".action-danger{border:1px solid var(--danger-line);background:var(--danger-bg);color:var(--danger-text);min-height:44px;min-width:44px}",
   ".action-danger:link,.action-danger:visited{color:var(--danger-text)}",
-  // A danger action darkens its own pair on hover and keeps both the text and
+  // A danger action inverts its own pair on hover and keeps both the text and
   // the boundary visible there.
   ".action-danger:hover{background:var(--danger-text);color:var(--danger-bg);border-color:var(--danger-text)}",
   // The filled primary treatment belongs to `.action-primary` alone: a

@@ -204,6 +204,23 @@ function parseRules(style: string): Rule[] {
   return rules;
 }
 
+/** The body of the one rule with exactly these selectors, in source order. */
+function rule(style: string, selectors: string): string {
+  const wanted = selectors.split(",").map((part) => part.trim());
+  const found = parseRules(style).find(
+    (one) => one.selectors.length === wanted.length && one.selectors.every((selector, index) => selector === wanted[index]),
+  );
+  assert.ok(found !== undefined, `the stylesheet has a ${selectors} rule`);
+  return found.body;
+}
+
+/** The first value of one declaration in a rule body. */
+function declaration(body: string, property: string): string {
+  const value = declarationsOf(body).get(property);
+  assert.ok(value !== undefined, `the rule states ${property}`);
+  return value;
+}
+
 /** True when one media query applies at the width and theme under test. */
 function mediaApplies(query: string | null, width: number, theme: "light" | "dark"): boolean {
   if (query === null) return true;
@@ -232,6 +249,8 @@ interface Element {
   readonly classes: readonly string[];
   readonly attrs: Readonly<Record<string, string>>;
   readonly states: readonly string[];
+  /** True when the element is its parent's first child of its own tag. */
+  readonly first?: boolean;
   readonly parent?: Element;
 }
 
@@ -241,6 +260,7 @@ function element(
     readonly classes?: readonly string[];
     readonly attrs?: Readonly<Record<string, string>>;
     readonly states?: readonly string[];
+    readonly first?: boolean;
     readonly parent?: Element;
   } = {},
 ): Element {
@@ -249,6 +269,7 @@ function element(
     classes: options.classes ?? [],
     attrs: options.attrs ?? {},
     states: options.states ?? [],
+    first: options.first ?? false,
     parent: options.parent,
   };
 }
@@ -375,6 +396,12 @@ function matchCompound(one: Element, compound: string): Match | null {
         // The match is decided by the arguments; the specificity below is not.
         const matched = pseudoArguments(token).some((branch) => matchCompound(one, branch) !== null);
         if (name === "not" ? matched : !matched) return null;
+        continue;
+      }
+      // `:first-of-type` and `:first-child` are read from the marker the test
+      // sets on an element the served markup puts first among its siblings.
+      if (name === "first-of-type" || name === "first-child") {
+        if (one.first !== true) return null;
         continue;
       }
       if (!one.states.includes(name)) return null;
@@ -665,6 +692,8 @@ interface Served {
   readonly transcriptImport: string;
   readonly clientCreate: string;
   readonly home: string;
+  readonly kanban: string;
+  readonly archived: string;
 }
 
 /** Every page this suite reads, fetched once from one seeded workspace. */
@@ -686,6 +715,12 @@ async function served(): Promise<Served> {
       form: submitted,
     });
     assert.equal(refused.status, 400, "an empty title is refused with the correction page");
+    // Archive the seeded client so its task is hidden through an archived
+    // ancestor: the Archived page then emits a row whose record title and
+    // whose explanatory prose links are direct children of the same `li.row`.
+    await server.store.setArchived("client", ids.clientId, true);
+    const archivedPage = await page("/archived");
+    await server.store.setArchived("client", ids.clientId, false);
     const tasksList = await page("/tasks");
     const blocks = styleBlocks(tasksList);
     assert.equal(blocks.length, 1, "the served page carries one inline stylesheet");
@@ -699,6 +734,8 @@ async function served(): Promise<Served> {
       transcriptImport: await page(`/engagements/${ids.engagementId}/transcripts/import`),
       clientCreate: await page("/clients/new"),
       home: await page("/"),
+      kanban: await page("/kanban"),
+      archived: archivedPage,
     };
   } finally {
     await server.close();
@@ -999,7 +1036,7 @@ describe("grouped-form-style: short labels stay on one line", () => {
 
 /** The same element in another interaction state. */
 function inState(one: Element, states: readonly string[]): Element {
-  return element(one.tag, { classes: one.classes, attrs: one.attrs, states, parent: one.parent });
+  return element(one.tag, { classes: one.classes, attrs: one.attrs, states, first: one.first, parent: one.parent });
 }
 
 /** The effective text decoration of an element, reading the longhand first. */
@@ -1030,7 +1067,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         assert.equal(decorationOf(pages.style, inState(crumb, ["link", "hover"]), options), "underline", `${theme} ${width}: a breadcrumb underlines on hover`);
         // A row's own title is structural; a Due row's title, inside its
         // labelled field value, is structural too — as is a table sort link.
-        const title = element("a", { attrs: { href: "/tasks/x" }, states: ["link"], parent: row });
+        const title = element("a", { attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: row });
         assert.equal(decorationOf(pages.style, title, options), "none", `${theme} ${width}: a row title has no resting underline`);
         assert.equal(decorationOf(pages.style, inState(title, ["link", "hover"]), options), "underline", `${theme} ${width}: a row title underlines on hover`);
         const dueRow = element("li", { classes: ["due-row"], parent: element("ul", { classes: ["due-list"], parent: shell() }) });
@@ -1075,6 +1112,35 @@ describe("grouped-form-style: structural links, action hovers and target minima"
           parent: element("span", { classes: ["ancestry"], parent: targetRow }),
         });
         assert.equal(decorationOf(pages.style, targetAncestry, options), "underline", `${theme} ${width}: an activity row's ancestry stays underlined`);
+        // A Kanban card's title is a record title inside `.card-title`, and the
+        // card's own ancestry links stay prose: they are field values in the
+        // card's own definition list, so they are named by the title rules and
+        // never by a blanket row rule.
+        const card = element("li", { classes: ["row", "board-card"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+        const cardTitle = element("a", {
+          attrs: { href: "/tasks/x" },
+          states: ["link"],
+          parent: element("p", { classes: ["card-title"], attrs: { id: "card-1" }, parent: card }),
+        });
+        assert.equal(decorationOf(pages.style, cardTitle, options), "none", `${theme} ${width}: a Kanban card title has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(cardTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: a Kanban card title underlines on hover`);
+        assert.equal(decorationOf(pages.style, inState(cardTitle, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: a Kanban card title underlines on focus`);
+        assert.ok(pages.kanban.includes('class="card-title"'), "the served board emits a card title");
+        // An archived discovery row leads with the record title and then carries
+        // the links of its explanatory sentence as siblings. Only the title is
+        // structural; the explanation, the restoration guidance and the chain
+        // are prose and stay underlined.
+        const archivedRow = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+        const archivedTitle = element("a", { attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: archivedRow });
+        assert.equal(decorationOf(pages.style, archivedTitle, options), "none", `${theme} ${width}: an archived row title has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(archivedTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: an archived row title underlines on hover`);
+        const archivedProse = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: archivedRow });
+        assert.equal(decorationOf(pages.style, archivedProse, options), "underline", `${theme} ${width}: an archived row's explanatory link stays underlined`);
+        assert.equal(decorationOf(pages.style, inState(archivedProse, ["link", "hover"]), options), "underline", `${theme} ${width}: an archived row's explanatory link keeps its underline on hover`);
+        // The served archived page carries both: the record title and the links
+        // of the sentence that follows it.
+        assert.match(pages.archived, /<li class="row"><a href="\/tasks\//, "an archived row leads with the record title");
+        assert.match(pages.archived, /<li class="row"><a href="\/tasks\/[^"]+">[^<]+<\/a> [\s\S]*<a href="\/clients\//, "an archived row carries an explanatory link after its title");
         // The inline Home/Cancel pairs on the create, edit and import pages are
         // plain anchors in a `nav` with no class, so they are structural too.
         const plainNav = element("nav", { parent: shell() });
@@ -1090,6 +1156,55 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         assert.ok(/<nav>/.test(pages.clientCreate), "the served create page carries a plain nav");
         const scopeNav = element("a", { attrs: { href: "/kanban?scope=x" }, states: ["link"], parent: element("nav", { classes: ["scope-nav"], parent: shell() }) });
         assert.equal(decorationOf(pages.style, scopeNav, options), "none", `${theme} ${width}: a scope-picker link has no resting underline`);
+      }
+    }
+  });
+
+  it("puts the shared action declarations in one rule and keeps each variant's own", async () => {
+    const pages = await served();
+    const shared = rule(pages.style, "button,.action-primary,.action-secondary,.action-danger");
+    // One rule carries the common declarations every action shares.
+    for (const [property, value] of [
+      ["font-family", "var(--font-sans)"],
+      ["font-size", "var(--size-base)"],
+      ["font-weight", "var(--weight-semibold)"],
+      ["border-radius", "var(--radius-control)"],
+      ["text-align", "center"],
+      ["padding", "var(--space-2) var(--space-4)"],
+      ["overflow-wrap", "anywhere"],
+    ] as const) {
+      assert.equal(declaration(shared, property), value, `the shared action rule states ${property}`);
+    }
+    // The variant rules carry only their own colours, border and target
+    // minimum: no variant repeats the shared typography, alignment or padding.
+    for (const name of ["button", ".action-primary", ".action-secondary", ".action-danger"]) {
+      const own = rule(pages.style, name);
+      for (const property of ["font-family", "font-size", "font-weight", "border-radius", "text-align", "padding", "overflow-wrap"]) {
+        assert.ok(!/^(?:;|$)/.test(own), `${name} has a body`);
+        assert.ok(
+          !new RegExp(`(?:^|;)${property}:`).test(own),
+          `${name} does not repeat the shared ${property}`,
+        );
+      }
+    }
+    // Colours and target minima stay in their own rules.
+    assert.match(rule(pages.style, ".action-primary"), /background:var\(--accent\)/);
+    assert.match(rule(pages.style, ".action-primary"), /min-height:44px/);
+    assert.match(rule(pages.style, ".action-secondary"), /background:var\(--surface\)/);
+    assert.match(rule(pages.style, ".action-danger"), /background:var\(--danger-bg\)/);
+    assert.match(rule(pages.style, "button"), /min-height:24px/);
+    // A link form and a button form still resolve to the same box.
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const parent = shell(element("p", { parent: shell() }));
+        for (const name of ["action-primary", "action-secondary", "action-danger"]) {
+          const linkCss = effectiveCss(pages.style, element("a", { classes: [name], attrs: { href: "/x" }, states: ["link"], parent }), options);
+          const buttonCss = effectiveCss(pages.style, element("button", { classes: [name], states: ["submit"], parent }), options);
+          for (const property of ["font-family", "font-size", "font-weight", "border-radius", "text-align", "padding-top", "padding-right", "padding-bottom", "padding-left", "text-decoration-line", "text-decoration"]) {
+            assert.equal(linkCss.get(property), buttonCss.get(property), `${theme} ${width}: ${name} link and button agree on ${property}`);
+          }
+        }
       }
     }
   });
@@ -1155,7 +1270,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         const options = { width, theme } as const;
         const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
         for (const one of [
-          element("a", { attrs: { href: "/tasks/x" }, states: ["link"], parent: row }),
+          element("a", { attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: row }),
           element("a", { classes: ["action-secondary"], attrs: { href: "/tasks/x/edit" }, states: ["link"], parent: row }),
         ]) {
           const css = effectiveCss(pages.style, one, options);
@@ -1313,12 +1428,12 @@ describe("grouped-form-style: the served design resolves at both widths and them
       for (const width of WIDTHS) {
         const options = { width, theme } as const;
         const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
-        const title = element("a", { attrs: { href: "/tasks/x" }, states: ["link"], parent: row });
+        const title = element("a", { attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: row });
         assert.equal(effectiveCss(pages.style, title, options).get("text-decoration-line") ?? effectiveCss(pages.style, title, options).get("text-decoration"), "none", `${theme} ${width}: a row title has no resting underline`);
         const nav = element("a", { attrs: { href: "/tasks" }, states: ["link"], parent: element("nav", { classes: ["primary-nav"], parent: shell() }) });
         assert.equal(effectiveCss(pages.style, nav, options).get("text-decoration-line") ?? effectiveCss(pages.style, nav, options).get("text-decoration"), "none", `${theme} ${width}: navigation has no resting underline`);
         // The hover state offers a visible treatment.
-        const hovered = element("a", { attrs: { href: "/tasks/x" }, states: ["hover"], parent: row });
+        const hovered = element("a", { attrs: { href: "/tasks/x" }, states: ["hover"], first: true, parent: row });
         assert.equal(effectiveCss(pages.style, hovered, options).get("text-decoration-line") ?? effectiveCss(pages.style, hovered, options).get("text-decoration"), "underline", `${theme} ${width}: a row title underlines on hover`);
         // An inline prose link keeps its underline, as an inherited archive notice does.
         const prose = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: element("p", { parent: element("div", { classes: ["archive-notice"], parent: shell() }) }) });

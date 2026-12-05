@@ -229,10 +229,24 @@ function themeTokens(tokens: Tokens, theme: (typeof THEMES)[number]): ReadonlyMa
   return theme === "light" ? tokens.base : new Map([...tokens.base, ...tokens.dark]);
 }
 
-/** The declaration block of a rule with this exact selector. */
+/**
+ * The declaration block of a rule with this exact selector. The selector is
+ * only found where it opens a selector list — at the start of the sheet or
+ * after a closing brace — so a variant class that also closes a grouped
+ * selector, as `button,.action-primary,.action-secondary,.action-danger` does,
+ * is not mistaken for that group's own rule.
+ */
 function rule(style: string, selector: string): string {
-  const start = style.indexOf(`${selector}{`);
-  assert.ok(start >= 0, `stylesheet has a ${selector} rule`);
+  const found: number[] = [];
+  let at = style.indexOf(`${selector}{`);
+  while (at >= 0) {
+    found.push(at);
+    at = style.indexOf(`${selector}{`, at + 1);
+  }
+  // Prefer an occurrence that opens its own selector list; a later member of a
+  // grouped selector only stands in when it is the sole occurrence.
+  const start = found.find((one) => style[one - 1] !== ",") ?? found[0];
+  assert.ok(start !== undefined, `stylesheet has a ${selector} rule`);
   const end = style.indexOf("}", start);
   return style.slice(start + selector.length + 1, end);
 }
