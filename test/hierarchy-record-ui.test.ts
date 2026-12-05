@@ -917,8 +917,13 @@ describe("hierarchy: archive inheritance", () => {
         1,
         "the one restore-before-adding instruction",
       );
-      // No child-creation action survives on the whole page.
+      // No child-creation action survives on the whole page. The client's
+      // engagements are all hidden, so the Engagements section renders its
+      // plain empty sentence and no engagement row at all: the row renderer,
+      // which always renders the engagement's own Add project, is therefore
+      // never reached with an archived client.
       const hiddenMain = mainBody(hidden.body);
+      assert.ok(!hiddenMain.includes("engagement-content"), "an archived client renders no engagement rows");
       for (const creation of [
         `/clients/${s.client.id}/engagements/new`,
         `/engagements/${s.e1.id}/projects/new`,

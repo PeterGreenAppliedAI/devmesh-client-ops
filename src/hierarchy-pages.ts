@@ -394,11 +394,9 @@ function nested(title: string, body: string): string {
   return `<section><h2>${escapeHtml(title)}</h2>${body}</section>`;
 }
 
-/** One compact hierarchy row: a linked record, its status badge and an optional tail. */
-function statusRow(href: string, name: string, status: string, tail = ""): string {
-  return `<li class="row">${uiLink(href, name)} ${statusBadge(status)}${
-    tail === "" ? "" : ` ${tail}`
-  }</li>`;
+/** One compact hierarchy row: a linked record and its status badge. */
+function statusRow(href: string, name: string, status: string): string {
+  return `<li class="row">${uiLink(href, name)} ${statusBadge(status)}</li>`;
 }
 
 /** A compact linked list, or the scope's own sentence when it has none. */
@@ -449,8 +447,17 @@ function workGroup(group: WorkGroup, today: string): string {
   return nested(group.title, workList(group.base, group.entries, { today }));
 }
 
-/** The one line a scope shows when both of its work histories are empty. */
-const NO_SCOPE_WORK_SENTENCE = "No tasks or work items recorded yet.";
+/**
+ * The one line a scope shows when both of its work histories are empty. It is
+ * derived from the scope's own subgroup names, so the engagement's projectless
+ * scope says what is missing rather than claiming the whole page has no work
+ * beside the project sections that follow it.
+ */
+function scopeEmptySentence(headings: { readonly tasks: string; readonly items: string }): string {
+  return headings.tasks === "Tasks"
+    ? "No tasks or work items recorded yet."
+    : "No tasks or work items without a project.";
+}
 
 /**
  * One scope's work: its task and work-item actions together, then only the
@@ -465,12 +472,13 @@ function scopeWork(
   itemHref: string,
   today: string,
   headings: { readonly tasks: string; readonly items: string } = { tasks: "Tasks", items: "Work items" },
-  empty = NO_SCOPE_WORK_SENTENCE,
 ): string {
+  // Both callers pass a scoped chooser, so each action is rendered directly:
+  // a scope that has no creation action never reaches this renderer.
   const actions = [
-    taskHref === "" ? "" : secondaryAction(taskHref, "Add task", true),
-    itemHref === "" ? "" : secondaryAction(itemHref, "Add work item", true),
-  ].filter((action) => action !== "");
+    secondaryAction(taskHref, "Add task", true),
+    secondaryAction(itemHref, "Add work item", true),
+  ];
   const histories: string[] = [];
   if (taskRows.length > 0) {
     histories.push(nested(headings.tasks, workList("/tasks", taskRows, { today })));
@@ -478,7 +486,7 @@ function scopeWork(
   if (itemRows.length > 0) {
     histories.push(nested(headings.items, workList("/items", itemRows, { today })));
   }
-  return [...actions, histories.length === 0 ? `<p>${escapeHtml(empty)}</p>` : histories.join("\n")].join("\n");
+  return [...actions, histories.length === 0 ? `<p>${escapeHtml(scopeEmptySentence(headings))}</p>` : histories.join("\n")].join("\n");
 }
 
 /**
@@ -493,10 +501,8 @@ function scopeWork(
 function clientWorkSections(
   tasks: readonly Task[],
   items: readonly WorkItem[],
-  taskHref: string,
-  itemHref: string,
+  actions: string,
   today: string,
-  archived = false,
 ): string {
   const currentTasks = tasks.filter(
     (task) => task.status === "open" || task.status === "in_progress" || task.status === "waiting",
@@ -516,21 +522,13 @@ function clientWorkSections(
     { title: "Open commitments", base: "/items", entries: itemEntries(openItems("commitment")) },
     { title: "Open waiting items", base: "/items", entries: itemEntries(openItems("waiting")) },
   ];
-  // An archived client offers no child-creation action: its management section
-  // states the restore prerequisite once instead.
-  const actions = archived
-    ? []
-    : [
-        taskHref === "" ? "" : secondaryAction(taskHref, "Add task", true),
-        itemHref === "" ? "" : secondaryAction(itemHref, "Add work item", true),
-      ].filter((action) => action !== "");
   const populated = groups.filter((group) => group.entries.length > 0);
   return [
-    ...actions,
+    actions,
     populated.length === 0
       ? `<p>${escapeHtml("No current work.")}</p>`
       : populated.map((group) => workGroup(group, today)).join("\n"),
-  ].join("\n");
+  ].filter((part) => part !== "").join("\n");
 }
 
 /**
@@ -545,19 +543,22 @@ function clientEngagementRow(
   engagement: Engagement,
   projects: readonly Project[],
   counts: readonly { readonly label: string; readonly count: number }[],
-  projectHref: string,
 ): string {
   const href = `/engagements/${encodeURIComponent(engagement.id)}`;
   const projectRows = projects.map((project) =>
     statusRow(`/projects/${encodeURIComponent(project.id)}`, project.name, project.status),
   );
+  // Every part below is rendered unconditionally: the linked engagement, its
+  // projects (or its own missing-project sentence), the labelled tally and the
+  // scoped Add project. The row never decides whether a child-creation action
+  // belongs on the page — the owning client section does.
   const content = [
     `<p>${uiLink(href, engagement.name)} ${statusBadge(engagement.status)}</p>`,
     rowsOr(projectRows, "No projects yet."),
     `<p class="scope-counts">${escapeHtml("Task counts")}</p>`,
     statusTally(counts),
-    projectHref === "" ? "" : secondaryAction(projectHref, "Add project", true),
-  ].filter((part) => part !== "");
+    secondaryAction(newProjectHref(engagement.id), "Add project", true),
+  ];
   return `<li class="row"><span class="row-content engagement-content">${content.join("\n")}</span></li>`;
 }
 
@@ -590,19 +591,26 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
 
   // The client-wide choosers are restricted to this client's own engagements;
   // an archived client has none of them and states the restore prerequisite in
-  // its management section instead.
-  const taskHref = archived ? "" : createStartHref("task", { kind: "client", id: clientId });
-  const itemHref = archived ? "" : createStartHref("work-item", { kind: "client", id: clientId });
+  // its management section instead. The client's Work section renders its two
+  // work actions here, where the archived decision is made, so the renderer
+  // below never has to guard a chooser that cannot exist.
   const meetingHref = archived ? "" : createStartHref("meeting", { kind: "client", id: clientId });
+  const workActions = archived
+    ? ""
+    : [
+        secondaryAction(createStartHref("task", { kind: "client", id: clientId }), "Add task", true),
+        secondaryAction(createStartHref("work-item", { kind: "client", id: clientId }), "Add work item", true),
+      ].join("\n");
 
-  const projectHrefFor = (engagement: Engagement): string =>
-    archived ? "" : newProjectHref(engagement.id);
+  // Every rendered engagement row has a project destination: a client with no
+  // visible engagement renders no row at all, so an archived client's rows
+  // never reach this renderer. Child creation is withheld where the client
+  // sections own that decision, not inferred inside the row.
   const engagementRows = engagements.map((engagement) =>
     clientEngagementRow(
       engagement,
       projects.filter((project) => project.engagementId === engagement.id),
       taskStatusCounts(store, clientId, { engagementId: engagement.id }),
-      projectHrefFor(engagement),
     ),
   );
 
@@ -620,7 +628,9 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
     title: "Engagements",
     body: [
       archived ? "" : secondaryAction(newEngagementHref(clientId), "Add engagement", true),
-      engagements.length === 0 ? emptyEngagements : rowsOr(engagementRows, "No engagements yet."),
+      // The empty case is decided here, so the list below is only ever rendered
+      // populated and carries no second, unreachable empty message.
+      engagements.length === 0 ? emptyEngagements : `<ul class="rows">${engagementRows.join("\n")}</ul>`,
     ]
       .filter((part) => part !== "")
       .join("\n"),
@@ -628,7 +638,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
 
   const workSection: PageSection = {
     title: "Work",
-    body: clientWorkSections(tasks, items, taskHref, itemHref, today, archived),
+    body: clientWorkSections(tasks, items, workActions, today),
   };
 
   const meetings = clientMeetings(store, clientId);
