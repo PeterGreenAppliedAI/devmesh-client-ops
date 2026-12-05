@@ -488,7 +488,13 @@ export const BOARD_STYLE = [
   ".board-toolbar{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-4);margin:var(--space-0) var(--space-0) var(--space-4)}",
   ".board-toolbar>*{min-width:0;max-width:100%;overflow-wrap:anywhere}",
   ".board-toolbar p{margin:var(--space-0);display:flex;flex-wrap:wrap;align-items:center}",
-  ".board-scope>summary{cursor:pointer;font-weight:var(--weight-semibold);font-size:var(--size-sm);padding:var(--space-2) var(--space-3);min-height:24px;border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);overflow-wrap:anywhere}",
+  // Both disclosures on a board — the scope picker and each card's options —
+  // are the same outlined control: a block summary carrying one authored
+  // caret, so neither shows the browser's own disclosure triangle.
+  ".board-scope>summary,.board-card .card-options>summary{display:block;cursor:pointer;font-weight:var(--weight-semibold);font-size:var(--size-sm);line-height:var(--line-height);padding:var(--space-2) var(--space-3);min-width:24px;min-height:24px;border:1px solid var(--control-border);border-radius:var(--radius-control);color:var(--text);overflow-wrap:anywhere}",
+  ".board-scope>summary::after,.board-card .card-options>summary::after{content:'\\25BE';margin-left:var(--space-2);color:var(--muted)}",
+  ".board-scope[open]>summary::after,.board-card .card-options[open]>summary::after{content:'\\25B4'}",
+  ".board-scope>summary{background:var(--surface)}",
   ".board-scope[open]>summary{margin-bottom:var(--space-2)}",
   ".board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-4);align-items:start}",
   ".board-column{min-width:0;border:1px solid var(--divider);border-radius:var(--radius-control);padding:var(--space-3);background:var(--surface-muted);overflow-wrap:anywhere}",
@@ -503,7 +509,7 @@ export const BOARD_STYLE = [
   ".board-card .card-facts .card-date{color:var(--text);white-space:normal}",
   ".board-card .card-facts .card-date time{color:var(--text)}",
   ".board-card .card-options{min-width:0;overflow-wrap:anywhere}",
-  ".board-card .card-options>summary{cursor:pointer;font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--text);line-height:var(--line-height);padding:var(--space-1) var(--space-3);min-width:24px;min-height:24px;border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--surface-muted)}",
+  ".board-card .card-options>summary{display:inline-block;background:var(--surface-muted);padding:var(--space-1) var(--space-3)}",
   ".board-card .card-options-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2);margin:var(--space-2) var(--space-0) var(--space-0)}",
   ".board-card .card-options-fields dt{font-weight:var(--weight-semibold);color:var(--muted)}",
   ".board-card .card-options-fields dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",

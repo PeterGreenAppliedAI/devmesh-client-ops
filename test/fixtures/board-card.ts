@@ -27,13 +27,6 @@ export function onlyCardOf(fragment: string): string {
   return cards[0];
 }
 
-/** The one card in a fragment whose markup links the given href fragment. */
-export function cardFor(fragment: string, href: string): string {
-  const cards = cardsOf(fragment).filter((card) => card.includes(href));
-  assert.equal(cards.length, 1, `the fragment holds exactly one card linking ${href}`);
-  return cards[0];
-}
-
 /** One card's visible face: the marked `div.card-face`, and nothing after it. */
 export function faceOf(card: string): string {
   assert.equal(cardsOf(card).length, 0, "the fragment is one card, not a lane");
