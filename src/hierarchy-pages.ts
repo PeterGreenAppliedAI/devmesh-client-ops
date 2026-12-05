@@ -559,9 +559,11 @@ function clientEngagementRow(
   // rendered, so a reader (or a test) can tie every nested project, tally and
   // destination inside it to that id directly, instead of inferring the scope
   // from the row's position or from the name it happens to repeat.
-  return `<li class="row"><span class="row-content engagement-content" data-engagement-id="${escapeHtml(
+  // The row's content group is a flow-content wrapper: it holds paragraphs and
+  // the project list, so it is a `div` rather than a `span`.
+  return `<li class="row"><div class="row-content engagement-content" data-engagement-id="${escapeHtml(
     engagement.id,
-  )}">${content.join("\n")}</span></li>`;
+  )}">${content.join("\n")}</div></li>`;
 }
 
 /**

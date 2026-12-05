@@ -202,10 +202,11 @@ function parseForm(document: string): ParsedForm {
 }
 
 /**
- * The markup of one section, from its heading up to its own next sibling
- * section or the close of the section that encloses it. Nested groups inside
- * the section are included, so a section that holds its own groups returns
- * their markup too.
+ * The markup of one section, from its heading up to the close of the section
+ * that encloses it. The walk increments the nesting on every nested opening
+ * `<section>` tag and stops at the enclosing section's own closing tag, so a
+ * section that holds nested groups returns those groups' markup whole and
+ * never stops early at a nested group's close.
  */
 function sectionOf(document: string, title: string): string {
   const body = document;
@@ -219,12 +220,8 @@ function sectionOf(document: string, title: string): string {
   let level = depth;
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(rest)) !== null) {
-    if (match[0] === "<section") {
-      if (level === depth) return rest.slice(0, match.index);
-      level += 1;
-    } else if (--level === depth - 1) {
-      return rest.slice(0, match.index);
-    }
+    if (match[0] === "<section") level += 1;
+    else if (--level === depth - 1) return rest.slice(0, match.index);
   }
   return rest;
 }
@@ -1384,6 +1381,8 @@ describe("hierarchy pages", () => {
         new RegExp(`<li class="row"><a href="/projects/[^"]+" class="ui-link">Prototype</a> <span class="badge badge-info" data-tone="info">Planned</span></li>`),
       );
       assert.equal((engagementProjects.match(/<span class="badge/g) ?? []).length, 1);
+      // Reading the page stores nothing: the snapshot is unchanged.
+      assert.equal(JSON.stringify(server.store.snapshot()), before);
     } finally {
       await server.close();
     }

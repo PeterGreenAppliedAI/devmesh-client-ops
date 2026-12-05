@@ -1055,16 +1055,29 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
           // own grid classes here, so one that lost `hierarchy-detail` fails
           // rather than passing on a probe's assumptions; the Clients index is
           // a list surface and carries no detail grid of its own.
-          const gridMatch = /<div class="(detail-grid[^"]*)"/.exec(html);
-          if (name !== "GET /clients") {
-            assert.ok(gridMatch !== null, `${name}: the page carries its detail grid`);
-            assert.ok(
-              gridMatch![1].split(/\s+/).includes("hierarchy-detail"),
-              `${name}: the grid names its composition`,
-            );
+          if (name === "GET /clients") {
+            // The list surface is measured from the list and rows it actually
+            // serves, so the probe never asserts a grid the page does not emit.
+            const servedList = /<ul class="([^"]*)"/.exec(html);
+            assert.ok(servedList !== null, `${name}: the page carries its served list`);
+            const list = element("ul", { classes: servedList![1].split(/\s+/), parent: shell() });
+            const servedRow = /<li class="([^"]*)"([^>]*)>([\s\S]*?)<\/li>/.exec(html);
+            assert.ok(servedRow !== null, `${name}: the served list carries rows`);
+            const row = element("li", { classes: servedRow![1].split(/\s+/), parent: list });
+            const rowCss = effectiveCss(pages.style, row, { width, theme });
+            assert.equal(rowCss.get("min-width"), "0", `${name} ${theme} ${width}: rows shrink`);
+            const rowAnchor = anchor(/<a\b[^>]*>/.exec(servedRow![3])?.[0] ?? "<a>", row);
+            const anchorCss = effectiveCss(pages.style, rowAnchor, { width, theme });
+            assert.equal(anchorCss.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: rows wrap`);
+            continue;
           }
-          const gridClasses = gridMatch === null ? ["detail-grid", "hierarchy-detail"] : gridMatch[1].split(/\s+/);
-          const grid = element("div", { classes: gridClasses, parent: shell() });
+          const gridMatch = /<div class="(detail-grid[^"]*)"/.exec(html);
+          assert.ok(gridMatch !== null, `${name}: the page carries its detail grid`);
+          assert.ok(
+            gridMatch![1].split(/\s+/).includes("hierarchy-detail"),
+            `${name}: the grid names its composition`,
+          );
+          const grid = element("div", { classes: gridMatch![1].split(/\s+/), parent: shell() });
           const gridCss = effectiveCss(pages.style, grid, { width, theme });
           assert.equal(gridCss.get("display"), "grid", `${name} ${theme} ${width}: the sections are a grid`);
           const tracks = gridCss.get("grid-template-columns") ?? "";
@@ -1074,7 +1087,7 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
           // Every section and row keeps a shrinkable track, so a long stored
           // title wraps rather than overflowing.
           const section = element("section", { classes: ["section"], parent: shell() });
-          const rowContent = element("span", {
+          const rowContent = element("div", {
             classes: ["row-content"],
             parent: element("li", {
               classes: ["row"],

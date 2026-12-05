@@ -105,10 +105,10 @@ function mainBody(document: string): string {
 }
 
 /**
- * The markup of one section, from its heading up to its own next sibling
- * section or the close of the section that encloses it. Nested groups inside
- * the section are included, so a section that holds its own groups returns
- * their markup too.
+ * The markup of one section, from its heading up to the close of the section
+ * that encloses it. The walk increments the nesting on every nested opening
+ * `<section>` tag and stops at the enclosing section's own closing tag, so a
+ * section that holds its own nested groups returns their markup whole.
  */
 function sectionOf(document: string, title: string): string {
   const body = mainBody(document);
@@ -125,10 +125,7 @@ function sectionOf(document: string, title: string): string {
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(rest)) !== null) {
     if (match[0] === "<section") level += 1;
-    else {
-      level -= 1;
-      if (level === depth - 1) return rest.slice(0, match.index);
-    }
+    else if (--level === depth - 1) return rest.slice(0, match.index);
   }
   return rest;
 }
