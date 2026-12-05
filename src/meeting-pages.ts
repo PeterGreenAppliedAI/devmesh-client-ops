@@ -289,7 +289,7 @@ export function meetingList(
 ): string {
   const parts: string[] = [];
   if (options.newHref !== undefined && options.newHref !== "") {
-    parts.push(secondaryAction(options.newHref, "Add meeting"));
+    parts.push(secondaryAction(options.newHref, "Add meeting", true));
   }
   if (meetings.length === 0) {
     parts.push("<p>No meetings recorded yet.</p>");
@@ -338,10 +338,10 @@ export function meetingSection(
   // destination follows it as the secondary action of the same scope. Both go
   // through the one shared renderer, never through page-local markup.
   if (newHref !== "") {
-    body.push(secondaryAction(newHref, "Add meeting"));
+    body.push(secondaryAction(newHref, "Add meeting", true));
   }
   if (importHref !== "") {
-    body.push(secondaryAction(importHref, "Import transcript"));
+    body.push(secondaryAction(importHref, "Import transcript", true));
   }
   if (meetings.length === 0) {
     const next = newHref === "" && importHref === "" ? nextStep : undefined;
@@ -984,7 +984,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
           // meeting with no source still offers the way to add one first.
           title: "Sources",
           body: [
-            secondaryAction(meetingImportHref(meeting.id), "Import transcript"),
+            secondaryAction(meetingImportHref(meeting.id), "Import transcript", true),
             meetingSourceSection(snap, meeting.id),
           ].join("\n"),
         },

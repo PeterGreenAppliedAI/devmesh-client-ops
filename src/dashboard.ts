@@ -652,22 +652,23 @@ function sectionActions(section: DashboardSection, context: RenderContext): stri
     case "due_soon":
     case "high_priority":
     case "waiting_tasks":
-      return secondaryAction(createStartHref("task"), "Add task");
+      return secondaryAction(createStartHref("task"), "Add task", true);
     case "blocker":
     case "question":
     case "commitment":
     case "waiting":
     case "follow_up":
-      return secondaryAction(createStartHref("work-item"), "Add work item");
+      return secondaryAction(createStartHref("work-item"), "Add work item", true);
     case "engagement": {
       if (context.activeClients.length === 0) {
-        return `${secondaryAction("/clients/new", "Add client")}\n<p>${escapeHtml(ADD_CLIENT_PREREQUISITE)}</p>`;
+        return `${secondaryAction("/clients/new", "Add client", true)}\n<p>${escapeHtml(ADD_CLIENT_PREREQUISITE)}</p>`;
       }
       return context.activeClients
         .map((client) =>
           secondaryAction(
             `/clients/${encodeURIComponent(client.id)}/engagements/new`,
             `Add engagement for ${client.name}`,
+            true,
           ),
         )
         .join("\n");

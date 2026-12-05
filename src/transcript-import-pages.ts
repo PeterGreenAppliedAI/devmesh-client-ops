@@ -500,9 +500,12 @@ function timeElement(day: string): string {
  * A dated meeting link: the time element above, then the stored title, joined
  * by an em dash and wrapped in one anchor to the meeting's own path. The anchor
  * is built here rather than through `link`, whose single label is escaped whole
- * and would therefore show the time element's markup as text.
+ * and would therefore show the time element's markup as text. `structural` is
+ * the caller's own decoration decision and is required, so the import result's
+ * dated record title and the attachment sentence's reference to the same
+ * meeting take opposite treatments without the helper choosing for either.
  */
-function meetingLink(meetingId: string, day: string, title: string, structural = true): string {
+function meetingLink(meetingId: string, day: string, title: string, structural: boolean): string {
   const cls = structural ? ' class="ui-link"' : "";
   return (
     `<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}"${cls}>` +

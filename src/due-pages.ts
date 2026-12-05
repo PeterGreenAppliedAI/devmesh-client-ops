@@ -100,7 +100,7 @@ function renderGroup(
   empty: string,
 ): string {
   const heading = `<div class="group-heading"><h2>${escapeHtml(title)}</h2><p class="range">${caption}</p></div>`;
-  const lead = `${heading}${secondaryAction(action, "Add task")}`;
+  const lead = `${heading}${secondaryAction(action, "Add task", true)}`;
   if (tasks.length === 0) {
     return `<section class="due-group">${lead}<p>${escapeHtml(empty)}</p></section>`;
   }

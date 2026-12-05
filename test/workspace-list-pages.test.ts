@@ -327,7 +327,7 @@ describe("workspace lists: the empty production indices", () => {
         assert.deepEqual(headingsOf(reply.body), [index.title], `${index.path} has exactly one h1`);
         const after = afterTitle(mainOf(reply.body));
         assert.ok(
-          after.startsWith(`<p class="primary-action"><a class="action-primary ui-link" href="${index.href}">${index.add}</a></p>`),
+          after.startsWith(`<p class="primary-action"><a href="${index.href}" class="action-primary ui-link">${index.add}</a></p>`),
           `${index.path} puts the Add link immediately below the title: ${after.slice(0, 160)}`,
         );
         assert.equal(after.match(/class="action-primary/g)?.length, 1, `${index.path} offers one primary action`);

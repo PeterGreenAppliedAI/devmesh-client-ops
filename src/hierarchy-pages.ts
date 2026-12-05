@@ -586,12 +586,12 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
     ? restorePrerequisite()
     : engagements.length === 0
       ? [
-          secondaryAction(newEngagementHref(clientId), "Add engagement"),
+          secondaryAction(newEngagementHref(clientId), "Add engagement", true),
           `<p>${escapeHtml("Add an engagement before adding projects.")}</p>`,
         ].join("\n")
       : engagements
           .map((engagement) =>
-            secondaryAction(newProjectHref(engagement.id), `Add project to ${engagement.name}`),
+            secondaryAction(newProjectHref(engagement.id), `Add project to ${engagement.name}`, true),
           )
           .join("\n");
   // Per-engagement task totals stay together, each counted once by its own
@@ -615,7 +615,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   const engagementSection: PageSection = {
     title: "Engagements",
     body: [
-      archived ? restorePrerequisite() : secondaryAction(newEngagementHref(clientId), "Add engagement"),
+      archived ? restorePrerequisite() : secondaryAction(newEngagementHref(clientId), "Add engagement", true),
       rowsOr(engagementRows, "No engagements yet."),
       nested("Projects", [projectChoices, rowsOr(projectRows, "No projects yet.")].join("\n")),
       countRows.length === 0 ? "" : nested("Engagement counts", `<ul>${countRows.join("")}</ul>`),
@@ -711,7 +711,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   const projectSection: PageSection = {
     title: "Projects",
     body: [
-      secondaryAction(newProjectHref(engagementId), "Add project"),
+      secondaryAction(newProjectHref(engagementId), "Add project", true),
       rowsOr(projectRows, "No projects yet."),
     ].join("\n"),
   };

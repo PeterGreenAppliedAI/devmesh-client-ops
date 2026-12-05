@@ -32,14 +32,22 @@ export function escapeHtml(value: string): string {
  * escaped as an attribute and the whole label as text. Each page names its own
  * destination and label and calls this one renderer, so the secondary-action
  * markup is declared once in the shared helpers.
+ *
+ * `structural` is the caller's own decoration decision: a destination that is
+ * part of the page's structure passes `true` and the anchor carries `ui-link`
+ * beside its action class, while a caller that wants an ordinary action passes
+ * `false`. The argument is required, so no render site inherits a class the
+ * helper chose for it.
  */
-export function secondaryLink(href: string, label: string): string {
-  return `<a class="action-secondary ui-link" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
+const SECONDARY_ACTION = "action-secondary";
+
+export function secondaryLink(href: string, label: string, structural: boolean): string {
+  return link(href, label, structural ? `${SECONDARY_ACTION} ui-link` : SECONDARY_ACTION);
 }
 
 /** The same secondary action in its own paragraph, for a list's leading action. */
-export function secondaryAction(href: string, label: string): string {
-  return `<p>${secondaryLink(href, label)}</p>`;
+export function secondaryAction(href: string, label: string, structural: boolean): string {
+  return `<p>${secondaryLink(href, label, structural)}</p>`;
 }
 
 /**
@@ -61,12 +69,13 @@ export function link(path: string, label: string, fixedClass = ""): string {
 /**
  * One action anchor: an action variant's class beside the structural class, so
  * an action that navigates to a flow keeps the single decoration exemption
- * while its own hover fill and focus outline stay. It is direct markup, because
- * an action states its own class attribute before its destination; the href and
- * label are still escaped here and nowhere else.
+ * while its own hover fill and focus outline stay. It is the one plain anchor
+ * renderer with the action's own class, so the anchor construction — escaping,
+ * attribute order and quoted class — is declared once and shared with every
+ * other anchor in the application.
  */
 export function actionLink(actionClass: string, href: string, label: string): string {
-  return `<a class="${escapeHtml(`${actionClass} ui-link`)}" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
+  return link(href, label, `${actionClass} ui-link`);
 }
 
 /**

@@ -128,13 +128,13 @@ function groupActions(
 ): readonly string[] {
   switch (family.group) {
     case "clients":
-      return [secondaryAction("/clients/new", "Add client")];
+      return [secondaryAction("/clients/new", "Add client", true)];
     case "tasks":
-      return [secondaryAction(createStartHref("task"), "Add task")];
+      return [secondaryAction(createStartHref("task"), "Add task", true)];
     case "items":
-      return [secondaryAction(createStartHref("work-item"), "Add work item")];
+      return [secondaryAction(createStartHref("work-item"), "Add work item", true)];
     case "meetings":
-      return [secondaryAction(createStartHref("meeting"), "Add meeting")];
+      return [secondaryAction(createStartHref("meeting"), "Add meeting", true)];
     case "engagements":
       return snapshot.clients
         .filter((client) => !isEffectivelyArchived(snapshot, client))
@@ -142,6 +142,7 @@ function groupActions(
           secondaryAction(
             `/clients/${encodeURIComponent(client.id)}/engagements/new`,
             `Add engagement for ${client.name}`,
+            true,
           ),
         );
     case "projects":
@@ -151,6 +152,7 @@ function groupActions(
           secondaryAction(
             `/engagements/${encodeURIComponent(engagement.id)}/projects/new`,
             `Add project to ${engagement.name}`,
+            true,
           ),
         );
   }

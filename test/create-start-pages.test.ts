@@ -641,7 +641,7 @@ describe("create start: the chooser layout", () => {
         assert.ok(UI_STYLE.includes(".row>*{min-width:0;overflow-wrap:anywhere}"), "row content wraps");
         assert.match(
           reply.body,
-          /<ul class="rows">\s*<li class="row"><a class="action-secondary ui-link" href="\/engagements\/[^"]+">/,
+          /<ul class="rows">\s*<li class="row"><a href="\/engagements\/[^"]+" class="action-secondary ui-link">/,
           "choices are list rows of focusable anchors",
         );
       }

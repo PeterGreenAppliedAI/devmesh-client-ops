@@ -18,12 +18,12 @@
  * fails one of them on its own.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { escapeHtml, uiLink } from "../src/html.ts";
+import { escapeHtml, secondaryLink, uiLink } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -101,6 +101,30 @@ function send(
 function styleBlocks(html: string): string[] {
   return [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1]);
 }
+
+/**
+ * Every anchor the application's templates build themselves, as
+ * `file:line:<a …>` in document order. The shared renderer's own construction
+ * is excluded; everything else is a template's direct markup and must be
+ * justified.
+ */
+function directAnchors(): { file: string; markup: string }[] {
+  const found: { file: string; markup: string }[] = [];
+  for (const entry of readdirSync(new URL("../src", import.meta.url))) {
+    if (!entry.endsWith(".ts") || entry === "html.ts") continue;
+    for (const text of readFileSync(new URL(`../src/${entry}`, import.meta.url), "utf8").split("\n")) {
+      const at = text.indexOf("<a ");
+      if (at >= 0) {
+        const rest = text.slice(at);
+        const end = rest.indexOf(">");
+        found.push({ file: `src/${entry}`, markup: rest.slice(0, end < 0 ? rest.length : end + 1) });
+      }
+    }
+  }
+  return found;
+}
+
+
 
 /** The 200-character unbroken project name the fixture stores. */
 const LONG_PROJECT_NAME = "Project" + "z".repeat(193);
@@ -688,6 +712,30 @@ const WIDTHS = [390, 1366] as const;
 // ---------------------------------------------------------------------------
 // The served pages
 // ---------------------------------------------------------------------------
+
+/** The repository root, for the template-level invariants below. */
+const REPO = new URL("..", import.meta.url);
+
+/**
+ * Every anchor a template builds itself rather than handing to the shared
+ * renderer, with the reason: an attribute the plain renderer does not carry
+ * (`aria-current`, `rel`) or richer content than one escaped label (a `time`
+ * element, a skip link's own class). The list is asserted as an exact set, so a
+ * new hand-built anchor in any application file fails the suite until it is
+ * either routed through a helper or listed with its reason.
+ */
+const EXPECTED_DIRECT_ANCHORS = [
+  { file: "src/kanban-pages.ts", markup: '<a href="${escapeHtml(href)}"${now} class="ui-link">' },
+  { file: "src/layout.ts", markup: '<a href="${escapeHtml(link.href)}"${current} class="ui-link">' },
+  { file: "src/layout.ts", markup: '<a href="/clients/${encodeURIComponent(client.id)}"${current} class="ui-link">' },
+  { file: "src/layout.ts", markup: '<a class="skip-link ui-link" href="#main">' },
+  { file: "src/transcript-import-pages.ts", markup: '<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}"${cls}>' },
+  { file: "src/transcript-source-pages.ts", markup: '<a class="passage-link ui-link" href="${escapeHtml(`${linkHref}#${encodeURIComponent(anchor)}`)}">' },
+  { file: "src/transcript-source-pages.ts", markup: '<a rel="prev" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page - 1))}" class="ui-link">' },
+  { file: "src/transcript-source-pages.ts", markup: '<a rel="next" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page + 1))}" class="ui-link">' },
+  { file: "src/transcript-source-pages.ts", markup: '<a rel="prev" href="${escapeHtml(href)}" class="ui-link">' },
+  { file: "src/transcript-source-pages.ts", markup: '<a rel="next" href="${escapeHtml(href)}" class="ui-link">' },
+];
 
 interface Served {
   readonly style: string;
@@ -1527,6 +1575,46 @@ describe("grouped-form-style: the served design resolves at both widths and them
     }
   });
 
+  it("keeps the structural decision at the caller for every anchor helper", async () => {
+    const pages = await served();
+    const html = readFileSync(new URL("../src/html.ts", import.meta.url), "utf8");
+    // Each helper that can emit the structural class takes the caller's own
+    // decision as a required argument: no parameter is defaulted, so a caller
+    // that supplies only a destination and a label cannot inherit a class the
+    // helper chose for it. The two-argument prose renderer is the one place a
+    // decoration is absent by default.
+    assert.match(
+      html,
+      /export function secondaryLink\(href: string, label: string, structural: boolean\): string \{\s*return link\(href, label, structural \? `\$\{SECONDARY_ACTION\} ui-link` : SECONDARY_ACTION\);\s*\}/,
+      "the secondary anchor forwards the caller's structural decision to the one renderer",
+    );
+    assert.match(
+      html,
+      /export function secondaryAction\(href: string, label: string, structural: boolean\): string \{\s*return `<p>\$\{secondaryLink\(href, label, structural\)\}<\/p>`;\s*\}/,
+      "the paragraph form takes the same required decision",
+    );
+    for (const name of ["secondaryLink", "secondaryAction", "actionLink", "meetingLink"]) {
+      const source = name === "meetingLink" ? readFileSync(new URL("../src/transcript-import-pages.ts", import.meta.url), "utf8") : html;
+      const signature = new RegExp(`function ${name}\\(([^)]*)\\)`).exec(source)?.[1] ?? "";
+      assert.doesNotMatch(signature, /=|\?:/, `${name} defaults no caller decision: ${signature}`);
+    }
+    // The same helper emits no structural class when the caller says so, so the
+    // class is the caller's byte and never the helper's.
+    assert.equal(secondaryLink("/due", "Add task", false), '<a href="/due" class="action-secondary">Add task</a>');
+    assert.equal(secondaryLink("/due", "Add task", true), '<a href="/due" class="action-secondary ui-link">Add task</a>');
+    // Every direct anchor left in the templates needs an attribute or richer
+    // content the one renderer cannot carry; this list is exact, so a new
+    // hand-built anchor anywhere in the application fails here until it is
+    // either routed through the renderer or listed with its reason.
+    assert.deepEqual(directAnchors(), EXPECTED_DIRECT_ANCHORS, "only rich or attributed anchors keep direct markup");
+    // A direct anchor that is structural states the class itself.
+    for (const { file, markup } of directAnchors()) {
+      if (markup.includes("skip-link") || markup.includes("${cls}")) continue;
+      assert.match(markup, /ui-link/, `${file} states the structural class on its own direct anchor: ${markup}`);
+    }
+    assert.ok(pages.home.length > 0);
+  });
+
   it("renders plain page navigation through the shared structural-link renderer", async () => {
     const pages = await served();
     // The shared renderer's output is the exact markup of a plain navigation
@@ -1570,7 +1658,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
     assert.equal(uiLink("/x?a=1&b=2", "A <b>"), '<a href="/x?a=1&amp;b=2" class="ui-link">A &lt;b&gt;</a>');
     // The shell's skip link and the record summary's Edit action carry the class.
     assert.ok(pages.clientCreate.includes('<a class="skip-link ui-link" href="#main">Skip to main content</a>'), "the skip link is structural");
-    assert.match(pages.taskDetail, /<a class="action-primary ui-link" href="\/tasks\/[^"]+\/edit">Edit task<\/a>/, "the summary Edit action is structural");
+    assert.match(pages.taskDetail, /<a href="\/tasks\/[^"]+\/edit" class="action-primary ui-link">Edit task<\/a>/, "the summary Edit action is structural");
     // A hierarchy row's record anchor is byte-identical to the shared renderer:
     // no second copy of the anchor markup beside the badge.
     const projectAnchor = /<li class="row"><a href="(\/projects\/[^"]+)" class="ui-link">([^<]+)<\/a>/.exec(pages.clientDetail);
@@ -1596,7 +1684,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
     );
     // The engagement choices take the shared secondary action styling, from the
     // one renderer, not a bare title link.
-    assert.match(pages.createChooser, /<a class="action-secondary ui-link" href="\/engagements\/[^"]+\/tasks\/new">/, "an engagement choice takes the secondary action styling");
+    assert.match(pages.createChooser, /<a href="\/engagements\/[^"]+\/tasks\/new" class="action-secondary ui-link">/, "an engagement choice takes the secondary action styling");
     const chooser = readFileSync(new URL("../src/create-start-pages.ts", import.meta.url), "utf8");
     assert.match(chooser, /secondaryLink\(/, "the engagement choices come from the shared secondary renderer");
     assert.ok(work.length > 0);

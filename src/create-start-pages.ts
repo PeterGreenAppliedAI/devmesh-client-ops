@@ -148,6 +148,7 @@ function chooserBody(
         `<li class="row">${secondaryLink(
           createStartHref(family, { kind: "engagement", id: engagement.id }),
           choiceLabel(entry.client, engagement),
+          true,
         )}</li>`,
     ),
   );

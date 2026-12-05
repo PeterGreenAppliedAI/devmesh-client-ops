@@ -990,7 +990,7 @@ describe("leaf record pages: a legacy row keeps its caller-supplied detail", () 
     assert.ok(html.includes("owner Old, due 2028-04-01"), "a row without typed fields keeps its detail");
     assert.ok(html.includes("data-tone=\"danger\">Overdue</span>"), "the stored due date drives the marker");
     // Every row's Edit anchor is a real GET link styled as a secondary action.
-    const edits = [...html.matchAll(/<a class="action-secondary row-edit(?: ui-link)?" href="([^"]*)"[^>]*>Edit<\/a>/g)];
+    const edits = [...html.matchAll(/<a href="([^"]*)" class="action-secondary row-edit ui-link"[^>]*>Edit<\/a>/g)];
     assert.deepEqual(edits.map((m) => m[1]), ["/tasks/task-1/edit", "/tasks/task-2/edit"]);
   });
 });

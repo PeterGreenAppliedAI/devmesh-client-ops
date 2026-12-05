@@ -369,7 +369,7 @@ function boardCreation(snapshot: Snapshot, board: KanbanBoard): string {
     scope.kind === "all"
       ? createStartHref("task")
       : createStartHref("task", { kind: scope.kind, id: scope.id });
-  return secondaryAction(href, "Add task");
+  return secondaryAction(href, "Add task", true);
 }
 
 /** The markup of one board column: its heading, its creation action, empty state and cards. */

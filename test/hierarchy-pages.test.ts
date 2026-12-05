@@ -1244,7 +1244,7 @@ describe("hierarchy pages", () => {
       // The client's engagement list leads with its one Add engagement action.
       assert.match(
         overview.body,
-        /<h2>Engagements<\/h2><p><a class="action-secondary ui-link" href="[^"]+">Add engagement<\/a><\/p>/,
+        /<h2>Engagements<\/h2><p><a href="[^"]+" class="action-secondary ui-link">Add engagement<\/a><\/p>/,
       );
       // The project's status is a text badge in the project list, beside its
       // link, and its engagement is named as a link to the engagement page.
@@ -1273,7 +1273,7 @@ describe("hierarchy pages", () => {
       const empty = await send(server.origin, { path: `/clients/${client.id}` });
       assert.equal(empty.status, 200);
       assert.match(empty.body, /No engagements yet\./);
-      const createEngagement = `<a class="action-secondary ui-link" href="/clients/${client.id}/engagements/new">Add engagement</a>`;
+      const createEngagement = `<a href="/clients/${client.id}/engagements/new" class="action-secondary ui-link">Add engagement</a>`;
       assert.ok(sectionOf(empty.body, "Engagements").includes(createEngagement));
       assert.match(sectionOf(empty.body, "Projects"), /No projects yet\./);
       assert.match(sectionOf(empty.body, "Projects"), /Add an engagement before adding projects\./);
@@ -1296,7 +1296,7 @@ describe("hierarchy pages", () => {
         const section = sectionOf(empty.body, title);
         assert.ok(section.includes("No "), title);
         assert.equal(
-          (section.match(/<a class="action-secondary(?: ui-link)?" href="\/new\//g) ?? []).length,
+          (section.match(/<a href="\/new\/[^"]*" class="action-secondary ui-link"/g) ?? []).length,
           1,
           `${title} offers one scoped Add action`,
         );
@@ -1330,7 +1330,7 @@ describe("hierarchy pages", () => {
       const filled = await send(server.origin, { path: `/clients/${client.id}` });
       assert.equal(filled.status, 200);
       const projects = sectionOf(filled.body, "Projects");
-      assert.match(projects, new RegExp(`href="/engagements/${engagement.id}/projects/new">Add project to Discovery</a>`));
+      assert.match(projects, new RegExp(`href="/engagements/${engagement.id}/projects/new" class="action-secondary ui-link">Add project to Discovery</a>`));
       assert.ok(!projects.includes(`/engagements//projects/new`));
       // One new-project form per visible engagement, labelled with its parent.
       assert.equal((projects.match(/href="\/engagements\/[^"]+\/projects\/new"/g) ?? []).length, 1);
@@ -1343,7 +1343,7 @@ describe("hierarchy pages", () => {
       // The next-step groups keep their client-restricted work-item chooser.
       const steps = sectionOf(filled.body, "Next steps");
       assert.equal(
-        (steps.match(new RegExp(`<a class="action-secondary(?: ui-link)?" href="/new/work-item\\?client=${client.id}"[^>]*>`, "g")) ?? [])
+        (steps.match(new RegExp(`<a href="/new/work-item\\?client=${client.id}" class="action-secondary ui-link"[^>]*>`, "g")) ?? [])
           .length,
         3,
       );
