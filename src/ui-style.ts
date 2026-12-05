@@ -100,9 +100,10 @@ export const UI_STYLE = [
   ".product-name{margin:0;font-family:var(--font-heading);font-size:var(--size-md);font-weight:var(--weight-bold);letter-spacing:var(--tracking-heading);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
   ".sidebar{display:none}",
   ".content{grid-area:content;min-width:0}",
+  // Both header disclosures are peer controls and share the one outlined
+  // surface treatment; neither is filled differently from the other.
   ".phone-menu,.new-menu{margin:var(--space-0);flex:0 0 auto;min-width:0}",
   ".phone-menu>summary,.new-menu>summary{display:block;font-weight:var(--weight-semibold);font-size:var(--size-base);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);min-width:44px;min-height:44px}",
-  ".phone-menu>summary{background:var(--surface-muted)}",
   ".phone-menu[open],.new-menu[open]{display:block;flex-basis:100%;min-width:0}",
   // The primary list is a list; the client shortcuts hold block anchors directly
   // in the named navigation, so the per-client markup the frame repeats in both
