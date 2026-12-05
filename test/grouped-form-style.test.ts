@@ -1519,7 +1519,8 @@ describe("grouped-form-style: structural links, action hovers and target minima"
       /12px `--radius-panel` corners and 16px padding/,
       /semibold `--muted` labels/,
       /tabular numerals/i,
-      /pill \(`--radius-pill`\)/,
+      /5px corners \(`--radius-badge`/,
+      /compatible alias/,
       /bounded `fieldset` with a visible `legend`/,
       /owns its hover treatment/,
     ]) {
@@ -1550,9 +1551,9 @@ describe("grouped-form-style: the served design resolves at both widths and them
         assert.equal(Number(h1.get("font-weight")), 700, `${theme} ${width}: the h1 is bold`);
         assert.equal(Number(h1.get("line-height")), 1.2, `${theme} ${width}: 1.2 leading`);
         assert.equal(h1.get("letter-spacing")?.replace(/^-(?=\.)/, "-0"), "-0.025em", `${theme} ${width}: -0.025em tracking`);
-        assert.match(h1.get("font-family") ?? "", /^'Trebuchet MS'/, `${theme} ${width}: the Trebuchet-first stack`);
+        assert.match(h1.get("font-family") ?? "", /^Inter/, `${theme} ${width}: the Inter-first stack`);
         const body = effectiveCss(pages.style, element("body"), options);
-        assert.equal(body.get("font-family"), "'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif");
+        assert.equal(body.get("font-family"), "Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif");
         assert.equal(px(body.get("font-size") ?? ""), 16, `${theme} ${width}: a 16 px base`);
         const label = effectiveCss(pages.style, element("label", { parent: element("div", { parent: element("form", { parent: shell() }) }) }), options);
         assert.equal(Number(label.get("font-weight")), 600, `${theme} ${width}: labels are semibold`);
