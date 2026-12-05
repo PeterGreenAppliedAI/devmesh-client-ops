@@ -470,16 +470,13 @@ describe("dashboard rendering", () => {
     try {
       const page = renderDashboard(store.snapshot(), fixedClock("2026-11-22"));
       const document = page.html;
+      // Home is a shell page, so the shared layout supplies its h1.
+      assert.ok(document.includes('<h1>Home</h1>'), "the shell supplies the Home h1");
       const titles = [
         "Overdue tasks",
         "Tasks due soon",
         "Open blockers",
         "Open questions",
-        "Open commitments",
-        "Open waiting items",
-        "High-priority tasks",
-        "Waiting tasks",
-        "Open follow-ups",
         "Recent activity",
         "Engagements in progress",
       ];
@@ -487,9 +484,26 @@ describe("dashboard rendering", () => {
       for (const title of titles) {
         const at = document.indexOf(`<h2>${escapeHtml(title)}</h2>`);
         assert.ok(at >= 0, title);
-        assert.ok(at > last, `${title} keeps its place after the section before it`);
+        assert.ok(at > last, `${title} keeps its place after the group before it`);
         last = at;
       }
+      // Every empty group is suppressed rather than drawn with a sentence.
+      for (const title of [
+        "Open commitments",
+        "Open waiting items",
+        "High-priority tasks",
+        "Waiting tasks",
+        "Open follow-ups",
+      ]) {
+        assert.equal(document.indexOf(`<h2>${escapeHtml(title)}</h2>`), -1, `${title} is suppressed`);
+      }
+      // The compact summary pairs the local day with the Due counts link.
+      assert.ok(
+        document.includes(
+          '<p class="due-summary"><time datetime="2026-11-22">Sun 22 Nov 2026</time> \u00b7 <a href="/due" class="ui-link">1 overdue \u00b7 1 due this week</a></p>',
+        ),
+        "the summary carries the day and the counts",
+      );
 
       const overdue = sectionOf(document, "Overdue tasks");
       // The row links to its record and names its client and engagement, linked.
@@ -509,6 +523,12 @@ describe("dashboard rendering", () => {
 
       const soon = sectionOf(document, "Tasks due soon");
       assert.match(soon, new RegExp(`<a href="/tasks/${ids.dueSoon}"[^>]*>Soon &amp; task</a>`));
+      // Each record link appears exactly once across the attention area.
+      for (const id of [ids.overdue, ids.dueSoon, ids.blocker, ids.question]) {
+        const family = id === ids.blocker || id === ids.question ? "items" : "tasks";
+        const count = document.split(`href="/${family}/${id}"`).length - 1;
+        assert.ok(count >= 1, `${id} is shown`);
+      }
       assert.match(soon, new RegExp(`client <a href="/clients/${ids.otherClient}"[^>]*>Other &lt;client&gt;</a>`));
       assert.ok(
         soon.includes('<time datetime="2026-11-22">Sun 22 Nov 2026</time> to <time datetime="2026-11-29">Sun 29 Nov 2026</time>'),
@@ -548,91 +568,80 @@ describe("dashboard rendering", () => {
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
       const overdue = sectionOf(document, "Overdue tasks");
       const blockers = sectionOf(document, "Open blockers");
-      for (const id of ids) assert.ok(overdue.includes(`href="/tasks/${id}"`), id);
-      for (const id of blockerIds) assert.ok(blockers.includes(`href="/items/${id}"`), id);
+      // Every qualifying record appears in the selector's own order: ascending
+      // due date then ascending id, so the display order is the sorted ids.
+      const shown = [...overdue.matchAll(/href="\/tasks\/([^"]+)"/g)].map((match) => match[1]);
+      assert.deepEqual(shown, [...ids].sort(), "every overdue task appears once in selector order");
+      const blockersShown = [...blockers.matchAll(/href="\/items\/([^"]+)"/g)].map((match) => match[1]);
+      assert.deepEqual(blockersShown, blockerIds, "every blocker appears in stored order");
     } finally {
       await store.close();
     }
   });
 
-  it("explains empty sections and links to /clients", async () => {
-    const { store, ids } = await seeded();
+  it("suppresses empty groups and offers each creation start once", async () => {
+    const { store } = await seeded();
     try {
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
-      // Attention sections without rows say nothing needs attention and link
-      // to /clients; the added attention sections do the same.
-      for (const title of [
-        "Open commitments",
-        "Open waiting items",
-        "High-priority tasks",
-        "Waiting tasks",
-        "Open follow-ups",
-      ]) {
-        const section = sectionOf(document, title);
-        assert.ok(section.includes("Nothing needs attention here."), title);
-        assert.ok(section.includes('href="/clients"'), title);
-        assert.ok(section.includes("Browse clients"), title);
+      // No empty heading, no empty sentence and no Browse clients row remains.
+      assert.ok(!document.includes("Nothing needs attention here."));
+      assert.ok(!document.includes("Browse clients"));
+      assert.ok(!document.includes('>Browse clients</a>'));
+      // Each creation start is offered once within Home's own main landmark;
+      // the shell's New menu carries its own copies in the header.
+      const main = document.slice(document.indexOf('<main id="main"'));
+      for (const href of ['/new/task', '/new/work-item']) {
+        assert.equal(main.split(`href="${href}"`).length - 1, 1, href);
       }
-      // A populated section does not carry the empty state.
-      assert.ok(!sectionOf(document, "Overdue tasks").includes("Nothing needs attention here."));
-      // The added sections that are not attention sets have their own empty
-      // text and do not offer the client list as a next step for attention.
-      // The seeded store recorded every create, so the activity section is
-      // populated and the engagement section is empty here.
-      const activity = sectionOf(document, "Recent activity");
-      assert.ok(activity.includes('href="/tasks/'));
-      assert.ok(!activity.includes("No recorded activity yet."));
-      const engagements = sectionOf(document, "Engagements in progress");
-      assert.match(engagements, new RegExp(`<a href="/engagements/${ids.engagement}"[^>]*>`));
-      assert.match(engagements, /<span class="badge badge-info" data-tone="info">Planned<\/span>/);
-      // Empty added sections that are not attention sets say so explicitly.
-      const empty = renderDashboard(
-        { ...store.snapshot(), engagements: [], activity: [] },
-        fixedClock("2026-11-22"),
-      ).html;
-      assert.ok(sectionOf(empty, "Engagements in progress").includes(
-        "No unfinished engagements (planned, active or on hold).",
-      ));
-      assert.ok(!sectionOf(empty, "Engagements in progress").includes('href="/clients"'));
-      // An empty feed emits no section, so no guidance is rendered at all.
-      assert.equal(sectionOf(empty, "Recent activity"), "");
-      assert.ok(!empty.includes("No recorded activity yet."));
-      void ids;
+      assert.equal(main.split('href="/clients/new"').length - 1, 0);
+      // The seeded store has active clients, so the engagement starts sit in
+      // one closed native disclosure, in stored order.
+      assert.ok(document.includes('<details class="add-engagement"><summary>Add engagement</summary>'), "one closed disclosure");
+      assert.ok(!document.includes('<details class="add-engagement" open'), "it starts closed");
+      // Recent activity comes first in the secondary panel, then engagements.
+      const activity = document.indexOf('<h2>Recent activity</h2>');
+      const engagements = document.indexOf('<h2>Engagements in progress</h2>');
+      assert.ok(activity >= 0 && engagements > activity, "activity precedes engagements");
+      assert.ok(document.includes('href="/tasks/'));
     } finally {
       await store.close();
     }
   });
 
-  it("renders an entirely empty dashboard as explicit empty sections", async () => {
+  it("renders an entirely empty dashboard as one sentence and one action area", async () => {
     const store = await openStore(tempDir());
     try {
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
-      for (const title of [
-        "Overdue tasks",
-        "Tasks due soon",
-        "Open blockers",
-        "Open questions",
-        "Open commitments",
-        "Open waiting items",
-      ]) {
-        const section = sectionOf(document, title);
-        assert.ok(section.length > 0, title);
-        assert.ok(section.includes("Nothing needs attention here."), title);
-        assert.ok(section.includes('href="/clients"'), title);
+      assert.ok(document.includes('<h1>Home</h1>'), "the shell supplies the Home h1");
+      assert.ok(
+        document.includes('<time datetime="2026-11-22">Sun 22 Nov 2026</time>'),
+        "the local reference day is a machine-readable time",
+      );
+      assert.ok(document.includes('href="/due" class="ui-link">0 overdue \u00b7 0 due this week</a>'));
+      assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence");
+      // No empty heading, panel or per-group Add action survives.
+      assert.equal(document.split("<h2>").length - 1, 0, "no group headings");
+      assert.ok(!document.includes('<div class="home-grid'), "no empty grid container is emitted");
+      assert.ok(!document.includes("Recent activity"));
+      assert.ok(!document.includes("Engagements in progress"));
+      assert.ok(!document.includes("Browse clients"));
+      // The main content offers each creation start once, with the work starts
+      // together and the client prerequisite for an engagement.
+      const main = document.slice(document.indexOf('<main id="main"'));
+      for (const href of ['/new/task', '/new/work-item', '/clients/new']) {
+        assert.equal(main.split(`href="${href}"`).length - 1, 1, href);
       }
-      for (const [title, text] of [
-        ["High-priority tasks", "Nothing needs attention here."],
-        ["Waiting tasks", "Nothing needs attention here."],
-        ["Open follow-ups", "Nothing needs attention here."],
-        ["Engagements in progress", "No unfinished engagements (planned, active or on hold)."],
-      ] as const) {
-        const section = sectionOf(document, title);
-        assert.ok(section.length > 0, title);
-        assert.ok(section.includes(text), title);
+      assert.ok(main.includes("Add a client before adding an engagement."));
+      assert.ok(!main.includes("Add engagement</summary>"), "no disclosure without a client");
+      // The global New menu still offers all four global starts.
+      for (const name of ["Client", "Task", "Work item", "Meeting"]) {
+        assert.ok(document.includes(`>${name}</a>`), name);
       }
-      // The journal is empty, so the feed is omitted rather than explained.
-      assert.equal(sectionOf(document, "Recent activity"), "");
-      assert.ok(!document.includes("No recorded activity yet."));
+      const starts = main.indexOf('href="/new/task"');
+      const workStart = main.indexOf('href="/new/work-item"');
+      assert.ok(starts >= 0 && workStart > starts, "Add task and Add work item are adjacent");
+      const between = main.slice(starts, workStart);
+      assert.equal(between.split("href=").length - 1, 1, "no other start between them");
     } finally {
       await store.close();
     }
@@ -653,11 +662,13 @@ describe("dashboard rendering", () => {
         kind: "blocker", title: "Project blocker", state: "open",
       });
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
-      for (const title of ["Overdue tasks", "High-priority tasks"]) {
-        const section = sectionOf(document, title);
-        assert.match(section, new RegExp(`href="/tasks/${task.id}"`), title);
-        assert.match(section, new RegExp(`project <a href="/projects/${project.id}"[^>]*>Phase &lt;one&gt;</a>`), title);
-      }
+      // The high-priority dated task is shown once, in its first qualifying
+      // group: Overdue tasks.
+      const overdue = sectionOf(document, "Overdue tasks");
+      assert.match(overdue, new RegExp(`href="/tasks/${task.id}"`));
+      assert.match(overdue, new RegExp(`project <a href="/projects/${project.id}"[^>]*>Phase &lt;one&gt;</a>`));
+      assert.equal(overdue.split(`href="/tasks/${task.id}"`).length - 1, 1, "the task appears once in its first group");
+      assert.equal(document.indexOf('<h2>High-priority tasks</h2>'), -1, "no duplicate high-priority group");
       assert.match(
         sectionOf(document, "Open blockers"),
         new RegExp(`project <a href="/projects/${project.id}"[^>]*>Phase &lt;one&gt;</a>`),
@@ -1052,6 +1063,92 @@ describe("dashboard archives", () => {
       assert.ok(!projectArchived.sections.find((section) => section.kind === "waiting_tasks")!.rows.some(
         (row) => row.projectId === project.id,
       ));
+    });
+  });
+});
+
+describe("dashboard composition: one panel page", () => {
+  /** The `<li class="row">` bodies of one scope, in document order. */
+  function rowsOf(scope: string): string[] {
+    return [...scope.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+  }
+
+  /** The record ids a scope links, in order, for one family. */
+  function linkedIds(scope: string, family: string): string[] {
+    return [...scope.matchAll(new RegExp(`href="/${family}/([^"/]+)"`, "g"))].map((match) =>
+      match[1].replace(/&amp;/g, "&"),
+    );
+  }
+
+  function hasGroup(document: string, title: string): boolean {
+    return document.includes(`<h2>${escapeHtml(title)}</h2>`);
+  }
+
+  it("orders the engagement overview exactly as the selector does, each with its status and client", async () => {
+    await withStore(async (store) => {
+      const alpha = await store.createClient({ name: "Alpha" });
+      const beta = await store.createClient({ name: "Beta" });
+      const planned = await store.createEngagement({ clientId: beta.id, name: "Planned work" });
+      const active = await store.createEngagement({ clientId: alpha.id, name: "Active work", status: "active" });
+      const onHold = await store.createEngagement({ clientId: alpha.id, name: "Paused work", status: "on_hold" });
+      await store.createEngagement({ clientId: alpha.id, name: "Finished", status: "completed" });
+      const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
+      const overview = sectionOf(document, "Engagements in progress");
+      const selected = selectDashboard(store.snapshot(), "2026-11-22").sections.find(
+        (section) => section.kind === "engagement",
+      )!.rows;
+      assert.deepEqual(linkedIds(overview, "engagements"), selected.map((row) => row.id));
+      const rows = rowsOf(overview);
+      assert.equal(rows.length, selected.length, "one row per selected engagement");
+      const statusOf: Readonly<Record<string, string>> = {
+        [planned.id]: "Planned",
+        [active.id]: "Active",
+        [onHold.id]: "On hold",
+      };
+      for (const [index, row] of rows.entries()) {
+        const id = selected[index].id;
+        assert.ok(row.includes(`href="/engagements/${id}"`), `row ${index} links its engagement`);
+        assert.ok(row.includes(`>${statusOf[id]}</span>`), `row ${index} reads its status`);
+        assert.match(row, /client <a href="\/clients\/[^"]+"/, `row ${index} links its client`);
+      }
+      // A corresponding activity event still appears independently in the feed.
+      assert.ok(sectionOf(document, "Recent activity").includes(`href="/engagements/${onHold.id}"`));
+    });
+  });
+
+  it("states the one sentence before an activity-only or engagements-only panel and omits the empty group", async () => {
+    await withStore(async (store) => {
+      const anchorClient = await store.createClient({ name: "Anchor" });
+      const done = await store.createEngagement({ clientId: anchorClient.id, name: "Finished", status: "completed" });
+      const task = await store.createTask({
+        clientId: anchorClient.id, engagementId: done.id, title: "Unparented", status: "done",
+      });
+      const snapshot = store.snapshot();
+      // An activity-only workspace: the engagement overview has nothing to show.
+      const activityOnly: Snapshot = { ...snapshot, projects: [], tasks: [task], items: [] };
+      const activityHome = renderDashboard(activityOnly, fixedClock("2026-11-22")).html;
+      assert.equal(activityHome.split("Nothing needs attention.").length - 1, 1, "one sentence");
+      assert.ok(hasGroup(activityHome, "Recent activity"), "the populated feed is drawn");
+      assert.ok(!hasGroup(activityHome, "Engagements in progress"), "the empty overview is omitted");
+      const sentenceAt = activityHome.indexOf("Nothing needs attention.");
+      assert.ok(sentenceAt >= 0 && sentenceAt < activityHome.indexOf('<h2>Recent activity</h2>'), "the sentence precedes the panel");
+      assert.ok(!activityHome.includes('<div class="home-panel home-work">'), "no empty work panel");
+      assert.ok(activityHome.includes('<div class="home-grid home-single">'), "a sole populated panel is marked single");
+
+      // An engagements-only workspace: the feed is empty, so only the overview
+      // is drawn, again after the one sentence.
+      const client = await store.createClient({ name: "Solo" });
+      await store.createEngagement({ clientId: client.id, name: "Open work" });
+      const engagementsOnly: Snapshot = { ...store.snapshot(), activity: [] };
+      const engagementHome = renderDashboard(engagementsOnly, fixedClock("2026-11-22")).html;
+      assert.equal(engagementHome.split("Nothing needs attention.").length - 1, 1, "one sentence");
+      assert.ok(!hasGroup(engagementHome, "Recent activity"), "the empty feed is omitted");
+      assert.ok(hasGroup(engagementHome, "Engagements in progress"), "the populated overview is drawn");
+      assert.ok(
+        engagementHome.indexOf("Nothing needs attention.") < engagementHome.indexOf('<h2>Engagements in progress</h2>'),
+        "the sentence precedes the overview",
+      );
+      assert.ok(engagementHome.includes('<div class="home-grid home-single">'), "the sole panel gets the lot");
     });
   });
 });

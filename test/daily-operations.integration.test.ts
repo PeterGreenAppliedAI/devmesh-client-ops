@@ -759,27 +759,37 @@ describe("F2 daily operations integration", () => {
       const home = await send(base, { path: "/" });
       assert.equal(home.status, 200);
       assert.match(String(home.headers["content-type"]), /^text\/html; charset=utf-8/);
+      // Home's compact summary pairs the fixed local day with the Due counts.
       assert.ok(
-      home.body.includes(
-        `Attention across the workspace as of <time datetime="${escapeHtml(TODAY)}">${escapeHtml(readableDate(TODAY))}</time>.`,
-      ),
-      "the fixed day is shown readably",
-    );
+        home.body.includes(
+          `<p class="due-summary"><time datetime="${escapeHtml(TODAY)}">${escapeHtml(readableDate(TODAY))}</time> \u00b7 <a href="/due" class="ui-link">`,
+        ),
+        "the fixed day is shown readably beside the Due counts",
+      );
       // The dashboard is a read-only page: it offers no form.
       assert.ok(!mainContentOf(home.body).includes("<form"));
-      // All eleven sections are present, in order.
-      const headings = [
+      // Every drawn group follows the selector's own order, and a group is
+      // drawn only when it holds a displayed row, so no empty heading and no
+      // empty-state sentence survives.
+      const selectorOrder = [
         "Overdue tasks", "Tasks due soon", "Open blockers", "Open questions",
         "Open commitments", "Open waiting items", "High-priority tasks",
         "Waiting tasks", "Open follow-ups", "Recent activity", "Engagements in progress",
       ];
-      let lastAt = -1;
-      for (const title of headings) {
-        const at = home.body.indexOf(`<h2>${escapeHtml(title)}</h2>`);
-        assert.ok(at >= 0, title);
-        assert.ok(at > lastAt, `${title} keeps its place`);
-        lastAt = at;
+      const drawn = [...home.body.matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => unescapeHtml(match[1]));
+      assert.ok(drawn.length > 0, "the populated groups are drawn");
+      let index = 0;
+      for (const title of drawn) {
+        const at = selectorOrder.indexOf(title, index);
+        assert.ok(at >= 0, `${title} follows the selector's order`);
+        index = at;
       }
+      for (const title of ["Overdue tasks", "Tasks due soon", "Open blockers", "Open questions"]) {
+        assert.ok(drawn.includes(title), `${title} is populated and drawn`);
+      }
+      assert.ok(!home.body.includes("Nothing needs attention here."));
+      assert.ok(!home.body.includes("Browse clients"));
+      assert.match(home.body, /<li class="row">/, "each drawn group holds its rows");
       // Overdue: the high task due yesterday is there, the done and undated
       // tasks are not, and the range runs from the earliest due date through
       // yesterday.
@@ -807,22 +817,30 @@ describe("F2 daily operations integration", () => {
       // still listed in recent activity, which links its current record.
       const attention = [
         "Overdue tasks", "Tasks due soon", "Open blockers", "Open questions",
-        "Open commitments", "Open waiting items", "High-priority tasks",
-        "Waiting tasks", "Open follow-ups", "Engagements in progress",
+        "Open commitments", "Open waiting items", "Open follow-ups",
+        "Engagements in progress",
       ].map((title) => sectionOf(home.body, title)).join("");
       assert.ok(!attention.includes(`href="/items/${ids.items[5]}"`));
       assert.ok(sectionOf(home.body, "Recent activity").includes(`href="/items/${ids.items[5]}"`));
-      // High-priority actionable tasks: the open and in-progress high tasks,
-      // ordered by due date then id, and never the done or waiting high tasks.
-      const high = sectionOf(home.body, "High-priority tasks");
-      assert.deepEqual([...idsLinked(high, "/tasks")].sort(), [ids.high, ids.highUnassigned, ids.tasks[4]].sort());
-      assert.ok(!high.includes(`href="/tasks/${ids.tasks[2]}"`), "a waiting task is not actionable");
-      assert.ok(!high.includes(`href="/tasks/${ids.done}"`), "a done task is not actionable");
-      assert.ok(!high.includes(`href="/tasks/${ids.tasks[5]}"`), "a normal-priority task is never high-priority");
-      assert.match(high, / High <time datetime="/, "priority is plain text beside the semantic date");
-      assert.doesNotMatch(high, /badge[^>]*>High</, "priority is never a status badge");
-      // Waiting tasks: the engagement-scoped waiting task.
-      assert.deepEqual(idsLinked(sectionOf(home.body, "Waiting tasks"), "/tasks"), [ids.tasks[2]]);
+      // Every qualifying task is shown once across the whole attention area:
+      // the display set is exactly the union of the selector's task groups, and
+      // each record appears in exactly one displayed row.
+      const main = mainContentOf(home.body);
+      const attentionArea = main.slice(0, main.indexOf("<h2>Recent activity</h2>"));
+      const displayedTasks = [...attentionArea.matchAll(/href="\/tasks\/([^"]+)"/g)].map((match) => match[1]);
+      assert.deepEqual(
+        [...new Set(displayedTasks)].sort(),
+        [ids.high, ids.highUnassigned, ids.tasks[2], ids.tasks[4], ids.tasks[5]].sort(),
+        "every qualifying task is shown",
+      );
+      assert.equal(displayedTasks.length, new Set(displayedTasks).size, "no task is shown twice");
+      assert.ok(!displayedTasks.includes(ids.done), "a done task is never due");
+      // The high task leads the overdue group with its plain priority text.
+      assert.match(overdue, /<\/span> High /, "priority is plain text after its status badge");
+      assert.doesNotMatch(overdue, /badge[^>]*>High</, "priority is never a status badge");
+      // The waiting task keeps its waiting badge in its own display row.
+      assert.match(attentionArea, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
+
       // Unfinished engagements: active and planned, ordered by client name,
       // engagement name then id: Contoso before Northwind.
       const engagementsSection = sectionOf(home.body, "Engagements in progress");
@@ -860,7 +878,7 @@ describe("F2 daily operations integration", () => {
       // record row links its own detail page, its client, engagement and, when
       // it has one, its project; the engagement rows link the engagement and
       // its client.
-      for (const title of ["Overdue tasks", "Tasks due soon", "High-priority tasks", "Waiting tasks"]) {
+      for (const title of ["Overdue tasks", "Tasks due soon", "High-priority tasks"]) {
         const section = sectionOf(home.body, title);
         for (const taskId of idsLinked(section, "/tasks")) {
           assert.ok(ids.tasks.includes(taskId), `${taskId} is a fixture task`);
@@ -1090,19 +1108,22 @@ describe("F2 daily operations integration", () => {
       const previous = beforeMove.tasks.find((task) => task.id === ids.high)!;
       assert.deepEqual({ ...movedTask, status: previous.status }, previous);
 
-      // The dashboard reflects the movement: the task left the high-priority
-      // (actionable) section and joined the waiting task section, while a
-      // waiting task with a past date still qualifies for the date sections.
+      // The dashboard reflects the movement: the task is now a waiting task, so
+      // it leaves the high-priority set; because a waiting task with a past date
+      // also qualifies for the date sections it leads the Overdue tasks group
+      // and is shown exactly once there rather than repeated.
       const afterWaitingHome = await readPage(base, app.store, "/");
-      assert.ok(!sectionOf(afterWaitingHome.body, "High-priority tasks").includes(`href="/tasks/${ids.high}"`));
-      assert.ok(sectionOf(afterWaitingHome.body, "Overdue tasks").includes(`href="/tasks/${ids.high}"`));
-      assert.ok(
-        sectionOf(afterWaitingHome.body, "Overdue tasks").includes(
-          `${dayTime(day(-1))} to ${dayTime(day(-1))}`,
-        ),
+      const afterAttention = mainContentOf(afterWaitingHome.body);
+      const afterArea = afterAttention.slice(0, afterAttention.indexOf("<h2>Recent activity</h2>"));
+      assert.equal(
+        afterArea.split(`href="/tasks/${ids.high}"`).length - 1,
+        1,
+        "the moved task is shown exactly once",
       );
-      const waitingSection = sectionOf(afterWaitingHome.body, "Waiting tasks");
-      assert.deepEqual(idsLinked(waitingSection, "/tasks"), [ids.high, ids.tasks[2]]);
+      const movedOverdue = sectionOf(afterWaitingHome.body, "Overdue tasks");
+      assert.match(movedOverdue, new RegExp(`href="/tasks/${ids.high}"`));
+      assert.match(movedOverdue, /<\/span> High /, "the moved task keeps its plain priority text");
+      assert.doesNotMatch(movedOverdue, /badge[^>]*>High</, "priority is never a status badge");
       // Recent activity now shows the movement as its newest action, linking
       // the task's current record.
       const activityAfter = sectionOf(afterWaitingHome.body, "Recent activity");
@@ -1169,16 +1190,19 @@ describe("F2 daily operations integration", () => {
       );
       assert.equal(afterDone.tasks.find((task) => task.id === ids.high)!.status, "done");
       // The dashboard no longer lists a dated done task anywhere, and the
-      // completed high task has left the high-priority section too.
+      // completed high task has left the high-priority group too.
       const afterDoneHome = await readPage(base, app.store, "/");
-      assert.ok(!sectionOf(afterDoneHome.body, "Waiting tasks").includes(`href="/tasks/${ids.high}"`));
-      assert.ok(!sectionOf(afterDoneHome.body, "Overdue tasks").includes(`href="/tasks/${ids.high}"`));
-      assert.ok(!sectionOf(afterDoneHome.body, "Tasks due soon").includes(`href="/tasks/${ids.high}"`));
-      assert.ok(!sectionOf(afterDoneHome.body, "High-priority tasks").includes(`href="/tasks/${ids.high}"`), "a done task is not high-priority actionable");
+      const afterDoneAttention = mainContentOf(afterDoneHome.body);
+      assert.ok(
+        !afterDoneAttention.slice(0, afterDoneAttention.indexOf("<h2>Recent activity</h2>")).includes(`href="/tasks/${ids.high}"`),
+        "a done task is shown nowhere in the attention area",
+      );
+      // The high-priority group keeps only the undated open high task: the
+      // other open high task already leads its own due-soon row.
       assert.deepEqual(
-        [...idsLinked(sectionOf(afterDoneHome.body, "High-priority tasks"), "/tasks")].sort(),
-        [ids.highUnassigned, ids.tasks[4]].sort(),
-        "the high-priority section keeps only the open high tasks",
+        idsLinked(sectionOf(afterDoneHome.body, "High-priority tasks"), "/tasks"),
+        [ids.highUnassigned],
+        "each high task is shown once, in the first group it qualifies for",
       );
       // Its current record page shows the done status and stays reachable.
       const donePage = await readPage(base, app.store, `/tasks/${ids.high}`);
@@ -1212,7 +1236,11 @@ describe("F2 daily operations integration", () => {
         const restartedHome = await readPage(base, app.store, "/");
         assert.equal(restartedHome.status, 200);
         assert.ok(restartedHome.body.includes(escapeHtml(readableDate(TODAY))));
-        assert.ok(!sectionOf(restartedHome.body, "Waiting tasks").includes(`href="/tasks/${ids.high}"`));
+        const restartedAttention = mainContentOf(restartedHome.body);
+        assert.ok(
+          !restartedAttention.slice(0, restartedAttention.indexOf("<h2>Recent activity</h2>")).includes(`href="/tasks/${ids.high}"`),
+          "the restarted dashboard hides the done task from the attention area",
+        );
         assert.ok(sectionOf(restartedHome.body, "Recent activity").includes(`href="/tasks/${ids.high}"`));
         // The temporary workspace holds its store document.
         assert.ok(existsSyncCompat(dir, "workspace.json"));

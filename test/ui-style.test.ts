@@ -1123,3 +1123,45 @@ describe("ui-style: the full-width frame", () => {
     assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
   });
 });
+
+// ---------------------------------------------------------------------------
+// Home's own panel layout
+// ---------------------------------------------------------------------------
+
+describe("ui-style: Home's panel layout is scoped to Home", () => {
+  /** The default (phone-first) declarations of one class, outside any query. */
+  function defaultRule(selector: string): string {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = new RegExp(`(?:^|\\})(?:@media[^{]*\\{)?${escaped}\\{([^}]*)\\}`, "u").exec(UI_STYLE);
+    assert.notEqual(match, null, `${selector} is declared`);
+    return match![1];
+  }
+
+  it("uses one minmax(0,1fr) track with 16 px gaps below the breakpoint", () => {
+    const grid = defaultRule(".home-grid");
+    assert.match(grid, /display:grid/);
+    assert.match(grid, /grid-template-columns:minmax\(0,1fr\)/);
+    assert.match(grid, /gap:var\(--space-4\)/);
+    assert.ok(UI_STYLE.includes("--space-4:1rem"), "the 16 px step is the shared token");
+    assert.match(defaultRule(".home-grid>*"), /min-width:0/);
+    assert.match(defaultRule(".home-panel"), /min-width:0/);
+    assert.match(defaultRule(".home-panel"), /overflow-wrap:anywhere/);
+    // Rows, names and controls keep their own wrapping.
+    assert.match(defaultRule(".row"), /flex-wrap:wrap/);
+    assert.match(defaultRule(".home-actions"), /flex-wrap:wrap/);
+    assert.match(defaultRule(".home-actions .add-engagement>summary"), /overflow-wrap:anywhere/);
+  });
+
+  it("gives both panels 2fr/1fr with a 24 px gap at the desktop breakpoint, and a sole panel the lot", () => {
+    const desktop = UI_STYLE.slice(UI_STYLE.indexOf("@media (min-width:901px){.home-grid"));
+    assert.ok(desktop.length > 0, "the Home desktop block follows the shell's 901 px breakpoint");
+    const block = desktop.slice(0, desktop.indexOf("}", desktop.indexOf(".home-single{")) + 1);
+    assert.match(block, /grid-template-columns:minmax\(0,2fr\) minmax\(0,1fr\)/);
+    assert.match(block, /gap:var\(--space-6\)/);
+    assert.ok(UI_STYLE.includes("--space-6:1.5rem"), "the 24 px step is the shared token");
+    assert.match(block, /\.home-grid\.home-single\{grid-template-columns:minmax\(0,1fr\)\}/);
+    // The Home rules are scoped by class, never by a bare element or the shell.
+    assert.ok(!UI_STYLE.includes("main>div{display:grid"), "no unscoped layout rule");
+    assert.ok(!UI_STYLE.includes(".grid{grid-template-columns:minmax(0,2fr)"), "the shared .grid is untouched");
+  });
+});
