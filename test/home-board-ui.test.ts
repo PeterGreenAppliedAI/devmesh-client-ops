@@ -17,6 +17,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { cardsOf, faceOf, optionsOf } from "./fixtures/board-card.ts";
 import { parseForm, unescapeHtml } from "./fixtures/transcript-http.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
@@ -176,20 +177,16 @@ function headingsOf(document: string): string[] {
   return [...document.matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => unescapeHtml(match[1]));
 }
 
-/** One board column, from its heading to the close of its section. */
+/** One board lane, from its counted heading to the close of its section. */
 function columnOf(document: string, heading: string): string {
-  const at = document.indexOf(`<h2>${escapeHtml(heading)}</h2>`);
-  assert.ok(at >= 0, `the board shows the ${heading} column`);
-  const start = document.lastIndexOf("<section class=\"board-column", at);
-  assert.ok(start >= 0, "the heading sits inside its column");
+  const at = document.search(new RegExp(`<h2>${escapeHtml(heading)} \\d+<\\/h2>`));
+  assert.ok(at >= 0, `the board shows the ${heading} lane`);
+  const start = document.lastIndexOf('<section class="board-column', at);
+  assert.ok(start >= 0, "the heading sits inside its lane");
   const end = document.indexOf("</section>", at);
   return document.slice(start, end < 0 ? undefined : end);
 }
 
-/** The `<li class="row board-card">` rows of one column, in document order. */
-function cardsOf(column: string): string[] {
-  return [...column.matchAll(/<li class="row board-card">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
-}
 
 /** The title element id each card carries and the form that names it. */
 function titleIdsOf(cards: readonly string[]): string[] {
@@ -705,9 +702,11 @@ describe("kanban cards: the same task facts in compact column rows", () => {
         const boardAt = board.body.indexOf('<div class="board"');
         assert.ok(boardAt >= 0, `${path} renders the board grid`);
         assert.deepEqual(
-          [...board.body.slice(boardAt).matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => unescapeHtml(match[1])),
+          [...board.body.slice(boardAt).matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) =>
+            unescapeHtml(match[1]).replace(/ \d+$/, ""),
+          ),
           ["Open", "In progress", "Waiting", "Done"],
-          `${path} keeps the four columns in order`,
+          `${path} keeps the four counted lanes in order`,
         );
         const inProgress = columnOf(board.body, "In progress");
         const cards = cardsOf(inProgress).filter((card) => card.includes(`href="/tasks/${seeded.reviewId}"`));
@@ -715,18 +714,22 @@ describe("kanban cards: the same task facts in compact column rows", () => {
         assert.equal(cardsOf(columnOf(board.body, "Open")).filter((card) => card.includes(`/tasks/${seeded.reviewId}`)).length, 0);
         assert.equal(cardsOf(columnOf(board.body, "Done")).filter((card) => card.includes(`/tasks/${seeded.reviewId}`)).length, 0);
         const card = cards[0];
-        assert.ok(card.includes(escapeHtml("Review <A>")), "the title is escaped");
-        assert.match(card, /<dt>Status<\/dt><dd><span class="badge badge-info" data-tone="info">In progress<\/span><\/dd>/);
-        assert.match(card, /<dt>Priority<\/dt><dd>High<\/dd>/);
-        assert.match(card, /<dt>Owner<\/dt><dd>on_hold &amp; Co<\/dd>/);
+        // The closed face carries the decisions only: the escaped title, the
+        // plain priority, the stored owner and the readable dated `time` with
+        // its attention badge. Status is the lane heading, never repeated.
+        const face = faceOf(card);
+        assert.ok(face.includes(escapeHtml("Review <A>")), "the title is escaped");
         assert.match(
-          card,
-          /<dt>Due date<\/dt><dd><time datetime="2028-02-29">Tue 29 Feb 2028<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/dd>/,
+          face,
+          /<p class="card-facts"><span class="card-priority">High<\/span><span class="card-owner">on_hold &amp; Co<\/span><span class="card-date"><time datetime="2028-02-29">Tue 29 Feb 2028<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/span><\/p>/,
         );
-        // The ancestry is the same set of links as on Home.
-        assert.match(card, new RegExp(`<dt>Client</dt><dd><a href="/clients/${seeded.clientId}"[^>]*>Northwind &amp; Sons</a></dd>`));
-        assert.match(card, new RegExp(`<dt>Engagement</dt><dd><a href="/engagements/${seeded.engagementId}"[^>]*>Retainer</a></dd>`));
-        assert.match(card, new RegExp(`<dt>Project</dt><dd><a href="/projects/${seeded.projectId}"[^>]*>Rollout</a></dd>`));
+        assert.doesNotMatch(face, /<dl|<dt>|<dd>|<select|<form|badge-info/);
+        // The ancestry is the same set of links as on Home, inside Task options.
+        const options = optionsOf(card);
+        assert.match(options, /<details class="card-options"><summary>Task options<\/summary>/);
+        assert.match(options, new RegExp(`<dt>Client<\/dt><dd><a href="/clients/${seeded.clientId}"[^>]*>Northwind &amp; Sons<\/a><\/dd>`));
+        assert.match(options, new RegExp(`<dt>Engagement<\/dt><dd><a href="/engagements/${seeded.engagementId}"[^>]*>Retainer<\/a><\/dd>`));
+        assert.match(options, new RegExp(`<dt>Project<\/dt><dd><a href="/projects/${seeded.projectId}"[^>]*>Rollout<\/a><\/dd>`));
       }
     } finally {
       await server.close();
@@ -744,31 +747,28 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       assert.ok(text.includes("In progress"), "in progress is actionable");
       assert.ok(text.includes("Waiting"), "waiting is its own state");
       assert.ok(text.includes("Done"), "done is completed");
-      // The actionable/completed wording follows its heading only where it says
-      // something the heading does not: Waiting repeats its heading, so no
-      // context paragraph is emitted there.
-      assert.ok(columnOf(text, "Open").includes('<p class="column-context">Actionable</p>'));
-      assert.ok(columnOf(text, "In progress").includes('<p class="column-context">Actionable</p>'));
-      assert.ok(columnOf(text, "Done").includes('<p class="column-context">Completed</p>'));
-      assert.ok(!columnOf(text, "Waiting").includes('class="column-context"'), "a repeated label is not repeated");
-      // A populated column is one ul.rows of compact li.row.board-card rows,
-      // and the old per-task panel list is gone.
-      assert.ok(columnOf(text, "Done").includes('<ul class="rows"><li class="row board-card">'), "a populated column is list rows");
-      assert.ok(!text.includes('class="card-list"'), "no column keeps the panel list");
-      // An empty column keeps its own sentence; a populated one does not.
-      assert.ok(columnOf(text, "Open").includes("No actionable tasks."));
-      assert.equal(cardsOf(columnOf(text, "Open")).length, 0, "the open column is empty");
-      assert.equal(cardsOf(columnOf(text, "Done")).length, 1, "the done column holds its task");
+      // Each lane is one counted heading; a populated lane adds its list of
+      // compact li.row.board-card rows and nothing else.
+      assert.match(text, /<h2>Open 0<\/h2><\/section>/);
+      assert.match(text, /<h2>Done 1<\/h2><ul class="rows"><li class="row board-card">/);
+      assert.ok(!text.includes('class="card-list"'), "no lane keeps the panel list");
+      // No lane repeats a subtitle or an empty-state sentence.
+      assert.doesNotMatch(text, /column-context|empty-state|No actionable tasks|No completed tasks|No waiting tasks/);
+      assert.equal(cardsOf(columnOf(text, "Open")).length, 0, "the open lane is empty");
+      assert.equal(cardsOf(columnOf(text, "Done")).length, 1, "the done lane holds its task");
       // The scope's own membership: a client board holds the client's work.
       const clientBoard = await send(server.origin, { path: `/clients/${seeded.clientId}/kanban` });
       assert.equal(clientBoard.status, 200);
       assert.equal(cardsOf(columnOf(clientBoard.body, "Waiting")).length, 1);
       const projectBoard = await send(server.origin, { path: `/projects/${seeded.projectId}/kanban` });
       assert.equal(cardsOf(columnOf(projectBoard.body, "Waiting")).length, 1);
-      // A blank owner and an absent project keep their explicit placeholders.
-      const dueSoon = cardsOf(columnOf(text, "In progress"))[0];
-      assert.match(dueSoon, /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
-      assert.match(dueSoon, /<dt>Project<\/dt><dd><em>\(no project\)<\/em><\/dd>/);
+      // A blank owner and an absent project are omitted from the face and named
+      // as unset inside Task options.
+      const dueSoonCard = cardsOf(columnOf(text, "In progress"))[0];
+      assert.doesNotMatch(faceOf(dueSoonCard), /card-owner/);
+      const dueSoonOptions = optionsOf(dueSoonCard);
+      assert.match(dueSoonOptions, /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
+      assert.match(dueSoonOptions, /<dt>Project<\/dt><dd><em>\(no project\)<\/em><\/dd>/);
     } finally {
       await server.close();
     }
@@ -806,13 +806,13 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       await seedBoard(server.store);
       const document = (await send(server.origin, { path: "/kanban" })).body;
       const waiting = cardsOf(columnOf(document, "Waiting"))[0];
-      // Both the warning Waiting status badge and the danger Overdue badge.
-      assert.match(waiting, /<dt>Status<\/dt><dd><span class="badge badge-warning" data-tone="warning">Waiting<\/span><\/dd>/);
+      // The lane says Waiting in words; the face keeps only the task's own
+      // attention badge, which stays danger even inside the waiting lane.
       assert.match(waiting, /<span class="badge badge-danger" data-tone="danger">Overdue<\/span>/);
+      assert.doesNotMatch(faceOf(waiting), /badge-warning/, "status is the lane heading, not a face badge");
       const soon = cardsOf(columnOf(document, "In progress"))[0];
       assert.match(soon, /<span class="badge badge-warning" data-tone="warning">Due soon<\/span>/);
       const done = cardsOf(columnOf(document, "Done"))[0];
-      assert.match(done, /<dt>Status<\/dt><dd><span class="badge badge-success" data-tone="success">Done<\/span><\/dd>/);
       assert.ok(done.includes('<time datetime="2028-02-29">Tue 29 Feb 2028</time>'));
       assert.doesNotMatch(done, /data-tone="(danger|warning)"/, "a done task earns no attention badge");
       // No column-wide badge rule can recolour them.
@@ -826,7 +826,7 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       assert.match(document, /@media \(max-width:1000px\)\{\.board\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}\}/);
       assert.match(document, /@media \(max-width:560px\)\{\.board\{grid-template-columns:minmax\(0,1fr\)\}\}/);
       assert.match(document, /\.move-form button\{[^}]*width:100%/);
-      assert.match(document, /\.board-card \.card-fields dd\{[^}]*min-width:0/);
+      assert.match(document, /\.board-card \.card-options-fields dd\{[^}]*min-width:0/);
     } finally {
       await server.close();
     }
@@ -860,7 +860,7 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       for (const id of ids) assert.doesNotMatch(id, /\s/, "an id never carries whitespace");
       for (const card of openCards) {
         const titleId = /<p class="card-title" id="([^"]+)">/.exec(card)![1];
-        const form = moveFormOf(card);
+        const form = moveFormOf(optionsOf(card));
         assert.ok(form.text.includes(`aria-labelledby="${titleId}"`), "the form names its own title");
         assert.ok(card.includes(`<p class="card-title" id="${titleId}"><a href="/tasks/`), "the title element exists once");
         const selectId = /<select id="([^"]+)" name="status">/.exec(form.text)?.[1];
@@ -889,7 +889,7 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       }
       // The project board's form posts to its own task and carries that scope.
       const projectCards = cardsOf(columnOf(document, "Waiting"));
-      const projectForm = moveFormOf(projectCards[0]);
+      const projectForm = moveFormOf(optionsOf(projectCards[0]));
       assert.equal(projectForm.controls.get("scopeKind"), "project");
       assert.equal(projectForm.controls.get("scopeId"), seeded.projectId);
       assert.match(projectForm.action, /^\/tasks\/[^/]+\/move$/);
@@ -912,7 +912,7 @@ describe("kanban moves: the emitted form moves, refuses and corrects", () => {
       const seeded = await seedBoard(server.store);
       const board = await send(server.origin, { path: `/projects/${seeded.projectId}/kanban` });
       const card = cardsOf(columnOf(board.body, "Waiting"))[0];
-      const form = moveFormOf(card);
+      const form = moveFormOf(optionsOf(card));
       assert.equal(form.controls.get("status"), "waiting");
       form.controls.set("status", "done");
       const reply = await send(server.origin, { method: "POST", path: form.action, form: Object.fromEntries(form.controls) });
@@ -938,7 +938,7 @@ describe("kanban moves: the emitted form moves, refuses and corrects", () => {
       const seeded = await seedBoard(server.store);
       const board = await send(server.origin, { path: "/kanban" });
       const card = cardsOf(columnOf(board.body, "Waiting"))[0];
-      const form = moveFormOf(card);
+      const form = moveFormOf(optionsOf(card));
       const before = JSON.stringify(server.store.snapshot());
       form.controls.set("status", "paused");
       const reply = await send(server.origin, { method: "POST", path: form.action, form: Object.fromEntries(form.controls) });

@@ -1235,15 +1235,19 @@ describe("grouped-form-style: structural links, action hovers and target minima"
           parent: element("li", { parent: element("ul", { parent: shell() }) }),
         });
         assert.equal(decorationOf(pages.style, proseItem, options), "underline", `${theme} ${width}: a prose list link stays underlined`);
-        // A board states its Home/All work pair as plain anchors in a paragraph
-        // directly in `main`, and both of them are navigation.
-        const boardNav = element("p", { parent: shell() });
-        for (const href of ["/", "/kanban"]) {
-          const one = element("a", { classes: ["ui-link"], attrs: { href }, states: ["link"], parent: boardNav });
+        // A board's scope picker holds its navigation as grouped plain anchors
+        // in lists, and every one of them is structural navigation.
+        const boardNav = element("ul", { parent: element("nav", { classes: ["scope-nav"], parent: element("details", { classes: ["board-scope"], parent: shell() }) }) });
+        for (const href of ["/kanban", "/clients/A/kanban"]) {
+          const one = element("a", { classes: ["ui-link"], attrs: { href }, states: ["link"], parent: element("li", { parent: boardNav }) });
           assert.equal(decorationOf(pages.style, one, options), "none", `${theme} ${width}: a board navigation link has no resting underline`);
           assert.equal(decorationOf(pages.style, inState(one, ["link", "hover"]), options), "underline", `${theme} ${width}: a board navigation link underlines on hover`);
         }
-        assert.match(pages.kanban, /<p><a href="\/" class="ui-link">Home<\/a> · <a href="\/kanban" class="ui-link">All work<\/a><\/p>/, "the served board states its Home and All work pair in a paragraph in main");
+        assert.match(
+          pages.kanban,
+          /<details class="board-scope"><summary>Scope: All work<\/summary><nav class="scope-nav" aria-label="Board scopes"><h3>All work<\/h3><ul><li><a href="\/kanban" aria-current="page" class="ui-link">All work<\/a><\/li><\/ul>/,
+          "the served board states its scopes in one named navigation inside the closed picker in main",
+        );
         // A record link stated inside a sentence in a paragraph is prose, not
         // navigation: naming the two board destinations keeps it underlined.
         const sentenceLink = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: element("p", { parent: shell() }) });

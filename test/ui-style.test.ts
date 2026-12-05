@@ -853,7 +853,7 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     assert.doesNotMatch(BOARD_STYLE, /\.column-(open|in_progress|waiting|done) \.badge\{/, "no column-wide badge rule");
     // Long names wrap and grid children shrink.
     assert.match(BOARD_STYLE, /\.board-column\{[^}]*overflow-wrap:anywhere/);
-    assert.match(BOARD_STYLE, /\.board-card \.card-fields dd\{[^}]*min-width:0/);
+    assert.match(BOARD_STYLE, /\.board-card \.card-options-fields dd\{[^}]*min-width:0/);
     assert.match(UI_STYLE, /\.row>\*\{min-width:0;overflow-wrap:anywhere\}/);
     assert.match(UI_STYLE, /\.grid>\*\{min-width:0\}/);
     assert.match(UI_STYLE, /\.table-scroll\{[^}]*overflow-x:auto/);
@@ -1020,7 +1020,7 @@ describe("ui-style: reflow at the specified widths", () => {
     assert.match(UI_STYLE, /p,dd\.prose,li\.prose,dd:is\(\.prose\)\{max-width:var\(--prose-measure\)\}/);
     assert.match(UI_STYLE, /table\{width:100%/);
     assert.match(UI_STYLE, /\.grid\{display:grid/);
-    assert.match(BOARD_STYLE, /\.board-card (p|dd)/);
+    assert.match(BOARD_STYLE, /\.board-card \.card-title/);
     assert.match(BOARD_STYLE, /\.board-card p,\.board-card dd,\.board-card dt\{max-width:none\}/);
     assert.match(UI_STYLE, /main\.bare\{max-width:none/);
   });

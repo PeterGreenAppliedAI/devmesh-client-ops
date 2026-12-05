@@ -19,6 +19,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { onlyCardOf, faceOf, optionsOf } from "./fixtures/board-card.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import {
@@ -195,13 +196,15 @@ function parseForm(document: string): ParsedForm {
   return { action: unescapeHtml(action[1]), controls };
 }
 
-/** The markup of one board column, from its heading to the column's end. */
+/** The markup of one board lane, from its counted heading to the lane's end. */
 function columnOf(body: string, heading: string): string {
-  const start = body.indexOf(`<h2>${escapeHtml(heading)}</h2>`);
-  if (start < 0) return "";
-  const end = body.indexOf("</section>", start);
-  return body.slice(start, end < 0 ? undefined : end);
+  const at = body.search(new RegExp(`<h2>${escapeHtml(heading)} \\d+</h2>`));
+  if (at < 0) return "";
+  const start = body.lastIndexOf('<section class="board-column', at);
+  const end = body.indexOf("</section>", at);
+  return body.slice(start < 0 ? at : start, end < 0 ? undefined : end);
 }
+
 
 /** The task ids linked from inside one board column body. */
 function columnTaskIds(column: string): string[] {
@@ -269,25 +272,26 @@ describe("board paths", () => {
     assert.doesNotMatch(BOARD_STYLE, /display:none/);
   });
 
-  it("renders the four columns, labels and explicit empties for an empty workspace", () => {
+  it("renders the four counted lanes and one closed picker for an empty workspace", () => {
     const page = renderBoard(
       { clients: [], engagements: [], projects: [], tasks: [], items: [], meetings: [] },
       { kind: "all" },
     );
-    // Each column shows its text label plus its class, so status is readable
-    // without relying on colour alone.
-    for (const [heading, className, empty] of [
-      ["Open", "column-open", "No actionable tasks."],
-      ["In progress", "column-in_progress", "No actionable tasks."],
-      ["Waiting", "column-waiting", "No waiting tasks."],
-      ["Done", "column-done", "No completed tasks."],
+    // Each lane names its own status in words and its count, and nothing else.
+    for (const [heading, className] of [
+      ["Open 0", "column-open"],
+      ["In progress 0", "column-in_progress"],
+      ["Waiting 0", "column-waiting"],
+      ["Done 0", "column-done"],
     ] as const) {
       assert.ok(page.html.includes(`<h2>${heading}</h2>`), heading);
       assert.ok(page.html.includes(`class="board-column ${className}"`), className);
-      const column = columnOf(page.html, heading);
-      assert.match(column, new RegExp(escapeHtml(empty)));
     }
-    // The scope navigation is present even with no records.
+    // An empty lane is its header alone: no empty sentence, no creation action.
+    assert.doesNotMatch(page.html, /empty-state|column-context|No actionable tasks/);
+    // The picker is closed and names the board's own scope, with the grouped
+    // navigation inside it.
+    assert.match(page.html, /<details class="board-scope"><summary>Scope: All work<\/summary>/);
     assert.match(page.html, /aria-label="Board scopes"/);
     assert.match(page.html, /<a href="\/kanban" aria-current="page" class="ui-link">All work<\/a>/);
   });
@@ -334,38 +338,46 @@ describe("board pages over HTTP", () => {
       assert.match(reply.body, /@media \(max-width:560px\)\{\.board\{grid-template-columns:minmax\(0,1fr\)\}\}/);
       assert.ok(!reply.body.includes("<script"));
 
-      // Each task is in exactly one column, linked from its title.
+      // Each task is in exactly one counted lane, linked from its title.
       assert.deepEqual(columnTaskIds(columnOf(reply.body, "Open")), [open.id]);
       assert.deepEqual(columnTaskIds(columnOf(reply.body, "In progress")), [inProgress.id]);
       assert.deepEqual(columnTaskIds(columnOf(reply.body, "Waiting")), [waiting.id]);
       assert.deepEqual(columnTaskIds(columnOf(reply.body, "Done")), [done.id]);
+      // The shell supplies one Kanban page heading.
+      assert.ok(reply.body.includes("<h1>Kanban</h1>"));
 
-      // The open card shows title, status, priority, owner, due date and the
-      // actual client, engagement and no project, all escaped.
+      // The open card's face shows the title, the plain priority, the owner and
+      // the readable date with its attention badge, all escaped. Status is the
+      // lane heading, so the face repeats none of it.
       const openColumn = columnOf(reply.body, "Open");
-      assert.ok(openColumn.includes(escapeHtml("Open <task>")));
-      assert.ok(!openColumn.includes("<task>"));
-      assert.match(openColumn, /<dt>Status<\/dt><dd><span class="badge badge-info" data-tone="info">Open<\/span><\/dd>/);
-      assert.match(openColumn, /<dt>Priority<\/dt><dd>High<\/dd>/);
-      assert.match(openColumn, /<dt>Owner<\/dt><dd>Ada<\/dd>/);
-      assert.match(
-        openColumn,
-        /<dt>Due date<\/dt><dd><time datetime="2026-06-30">Tue 30 Jun 2026<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/dd>/,
-      );
-      assert.match(openColumn, new RegExp(`<dt>Client</dt><dd><a href="/clients/${h.client.id}" class="ui-link">Acme &lt;client&gt;</a></dd>`));
-      assert.match(openColumn, new RegExp(`<dt>Engagement</dt><dd><a href="/engagements/${h.engagement.id}" class="ui-link">Delivery</a></dd>`));
-      assert.match(openColumn, /<dt>Project<\/dt><dd><em>\(no project\)<\/em><\/dd>/);
-      // The waiting task shows an explicit blank owner.
-      assert.match(columnOf(reply.body, "Waiting"), /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
-      // The project task names its actual project.
-      assert.match(columnOf(reply.body, "Done"), new RegExp(`href="/projects/${h.project.id}" class="ui-link">Project &lt;one&gt;</a>`));
+      const face = faceOf(onlyCardOf(openColumn));
+      assert.ok(face.includes(escapeHtml("Open <task>")));
+      assert.ok(!face.includes("<task>"));
+      assert.match(face, /<p class="card-facts"><span class="card-priority">High<\/span><span class="card-owner">Ada<\/span><span class="card-date"><time datetime="2026-06-30">Tue 30 Jun 2026<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/span><\/p>/);
+      assert.doesNotMatch(face, /<dl|<dt>|<select|<form|badge-info/, "the closed face carries no table, status badge, select or form");
+      // The ancestry and the form sit in the one closed Task options disclosure.
+      const options = optionsOf(onlyCardOf(openColumn));
+      assert.match(options, /<details class="card-options"><summary>Task options<\/summary>/);
+      assert.match(options, new RegExp(`<dt>Client</dt><dd><a href="/clients/${h.client.id}" class="ui-link">Acme &lt;client&gt;</a></dd>`));
+      assert.match(options, new RegExp(`<dt>Engagement</dt><dd><a href="/engagements/${h.engagement.id}" class="ui-link">Delivery</a></dd>`));
+      assert.match(options, /<dt>Project<\/dt><dd><em>\(no project\)<\/em><\/dd>/);
+      assert.match(options, /<dt>Owner<\/dt><dd>Ada<\/dd>/);
+      assert.match(options, /<dt>Due date<\/dt><dd><time datetime="2026-06-30">Tue 30 Jun 2026<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/dd>/);
+      assert.doesNotMatch(face, /Draft/);
+      // The waiting task's closed face omits the owner entirely and its options
+      // identify the owner as unset.
+      const waitingFace = faceOf(onlyCardOf(columnOf(reply.body, "Waiting")));
+      assert.doesNotMatch(waitingFace, /card-owner/);
+      assert.match(optionsOf(onlyCardOf(columnOf(reply.body, "Waiting"))), /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
+      // The project task names its actual project inside its options.
+      assert.match(optionsOf(onlyCardOf(columnOf(reply.body, "Done"))), new RegExp(`href="/projects/${h.project.id}" class="ui-link">Project &lt;one&gt;</a>`));
 
       // The move forms post to each task's own endpoint with the validated scope
-      // and current identity as assertions.
+      // and current identity as assertions, and one card discloses one form.
       const moveForm =
-        /<form class="move-form" method="post" aria-labelledby="[^"]+" action="\/tasks\/[^"]+\/move">([\s\S]*?)<button/.exec(openColumn);
+        /<form class="move-form" method="post" aria-labelledby="[^"]+" action="\/tasks\/[^"]+\/move">([\s\S]*?)<button/.exec(options);
       assert.ok(moveForm !== null);
-      const form = parseForm(openColumn);
+      const form = parseForm(options);
       assert.equal(form.action, `/tasks/${open.id}/move`);
       assert.equal(form.controls.get("status"), "open");
       assert.equal(form.controls.get("scopeKind"), "all");
@@ -376,23 +388,100 @@ describe("board pages over HTTP", () => {
       assert.equal(form.controls.get("projectId"), "");
       // The button is a native submit control with a text label, and the
       // status select offers every board status with the card's own selected.
-      assert.match(openColumn, /<button type="submit">Move<\/button>/);
+      assert.match(options, /<button type="submit">Move<\/button>/);
       assert.match(
-        openColumn,
+        options,
         /<select id="field-status-[^"]+" name="status"><option value="open" selected>Open<\/option>/,
       );
       for (const value of ["in_progress", "waiting", "done"]) {
-        assert.match(openColumn, new RegExp(`<option value="${value}">`), value);
+        assert.match(options, new RegExp(`<option value="${value}">`), value);
       }
 
-      // The scope navigation offers all → client → engagement → project.
+      // The scope picker offers all → client → engagement → project inside main.
+      assert.match(reply.body, /<details class="board-scope"><summary>Scope: All work<\/summary><nav class="scope-nav" aria-label="Board scopes">/);
       assert.match(reply.body, /<a href="\/clients\/[^"]+\/kanban" class="ui-link">Acme &lt;client&gt;<\/a>/);
       assert.match(reply.body, /<a href="\/engagements\/[^"]+\/kanban" class="ui-link">Delivery<\/a>/);
       assert.match(reply.body, new RegExp(`<a href="/projects/${h.project.id}/kanban" class="ui-link">Project &lt;one&gt; \\(Delivery\\)</a>`));
       assert.match(reply.body, /<a href="\/clients\/[^"]+\/kanban" class="ui-link">Other<\/a>/);
+      // The board toolbar holds one picker and one scope-wide Add task.
+      assert.match(reply.body, /<div class="board-toolbar"><details class="board-scope">[\s\S]*?<\/details><p><a href="\/new\/task" class="action-secondary ui-link">Add task<\/a><\/p><\/div>\n<div class="board"/);
     } finally {
       await server.close();
       restore();
+    }
+  });
+
+  it("offers one closed picker whose grouped navigation names every real scope once", async () => {
+    const server = await running();
+    try {
+      const h = await hierarchy(server.store);
+      // Same-named records stay distinct, and one archived sibling must not be
+      // offered as a choice.
+      const twinA = await server.store.createEngagement({ clientId: h.client.id, name: "Same name" });
+      const twinB = await server.store.createEngagement({ clientId: h.otherClient.id, name: "Same name" });
+      await server.store.setArchived("engagement", h.sibling.id, true);
+      const body = (await send(server.origin, { path: "/kanban" })).body;
+      const main = body.slice(body.indexOf('<main id="main">'));
+      // Exactly one closed picker in main, and no choice list on initial display.
+      assert.equal((main.match(/<details class="board-scope">/g) ?? []).length, 1);
+      assert.doesNotMatch(main, /<details class="board-scope" open/);
+      assert.match(main, /<summary>Scope: All work<\/summary><nav class="scope-nav" aria-label="Board scopes">/);
+      // One named navigation, grouped by kind in order, records in stored order.
+      assert.equal((main.match(/aria-label="Board scopes"/g) ?? []).length, 1);
+      assert.deepEqual(
+        [...main.matchAll(/<h3>([^<]+)<\/h3>/g)].map((match) => unescapeHtml(match[1])),
+        ["All work", "Clients", "Engagements", "Projects"],
+      );
+      const hrefs = [...main.matchAll(/<a href="([^"]+)"[^>]*class="ui-link">/g)].map((match) => unescapeHtml(match[1]));
+      assert.deepEqual(hrefs, [
+        "/kanban",
+        `/clients/${h.client.id}/kanban`,
+        `/clients/${h.otherClient.id}/kanban`,
+        `/engagements/${h.engagement.id}/kanban`,
+        `/engagements/${twinA.id}/kanban`,
+        `/engagements/${twinB.id}/kanban`,
+        `/projects/${h.project.id}/kanban`,
+        `/projects/${h.secondProject.id}/kanban`,
+      ]);
+      // The archived sibling is not offered; the names are escaped and the
+      // project labels carry their engagement.
+      assert.ok(!hrefs.includes(`/engagements/${h.sibling.id}/kanban`), "the archived choice is absent");
+      assert.match(main, /class="ui-link">Acme &lt;client&gt;<\/a>/);
+      assert.match(main, new RegExp(`class="ui-link">Project &lt;one&gt; \\(Delivery\\)<\/a>`));
+      // Only the matching offered choice is current.
+      assert.equal((main.match(/aria-current="page"/g) ?? []).length, 1);
+      assert.match(main, /<a href="\/kanban" aria-current="page" class="ui-link">All work<\/a>/);
+      // The toolbar precedes the four counted lanes.
+      assert.match(main, /<div class="board-toolbar">[\s\S]*?<\/div>\s*<div class="board" role="group" aria-label="Kanban board">/);
+      const grid = main.slice(main.indexOf('<div class="board" role="group"'));
+      assert.deepEqual(
+        [...grid.matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => unescapeHtml(match[1])),
+        ["Open 0", "In progress 0", "Waiting 0", "Done 0"],
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("encodes a raw scope id once in the picker and every Add destination", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Odd <name>" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "E" });
+      const project = await server.store.createProject({ engagementId: engagement.id, name: "P" });
+      // A record whose id needs encoding in a path segment.
+      const odd = await server.store.createEngagement({ clientId: client.id, name: "Odd & co" });
+      assert.ok(odd.id !== "");
+      const body = (await send(server.origin, { path: `/engagements/${encodeURIComponent(odd.id)}/kanban` })).body;
+      assert.ok(body.includes("<h1>Kanban</h1>"));
+      assert.ok(body.includes("<summary>Scope: Engagement \u00b7 Odd &amp; co</summary>"));
+      assert.match(
+        body,
+        new RegExp(`<p><a href="/engagements/${encodeURIComponent(odd.id)}/tasks/new" class="action-secondary ui-link">Add task</a></p>`),
+      );
+      void project;
+    } finally {
+      await server.close();
     }
   });
 
@@ -416,7 +505,14 @@ describe("board pages over HTTP", () => {
       assert.ok(clientHref !== undefined);
       const clientBoard = await send(server.origin, { path: clientHref });
       assert.equal(clientBoard.status, 200);
-      assert.ok(clientBoard.body.includes("<h1>Acme &lt;client&gt; board</h1>"));
+      // The shell's one heading is Kanban; the picker names the board's scope.
+      assert.ok(clientBoard.body.includes("<h1>Kanban</h1>"));
+      assert.ok(clientBoard.body.includes("<summary>Scope: Client \u00b7 Acme &lt;client&gt;</summary>"));
+      // The single Add task destination is the client's own creation form.
+      assert.match(
+        clientBoard.body,
+        new RegExp(`<p><a href="/new/task\\?client=${h.client.id}" class="action-secondary ui-link">Add task</a></p>`),
+      );
       // A client board includes all its engagements' work.
       assert.deepEqual(
         columnTaskIds(clientBoard.body).sort(),
@@ -427,7 +523,12 @@ describe("board pages over HTTP", () => {
       assert.ok(engagementHref !== undefined);
       const engagementBoard = await send(server.origin, { path: engagementHref });
       assert.equal(engagementBoard.status, 200);
-      assert.ok(engagementBoard.body.includes("<h1>Delivery board</h1>"));
+      assert.ok(engagementBoard.body.includes("<h1>Kanban</h1>"));
+      assert.ok(engagementBoard.body.includes("<summary>Scope: Engagement \u00b7 Delivery</summary>"));
+      assert.match(
+        engagementBoard.body,
+        new RegExp(`<p><a href="/engagements/${h.engagement.id}/tasks/new" class="action-secondary ui-link">Add task</a></p>`),
+      );
       // An engagement board includes engagement-only and project work, but no
       // sibling engagement's work.
       assert.deepEqual(
@@ -440,7 +541,12 @@ describe("board pages over HTTP", () => {
       assert.ok(projectHref !== undefined);
       const projectBoard = await send(server.origin, { path: projectHref });
       assert.equal(projectBoard.status, 200);
-      assert.ok(projectBoard.body.includes("<h1>Project &lt;one&gt; board</h1>"));
+      assert.ok(projectBoard.body.includes("<h1>Kanban</h1>"));
+      assert.ok(projectBoard.body.includes("<summary>Scope: Project \u00b7 Project &lt;one&gt;</summary>"));
+      assert.match(
+        projectBoard.body,
+        new RegExp(`<p><a href="/projects/${h.project.id}/tasks/new" class="action-secondary ui-link">Add task</a></p>`),
+      );
       // A project board includes only the project's own tasks.
       assert.deepEqual(columnTaskIds(projectBoard.body), [projectTask.id]);
       assert.ok(!projectBoard.body.includes("Engagement-only task"));
@@ -470,7 +576,7 @@ describe("board pages over HTTP", () => {
         status: "open",
       });
       const board = await send(server.origin, { path: "/kanban" });
-      const form = parseForm(columnOf(board.body, "Open"));
+      const form = parseForm(optionsOf(onlyCardOf(columnOf(board.body, "Open"))));
       // The rendered control is a native select on the card's own status.
       assert.equal(form.controls.get("status"), "open");
       // Submit it unchanged: a movement to the status the card already holds
@@ -518,7 +624,7 @@ describe("board pages over HTTP", () => {
         status: "open",
       });
       const board = await send(server.origin, { path: "/kanban" });
-      const form = parseForm(columnOf(board.body, "Open"));
+      const form = parseForm(optionsOf(onlyCardOf(columnOf(board.body, "Open"))));
       // The rendered form shows the card's own status; the movement submits a
       // different one through the status select a browser would submit.
       assert.equal(form.controls.get("status"), "open");
@@ -556,7 +662,7 @@ describe("board pages over HTTP", () => {
         title: "Project task",
       });
       const board = await send(server.origin, { path: `/projects/${h.project.id}/kanban` });
-      const form = parseForm(columnOf(board.body, "Open"));
+      const form = parseForm(optionsOf(onlyCardOf(columnOf(board.body, "Open"))));
       assert.equal(form.controls.get("scopeKind"), "project");
       assert.equal(form.controls.get("scopeId"), h.project.id);
       assert.equal(form.controls.get("status"), "open");
@@ -736,7 +842,7 @@ describe("board movement refusals", () => {
       });
       // The rendered card form carries assertions; dropping some or all keeps
       // them optional in the submission, as the interface says they are.
-      const rendered = parseForm(columnOf((await send(server.origin, { path: "/kanban" })).body, "Open"));
+      const rendered = parseForm(optionsOf(onlyCardOf(columnOf((await send(server.origin, { path: "/kanban" })).body, "Open"))));
       const submissions: Record<string, string>[] = [
         { status: "paused", scopeKind: "all", scopeId: "" },
         { status: "paused", scopeKind: "all", scopeId: "", id: task.id },

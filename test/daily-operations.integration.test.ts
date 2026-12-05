@@ -245,8 +245,13 @@ function mainContentOf(body: string): string {
 }
 
 /** A section of a page: its heading tag to its section's closing tag. */
+/**
+ * A section of a page: its heading tag to its section's closing tag. A board
+ * lane's heading carries its count after the group name, so either shape is
+ * recognized.
+ */
 function sectionOf(body: string, title: string): string {
-  const start = body.indexOf(`<h2>${escapeHtml(title)}</h2>`);
+  const start = body.search(new RegExp(`<h2>${escapeHtml(title)}( \\d+)?<\\/h2>`));
   if (start < 0) return "";
   const end = body.indexOf("</section>", start);
   return body.slice(start, end < 0 ? undefined : end);
@@ -944,13 +949,19 @@ describe("F2 daily operations integration", () => {
         const board = await send(base, { path });
         assert.equal(board.status, 200, path);
         assert.ok(board.body.includes('aria-current="page"'), `${path} marks itself current`);
-        // The scope navigation offers every scope plus all work, and the page
-        // links back to all work and home.
+        // The one closed picker holds the grouped navigation offering every
+        // scope plus all work, and the toolbar precedes the counted lanes.
         const scopeNav = mainContentOf(board.body);
         for (const href of Object.keys(expectedTasks)) {
           assert.ok(scopeNav.includes(`href="${href}"`), `${path} links ${href}`);
         }
-        assert.ok(scopeNav.includes('href="/"'), "the board links home");
+        assert.match(scopeNav, /<details class="board-scope"><summary>Scope: /, `${path} opens with its closed picker`);
+        assert.doesNotMatch(scopeNav, /<section class="board-scopes"/, `${path} keeps no expanded Scopes section`);
+        assert.match(
+          scopeNav,
+          /<div class="board-toolbar">[\s\S]*?<\/div>\s*<div class="board" role="group" aria-label="Kanban board">/,
+          `${path} puts its toolbar immediately before the board`,
+        );
         return board.body;
       };
       // The navigation is driven by the hrefs the all-work board renders, not

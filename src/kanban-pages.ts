@@ -4,10 +4,15 @@
  *
  * A board is server-rendered HTML built from the store's own read-only
  * selector (`selectKanban`), so it shows exactly the visible tasks of one
- * scope in the four fixed columns open, in_progress, waiting and done. Every
- * card links to its task detail page (title, status, priority, owner, due date
- * and the actual client, engagement and optional project), and each column
- * offers a native, keyboard-operable form that moves a card to its own status.
+ * scope in the four fixed counted lanes open, in_progress, waiting and done.
+ * The page carries one closed `Scope: …` picker naming the board's own scope
+ * and offering every real board link, grouped by kind, and the one scope-wide
+ * `Add task` action sits beside it in the toolbar that precedes the lanes.
+ * Every card links to its task detail page and keeps the decision facts on its
+ * face (title, plain priority, nonempty owner and, when dated, the readable
+ * date with its attention badge); the actual client, engagement and optional
+ * project links, the missing facts and the native movement form sit inside the
+ * card's one closed `Task options` disclosure.
  *
  * Movement is a small, no-script form post: the URL names the task and the
  * submission carries `status`, `scopeKind` and `scopeId` plus the optional
@@ -55,8 +60,9 @@ import { MissingRecordError, ValidationError, type Task, type TaskIdentityExpect
 import type { Client, Engagement, Project, Snapshot, Store } from "./store.ts";
 import { archiveNotice } from "./archive-pages.ts";
 import { createStartHref } from "./create-start-pages.ts";
+import { layoutContextFor } from "./layout.ts";
 import { localCalendarToday, taskDate } from "./dashboard.ts";
-import { enumLabel, statusBadge } from "./ui-values.ts";
+import { enumLabel } from "./ui-values.ts";
 import { link, titleLink } from "./work-pages.ts";
 
 /** The result of rendering one board page, or a fixed redirect after a move. */
@@ -139,24 +145,36 @@ export function routeForKanbanPattern(
 // Rendering helpers
 // ---------------------------------------------------------------------------
 
-/** The visible text label of each board group: actionable, waiting or completed. */
-const GROUP_LABELS: Readonly<Record<KanbanGroupKind, string>> = Object.freeze({
-  open: "Actionable",
-  in_progress: "Actionable",
-  waiting: "Waiting",
-  done: "Completed",
+/** The scope's own heading word, per narrowed kind. */
+const SCOPE_WORDS: Readonly<Record<"client" | "engagement" | "project", string>> = Object.freeze({
+  client: "Client",
+  engagement: "Engagement",
+  project: "Project",
 });
 
 /**
- * The context sentence a column adds beneath its heading, or an empty string
- * when the group label repeats the heading and so adds no information. The
- * heading already reads `enumLabel(group.kind)`; only `Actionable` and
- * `Completed` say something the heading does not.
+ * The closed picker's own summary: the whole workspace, or the scope kind and
+ * the stored record's name. It is plain text, escaped by its renderer.
  */
-function columnContext(group: KanbanGroupKind): string {
-  const label = GROUP_LABELS[group];
-  if (label === enumLabel(group)) return "";
-  return `<p class="column-context">${escapeHtml(label)}</p>`;
+function scopeSummary(snapshot: Snapshot, board: KanbanBoard): string {
+  const scope = board.scope;
+  if (scope.kind === "all") return "Scope: All work";
+  const name =
+    scope.kind === "client"
+      ? findScopeName<Client>(snapshot.clients, scope.id, "client")
+      : scope.kind === "engagement"
+        ? findScopeName<Engagement>(snapshot.engagements, scope.id, "engagement")
+        : findScopeName<Project>(snapshot.projects, scope.id, "project");
+  return `Scope: ${SCOPE_WORDS[scope.kind]} \u00b7 ${name}`;
+}
+
+/**
+ * The board's one scope picker: a native `details`, closed on arrival, whose
+ * summary names the board's own scope and whose body is the grouped navigation
+ * of every real board link.
+ */
+function scopePicker(snapshot: Snapshot, board: KanbanBoard): string {
+  return `<details class="board-scope"><summary>${escapeHtml(scopeSummary(snapshot, board))}</summary>${scopeNavigation(snapshot, board)}</details>`;
 }
 
 /**
@@ -225,20 +243,6 @@ function scopeNavigation(snapshot: Snapshot, board: KanbanBoard): string {
   return `<nav class="scope-nav" aria-label="Board scopes">${groups.join("\n")}</nav>`;
 }
 
-/** The title of a board: the whole workspace, or the scope record's own name. */
-function boardTitle(snapshot: Snapshot, board: KanbanBoard): string {
-  switch (board.scope.kind) {
-    case "all":
-      return "Kanban";
-    case "client":
-      return `${findScopeName(snapshot.clients, board.scope.id, "client")} board`;
-    case "engagement":
-      return `${findScopeName(snapshot.engagements, board.scope.id, "engagement")} board`;
-    case "project":
-      return `${findScopeName(snapshot.projects, board.scope.id, "project")} board`;
-  }
-}
-
 /** The stored record the board scope names; a missing record cannot happen. */
 function findScopeName<T extends { readonly id: string; readonly name: string }>(
   records: readonly T[],
@@ -251,11 +255,12 @@ function findScopeName<T extends { readonly id: string; readonly name: string }>
 }
 
 /**
- * One linked card: the task title links to its detail page, then its status
- * badge, plain priority wording, literal owner, semantic date with its attention
- * badge and its actual client, engagement and optional project are shown as
- * escaped text links to those records, and its own move form follows inside the
- * same card.
+ * One linked card. The face carries only the decisions: the task title linking
+ * to its detail page, plain priority wording, the stored owner when there is
+ * one and, for a dated task, the readable date with its attention badge (the
+ * column heading already states the status). Everything historical or
+ * corrective — the actual client, engagement and project links, the missing
+ * facts and the native move form — sits in one `Task options` disclosure.
  */
 function card(
   task: Task,
@@ -278,22 +283,39 @@ function card(
     project === undefined
       ? "<em>(no project)</em>"
       : uiLink(`/projects/${encodeURIComponent(project.id)}`, project.name);
+  const owner = task.owner === "" ? "" : `<span class="card-owner">${escapeHtml(task.owner)}</span>`;
+  const dated = task.dueDate !== undefined && task.dueDate !== "";
+  const date = dated ? `<span class="card-date">${taskDate(task, today)}</span>` : "";
+  const facts = [
+    `<span class="card-priority">${escapeHtml(enumLabel(task.priority))}</span>`,
+    owner,
+    date,
+  ].filter((fact) => fact !== "").join("");
+  // The face is its own element so a reader never has to infer where it ends
+  // from the position of the disclosure that follows it: the markup names both
+  // regions, and every board that renders a card renders them here.
   return [
     `<li class="row board-card">`,
+    `<div class="card-face">`,
     `<p class="card-title" id="${escapeHtml(titleId)}">${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,
-    `<dl class="card-fields">`,
-    `<dt>Status</dt><dd>${statusBadge(task.status)}</dd>`,
-    `<dt>Priority</dt><dd>${escapeHtml(enumLabel(task.priority))}</dd>`,
-    `<dt>Owner</dt><dd>${fieldValue(task.owner)}</dd>`,
-    `<dt>Due date</dt><dd>${taskDate(task, today)}</dd>`,
+    `<p class="card-facts">${facts}</p>`,
+    `</div>`,
+    `<details class="card-options"><summary>${TASK_OPTIONS}</summary>`,
+    `<dl class="card-options-fields">`,
     `<dt>Client</dt><dd>${clientLink}</dd>`,
     `<dt>Engagement</dt><dd>${engagementLink}</dd>`,
     `<dt>Project</dt><dd>${projectLink}</dd>`,
+    `<dt>Owner</dt><dd>${fieldValue(task.owner)}</dd>`,
+    `<dt>Due date</dt><dd>${taskDate(task, today)}</dd>`,
     `</dl>`,
     move,
+    `</details>`,
     `</li>`,
   ].join("");
 }
+
+/** The one disclosure summary every card carries. */
+const TASK_OPTIONS = "Task options";
 
 /** The scope's own record, resolved from the board's validated scope. */
 function scopeRecord(snapshot: Snapshot, board: KanbanBoard): Client | Engagement | Project | undefined {
@@ -372,7 +394,11 @@ function boardCreation(snapshot: Snapshot, board: KanbanBoard): string {
   return secondaryAction(href, "Add task", true);
 }
 
-/** The markup of one board column: its heading, its creation action, empty state and cards. */
+/**
+ * The markup of one lane: its counted heading and, when it holds work, its
+ * cards. An empty lane is its header alone — no creation control, no empty
+ * sentence — so a board with nothing due reads as four counts.
+ */
 function column(
   group: KanbanGroup,
   board: KanbanBoard,
@@ -382,13 +408,10 @@ function column(
     readonly projects: ReadonlyMap<string, Project>;
   },
   today: string,
-  creation: string,
 ): string {
-  // The heading names the column's own status; the actionable/completed reading
-  // of that status accompanies it only where it adds information to the heading.
-  const heading = `<h2>${escapeHtml(enumLabel(group.kind))}</h2>${columnContext(group.kind)}`;
+  const heading = `<h2>${escapeHtml(enumLabel(group.kind))} ${group.tasks.length}</h2>`;
   if (group.tasks.length === 0) {
-    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${creation}<p class="empty-state">No ${escapeHtml(GROUP_LABELS[group.kind].toLowerCase())} tasks.</p></section>`;
+    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}</section>`;
   }
   const cards = group.tasks
     .map((task, index) => {
@@ -404,7 +427,7 @@ function column(
       );
     })
     .join("");
-  return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}${creation}<ul class="rows">${cards}</ul></section>`;
+  return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}<ul class="rows">${cards}</ul></section>`;
 }
 
 /** The archive route family of each record scope kind. */
@@ -432,16 +455,19 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
   const notice = boardNotice(snapshot, board);
   const creation = boardCreation(snapshot, board);
   const columns = board.groups
-    .map((group) => column(group, board, { clients, engagements, projects }, today, creation))
+    .map((group) => column(group, board, { clients, engagements, projects }, today))
     .join("\n");
   const body = [
-    `<p>${titleLink("/", "Home")} \u00b7 ${titleLink("/kanban", "All work")}</p>`,
-    notice,
-    `<section class="board-scopes"><h2>Scopes</h2>${scopeNavigation(snapshot, board)}</section>`,
     `<style>${BOARD_STYLE}</style>`,
+    notice,
+    `<div class="board-toolbar">${scopePicker(snapshot, board)}${creation}</div>`,
     `<div class="board" role="group" aria-label="Kanban board">${columns}</div>`,
-  ].join("\n");
-  return renderPage(boardTitle(snapshot, board), body);
+  ]
+    .filter((part) => part !== "")
+    .join("\n");
+  // The shell supplies the single page heading; the board's own scope name is
+  // the closed picker's summary rather than a second heading.
+  return renderPage("Kanban", body, layoutContextFor(boardPath(scope), snapshot));
 }
 
 /**
@@ -459,18 +485,37 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
  * than one filled primary action.
  */
 export const BOARD_STYLE = [
+  ".board-toolbar{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-4);margin:var(--space-0) var(--space-0) var(--space-4)}",
+  ".board-toolbar>*{min-width:0;max-width:100%;overflow-wrap:anywhere}",
+  ".board-toolbar p{margin:var(--space-0);display:flex;flex-wrap:wrap;align-items:center}",
+  // Both disclosures on a board — the scope picker and each card's options —
+  // are the same outlined control: a block summary carrying one authored
+  // caret, so neither shows the browser's own disclosure triangle.
+  ".board-scope>summary,.board-card .card-options>summary{display:block;cursor:pointer;font-weight:var(--weight-semibold);font-size:var(--size-sm);line-height:var(--line-height);padding:var(--space-2) var(--space-3);min-width:24px;min-height:24px;border:1px solid var(--control-border);border-radius:var(--radius-control);color:var(--text);overflow-wrap:anywhere}",
+  ".board-scope>summary::after,.board-card .card-options>summary::after{content:'\\25BE';margin-left:var(--space-2);color:var(--muted)}",
+  ".board-scope[open]>summary::after,.board-card .card-options[open]>summary::after{content:'\\25B4'}",
+  ".board-scope>summary{background:var(--surface)}",
+  ".board-scope[open]>summary{margin-bottom:var(--space-2)}",
   ".board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-4);align-items:start}",
-  ".board-column{min-width:0;border:1px solid var(--border);border-radius:6px;padding:var(--space-2);background:var(--surface-muted);overflow-wrap:anywhere}",
+  ".board-column{min-width:0;border:1px solid var(--divider);border-radius:var(--radius-control);padding:var(--space-3);background:var(--surface-muted);overflow-wrap:anywhere}",
   ".board-column h2{font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-1) var(--space-0) var(--space-1)}",
-  ".board-column .column-context{font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--text);margin:var(--space-0) var(--space-0) var(--space-2)}",
-  ".board-card{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;padding:var(--space-1) var(--space-0);overflow-wrap:anywhere}",
+  ".board-card{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;margin:var(--space-2) var(--space-0);padding:var(--space-3);border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--surface);overflow-wrap:anywhere}",
   ".board-card p,.board-card dd,.board-card dt{max-width:none}",
-  ".board-card .card-title{font-weight:var(--weight-semibold);margin:var(--space-0)}",
-  ".board-card .card-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2);margin:var(--space-1) var(--space-0) var(--space-0)}",
-  ".board-card .card-fields dt{font-weight:var(--weight-semibold);color:var(--muted)}",
-  ".board-card .card-fields dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
-  ".move-form{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-1)}",
+  ".board-card .card-face{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;overflow-wrap:anywhere}",
+  ".board-card .card-title{font-weight:var(--weight-bold);margin:var(--space-0)}",
+  ".board-card .card-facts{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);margin:var(--space-0);font-size:var(--size-sm);color:var(--text)}",
+  ".board-card .card-facts>*{color:var(--text)}",
+  ".board-card .card-facts .card-priority{font-weight:var(--weight-semibold)}",
+  ".board-card .card-facts .card-date{color:var(--text);white-space:normal}",
+  ".board-card .card-facts .card-date time{color:var(--text)}",
+  ".board-card .card-options{min-width:0;overflow-wrap:anywhere}",
+  ".board-card .card-options>summary{display:inline-block;background:var(--surface-muted);padding:var(--space-1) var(--space-3)}",
+  ".board-card .card-options-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2);margin:var(--space-2) var(--space-0) var(--space-0)}",
+  ".board-card .card-options-fields dt{font-weight:var(--weight-semibold);color:var(--muted)}",
+  ".board-card .card-options-fields dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".move-form{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-2);max-width:100%}",
   ".move-form label{margin-top:var(--space-0)}",
+  ".move-form select{max-width:100%;min-width:0}",
   ".move-form button{margin-top:var(--space-0);width:100%;min-height:44px}",
   ".column-open{border-top:var(--space-1) solid var(--info-line)}",
   ".column-in_progress{border-top:var(--space-1) solid var(--info-line)}",
