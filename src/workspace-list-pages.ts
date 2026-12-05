@@ -114,8 +114,9 @@ function sortableHeader(label: string, sort: SortLink, active: SortLink, hook = 
 
 /**
  * A plain, escaped column heading: one the family cannot order by. A `hook`
- * names the column for the phone layout, where the Tasks table visually hides
- * the Status and Owner headings but keeps them in the accessibility tree.
+ * names the column for the phone layout, where the Tasks table's own phone
+ * query, not this markup, visually hides the Status and Owner headings while
+ * keeping them in the accessibility tree.
  */
 function plainHeader(label: string, hook = ""): string {
   const cls = hook === "" ? "" : ` class="${hook}"`;
@@ -247,7 +248,7 @@ function tableBody(
   // attributes that survive the CSS display overrides; the other two families
   // keep their untouched native table markup.
   const header = phone
-    ? '<th scope="col" role="columnheader" class="col col-status visually-hidden">Status</th>'
+    ? '<th scope="col" role="columnheader" class="col col-status">Status</th>'
     : plainHeader("Status");
   const roleOf = (name: string): string => (phone ? ` role="${name}"` : "");
   const clientNames = new Map<string, string>();
@@ -268,7 +269,7 @@ function tableBody(
     `<thead${roleOf("rowgroup")}><tr${roleOf("row")}>`,
     headerFor("Title", linkFor("title"), phone ? "col col-title" : ""),
     header,
-    phone ? '<th scope="col" role="columnheader" class="col col-owner visually-hidden">Owner</th>' : plainHeader("Owner"),
+    phone ? '<th scope="col" role="columnheader" class="col col-owner">Owner</th>' : plainHeader("Owner"),
     headerFor(spec.dateHeading, linkFor("date"), phone ? "col col-due" : ""),
     headerFor("Client", linkFor("client"), phone ? "col col-client" : ""),
     "</tr></thead>",

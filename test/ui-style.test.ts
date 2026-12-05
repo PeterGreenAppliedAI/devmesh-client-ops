@@ -967,7 +967,10 @@ describe("ui-style: reflow at the specified widths", () => {
       ),
       "the phone query narrows the shell gutters to 12 px, the h1 to 28 px and the Tasks table minimum to zero",
     );
-    assert.ok(phoneBlock.includes(".tasks-table>thead>tr>th.visually-hidden"), "the phone sort strip hides the Status and Owner headings");
+    assert.ok(
+      phoneBlock.includes(".tasks-table>thead>tr>th.col-status,.tasks-table>thead>tr>th.col-owner{position:absolute"),
+      "the phone sort strip hides the Status and Owner headings by their column hooks",
+    );
     assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
   });
 
@@ -1200,14 +1203,26 @@ describe("ui-style: the Tasks phone row reflow", () => {
       assert.match(main, /<td role="cell" class="cell cell-owner"><span class="phone-label" aria-hidden="true">Owner<\/span>/);
       assert.match(main, /<td role="cell" class="cell cell-due"><span class="phone-label" aria-hidden="true">Due date<\/span>/);
       assert.match(main, /<td role="cell" class="cell cell-client"><span class="phone-label" aria-hidden="true">Client<\/span>/);
-      assert.match(main, /<th scope="col" role="columnheader" class="col col-status visually-hidden">Status<\/th>/);
-      assert.equal(main.match(/ class="col col-owner visually-hidden"/g)?.length, 1, "the Owner header is marked once");
+      assert.match(main, /<th scope="col" role="columnheader" class="col col-status">Status<\/th>/);
+      assert.match(main, /<th scope="col" role="columnheader" class="col col-owner">Owner<\/th>/);
+      // At desktop width neither header is hidden: the markup carries no hiding
+      // hook of its own and the sheet's hiding rule lives only inside the
+      // 560 px query, where it targets the two column hooks.
+      assert.ok(!/class="[^"]*visually-hidden/.test(main), "no header or cell is hidden at desktop width");
+      assert.equal(main.match(/href="\?sort=/g)?.length, 3, "the phone sort strip keeps exactly three sort links");
       // The shared table minimum stands at desktop, and the phone query zeroes
       // it for the Tasks table alone.
       assert.equal(declaration(rule(style, "table"), "min-width"), "32rem");
       assert.match(style, /\.tasks-table\{min-width:0;width:100%;max-width:100%;display:block\}/);
       const phone = topLevelQuery(style, "(max-width:560px)");
       const block = style.slice(phone, style.indexOf("}}", phone));
+      // The header hiding is scoped to that one query: nothing before it or
+      // after its close targets either column hook.
+      for (const part of [style.slice(0, phone), style.slice(style.indexOf("}}", phone) + 2)]) {
+        assert.ok(!/th\.col-(?:status|owner)/.test(part), "the header hiding lives only inside the phone query");
+        assert.ok(!/col-(?:status|owner)\{[^}]*clip-path/.test(part), "no desktop-width clipping of either header");
+      }
+      assert.match(block, /\.tasks-table>thead>tr>th\.col-status,\.tasks-table>thead>tr>th\.col-owner\{position:absolute/, "both header hooks are hidden in the phone query");
       const override = /\.tasks-table\{([^}]*)\}/.exec(block)?.[1] ?? "";
       assert.equal(declaration(override, "min-width"), "0", "the Tasks minimum is zeroed on a phone");
       assert.ok(override.includes("max-width:100%"), "the Tasks table is bounded to the region");
@@ -1232,7 +1247,7 @@ describe("ui-style: the Tasks phone row reflow", () => {
       // states no fixed width, ellipsis or masking.
       for (const one of tasksRules) {
         if (one.includes("clip-path:inset(50%)")) {
-          assert.match(one, /th\.visually-hidden/, "only the hidden headings are clipped");
+          assert.match(one, /th\.col-(?:status|owner)/, "only the hidden headings are clipped");
           continue;
         }
         assert.ok(!/width:\d+px|text-overflow|white-space:nowrap|overflow:hidden/.test(one), `no fixed or clipped rule: ${one}`);
