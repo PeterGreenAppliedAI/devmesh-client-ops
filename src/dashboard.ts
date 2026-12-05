@@ -951,10 +951,16 @@ export function renderDashboard(
     attention === "" ? "" : `<div class="home-panel home-work">${attention}</div>`,
     secondary === "" ? "" : `<div class="home-panel home-secondary">${secondary}</div>`,
   ].filter((panel) => panel !== "");
+  // A grid with no panel is omitted rather than emitted empty: the page then
+  // reads as one sentence and its creations, with no unreachable container.
+  const grid =
+    panels.length === 0
+      ? ""
+      : `<div class="home-grid${panels.length === 1 ? " home-single" : ""}">${panels.join("\n")}</div>`;
   const body = [
     summary,
     attention === "" ? `<p class="home-empty">${escapeHtml(NOTHING_NEEDS_ATTENTION)}</p>` : "",
-    `<div class="home-grid${panels.length === 1 ? " home-single" : ""}">${panels.join("\n")}</div>`,
+    grid,
     homeActions(context),
   ]
     .filter((part) => part !== "")

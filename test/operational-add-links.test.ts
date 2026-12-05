@@ -464,6 +464,40 @@ describe("home: one compact creation area for the whole page", () => {
     }
   });
 
+  it("keeps one closed disclosure of escaped, scoped links even when nothing is unfinished", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const alpha = await server.store.createClient({ name: "Alpha & Co" });
+      const beta = await server.store.createClient({ name: "Beta <Ltd>" });
+      const gamma = await server.store.createClient({ name: "Gamma" });
+      await server.store.setArchived("client", gamma.id, true);
+      // The one engagement is complete, so the overview has nothing to show
+      // while the creation area keeps the same two starts.
+      await server.store.createEngagement({ clientId: alpha.id, name: "Done one", status: "completed" });
+      const home = await get(server.origin, "/");
+      assert.equal(home.status, 200);
+      const area = actionsOfHome(home.body);
+      assert.ok(area.includes('<details class="add-engagement"><summary>Add engagement</summary>'), "one closed disclosure");
+      assert.ok(!area.includes('<details class="add-engagement" open'), "it starts closed");
+      assert.deepEqual(
+        addActionsOf(area).map((anchor) => anchor.href).filter((href) => href.endsWith("/engagements/new")),
+        [`/clients/${alpha.id}/engagements/new`, `/clients/${beta.id}/engagements/new`],
+        "the two active clients' scoped GET links, in stored order",
+      );
+      assert.ok(!area.includes(`/clients/${gamma.id}/engagements/new`), "an archived client is absent");
+      // Each label is escaped text, so an angle bracket never becomes markup.
+      assert.ok(area.includes("Add engagement for Alpha &amp; Co"));
+      assert.ok(area.includes("Add engagement for Beta &lt;Ltd&gt;"));
+      assert.ok(!area.includes("<Ltd>"), "the label never becomes markup");
+      assert.ok(!home.body.includes('href="/engagements/new"'), "no GET write endpoint is offered");
+      // The completed engagement earns no overview row, so no heading is drawn.
+      assert.ok(!mainOf(home.body).includes("<h2>Engagements in progress</h2>"));
+      assert.equal(mainOf(home.body).split("Nothing needs attention.").length - 1, 1, "one sentence");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("offers Add client and the prerequisite sentence when no client is active", async () => {
     const server = await running({ now: fixedClock() });
     try {

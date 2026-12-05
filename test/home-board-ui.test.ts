@@ -996,3 +996,190 @@ describe("kanban moves: the emitted form moves, refuses and corrects", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Home as one composed page at the fixed Dec 4, 2026 reference day
+// ---------------------------------------------------------------------------
+
+/** A clock pinned at midday on a calendar day, so no time zone can move it. */
+function clockAt(date: string): () => Date {
+  return () => new Date(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10)), 12, 0, 0);
+}
+
+/** The fixed reference day the composition cases read. */
+const COMPOSED_TODAY = "2026-12-04";
+
+/** The attention area: Home's main content before the secondary panel. */
+function attentionOf(document: string): string {
+  const start = document.indexOf('<main id="main"');
+  const main = document.slice(start, document.indexOf("</main>", start));
+  const at = main.indexOf('<div class="home-panel home-secondary">');
+  return at < 0 ? main : main.slice(0, at);
+}
+
+interface ComposedFixture {
+  readonly clientId: string;
+  readonly engagementId: string;
+  readonly projectId: string;
+  readonly renewId: string;
+  readonly replyId: string;
+  readonly accessId: string;
+}
+
+/**
+ * The fixed local Dec 4, 2026 fixture: Renew is an open high-priority task due
+ * yesterday (overdue), Reply is a waiting task due inside the window, and Access
+ * is an open blocker with no date.
+ */
+async function seedComposed(store: Store): Promise<ComposedFixture> {
+  const client = await store.createClient({ name: "Northwind & Sons" });
+  const engagement = await store.createEngagement({ clientId: client.id, name: "Retainer <2026>" });
+  const project = await store.createProject({ engagementId: engagement.id, name: "Rollout" });
+  const base = { clientId: client.id, engagementId: engagement.id, projectId: project.id };
+  const renew = await store.createTask({
+    ...base, title: "Renew", status: "open", priority: "high", owner: "Ada", dueDate: "2026-12-03",
+  });
+  const reply = await store.createTask({
+    ...base, title: "Reply", status: "waiting", priority: "normal", owner: "Bo", dueDate: "2026-12-09",
+  });
+  const access = await store.createItem({
+    ...base, kind: "blocker", title: "Access", state: "open",
+  });
+  return {
+    clientId: client.id,
+    engagementId: engagement.id,
+    projectId: project.id,
+    renewId: renew.id,
+    replyId: reply.id,
+    accessId: access.id,
+  };
+}
+
+describe("home composition: one row per qualifying record in its first attention group", () => {
+  it("shows Renew, Reply and Access exactly once each under their own group", async () => {
+    const server = await running({ now: clockAt(COMPOSED_TODAY) });
+    try {
+      const ids = await seedComposed(server.store);
+      const document = (await send(server.origin, { path: "/" })).body;
+      const attention = attentionOf(document);
+      assert.ok(
+        attention.includes('href="/due" class="ui-link">1 overdue \u00b7 1 due this week</a>'),
+        "the counts come from the whole selection",
+      );
+      assert.equal(attention.split(`href="/tasks/${ids.renewId}"`).length - 1, 1, "Renew once");
+      assert.equal(attention.split(`href="/tasks/${ids.replyId}"`).length - 1, 1, "Reply once");
+      assert.equal(attention.split(`href="/items/${ids.accessId}"`).length - 1, 1, "Access once");
+      assert.deepEqual(linkedIds(sectionOf(document, "Overdue tasks"), "tasks"), [ids.renewId]);
+      assert.deepEqual(linkedIds(sectionOf(document, "Tasks due soon"), "tasks"), [ids.replyId]);
+      assert.deepEqual(linkedIds(sectionOf(document, "Open blockers"), "items"), [ids.accessId]);
+
+      // Renew reads its plain priority and its overdue badge; Reply its waiting
+      // state and due-soon badge; Access its kind and its open state badge.
+      const renew = rowsOf(sectionOf(document, "Overdue tasks"))[0];
+      assert.ok(renew.includes("High"), "Renew reads its priority");
+      assert.match(renew, /<span class="badge badge-danger" data-tone="danger">Overdue<\/span>/);
+      const reply = rowsOf(sectionOf(document, "Tasks due soon"))[0];
+      assert.match(reply, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
+      assert.match(reply, /<span class="badge badge-warning" data-tone="warning">Due soon<\/span>/);
+      const access = rowsOf(sectionOf(document, "Open blockers"))[0];
+      assert.ok(access.includes("Blocker"), "the kind is plain text");
+      assert.match(access, /<span class="badge badge-info" data-tone="info">Open<\/span>/);
+
+      // The rows keep their ancestry and the tasks their owner and due date.
+      assert.ok(renew.includes(`project <a href="/projects/${ids.projectId}">Rollout</a>`));
+      assert.ok(renew.includes(`client <a href="/clients/${ids.clientId}">Northwind &amp; Sons</a>`));
+      assert.ok(renew.includes(`engagement <a href="/engagements/${ids.engagementId}">Retainer &lt;2026&gt;</a>`));
+      assert.ok(renew.includes("Ada"), "the stored owner is shown");
+      assert.ok(renew.includes('<time datetime="2026-12-03">Thu 3 Dec 2026</time>'));
+      assert.match(renew, /<span class="badge badge-info" data-tone="info">Open<\/span>/);
+      assert.ok(reply.includes("Bo"));
+      assert.ok(reply.includes('<time datetime="2026-12-09">Wed 9 Dec 2026</time>'));
+
+      // The duplicate groups are absent because their records already lead.
+      assert.ok(!document.includes("<h2>High-priority tasks</h2>"), "no duplicate high-priority group");
+      assert.ok(!document.includes("<h2>Waiting tasks</h2>"), "no duplicate waiting group");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the range endpoints as two semantic dates each, with their readable text", async () => {
+    const server = await running({ now: clockAt(COMPOSED_TODAY) });
+    try {
+      await seedComposed(server.store);
+      const document = (await send(server.origin, { path: "/" })).body;
+      const overdueRange = /<p class="range">([\s\S]*?)<\/p>/.exec(sectionOf(document, "Overdue tasks"));
+      assert.notEqual(overdueRange, null);
+      assert.deepEqual(
+        [...overdueRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
+        ["2026-12-03", "2026-12-03"],
+      );
+      assert.ok(
+        overdueRange![1].includes('<time datetime="2026-12-03">Thu 3 Dec 2026</time> to <time datetime="2026-12-03">Thu 3 Dec 2026</time>'),
+      );
+      const soonRange = /<p class="range">([\s\S]*?)<\/p>/.exec(sectionOf(document, "Tasks due soon"));
+      assert.notEqual(soonRange, null);
+      assert.deepEqual(
+        [...soonRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
+        ["2026-12-04", "2026-12-11"],
+      );
+      assert.ok(
+        soonRange![1].includes('<time datetime="2026-12-04">Fri 4 Dec 2026</time> to <time datetime="2026-12-11">Fri 11 Dec 2026</time>'),
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("gives an undated high-priority Renew its own row under High-priority tasks", async () => {
+    const server = await running({ now: clockAt(COMPOSED_TODAY) });
+    try {
+      const ids = await seedComposed(server.store);
+      const undated = await server.store.createTask({
+        clientId: ids.clientId, engagementId: ids.engagementId, title: "Renew", status: "open", priority: "high",
+      });
+      assert.notEqual(undated.id, ids.renewId, "the two Renew records are distinct");
+      const document = (await send(server.origin, { path: "/" })).body;
+      assert.deepEqual(linkedIds(sectionOf(document, "Overdue tasks"), "tasks"), [ids.renewId]);
+      assert.deepEqual(linkedIds(sectionOf(document, "High-priority tasks"), "tasks"), [undated.id]);
+      const row = rowsOf(sectionOf(document, "High-priority tasks"))[0];
+      assert.ok(row.includes("No due date"), "an undated task says so");
+      assert.doesNotMatch(row, /<time\b/, "an undated task carries no time element");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("drops a created task's row once its engagement is archived", async () => {
+    const server = await running({ now: clockAt(COMPOSED_TODAY) });
+    try {
+      const client = await server.store.createClient({ name: "Acme" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery" });
+      // The Add task start leads to the real chooser and the scoped form.
+      const home = await send(server.origin, { path: "/" });
+      const addTask = /<a href="([^"]+)" class="action-secondary ui-link">Add task<\/a>/.exec(home.body);
+      assert.notEqual(addTask, null, "Home offers one Add task start");
+      const chooser = await send(server.origin, { path: unescapeHtml(addTask![1]) });
+      assert.equal(chooser.status, 200);
+      const chosen = `/engagements/${encodeURIComponent(engagement.id)}/tasks/new`;
+      assert.ok(chooser.body.includes(`href="${escapeHtml(chosen)}"`), "the chooser names the scoped form");
+      const created = await send(server.origin, {
+        method: "POST",
+        path: chosen,
+        form: { title: "Filed return", status: "open", priority: "high", dueDate: "2026-12-03" },
+      });
+      assert.equal(created.status, 303, "the create redirects to the new record");
+      const taskId = decodeURIComponent(String(created.headers.location)).split("/").pop()!;
+      const after = await send(server.origin, { path: "/" });
+      assert.equal(attentionOf(after.body).split(`href="/tasks/${escapeHtml(taskId)}"`).length - 1, 1, "the new task is shown once");
+      assert.ok(sectionOf(after.body, "Overdue tasks").includes(`href="/tasks/${escapeHtml(taskId)}"`));
+      // Archiving its ancestor removes the descendant on the next GET /.
+      await server.store.setArchived("engagement", engagement.id, true);
+      const archived = await send(server.origin, { path: "/" });
+      assert.ok(!attentionOf(archived.body).includes(`href="/tasks/${escapeHtml(taskId)}"`), "the descendant disappears");
+      assert.equal(archived.body.split("Nothing needs attention.").length - 1, 1, "one sentence remains");
+    } finally {
+      await server.close();
+    }
+  });
+});

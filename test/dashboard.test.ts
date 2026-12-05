@@ -621,6 +621,7 @@ describe("dashboard rendering", () => {
       assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence");
       // No empty heading, panel or per-group Add action survives.
       assert.equal(document.split("<h2>").length - 1, 0, "no group headings");
+      assert.ok(!document.includes('<div class="home-grid'), "no empty grid container is emitted");
       assert.ok(!document.includes("Recent activity"));
       assert.ok(!document.includes("Engagements in progress"));
       assert.ok(!document.includes("Browse clients"));
@@ -1062,6 +1063,92 @@ describe("dashboard archives", () => {
       assert.ok(!projectArchived.sections.find((section) => section.kind === "waiting_tasks")!.rows.some(
         (row) => row.projectId === project.id,
       ));
+    });
+  });
+});
+
+describe("dashboard composition: one panel page", () => {
+  /** The `<li class="row">` bodies of one scope, in document order. */
+  function rowsOf(scope: string): string[] {
+    return [...scope.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+  }
+
+  /** The record ids a scope links, in order, for one family. */
+  function linkedIds(scope: string, family: string): string[] {
+    return [...scope.matchAll(new RegExp(`href="/${family}/([^"/]+)"`, "g"))].map((match) =>
+      match[1].replace(/&amp;/g, "&"),
+    );
+  }
+
+  function hasGroup(document: string, title: string): boolean {
+    return document.includes(`<h2>${escapeHtml(title)}</h2>`);
+  }
+
+  it("orders the engagement overview exactly as the selector does, each with its status and client", async () => {
+    await withStore(async (store) => {
+      const alpha = await store.createClient({ name: "Alpha" });
+      const beta = await store.createClient({ name: "Beta" });
+      const planned = await store.createEngagement({ clientId: beta.id, name: "Planned work" });
+      const active = await store.createEngagement({ clientId: alpha.id, name: "Active work", status: "active" });
+      const onHold = await store.createEngagement({ clientId: alpha.id, name: "Paused work", status: "on_hold" });
+      await store.createEngagement({ clientId: alpha.id, name: "Finished", status: "completed" });
+      const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
+      const overview = sectionOf(document, "Engagements in progress");
+      const selected = selectDashboard(store.snapshot(), "2026-11-22").sections.find(
+        (section) => section.kind === "engagement",
+      )!.rows;
+      assert.deepEqual(linkedIds(overview, "engagements"), selected.map((row) => row.id));
+      const rows = rowsOf(overview);
+      assert.equal(rows.length, selected.length, "one row per selected engagement");
+      const statusOf: Readonly<Record<string, string>> = {
+        [planned.id]: "Planned",
+        [active.id]: "Active",
+        [onHold.id]: "On hold",
+      };
+      for (const [index, row] of rows.entries()) {
+        const id = selected[index].id;
+        assert.ok(row.includes(`href="/engagements/${id}"`), `row ${index} links its engagement`);
+        assert.ok(row.includes(`>${statusOf[id]}</span>`), `row ${index} reads its status`);
+        assert.match(row, /client <a href="\/clients\/[^"]+"/, `row ${index} links its client`);
+      }
+      // A corresponding activity event still appears independently in the feed.
+      assert.ok(sectionOf(document, "Recent activity").includes(`href="/engagements/${onHold.id}"`));
+    });
+  });
+
+  it("states the one sentence before an activity-only or engagements-only panel and omits the empty group", async () => {
+    await withStore(async (store) => {
+      const anchorClient = await store.createClient({ name: "Anchor" });
+      const done = await store.createEngagement({ clientId: anchorClient.id, name: "Finished", status: "completed" });
+      const task = await store.createTask({
+        clientId: anchorClient.id, engagementId: done.id, title: "Unparented", status: "done",
+      });
+      const snapshot = store.snapshot();
+      // An activity-only workspace: the engagement overview has nothing to show.
+      const activityOnly: Snapshot = { ...snapshot, projects: [], tasks: [task], items: [] };
+      const activityHome = renderDashboard(activityOnly, fixedClock("2026-11-22")).html;
+      assert.equal(activityHome.split("Nothing needs attention.").length - 1, 1, "one sentence");
+      assert.ok(hasGroup(activityHome, "Recent activity"), "the populated feed is drawn");
+      assert.ok(!hasGroup(activityHome, "Engagements in progress"), "the empty overview is omitted");
+      const sentenceAt = activityHome.indexOf("Nothing needs attention.");
+      assert.ok(sentenceAt >= 0 && sentenceAt < activityHome.indexOf('<h2>Recent activity</h2>'), "the sentence precedes the panel");
+      assert.ok(!activityHome.includes('<div class="home-panel home-work">'), "no empty work panel");
+      assert.ok(activityHome.includes('<div class="home-grid home-single">'), "a sole populated panel is marked single");
+
+      // An engagements-only workspace: the feed is empty, so only the overview
+      // is drawn, again after the one sentence.
+      const client = await store.createClient({ name: "Solo" });
+      await store.createEngagement({ clientId: client.id, name: "Open work" });
+      const engagementsOnly: Snapshot = { ...store.snapshot(), activity: [] };
+      const engagementHome = renderDashboard(engagementsOnly, fixedClock("2026-11-22")).html;
+      assert.equal(engagementHome.split("Nothing needs attention.").length - 1, 1, "one sentence");
+      assert.ok(!hasGroup(engagementHome, "Recent activity"), "the empty feed is omitted");
+      assert.ok(hasGroup(engagementHome, "Engagements in progress"), "the populated overview is drawn");
+      assert.ok(
+        engagementHome.indexOf("Nothing needs attention.") < engagementHome.indexOf('<h2>Engagements in progress</h2>'),
+        "the sentence precedes the overview",
+      );
+      assert.ok(engagementHome.includes('<div class="home-grid home-single">'), "the sole panel gets the lot");
     });
   });
 });
