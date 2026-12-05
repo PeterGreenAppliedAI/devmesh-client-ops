@@ -296,7 +296,7 @@ export function pageWith(
   options: { readonly today?: string } = {},
 ): Page {
   const nav = links
-    .map((entry) => `<a href="${escapeHtml(entry.href)}" class="ui-link">${escapeHtml(entry.label)}</a>`)
+    .map((entry) => titleLink(entry.href, entry.label))
     .join("");
   const rendered = sections
     .map(
@@ -1362,7 +1362,7 @@ export function workRoutes(
     return renderPage(
       title,
       [
-        `<nav>${link("/", "Home")}${link(cancelHref, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")}${titleLink(cancelHref, "Cancel")}</nav>`,
         noticeText(snap, scope),
         renderForm({ action, fields, values, presentation }),
       ].join("\n"),
@@ -1623,7 +1623,7 @@ export function workRoutes(
     return renderPage(
       "Edit task",
       [
-        `<nav>${link("/", "Home")}${link(`/tasks/${encodeURIComponent(task.id)}`, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")}${titleLink(`/tasks/${encodeURIComponent(task.id)}`, "Cancel")}</nav>`,
         archiveNotice(snapshot(), task, { family: "tasks" }),
         renderForm({
           action: target.action,
@@ -1644,7 +1644,7 @@ export function workRoutes(
     return renderPage(
       "Edit work item",
       [
-        `<nav>${link("/", "Home")}${link(`/items/${encodeURIComponent(item.id)}`, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")}${titleLink(`/items/${encodeURIComponent(item.id)}`, "Cancel")}</nav>`,
         archiveNotice(snapshot(), item, { family: "items" }),
         renderForm({
           action: target.action,

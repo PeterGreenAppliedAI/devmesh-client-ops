@@ -25,7 +25,7 @@
  */
 import { isEffectivelyArchived } from "./archive.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { escapeHtml } from "./html.ts";
+import { escapeHtml, uiLink } from "./html.ts";
 import type { Snapshot } from "./store.ts";
 import { matchTranscriptSourcePath, resolveSourceTarget, sourceHref } from "./transcript-source-pages.ts";
 import { UI_STYLE } from "./ui-style.ts";
@@ -533,7 +533,7 @@ function clientShortcuts(context: LayoutContext): string {
 function newMenu(): string {
   const items = NEW_ENTRIES.map((entry) => {
     const href = "family" in entry ? createStartHref(entry.family) : entry.href;
-    return `<li><a href="${escapeHtml(href)}" class="ui-link">${escapeHtml(entry.name)}</a></li>`;
+    return `<li>${uiLink(href, entry.name)}</li>`;
   }).join("");
   return `<details class="new-menu"><summary>New…</summary><ul>${items}</ul></details>`;
 }
@@ -551,7 +551,7 @@ function locationHeader(context: LayoutContext, title: string): string {
   const items = context.ancestry
     .map(
       (link) =>
-        `<li><a href="${escapeHtml(link.href)}" class="ui-link">${escapeHtml(link.name)}</a></li>`,
+        `<li>${uiLink(link.href, link.name)}</li>`,
     )
     .join("");
   return `<header class="location"><nav class="breadcrumb" aria-label="Location"><ol>${items}</ol></nav></header>`;
@@ -583,7 +583,7 @@ export function renderLayoutDocument(
     '<a class="skip-link" href="#main">Skip to main content</a>',
     '<div class="layout">',
     '<header class="masthead app-header">',
-    `<p class="product-name"><a href="/" class="ui-link">${escapeHtml(PRODUCT_NAME)}</a></p>`,
+    `<p class="product-name">${uiLink("/", PRODUCT_NAME)}</p>`,
     newMenu(),
     `<details class="phone-menu"><summary>Menu</summary>${nav}</details>`,
     "</header>",

@@ -41,7 +41,7 @@
  * handler decodes it exactly once, and a segment that is not exactly that
  * encoding is refused as a missing record.
  */
-import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { escapeHtml, renderPage, uiLink, type Page } from "./html.ts";
 import { layoutContextFor, type LayoutContext } from "./layout.ts";
 import { MissingRecordError } from "./model.ts";
 import type { Snapshot, Store, Transcript, TranscriptSource } from "./store.ts";
@@ -303,7 +303,7 @@ function sourceListItem(meetingId: string, transcriptId: string, source: Transcr
     .map((view) => {
       const href = sourceHref(meetingId, transcriptId, source.id, view);
       const label = view === "original" ? "Download original" : view === "text" ? "Extracted text" : "Passages";
-      return `<a href="${escapeHtml(href)}" class="ui-link">${label}</a>`;
+      return uiLink(href, label);
     })
     .join(" ");
   // One compact inner row inside the source list-item hook the shared
@@ -624,7 +624,7 @@ function passagesHeader(source: PassageSourceMetadata, meetingId: string): strin
   const originalHref = sourceHref(meetingId, source.transcriptId, source.sourceId, "original");
   return [
     `<p>Source: ${escapeHtml(source.filename)} ${escapeHtml(formatDescription(source.format))} (${escapeHtml(source.format)})</p>`,
-    `<p><a href="${escapeHtml(textHref)}" class="ui-link">Extracted text</a> · <a href="${escapeHtml(originalHref)}" class="ui-link">Download original</a></p>`,
+    `<p>${uiLink(textHref, "Extracted text")} · ${uiLink(originalHref, "Download original")}</p>`,
   ].join("\n");
 }
 

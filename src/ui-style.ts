@@ -32,12 +32,15 @@
  *
  * Link decoration is one explicit decision made in the markup, never by a
  * selector's position: an anchor the renderer marked `ui-link` — a record
- * title, a navigation or breadcrumb destination, a sort link or an action —
- * carries no resting underline and takes one on hover and on keyboard focus.
+ * title, a navigation or breadcrumb destination or a sort link — carries no
+ * resting underline and takes one on hover and on keyboard focus.
  * Every other anchor, including a reference inside an explanatory sentence and
  * a record link beside a row's title, is an ordinary underlined prose link. The
  * class travels with the anchor, so moving or nesting it never changes the
  * result; `ui-link` is the sole resting-underline exemption in this sheet.
+ * The structural hover and focus underline is itself scoped away from the
+ * action variants, so an action anchor that also carries the class keeps its
+ * own hover fill and focus outline and never acquires prose underlining.
  * Every action variant — the plain button and the three action classes —
  * shares one emitted typography, radius, alignment, padding and wrapping rule;
  * each variant keeps its own colours, border and target minimum.
@@ -76,7 +79,13 @@ export const UI_STYLE = [
   // same record all stay underlined, and moving or nesting a marked anchor
   // changes nothing.
   ".ui-link{text-decoration:none}",
-  ".ui-link:hover,.ui-link:focus-visible{text-decoration:underline}",
+  // The hover and focus underline is the structural link's feedback, and it is
+  // scoped away from every action variant: an action anchor may carry the
+  // structural class beside its action class, but the action keeps its own
+  // hover fill and its focus outline, and never acquires prose underlining in
+  // any state. `:where()` adds no specificity, so the variant rules below still
+  // win over the resting declarations of this sheet.
+  ".ui-link:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)):hover,.ui-link:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)):focus-visible{text-decoration:underline}",
   // A visible 3 px outline, 2 px off, on every interactive control and the
   // table scroller, its colour the `--focus` token in both themes and no
   // literal fallback anywhere in the component rules.

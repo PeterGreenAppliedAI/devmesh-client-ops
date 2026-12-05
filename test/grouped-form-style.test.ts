@@ -23,7 +23,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { escapeHtml } from "../src/html.ts";
+import { escapeHtml, uiLink } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -1455,6 +1455,89 @@ describe("grouped-form-style: the served design resolves at both widths and them
         assert.ok(px(buttonCss.get("min-width") ?? "") >= 24 && px(buttonCss.get("min-height") ?? "") >= 24, `${theme} ${width}: ordinary target`);
       }
     }
+  });
+
+  it("exempts actions from the structural underline while keeping their fill and outline", async () => {
+    const pages = await served();
+    // The structural hover and focus underline names the class directly and
+    // excludes every action variant from that rule, so an action anchor that
+    // also carries the structural class keeps its own hover fill and its focus
+    // outline and never acquires prose underlining.
+    const scoped = parseRules(pages.style).filter((one) => one.selectors.some((selector) => selector.includes(":hover") && selector.includes(".ui-link")));
+    assert.ok(scoped.length >= 1, "the structural hover rule is emitted");
+    for (const one of scoped) {
+      for (const selector of one.selectors) {
+        for (const variant of [".action-primary", ".action-secondary", ".action-danger"]) {
+          assert.ok(selector.includes(`:where(:not(${variant}))`), `the structural hover rule excludes ${variant}: ${selector}`);
+        }
+      }
+    }
+    // The actual Add anchor a served list offers is an action link: it carries
+    // both classes, and in every state it resolves to its own pair with no
+    // prose underline and the shared 3 px focus outline 2 px off.
+    const markup = anchorWithClass(pages.clientDetail, "action-secondary");
+    const add = anchor(markup, shell(element("p", { parent: shell() })));
+    assert.ok(add.classes.includes("ui-link"), "the Add anchor carries the structural class");
+    assert.ok(/\bhref="/.test(markup), "the Add anchor keeps its destination");
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const map = themeTokens(pages.style, theme);
+        const resting = element("a", { classes: add.classes, attrs: add.attrs, states: ["link"], parent: add.parent });
+        const restingCss = effectiveCss(pages.style, resting, options);
+        assert.equal(decorationOf(pages.style, resting, options), "none", `${theme} ${width}: the Add anchor rests unlined`);
+        assert.equal(restingCss.get("background-color"), map.get("--surface"), `${theme} ${width}: the Add anchor rests on the surface`);
+        const hovered = element("a", { classes: add.classes, attrs: add.attrs, states: ["link", "hover"], parent: add.parent });
+        assert.equal(decorationOf(pages.style, hovered, options), "none", `${theme} ${width}: a hovered Add anchor takes no prose underline`);
+        assert.equal(effectiveCss(pages.style, hovered, options).get("background-color"), map.get("--surface-muted"), `${theme} ${width}: a hovered Add anchor keeps its own fill`);
+        const focused = element("a", { classes: add.classes, attrs: add.attrs, states: ["link", "focus-visible"], parent: add.parent });
+        const focusedCss = effectiveCss(pages.style, focused, options);
+        assert.equal(decorationOf(pages.style, focused, options), "none", `${theme} ${width}: a focused Add anchor takes no prose underline`);
+        assert.match(focusedCss.get("outline") ?? "", /^3px solid #[0-9a-f]{6}$/, `${theme} ${width}: a focused Add anchor keeps the 3 px outline`);
+        assert.equal(px(focusedCss.get("outline-offset") ?? ""), 2, `${theme} ${width}: 2 px offset`);
+        const visited = element("a", { classes: add.classes, attrs: add.attrs, states: ["visited"], parent: add.parent });
+        assert.equal(decorationOf(pages.style, visited, options), "none", `${theme} ${width}: a visited Add anchor takes no prose underline`);
+        assert.equal(effectiveCss(pages.style, visited, options).get("color"), map.get("--text"), `${theme} ${width}: the visited Add keeps its text pair`);
+        // The filled Add task anchor and the danger archive submit are exempt too.
+        const addTask = anchor(anchorWithClass(pages.tasksList, "action-primary"), shell(element("p", { parent: shell() })));
+        const hoveredPrimary = element("a", { classes: addTask.classes, attrs: addTask.attrs, states: ["link", "hover"], parent: addTask.parent });
+        assert.equal(decorationOf(pages.style, hoveredPrimary, options), "none", `${theme} ${width}: a hovered primary Add takes no prose underline`);
+        assert.equal(effectiveCss(pages.style, hoveredPrimary, options).get("background-color"), map.get("--surface-muted"), `${theme} ${width}: a hovered primary Add keeps its fill`);
+        const danger = element("a", { classes: ["action-danger", "ui-link"], attrs: { href: "/x" }, states: ["link", "focus-visible"], parent: add.parent });
+        assert.equal(decorationOf(pages.style, danger, options), "none", `${theme} ${width}: a focused danger action takes no prose underline`);
+        assert.match(effectiveCss(pages.style, danger, options).get("outline") ?? "", /^3px solid #[0-9a-f]{6}$/, `${theme} ${width}: a danger action keeps its outline`);
+      }
+    }
+  });
+
+  it("renders plain page navigation through the shared structural-link renderer", async () => {
+    const pages = await served();
+    // The shared renderer's output is the exact markup of a plain navigation
+    // destination: one escaped anchor with the one structural class.
+    const rendered = uiLink("/", "Home");
+    assert.equal(rendered, '<a href="/" class="ui-link">Home</a>', "the renderer emits one escaped structural anchor");
+    // A create page's plain Home/Cancel pair is exactly the renderer's output,
+    // not a second copy of the anchor markup.
+    const nav = /<nav>([\s\S]*?)<\/nav>/.exec(pages.clientCreate)?.[1] ?? "";
+    assert.ok(nav.includes(rendered), "the served plain nav carries the renderer's Home anchor");
+    assert.equal((nav.match(/<a [^>]*>(?=[^<]|<\/a>)/g) ?? []).length, 2, "the plain nav carries exactly its Home and Cancel pair");
+    for (const tag of nav.match(/<a href="[^"]+" class="ui-link">/g) ?? []) {
+      assert.match(tag, /^<a href="[^"]+" class="ui-link">$/, `a plain nav anchor is the renderer's output: ${tag}`);
+    }
+    assert.equal((nav.match(/<a [^>]*>/g) ?? []).length, 2, "the plain nav carries no other anchor");
+    // The wordmark and the New… menu entries are plain destinations too.
+    assert.ok(pages.clientCreate.includes(`<p class="product-name">${uiLink("/", "DevMesh Client Operations")}</p>`), "the wordmark is rendered by the shared helper");
+    assert.ok(pages.clientCreate.includes(`<li>${uiLink("/clients/new", "Client")}</li>`), "a New menu entry is rendered by the shared helper");
+    // An anchor that needs an extra attribute or richer content keeps its
+    // direct markup: the pager states `rel`, the primary nav states
+    // `aria-current`, and a dated meeting link carries a `time` element.
+    assert.ok(pages.clientCreate.includes(`<li>${uiLink("/search", "Search")}</li>`), "a plain primary nav anchor is rendered by the helper");
+    assert.match(pages.clientCreate, /<li><a href="\/clients" aria-current="page" class="ui-link">Clients<\/a><\/li>/, "the current primary nav anchor keeps its direct markup");
+    const pager = readFileSync(new URL("../src/transcript-source-pages.ts", import.meta.url), "utf8");
+    assert.match(pager, /<a rel="prev" href="\$\{escapeHtml\(sourcePageHref/, "the pager keeps its direct markup for the rel attribute");
+    assert.match(pager, /<a rel="next" href="\$\{escapeHtml\(href\)\}" class="ui-link">Next<\/a>/, "the placeholder pager keeps its direct markup");
+    const importPages = readFileSync(new URL("../src/transcript-import-pages.ts", import.meta.url), "utf8");
+    assert.match(importPages, /class="ui-link">` \+\s*`\$\{timeElement\(day\)\} — /, "a dated meeting link keeps its richer content");
   });
 
   it("keeps structural links unlined and prose links underlined", async () => {
