@@ -1100,7 +1100,7 @@ describe("transcript import submissions", () => {
       // escaped stored title.
       assert.ok(
         page.includes(
-          `<a href="/meetings/${created.id}"><time datetime="2026-02-02">Mon 2 Feb 2026</time> — Kickoff &lt;notes&gt;</a>`,
+          `<a href="/meetings/${created.id}" class="ui-link"><time datetime="2026-02-02">Mon 2 Feb 2026</time> — Kickoff &lt;notes&gt;</a>`,
         ),
       );
       assert.ok(!page.includes("<notes>"));

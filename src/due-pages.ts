@@ -24,7 +24,7 @@ import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
 import { statusBadge, enumLabel, readableDate } from "./ui-values.ts";
 import { layoutContextFor, type LayoutClient } from "./layout.ts";
 import type { Snapshot, Task } from "./store.ts";
-import { link, showValue } from "./work-pages.ts";
+import { link, showValue, titleLink } from "./work-pages.ts";
 
 /** The board convention for a task without a project. */
 function showProject(name: string | undefined): string {
@@ -68,7 +68,7 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
     task.projectId === undefined ? undefined : nameOf(snapshot.projects, task.projectId);
   return [
     `<li class="due-row">`,
-    `<div class="field due-title"><span class="field-label">Task</span> <span class="field-value">${link(
+    `<div class="field due-title"><span class="field-label">Task</span> <span class="field-value">${titleLink(
       `/tasks/${encodeURIComponent(task.id)}`,
       task.title,
     )}</span></div>`,
@@ -100,7 +100,7 @@ function renderGroup(
   empty: string,
 ): string {
   const heading = `<div class="group-heading"><h2>${escapeHtml(title)}</h2><p class="range">${caption}</p></div>`;
-  const lead = `${heading}${secondaryAction(action, "Add task")}`;
+  const lead = `${heading}${secondaryAction(action, "Add task", true)}`;
   if (tasks.length === 0) {
     return `<section class="due-group">${lead}<p>${escapeHtml(empty)}</p></section>`;
   }

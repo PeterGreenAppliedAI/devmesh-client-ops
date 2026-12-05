@@ -261,7 +261,7 @@ function renderedRows(document: string): RenderedRow[] {
     assert.notEqual(position, null, "a row shows its stored position");
     const location = /<span class="location">([\s\S]*?)<\/span>/.exec(inner);
     const continuation = /<span class="continuation">([\s\S]*?)<\/span>/.exec(inner);
-    const link = /<a class="passage-link" href="([^"]+)">/.exec(inner);
+    const link = /<a href="([^"]+)" class="[^"]*passage-link[^"]*"[^>]*>/.exec(inner);
     assert.notEqual(link, null, "a row renders its bookmark link");
     rows.push({
       anchor: unescapeHtml(match[1]),
@@ -282,7 +282,7 @@ function renderedRows(document: string): RenderedRow[] {
 
 /** The href of a rendered pager link, or null when that direction is absent. */
 function pagerHref(document: string, rel: "prev" | "next"): string | null {
-  const match = new RegExp(`<a rel="${rel}" href="([^"]+)">`).exec(document);
+  const match = new RegExp(`<a rel="${rel}" href="([^"]+)"[^>]*>`).exec(document);
   return match === null ? null : unescapeHtml(match[1]);
 }
 

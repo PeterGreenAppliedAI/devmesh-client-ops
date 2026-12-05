@@ -208,7 +208,7 @@ async function seed(store: Store): Promise<Records> {
 function ancestryOf(body: string): { href: string; label: string }[] {
   const header = /<header class="location">([\s\S]*?)<\/header>/.exec(body);
   if (header === null) return [];
-  return [...header[1].matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((match) => ({
+  return [...header[1].matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     label: unescapeHtml(match[2]),
   }));
@@ -240,7 +240,7 @@ function shortcutLinks(body: string): { href: string; label: string; current: bo
 function newMenuLinks(body: string): { href: string; label: string }[] {
   const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
   assert.ok(disclosure !== null, "the header carries the New… disclosure");
-  return [...disclosure[1].matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((match) => ({
+  return [...disclosure[1].matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     label: unescapeHtml(match[2]),
   }));
@@ -426,7 +426,7 @@ describe("layout context", () => {
       "<p>body</p>",
     );
     assert.equal(html.split('<main id="main">').length - 1, 1);
-    assert.match(html, /<a class="skip-link" href="#main">Skip to main content<\/a>/);
+    assert.match(html, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
     assert.match(html, /<details class="phone-menu"><summary>Menu<\/summary>/);
     assert.match(html, /<aside class="sidebar">/);
     assert.match(html, /aria-label="Primary"/);
@@ -975,7 +975,7 @@ describe("layout: presentation", () => {
     const server = await running();
     try {
       const reply = await send(server.origin, { path: "/" });
-      assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/);
+      assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
       // A native details/summary is keyboard operable without scripts.
       assert.match(reply.body, /<details class="phone-menu"><summary>Menu<\/summary>/);
       assert.match(reply.body, /<aside class="sidebar">/);
@@ -1005,7 +1005,7 @@ describe("layout: presentation", () => {
       assert.ok(laptop.includes(".sidebar{display:block"), "sidebar is persistent on laptops");
       assert.ok(laptop.includes("grid-template-columns:16rem minmax(0,1fr)"));
       // A narrow phone still reflows without clipping actions.
-      assert.ok(style.includes("@media (max-width:400px)"));
+      assert.ok(style.includes("@media (max-width:560px)"));
       // Long unbroken stored names wrap instead of overflowing the sidebar or
       // the viewport into the content and its actions.
       assert.match(rule(style, ".primary-nav a"), /overflow-wrap:anywhere/);
@@ -1096,8 +1096,8 @@ describe("layout: presentation", () => {
       }
 
       // System fonts only: no external font asset, and the family is the
-      // shared token's system stack.
-      assert.match(resolvedBy(declaration(rule(style, "body"), "font-family"), tokens.light), /system-ui/);
+      // shared token's Segoe-first system stack.
+      assert.match(resolvedBy(declaration(rule(style, "body"), "font-family"), tokens.light), /^'Segoe UI',Roboto/);
       assert.ok(!style.includes("@font-face"));
     } finally {
       await server.close();

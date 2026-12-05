@@ -493,9 +493,9 @@ describe("dashboard rendering", () => {
 
       const overdue = sectionOf(document, "Overdue tasks");
       // The row links to its record and names its client and engagement, linked.
-      assert.match(overdue, new RegExp(`<a href="/tasks/${ids.overdue}">Overdue &lt;task&gt;</a>`));
-      assert.match(overdue, new RegExp(`client <a href="/clients/${ids.client}">Acme &lt;Ltd&gt; &amp; &quot;partners&quot;</a>`));
-      assert.match(overdue, new RegExp(`engagement <a href="/engagements/${ids.engagement}">Discovery &lt;phase&gt;</a>`));
+      assert.match(overdue, new RegExp(`<a href="/tasks/${ids.overdue}"[^>]*>Overdue &lt;task&gt;</a>`));
+      assert.match(overdue, new RegExp(`client <a href="/clients/${ids.client}"[^>]*>Acme &lt;Ltd&gt; &amp; &quot;partners&quot;</a>`));
+      assert.match(overdue, new RegExp(`engagement <a href="/engagements/${ids.engagement}"[^>]*>Discovery &lt;phase&gt;</a>`));
       // The actual due date is shown as a semantic time element.
       assert.ok(overdue.includes('<time datetime="2026-11-21">Sat 21 Nov 2026</time>'));
       // The range names the real calendar dates, each endpoint its own time.
@@ -508,19 +508,19 @@ describe("dashboard rendering", () => {
       assert.ok(!document.includes('<span class="badge" data-tone="danger">overdue'));
 
       const soon = sectionOf(document, "Tasks due soon");
-      assert.match(soon, new RegExp(`<a href="/tasks/${ids.dueSoon}">Soon &amp; task</a>`));
-      assert.match(soon, new RegExp(`client <a href="/clients/${ids.otherClient}">Other &lt;client&gt;</a>`));
+      assert.match(soon, new RegExp(`<a href="/tasks/${ids.dueSoon}"[^>]*>Soon &amp; task</a>`));
+      assert.match(soon, new RegExp(`client <a href="/clients/${ids.otherClient}"[^>]*>Other &lt;client&gt;</a>`));
       assert.ok(
         soon.includes('<time datetime="2026-11-22">Sun 22 Nov 2026</time> to <time datetime="2026-11-29">Sun 29 Nov 2026</time>'),
       );
       assert.ok(soon.includes('<time datetime="2026-11-25">Wed 25 Nov 2026</time>'));
 
       const blockers = sectionOf(document, "Open blockers");
-      assert.match(blockers, new RegExp(`<a href="/items/${ids.blocker}">Blocked &quot;today&quot;</a>`));
-      assert.match(blockers, new RegExp(`engagement <a href="/engagements/${ids.engagement}">`));
+      assert.match(blockers, new RegExp(`<a href="/items/${ids.blocker}"[^>]*>Blocked &quot;today&quot;</a>`));
+      assert.match(blockers, new RegExp(`engagement <a href="/engagements/${ids.engagement}"[^>]*>`));
       const questions = sectionOf(document, "Open questions");
-      assert.match(questions, new RegExp(`<a href="/items/${ids.question}">Question\\?</a>`));
-      assert.match(questions, new RegExp(`client <a href="/clients/${ids.otherClient}">`));
+      assert.match(questions, new RegExp(`<a href="/items/${ids.question}"[^>]*>Question\\?</a>`));
+      assert.match(questions, new RegExp(`client <a href="/clients/${ids.otherClient}"[^>]*>`));
     } finally {
       await store.close();
     }
@@ -583,7 +583,7 @@ describe("dashboard rendering", () => {
       assert.ok(activity.includes('href="/tasks/'));
       assert.ok(!activity.includes("No recorded activity yet."));
       const engagements = sectionOf(document, "Engagements in progress");
-      assert.match(engagements, new RegExp(`<a href="/engagements/${ids.engagement}">`));
+      assert.match(engagements, new RegExp(`<a href="/engagements/${ids.engagement}"[^>]*>`));
       assert.match(engagements, /<span class="badge badge-info" data-tone="info">Planned<\/span>/);
       // Empty added sections that are not attention sets say so explicitly.
       const empty = renderDashboard(
@@ -653,11 +653,11 @@ describe("dashboard rendering", () => {
       for (const title of ["Overdue tasks", "High-priority tasks"]) {
         const section = sectionOf(document, title);
         assert.match(section, new RegExp(`href="/tasks/${task.id}"`), title);
-        assert.match(section, new RegExp(`project <a href="/projects/${project.id}">Phase &lt;one&gt;</a>`), title);
+        assert.match(section, new RegExp(`project <a href="/projects/${project.id}"[^>]*>Phase &lt;one&gt;</a>`), title);
       }
       assert.match(
         sectionOf(document, "Open blockers"),
-        new RegExp(`project <a href="/projects/${project.id}">Phase &lt;one&gt;</a>`),
+        new RegExp(`project <a href="/projects/${project.id}"[^>]*>Phase &lt;one&gt;</a>`),
       );
       assert.match(sectionOf(document, "Open blockers"), new RegExp(`href="/items/${item.id}"`));
     } finally {
@@ -673,8 +673,8 @@ describe("dashboard rendering", () => {
       await store.createEngagement({ clientId: client.id, name: "Completed one", status: "completed" });
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
       const section = sectionOf(document, "Engagements in progress");
-      assert.match(section, new RegExp(`<a href="/engagements/${engagement.id}">Discovery &amp; design</a>`));
-      assert.match(section, new RegExp(`client <a href="/clients/${client.id}">Acme &lt;Ltd&gt;</a>`));
+      assert.match(section, new RegExp(`<a href="/engagements/${engagement.id}"[^>]*>Discovery &amp; design</a>`));
+      assert.match(section, new RegExp(`client <a href="/clients/${client.id}"[^>]*>Acme &lt;Ltd&gt;</a>`));
       assert.match(section, /<span class="badge badge-info" data-tone="info">Planned<\/span>/);
       assert.ok(!section.includes("Completed one"));
     } finally {
@@ -696,7 +696,7 @@ describe("dashboard rendering", () => {
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
       const section = sectionOf(document, "Recent activity");
       // The label is the record as it is now, never the stored title.
-      assert.match(section, new RegExp(`<a href="/tasks/${task.id}">Current &lt;task&gt;</a>`));
+      assert.match(section, new RegExp(`<a href="/tasks/${task.id}"[^>]*>Current &lt;task&gt;</a>`));
       assert.match(section, new RegExp(`href="/clients/${client.id}">Acme &lt;Ltd&gt;</a>`));
       assert.match(section, new RegExp(`href="/engagements/${engagement.id}">Discovery &amp; design</a>`));
       assert.ok(section.includes('<span class="action">Edited</span>'));
@@ -733,8 +733,8 @@ describe("dashboard rendering", () => {
       const projectAt = section.indexOf(`href="/projects/${project.id}"`);
       assert.ok(projectAt >= 0, "a project's create links its detail page");
       const card = section.slice(section.lastIndexOf("<li", projectAt), section.indexOf("</li>", projectAt));
-      assert.match(card, new RegExp(`client <a href="/clients/${client.id}">Acme</a>`));
-      assert.match(card, new RegExp(`engagement <a href="/engagements/${engagement.id}">Delivery</a>`));
+      assert.match(card, new RegExp(`client <a href="/clients/${client.id}"[^>]*>Acme</a>`));
+      assert.match(card, new RegExp(`engagement <a href="/engagements/${engagement.id}"[^>]*>Delivery</a>`));
       for (const href of [
         `/clients/${client.id}`,
         `/engagements/${engagement.id}`,

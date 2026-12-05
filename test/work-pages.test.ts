@@ -2609,20 +2609,23 @@ describe("work pages: presentation helpers", () => {
 
     // An empty state names the gap and, when the scope offers one, the next
     // step; without one it never guesses a destination.
-    assert.equal(emptyState("Nothing <yet>.", { href: "/new?a=1&b=2", label: "Add" }), '<p>Nothing &lt;yet&gt;.</p>\n<p><a href="/new?a=1&amp;b=2">Add</a></p>');
+    assert.equal(emptyState("Nothing <yet>.", { href: "/new?a=1&b=2", label: "Add" }), '<p>Nothing &lt;yet&gt;.</p>\n<p><a href="/new?a=1&amp;b=2" class="ui-link">Add</a></p>');
     assert.equal(emptyState("Nothing <yet>."), "<p>Nothing &lt;yet&gt;.</p>");
 
     // A primary action is one escaped link in a labelled paragraph.
     assert.equal(
       primaryAction("/new", "New <x>"),
-      '<p class="primary-action"><a href="/new">New &lt;x&gt;</a></p>',
+      '<p class="primary-action"><a href="/new" class="action-primary ui-link">New &lt;x&gt;</a></p>',
     );
 
     // Client guidance always asks the user to choose an engagement, and links
     // only engagements it was given.
     assert.match(clientGuidance([]), /choose an engagement/i);
     assert.ok(!clientGuidance([]).includes("<a "));
-    assert.match(clientGuidance([{ href: "/engagements/e1", label: "E1" }]), /<a href="\/engagements\/e1">E1<\/a>/);
+    assert.equal(
+      clientGuidance([{ href: "/engagements/e1", label: "E1" }]),
+      '<p>Tasks, work items and meetings are created under an engagement. Choose an engagement to add them from its page.</p>\n<p><a href="/engagements/e1" class="ui-link">E1</a></p>',
+    );
   });
 
   it("shows badge-marked fields as escaped text badges and hides identity fields", () => {

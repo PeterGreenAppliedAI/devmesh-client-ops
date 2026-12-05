@@ -166,7 +166,7 @@ function resultHrefs(body: string): string[] {
 
 /** One row's links, as `{href, text}` pairs. */
 function rowLinks(row: string): { href: string; text: string }[] {
-  return [...row.matchAll(/<a href="([^"]*)">([\s\S]*?)<\/a>/g)].map((match) => ({
+  return [...row.matchAll(/<a href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     text: unescapeHtml(match[2].replace(/<[^>]*>/g, "")),
   }));
@@ -296,7 +296,7 @@ describe("search: the destination, its form and its guidance", () => {
       assert.match(String(reply.headers["content-type"]), /^text\/html; charset=utf-8/);
       assert.match(reply.body, /<title>Search<\/title>/);
       assert.match(reply.body, /<h1>Search<\/h1>/);
-      assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/);
+      assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
       assert.match(String(reply.headers["content-security-policy"]), /default-src 'none'/);
       const form = formOf(reply.body);
       assert.equal(form.action, "/search", "the form targets /search");

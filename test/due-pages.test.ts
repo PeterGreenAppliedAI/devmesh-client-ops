@@ -137,7 +137,7 @@ function fieldOf(row: string, label: string): string {
 
 /** The visible text and target of a row's title link. */
 function titleLinkOf(row: string): { href: string; text: string } {
-  const match = /<a href="([^"]*)">([^<]*)<\/a>/.exec(row);
+  const match = /<a href="([^"]*)"[^>]*>([^<]*)<\/a>/.exec(row);
   assert.ok(match !== null, "the row links its task title");
   return { href: unescapeHtml(match[1]), text: unescapeHtml(match[2]) };
 }
@@ -147,7 +147,7 @@ function countLinkOf(body: string): { href: string; text: string } {
   const main = mainContentOf(body);
   const at = main.indexOf('class="due-summary"');
   assert.ok(at >= 0, "the dashboard renders a count paragraph");
-  const match = /<a href="([^"]*)">([^<]*)<\/a>/.exec(main.slice(at));
+  const match = /<a href="([^"]*)"[^>]*>([^<]*)<\/a>/.exec(main.slice(at));
   assert.ok(match !== null, "the count paragraph links the Due page");
   return { href: unescapeHtml(match[1]), text: unescapeHtml(match[2]) };
 }
@@ -182,7 +182,7 @@ function allShortcuts(body: string): { href: string; label: string; current: boo
 function newLinks(body: string): { href: string; label: string }[] {
   const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
   assert.ok(disclosure !== null, "the header carries the New… disclosure");
-  return [...disclosure[1].matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((m) => ({
+  return [...disclosure[1].matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((m) => ({
     href: unescapeHtml(m[1]),
     label: unescapeHtml(m[2]),
   }));
@@ -361,7 +361,7 @@ describe("due: the full list and its rows", () => {
       assert.match(String(due.headers["content-type"]), /^text\/html; charset=utf-8/);
       assert.match(due.body, /<title>Due<\/title>/);
       assert.match(due.body, /<h1>Due<\/h1>/);
-      assert.match(due.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/);
+      assert.match(due.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
       assert.match(String(due.headers["content-security-policy"]), /default-src 'none'/);
       assert.deepEqual(groupsOf(due.body), { overdue: [13, 10, 2], dueSoon: [3, 4, 1] });
       for (const n of [5, 6, 7, 8, 9, 11, 12]) {

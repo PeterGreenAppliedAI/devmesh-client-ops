@@ -1792,7 +1792,7 @@ export function sourceRows(document: string): SourceRow[] {
     const format = /<span class="source-format">([\s\S]*?)<\/span>/.exec(inner);
     assert.notEqual(format, null, "a source row shows its stored format");
     const byLabel = new Map(
-      [...inner.matchAll(/<a href="([^"]+)">([^<]+)<\/a>/g)].map((anchor) => [unescapeHtml(anchor[2]), unescapeHtml(anchor[1])]),
+      [...inner.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)].map((anchor) => [unescapeHtml(anchor[2]), unescapeHtml(anchor[1])]),
     );
     const original = byLabel.get("Download original");
     const text = byLabel.get("Extracted text");
@@ -1857,7 +1857,7 @@ export function renderedPassages(document: string): RenderedPassage[] {
     assert.notEqual(offsets, null, "a passage row shows its offsets");
     assert.notEqual(position, null, "a passage row shows its position");
     const location = /<span class="location">([\s\S]*?)<\/span>/.exec(inner);
-    const link = /<a class="passage-link" href="([^"]+)">/.exec(inner);
+    const link = /<a href="([^"]+)" class="[^"]*passage-link[^"]*"[^>]*>/.exec(inner);
     assert.notEqual(link, null, "a passage row links itself");
     passages.push({
       anchor,

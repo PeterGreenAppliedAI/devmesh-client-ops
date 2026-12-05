@@ -17,6 +17,7 @@ import { layoutContextFor } from "./layout.ts";
 import { readableDate, statusBadge } from "./ui-values.ts";
 import { archiveNotice } from "./archive-pages.ts";
 import {
+  actionLink,
   escapeHtml,
   fieldErrorsFor,
   FormError,
@@ -46,6 +47,7 @@ import {
   emptyState,
   link,
   recordPage,
+  titleLink,
   showParagraph,
   showValue,
   type PageSection,
@@ -287,7 +289,7 @@ export function meetingList(
 ): string {
   const parts: string[] = [];
   if (options.newHref !== undefined && options.newHref !== "") {
-    parts.push(secondaryAction(options.newHref, "Add meeting"));
+    parts.push(secondaryAction(options.newHref, "Add meeting", true));
   }
   if (meetings.length === 0) {
     parts.push("<p>No meetings recorded yet.</p>");
@@ -299,8 +301,8 @@ export function meetingList(
       return [
         '<li class="row">',
         `<time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time>`,
-        link(href, meeting.title),
-        `<a class="action-secondary row-edit" href="${escapeHtml(`${href}/edit`)}">Edit</a>`,
+        titleLink(href, meeting.title),
+        actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit"),
         "</li>",
       ].join(" ");
     })
@@ -336,10 +338,10 @@ export function meetingSection(
   // destination follows it as the secondary action of the same scope. Both go
   // through the one shared renderer, never through page-local markup.
   if (newHref !== "") {
-    body.push(secondaryAction(newHref, "Add meeting"));
+    body.push(secondaryAction(newHref, "Add meeting", true));
   }
   if (importHref !== "") {
-    body.push(secondaryAction(importHref, "Import transcript"));
+    body.push(secondaryAction(importHref, "Import transcript", true));
   }
   if (meetings.length === 0) {
     const next = newHref === "" && importHref === "" ? nextStep : undefined;
@@ -749,7 +751,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
     return renderPage(
       title,
       [
-        `<nav>${link("/", "Home")}${link(cancelHref, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")} · ${titleLink(cancelHref, "Cancel")}</nav>`,
         noticeText(snap, scope),
         renderForm({ action, fields, values, presentation: MEETING_CREATE }),
       ].join("\n"),
@@ -912,7 +914,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
     return renderPage(
       "Edit meeting",
       [
-        `<nav>${link("/", "Home")}${link(`/meetings/${encodeURIComponent(meeting.id)}`, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")} · ${titleLink(`/meetings/${encodeURIComponent(meeting.id)}`, "Cancel")}</nav>`,
         archiveNotice(target.snap, meeting),
         renderForm({
           action: target.action,
@@ -920,7 +922,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
           values: meetingFormValues(meeting),
           presentation: MEETING_SAVE,
         }),
-        `<p>${link(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
+        `<p>${titleLink(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${titleLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
       ].join("\n"),
     );
   }
@@ -941,10 +943,10 @@ export function meetingRoutes(store: Store): MeetingRoutes {
         label: "Date",
         value: `<time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time>`,
       },
-      { label: "Client", value: link(`/clients/${encodeURIComponent(client.id)}`, client.name) },
+      { label: "Client", value: titleLink(`/clients/${encodeURIComponent(client.id)}`, client.name) },
       {
         label: "Engagement",
-        value: link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name),
+        value: titleLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name),
       },
     ];
     // A meeting has no archive flag of its own, so it is hidden only through
@@ -968,9 +970,9 @@ export function meetingRoutes(store: Store): MeetingRoutes {
         {
           title: "Identity and parents",
           body: [
-            `<p>Client: ${link(`/clients/${encodeURIComponent(client.id)}`, client.name)}</p>`,
-            `<p>Engagement: ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
-            `<p>Project: ${project === undefined ? showValue("") : link(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
+            `<p>Client: ${titleLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</p>`,
+            `<p>Engagement: ${titleLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
+            `<p>Project: ${project === undefined ? showValue("") : titleLink(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
           ].join("\n"),
         },
         {
@@ -982,7 +984,7 @@ export function meetingRoutes(store: Store): MeetingRoutes {
           // meeting with no source still offers the way to add one first.
           title: "Sources",
           body: [
-            secondaryAction(meetingImportHref(meeting.id), "Import transcript"),
+            secondaryAction(meetingImportHref(meeting.id), "Import transcript", true),
             meetingSourceSection(snap, meeting.id),
           ].join("\n"),
         },

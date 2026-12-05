@@ -53,7 +53,7 @@ import {
   PASTE_CONTROL,
   type MultipartFile,
 } from "./transcript-multipart.ts";
-import { link, pageWith, showValue } from "./work-pages.ts";
+import { link, pageWith, showValue, titleLink } from "./work-pages.ts";
 import { readableDate } from "./ui-values.ts";
 
 /** What a transcript import route may read from an accepted request. */
@@ -500,11 +500,15 @@ function timeElement(day: string): string {
  * A dated meeting link: the time element above, then the stored title, joined
  * by an em dash and wrapped in one anchor to the meeting's own path. The anchor
  * is built here rather than through `link`, whose single label is escaped whole
- * and would therefore show the time element's markup as text.
+ * and would therefore show the time element's markup as text. `structural` is
+ * the caller's own decoration decision and is required, so the import result's
+ * dated record title and the attachment sentence's reference to the same
+ * meeting take opposite treatments without the helper choosing for either.
  */
-function meetingLink(meetingId: string, day: string, title: string): string {
+function meetingLink(meetingId: string, day: string, title: string, structural: boolean): string {
+  const cls = structural ? ' class="ui-link"' : "";
   return (
-    `<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}">` +
+    `<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}"${cls}>` +
     `${timeElement(day)} — ${escapeHtml(title)}</a>`
   );
 }
@@ -521,16 +525,16 @@ function meetingLink(meetingId: string, day: string, title: string): string {
 function resultLines(result: TranscriptImportResult, snapshot: Snapshot): string[] {
   const meeting = result.meeting;
   const lines: string[] = [];
-  lines.push(`<p>Meeting: ${meetingLink(meeting.id, meeting.date, meeting.title)}</p>`);
+  lines.push(`<p>Meeting: ${meetingLink(meeting.id, meeting.date, meeting.title, true)}</p>`);
   const project =
     meeting.projectId === undefined ? undefined : snapshot.projects.find((candidate) => candidate.id === meeting.projectId);
-  lines.push(`<p>Project: ${project === undefined ? showValue("") : link(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`);
+  lines.push(`<p>Project: ${project === undefined ? showValue("") : titleLink(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`);
   if (result.explanation !== undefined) {
     lines.push(`<p role="status">${escapeHtml(result.explanation.message)}</p>`);
   }
   if (result.canonicalMeetingId !== undefined) {
     lines.push(
-      `<p>Canonical meeting: ${link(`/meetings/${encodeURIComponent(result.canonicalMeetingId)}`, "open the canonical meeting")}</p>`,
+      `<p>Canonical meeting: ${titleLink(`/meetings/${encodeURIComponent(result.canonicalMeetingId)}`, "open the canonical meeting")}</p>`,
     );
   }
   if (result.conflicts.length > 0) {
@@ -598,10 +602,10 @@ function resultPage(result: TranscriptImportResult, snapshot: Snapshot, scope: I
   const title = "Transcript imported";
   const lines = resultLines(result, snapshot);
   const back = [
-    `<p>${link(`/meetings/${encodeURIComponent(result.meeting.id)}`, "Open the meeting")}</p>`,
+    `<p>${titleLink(`/meetings/${encodeURIComponent(result.meeting.id)}`, "Open the meeting")}</p>`,
     ...(scope === null
       ? []
-      : [`<p>${link(`/engagements/${encodeURIComponent(scope.engagement.id)}`, "Return to the engagement")}</p>`]),
+      : [`<p>${titleLink(`/engagements/${encodeURIComponent(scope.engagement.id)}`, "Return to the engagement")}</p>`]),
   ].join("\n");
   return pageWith(title, resultBreadcrumbs(scope), [
     { title: "Result", body: lines.join("\n") },
@@ -757,7 +761,7 @@ export function transcriptImportRoutes(store: Store): TranscriptImportRoutes {
     return renderPage(
       "Import transcript",
       [
-        `<p>${link("/", "Home")} · ${link(cancelHref(scope), "Cancel")}</p>`,
+        `<p>${titleLink("/", "Home")} · ${titleLink(cancelHref(scope), "Cancel")}</p>`,
         formPageBody(importAction(scope), shown, values, CREATE_PRESENTATION, notice),
       ].join("\n"),
     );
@@ -771,7 +775,7 @@ export function transcriptImportRoutes(store: Store): TranscriptImportRoutes {
     return renderPage(
       "Import transcript",
       [
-        `<p>${link("/", "Home")} · ${link(cancelHref(scope), "Cancel")}</p>`,
+        `<p>${titleLink("/", "Home")} · ${titleLink(cancelHref(scope), "Cancel")}</p>`,
         formPageBody(
           importAction(scope),
           shown,
@@ -780,7 +784,7 @@ export function transcriptImportRoutes(store: Store): TranscriptImportRoutes {
           notice,
           [],
           undefined,
-          `<p>This attaches one transcript to the meeting ${meetingLink(scope.meeting!.id, scope.meeting!.date, scope.meeting!.title)}. Its title, date, notes and project are kept.</p>`,
+          `<p>This attaches one transcript to the meeting ${meetingLink(scope.meeting!.id, scope.meeting!.date, scope.meeting!.title, false)}. Its title, date, notes and project are kept.</p>`,
         ),
       ].join("\n"),
     );

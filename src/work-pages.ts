@@ -12,7 +12,9 @@
  */
 import {
   escapeHtml,
+  actionLink,
   fieldErrorsFor,
+  link,
   FormError,
   redirect,
   renderForm,
@@ -20,6 +22,7 @@ import {
   renderFormSummary,
   recordPresentation,
   secondaryAction,
+  uiLink,
   type DisplayValue,
   type FieldSpec,
   type FieldPresentation,
@@ -175,9 +178,18 @@ function slotFor(routes: WorkRoutes, pattern: WorkPath): WorkPathRoute {
 // Shared rendering helpers, reused by the client overview
 // ---------------------------------------------------------------------------
 
-/** A link to one of this server's own routes, escaped. */
-export function link(path: string, label: string): string {
-  return `<a href="${escapeHtml(path)}">${escapeHtml(label)}</a>`;
+/** A link to one of this server's own routes, escaped: the shared renderer. */
+export { link };
+
+/**
+ * A record title, navigation destination or sort link: the structural link that
+ * carries no resting underline and takes one on hover and keyboard focus. The
+ * choice is made here, at the call site, by the link's purpose, because a task
+ * title, a breadcrumb and a reference inside an explanatory sentence can share
+ * the same href.
+ */
+export function titleLink(path: string, label: string): string {
+  return uiLink(path, label);
 }
 
 /**
@@ -219,7 +231,7 @@ export function groupedSections(groups: readonly PageGroup[], headingLevel: 3 | 
  * where the scope is known, never to guess a parent.
  */
 export function primaryAction(href: string, label: string): string {
-  return `<p class="primary-action">${link(href, label)}</p>`;
+  return `<p class="primary-action">${actionLink("action-primary ui-link", href, label)}</p>`;
 }
 
 /**
@@ -232,7 +244,7 @@ export function emptyState(
   next?: { readonly href: string; readonly label: string },
 ): string {
   const parts = [`<p>${escapeHtml(message)}</p>`];
-  if (next !== undefined) parts.push(`<p>${link(next.href, next.label)}</p>`);
+  if (next !== undefined) parts.push(`<p>${titleLink(next.href, next.label)}</p>`);
   return parts.join("\n");
 }
 
@@ -248,7 +260,7 @@ export function clientGuidance(
     "<p>Tasks, work items and meetings are created under an engagement. Choose an engagement to add them from its page.</p>";
   if (engagements.length === 0) return guidance;
   return `${guidance}\n<p>${engagements
-    .map((engagement) => link(engagement.href, engagement.label))
+    .map((engagement) => titleLink(engagement.href, engagement.label))
     .join(" ")}</p>`;
 }
 
@@ -283,9 +295,12 @@ export function pageWith(
   sections: readonly PageSection[],
   options: { readonly today?: string } = {},
 ): Page {
+  // The plain page navigation is a wrapping row of separate destinations, each
+  // separated by the same middle dot the breadcrumb uses, so adjacent links
+  // never read as one run-together word.
   const nav = links
-    .map((entry) => `<a href="${escapeHtml(entry.href)}">${escapeHtml(entry.label)}</a>`)
-    .join("");
+    .map((entry) => titleLink(entry.href, entry.label))
+    .join(" · ");
   const rendered = sections
     .map(
       (section) =>
@@ -337,7 +352,7 @@ export function recordPage(options: RecordPageOptions): Page {
   const summary = [
     '<div class="summary">',
     `<dl>${facts}</dl>`,
-    `<p><a class="action-primary" href="${escapeHtml(options.editHref)}">${escapeHtml(options.editLabel)}</a></p>`,
+    `<p>${actionLink("action-primary ui-link", options.editHref, options.editLabel)}</p>`,
     "</div>",
   ].join("\n");
   const sections = options.sections
@@ -432,7 +447,7 @@ export function childList(items: readonly ListEntry[]): string {
     .map((item) => {
       const badges = (item.badges ?? []).map((text) => ` ${badge(text)}`).join("");
       const trailing = item.trailing === undefined ? "" : ` · ${item.trailing}`;
-      return `<li>${link(item.href, item.label)}${badges}${trailing}</li>`;
+      return `<li>${titleLink(item.href, item.label)}${badges}${trailing}</li>`;
     })
     .join("")}</ul>`;
 }
@@ -516,7 +531,11 @@ export function workList(
   const parts: string[] = [];
   if (options.newHref !== undefined && options.newHref !== "") {
     parts.push(
-      secondaryAction(options.newHref, options.newLabel ?? (base === "/tasks" ? "Add task" : "Add work item")),
+      secondaryAction(
+        options.newHref,
+        options.newLabel ?? (base === "/tasks" ? "Add task" : "Add work item"),
+        true,
+      ),
     );
   }
   if (entries.length === 0) {
@@ -526,7 +545,7 @@ export function workList(
   const rows = entries
     .map((entry) => {
       const href = `${base}/${encodeURIComponent(entry.id)}`;
-      const pieces: string[] = [link(href, entry.title)];
+      const pieces: string[] = [titleLink(href, entry.title)];
       // The structured metadata a badge helper carries on its result is read
       // here, so a caller that forwards only `taskBadges`/`itemBadges` (the
       // hierarchy pages' legacy adapter) still renders typed fields; a caller
@@ -582,7 +601,7 @@ export function workList(
         pieces.push(`<span class="detail">${escapeHtml(entry.detail)}</span>`);
       }
       pieces.push(
-        `<a class="action-secondary row-edit" href="${escapeHtml(`${href}/edit`)}">Edit</a>`,
+        actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit"),
       );
       return `<li class="row">${pieces.filter((piece) => piece !== "").join(" ")}</li>`;
     })
@@ -1350,7 +1369,7 @@ export function workRoutes(
     return renderPage(
       title,
       [
-        `<nav>${link("/", "Home")}${link(cancelHref, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")} · ${titleLink(cancelHref, "Cancel")}</nav>`,
         noticeText(snap, scope),
         renderForm({ action, fields, values, presentation }),
       ].join("\n"),
@@ -1611,7 +1630,7 @@ export function workRoutes(
     return renderPage(
       "Edit task",
       [
-        `<nav>${link("/", "Home")}${link(`/tasks/${encodeURIComponent(task.id)}`, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")} · ${titleLink(`/tasks/${encodeURIComponent(task.id)}`, "Cancel")}</nav>`,
         archiveNotice(snapshot(), task, { family: "tasks" }),
         renderForm({
           action: target.action,
@@ -1619,7 +1638,7 @@ export function workRoutes(
           values: taskFormValues(task),
           presentation: TASK_SAVE,
         }),
-        `<p>${link(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
+        `<p>${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
       ].join("\n"),
     );
   }
@@ -1632,7 +1651,7 @@ export function workRoutes(
     return renderPage(
       "Edit work item",
       [
-        `<nav>${link("/", "Home")}${link(`/items/${encodeURIComponent(item.id)}`, "Cancel")}</nav>`,
+        `<nav>${titleLink("/", "Home")} · ${titleLink(`/items/${encodeURIComponent(item.id)}`, "Cancel")}</nav>`,
         archiveNotice(snapshot(), item, { family: "items" }),
         renderForm({
           action: target.action,
@@ -1640,7 +1659,7 @@ export function workRoutes(
           values: itemFormValues(item),
           presentation: ITEM_SAVE,
         }),
-        `<p>${link(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
+        `<p>${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)} · ${uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
       ].join("\n"),
     );
   }
@@ -1677,9 +1696,9 @@ export function workRoutes(
     project: Project | undefined,
   ): string {
     return [
-      `<p>Client: ${link(`/clients/${encodeURIComponent(client.id)}`, client.name)}</p>`,
-      `<p>Engagement: ${link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
-      `<p>Project: ${project === undefined ? showValue("") : link(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
+      `<p>Client: ${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</p>`,
+      `<p>Engagement: ${uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}</p>`,
+      `<p>Project: ${project === undefined ? showValue("") : uiLink(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
     ].join("\n");
   }
 

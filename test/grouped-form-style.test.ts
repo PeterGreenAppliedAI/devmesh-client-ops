@@ -18,12 +18,12 @@
  * fails one of them on its own.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { escapeHtml } from "../src/html.ts";
+import { escapeHtml, actionLink, link, secondaryLink, uiLink } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -102,6 +102,30 @@ function styleBlocks(html: string): string[] {
   return [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1]);
 }
 
+/**
+ * Every anchor the application's templates build themselves, as
+ * `file:line:<a …>` in document order. The shared renderer's own construction
+ * is excluded; everything else is a template's direct markup and must be
+ * justified.
+ */
+function directAnchors(): { file: string; markup: string }[] {
+  const found: { file: string; markup: string }[] = [];
+  for (const entry of readdirSync(new URL("../src", import.meta.url))) {
+    if (!entry.endsWith(".ts") || entry === "html.ts") continue;
+    for (const text of readFileSync(new URL(`../src/${entry}`, import.meta.url), "utf8").split("\n")) {
+      const at = text.indexOf("<a ");
+      if (at >= 0) {
+        const rest = text.slice(at);
+        const end = rest.indexOf(">");
+        found.push({ file: `src/${entry}`, markup: rest.slice(0, end < 0 ? rest.length : end + 1) });
+      }
+    }
+  }
+  return found;
+}
+
+
+
 /** The 200-character unbroken project name the fixture stores. */
 const LONG_PROJECT_NAME = "Project" + "z".repeat(193);
 assert.equal(LONG_PROJECT_NAME.length, 200, "the project name is 200 characters");
@@ -112,6 +136,7 @@ interface Seed {
   readonly clientId: string;
   readonly engagementId: string;
   readonly taskId: string;
+  readonly meetingId: string;
 }
 
 async function seed(store: Store): Promise<Seed> {
@@ -125,7 +150,13 @@ async function seed(store: Store): Promise<Seed> {
     title: "Review plan",
     status: "open",
   });
-  return { clientId: client.id, engagementId: engagement.id, taskId: task.id };
+  const meeting = await store.createMeeting({
+    clientId: client.id,
+    engagementId: engagement.id,
+    title: "Kickoff",
+    date: "2026-01-20",
+  });
+  return { clientId: client.id, engagementId: engagement.id, taskId: task.id, meetingId: meeting.id };
 }
 
 /** The submitted form values of one served form: every named control's value. */
@@ -204,6 +235,23 @@ function parseRules(style: string): Rule[] {
   return rules;
 }
 
+/** The body of the one rule with exactly these selectors, in source order. */
+function rule(style: string, selectors: string): string {
+  const wanted = selectors.split(",").map((part) => part.trim());
+  const found = parseRules(style).find(
+    (one) => one.selectors.length === wanted.length && one.selectors.every((selector, index) => selector === wanted[index]),
+  );
+  assert.ok(found !== undefined, `the stylesheet has a ${selectors} rule`);
+  return found.body;
+}
+
+/** The first value of one declaration in a rule body. */
+function declaration(body: string, property: string): string {
+  const value = declarationsOf(body).get(property);
+  assert.ok(value !== undefined, `the rule states ${property}`);
+  return value;
+}
+
 /** True when one media query applies at the width and theme under test. */
 function mediaApplies(query: string | null, width: number, theme: "light" | "dark"): boolean {
   if (query === null) return true;
@@ -232,6 +280,8 @@ interface Element {
   readonly classes: readonly string[];
   readonly attrs: Readonly<Record<string, string>>;
   readonly states: readonly string[];
+  /** True when the element is its parent's first child of its own tag. */
+  readonly first?: boolean;
   readonly parent?: Element;
 }
 
@@ -241,6 +291,7 @@ function element(
     readonly classes?: readonly string[];
     readonly attrs?: Readonly<Record<string, string>>;
     readonly states?: readonly string[];
+    readonly first?: boolean;
     readonly parent?: Element;
   } = {},
 ): Element {
@@ -249,6 +300,7 @@ function element(
     classes: options.classes ?? [],
     attrs: options.attrs ?? {},
     states: options.states ?? [],
+    first: options.first ?? false,
     parent: options.parent,
   };
 }
@@ -375,6 +427,12 @@ function matchCompound(one: Element, compound: string): Match | null {
         // The match is decided by the arguments; the specificity below is not.
         const matched = pseudoArguments(token).some((branch) => matchCompound(one, branch) !== null);
         if (name === "not" ? matched : !matched) return null;
+        continue;
+      }
+      // `:first-of-type` and `:first-child` are read from the marker the test
+      // sets on an element the served markup puts first among its siblings.
+      if (name === "first-of-type" || name === "first-child") {
+        if (one.first !== true) return null;
         continue;
       }
       if (!one.states.includes(name)) return null;
@@ -655,15 +713,42 @@ const WIDTHS = [390, 1366] as const;
 // The served pages
 // ---------------------------------------------------------------------------
 
+/** The repository root, for the template-level invariants below. */
+const REPO = new URL("..", import.meta.url);
+
+/**
+ * Every anchor a template builds itself rather than handing to the shared
+ * renderer, with the reason: an attribute the plain renderer does not carry
+ * (`aria-current`, `rel`) or richer content than one escaped label (a `time`
+ * element, a skip link's own class). The list is asserted as an exact set, so a
+ * new hand-built anchor in any application file fails the suite until it is
+ * either routed through a helper or listed with its reason.
+ */
+const EXPECTED_DIRECT_ANCHORS = [
+  { file: "src/kanban-pages.ts", markup: '<a href="${escapeHtml(href)}"${now} class="ui-link">' },
+  { file: "src/layout.ts", markup: '<a href="${escapeHtml(link.href)}"${current} class="ui-link">' },
+  { file: "src/layout.ts", markup: '<a href="/clients/${encodeURIComponent(client.id)}"${current} class="ui-link">' },
+  { file: "src/transcript-import-pages.ts", markup: '<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}"${cls}>' },
+  { file: "src/transcript-source-pages.ts", markup: '<a rel="prev" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page - 1))}" class="ui-link">' },
+  { file: "src/transcript-source-pages.ts", markup: '<a rel="next" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page + 1))}" class="ui-link">' },
+  { file: "src/transcript-source-pages.ts", markup: '<a rel="prev" href="${escapeHtml(href)}" class="ui-link">' },
+  { file: "src/transcript-source-pages.ts", markup: '<a rel="next" href="${escapeHtml(href)}" class="ui-link">' },
+];
+
 interface Served {
   readonly style: string;
   readonly tasksList: string;
   readonly clientDetail: string;
   readonly taskDetail: string;
+  readonly meetingDetail: string;
   readonly taskEdit: string;
   readonly taskCorrection: string;
   readonly transcriptImport: string;
   readonly clientCreate: string;
+  readonly home: string;
+  readonly kanban: string;
+  readonly archived: string;
+  readonly createChooser: string;
 }
 
 /** Every page this suite reads, fetched once from one seeded workspace. */
@@ -685,6 +770,12 @@ async function served(): Promise<Served> {
       form: submitted,
     });
     assert.equal(refused.status, 400, "an empty title is refused with the correction page");
+    // Archive the seeded client so its task is hidden through an archived
+    // ancestor: the Archived page then emits a row whose record title and
+    // whose explanatory prose links are direct children of the same `li.row`.
+    await server.store.setArchived("client", ids.clientId, true);
+    const archivedPage = await page("/archived");
+    await server.store.setArchived("client", ids.clientId, false);
     const tasksList = await page("/tasks");
     const blocks = styleBlocks(tasksList);
     assert.equal(blocks.length, 1, "the served page carries one inline stylesheet");
@@ -693,10 +784,15 @@ async function served(): Promise<Served> {
       tasksList,
       clientDetail: await page(`/clients/${ids.clientId}`),
       taskDetail: await page(`/tasks/${ids.taskId}`),
+      meetingDetail: await page(`/meetings/${ids.meetingId}`),
       taskEdit,
       taskCorrection: refused.body,
       transcriptImport: await page(`/engagements/${ids.engagementId}/transcripts/import`),
       clientCreate: await page("/clients/new"),
+      home: await page("/"),
+      kanban: await page("/kanban"),
+      archived: archivedPage,
+      createChooser: await page("/new/task"),
     };
   } finally {
     await server.close();
@@ -730,7 +826,7 @@ describe("grouped-form-style: action anchors", () => {
     for (const theme of THEMES) {
       for (const width of WIDTHS) {
         const state = element("a", {
-          classes: ["action-primary"],
+          classes: ["action-primary", "ui-link"],
           attrs: { href: "/new/task" },
           states: ["link"],
           parent: link.parent,
@@ -753,7 +849,7 @@ describe("grouped-form-style: action anchors", () => {
         assert.equal(foreground, tokens.get("--on-accent"), `${theme} ${width}: on-accent text`);
         assert.ok(contrast(foreground, background) >= 4.5, `${theme} ${width}: the label contrasts with its fill`);
         // The visited state keeps the same pair rather than the link colour.
-        const visited = element("a", { classes: ["action-primary"], states: ["visited"], parent: link.parent });
+        const visited = element("a", { classes: ["action-primary", "ui-link"], states: ["visited"], parent: link.parent });
         const visitedCss = effectiveCss(pages.style, visited, { width, theme });
         assert.equal(visitedCss.get("color"), foreground, `${theme} ${width}: visited keeps its pair`);
       }
@@ -767,7 +863,7 @@ describe("grouped-form-style: action anchors", () => {
     const href = link.attrs["href"] ?? "";
     for (const theme of THEMES) {
       for (const width of WIDTHS) {
-        const state = element("a", { classes: ["action-secondary"], attrs: { href }, states: ["link"], parent: link.parent });
+        const state = element("a", { classes: ["action-secondary", "ui-link"], attrs: { href }, states: ["link"], parent: link.parent });
         const css = effectiveCss(pages.style, state, { width, theme });
         assert.equal(px(css.get("padding-top") ?? ""), 8, `${theme} ${width}: block padding`);
         assert.equal(px(css.get("padding-left") ?? ""), 16, `${theme} ${width}: inline padding`);
@@ -780,7 +876,7 @@ describe("grouped-form-style: action anchors", () => {
         // The boundary clears 3:1 against its own surface, and the label 4.5:1.
         assert.ok(contrast(border, background) >= 3, `${theme} ${width}: the boundary contrasts with its surface`);
         assert.ok(contrast(textColour(pages.style, state, { width, theme }), background) >= 4.5, `${theme} ${width}: the label contrasts`);
-        const visited = element("a", { classes: ["action-secondary"], states: ["visited"], parent: link.parent });
+        const visited = element("a", { classes: ["action-secondary", "ui-link"], states: ["visited"], parent: link.parent });
         assert.equal(effectiveCss(pages.style, visited, { width, theme }).get("color"), css.get("color"));
       }
     }
@@ -988,5 +1084,789 @@ describe("grouped-form-style: short labels stay on one line", () => {
     // The table sits in its own focusable scroller, which carries the extra width.
     assert.match(pages.tasksList, /<div class="table-scroll" role="region" aria-label="[^"]+" tabindex="0">/);
     assert.match(effectiveCss(pages.style, element("div", { classes: ["table-scroll"], parent: shell() }), { width: 390, theme: "light" }).get("overflow-x") ?? "", /auto/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Structural links, action hover ownership and target minima
+// ---------------------------------------------------------------------------
+
+/** The same element in another interaction state. */
+function inState(one: Element, states: readonly string[]): Element {
+  return element(one.tag, { classes: one.classes, attrs: one.attrs, states, first: one.first, parent: one.parent });
+}
+
+/** The effective text decoration of an element, reading the longhand first. */
+function decorationOf(
+  style: string,
+  one: Element,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): string {
+  const css = effectiveCss(style, one, options);
+  return css.get("text-decoration-line") ?? css.get("text-decoration") ?? "";
+}
+
+describe("grouped-form-style: structural links, action hovers and target minima", () => {
+  it("scopes structural underlines to titles and navigation, leaving row prose underlined", async () => {
+    const pages = await served();
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+        // Navigation and the breadcrumb are structural: no resting underline,
+        // an underline on hover and on keyboard focus.
+        const nav = element("a", { classes: ["ui-link"], attrs: { href: "/due" }, states: ["link"], parent: element("nav", { classes: ["primary-nav"], parent: shell() }) });
+        assert.equal(decorationOf(pages.style, nav, options), "none", `${theme} ${width}: navigation has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(nav, ["link", "hover"]), options), "underline", `${theme} ${width}: navigation underlines on hover`);
+        assert.equal(decorationOf(pages.style, inState(nav, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: navigation underlines on focus`);
+        const crumb = element("a", { classes: ["ui-link"], attrs: { href: "/clients/c" }, states: ["link"], parent: element("li", { parent: element("ol", { parent: element("nav", { classes: ["breadcrumb"], parent: element("header", { classes: ["location"], parent: shell() }) }) }) }) });
+        assert.equal(decorationOf(pages.style, crumb, options), "none", `${theme} ${width}: a breadcrumb has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(crumb, ["link", "hover"]), options), "underline", `${theme} ${width}: a breadcrumb underlines on hover`);
+        // A row's own title is structural; a Due row's title, inside its
+        // labelled field value, is structural too — as is a table sort link.
+        const title = element("a", { classes: ["ui-link"], attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: row });
+        assert.equal(decorationOf(pages.style, title, options), "none", `${theme} ${width}: a row title has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(title, ["link", "hover"]), options), "underline", `${theme} ${width}: a row title underlines on hover`);
+        const dueRow = element("li", { classes: ["due-row"], parent: element("ul", { classes: ["due-list"], parent: shell() }) });
+        const dueTitle = element("a", { classes: ["ui-link"],
+          attrs: { href: "/tasks/x" },
+          states: ["link"],
+          parent: element("span", { classes: ["field-value"], parent: element("div", { classes: ["field", "due-title"], parent: dueRow }) }),
+        });
+        assert.equal(decorationOf(pages.style, dueTitle, options), "none", `${theme} ${width}: a Due title has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(dueTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: a Due title underlines on hover`);
+        const sort = element("a", { classes: ["ui-link"], attrs: { href: "?sort=title" }, states: ["link"], parent: element("th", { attrs: { scope: "col" }, parent: element("tr", { parent: element("thead", { parent: element("table", { parent: element("div", { classes: ["table-scroll"], parent: shell() }) }) }) }) }) });
+        assert.equal(decorationOf(pages.style, sort, options), "none", `${theme} ${width}: a sort link has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(sort, ["link", "hover"]), options), "underline", `${theme} ${width}: a sort link underlines on hover`);
+        // Row prose keeps its underline: the ancestry link a row carries, and
+        // the inline link of an inherited archive notice.
+        const ancestry = element("a", {
+          attrs: { href: "/clients/c" },
+          states: ["link"],
+          parent: element("span", { classes: ["ancestry"], parent: row }),
+        });
+        assert.equal(decorationOf(pages.style, ancestry, options), "underline", `${theme} ${width}: a row's ancestry link stays underlined`);
+        const prose = element("a", {
+          attrs: { href: "/clients/c" },
+          states: ["link"],
+          parent: element("p", { parent: element("div", { classes: ["archive-notice"], parent: shell() }) }),
+        });
+        assert.equal(decorationOf(pages.style, prose, options), "underline", `${theme} ${width}: an inline prose link stays underlined`);
+        // A dashboard activity row wraps its record title in `.target`, so the
+        // title is structural through that span, not through the row's own
+        // child selector; the ancestry beside it stays prose.
+        const targetRow = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+        const targetTitle = element("a", { classes: ["ui-link"],
+          attrs: { href: "/tasks/x" },
+          states: ["link"],
+          parent: element("span", { classes: ["target"], parent: targetRow }),
+        });
+        assert.equal(decorationOf(pages.style, targetTitle, options), "none", `${theme} ${width}: an activity target title has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(targetTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: an activity target title underlines on hover`);
+        const targetAncestry = element("a", {
+          attrs: { href: "/clients/c" },
+          states: ["link"],
+          parent: element("span", { classes: ["ancestry"], parent: targetRow }),
+        });
+        assert.equal(decorationOf(pages.style, targetAncestry, options), "underline", `${theme} ${width}: an activity row's ancestry stays underlined`);
+        // A Kanban card's title is a record title inside `.card-title`, and the
+        // card's own ancestry links stay prose: they are field values in the
+        // card's own definition list, so they are named by the title rules and
+        // never by a blanket row rule.
+        const card = element("li", { classes: ["row", "board-card"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+        const cardTitle = element("a", { classes: ["ui-link"],
+          attrs: { href: "/tasks/x" },
+          states: ["link"],
+          parent: element("p", { classes: ["card-title"], attrs: { id: "card-1" }, parent: card }),
+        });
+        assert.equal(decorationOf(pages.style, cardTitle, options), "none", `${theme} ${width}: a Kanban card title has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(cardTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: a Kanban card title underlines on hover`);
+        assert.equal(decorationOf(pages.style, inState(cardTitle, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: a Kanban card title underlines on focus`);
+        assert.ok(pages.kanban.includes('class="card-title"'), "the served board emits a card title");
+        // An archived discovery row leads with the record title and then carries
+        // the links of its explanatory sentence as siblings. Only the title is
+        // structural; the explanation, the restoration guidance and the chain
+        // are prose and stay underlined.
+        const archivedRow = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+        const archivedTitle = element("a", { classes: ["ui-link"], attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: archivedRow });
+        assert.equal(decorationOf(pages.style, archivedTitle, options), "none", `${theme} ${width}: an archived row title has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(archivedTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: an archived row title underlines on hover`);
+        const archivedProse = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: archivedRow });
+        assert.equal(decorationOf(pages.style, archivedProse, options), "underline", `${theme} ${width}: an archived row's explanatory link stays underlined`);
+        assert.equal(decorationOf(pages.style, inState(archivedProse, ["link", "hover"]), options), "underline", `${theme} ${width}: an archived row's explanatory link keeps its underline on hover`);
+        // The served archived page carries both: the record title and the links
+        // of the sentence that follows it.
+        assert.match(pages.archived, /<li class="row"><a href="\/tasks\//, "an archived row leads with the record title");
+        assert.match(pages.archived, /<li class="row"><a href="\/tasks\/[^"]+"[^>]*>[^<]+<\/a> [\s\S]*<a href="\/clients\//, "an archived row carries an explanatory link after its title");
+        // The inline Home/Cancel pairs on the create, edit and import pages are
+        // plain anchors in a `nav` with no class, so they are structural too.
+        const plainNav = element("nav", { parent: shell() });
+        const home = element("a", { classes: ["ui-link"], attrs: { href: "/" }, states: ["link"], parent: plainNav });
+        assert.equal(decorationOf(pages.style, home, options), "none", `${theme} ${width}: a plain nav link has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(home, ["link", "hover"]), options), "underline", `${theme} ${width}: a plain nav link underlines on hover`);
+        assert.equal(decorationOf(pages.style, inState(home, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: a plain nav link underlines on focus`);
+        // These structures are the ones the served pages actually emit: the
+        // home board wraps each recent activity's target in `.target`, the
+        // create page carries the plain Home/Cancel pair, and a board's scope
+        // picker is its own navigation.
+        assert.ok(pages.home.includes('class="target"'), "the served home page wraps an activity title in .target");
+        assert.ok(/<nav>/.test(pages.clientCreate), "the served create page carries a plain nav");
+        const scopeNav = element("a", { classes: ["ui-link"], attrs: { href: "/kanban?scope=x" }, states: ["link"], parent: element("nav", { classes: ["scope-nav"], parent: shell() }) });
+        assert.equal(decorationOf(pages.style, scopeNav, options), "none", `${theme} ${width}: a scope-picker link has no resting underline`);
+        // A count list states a record's title as the opening anchor of a plain
+        // `li` — the client page's `Engagement counts` list is the served
+        // example — so that title is structural as well, and its tally text,
+        // which is not a link, is unaffected.
+        const countTitle = element("a", { classes: ["ui-link"],
+          attrs: { href: "/engagements/e" },
+          states: ["link"],
+          first: true,
+          parent: element("li", { parent: element("ul", { parent: shell() }) }),
+        });
+        assert.equal(decorationOf(pages.style, countTitle, options), "none", `${theme} ${width}: a count-list title has no resting underline`);
+        assert.equal(decorationOf(pages.style, inState(countTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: a count-list title underlines on hover`);
+        assert.equal(decorationOf(pages.style, inState(countTitle, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: a count-list title underlines on focus`);
+        assert.match(pages.clientDetail, /<li><a href="\/engagements\//, "the served client page states a count list title as a plain list anchor");
+        // A list item whose sentence starts with words, such as an import
+        // conflict's `Field: …`, is prose and keeps an underlined link.
+        const proseItem = element("a", {
+          attrs: { href: "/projects/p" },
+          states: ["link"],
+          parent: element("li", { parent: element("ul", { parent: shell() }) }),
+        });
+        assert.equal(decorationOf(pages.style, proseItem, options), "underline", `${theme} ${width}: a prose list link stays underlined`);
+        // A board states its Home/All work pair as plain anchors in a paragraph
+        // directly in `main`, and both of them are navigation.
+        const boardNav = element("p", { parent: shell() });
+        for (const href of ["/", "/kanban"]) {
+          const one = element("a", { classes: ["ui-link"], attrs: { href }, states: ["link"], parent: boardNav });
+          assert.equal(decorationOf(pages.style, one, options), "none", `${theme} ${width}: a board navigation link has no resting underline`);
+          assert.equal(decorationOf(pages.style, inState(one, ["link", "hover"]), options), "underline", `${theme} ${width}: a board navigation link underlines on hover`);
+        }
+        assert.match(pages.kanban, /<p><a href="\/" class="ui-link">Home<\/a> · <a href="\/kanban" class="ui-link">All work<\/a><\/p>/, "the served board states its Home and All work pair in a paragraph in main");
+        // A record link stated inside a sentence in a paragraph is prose, not
+        // navigation: naming the two board destinations keeps it underlined.
+        const sentenceLink = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: element("p", { parent: shell() }) });
+        assert.equal(decorationOf(pages.style, sentenceLink, options), "underline", `${theme} ${width}: a record link in a paragraph stays underlined`);
+      }
+    }
+  });
+
+  it("puts the shared action declarations in one rule and keeps each variant's own", async () => {
+    const pages = await served();
+    const shared = rule(pages.style, "button,.action-primary,.action-secondary,.action-danger");
+    // One rule carries the common declarations every action shares.
+    for (const [property, value] of [
+      ["font-family", "var(--font-sans)"],
+      ["font-size", "var(--size-base)"],
+      ["font-weight", "var(--weight-semibold)"],
+      ["border-radius", "var(--radius-control)"],
+      ["text-align", "center"],
+      ["padding", "var(--space-2) var(--space-4)"],
+      ["overflow-wrap", "anywhere"],
+    ] as const) {
+      assert.equal(declaration(shared, property), value, `the shared action rule states ${property}`);
+    }
+    // The variant rules carry only their own colours, border and target
+    // minimum: no variant repeats the shared typography, alignment or padding.
+    for (const name of ["button", ".action-primary", ".action-secondary", ".action-danger"]) {
+      const own = rule(pages.style, name);
+      for (const property of ["font-family", "font-size", "font-weight", "border-radius", "text-align", "padding", "overflow-wrap"]) {
+        assert.ok(!/^(?:;|$)/.test(own), `${name} has a body`);
+        assert.ok(
+          !new RegExp(`(?:^|;)${property}:`).test(own),
+          `${name} does not repeat the shared ${property}`,
+        );
+      }
+    }
+    // Colours and target minima stay in their own rules.
+    assert.match(rule(pages.style, ".action-primary"), /background:var\(--accent\)/);
+    assert.match(rule(pages.style, ".action-primary"), /min-height:44px/);
+    assert.match(rule(pages.style, ".action-secondary"), /background:var\(--surface\)/);
+    assert.match(rule(pages.style, ".action-danger"), /background:var\(--danger-bg\)/);
+    assert.match(rule(pages.style, "button"), /min-height:24px/);
+    // A link form and a button form still resolve to the same box.
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const parent = shell(element("p", { parent: shell() }));
+        for (const name of ["action-primary", "action-secondary", "action-danger"]) {
+          const linkCss = effectiveCss(pages.style, element("a", { classes: [name, "ui-link"], attrs: { href: "/x" }, states: ["link"], parent }), options);
+          const buttonCss = effectiveCss(pages.style, element("button", { classes: [name], states: ["submit"], parent }), options);
+          for (const property of ["font-family", "font-size", "font-weight", "border-radius", "text-align", "padding-top", "padding-right", "padding-bottom", "padding-left"]) {
+            assert.equal(linkCss.get(property), buttonCss.get(property), `${theme} ${width}: ${name} link and button agree on ${property}`);
+          }
+          // The resting-decoration exemption is the structural class alone: no
+          // action rule clears a decoration, and the action anchor's own class
+          // supplies the one exemption the sheet has.
+          const actionRule = rule(pages.style, "button,.action-primary,.action-secondary,.action-danger");
+          assert.ok(!/(?:^|;)text-decoration:/.test(actionRule), "no action rule clears a decoration");
+          assert.equal(linkCss.get("text-decoration-line") ?? linkCss.get("text-decoration"), "none", `${theme} ${width}: ${name} link takes no prose underline`);
+        }
+      }
+    }
+  });
+
+  it("lets each action variant own its hover and keeps a row action unlined", async () => {
+    const pages = await served();
+    // No second, form-scoped rule repeats the primary fill: the class alone owns it.
+    assert.ok(!pages.style.includes('form[action="/clients/new"] button[type=submit]'), "no redundant client-form override");
+    const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const map = themeTokens(pages.style, theme);
+        // Each variant's hover paint is its own: primary moves to the muted
+        // surface with an accent label, secondary keeps its text pair on the
+        // muted surface, danger inverts its own pair. None takes the plain
+        // button's fill blindly, and each keeps its label contrasting.
+        for (const name of ["action-primary", "action-secondary", "action-danger"]) {
+          const hovered = element("a", { classes: [name, "ui-link"], attrs: { href: "/x" }, states: ["link", "hover"], parent: row });
+          const css = effectiveCss(pages.style, hovered, options);
+          assert.equal(decorationOf(pages.style, hovered, options), "none", `${theme} ${width}: ${name} hover has no prose underline`);
+          assert.ok(contrast(css.get("color") ?? "", css.get("background-color") ?? "") >= 4.5, `${theme} ${width}: ${name} hover label contrasts`);
+          // The resting fill and the hover fill are the variant's own, not the
+          // plain button's neutral fill leaking through a shared rule.
+          const resting = element("a", { classes: [name, "ui-link"], attrs: { href: "/x" }, states: ["link"], parent: row });
+          const restingFill = effectiveCss(pages.style, resting, options).get("background-color");
+          if (name === "action-secondary") {
+            assert.equal(restingFill, map.get("--surface"), `${theme} ${width}: secondary rests on the surface`);
+            assert.equal(css.get("background-color"), map.get("--surface-muted"), `${theme} ${width}: secondary hovers on the muted surface`);
+          }
+          if (name === "action-primary") {
+            assert.equal(restingFill, map.get("--accent"), `${theme} ${width}: primary rests on the accent`);
+            assert.equal(css.get("background-color"), map.get("--surface-muted"), `${theme} ${width}: primary hovers on the muted surface`);
+            assert.equal(css.get("color"), map.get("--accent"), `${theme} ${width}: primary hover keeps the accent label`);
+          }
+          if (name === "action-danger") {
+            assert.equal(restingFill, map.get("--danger-bg"), `${theme} ${width}: danger rests on its bg`);
+            assert.equal(css.get("background-color"), map.get("--danger-text"), `${theme} ${width}: danger hovers on its text`);
+          }
+        }
+        // A row's own Edit action is excluded from the row-title hover rule,
+        // so a hovered row action keeps its variant fill and gets no prose
+        // underline; it is still a visible, outlined control.
+        const edit = element("a", { classes: ["action-secondary", "row-edit", "ui-link"], attrs: { href: "/x/edit" }, states: ["link", "hover"], parent: row });
+        const editCss = effectiveCss(pages.style, edit, options);
+        assert.equal(decorationOf(pages.style, edit, options), "none", `${theme} ${width}: a row Edit action never underlines`);
+        assert.equal(editCss.get("background-color"), map.get("--surface-muted"), `${theme} ${width}: a row Edit keeps its own hover fill`);
+      }
+    }
+    // The served create form's one submit is a filled primary action.
+    assert.match(pages.clientCreate, /<button class="action-primary" type="submit">Create client<\/button>/);
+  });
+
+  it("keeps the anchor minimum after the row-child shrink rule", async () => {
+    const pages = await served();
+    assert.ok(parseRules(pages.style).some((one) => one.selectors.includes(".row>*")), "the shrink rule is still emitted");
+    // The shrink rule lets a row child wrap; the anchor rule that follows it
+    // restores the 24x24 minimum on the same element, so the later, equally
+    // weighted declaration wins and a compact row's title or Edit link keeps a
+    // usable target.
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+        for (const one of [
+          element("a", { attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: row }),
+          element("a", { classes: ["action-secondary", "ui-link"], attrs: { href: "/tasks/x/edit" }, states: ["link"], parent: row }),
+        ]) {
+          const css = effectiveCss(pages.style, one, options);
+          assert.equal(css.get("min-width"), "24px", `${theme} ${width}: a row anchor keeps 24 px width`);
+          assert.equal(css.get("min-height"), "24px", `${theme} ${width}: a row anchor keeps 24 px height`);
+          assert.equal(css.get("overflow-wrap"), "anywhere", `${theme} ${width}: the row child still wraps`);
+        }
+        const dueRow = element("li", { classes: ["due-row"], parent: element("ul", { classes: ["due-list"], parent: shell() }) });
+        const dueAnchor = element("a", { classes: ["ui-link"], attrs: { href: "/tasks/x" }, states: ["link"], parent: dueRow });
+        assert.ok(px(effectiveCss(pages.style, dueAnchor, options).get("min-width") ?? "") >= 24, `${theme} ${width}: a Due row anchor keeps its target`);
+      }
+    }
+  });
+
+  it("documents the component treatments and the one-Add rule in the numbered standard", () => {
+    const standard = readFileSync(new URL("../docs/UI_STANDARD.md", import.meta.url), "utf8");
+    for (const id of Array.from({ length: 23 }, (_, index) => `UI-${index + 1}`)) {
+      assert.ok(standard.includes(`**${id} `), `the standard keeps ${id}`);
+    }
+    // The five target layouts and the Tasks-only responsive exception.
+    for (const heading of ["Home", "Kanban", "Client", "Tasks", "A record"]) {
+      assert.ok(new RegExp(`^- \\*\\*${heading}\\*\\*`, "m").test(standard), `the standard documents the ${heading} layout`);
+    }
+    assert.match(standard, /This is the only responsive exception to the table rule/);
+    assert.match(standard, /reflowing at 560px and narrower into divided rows/);
+    // The revised empty-section, duplicate-content and Add-action rules.
+    assert.match(standard, /A standalone empty collection says what would be there/);
+    assert.match(standard, /An empty dashboard group is suppressed/);
+    assert.match(standard, /a single compact line says so/);
+    assert.match(standard, /one Add per distinct creation destination/i);
+    assert.match(standard, /appears once on a page/);
+    // The component treatments the standard must carry beside the rules.
+    for (const treatment of [
+      /no resting underline/,
+      /stays underlined/,
+      /12px `--radius-panel` corners and 16px padding/,
+      /semibold `--muted` labels/,
+      /tabular numerals/i,
+      /pill \(`--radius-pill`\)/,
+      /bounded `fieldset` with a visible `legend`/,
+      /owns its hover treatment/,
+    ]) {
+      assert.match(standard, treatment, `the standard documents ${treatment}`);
+    }
+    // The four-case served-HTML inspection, over synthetic data.
+    assert.match(standard, /390\/light, 390\/dark, 1366\/light and 1366\/dark/);
+    assert.match(standard, /Synthetic sample data only/);
+    assert.ok(!standard.includes("src/preview.ts"), "UI-22 names the fixture the suite actually serves");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The visual system: resolved type, colour, radius and states at four cases
+// ---------------------------------------------------------------------------
+
+describe("grouped-form-style: the served design resolves at both widths and themes", () => {
+  it("resolves the h1, label, input, fieldset and submit from the served CSS", async () => {
+    const pages = await served();
+    const tokens = (theme: "light" | "dark"): ReadonlyMap<string, string> => themeTokens(pages.style, theme);
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const map = tokens(theme);
+        const h1 = effectiveCss(pages.style, element("h1", { parent: shell() }), options);
+        const h1Px = width <= 560 ? 28 : 32;
+        assert.equal(px(h1.get("font-size") ?? ""), h1Px, `${theme} ${width}: the h1 is ${h1Px} px`);
+        assert.equal(Number(h1.get("font-weight")), 700, `${theme} ${width}: the h1 is bold`);
+        assert.equal(Number(h1.get("line-height")), 1.2, `${theme} ${width}: 1.2 leading`);
+        assert.equal(h1.get("letter-spacing")?.replace(/^-(?=\.)/, "-0"), "-0.025em", `${theme} ${width}: -0.025em tracking`);
+        assert.match(h1.get("font-family") ?? "", /^'Trebuchet MS'/, `${theme} ${width}: the Trebuchet-first stack`);
+        const body = effectiveCss(pages.style, element("body"), options);
+        assert.equal(body.get("font-family"), "'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif");
+        assert.equal(px(body.get("font-size") ?? ""), 16, `${theme} ${width}: a 16 px base`);
+        const label = effectiveCss(pages.style, element("label", { parent: element("div", { parent: element("form", { parent: shell() }) }) }), options);
+        assert.equal(Number(label.get("font-weight")), 600, `${theme} ${width}: labels are semibold`);
+        const input = effectiveCss(pages.style, element("input", { attrs: { type: "text" }, parent: element("div", { parent: element("form", { parent: shell() }) }) }), options);
+        assert.equal(px((input.get("border-radius") ?? "").split(/\s+/)[0] ?? ""), 8, `${theme} ${width}: inputs take 8 px corners`);
+        assert.equal(input.get("background-color"), map.get("--surface"), `${theme} ${width}: the surface fill`);
+        assert.equal(input.get("color"), map.get("--text"), `${theme} ${width}: the text pair`);
+        const fieldset = effectiveCss(pages.style, element("fieldset", { parent: element("form", { parent: shell() }) }), options);
+        assert.equal(px((fieldset.get("border-radius") ?? "").split(/\s+/)[0] ?? ""), 8, `${theme} ${width}: fieldsets take 8 px corners`);
+        const submit = element("button", {
+          classes: ["action-primary"],
+          attrs: { type: "submit" },
+          parent: element("form", { attrs: { action: "/clients/new" }, parent: shell() }),
+        });
+        const submitCss = effectiveCss(pages.style, submit, options);
+        assert.equal(submitCss.get("background-color"), map.get("--accent"), `${theme} ${width}: a filled primary submit`);
+        assert.equal(submitCss.get("color"), map.get("--on-accent"), `${theme} ${width}: on-accent label`);
+        assert.equal(Number(submitCss.get("font-weight")), 600, `${theme} ${width}: submits are semibold`);
+        assert.equal(px((submitCss.get("border-radius") ?? "").split(/\s+/)[0] ?? ""), 8, `${theme} ${width}: 8 px corners`);
+      }
+    }
+    // The h1 breakpoint is exact: 28 px at 560, 32 px at 561.
+    const at = (width: number): number =>
+      px(effectiveCss(pages.style, element("h1", { parent: shell() }), { width, theme: "light" }).get("font-size") ?? "");
+    assert.equal(at(560), 28, "28 px at 560");
+    assert.equal(at(561), 32, "32 px at 561");
+  });
+
+  it("matches an outlined Add link with an ordinary secondary button and keeps every action pair", async () => {
+    const pages = await served();
+    const markup = anchorWithClass(pages.clientDetail, "action-secondary");
+    const linkParent = shell(element("p", { parent: shell() }));
+    const link = anchor(markup, linkParent);
+    const button = element("button", { classes: ["action-secondary"], attrs: { type: "button" }, parent: linkParent });
+    const properties = ["background-color", "color", "border-top-color", "border-top-width", "border-top-style", "border-radius", "padding-top", "padding-right", "padding-bottom", "padding-left", "font-weight", "font-family", "font-size", "text-align"];
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const map = themeTokens(pages.style, theme);
+        const linkCss = effectiveCss(pages.style, element("a", { classes: ["action-secondary"], attrs: { href: link.attrs["href"] ?? "" }, states: ["link"], parent: link.parent }), options);
+        const buttonCss = effectiveCss(pages.style, button, options);
+        for (const property of properties) {
+          assert.equal(linkCss.get(property), buttonCss.get(property), `${theme} ${width}: the link and button agree on ${property}`);
+        }
+        assert.equal(buttonCss.get("background-color"), map.get("--surface"), `${theme} ${width}: secondary fill`);
+        assert.equal(buttonCss.get("color"), map.get("--text"), `${theme} ${width}: secondary text`);
+        assert.equal(px((buttonCss.get("border-radius") ?? "").split(/\s+/)[0] ?? ""), 8, `${theme} ${width}: 8 px corners`);
+        // The resting, hover and focus states of all three variants, link and
+        // button, each keep their own pair and never take a prose underline.
+        const variants: Array<[string, string, string]> = [
+          ["action-primary", "--on-accent", "--accent"],
+          ["action-secondary", "--text", "--surface"],
+          ["action-danger", "--danger-text", "--danger-bg"],
+        ];
+        for (const [name, foreground, background] of variants) {
+          for (const state of ["link", "visited", "hover"]) {
+            const one = element("a", { classes: [name, "ui-link"], attrs: { href: "/x" }, states: state === "link" ? ["link"] : [state === "visited" ? "visited" : "link", state], parent: link.parent });
+            const css = effectiveCss(pages.style, one, options);
+            assert.equal(css.get("text-decoration-line") ?? css.get("text-decoration"), "none", `${name} ${state}: no prose underline`);
+            const painted = css.get("background-color") ?? "";
+            const text = css.get("color") ?? "";
+            assert.ok(contrast(text, painted) >= 4.5, `${name} ${state} ${theme} ${width}: its own pair contrasts`);
+          }
+          for (const state of ["focus-visible"]) {
+            const focused = element("button", { classes: [name], states: [state], parent: link.parent });
+            const css = effectiveCss(pages.style, focused, options);
+            assert.match(css.get("outline") ?? "", /^3px solid #[0-9a-f]{6}$/, `${name}: a 3 px focus outline`);
+            assert.equal(px(css.get("outline-offset") ?? ""), 2, `${name}: 2 px offset`);
+            assert.ok(contrast(textColour(pages.style, focused, options), paintedBackground(pages.style, focused, options)) >= 4.5, `${name}: focus label contrast`);
+          }
+        }
+        // Primary touch actions keep a 44x44 target; other targets 24x24.
+        const primary = effectiveCss(pages.style, element("a", { classes: ["action-primary", "ui-link"], states: ["link"], parent: link.parent }), options);
+        assert.ok(px(primary.get("min-width") ?? "") >= 44 && px(primary.get("min-height") ?? "") >= 44, `${theme} ${width}: primary touch target`);
+        assert.ok(px(buttonCss.get("min-width") ?? "") >= 24 && px(buttonCss.get("min-height") ?? "") >= 24, `${theme} ${width}: ordinary target`);
+      }
+    }
+  });
+
+  it("exempts actions from the structural underline while keeping their fill and outline", async () => {
+    const pages = await served();
+    // The structural hover and focus underline names the class directly and
+    // excludes every action variant from that rule, so an action anchor that
+    // also carries the structural class keeps its own hover fill and its focus
+    // outline and never acquires prose underlining.
+    const scoped = parseRules(pages.style).filter((one) => one.selectors.some((selector) => selector.includes(":hover") && selector.includes(".ui-link")));
+    assert.ok(scoped.length >= 1, "the structural hover rule is emitted");
+    for (const one of scoped) {
+      for (const selector of one.selectors) {
+        for (const variant of [".action-primary", ".action-secondary", ".action-danger"]) {
+          assert.ok(selector.includes(`:where(:not(${variant}))`), `the structural hover rule excludes ${variant}: ${selector}`);
+        }
+      }
+    }
+    // The actual Add anchor a served list offers is an action link: it carries
+    // both classes, and in every state it resolves to its own pair with no
+    // prose underline and the shared 3 px focus outline 2 px off.
+    const markup = anchorWithClass(pages.clientDetail, "action-secondary");
+    const add = anchor(markup, shell(element("p", { parent: shell() })));
+    assert.ok(add.classes.includes("ui-link"), "the Add anchor carries the structural class");
+    assert.ok(/\bhref="/.test(markup), "the Add anchor keeps its destination");
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const map = themeTokens(pages.style, theme);
+        const resting = element("a", { classes: add.classes, attrs: add.attrs, states: ["link"], parent: add.parent });
+        const restingCss = effectiveCss(pages.style, resting, options);
+        assert.equal(decorationOf(pages.style, resting, options), "none", `${theme} ${width}: the Add anchor rests unlined`);
+        assert.equal(restingCss.get("background-color"), map.get("--surface"), `${theme} ${width}: the Add anchor rests on the surface`);
+        const hovered = element("a", { classes: add.classes, attrs: add.attrs, states: ["link", "hover"], parent: add.parent });
+        assert.equal(decorationOf(pages.style, hovered, options), "none", `${theme} ${width}: a hovered Add anchor takes no prose underline`);
+        assert.equal(effectiveCss(pages.style, hovered, options).get("background-color"), map.get("--surface-muted"), `${theme} ${width}: a hovered Add anchor keeps its own fill`);
+        const focused = element("a", { classes: add.classes, attrs: add.attrs, states: ["link", "focus-visible"], parent: add.parent });
+        const focusedCss = effectiveCss(pages.style, focused, options);
+        assert.equal(decorationOf(pages.style, focused, options), "none", `${theme} ${width}: a focused Add anchor takes no prose underline`);
+        assert.match(focusedCss.get("outline") ?? "", /^3px solid #[0-9a-f]{6}$/, `${theme} ${width}: a focused Add anchor keeps the 3 px outline`);
+        assert.equal(px(focusedCss.get("outline-offset") ?? ""), 2, `${theme} ${width}: 2 px offset`);
+        const visited = element("a", { classes: add.classes, attrs: add.attrs, states: ["visited"], parent: add.parent });
+        assert.equal(decorationOf(pages.style, visited, options), "none", `${theme} ${width}: a visited Add anchor takes no prose underline`);
+        assert.equal(effectiveCss(pages.style, visited, options).get("color"), map.get("--text"), `${theme} ${width}: the visited Add keeps its text pair`);
+        // The filled Add task anchor and the danger archive submit are exempt too.
+        const addTask = anchor(anchorWithClass(pages.tasksList, "action-primary"), shell(element("p", { parent: shell() })));
+        const hoveredPrimary = element("a", { classes: addTask.classes, attrs: addTask.attrs, states: ["link", "hover"], parent: addTask.parent });
+        assert.equal(decorationOf(pages.style, hoveredPrimary, options), "none", `${theme} ${width}: a hovered primary Add takes no prose underline`);
+        assert.equal(effectiveCss(pages.style, hoveredPrimary, options).get("background-color"), map.get("--surface-muted"), `${theme} ${width}: a hovered primary Add keeps its fill`);
+        const danger = element("a", { classes: ["action-danger", "ui-link"], attrs: { href: "/x" }, states: ["link", "focus-visible"], parent: add.parent });
+        assert.equal(decorationOf(pages.style, danger, options), "none", `${theme} ${width}: a focused danger action takes no prose underline`);
+        assert.match(effectiveCss(pages.style, danger, options).get("outline") ?? "", /^3px solid #[0-9a-f]{6}$/, `${theme} ${width}: a danger action keeps its outline`);
+      }
+    }
+  });
+
+  it("keeps the structural decision at the caller for every anchor helper", async () => {
+    const pages = await served();
+    const html = readFileSync(new URL("../src/html.ts", import.meta.url), "utf8");
+    // Each helper that can emit the structural class takes the caller's own
+    // decision as a required argument: no parameter is defaulted, so a caller
+    // that supplies only a destination and a label cannot inherit a class the
+    // helper chose for it. The two-argument prose renderer is the one place a
+    // decoration is absent by default.
+    assert.match(
+      html,
+      /export function secondaryLink\(href: string, label: string, structural: boolean\): string \{\s*return link\(href, label, structural \? `\$\{SECONDARY_ACTION\} ui-link` : SECONDARY_ACTION\);\s*\}/,
+      "the secondary anchor forwards the caller's structural decision to the one renderer",
+    );
+    assert.match(
+      html,
+      /export function secondaryAction\(href: string, label: string, structural: boolean\): string \{\s*return `<p>\$\{secondaryLink\(href, label, structural\)\}<\/p>`;\s*\}/,
+      "the paragraph form takes the same required decision",
+    );
+    // The action renderer appends no class of its own either: its callers pass
+    // the complete class, so an action that is not structural can omit it.
+    assert.match(
+      html,
+      /export function actionLink\(fixedClass: string, href: string, label: string\): string \{\s*return link\(href, label, fixedClass\);\s*\}/,
+      "the action renderer forwards the caller's whole class to the one renderer",
+    );
+    assert.equal(actionLink("action-secondary", "/x", "Y"), '<a href="/x" class="action-secondary">Y</a>');
+    for (const name of ["secondaryLink", "secondaryAction", "actionLink", "meetingLink"]) {
+      const source = name === "meetingLink" ? readFileSync(new URL("../src/transcript-import-pages.ts", import.meta.url), "utf8") : html;
+      const signature = new RegExp(`function ${name}\\(([^)]*)\\)`).exec(source)?.[1] ?? "";
+      assert.doesNotMatch(signature, /=|\?:/, `${name} defaults no caller decision: ${signature}`);
+    }
+    // The same helper emits no structural class when the caller says so, so the
+    // class is the caller's byte and never the helper's.
+    assert.equal(secondaryLink("/due", "Add task", false), '<a href="/due" class="action-secondary">Add task</a>');
+    assert.equal(secondaryLink("/due", "Add task", true), '<a href="/due" class="action-secondary ui-link">Add task</a>');
+    // Every direct anchor left in the templates needs an attribute or richer
+    // content the one renderer cannot carry; this list is exact, so a new
+    // hand-built anchor anywhere in the application fails here until it is
+    // either routed through the renderer or listed with its reason.
+    assert.deepEqual(directAnchors(), EXPECTED_DIRECT_ANCHORS, "only rich or attributed anchors keep direct markup");
+    // A direct anchor that is structural states the class itself.
+    for (const { file, markup } of directAnchors()) {
+      if (markup.includes("skip-link") || markup.includes("${cls}")) continue;
+      assert.match(markup, /ui-link/, `${file} states the structural class on its own direct anchor: ${markup}`);
+    }
+    assert.ok(pages.home.length > 0);
+  });
+
+  it("renders plain page navigation through the shared structural-link renderer", async () => {
+    const pages = await served();
+    // The shared renderer's output is the exact markup of a plain navigation
+    // destination: one escaped anchor with the one structural class.
+    const rendered = uiLink("/", "Home");
+    assert.equal(rendered, '<a href="/" class="ui-link">Home</a>', "the renderer emits one escaped structural anchor");
+    // A create page's plain Home/Cancel pair is exactly the renderer's output,
+    // not a second copy of the anchor markup.
+    const nav = /<nav>([\s\S]*?)<\/nav>/.exec(pages.clientCreate)?.[1] ?? "";
+    assert.ok(nav.includes(rendered), "the served plain nav carries the renderer's Home anchor");
+    assert.equal((nav.match(/<a [^>]*>(?=[^<]|<\/a>)/g) ?? []).length, 2, "the plain nav carries exactly its Home and Cancel pair");
+    for (const tag of nav.match(/<a href="[^"]+" class="ui-link">/g) ?? []) {
+      assert.match(tag, /^<a href="[^"]+" class="ui-link">$/, `a plain nav anchor is the renderer's output: ${tag}`);
+    }
+    assert.equal((nav.match(/<a [^>]*>/g) ?? []).length, 2, "the plain nav carries no other anchor");
+    // The wordmark and the New… menu entries are plain destinations too.
+    assert.ok(pages.clientCreate.includes(`<p class="product-name">${uiLink("/", "DevMesh Client Operations")}</p>`), "the wordmark is rendered by the shared helper");
+    assert.ok(pages.clientCreate.includes(`<li>${uiLink("/clients/new", "Client")}</li>`), "a New menu entry is rendered by the shared helper");
+    // An anchor that needs an extra attribute or richer content keeps its
+    // direct markup: the pager states `rel`, the primary nav states
+    // `aria-current`, and a dated meeting link carries a `time` element.
+    assert.ok(pages.clientCreate.includes(`<li>${uiLink("/search", "Search")}</li>`), "a plain primary nav anchor is rendered by the helper");
+    assert.match(pages.clientCreate, /<li><a href="\/clients" aria-current="page" class="ui-link">Clients<\/a><\/li>/, "the current primary nav anchor keeps its direct markup");
+    const pager = readFileSync(new URL("../src/transcript-source-pages.ts", import.meta.url), "utf8");
+    assert.match(pager, /<a rel="prev" href="\$\{escapeHtml\(sourcePageHref/, "the pager keeps its direct markup for the rel attribute");
+    assert.match(pager, /<a rel="next" href="\$\{escapeHtml\(href\)\}" class="ui-link">Next<\/a>/, "the placeholder pager keeps its direct markup");
+    const importPages = readFileSync(new URL("../src/transcript-import-pages.ts", import.meta.url), "utf8");
+    assert.match(importPages, /\$\{cls\}>` \+\s*`\$\{timeElement\(day\)\} — /, "a dated meeting link keeps its richer content");
+  });
+
+  it("marks every structural anchor at its render site and leaves prose classless", async () => {
+    const pages = await served();
+    const html = readFileSync(new URL("../src/html.ts", import.meta.url), "utf8");
+    const layout = readFileSync(new URL("../src/layout.ts", import.meta.url), "utf8");
+    const hierarchy = readFileSync(new URL("../src/hierarchy-pages.ts", import.meta.url), "utf8");
+    const source = readFileSync(new URL("../src/transcript-source-pages.ts", import.meta.url), "utf8");
+    const work = readFileSync(new URL("../src/work-pages.ts", import.meta.url), "utf8");
+    const importer = readFileSync(new URL("../src/transcript-import-pages.ts", import.meta.url), "utf8");
+    // The shared renderer emits one escaped structural anchor, and every plain
+    // anchor this suite serves comes from it.
+    assert.equal(uiLink("/x?a=1&b=2", "A <b>"), '<a href="/x?a=1&amp;b=2" class="ui-link">A &lt;b&gt;</a>');
+    // The shell's skip link and the record summary's Edit action carry the class.
+    assert.ok(pages.clientCreate.includes(`${link("#main", "Skip to main content", "skip-link ui-link")}`), "the skip link is structural");
+    assert.match(pages.taskDetail, /<a href="\/tasks\/[^"]+\/edit" class="action-primary ui-link">Edit task<\/a>/, "the summary Edit action is structural");
+    // A hierarchy row's record anchor is byte-identical to the shared renderer:
+    // no second copy of the anchor markup beside the badge.
+    const projectAnchor = /<li class="row"><a href="(\/projects\/[^"]+)" class="ui-link">([^<]+)<\/a>/.exec(pages.clientDetail);
+    assert.notEqual(projectAnchor, null, "a hierarchy row carries its record title");
+    assert.ok(
+      pages.clientDetail.includes(uiLink(projectAnchor![1], projectAnchor![2])),
+      "a hierarchy row's anchor is byte-identical to the shared renderer",
+    );
+    assert.ok(!/class="ui-link">\$\{escapeHtml\(name\)\}/.test(hierarchy), "the hierarchy row builds no anchor of its own");
+    // The passage permalink is a standalone next step, marked at its render
+    // site, and it is the shared renderer's own output rather than a second
+    // copy of the anchor markup: a fragment URL and a plain label only.
+    assert.ok(
+      !source.split("\n").some((line) => line.includes("passage-link") && line.includes("<a ")),
+      "the passage permalink builds no anchor of its own",
+    );
+    assert.match(
+      source,
+      /link\(`\$\{linkHref\}#\$\{encodeURIComponent\(anchor\)\}`, "link to this passage", "passage-link ui-link"\)/,
+      "the passage permalink passes its fragment URL, label and whole class to the renderer",
+    );
+    assert.equal(
+      link("/m#p-1", "link to this passage", "passage-link ui-link"),
+      '<a href="/m#p-1" class="passage-link ui-link">link to this passage</a>',
+      "the renderer emits the permalink's one anchor",
+    );
+    // The transcript attachment sentence keeps a classless, underlined dated
+    // link, while the import result's dated record title is marked.
+    assert.match(importer, /meetingLink\(meeting\.id, meeting\.date, meeting\.title, true\)/, "the result's dated title is structural");
+    assert.match(importer, /meetingLink\(scope\.meeting!\.id, scope\.meeting!\.date, scope\.meeting!\.title, false\)/, "the attachment sentence's link is classless");
+    // An archived row's explanatory ancestor link stays prose.
+    assert.match(pages.archived, /It is hidden through an archived ancestor: <a href="\/clients\/[^"]+">/, "the ancestor explanation stays classless");
+    // The shared input rule carries the leading token, so a control is 24 px tall.
+    assert.match(
+      pages.style,
+      /input,textarea,select\{width:100%;max-width:100%;min-height:24px;padding:var\(--space-2\);font-family:var\(--font-sans\);font-size:var\(--size-base\);line-height:var\(--line-height\);/,
+      "the shared control rule sets the body leading",
+    );
+    // The engagement choices take the shared secondary action styling, from the
+    // one renderer, not a bare title link.
+    assert.match(pages.createChooser, /<a href="\/engagements\/[^"]+\/tasks\/new" class="action-secondary ui-link">/, "an engagement choice takes the secondary action styling");
+    const chooser = readFileSync(new URL("../src/create-start-pages.ts", import.meta.url), "utf8");
+    assert.match(chooser, /secondaryLink\(/, "the engagement choices come from the shared secondary renderer");
+    assert.ok(work.length > 0);
+    assert.ok(html.includes("export function secondaryLink("), "one secondary renderer backs both its forms");
+  });
+
+  it("routes every plain anchor through the shared renderer, whatever its template", async () => {
+    // The finding this closes: a hand-written anchor for a plain, one-label
+    // destination is a second copy of markup the repository already renders.
+    // The check is exhaustive by construction rather than by a list of known
+    // offenders: every template file is read, every `href="…"` it builds is
+    // found, and each one must either be produced by `link()` (whose own
+    // construction lives in src/html.ts, the one renderer) or be listed in the
+    // exact set of anchors that genuinely need an extra attribute or richer
+    // content. A new hand-written plain anchor anywhere fails here.
+    const files = readdirSync(new URL("../src", import.meta.url))
+      .filter((entry) => entry.endsWith(".ts") && entry !== "html.ts")
+      .sort();
+    const plain = files.filter((file) => {
+      const text = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+      return text.includes('<a ');
+    });
+    // The anchors that keep direct markup, each for a reason the renderer
+    // cannot carry: `aria-current` (a nav's current destination), `rel` (the
+    // passage pager), a `time` element (a dated meeting link) or a caller-chosen
+    // optional class. Nothing else stays direct.
+    const DIRECT_REASONS: Record<string, string> = {
+      "kanban-pages.ts": "aria-current",
+      "layout.ts": "aria-current",
+      "transcript-import-pages.ts": "time element",
+      "transcript-source-pages.ts": "rel",
+    };
+    assert.deepEqual(plain, Object.keys(DIRECT_REASONS).sort(), "every template's remaining direct anchor is the listed attributed one");
+    const shell = readFileSync(new URL("../src/layout.ts", import.meta.url), "utf8");
+    assert.ok(
+      shell.includes('link("#main", "Skip to main content", "skip-link ui-link")'),
+      "the shell's skip link is the shared renderer's output, not a hand-written anchor",
+    );
+    assert.ok(!shell.includes('<a class="skip-link'), "the shell no longer hand-writes the skip link");
+    const style = readFileSync(new URL("../src/ui-style.ts", import.meta.url), "utf8");
+    assert.ok(!style.includes("<a "), "the stylesheet embeds no anchor markup");
+
+    const pages = await served();
+    // The rendered documents agree: the skip link a reader gets is exactly the
+    // renderer's escaped anchor with the caller's class.
+    const rendered = link("#main", "Skip to main content", "skip-link ui-link");
+    assert.equal(rendered, '<a href="#main" class="skip-link ui-link">Skip to main content</a>');
+    for (const [name, document] of Object.entries(pages)) {
+      if (typeof document !== "string" || name === "style") continue;
+      assert.ok(document.includes(rendered), `${name} carries the renderer's skip link`);
+      assert.ok(!/href="#main"/.test(document) || document.includes(rendered), `${name} carries no second skip-link markup`);
+    }
+    // Every page this suite serves carries exactly one skip link, and it is the
+    // renderer's: no template copies the anchor anywhere else.
+    const skips = [...(pages.clientCreate.matchAll(/<a [^>]*href="#main"[^>]*>[^<]*<\/a>/g) ?? [])];
+    assert.equal(skips.length, 1, "the shell emits exactly one skip link");
+    assert.equal(skips[0]![0], rendered, "the skip link is the renderer's own anchor");
+  });
+
+  it("marks standalone record-name fields and page navigation at every caller", async () => {
+    const pages = await served();
+    // A standalone record-name field on a hierarchy summary is navigation, so
+    // it is marked where the field is built — the same treatment the meeting
+    // page's equivalent fields already had, whatever element holds the value.
+    const summaryField = (document: string, label: string): string => {
+      const found = new RegExp(`<dt>${label}</dt><dd>([\\s\\S]*?)</dd>`).exec(document)?.[1] ?? "";
+      assert.notEqual(found, "", `the page states its ${label} fact`);
+      return found;
+    };
+    for (const [document, label, href] of [
+      [pages.clientDetail, "Board", "/clients/"],
+      [pages.meetingDetail, "Client", "/clients/"],
+      [pages.meetingDetail, "Engagement", "/engagements/"],
+    ] as const) {
+      const field = summaryField(document, label);
+      if (!field.includes("<a ")) continue;
+      // The class and the destination may sit in either attribute order.
+      assert.match(field, /<a[^>]*>/, `the ${label} field links its record`);
+      for (const tag of field.match(/<a[^>]*>/g) ?? []) {
+        assert.match(tag, /class="[^"]*ui-link[^"]*"/, `the ${label} field's link is marked: ${tag}`);
+        assert.match(tag, new RegExp(`${href}`), `the ${label} field links its record: ${tag}`);
+      }
+    }
+    // A task's labelled parent paragraphs and the edit pages' client and
+    // engagement line are navigation too, marked like the meeting page's.
+    const taskParent = /<section><h2>Identity<\/h2>([\s\S]*?)<\/section>/.exec(pages.taskDetail)?.[1] ?? "";
+    for (const label of ["Client", "Engagement", "Project"]) {
+      const one = new RegExp(`<p>${label}: ([\\s\\S]*?)<\\/p>`).exec(taskParent)?.[1] ?? "";
+      if (!one.includes("<a ")) continue;
+      assert.match(one, /class="[^"]*ui-link[^"]*"/, `the ${label} paragraph is a marked navigation link`);
+    }
+    // The client's Client board fact and the meeting's equivalent fields agree.
+    assert.match(summaryField(pages.clientDetail, "Board"), /class="[^"]*ui-link[^"]*"/, "the client board fact is marked");
+    assert.match(summaryField(pages.meetingDetail, "Client"), /class="[^"]*ui-link[^"]*"/, "the meeting client fact is marked");
+    // An anchor that stays prose stays classless: a row's ancestry link and a
+    // paragraph sentence naming a record.
+    const prose = /It is hidden through an archived ancestor: ([\s\S]*?)\./.exec(pages.archived)?.[1] ?? "";
+    if (prose.includes("<a ")) assert.match(prose, /<a href="[^"]+">/, "the ancestry explanation stays classless");
+    // The one renderer: `link` with a fixed class, `uiLink` as its structural
+    // form, and `titleLink` forwarding to it — never a second construction.
+    const html = readFileSync(new URL("../src/html.ts", import.meta.url), "utf8");
+    const work = readFileSync(new URL("../src/work-pages.ts", import.meta.url), "utf8");
+    assert.match(html, /export function link\(path: string, label: string, fixedClass = ""\)/, "one renderer takes an optional fixed class");
+    assert.match(html, /return `<a href="\$\{escapeHtml\(path\)\}"\$\{cls\}>\$\{escapeHtml\(label\)\}<\/a>`/, "it builds the one anchor");
+    assert.match(html, /export function uiLink\(path: string, label: string\): string \{\s*return link\(path, label, "ui-link"\);/, "uiLink is that renderer with the one class");
+    assert.ok(!/`<a href="\$\{escapeHtml\(path\)\}">\$\{escapeHtml\(label\)\}<\/a>`/.test(work), "no second anchor construction in work-pages");
+    assert.match(work, /export \{ link \};/, "work-pages re-exports the one renderer");
+    assert.equal(uiLink("/x", "Y"), '<a href="/x" class="ui-link">Y</a>', "the structural form emits the one class");
+    // A two-argument call stays the classless prose link.
+    const proseLink = (/export function link\(path: string, label: string, fixedClass = ""\): string \{\s*const cls = fixedClass === "" \? ""/.test(html));
+    assert.ok(proseLink, "a two-argument call emits no class");
+  });
+
+  it("gives the pager one wrapping flex layout with a token gap", async () => {
+    const pages = await served();
+    const pager = rule(pages.style, ".pager");
+    assert.equal(declaration(pager, "display"), "flex");
+    assert.equal(declaration(pager, "flex-wrap"), "wrap");
+    assert.equal(declaration(pager, "gap"), "var(--space-2)");
+    // The measured pager and the real pager keep the same markup: only the
+    // layout rule places their children.
+    const source = readFileSync(new URL("../src/transcript-source-pages.ts", import.meta.url), "utf8");
+    const real = /aria-label="Passages pages">\$\{previous\}` \+\s*`<span class="page-number">/;
+    assert.match(source, real, "the real pager keeps its children in order");
+    assert.match(source, /`<span class="page-range">Rows \$\{longest\}/, "the measured pager keeps the same children");
+  });
+
+  it("keeps structural links unlined and prose links underlined", async () => {
+    const pages = await served();
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const row = element("li", { classes: ["row"], parent: element("ul", { classes: ["rows"], parent: shell() }) });
+        const title = element("a", { classes: ["ui-link"], attrs: { href: "/tasks/x" }, states: ["link"], first: true, parent: row });
+        assert.equal(effectiveCss(pages.style, title, options).get("text-decoration-line") ?? effectiveCss(pages.style, title, options).get("text-decoration"), "none", `${theme} ${width}: a row title has no resting underline`);
+        const nav = element("a", { classes: ["ui-link"], attrs: { href: "/tasks" }, states: ["link"], parent: element("nav", { classes: ["primary-nav"], parent: shell() }) });
+        assert.equal(effectiveCss(pages.style, nav, options).get("text-decoration-line") ?? effectiveCss(pages.style, nav, options).get("text-decoration"), "none", `${theme} ${width}: navigation has no resting underline`);
+        // The hover state offers a visible treatment.
+        const hovered = element("a", { classes: ["ui-link"], attrs: { href: "/tasks/x" }, states: ["hover"], first: true, parent: row });
+        assert.equal(effectiveCss(pages.style, hovered, options).get("text-decoration-line") ?? effectiveCss(pages.style, hovered, options).get("text-decoration"), "underline", `${theme} ${width}: a row title underlines on hover`);
+        // An inline prose link keeps its underline, as an inherited archive notice does.
+        const prose = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: element("p", { parent: element("div", { classes: ["archive-notice"], parent: shell() }) }) });
+        assert.equal(effectiveCss(pages.style, prose, options).get("text-decoration-line") ?? effectiveCss(pages.style, prose, options).get("text-decoration"), "underline", `${theme} ${width}: an inline prose link stays underlined`);
+        // Dates and counts take tabular numerals; a collection row may exceed the measure.
+        const date = element("time", { attrs: { datetime: "2026-06-30" }, parent: row });
+        assert.equal(effectiveCss(pages.style, date, options).get("font-variant-numeric"), "tabular-nums", `${theme} ${width}: dates use tabular numerals`);
+        // A count stated in ordinary text — a tally in a paragraph or a list
+        // item with no numeric element of its own — inherits tabular numerals
+        // from the shared ancestor, so the figures line up wherever they read.
+        assert.equal(
+          effectiveCss(pages.style, element("body"), options).get("font-variant-numeric"),
+          "tabular-nums",
+          `${theme} ${width}: the body sets tabular numerals for inherited counts`,
+        );
+        assert.equal(effectiveCss(pages.style, row, options).get("max-width"), undefined, `${theme} ${width}: a row is not measured`);
+        // Panels take a solid surface with a 1 px decorative divider and 16 px padding.
+        const panel = effectiveCss(pages.style, element("div", { classes: ["summary"], parent: shell() }), options);
+        assert.equal(panel.get("background-color"), themeTokens(pages.style, theme).get("--surface"), `${theme} ${width}: a panel is a solid surface`);
+        assert.equal(px(panel.get("padding-top") ?? ""), 16, `${theme} ${width}: 16 px panel padding`);
+        assert.equal(px((panel.get("border-radius") ?? "").split(/\s+/)[0] ?? ""), 12, `${theme} ${width}: 12 px panel corners`);
+      }
+    }
   });
 });

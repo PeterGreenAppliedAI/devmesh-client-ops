@@ -30,6 +30,7 @@ import { isEffectivelyArchived } from "./archive.ts";
 import {
   escapeHtml,
   fieldErrorsFor,
+  uiLink,
   FormError,
   redirect,
   renderPage,
@@ -56,7 +57,7 @@ import { archiveNotice } from "./archive-pages.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import { localCalendarToday, taskDate } from "./dashboard.ts";
 import { enumLabel, statusBadge } from "./ui-values.ts";
-import { link } from "./work-pages.ts";
+import { link, titleLink } from "./work-pages.ts";
 
 /** The result of rendering one board page, or a fixed redirect after a move. */
 export type KanbanPage = Page | Redirect;
@@ -188,7 +189,7 @@ function scopeNavigation(snapshot: Snapshot, board: KanbanBoard): string {
   const current = board.scope.kind === "all" ? "/kanban" : boardPath(board.scope);
   const link_ = (href: string, label: string): string => {
     const now = href === current ? ' aria-current="page"' : "";
-    return `<li><a href="${escapeHtml(href)}"${now}>${escapeHtml(label)}</a></li>`;
+    return `<li><a href="${escapeHtml(href)}"${now} class="ui-link">${escapeHtml(label)}</a></li>`;
   };
   const groups: string[] = [];
   groups.push(
@@ -268,18 +269,18 @@ function card(
   const clientLink =
     client === undefined
       ? "<em>(missing client)</em>"
-      : link(`/clients/${encodeURIComponent(client.id)}`, client.name);
+      : uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name);
   const engagementLink =
     engagement === undefined
       ? "<em>(missing engagement)</em>"
-      : link(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name);
+      : uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name);
   const projectLink =
     project === undefined
       ? "<em>(no project)</em>"
-      : link(`/projects/${encodeURIComponent(project.id)}`, project.name);
+      : uiLink(`/projects/${encodeURIComponent(project.id)}`, project.name);
   return [
     `<li class="row board-card">`,
-    `<p class="card-title" id="${escapeHtml(titleId)}">${link(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,
+    `<p class="card-title" id="${escapeHtml(titleId)}">${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,
     `<dl class="card-fields">`,
     `<dt>Status</dt><dd>${statusBadge(task.status)}</dd>`,
     `<dt>Priority</dt><dd>${escapeHtml(enumLabel(task.priority))}</dd>`,
@@ -368,7 +369,7 @@ function boardCreation(snapshot: Snapshot, board: KanbanBoard): string {
     scope.kind === "all"
       ? createStartHref("task")
       : createStartHref("task", { kind: scope.kind, id: scope.id });
-  return secondaryAction(href, "Add task");
+  return secondaryAction(href, "Add task", true);
 }
 
 /** The markup of one board column: its heading, its creation action, empty state and cards. */
@@ -434,7 +435,7 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
     .map((group) => column(group, board, { clients, engagements, projects }, today, creation))
     .join("\n");
   const body = [
-    `<p>${link("/", "Home")} \u00b7 ${link("/kanban", "All work")}</p>`,
+    `<p>${titleLink("/", "Home")} \u00b7 ${titleLink("/kanban", "All work")}</p>`,
     notice,
     `<section class="board-scopes"><h2>Scopes</h2>${scopeNavigation(snapshot, board)}</section>`,
     `<style>${BOARD_STYLE}</style>`,
@@ -644,7 +645,7 @@ export function kanbanRoutes(store: Store): KanbanRoutes {
         fieldErrorsFor(message, values, fields, { field: "status", value: submittedStatus }),
         fields,
         taskMoveAction(task.id),
-      ).withPresentation({ submitLabel: "Move" });
+      ).withPresentation({ submitLabel: "Move", submitVariant: "secondary" });
     }
     const status = requireBoardStatus(submittedStatus);
     // The store validates the scope record, the assertions and the membership

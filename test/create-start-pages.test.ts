@@ -143,7 +143,7 @@ function choiceLinks(body: string): { href: string; text: string }[] {
   if (rows < 0) return [];
   const end = body.indexOf("</ul>", rows);
   assert.ok(end > rows, "the rows list closes");
-  return [...body.slice(rows, end).matchAll(/<a href="([^"]*)">([\s\S]*?)<\/a>/g)].map((match) => ({
+  return [...body.slice(rows, end).matchAll(/<a [^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     text: unescapeHtml(match[2].replace(/<[^>]*>/g, "")),
   }));
@@ -151,7 +151,7 @@ function choiceLinks(body: string): { href: string; text: string }[] {
 
 /** Every `Add an engagement for ...` prerequisite anchor, in rendered order. */
 function prerequisiteLinks(body: string): { href: string; text: string }[] {
-  return [...body.matchAll(/<a href="([^"]*)">(Add an engagement for [\s\S]*?)<\/a>/g)].map((match) => ({
+  return [...body.matchAll(/<a href="([^"]*)"[^>]*>(Add an engagement for [\s\S]*?)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     text: unescapeHtml(match[2]),
   }));
@@ -159,7 +159,7 @@ function prerequisiteLinks(body: string): { href: string; text: string }[] {
 
 /** The one `Add client` anchor of the empty state. */
 function addClientLinks(body: string): { href: string; text: string }[] {
-  return [...body.matchAll(/<a href="([^"]*)">(Add client)<\/a>/g)].map((match) => ({
+  return [...body.matchAll(/<a href="([^"]*)"[^>]*>(Add client)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
     text: unescapeHtml(match[2]),
   }));
@@ -625,12 +625,12 @@ describe("create start: the chooser layout", () => {
         assert.equal(reply.status, 200, `the ${width} px chooser is served`);
         assert.match(String(reply.headers["content-security-policy"]), /default-src 'none'/, "the CSP forbids scripts");
         assert.ok(!/<script/i.test(reply.body), "the document carries no script");
-        assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/, "the skip link is offered");
+        assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/, "the skip link is offered");
         assert.match(reply.body, /<main id="main">/, "and its target is the main landmark");
         assert.ok(mainOf(reply.body).includes("A".repeat(80)), "the long name is rendered");
         assert.ok(!mainOf(reply.body).includes("<client>"), "the long name's markup is escaped");
         assert.ok(
-          UI_STYLE.includes("a{color:var(--link);display:inline-block;min-width:24px;min-height:24px}"),
+          UI_STYLE.includes("a{color:var(--link);display:inline-block;min-width:24px;min-height:24px;text-decoration:underline}"),
           "every link carries a 24x24 px target",
         );
         assert.ok(UI_STYLE.includes("a:focus-visible,button:focus-visible"), "a visible focus outline is styled");
@@ -641,7 +641,7 @@ describe("create start: the chooser layout", () => {
         assert.ok(UI_STYLE.includes(".row>*{min-width:0;overflow-wrap:anywhere}"), "row content wraps");
         assert.match(
           reply.body,
-          /<ul class="rows">\s*<li class="row"><a href="\/engagements\/[^"]+">/,
+          /<ul class="rows">\s*<li class="row"><a href="\/engagements\/[^"]+" class="action-secondary ui-link">/,
           "choices are list rows of focusable anchors",
         );
       }

@@ -229,10 +229,24 @@ function themeTokens(tokens: Tokens, theme: (typeof THEMES)[number]): ReadonlyMa
   return theme === "light" ? tokens.base : new Map([...tokens.base, ...tokens.dark]);
 }
 
-/** The declaration block of a rule with this exact selector. */
+/**
+ * The declaration block of a rule with this exact selector. The selector is
+ * only found where it opens a selector list — at the start of the sheet or
+ * after a closing brace — so a variant class that also closes a grouped
+ * selector, as `button,.action-primary,.action-secondary,.action-danger` does,
+ * is not mistaken for that group's own rule.
+ */
 function rule(style: string, selector: string): string {
-  const start = style.indexOf(`${selector}{`);
-  assert.ok(start >= 0, `stylesheet has a ${selector} rule`);
+  const found: number[] = [];
+  let at = style.indexOf(`${selector}{`);
+  while (at >= 0) {
+    found.push(at);
+    at = style.indexOf(`${selector}{`, at + 1);
+  }
+  // Prefer an occurrence that opens its own selector list; a later member of a
+  // grouped selector only stands in when it is the sole occurrence.
+  const start = found.find((one) => style[one - 1] !== ",") ?? found[0];
+  assert.ok(start !== undefined, `stylesheet has a ${selector} rule`);
   const end = style.indexOf("}", start);
   return style.slice(start + selector.length + 1, end);
 }
@@ -276,9 +290,32 @@ describe("ui-style: one shared stylesheet for both document shells", () => {
     ]) {
       assert.ok(tokens.base.has(name), `the light palette declares ${name}`);
     }
-    // Light: an off-white warm grey ground, a white surface and one blue accent.
+    // Light: a cool off-white ground, a white surface and one teal accent,
+    // with the exact palette of issue #134.
     assert.equal(tokens.base.get("--surface"), "#ffffff");
-    assert.equal(tokens.base.get("--accent"), "#0b4f9c");
+    assert.equal(tokens.base.get("--accent"), "#14604e");
+    assert.deepEqual(
+      ["--ground", "--surface", "--surface-muted", "--text", "--muted", "--border", "--control-border", "--divider", "--accent", "--on-accent", "--focus", "--link", "--visited"].map((name) => tokens.base.get(name)),
+      ["#f4f7f5", "#ffffff", "#e8efec", "#19271f", "#526258", "#738179", "#738179", "#d7e1db", "#14604e", "#ffffff", "#0a6a55", "#14604e", "#285749"],
+      "the light palette is issue #134's exact pairs",
+    );
+    assert.deepEqual(
+      ["--ground", "--surface", "--surface-muted", "--text", "--muted", "--border", "--control-border", "--divider", "--accent", "--on-accent", "--focus", "--link", "--visited"].map((name) => tokens.dark.get(name)),
+      ["#101814", "#18221c", "#23312a", "#ecf4ee", "#b9c9bf", "#899c92", "#899c92", "#35463c", "#95e0c1", "#09251b", "#ffd479", "#95e0c1", "#b3e6d4"],
+      "the dark palette is issue #134's exact pairs",
+    );
+    // The four semantic triples are retained unchanged from main's palette:
+    // info keeps its own blue pair rather than borrowing the accent.
+    assert.deepEqual(
+      ["--info-bg", "--info-text", "--info-line", "--success-bg", "--success-text", "--success-line", "--warning-bg", "--warning-text", "--warning-line", "--danger-bg", "--danger-text", "--danger-line"].map((name) => tokens.base.get(name)),
+      ["#e6eef8", "#0b3a73", "#0b4f9c", "#e7f4ea", "#14502b", "#1c6b3a", "#fff6dd", "#5a4300", "#8a6d00", "#fdeaea", "#a40000", "#a40000"],
+      "the light semantic triples are main's retained pairs",
+    );
+    assert.deepEqual(
+      ["--info-bg", "--info-text", "--info-line", "--success-bg", "--success-text", "--success-line", "--warning-bg", "--warning-text", "--warning-line", "--danger-bg", "--danger-text", "--danger-line"].map((name) => tokens.dark.get(name)),
+      ["#14263a", "#cfe3ff", "#6ea8ff", "#12291c", "#b6ecc6", "#4fbf7f", "#2e2410", "#ffe0a3", "#ffd479", "#331414", "#ffc7c2", "#ff8a80"],
+      "the dark semantic triples are main's retained pairs",
+    );
     const ground = tokens.base.get("--ground") ?? "#000000";
     assert.ok(luminance(ground) > 0.85 && luminance(ground) < 1, "the ground is an off-white, not pure white");
     assert.match(UI_STYLE, /:root\{color-scheme:light;/, "light sets the native color scheme");
@@ -291,13 +328,18 @@ describe("ui-style: one shared stylesheet for both document shells", () => {
     const colourNames = [...tokens.base.keys()].filter(
       (name) =>
         name !== "--font-sans" &&
-        !/^--(size|weight|space|line-height|prose)/.test(name),
+        name !== "--font-heading" &&
+        !/^--(size|weight|space|line-height|tracking|radius|prose)/.test(name),
     );
-    // The dark block defines the colour tokens and nothing else.
+    // The dark block defines the colour tokens and the one masthead shadow,
+    // and no layout declaration at all: the type, spacing and radii the light
+    // block states are inherited unchanged.
     assert.deepEqual([...tokens.dark.keys()].sort(), colourNames.sort());
     for (const [name, value] of tokens.dark) {
-      assert.match(value, /^#[0-9a-f]{6}$/, `${name} is a colour in dark`);
+      assert.match(value, name === "--shadow-masthead" ? /^0 1px 3px rgba\(0,0,0,\.24\)$/ : /^#[0-9a-f]{6}$/, `${name} is a colour or the one shadow in dark`);
     }
+    assert.ok(/^0 1px 3px rgba\(0,0,0,\.08\)$/.test(tokens.base.get("--shadow-masthead") ?? ""), "light: an 8% masthead shadow");
+    assert.ok(![...tokens.dark.keys()].some((name) => /^--(size|space|radius|line-height|tracking)/.test(name)), "dark overrides no layout token");
     // Dark is a dark warm-neutral ground with a distinguishable surface.
     const darkGround = luminance(tokens.dark.get("--ground") ?? "#000000");
     const darkSurface = luminance(tokens.dark.get("--surface") ?? "#000000");
@@ -307,14 +349,16 @@ describe("ui-style: one shared stylesheet for both document shells", () => {
 
   it("keeps the type scale, weights and spacing scale of the UI standard", () => {
     const tokens = tokensOf(UI_STYLE);
-    // A 16 px base with the fixed scale 13/14/16/20/24/30 px at default zoom.
+    // A 16 px base with the fixed scale 13/14/16/20/24/32 px at default zoom,
+    // and the 28 px phone h1.
     assert.equal(tokens.base.get("--size-base"), "1rem");
     const sizes = ["--size-xs", "--size-sm", "--size-base", "--size-md", "--size-lg", "--size-xl"].map((name) => {
       const value = tokens.base.get(name) ?? "";
       assert.match(value, /rem$/, `${name} is rem-based`);
       return Math.round(Number.parseFloat(value) * 16);
     });
-    assert.deepEqual(sizes, [13, 14, 16, 20, 24, 30]);
+    assert.deepEqual(sizes, [13, 14, 16, 20, 24, 32]);
+    assert.equal(Math.round(Number.parseFloat(tokens.base.get("--size-h1-phone") ?? "") * 16), 28, "the phone h1 is 28 px");
     // The root stays at the browser default so those pixels apply at default
     // zoom while a reader's own font preference still works.
     assert.match(UI_STYLE, /html\{font-size:100%/);
@@ -328,13 +372,27 @@ describe("ui-style: one shared stylesheet for both document shells", () => {
       return Math.round(Number.parseFloat(value) * 16);
     });
     assert.deepEqual(spacing, [0, 4, 8, 12, 16, 24, 32, 48]);
-    // One system sans stack, and prose limited to about 70 characters.
-    assert.match(tokens.base.get("--font-sans") ?? "", /^system-ui,-apple-system/);
+    // A Segoe-first body stack, a Trebuchet-first heading stack that falls
+    // back to it, and prose limited to about 70 characters.
+    assert.equal(tokens.base.get("--font-sans"), "'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif");
+    assert.equal(tokens.base.get("--font-heading"), "'Trebuchet MS',var(--font-sans)");
     assert.equal(tokens.base.get("--prose-measure"), "70ch");
-    assert.match(declaration(rule(UI_STYLE, "p,li,dd"), "max-width"), /var\(--prose-measure\)/);
+    assert.equal(tokens.base.get("--line-height"), "1.5");
+    assert.equal(tokens.base.get("--line-height-tight"), "1.2");
+    assert.equal(tokens.base.get("--tracking-heading"), "-.025em");
+    assert.equal(Math.round(Number.parseFloat(tokens.base.get("--radius-control") ?? "") * 16), 8, "controls have 8 px corners");
+    assert.equal(Math.round(Number.parseFloat(tokens.base.get("--radius-panel") ?? "") * 16), 12, "panels have 12 px corners");
+    assert.equal(tokens.base.get("--radius-pill"), "999px", "badges are pills");
+    assert.match(declaration(rule(UI_STYLE, "p,dd,.prose li"), "max-width"), /var\(--prose-measure\)/);
+    // The h1 resolves through the heading stack with the heading leading and
+    // tracking, and the phone size arrives in a top-level 560 px query.
+    assert.equal(declaration(rule(UI_STYLE, "h1"), "font-size"), "var(--size-xl)");
+    assert.equal(declaration(rule(UI_STYLE, "h1"), "line-height"), "var(--line-height-tight)");
+    assert.equal(declaration(rule(UI_STYLE, "h1"), "letter-spacing"), "var(--tracking-heading)");
+    assert.match(UI_STYLE, /@media \(max-width:560px\)\{h1\{font-size:var\(--size-h1-phone\)\}/);
     // The shell's breakpoints are kept; the board's own are dimensions.
     assert.match(UI_STYLE, /@media \(min-width:901px\)/);
-    assert.match(UI_STYLE, /@media \(max-width:400px\)/);
+    assert.match(UI_STYLE, /@media \(max-width:560px\)/);
   });
 });
 
@@ -544,14 +602,23 @@ describe("ui-style: component and board values resolve through the shared tokens
     assert.equal(declaration(link, "display"), "inline-block");
     assert.equal(declaration(link, "min-width"), "24px");
     assert.equal(declaration(link, "min-height"), "24px");
-    // The neutral hover fill is scoped to secondary buttons alone.
+    // The neutral hover fill is scoped to the plain button alone: every action
+    // variant owns its own hover treatment, so no variant is overridden here.
     assert.ok(!/(?:^|[},])button:hover\{/.test(UI_STYLE), "no unscoped hover fill on every button");
     const hover = rule(
       UI_STYLE,
-      "button:where(:not(.action-primary)):where(:not(.action-danger)):hover",
+      "button:where(:not(.action-primary)):where(:not(.action-danger)):where(:not(.action-secondary)):hover",
     );
     assert.match(declaration(hover, "background"), /var\(--surface-muted\)/);
-    assert.ok(!/\.action-primary:hover\{background:var\(--surface-muted\)/.test(UI_STYLE));
+    // The primary action's own hover pair keeps an accent label on the muted
+    // surface, never the neutral fill with a label it does not contrast with.
+    const primaryHover = rule(UI_STYLE, ".action-primary:hover");
+    const lightMapForHover = themeTokens(tokensOf(UI_STYLE), "light");
+    const darkMapForHover = themeTokens(tokensOf(UI_STYLE), "dark");
+    for (const map of [lightMapForHover, darkMapForHover]) {
+      const ratio = contrast(resolve(declaration(primaryHover, "color"), map), resolve(declaration(primaryHover, "background"), map));
+      assert.ok(ratio >= 4.5, `primary hover contrast: ${ratio.toFixed(2)}`);
+    }
     // Type line heights are tokens too.
     assert.equal(declaration(rule(UI_STYLE, "h1"), "line-height"), "var(--line-height-tight)");
     assert.equal(declaration(rule(UI_STYLE, ".badge"), "line-height"), "var(--line-height-badge)");
@@ -568,7 +635,7 @@ describe("ui-style: component and board values resolve through the shared tokens
     // Visible controls are at least 24x24 and primary touch actions 44x44.
     assert.equal(declaration(rule(UI_STYLE, "button"), "min-height"), "24px");
     assert.equal(declaration(rule(UI_STYLE, "button"), "min-width"), "24px");
-    assert.equal(declaration(rule(UI_STYLE, 'form[action="/clients/new"] button[type=submit]'), "min-height"), "44px");
+    assert.equal(declaration(rule(UI_STYLE, ".action-primary"), "min-height"), "44px");
     assert.equal(declaration(rule(UI_STYLE, ".primary-nav a"), "min-height"), "44px");
     // The outlined secondary action carries a complete border, as a button and
     // as a link, so the bare fixture's outlined link is visibly outlined.
@@ -582,10 +649,15 @@ describe("ui-style: component and board values resolve through the shared tokens
     const button = rule(UI_STYLE, "button");
     assert.match(declaration(button, "background"), /var\(--surface\)/);
     assert.match(declaration(button, "color"), /var\(--text\)/);
-    // The one filled primary action is the New client submit, on the accent.
-    const newClient = rule(UI_STYLE, 'form[action="/clients/new"] button[type=submit]');
-    assert.match(declaration(newClient, "background"), /var\(--accent\)/);
-    assert.match(declaration(newClient, "color"), /var\(--on-accent\)/);
+    // The one filled primary action is the `.action-primary` class a form's
+    // principal submit carries; no second form-scoped rule repeats the fill.
+    const primaryAction = rule(UI_STYLE, ".action-primary");
+    assert.match(declaration(primaryAction, "background"), /var\(--accent\)/);
+    assert.match(declaration(primaryAction, "color"), /var\(--on-accent\)/);
+    assert.ok(
+      !UI_STYLE.includes('form[action="/clients/new"] button[type=submit]'),
+      "no redundant client-form override repeats the primary fill",
+    );
     // The current navigation item and the skip link use the accent too.
     assert.match(declaration(rule(UI_STYLE, ".primary-nav a[aria-current=page]"), "background"), /var\(--accent\)/);
     assert.match(declaration(rule(UI_STYLE, ".skip-link:link,.skip-link:visited"), "background"), /var\(--accent\)/);
@@ -621,7 +693,7 @@ describe("ui-style: component and board values resolve through the shared tokens
         const property = propertyOf(text);
         const value = valueOf(text);
         if (property === "font-size") {
-          assert.ok([13, 14, 16, 20, 24, 30].includes(pxOf(value)), `board type scale in ${theme}: ${value}`);
+          assert.ok([13, 14, 16, 20, 24, 32].includes(pxOf(value)), `board type scale in ${theme}: ${value}`);
         }
         if (property === "font-weight") assert.match(value, /^(400|600|700)$/, `board weights in ${theme}`);
         if (/^(padding|margin|gap)/.test(property)) {
@@ -871,7 +943,7 @@ describe("ui-style: reflow at the specified widths", () => {
     // desktop block closes immediately after its last rule, so no later rule
     // is nested inside it.
     const desktop = topLevelQuery(UI_STYLE, "(min-width:901px)");
-    const phone = topLevelQuery(UI_STYLE, "(max-width:400px)");
+    const phone = topLevelQuery(UI_STYLE, "(max-width:560px)");
     assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
     assert.match(UI_STYLE, /\.sidebar\{display:block/);
     const sidebarRule = ".sidebar .primary-nav ul{margin-top:var(--space-0)}";
@@ -887,8 +959,8 @@ describe("ui-style: reflow at the specified widths", () => {
     // braces balance, so nothing after it is trapped inside another block.
     assert.equal(
       UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2),
-      "@media (max-width:400px){.layout{padding:var(--space-0) var(--space-3) var(--space-8)}}",
-      "the phone query narrows the shell gutters to 12 px",
+      "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.layout{padding:var(--space-0) var(--space-3) var(--space-8)}}",
+      "the phone query narrows the shell gutters to 12 px and the h1 to 28 px",
     );
     assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
   });
@@ -939,7 +1011,7 @@ describe("ui-style: reflow at the specified widths", () => {
 
   it("keeps prose near 70ch while grids and tables use the available width", () => {
     // Prose is measured; grids and tables are not.
-    assert.match(UI_STYLE, /p,li,dd\{max-width:var\(--prose-measure\)\}/);
+    assert.match(UI_STYLE, /p,dd,\.prose li\{max-width:var\(--prose-measure\)\}/);
     assert.match(UI_STYLE, /table\{width:100%/);
     assert.match(UI_STYLE, /\.grid\{display:grid/);
     assert.match(BOARD_STYLE, /\.board-card (p|dd)/);
@@ -947,16 +1019,22 @@ describe("ui-style: reflow at the specified widths", () => {
     assert.match(UI_STYLE, /main\.bare\{max-width:none/);
   });
 
-  it("carries no UI-21 effect: no gradient, glow, glass, shadow, hero, image, emoji or animation", () => {
+  it("carries no UI-21 effect: no gradient, glow, glass, hero, image, emoji or animation", () => {
     for (const style of [UI_STYLE, BOARD_STYLE]) {
       assert.ok(!/gradient/i.test(style));
-      assert.ok(!/box-shadow|text-shadow|drop-shadow|filter:/i.test(style));
+      assert.ok(!/text-shadow|drop-shadow|filter:/i.test(style));
       assert.ok(!/backdrop-filter|opacity:/i.test(style));
       assert.ok(!/@keyframes|animation|transition/i.test(style));
       assert.ok(!/url\(/.test(style));
       assert.ok(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(style));
       assert.ok(!/position:fixed/.test(style));
     }
+    // The only authored shadow is the masthead's: a 1 px drop, black at 8%
+    // in light and 24% in dark. No panel, row, card or action carries one.
+    const shadowed = [...UI_STYLE.matchAll(/([^{}]+)\{[^}]*box-shadow:/g)].map((match) => match[1].trim());
+    assert.deepEqual(shadowed, [".masthead"], "the masthead is the one shadowed component");
+    assert.match(UI_STYLE, /\.masthead\{[^}]*box-shadow:var\(--shadow-masthead\)/);
+    assert.ok(!/box-shadow/.test(BOARD_STYLE), "the board adds no shadow");
     // The bare fixture offers the reusable selectors the shared stylesheet
     // provides for surfaces, rows, scroll containers, badges and actions.
     const bare = renderPage("Example", '<div role="alert">x</div><span class="badge">open</span>');

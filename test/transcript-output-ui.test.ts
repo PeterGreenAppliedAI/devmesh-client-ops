@@ -112,7 +112,7 @@ function resultMeetingAnchor(resultPage: string): string {
 
 /** The meeting path a result page links, unescaped. */
 function resultMeetingHref(resultPage: string): string {
-  return unescapeHtml(/<p>Meeting: <a href="([^"]+)">/.exec(resultSection(resultPage))![1]);
+  return unescapeHtml(/<p>Meeting: <a href="([^"]+)"[^>]*>/.exec(resultSection(resultPage))![1]);
 }
 
 /** The visible text of a fragment of markup: tags removed, entities decoded. */
@@ -161,7 +161,7 @@ describe("transcript output: readable meeting metadata", () => {
       assert.ok(!page.body.includes("<notes>"), "the stored title is escaped");
 
       // Following the rendered href opens that meeting.
-      const href = /This attaches one transcript to the meeting <a href="([^"]+)">/.exec(page.body)![1];
+      const href = /This attaches one transcript to the meeting <a href="([^"]+)"[^>]*>/.exec(page.body)![1];
       const followed = await get(base, unescapeHtml(href));
       assert.equal(followed.status, 200, "the introduction link opens the meeting");
       assert.match(followed.body, /<h1>Kickoff &lt;notes&gt;<\/h1>/);
@@ -192,7 +192,7 @@ describe("transcript output: readable meeting metadata", () => {
       assert.equal(conflictItems(original).length, 0, "a first import reports no conflict list");
       assert.equal(
         resultMeetingAnchor(original),
-        `<a href="${canonicalHref}"><time datetime="2026-01-10">Sat 10 Jan 2026</time> — Paste meeting</a>`,
+        `<a href="${canonicalHref}" class="ui-link"><time datetime="2026-01-10">Sat 10 Jan 2026</time> — Paste meeting</a>`,
       );
 
       // The canonical meeting keeps one transcript, so a distinct original is
@@ -207,7 +207,7 @@ describe("transcript output: readable meeting metadata", () => {
       });
       assert.equal(
         resultMeetingAnchor(repeat),
-        `<a href="${canonicalHref}"><time datetime="2026-01-10">Sat 10 Jan 2026</time> — Paste meeting</a>`,
+        `<a href="${canonicalHref}" class="ui-link"><time datetime="2026-01-10">Sat 10 Jan 2026</time> — Paste meeting</a>`,
         "the canonical meeting is named readably and links its own record",
       );
       assert.match(visibleText(resultSection(repeat)), /exact original is already stored/);
@@ -538,7 +538,7 @@ describe("transcript output: readable source formats", () => {
       assert.equal(rows.length, 1);
       const search = await get(base, `/search?q=${encodeURIComponent("budget")}`);
       assert.equal(search.status, 200);
-      const bookmark = /<span class="field-label">Source<\/span> <span class="field-value"><a href="([^"]+)">/.exec(search.body);
+      const bookmark = /<span class="field-label">Source<\/span> <span class="field-value"><a href="([^"]+)"[^>]*>/.exec(search.body);
       assert.notEqual(bookmark, null, "the search page links the passage's own reader");
       const href = unescapeHtml(bookmark![1]);
       assert.ok(href.includes("#"), "the search link carries a passage bookmark");

@@ -16,13 +16,13 @@
  * value is escaped and each raw id is encoded once as one URL segment.
  */
 import { createStartHref, type CreateStartFamily } from "./create-start-pages.ts";
-import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { actionLink, escapeHtml, renderPage, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import { localCalendarToday } from "./dashboard.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { selectWorkspaceRecords } from "./workspace-lists.ts";
 import type { Snapshot } from "./store.ts";
-import { link } from "./work-pages.ts";
+import { link, titleLink } from "./work-pages.ts";
 
 /** The three workspace collection families this module renders. */
 export type WorkspaceListFamily = "tasks" | "items" | "meetings";
@@ -107,7 +107,7 @@ function activeSort(family: WorkspaceListFamily, requested: string | undefined):
 function sortableHeader(label: string, sort: SortLink, active: SortLink): string {
   const arrow =
     sort.sort === active.sort ? (sort.ascending ? ' aria-sort="ascending"' : ' aria-sort="descending"') : "";
-  return `<th scope="col"${arrow}>${link(`?sort=${sort.sort}`, label)}</th>`;
+  return `<th scope="col"${arrow}>${titleLink(`?sort=${sort.sort}`, label)}</th>`;
 }
 
 /** A plain, escaped column heading: one the family cannot order by. */
@@ -140,7 +140,7 @@ function clientCell(
 ): string {
   const name = clientName(clientNames, clientId);
   if (name === "") return unavailable("Not set");
-  return link(`/clients/${encodeURIComponent(clientId)}`, name);
+  return titleLink(`/clients/${encodeURIComponent(clientId)}`, name);
 }
 
 /** The attention badge a dated, unfinished task earns at the reference day. */
@@ -161,7 +161,7 @@ function taskRow(
   const dateCell = dueDate === "" ? unavailable("Not set") : `${time(dueDate)} ${attention(task, today)}`;
   return [
     "<tr>",
-    `<td>${link(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</td>`,
+    `<td>${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</td>`,
     `<td>${statusBadge(task.status)}</td>`,
     `<td>${task.owner === "" ? unavailable("Not set") : escapeHtml(task.owner)}</td>`,
     `<td>${dateCell}</td>`,
@@ -177,7 +177,7 @@ function itemRow(
 ): string {
   return [
     "<tr>",
-    `<td>${link(`/items/${encodeURIComponent(item.id)}`, item.title)} ${escapeHtml(enumLabel(item.kind))}</td>`,
+    `<td>${titleLink(`/items/${encodeURIComponent(item.id)}`, item.title)} ${escapeHtml(enumLabel(item.kind))}</td>`,
     `<td>${statusBadge(item.state)}</td>`,
     `<td>${unavailable("Not applicable")}</td>`,
     `<td>${unavailable("Not applicable")}</td>`,
@@ -193,7 +193,7 @@ function meetingRow(
 ): string {
   return [
     "<tr>",
-    `<td>${link(`/meetings/${encodeURIComponent(meeting.id)}`, meeting.title)}</td>`,
+    `<td>${titleLink(`/meetings/${encodeURIComponent(meeting.id)}`, meeting.title)}</td>`,
     `<td>${unavailable("Not applicable")}</td>`,
     `<td>${unavailable("Not applicable")}</td>`,
     `<td>${time(meeting.date)}</td>`,
@@ -273,7 +273,7 @@ export function renderWorkspaceListPage(
   const records = selectWorkspaceRecords(snapshot, family, requested);
   const addHref = createStartHref(spec.add);
   const body = [
-    `<p class="primary-action"><a class="action-primary" href="${escapeHtml(addHref)}">${escapeHtml(spec.addLabel)}</a></p>`,
+    `<p class="primary-action">${actionLink("action-primary ui-link", addHref, spec.addLabel)}</p>`,
     records.length === 0
       ? `<p>${escapeHtml(spec.empty)}</p>`
       : tableBody(family, records, today, snapshot, active),

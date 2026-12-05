@@ -250,7 +250,7 @@ function locationLinks(document: string): readonly { readonly label: string; rea
   const nav = /<nav class="breadcrumb" aria-label="Location"><ol>([\s\S]*?)<\/ol><\/nav>/.exec(document);
   assert.notEqual(nav, null, "the document renders a Location breadcrumb");
   return [...nav![1].matchAll(/<li>([\s\S]*?)<\/li>/g)].map((match) => {
-    const link = /<a href="([^"]*)">([\s\S]*?)<\/a>/.exec(match[1]);
+    const link = /<a href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/.exec(match[1]);
     if (link === null) {
       const current = /<span aria-current="page">([\s\S]*?)<\/span>/.exec(match[1]);
       assert.notEqual(current, null, "a breadcrumb entry is a link or the current page");
@@ -467,9 +467,9 @@ describe("leaf record pages: one summary before every detail section", () => {
         assert.match(form.body, /<form[^>]*method="post"/i, `${edit.href} posts natively`);
         assert.match(form.body, /<button[^>]*type="submit"/i, `${edit.href} has a native save button`);
         // At most one filled action per page, and no script anywhere.
-        assert.equal(page.body.split('class="action-primary"').length - 1, 1, `${leaf.path} has one filled action`);
+        assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1, `${leaf.path} has one filled action`);
         assert.doesNotMatch(page.body, /<script\b/i, `${leaf.path} loads no script`);
-        assert.match(page.body, /<a class="skip-link" href="#main">/, `${leaf.path} offers the skip link`);
+        assert.match(page.body, /<a href="#main" class="skip-link ui-link">/, `${leaf.path} offers the skip link`);
       }
     } finally {
       await server.close();
@@ -990,7 +990,7 @@ describe("leaf record pages: a legacy row keeps its caller-supplied detail", () 
     assert.ok(html.includes("owner Old, due 2028-04-01"), "a row without typed fields keeps its detail");
     assert.ok(html.includes("data-tone=\"danger\">Overdue</span>"), "the stored due date drives the marker");
     // Every row's Edit anchor is a real GET link styled as a secondary action.
-    const edits = [...html.matchAll(/<a class="action-secondary row-edit" href="([^"]*)">Edit<\/a>/g)];
+    const edits = [...html.matchAll(/<a href="([^"]*)" class="action-secondary row-edit ui-link"[^>]*>Edit<\/a>/g)];
     assert.deepEqual(edits.map((m) => m[1]), ["/tasks/task-1/edit", "/tasks/task-2/edit"]);
   });
 });

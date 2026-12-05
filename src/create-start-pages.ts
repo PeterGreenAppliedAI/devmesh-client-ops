@@ -16,10 +16,10 @@
  * fixed workspace GETs read their query.
  */
 import { isEffectivelyArchived } from "./archive.ts";
-import { escapeHtml, renderPage, type Page } from "./html.ts";
+import { escapeHtml, renderPage, secondaryLink, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import { MissingRecordError, type Client, type Engagement, type Snapshot } from "./store.ts";
-import { link } from "./work-pages.ts";
+import { link, titleLink } from "./work-pages.ts";
 
 /** The three work families a workspace Add destination starts. */
 export type CreateStartFamily = "task" | "work-item" | "meeting";
@@ -138,16 +138,17 @@ function chooserBody(
   if (clients.length === 0) {
     return [
       `<p>${escapeHtml(NO_CLIENT_SENTENCE)}</p>`,
-      `<p>${link("/clients/new", ADD_CLIENT_LABEL)}</p>`,
+      `<p>${titleLink("/clients/new", ADD_CLIENT_LABEL)}</p>`,
     ].join("\n");
   }
   const choices = choicesFor(snapshot, clients);
   const rows = choices.flatMap((entry) =>
     entry.engagements.map(
       (engagement) =>
-        `<li class="row">${link(
+        `<li class="row">${secondaryLink(
           createStartHref(family, { kind: "engagement", id: engagement.id }),
           choiceLabel(entry.client, engagement),
+          true,
         )}</li>`,
     ),
   );
@@ -155,7 +156,7 @@ function chooserBody(
     return [
       `<p>${escapeHtml(NO_ENGAGEMENT_SENTENCE)}</p>`,
       ...choices.map((entry) =>
-        `<p>${link(
+        `<p>${titleLink(
           `/clients/${encodeURIComponent(entry.client.id)}/engagements/new`,
           `Add an engagement for ${entry.client.name}`,
         )}</p>`,

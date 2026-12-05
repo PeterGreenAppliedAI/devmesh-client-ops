@@ -574,9 +574,9 @@ describe("archived discovery rows are compact and readable", () => {
     try {
       const page = archivedPage(store);
       assert.match(page.html, /No archived records yet\./);
-      assert.match(page.html, /<a href="\/clients">Go to Clients<\/a>/);
+      assert.match(page.html, /<a href="\/clients" class="ui-link">Go to Clients<\/a>/);
       assert.ok(
-        page.html.indexOf("No archived records yet.") < page.html.indexOf('href="/clients">Go to Clients'),
+        page.html.indexOf("No archived records yet.") < page.html.indexOf('href="/clients" class="ui-link">Go to Clients'),
         "the sentence and its destination sit together",
       );
     } finally {

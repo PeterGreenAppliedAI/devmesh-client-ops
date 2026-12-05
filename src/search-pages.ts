@@ -22,7 +22,7 @@ import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import type { Snapshot } from "./store.ts";
 import { passageSearchLinks } from "./transcript-source-pages.ts";
-import { link } from "./work-pages.ts";
+import { link, titleLink } from "./work-pages.ts";
 import {
   selectWorkspaceSearch,
   type WorkspaceSearchGroup,
@@ -88,7 +88,7 @@ function ancestorFields(hit: WorkspaceSearchRecordHit): string[] {
 function renderRecordRow(hit: WorkspaceSearchRecordHit, prefix: string): string {
   return [
     `<li class="row">`,
-    field("Title", link(`${prefix}/${encodeURIComponent(hit.id)}`, hit.title)),
+    field("Title", titleLink(`${prefix}/${encodeURIComponent(hit.id)}`, hit.title)),
     ...ancestorFields(hit),
     `</li>`,
   ].join("");
@@ -128,13 +128,13 @@ function groupActions(
 ): readonly string[] {
   switch (family.group) {
     case "clients":
-      return [secondaryAction("/clients/new", "Add client")];
+      return [secondaryAction("/clients/new", "Add client", true)];
     case "tasks":
-      return [secondaryAction(createStartHref("task"), "Add task")];
+      return [secondaryAction(createStartHref("task"), "Add task", true)];
     case "items":
-      return [secondaryAction(createStartHref("work-item"), "Add work item")];
+      return [secondaryAction(createStartHref("work-item"), "Add work item", true)];
     case "meetings":
-      return [secondaryAction(createStartHref("meeting"), "Add meeting")];
+      return [secondaryAction(createStartHref("meeting"), "Add meeting", true)];
     case "engagements":
       return snapshot.clients
         .filter((client) => !isEffectivelyArchived(snapshot, client))
@@ -142,6 +142,7 @@ function groupActions(
           secondaryAction(
             `/clients/${encodeURIComponent(client.id)}/engagements/new`,
             `Add engagement for ${client.name}`,
+            true,
           ),
         );
     case "projects":
@@ -151,6 +152,7 @@ function groupActions(
           secondaryAction(
             `/engagements/${encodeURIComponent(engagement.id)}/projects/new`,
             `Add project to ${engagement.name}`,
+            true,
           ),
         );
   }
@@ -172,7 +174,7 @@ function renderPassageRow(hit: WorkspaceSearchPassageHit, href: string | undefin
   const label =
     href === undefined
       ? `<span class="field-value">${escapeHtml(filename)}</span>`
-      : field("Source", link(href, filename));
+      : field("Source", titleLink(href, filename));
   return [
     `<li class="row">`,
     label,

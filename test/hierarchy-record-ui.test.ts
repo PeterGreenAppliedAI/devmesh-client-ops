@@ -323,7 +323,7 @@ describe("hierarchy: summaries and direct sections", () => {
       assert.ok(engagementSummary.includes(statusBadge("active")));
       assert.equal(anchorLabelled(engagementSummary, "Edit engagement").href, `/engagements/${s.e1.id}/edit`);
       assert.equal(anchorsOf(engagementSummary).filter((a) => a.label === "Edit engagement").length, 1);
-      assert.match(engagementSummary, new RegExp(`href="/clients/${s.client.id}">${escapeHtml(s.client.name)}</a>`));
+      assert.match(engagementSummary, new RegExp(`href="/clients/${s.client.id}" class="ui-link">${escapeHtml(s.client.name)}</a>`));
       assert.match(engagementSummary, new RegExp(`${escapeHtml("1 visible project")}`));
       assert.deepEqual(sectionHeadings(engagement.body), ["Overview", "Projects", "Work", "Meetings"]);
 
@@ -435,8 +435,8 @@ describe("hierarchy: client-scoped work and creation paths", () => {
         ],
       );
       assert.equal(anchorsOf(projects)[0].href, `/engagements/${s.e1.id}/projects/new`);
-      assert.equal((projects.match(/<a class="action-secondary" href="\/engagements\//g) ?? []).length, 2);
-      assert.equal((page.body.match(/class="action-primary"/g) ?? []).length, 1);
+      assert.equal((projects.match(/<a href="\/engagements\/[^"]*" class="action-secondary ui-link"/g) ?? []).length, 2);
+      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1);
     } finally {
       await server.close();
     }
@@ -500,8 +500,8 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       assert.equal(anchorsOf(projects)[0].label, "Add engagement");
       assert.ok(projects.indexOf("Add engagement") < projects.indexOf("Add an engagement before adding projects."));
       assert.ok(projects.indexOf("Add an engagement before adding projects.") < projects.indexOf("No projects yet."));
-      assert.equal((projects.match(/<a class="action-secondary" href="\/clients\//g) ?? []).length, 1);
-      assert.equal((page.body.match(/class="action-primary"/g) ?? []).length, 1);
+      assert.equal((projects.match(/<a href="\/clients\/[^"]*" class="action-secondary ui-link"/g) ?? []).length, 1);
+      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1);
       assert.ok(
         anchorsOf(projects).some(
           (anchor) =>

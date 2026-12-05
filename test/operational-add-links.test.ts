@@ -390,7 +390,7 @@ describe("home: every attention list offers its own Add action", () => {
       assert.ok(!activity.includes("No recorded activity yet."));
 
       // The main-content Due count link is still the summary's own link.
-      const summary = /<p class="due-summary"><a href="\/due">([^<]+)<\/a><\/p>/.exec(populated.body);
+      const summary = /<p class="due-summary"><a href="\/due" class="ui-link">([^<]+)<\/a><\/p>/.exec(populated.body);
       assert.notEqual(summary, null, "Home keeps its Due count link");
       assert.match(summary![1], /^\d+ overdue · \d+ due this week$/);
 
@@ -460,7 +460,7 @@ describe("home: every attention list offers its own Add action", () => {
       );
       // The link comes first and the prerequisite follows it, both after the
       // heading and before the empty-state sentence.
-      const addClientAt = engagement.indexOf('<a class="action-secondary" href="/clients/new">');
+      const addClientAt = engagement.indexOf('<a href="/clients/new" class="action-secondary ui-link">');
       const prerequisiteAt = engagement.indexOf(escapeHtml(ADD_CLIENT_PREREQUISITE));
       const emptyAt = engagement.indexOf("<p>No unfinished engagements");
       assert.ok(addClientAt >= 0 && prerequisiteAt >= 0 && emptyAt >= 0, "the list shows its link, prerequisite and empty sentence");
@@ -646,7 +646,7 @@ describe("kanban: every column of an active board offers the scope's Add task", 
       }
       assert.match(
         inherited.body,
-        new RegExp(`hidden through an archived ancestor: <a href="/engagements/${seeded.archivedEngagementId}">`),
+        new RegExp(`hidden through an archived ancestor: <a href="/engagements/${seeded.archivedEngagementId}"[^>]*>`),
       );
       assert.doesNotMatch(inherited.body, /unarchive/, "an inherited hiding offers no restore form here");
     } finally {
@@ -728,7 +728,7 @@ describe("search: a rendered result group offers its own creation actions", () =
       const subset = await get(server.origin, "/search?q=deck");
       assert.equal(subset.status, 200);
       assert.deepEqual(headingsOf(subset.body), ["Tasks"]);
-      assert.ok(sectionOf(subset.body, "Tasks").includes('class="action-secondary"'));
+      assert.ok(sectionOf(subset.body, "Tasks").includes('class="action-secondary ui-link"'));
       assert.ok(!subset.body.includes("No results."));
 
       assert.equal(stored(server.store), before, "reading Search writes nothing");
@@ -977,7 +977,7 @@ describe("every offered action is a native focusable anchor after its own headin
       for (const section of [...TASK_SECTIONS, ...ITEM_SECTIONS]) {
         const scope = sectionOf(home.body, section);
         for (const anchor of addActionsOf(scope)) {
-          assert.match(scope, new RegExp(`<p><a class="action-secondary" href="${escapeHtml(anchor.href)}">`));
+          assert.match(scope, new RegExp(`<p><a href="${escapeHtml(anchor.href)}" class="action-secondary ui-link"[^>]*>`));
         }
       }
     } finally {
@@ -999,9 +999,9 @@ describe("the outlined secondary action is declared once and reused", () => {
     ];
     const shared = readFileSync(join(REPO, "src/html.ts"), "utf8");
     assert.equal(
-      shared.match(/<a class="action-secondary"/g)?.length,
+      shared.match(/`<a /g)?.length,
       1,
-      "the shared helpers declare the outlined anchor exactly once",
+      "the shared helpers declare the anchor markup exactly once",
     );
     for (const page of pages) {
       const source = readFileSync(join(REPO, page), "utf8");
@@ -1016,27 +1016,27 @@ describe("the outlined secondary action is declared once and reused", () => {
 
   it("escapes one caller's label and href once, for every page", () => {
     assert.equal(
-      secondaryAction("/clients/C1/engagements/new", "Add engagement for A & <B>"),
-      '<p><a class="action-secondary" href="/clients/C1/engagements/new">Add engagement for A &amp; &lt;B&gt;</a></p>',
+      secondaryAction("/clients/C1/engagements/new", "Add engagement for A & <B>", true),
+      '<p><a href="/clients/C1/engagements/new" class="action-secondary ui-link">Add engagement for A &amp; &lt;B&gt;</a></p>',
     );
     assert.equal(
-      secondaryAction("/new/task?client=a&b", "Add task"),
-      '<p><a class="action-secondary" href="/new/task?client=a&amp;b">Add task</a></p>',
+      secondaryAction("/new/task?client=a&b", "Add task", true),
+      '<p><a href="/new/task?client=a&amp;b" class="action-secondary ui-link">Add task</a></p>',
     );
   });
 
   it("renders the work and meeting lists' actions through the same renderer", () => {
     assert.equal(
       workList("/tasks", [], { newHref: "/new/task" }).split("\n")[0],
-      secondaryAction("/new/task", "Add task"),
+      secondaryAction("/new/task", "Add task", true),
     );
     assert.equal(
       workList("/items", [], { newHref: "/new/work-item", newLabel: "Add work item" }).split("\n")[0],
-      secondaryAction("/new/work-item", "Add work item"),
+      secondaryAction("/new/work-item", "Add work item", true),
     );
     assert.equal(
       meetingList([], { newHref: "/new/meeting" }).split("\n")[0],
-      secondaryAction("/new/meeting", "Add meeting"),
+      secondaryAction("/new/meeting", "Add meeting", true),
     );
   });
 });

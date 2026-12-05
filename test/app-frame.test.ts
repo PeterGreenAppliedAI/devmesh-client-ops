@@ -207,7 +207,7 @@ function assertHtmlResponse(reply: Reply, where: string): void {
   assert.ok(!/<link[\s>]/.test(reply.body), `${where} loads no external asset`);
   assert.ok(!/\son[a-z]+\s*=/.test(reply.body), `${where} carries no inline event handler`);
   assert.equal(reply.body.split('<main id="main">').length - 1, 1, `${where} has one main landmark`);
-  assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/, `${where} keeps the skip link`);
+  assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/, `${where} keeps the skip link`);
 }
 
 /** The one New… disclosure: its four ordinary links, in order. */
@@ -507,7 +507,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       // The breadcrumb is the stored task's own chain, in hierarchy order.
       const location = /<header class="location">([\s\S]*?)<\/header>/.exec(refused.body)?.[1] ?? "";
       assert.deepEqual(
-        [...location.matchAll(/<li><a href="([^"]*)">/g)].map((match) => unescapeHtml(match[1])),
+        [...location.matchAll(/<li><a href="([^"]*)"[^>]*>/g)].map((match) => unescapeHtml(match[1])),
         [
           `/clients/${s.clients[1].id}`,
           `/engagements/${s.engagement.id}`,
@@ -551,7 +551,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
         .map((client) => client.id);
       assertShortcuts(refused.body, activeIds, s.clients[1].id, "a refused scoped item");
       const location = /<header class="location">([\s\S]*?)<\/header>/.exec(refused.body)?.[1] ?? "";
-      const crumbs = [...location.matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((m) => m[1]);
+      const crumbs = [...location.matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((m) => m[1]);
       assert.deepEqual(
         crumbs,
         [`/clients/${s.clients[1].id}`, `/engagements/${s.engagement.id}`],
@@ -574,7 +574,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       // parent breadcrumb, never a breadcrumb built from the submitted value.
       const refusedLocation = /<header class="location">([\s\S]*?)<\/header>/.exec(engagementRefused.body)?.[1] ?? "";
       assert.deepEqual(
-        [...refusedLocation.matchAll(/<li><a href="([^"]*)">/g)].map((match) => unescapeHtml(match[1])),
+        [...refusedLocation.matchAll(/<li><a href="([^"]*)"[^>]*>/g)].map((match) => unescapeHtml(match[1])),
         [`/clients/${s.clients[1].id}`],
         "the refused engagement create keeps its validated parent breadcrumb",
       );
@@ -588,7 +588,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       assertPrimary(projectRefused.body, "/clients", "a refused project create");
       const projectLocation = /<header class="location">([\s\S]*?)<\/header>/.exec(projectRefused.body)?.[1] ?? "";
       assert.deepEqual(
-        [...projectLocation.matchAll(/<li><a href="([^"]*)">/g)].map((match) => unescapeHtml(match[1])),
+        [...projectLocation.matchAll(/<li><a href="([^"]*)"[^>]*>/g)].map((match) => unescapeHtml(match[1])),
         [`/clients/${s.clients[1].id}`, `/engagements/${s.engagement.id}`],
         "the refused project create keeps its validated parent breadcrumbs in order",
       );
@@ -669,7 +669,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       assert.ok(reply.body.includes(escapeHtml(hostile.name)));
       assert.ok(!reply.body.includes(hostile.name), "the hostile name is escaped wherever it appears");
       assert.equal(reply.body.split('<main id="main">').length - 1, 1);
-      assert.match(reply.body, /<a class="skip-link" href="#main">Skip to main content<\/a>/);
+      assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
     } finally {
       await server.close();
     }

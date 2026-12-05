@@ -862,15 +862,15 @@ describe("F2 daily operations integration", () => {
           assert.ok(ids.tasks.includes(taskId), `${taskId} is a fixture task`);
           const at = section.indexOf(`href="/tasks/${taskId}"`);
           const row = section.slice(at, section.indexOf("</li>", at));
-          assert.match(row, /client <a href="\/clients\/[^"]+">/, "the row links its client");
-          assert.match(row, /engagement <a href="\/engagements\/[^"]+">/, "the row links its engagement");
+          assert.match(row, /client <a href="\/clients\/[^"]+"[^>]*>/, "the row links its client");
+          assert.match(row, /engagement <a href="\/engagements\/[^"]+"[^>]*>/, "the row links its engagement");
           const detail = await send(base, { path: `/tasks/${taskId}` });
           assert.equal(detail.status, 200);
         }
       }
       // A project-scoped task's row links its actual project as well.
       const overdueRow = overdue.slice(overdue.indexOf(`href="/tasks/${ids.high}"`));
-      assert.match(overdueRow, new RegExp(`project <a href="/projects/${ids.alphaProject}">`));
+      assert.match(overdueRow, new RegExp(`project <a href="/projects/${ids.alphaProject}"[^>]*>`));
       // Every item section row links a reachable item page.
       for (const title of ["Open blockers", "Open questions", "Open commitments", "Open waiting items", "Open follow-ups"]) {
         for (const itemId of idsLinked(sectionOf(home.body, title), "/items")) {
@@ -990,7 +990,7 @@ describe("F2 daily operations integration", () => {
       const backHref = linksOf(mainContentOf(projectBoard)).find((href) => href === "/kanban");
       assert.ok(backHref !== undefined, "the project board links back to all work");
       const backBoard = await readBoard(backHref);
-      assert.ok(backBoard.includes('<a href="/kanban" aria-current="page">All work</a>'));
+      assert.ok(backBoard.includes('<a href="/kanban" aria-current="page" class="ui-link">All work</a>'));
       // The board navigation is a read too: the state is unchanged.
       assert.equal(snapshotOf(await observe(base, app.store, ids, readLinks)), beforeRefusal);
       assert.deepEqual(await readStore(app.store), beforeFirstRead, "board reads leave the store untouched");

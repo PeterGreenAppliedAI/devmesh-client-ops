@@ -759,8 +759,8 @@ describe("archived discovery page", () => {
         // The Archived anchor carries its current attribute on `/archived`
         // alone; the other two pages still offer it, unmarked.
         const anchor = path === "/archived"
-          ? '<li><a href="/archived" aria-current="page">Archived</a></li>'
-          : '<li><a href="/archived">Archived</a></li>';
+          ? '<li><a href="/archived" aria-current="page" class="ui-link">Archived</a></li>'
+          : '<li><a href="/archived" class="ui-link">Archived</a></li>';
         assert.ok(reply.body.includes(anchor), `${path} links Archived`);
       }
     } finally {
@@ -1135,7 +1135,7 @@ describe("restoring ancestors preserves child flags", () => {
       );
       assert.match(
         page.body,
-        new RegExp(`<li class="row"><a href="/tasks/${s.task.id}">[\\s\\S]*?Client: <a href="/clients/${s.client.id}">`),
+        new RegExp(`<li class="row"><a href="/tasks/${s.task.id}"[^>]*>[\\s\\S]*?Client: <a href="/clients/${s.client.id}"[^>]*>`),
         "the task's stored ancestry names the client it links to",
       );
     } finally {

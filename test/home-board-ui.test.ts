@@ -466,7 +466,7 @@ describe("home rows: the same task facts as one compact row", () => {
       assert.doesNotMatch(laterRow!, /data-tone="(danger|warning)"/, "a later task has no attention badge");
       // The /due link counts the same rows the sections show.
       assert.ok(
-        document.includes('href="/due">1 overdue \u00b7 2 due this week</a>'),
+        document.includes('href="/due" class="ui-link">1 overdue \u00b7 2 due this week</a>'),
         "the due summary counts the rows",
       );
       void seeded;
@@ -620,7 +620,7 @@ describe("home recent activity: past-tense actions and full instants", () => {
         if (action !== "create") assert.equal(matching.length, 1, `${action} reads ${label} exactly once`);
         const row = action === "create" ? matching.find((one) => one.includes(`>Edited</a>`))! : matching[0];
         assert.notEqual(row, undefined, `${label} row names the task`);
-        assert.ok(row.includes(`<span class="target"><a href="/tasks/${task.id}">Edited</a></span>`), `${label} links its target`);
+        assert.ok(row.includes(`<span class="target"><a href="/tasks/${task.id}" class="ui-link">Edited</a></span>`), `${label} links its target`);
         assert.ok(row.includes(`client <a href="/clients/${client.id}">Acme</a>`), `${label} links its client`);
         assert.ok(row.includes(`engagement <a href="/engagements/${engagement.id}">Delivery</a>`), `${label} links its engagement`);
       }
@@ -690,9 +690,9 @@ describe("kanban cards: the same task facts in compact column rows", () => {
           /<dt>Due date<\/dt><dd><time datetime="2028-02-29">Tue 29 Feb 2028<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/dd>/,
         );
         // The ancestry is the same set of links as on Home.
-        assert.match(card, new RegExp(`<dt>Client</dt><dd><a href="/clients/${seeded.clientId}">Northwind &amp; Sons</a></dd>`));
-        assert.match(card, new RegExp(`<dt>Engagement</dt><dd><a href="/engagements/${seeded.engagementId}">Retainer</a></dd>`));
-        assert.match(card, new RegExp(`<dt>Project</dt><dd><a href="/projects/${seeded.projectId}">Rollout</a></dd>`));
+        assert.match(card, new RegExp(`<dt>Client</dt><dd><a href="/clients/${seeded.clientId}"[^>]*>Northwind &amp; Sons</a></dd>`));
+        assert.match(card, new RegExp(`<dt>Engagement</dt><dd><a href="/engagements/${seeded.engagementId}"[^>]*>Retainer</a></dd>`));
+        assert.match(card, new RegExp(`<dt>Project</dt><dd><a href="/projects/${seeded.projectId}"[^>]*>Rollout</a></dd>`));
       }
     } finally {
       await server.close();
@@ -927,7 +927,7 @@ describe("kanban moves: the emitted form moves, refuses and corrects", () => {
       }
       // The correction page is the shared correction page: its bottom control
       // is the one filled submit, worded Move.
-      assert.match(reply.body, /<button class="action-primary" type="submit">Move<\/button>\s*<\/form>/);
+      assert.match(reply.body, /<button class="action-secondary" type="submit">Move<\/button>\s*<\/form>/);
       assert.equal(JSON.stringify(server.store.snapshot()), before, "a refusal writes nothing");
 
       // Omitting every optional assertion keeps them omitted.

@@ -8,6 +8,7 @@
  * added without changing the surrounding navigation, forms or child lists.
  */
 import {
+  actionLink,
   escapeHtml,
   fieldErrorsFor,
   FormError,
@@ -17,6 +18,7 @@ import {
   renderPage,
   recordPresentation,
   secondaryAction,
+  uiLink,
   type FieldSpec,
   type FormPresentation,
   type RecordFormDefinition,
@@ -51,6 +53,7 @@ import {
   recordPage,
   taskEntries,
   taskStatusCounts,
+  titleLink,
   workList,
   type PageSection,
   type WorkEntry,
@@ -373,7 +376,7 @@ function nested(title: string, body: string): string {
 
 /** One compact hierarchy row: a linked record, its status badge and an optional tail. */
 function statusRow(href: string, name: string, status: string, tail = ""): string {
-  return `<li class="row"><a href="${escapeHtml(href)}">${escapeHtml(name)}</a> ${statusBadge(status)}${
+  return `<li class="row">${uiLink(href, name)} ${statusBadge(status)}${
     tail === "" ? "" : ` ${tail}`
   }</li>`;
 }
@@ -391,10 +394,10 @@ function clientsListPage(snapshot: Snapshot): Page {
   // client stays reachable through its own URL and the Archived page.
   const rows = visibleRecords(snapshot, snapshot.clients).map(
     (client) =>
-      `<li class="row"><a href="/clients/${encodeURIComponent(client.id)}">${escapeHtml(client.name)}</a></li>`,
+      `<li class="row">${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</li>`,
   );
   const body = [
-    `<p class="primary-action"><a class="action-primary" href="/clients/new">Add client</a></p>`,
+    `<p class="primary-action">${actionLink("action-primary ui-link", "/clients/new", "Add client")}</p>`,
     rowsOr(rows, NO_CLIENTS_SENTENCE),
   ].join("\n");
   return renderPage("Clients", body);
@@ -559,9 +562,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   // a link back to its parent engagement.
   const engagementRows = engagements.map(
     (engagement) =>
-      `<li class="row"><a href="/engagements/${encodeURIComponent(engagement.id)}">${escapeHtml(
-        engagement.name,
-      )}</a> ${statusBadge(engagement.status)}</li>`,
+      `<li class="row">${uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)} ${statusBadge(engagement.status)}</li>`,
   );
   const projectRows = projects.map((project) => {
     const parent = engagements.find((engagement) => engagement.id === project.engagementId);
@@ -585,21 +586,19 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
     ? restorePrerequisite()
     : engagements.length === 0
       ? [
-          secondaryAction(newEngagementHref(clientId), "Add engagement"),
+          secondaryAction(newEngagementHref(clientId), "Add engagement", true),
           `<p>${escapeHtml("Add an engagement before adding projects.")}</p>`,
         ].join("\n")
       : engagements
           .map((engagement) =>
-            secondaryAction(newProjectHref(engagement.id), `Add project to ${engagement.name}`),
+            secondaryAction(newProjectHref(engagement.id), `Add project to ${engagement.name}`, true),
           )
           .join("\n");
   // Per-engagement task totals stay together, each counted once by its own
   // scope so a project's tasks are never summed twice.
   const countRows = engagements.map(
     (engagement) =>
-      `<li><a href="/engagements/${encodeURIComponent(engagement.id)}">${escapeHtml(
-        engagement.name,
-      )}</a>${statusTally(taskStatusCounts(store, clientId, { engagementId: engagement.id }))}</li>`,
+      `<li>${uiLink(`/engagements/${encodeURIComponent(engagement.id)}`, engagement.name)}${statusTally(taskStatusCounts(store, clientId, { engagementId: engagement.id }))}</li>`,
   );
 
   const overview: PageSection = {
@@ -616,7 +615,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   const engagementSection: PageSection = {
     title: "Engagements",
     body: [
-      archived ? restorePrerequisite() : secondaryAction(newEngagementHref(clientId), "Add engagement"),
+      archived ? restorePrerequisite() : secondaryAction(newEngagementHref(clientId), "Add engagement", true),
       rowsOr(engagementRows, "No engagements yet."),
       nested("Projects", [projectChoices, rowsOr(projectRows, "No projects yet.")].join("\n")),
       countRows.length === 0 ? "" : nested("Engagement counts", `<ul>${countRows.join("")}</ul>`),
@@ -654,7 +653,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
       },
       {
         label: "Board",
-        value: link(`/clients/${encodeURIComponent(clientId)}/kanban`, "Client board"),
+        value: uiLink(`/clients/${encodeURIComponent(clientId)}/kanban`, "Client board"),
       },
     ],
     editHref: `/clients/${encodeURIComponent(clientId)}/edit`,
@@ -712,7 +711,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   const projectSection: PageSection = {
     title: "Projects",
     body: [
-      secondaryAction(newProjectHref(engagementId), "Add project"),
+      secondaryAction(newProjectHref(engagementId), "Add project", true),
       rowsOr(projectRows, "No projects yet."),
     ].join("\n"),
   };
@@ -720,7 +719,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   const projectSections = projects.map((project) => {
     const work = projectWork(store, clientId, engagementId, project.id);
     const body = [
-      `<p>${link(`/projects/${encodeURIComponent(project.id)}`, "Open project")}</p>`,
+      `<p>${titleLink(`/projects/${encodeURIComponent(project.id)}`, "Open project")}</p>`,
       `<h3>Tasks</h3>`,
       workGroupSection(
         {
@@ -791,14 +790,14 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
     facts: [
       { label: "Name", value: escapeHtml(engagement.name) },
       { label: "Status", value: statusBadge(engagement.status) },
-      { label: "Client", value: link(`/clients/${encodeURIComponent(clientId)}`, client.name) },
+      { label: "Client", value: uiLink(`/clients/${encodeURIComponent(clientId)}`, client.name) },
       {
         label: "Projects",
         value: escapeHtml(tallyPhrase(projects.length, "visible project", "visible projects")),
       },
       {
         label: "Board",
-        value: link(`/engagements/${encodeURIComponent(engagementId)}/kanban`, "Engagement board"),
+        value: uiLink(`/engagements/${encodeURIComponent(engagementId)}/kanban`, "Engagement board"),
       },
     ],
     editHref: `/engagements/${encodeURIComponent(engagementId)}/edit`,
@@ -882,14 +881,14 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
     facts: [
       { label: "Name", value: escapeHtml(project.name) },
       { label: "Status", value: statusBadge(project.status) },
-      { label: "Client", value: link(`/clients/${encodeURIComponent(clientId)}`, client.name) },
+      { label: "Client", value: uiLink(`/clients/${encodeURIComponent(clientId)}`, client.name) },
       {
         label: "Engagement",
-        value: link(`/engagements/${encodeURIComponent(engagementId)}`, engagement.name),
+        value: uiLink(`/engagements/${encodeURIComponent(engagementId)}`, engagement.name),
       },
       {
         label: "Board",
-        value: link(`/projects/${encodeURIComponent(projectId)}/kanban`, "Project board"),
+        value: uiLink(`/projects/${encodeURIComponent(projectId)}/kanban`, "Project board"),
       },
     ],
     editHref: `/projects/${encodeURIComponent(projectId)}/edit`,
@@ -927,7 +926,7 @@ function renderHierarchyForm(
   notice = "",
 ): Page {
   const body = [
-    `<nav>${link("/", "Home")}${link(cancelHref, "Cancel")}</nav>`,
+    `<nav>${titleLink("/", "Home")} · ${titleLink(cancelHref, "Cancel")}</nav>`,
     notice,
     renderForm({ action, fields, values, presentation }),
   ].join("\n");

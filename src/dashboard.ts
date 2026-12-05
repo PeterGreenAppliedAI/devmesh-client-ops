@@ -25,7 +25,7 @@ import { createStartHref } from "./create-start-pages.ts";
 import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
 import type { Client, Snapshot, Task, WorkItem } from "./store.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
-import { link } from "./work-pages.ts";
+import { link, titleLink } from "./work-pages.ts";
 
 /** The attention sections, in the order the home page shows them. */
 export type DashboardSectionKind =
@@ -652,22 +652,23 @@ function sectionActions(section: DashboardSection, context: RenderContext): stri
     case "due_soon":
     case "high_priority":
     case "waiting_tasks":
-      return secondaryAction(createStartHref("task"), "Add task");
+      return secondaryAction(createStartHref("task"), "Add task", true);
     case "blocker":
     case "question":
     case "commitment":
     case "waiting":
     case "follow_up":
-      return secondaryAction(createStartHref("work-item"), "Add work item");
+      return secondaryAction(createStartHref("work-item"), "Add work item", true);
     case "engagement": {
       if (context.activeClients.length === 0) {
-        return `${secondaryAction("/clients/new", "Add client")}\n<p>${escapeHtml(ADD_CLIENT_PREREQUISITE)}</p>`;
+        return `${secondaryAction("/clients/new", "Add client", true)}\n<p>${escapeHtml(ADD_CLIENT_PREREQUISITE)}</p>`;
       }
       return context.activeClients
         .map((client) =>
           secondaryAction(
             `/clients/${encodeURIComponent(client.id)}/engagements/new`,
             `Add engagement for ${client.name}`,
+            true,
           ),
         )
         .join("\n");
@@ -741,7 +742,7 @@ function renderTaskRow(row: DashboardRow, task: Task, context: RenderContext): s
   const owner = task.owner === "" ? "" : ` ${escapeHtml(task.owner)}`;
   return [
     `<li class="row">`,
-    link(row.href, row.title),
+    `<span class="target">${titleLink(row.href, row.title)}</span>`,
     ` ${statusBadge(task.status)}`,
     ` ${escapeHtml(enumLabel(task.priority))}`,
     owner,
@@ -755,7 +756,7 @@ function renderTaskRow(row: DashboardRow, task: Task, context: RenderContext): s
 function renderItemRow(row: DashboardRow, item: WorkItem): string {
   return [
     `<li class="row">`,
-    link(row.href, row.title),
+    `<span class="target">${titleLink(row.href, row.title)}</span>`,
     ` ${escapeHtml(enumLabel(item.kind))}`,
     ` ${statusBadge(item.state)}`,
     ` ${ancestry(row)}`,
@@ -771,7 +772,7 @@ function renderEngagementRow(
   const client = `client ${link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName)}`;
   return [
     `<li class="row">`,
-    link(row.href, row.title),
+    `<span class="target">${titleLink(row.href, row.title)}</span>`,
     ` ${statusBadge(engagement.status)}`,
     ` <span class="ancestry">${client}</span>`,
     `</li>`,
@@ -784,7 +785,7 @@ function renderEngagementRow(
  * text is the UTC day and time, and the target's ancestry links.
  */
 function renderActivityRow(row: DashboardRow, event: ActivityEvent): string {
-  const target = link(row.href, row.title);
+  const target = titleLink(row.href, row.title);
   const client = link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName);
   const ancestry =
     row.targetKind === "client"
@@ -840,7 +841,7 @@ function renderSection(section: DashboardSection, context: RenderContext): strin
   const lead = `${heading}${range}${actions === "" ? "" : `\n${actions}`}`;
   if (section.rows.length === 0) {
     const browse =
-      section.attention === false ? "" : `\n<p>${link("/clients", "Browse clients")}</p>`;
+      section.attention === false ? "" : `\n<p>${titleLink("/clients", "Browse clients")}</p>`;
     return `<section>${lead}<p>${escapeHtml(emptyMessage(section))}</p>${browse}</section>`;
   }
   const rows = section.rows.map((row) => renderRow(row, context)).join("");
@@ -872,7 +873,7 @@ export function renderDashboard(
   const countOf = (kind: DashboardSectionKind): number =>
     dashboard.sections.find((section) => section.kind === kind)?.rows.length ?? 0;
   const summary =
-    `<p class="due-summary">${link(
+    `<p class="due-summary">${titleLink(
       "/due",
       `${countOf("overdue")} overdue \u00b7 ${countOf("due_soon")} due this week`,
     )}</p>`;

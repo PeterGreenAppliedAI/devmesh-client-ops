@@ -32,9 +32,63 @@ export function escapeHtml(value: string): string {
  * escaped as an attribute and the whole label as text. Each page names its own
  * destination and label and calls this one renderer, so the secondary-action
  * markup is declared once in the shared helpers.
+ *
+ * `structural` is the caller's own decoration decision: a destination that is
+ * part of the page's structure passes `true` and the anchor carries `ui-link`
+ * beside its action class, while a caller that wants an ordinary action passes
+ * `false`. The argument is required, so no render site inherits a class the
+ * helper chose for it.
  */
-export function secondaryAction(href: string, label: string): string {
-  return `<p><a class="action-secondary" href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`;
+const SECONDARY_ACTION = "action-secondary";
+
+export function secondaryLink(href: string, label: string, structural: boolean): string {
+  return link(href, label, structural ? `${SECONDARY_ACTION} ui-link` : SECONDARY_ACTION);
+}
+
+/** The same secondary action in its own paragraph, for a list's leading action. */
+export function secondaryAction(href: string, label: string, structural: boolean): string {
+  return `<p>${secondaryLink(href, label, structural)}</p>`;
+}
+
+/**
+ * The one plain anchor renderer every page, helper and shell uses. It escapes
+ * the destination as an attribute and the label as text, so a stored name or a
+ * route id can never bring markup into the page.
+ *
+ * `fixedClass` is the caller's own decoration decision, not the anchor's
+ * position: a record title, a navigation or breadcrumb destination, a sort
+ * link or an action passes a class here, and a reference inside an explanatory
+ * sentence passes nothing at all. A two-argument call therefore stays exactly
+ * the classless, underlined prose link it has always been.
+ */
+export function link(path: string, label: string, fixedClass = ""): string {
+  const cls = fixedClass === "" ? "" : ` class="${escapeHtml(fixedClass)}"`;
+  return `<a href="${escapeHtml(path)}"${cls}>${escapeHtml(label)}</a>`;
+}
+
+/**
+ * One action anchor. `fixedClass` is the caller's complete class decision — the
+ * action variant's class, and `ui-link` when the caller wants the structural
+ * treatment — so no render site inherits a class this helper chose. It is the
+ * one plain anchor renderer with that fixed class, so the anchor construction —
+ * escaping, attribute order and quoted class — is declared once and shared with
+ * every other anchor in the application.
+ */
+export function actionLink(fixedClass: string, href: string, label: string): string {
+  return link(href, label, fixedClass);
+}
+
+/**
+ * One anchor opt-in to the structural link treatment: a record title, a
+ * navigation destination or a sort link, all of which read as part of the
+ * page's structure rather than as a word inside a sentence. The class, not the
+ * anchor's position, decides the decoration — a title inside a row, a card or
+ * a list is marked here, and a reference in an explanatory sentence is not,
+ * even when both point at the same record. It is `link` with the one fixed
+ * class, so the anchor construction is declared once.
+ */
+export function uiLink(path: string, label: string): string {
+  return link(path, label, "ui-link");
 }
 
 import { renderLayoutDocument, type LayoutContext } from "./layout.ts";
@@ -157,6 +211,13 @@ export interface FormGroup {
 export interface FormPresentation {
   readonly groups?: readonly FormGroup[];
   readonly submitLabel?: string;
+  /**
+   * The submit button's variant. A principal create or save submission is
+   * `primary` (the default); a correction that is not the page's principal
+   * write — a refused board Move — states `secondary`, and `renderForm`
+   * honors it, keeping the same POST target and submitted values.
+   */
+  readonly submitVariant?: "primary" | "secondary";
 }
 
 /**
@@ -1077,7 +1138,10 @@ export function renderForm(options: {
   // A record form's one filled button carries the stylesheet's existing
   // primary class. A form rendered without presentation metadata keeps the
   // plain button it has always had, so its markup is unchanged.
-  const primary = presentation === undefined ? "" : ` class="action-primary"`;
+  const primary =
+    presentation === undefined
+      ? ""
+      : ` class="${presentation.submitVariant === "secondary" ? "action-secondary" : "action-primary"}"`;
   parts.push(`<button${primary} type="submit">${escapeHtml(label)}</button>`);
   parts.push("</form>");
   return parts.join("\n");
