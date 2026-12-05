@@ -1405,16 +1405,18 @@ describe("meeting pages: client overview", () => {
       const workAt = page.body.indexOf("<h2>Work</h2>");
       assert.ok(workAt >= 0, "the page renders the Work section");
       const nextSteps = page.body.slice(workAt, page.body.indexOf("<h2>Meetings</h2>", workAt));
-      // Each kind is its own labelled group, with only that kind inside it.
-      const group = (start: string, end: string): string => {
-        const from = nextSteps.indexOf(start);
-        assert.ok(from >= 0, start);
-        const to = end === "" ? nextSteps.length : nextSteps.indexOf(end, from + start.length);
+      // Each kind is its own labelled group, found by the key the renderer
+      // marks it with, so no group depends on the position of another heading.
+      const group = (slug: string): string => {
+        const open = `<section data-work-group="${slug}">`;
+        const from = nextSteps.indexOf(open);
+        assert.ok(from >= 0, slug);
+        const to = nextSteps.indexOf("</section>", from + open.length);
         return nextSteps.slice(from, to < 0 ? undefined : to);
       };
-      const followUps = group("Open follow-ups", "Open commitments");
-      const commitments = group("Open commitments", "Open waiting items");
-      const waitings = group("Open waiting items", "");
+      const followUps = group("open-follow-ups");
+      const commitments = group("open-commitments");
+      const waitings = group("open-waiting-items");
       assert.match(followUps, new RegExp(`href="/items/${followUp.id}"`));
       assert.ok(!followUps.includes(`href="/items/${commitment.id}"`));
       assert.ok(!followUps.includes(`href="/items/${waiting.id}"`));
@@ -1428,9 +1430,7 @@ describe("meeting pages: client overview", () => {
       assert.ok(!page.body.includes("Other follow"));
       assert.ok(!page.body.includes(`href="/items/${other.id}"`));
       // Decisions include the open decision.
-      const decisionsAt = nextSteps.indexOf("<h2>Decisions</h2>");
-      assert.ok(decisionsAt >= 0, "the Decisions group is rendered");
-      const decisions = nextSteps.slice(decisionsAt);
+      const decisions = group("decisions");
       assert.match(decisions, new RegExp(`href="/items/${openDecision.id}"`));
 
       // The overview offers no client-level creation shortcut: no guessed

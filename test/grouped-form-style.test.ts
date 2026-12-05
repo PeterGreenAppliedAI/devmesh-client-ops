@@ -1051,8 +1051,20 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
           assert.equal(main.get("max-width"), "none", `${name} ${theme} ${width}: main is unbounded`);
           assert.equal(main.get("min-width"), "0", `${name} ${theme} ${width}: main shrinks`);
           // The detail grid stacks at the phone width and pairs equal tracks
-          // with the 24 px gap at the laptop width.
-          const grid = element("div", { classes: ["detail-grid", "hierarchy-detail"], parent: shell() });
+          // with the 24 px gap at the laptop width. A detail page supplies its
+          // own grid classes here, so one that lost `hierarchy-detail` fails
+          // rather than passing on a probe's assumptions; the Clients index is
+          // a list surface and carries no detail grid of its own.
+          const gridMatch = /<div class="(detail-grid[^"]*)"/.exec(html);
+          if (name !== "GET /clients") {
+            assert.ok(gridMatch !== null, `${name}: the page carries its detail grid`);
+            assert.ok(
+              gridMatch![1].split(/\s+/).includes("hierarchy-detail"),
+              `${name}: the grid names its composition`,
+            );
+          }
+          const gridClasses = gridMatch === null ? ["detail-grid", "hierarchy-detail"] : gridMatch[1].split(/\s+/);
+          const grid = element("div", { classes: gridClasses, parent: shell() });
           const gridCss = effectiveCss(pages.style, grid, { width, theme });
           assert.equal(gridCss.get("display"), "grid", `${name} ${theme} ${width}: the sections are a grid`);
           const tracks = gridCss.get("grid-template-columns") ?? "";

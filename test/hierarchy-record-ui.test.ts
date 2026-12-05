@@ -597,6 +597,38 @@ describe("hierarchy: one readable detail per record", () => {
     }
   });
 
+  it("marks every rendered engagement row with its own stored id", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const page = await send(server.origin, `/clients/${s.client.id}`);
+      const engagements = sectionOf(page.body, "Engagements");
+      // Each row states the engagement it belongs to where it is rendered, so
+      // no reader has to infer the scope from the row's position or name.
+      for (const engagement of [s.e1, s.e2]) {
+        const row = rowFor(engagements, `/engagements/${engagement.id}`);
+        assert.ok(
+          row.includes(`data-engagement-id="${engagement.id}"`),
+          `the ${engagement.id} row carries its own id`,
+        );
+        // No rendered row can have an empty project destination.
+        const add = anchorLabelled(row, "Add project");
+        assert.match(add.href, /^\/engagements\/[^"/]+\/projects\/new$/);
+      }
+      // The archived client's page renders no engagement row at all, so the row
+      // renderer never needs an archive branch.
+      await server.store.setArchived("client", s.client.id, true);
+      const hidden = await send(server.origin, `/clients/${s.client.id}`);
+      assert.ok(!mainBody(hidden.body).includes("data-engagement-id"), "no rows on an archived client");
+      assert.ok(
+        !mainBody(hidden.body).includes("/projects/new"),
+        "an archived client offers no project destination",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
   it("keeps two same-name engagements' projects, tallies and create links separate", async () => {
     const server = await running();
     try {
@@ -614,6 +646,9 @@ describe("hierarchy: one readable detail per record", () => {
       // Locate each engagement by its own record href, never by its name.
       const firstRow = rowFor(engagements, `/engagements/${first.id}`);
       const secondRow = rowFor(engagements, `/engagements/${second.id}`);
+      // Each row states its own engagement id where it is rendered.
+      assert.ok(firstRow.includes(`data-engagement-id="${first.id}"`));
+      assert.ok(secondRow.includes(`data-engagement-id="${second.id}"`));
       // Each row's project belongs to that id only.
       assert.ok(firstRow.includes(`href="/projects/${firstProject.id}"`));
       assert.ok(!firstRow.includes(`href="/projects/${secondProject.id}"`));

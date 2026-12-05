@@ -194,11 +194,15 @@ function partOf(body: string, start: string, end: string): string {
 }
 
 /**
- * One next-step group of a client overview: from its heading to the heading of
- * the group that follows it (or to the end of the section).
+ * One next-step group of a client overview, found by the key the renderer
+ * marks it with rather than by slicing between two heading strings.
  */
-function nextStepGroup(body: string, title: string, next: string | null): string {
-  return partOf(body, escapeHtml(title), next === null ? "</section>" : escapeHtml(next));
+function nextStepGroup(body: string, slug: string): string {
+  const open = `<section data-work-group="${slug}">`;
+  const start = body.indexOf(open);
+  assert.ok(start >= 0, `page contains the ${slug} group`);
+  const end = body.indexOf("</section>", start + open.length);
+  return body.slice(start, end < 0 ? undefined : end + "</section>".length);
 }
 
 /** The current-task section of a client overview. */
@@ -712,16 +716,16 @@ describe("workspace integration: linked overview and restart", () => {
       // Decisions is a Work group that lists every decision regardless of its
       // state; the three open next-step groups follow it.
       assert.match(work, new RegExp(`href="/items/${ids.items[6]}"`), "Decisions lists the closed decision");
-      const nextSteps = partOf(work, "<h2>Open follow-ups</h2>", "Record management");
-      const followUps = nextStepGroup(nextSteps, "Open follow-ups", "Open commitments");
-      const commitments = nextStepGroup(nextSteps, "Open commitments", "Open waiting items");
-      const waiting = nextStepGroup(nextSteps, "Open waiting items", null);
+      const followUps = nextStepGroup(work, "open-follow-ups");
+      const commitments = nextStepGroup(work, "open-commitments");
+      const waiting = nextStepGroup(work, "open-waiting-items");
       assert.match(followUps, new RegExp(`href="/items/${ids.items[5]}"`));
       assert.ok(!followUps.includes(`href="/items/${ids.items[3]}"`));
       assert.match(commitments, new RegExp(`href="/items/${ids.items[3]}"`));
       assert.ok(!commitments.includes(`href="/items/${ids.items[4]}"`));
       assert.match(waiting, new RegExp(`href="/items/${ids.items[4]}"`));
       // Each next-step item is listed exactly once across the three groups.
+      const nextSteps = [followUps, commitments, waiting].join("\n");
       for (const index of [3, 4, 5]) {
         assert.equal(nextSteps.split(`href="/items/${ids.items[index]}"`).length - 1, 1, `item ${index}`);
       }
@@ -1095,12 +1099,8 @@ describe("workspace integration: linked overview and restart", () => {
       assert.equal(clientHistory.split(`href="/meetings/${ids.probe}"`).length - 1, 1);
       assert.ok(clientHistory.includes(escapeHtml(ids.probeTitle)));
       // The open next-step groups of the Work section survive too.
-      const nextSteps = partOf(
-        partOf(overview.body, "<h2>Work</h2>", "<h2>Meetings</h2>"),
-        "<h2>Open follow-ups</h2>",
-        "Record management",
-      );
-      assert.match(nextStepGroup(nextSteps, "Open follow-ups", "Open commitments"), new RegExp(`href="/items/${ids.items[5]}"`));
+      const restartedWork = partOf(overview.body, "<h2>Work</h2>", "Record management");
+      assert.match(nextStepGroup(restartedWork, "open-follow-ups"), new RegExp(`href="/items/${ids.items[5]}"`));
 
       // The closed decision, a decision listed regardless of its state, is
       // still linked from the restarted overview, together with the open ones.
