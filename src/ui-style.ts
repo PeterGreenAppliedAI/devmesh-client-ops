@@ -226,8 +226,27 @@ export const UI_STYLE = [
   "[role=alert]{color:var(--danger-text);font-weight:var(--weight-semibold)}",
   // A panel is a solid surface with a 1 px decorative divider and 16 px padding.
   ".summary{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-4);margin:var(--space-4) 0}",
+  // A record summary is one grid of a shrinkable facts track and an auto-width
+  // trailing Edit track, with the Edit link aligned to the facts' top so the two
+  // read as one row however long a value wraps.
+  ".summary{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-2) var(--space-4);align-items:start;min-width:0}",
+  ".summary>dl{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".summary dt{font-weight:var(--weight-semibold);color:var(--muted)}",
+  ".summary dd{margin:var(--space-0) var(--space-0) var(--space-2);min-width:0;overflow-wrap:anywhere}",
+  // The summary's trailing action is the panel's one Edit link: the same
+  // outlined secondary control as a row's Edit, with its own top margin reset
+  // so it sits on the facts' first line rather than below them.
+  ".summary>.action-secondary{margin-top:var(--space-0);justify-self:end}",
   ".summary ul{margin:var(--space-2) 0 0;padding-left:var(--space-6)}",
   ".section{border-top:1px solid var(--divider);padding-top:var(--space-3);margin-top:var(--space-6)}",
+  // The record detail panels sit below the full-width summary in their own
+  // grid: one shrinkable track by default, so they stack in DOM order, and a
+  // lone panel fills its area rather than sitting in half of it.
+  ".detail-grid,.grid{display:grid;gap:var(--space-4);grid-template-columns:minmax(0,1fr)}",
+  ".detail-grid>*,.grid>*{min-width:0}",
+  // A quiet empty-text line (a blank Context or Notes) is one plain sentence
+  // above the panels; it takes no panel treatment and no heading of its own.
+  ".record-empty{color:var(--muted);margin:var(--space-4) 0 var(--space-0)}",
   ".rows{list-style:none;margin:var(--space-0);padding:var(--space-0)}",
   // A compact row is separated from its neighbour by a bottom rule, never a
   // panel, a card or a shadow.
@@ -243,6 +262,12 @@ export const UI_STYLE = [
   // title or Edit link keeps a usable target. The `:where()` exclusion adds no
   // specificity and keeps a primary action's own 44x44 minimum untouched.
   ".row>a:where(:not(.action-primary)):where(:not(.action-danger)),.due-row>a:where(:not(.action-primary)):where(:not(.action-danger)){min-width:24px;min-height:24px}",
+  // An editable work or meeting row is two tracks: its content shrinks and
+  // wraps, and its trailing Edit keeps an auto width beside it, so a long title
+  // never pushes the action onto a line of its own.
+  ".row:has(>.row-content){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:var(--space-1) var(--space-4)}",
+  ".row-content{min-width:0;overflow-wrap:anywhere}",
+  ".row>.row-edit{margin-top:var(--space-0);justify-self:end}",
   // Wide content scrolls in its own container, leaving room for focus outlines.
   ".table-scroll{max-width:100%;overflow-x:auto;overflow-y:visible;padding:var(--space-2);scroll-padding:var(--space-2)}",
   "table{width:100%;border-collapse:collapse;min-width:32rem}",
@@ -335,6 +360,10 @@ export const UI_STYLE = [
   // with the larger 24 px token gap between them. A sole populated panel keeps
   // a single track and fills the work area rather than sitting in half of it.
   "@media (min-width:901px){.home-grid{grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:var(--space-6)}.home-grid.home-single{grid-template-columns:minmax(0,1fr)}}",
+  // At the same desktop breakpoint the record detail panels take the wider
+  // first track and the narrower companion, with the larger 24 px token gap;
+  // a lone panel spans both tracks, including beside a quiet empty-text line.
+  "@media (min-width:901px){.detail-grid{grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:var(--space-6)}.detail-grid.detail-single{grid-template-columns:minmax(0,1fr)}}",
   // The phone h1 is 28 px in rem: a top-level query, sibling to the desktop
   // one above, so it narrows the shell's side gutters to 12 px and the title
   // to the phone size at 560 px and below.

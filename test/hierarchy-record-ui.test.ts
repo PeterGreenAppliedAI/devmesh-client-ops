@@ -436,7 +436,9 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       );
       assert.equal(anchorsOf(projects)[0].href, `/engagements/${s.e1.id}/projects/new`);
       assert.equal((projects.match(/<a href="\/engagements\/[^"]*" class="action-secondary ui-link"/g) ?? []).length, 2);
-      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1);
+      // A record summary's Edit is the shared secondary action, so a detail
+      // page carries no filled primary slot of its own.
+      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 0);
     } finally {
       await server.close();
     }
@@ -501,7 +503,9 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       assert.ok(projects.indexOf("Add engagement") < projects.indexOf("Add an engagement before adding projects."));
       assert.ok(projects.indexOf("Add an engagement before adding projects.") < projects.indexOf("No projects yet."));
       assert.equal((projects.match(/<a href="\/clients\/[^"]*" class="action-secondary ui-link"/g) ?? []).length, 1);
-      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1);
+      // A record summary's Edit is the shared secondary action, so a detail
+      // page carries no filled primary slot of its own.
+      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 0);
       assert.ok(
         anchorsOf(projects).some(
           (anchor) =>

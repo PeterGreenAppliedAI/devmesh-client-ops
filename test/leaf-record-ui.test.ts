@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { escapeHtml } from "../src/html.ts";
 import { showParagraph, workList } from "../src/work-pages.ts";
+import { UI_STYLE } from "../src/ui-style.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -406,7 +407,7 @@ describe("leaf record pages: one summary before every detail section", () => {
           title: "Write <brief>",
           editLabel: "Edit task",
           editHref: `/tasks/${seeded.taskId}/edit`,
-          sections: ["Context", "Identity and parents", "Record management"],
+          sections: ["Context", "Record management"],
           ancestry: [
             { label: "Northwind", href: `/clients/${seeded.clientId}` },
             { label: "Retainer", href: `/engagements/${seeded.engagementId}` },
@@ -418,7 +419,7 @@ describe("leaf record pages: one summary before every detail section", () => {
           title: "Chase the brief",
           editLabel: "Edit work item",
           editHref: `/items/${seeded.itemId}/edit`,
-          sections: ["Context", "Identity and parents", "Record management"],
+          sections: ["Context", "Record management"],
           ancestry: [
             { label: "Northwind", href: `/clients/${seeded.clientId}` },
             { label: "Retainer", href: `/engagements/${seeded.engagementId}` },
@@ -429,7 +430,7 @@ describe("leaf record pages: one summary before every detail section", () => {
           title: "Kickoff",
           editLabel: "Edit meeting",
           editHref: `/meetings/${seeded.meetingId}/edit`,
-          sections: ["Notes", "Identity and parents", "Sources"],
+          sections: ["Notes", "Sources"],
           ancestry: [
             { label: "Northwind", href: `/clients/${seeded.clientId}` },
             { label: "Retainer", href: `/engagements/${seeded.engagementId}` },
@@ -443,8 +444,9 @@ describe("leaf record pages: one summary before every detail section", () => {
         assert.equal(headingText(page.body), unescapeHtml(leaf.title), `${leaf.path} has one h1 naming the record`);
         // The shell, not the summary, owns the single h1: main opens on the summary.
         assert.ok(mainBody(page.body).trimStart().startsWith('<div class="summary">'), `${leaf.path} opens main with its summary`);
-        // The title repeats as an ordinary labelled fact inside the summary.
-        assert.equal(factText(page.body, "Title"), unescapeHtml(leaf.title), `${leaf.path} carries its title`);
+        // The title is stated once, by the shell's h1; the summary carries no
+        // Title fact and the linked ancestry supplies the parents once.
+        assert.equal(factOf(page.body, "Title"), null, `${leaf.path} has no Title fact`);
         const edit = anchorLabelled(summaryOf(page.body), leaf.editLabel);
         assert.equal(edit.href, leaf.editHref, `${leaf.path} edits its own record`);
         // Every headed section follows the summary.
@@ -466,8 +468,10 @@ describe("leaf record pages: one summary before every detail section", () => {
         assert.equal(form.status, 200, `${edit.href} renders`);
         assert.match(form.body, /<form[^>]*method="post"/i, `${edit.href} posts natively`);
         assert.match(form.body, /<button[^>]*type="submit"/i, `${edit.href} has a native save button`);
-        // At most one filled action per page, and no script anywhere.
-        assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1, `${leaf.path} has one filled action`);
+        // The record's one action is the shared secondary Edit, not a filled
+        // slot; and no script anywhere.
+        assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 0, `${leaf.path} offers no filled action`);
+        assert.equal((summaryOf(page.body).match(/class="action-secondary[^"]*"/g) ?? []).length, 1, `${leaf.path} has one Edit in its summary`);
         assert.doesNotMatch(page.body, /<script\b/i, `${leaf.path} loads no script`);
         assert.match(page.body, /<a href="#main" class="skip-link ui-link">/, `${leaf.path} offers the skip link`);
       }
@@ -485,24 +489,44 @@ describe("leaf record pages: the task summary at a fixed reference day", () => {
       const page = await send(server.origin, { path: `/tasks/${seeded.taskId}` });
       assert.equal(page.status, 200);
       const summary = summaryOf(page.body);
-      // The title's angle brackets are text, never markup.
-      assert.ok(summary.includes(escapeHtml("Write <brief>")), "the summary carries the escaped title");
-      assert.ok(!summary.includes("<brief>"), "the title's angle brackets never become markup");
-      assert.equal(factText(page.body, "Title"), "Write <brief>");
+      // The title's angle brackets are text, never markup, and it is stated
+      // once: by the shell's single h1.
+      assert.equal(headingText(page.body), "Write <brief>", "the h1 carries the escaped title");
+      assert.equal(factOf(page.body, "Title"), null, "the summary has no Title fact");
+      assert.ok(!page.body.includes("<brief>"), "the title's angle brackets never become markup");
+      // The shell states the title once in its h1; the record content below it
+      // never repeats it, so the summary carries no Title fact.
+      assert.ok(!mainBody(page.body).includes("Write &lt;brief&gt;"), "the summary and panels do not repeat the title");
       // Waiting is a workflow state: the shared warning badge, human wording.
       assert.match(summary, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
       // Priority is neutral plain text, never a status badge.
       assert.equal(factText(page.body, "Priority"), "High");
       assert.doesNotMatch(factOf(page.body, "Priority")!, /<span class="badge/, "priority is not a badge");
       assert.equal(factText(page.body, "Owner"), "Sam");
+      // The project link is the summary's own placement fact; an engagement-only
+      // record states `No project` once instead.
+      assert.equal(factText(page.body, "Project"), "Rollout");
+      assert.equal(anchorLabelled(factOf(page.body, "Project")!, "Rollout").href, `/projects/${seeded.projectId}`);
+      assert.ok(!summary.includes("No project"), "a placed task states no missing project");
       assert.ok(
         summary.includes('<time datetime="2028-02-29">Tue 29 Feb 2028</time>'),
         "the due date is a semantic time element with readable text",
       );
       assert.match(summary, /<span class="badge badge-danger" data-tone="danger">Overdue<\/span>/);
       assert.equal(anchorLabelled(summary, "Edit task").href, `/tasks/${seeded.taskId}/edit`);
-      // The context below the summary is exactly the stored text.
+      // The context below the summary is exactly the stored text, once.
       assert.equal(sectionText(page.body, "Context"), "Keep 2027-01-01");
+      assert.equal(page.body.split("Keep 2027-01-01").length - 1, 1, "the stored context appears once");
+      // Location links the actual client, engagement and project in order.
+      assert.deepEqual(
+        locationLinks(page.body).map((entry) => entry.href),
+        [
+          `/clients/${seeded.clientId}`,
+          `/engagements/${seeded.engagementId}`,
+          `/projects/${seeded.projectId}`,
+        ],
+        "Location carries the real ancestry chain",
+      );
     } finally {
       await server.close();
     }
@@ -582,19 +606,25 @@ describe("leaf record pages: the meeting summary and its sources", () => {
         summary.includes('<time datetime="2028-02-29">Tue 29 Feb 2028</time>'),
         "the meeting date is semantic",
       );
-      assert.equal(factText(page.body, "Client"), "Northwind");
-      assert.equal(factText(page.body, "Engagement"), "Retainer");
-      const client = anchorLabelled(summary, "Northwind");
-      assert.equal(client.href, `/clients/${seeded.clientId}`);
-      const engagement = anchorLabelled(summary, "Retainer");
-      assert.equal(engagement.href, `/engagements/${seeded.engagementId}`);
+      // The meeting's parents are the shell's Location links, once.
+      assert.equal(factOf(page.body, "Client"), null, "the summary repeats no client fact");
+      assert.equal(factOf(page.body, "Engagement"), null, "the summary repeats no engagement fact");
+      assert.deepEqual(
+        locationLinks(page.body).map((entry) => entry.href),
+        [
+          `/clients/${seeded.clientId}`,
+          `/engagements/${seeded.engagementId}`,
+          `/projects/${seeded.projectId}`,
+        ],
+        "Location links the actual parent chain",
+      );
+      assert.equal(factText(page.body, "Date"), "Tue 29 Feb 2028");
+      assert.equal(page.body.split("Tue 29 Feb 2028").length - 1, 1, "the date appears once");
       assert.equal(anchorLabelled(summary, "Edit meeting").href, `/meetings/${seeded.meetingId}/edit`);
       // An active meeting carries no archive badge and no empty archive section.
       assert.doesNotMatch(summary, /data-tone="warning">Archived<\/span>/, "no archive badge on an active meeting");
-      assert.deepEqual(headingsOf(page.body), ["Notes", "Identity and parents", "Sources"]);
+      assert.deepEqual(headingsOf(page.body), ["Notes", "Sources"]);
       assert.equal(sectionText(page.body, "Notes"), "Agreed the scope.");
-      // The stored project sits below the summary, in the parent detail.
-      assert.match(sectionOf(page.body, "Identity and parents"), new RegExp(`href="/projects/${seeded.projectId}"`));
       // Sources: exactly one import action, before the missing-content sentence.
       const sources = sectionOf(page.body, "Sources");
       const imports = anchorsOf(sources).filter((anchor) => anchor.label === "Import transcript");
@@ -760,7 +790,8 @@ describe("leaf record pages: archive notice and the single Restore", () => {
       const page = await send(server.origin, { path: `/meetings/${seeded.meetingId}` });
       assert.doesNotMatch(page.body, /data-tone="warning">Archived<\/span>/, "an active meeting has no archive badge");
       assert.ok(!headingsOf(page.body).includes("Archive"), "no empty archive section is rendered");
-      assert.deepEqual(headingsOf(page.body), ["Notes", "Identity and parents", "Sources"]);
+      assert.ok(!headingsOf(page.body).includes("Record management"), "an active meeting has no management section");
+      assert.deepEqual(headingsOf(page.body), ["Notes", "Sources"]);
     } finally {
       await server.close();
     }
@@ -955,6 +986,123 @@ describe("leaf record pages: structured dates and one reference day per page", (
   });
 });
 
+describe("leaf record pages: an engagement-only record and its editable round trip", () => {
+  it("states No project once, links only its client and engagement, and quiet-lines a blank context", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const bare = await server.store.createTask({
+        clientId: seeded.clientId,
+        engagementId: seeded.engagementId,
+        title: "Engagement only",
+        status: "open",
+        priority: "normal",
+        owner: "",
+        context: "",
+      });
+      const page = await send(server.origin, { path: `/tasks/${bare.id}` });
+      assert.equal(page.status, 200);
+      // The ancestry chain names the client and engagement, never a project.
+      assert.deepEqual(
+        locationLinks(page.body).map((entry) => entry.href),
+        [`/clients/${seeded.clientId}`, `/engagements/${seeded.engagementId}`],
+        "Location links the actual client and engagement, with no project",
+      );
+      assert.equal(factText(page.body, "Project"), "No project", "the facts state the missing project");
+      assert.equal(page.body.split("No project").length - 1, 1, "No project appears once");
+      // A blank context is one quiet sentence, with no heading of its own.
+      assert.equal(page.body.split("No context recorded.").length - 1, 1);
+      assert.ok(!headingsOf(page.body).includes("Context"), "no empty Context heading");
+      const edit = anchorLabelled(summaryOf(page.body), "Edit task");
+      assert.equal(edit.href, `/tasks/${bare.id}/edit`);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("follows Edit task to the prefilled grouped form, saves through it and reads the value back", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const detail = await send(server.origin, { path: `/tasks/${seeded.taskId}` });
+      const editHref = anchorLabelled(summaryOf(detail.body), "Edit task").href;
+      const form = await send(server.origin, { path: editHref });
+      assert.equal(form.status, 200);
+      const action = /<form\b[^>]*\baction="([^"]*)"[^>]*>/i.exec(form.body);
+      assert.notEqual(action, null, "the edit form names its action");
+      assert.equal(unescapeHtml(action![1]), `/tasks/${seeded.taskId}/edit`);
+      // The grouped form is prefilled from the stored record.
+      const prefilled = /<textarea[^>]*name="context"[^>]*>([\s\S]*?)<\/textarea>/.exec(form.body);
+      assert.notEqual(prefilled, null, "the form carries its context control");
+      assert.equal(unescapeHtml(prefilled![1]).trim(), "Keep 2027-01-01");
+      const saved = await send(server.origin, {
+        method: "POST",
+        path: `/tasks/${seeded.taskId}/edit`,
+        form: {
+          id: seeded.taskId,
+          engagementId: seeded.engagementId,
+          clientId: seeded.clientId,
+          title: "Write <brief>",
+          status: "waiting",
+          priority: "high",
+          owner: "Sam",
+          dueDate: "2028-02-29",
+          context: "Edited through the form",
+          projectId: seeded.projectId,
+        },
+      });
+      assert.equal(saved.status, 303, "a valid edit redirects");
+      assert.equal(String(saved.headers["location"]), `/tasks/${seeded.taskId}`);
+      const after = await send(server.origin, { path: `/tasks/${seeded.taskId}` });
+      assert.equal(sectionText(after.body, "Context"), "Edited through the form");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("leaf record pages: the record summary and detail grid at both widths", () => {
+  it("keeps a shrinkable facts track beside an auto-width Edit, and stacks panels in DOM order", () => {
+    const summaryRule = [...UI_STYLE.matchAll(/\.summary\{([^}]*)\}/g)]
+      .map((match) => match[1])
+      .find((body) => body.includes("display:grid"));
+    assert.notEqual(summaryRule, undefined, "the summary is a grid");
+    assert.match(summaryRule!, /grid-template-columns:minmax\(0,1fr\) auto/);
+    assert.match(summaryRule!, /align-items:start/);
+    const editRule = /\.summary>\.action-secondary\{([^}]*)\}/.exec(UI_STYLE);
+    assert.notEqual(editRule, null, "the summary's Edit action is styled");
+    assert.match(editRule![1], /margin-top:var\(--space-0\)/, "its top margin is reset");
+    const grid = /\.detail-grid,\.grid\{([^}]*)\}/.exec(UI_STYLE);
+    assert.notEqual(grid, null, "the detail grid is styled");
+    assert.match(grid![1], /grid-template-columns:minmax\(0,1fr\)/, "one track by default");
+    assert.match(UI_STYLE, /@media \(min-width:901px\)\{\.detail-grid\{grid-template-columns:minmax\(0,2fr\) minmax\(0,1fr\);gap:var\(--space-6\)\}/);
+    assert.match(UI_STYLE, /\.detail-grid\.detail-single\{grid-template-columns:minmax\(0,1fr\)\}/);
+    // An editable row keeps a shrinkable content track beside its Edit action.
+    assert.match(UI_STYLE, /\.row:has\(>\.row-content\)\{display:grid;grid-template-columns:minmax\(0,1fr\) auto/);
+    assert.match(UI_STYLE, /\.row-content\{min-width:0;overflow-wrap:anywhere\}/);
+    assert.match(UI_STYLE, /\.row>\.row-edit\{margin-top:var\(--space-0\);justify-self:end\}/);
+  });
+
+  it("groups each served work and meeting row's content beside its own Edit link", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const engagement = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
+      const taskRow = rowFor(engagement.body, `/tasks/${seeded.taskId}`);
+      assert.match(taskRow, /<span class="row-content">/, "the row groups its content");
+      assert.ok(taskRow.indexOf("row-content") < taskRow.indexOf("row-edit"), "Edit follows the content group");
+      assert.ok(
+        /<a href="\/tasks\/[^"]+\/edit" class="action-secondary row-edit ui-link">Edit<\/a>/.test(taskRow),
+        "the row's Edit is the shared secondary action",
+      );
+      const meeting = await send(server.origin, { path: `/meetings/${seeded.meetingId}` });
+      assert.equal(anchorLabelled(summaryOf(meeting.body), "Edit meeting").href, `/meetings/${seeded.meetingId}/edit`);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 describe("leaf record pages: a legacy row keeps its caller-supplied detail", () => {
   it("renders badge-carried typed fields beside an escaped detail and detail badges", () => {
     // A legacy caller forwards only an id, a title, badges and a detail, and
@@ -1039,19 +1187,26 @@ describe("leaf record pages: a blank body keeps the one placeholder", () => {
         date: "2028-02-29",
         notes: "",
       });
-      // Each page renders its free-text body through the one paragraph
-      // renderer, so a blank stored value is the shared placeholder.
-      for (const [path, heading] of [
-        [`/tasks/${task.id}`, "Context"],
-        [`/items/${item.id}`, "Context"],
-        [`/meetings/${meeting.id}`, "Notes"],
+      // A blank stored body is one quiet sentence with no heading of its own:
+      // no empty heading/placeholder pair, and no blank placeholder at all.
+      for (const [path, sentence, heading] of [
+        [`/tasks/${task.id}`, "No context recorded.", "Context"],
+        [`/items/${item.id}`, "No context recorded.", "Context"],
+        [`/meetings/${meeting.id}`, "No notes recorded.", "Notes"],
       ] as const) {
         const page = await send(server.origin, { path });
         assert.equal(page.status, 200, `${path} answers`);
-        const body = sectionOf(page.body, heading);
-        assert.equal(sectionText(page.body, heading), "(none)", `${path} reads as the placeholder`);
-        const paragraphs = [...body.matchAll(/<p>[\s\S]*?<\/p>/g)].map((match) => match[0]);
-        assert.deepEqual(paragraphs, ["<p><em>(none)</em></p>"], `${path} shows one placeholder paragraph`);
+        assert.equal(page.body.split(sentence).length - 1, 1, `${path} states the quiet sentence once`);
+        assert.ok(!headingsOf(page.body).includes(heading), `${path} has no empty ${heading} heading`);
+        // The blank value is not a placeholder pair anywhere in the details.
+        const details = mainBody(page.body).split('<div class="detail-grid')[1] ?? "";
+        assert.ok(!details.includes("(none)"), `${path} shows no blank placeholder below the summary`);
+        // The quiet line sits before the remaining panels.
+        assert.ok(
+          mainBody(page.body).indexOf(`<p class="record-empty">${sentence}</p>`) <
+            mainBody(page.body).indexOf('<div class="detail-grid'),
+          `${path} puts the quiet line before its panels`,
+        );
       }
     } finally {
       await server.close();
