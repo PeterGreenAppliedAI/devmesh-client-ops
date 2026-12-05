@@ -552,7 +552,7 @@ function linkForText(read: TranscriptSourceRead, text: string): string {
   const rows = section.body.split('<li class="passage"').slice(1);
   for (const row of rows) {
     if (row.includes(`<p class="passage-text">${escapeHtml(text)}</p>`)) {
-      const href = /<a class="[^"]*passage-link[^"]*" href="([^"]+)"[^>]*>/.exec(row)?.[1];
+      const href = /<a href="([^"]+)" class="[^"]*passage-link[^"]*"[^>]*>/.exec(row)?.[1];
       if (href !== undefined) return href;
     }
   }

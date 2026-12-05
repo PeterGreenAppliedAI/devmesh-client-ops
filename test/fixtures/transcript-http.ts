@@ -1857,7 +1857,7 @@ export function renderedPassages(document: string): RenderedPassage[] {
     assert.notEqual(offsets, null, "a passage row shows its offsets");
     assert.notEqual(position, null, "a passage row shows its position");
     const location = /<span class="location">([\s\S]*?)<\/span>/.exec(inner);
-    const link = /<a class="[^"]*passage-link[^"]*" href="([^"]+)"[^>]*>/.exec(inner);
+    const link = /<a href="([^"]+)" class="[^"]*passage-link[^"]*"[^>]*>/.exec(inner);
     assert.notEqual(link, null, "a passage row links itself");
     passages.push({
       anchor,

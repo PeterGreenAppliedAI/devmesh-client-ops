@@ -23,7 +23,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { escapeHtml, secondaryLink, uiLink } from "../src/html.ts";
+import { escapeHtml, actionLink, link, secondaryLink, uiLink } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -730,7 +730,6 @@ const EXPECTED_DIRECT_ANCHORS = [
   { file: "src/layout.ts", markup: '<a href="/clients/${encodeURIComponent(client.id)}"${current} class="ui-link">' },
   { file: "src/layout.ts", markup: '<a class="skip-link ui-link" href="#main">' },
   { file: "src/transcript-import-pages.ts", markup: '<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}"${cls}>' },
-  { file: "src/transcript-source-pages.ts", markup: '<a class="passage-link ui-link" href="${escapeHtml(`${linkHref}#${encodeURIComponent(anchor)}`)}">' },
   { file: "src/transcript-source-pages.ts", markup: '<a rel="prev" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page - 1))}" class="ui-link">' },
   { file: "src/transcript-source-pages.ts", markup: '<a rel="next" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page + 1))}" class="ui-link">' },
   { file: "src/transcript-source-pages.ts", markup: '<a rel="prev" href="${escapeHtml(href)}" class="ui-link">' },
@@ -1593,6 +1592,14 @@ describe("grouped-form-style: the served design resolves at both widths and them
       /export function secondaryAction\(href: string, label: string, structural: boolean\): string \{\s*return `<p>\$\{secondaryLink\(href, label, structural\)\}<\/p>`;\s*\}/,
       "the paragraph form takes the same required decision",
     );
+    // The action renderer appends no class of its own either: its callers pass
+    // the complete class, so an action that is not structural can omit it.
+    assert.match(
+      html,
+      /export function actionLink\(fixedClass: string, href: string, label: string\): string \{\s*return link\(href, label, fixedClass\);\s*\}/,
+      "the action renderer forwards the caller's whole class to the one renderer",
+    );
+    assert.equal(actionLink("action-secondary", "/x", "Y"), '<a href="/x" class="action-secondary">Y</a>');
     for (const name of ["secondaryLink", "secondaryAction", "actionLink", "meetingLink"]) {
       const source = name === "meetingLink" ? readFileSync(new URL("../src/transcript-import-pages.ts", import.meta.url), "utf8") : html;
       const signature = new RegExp(`function ${name}\\(([^)]*)\\)`).exec(source)?.[1] ?? "";
@@ -1668,8 +1675,23 @@ describe("grouped-form-style: the served design resolves at both widths and them
       "a hierarchy row's anchor is byte-identical to the shared renderer",
     );
     assert.ok(!/class="ui-link">\$\{escapeHtml\(name\)\}/.test(hierarchy), "the hierarchy row builds no anchor of its own");
-    // The passage permalink is a standalone next step, marked at its render site.
-    assert.match(source, /class="passage-link ui-link" href=/, "the passage permalink is structural");
+    // The passage permalink is a standalone next step, marked at its render
+    // site, and it is the shared renderer's own output rather than a second
+    // copy of the anchor markup: a fragment URL and a plain label only.
+    assert.ok(
+      !source.split("\n").some((line) => line.includes("passage-link") && line.includes("<a ")),
+      "the passage permalink builds no anchor of its own",
+    );
+    assert.match(
+      source,
+      /link\(`\$\{linkHref\}#\$\{encodeURIComponent\(anchor\)\}`, "link to this passage", "passage-link ui-link"\)/,
+      "the passage permalink passes its fragment URL, label and whole class to the renderer",
+    );
+    assert.equal(
+      link("/m#p-1", "link to this passage", "passage-link ui-link"),
+      '<a href="/m#p-1" class="passage-link ui-link">link to this passage</a>',
+      "the renderer emits the permalink's one anchor",
+    );
     // The transcript attachment sentence keeps a classless, underlined dated
     // link, while the import result's dated record title is marked.
     assert.match(importer, /meetingLink\(meeting\.id, meeting\.date, meeting\.title, true\)/, "the result's dated title is structural");

@@ -231,7 +231,7 @@ export function groupedSections(groups: readonly PageGroup[], headingLevel: 3 | 
  * where the scope is known, never to guess a parent.
  */
 export function primaryAction(href: string, label: string): string {
-  return `<p class="primary-action">${actionLink("action-primary", href, label)}</p>`;
+  return `<p class="primary-action">${actionLink("action-primary ui-link", href, label)}</p>`;
 }
 
 /**
@@ -260,7 +260,7 @@ export function clientGuidance(
     "<p>Tasks, work items and meetings are created under an engagement. Choose an engagement to add them from its page.</p>";
   if (engagements.length === 0) return guidance;
   return `${guidance}\n<p>${engagements
-    .map((engagement) => link(engagement.href, engagement.label))
+    .map((engagement) => titleLink(engagement.href, engagement.label))
     .join(" ")}</p>`;
 }
 
@@ -352,7 +352,7 @@ export function recordPage(options: RecordPageOptions): Page {
   const summary = [
     '<div class="summary">',
     `<dl>${facts}</dl>`,
-    `<p>${actionLink("action-primary", options.editHref, options.editLabel)}</p>`,
+    `<p>${actionLink("action-primary ui-link", options.editHref, options.editLabel)}</p>`,
     "</div>",
   ].join("\n");
   const sections = options.sections
@@ -601,7 +601,7 @@ export function workList(
         pieces.push(`<span class="detail">${escapeHtml(entry.detail)}</span>`);
       }
       pieces.push(
-        actionLink("action-secondary row-edit", `${href}/edit`, "Edit"),
+        actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit"),
       );
       return `<li class="row">${pieces.filter((piece) => piece !== "").join(" ")}</li>`;
     })

@@ -2622,7 +2622,10 @@ describe("work pages: presentation helpers", () => {
     // only engagements it was given.
     assert.match(clientGuidance([]), /choose an engagement/i);
     assert.ok(!clientGuidance([]).includes("<a "));
-    assert.match(clientGuidance([{ href: "/engagements/e1", label: "E1" }]), /<a href="\/engagements\/e1">E1<\/a>/);
+    assert.equal(
+      clientGuidance([{ href: "/engagements/e1", label: "E1" }]),
+      '<p>Tasks, work items and meetings are created under an engagement. Choose an engagement to add them from its page.</p>\n<p><a href="/engagements/e1" class="ui-link">E1</a></p>',
+    );
   });
 
   it("shows badge-marked fields as escaped text badges and hides identity fields", () => {

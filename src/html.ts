@@ -67,15 +67,15 @@ export function link(path: string, label: string, fixedClass = ""): string {
 }
 
 /**
- * One action anchor: an action variant's class beside the structural class, so
- * an action that navigates to a flow keeps the single decoration exemption
- * while its own hover fill and focus outline stay. It is the one plain anchor
- * renderer with the action's own class, so the anchor construction — escaping,
- * attribute order and quoted class — is declared once and shared with every
- * other anchor in the application.
+ * One action anchor. `fixedClass` is the caller's complete class decision — the
+ * action variant's class, and `ui-link` when the caller wants the structural
+ * treatment — so no render site inherits a class this helper chose. It is the
+ * one plain anchor renderer with that fixed class, so the anchor construction —
+ * escaping, attribute order and quoted class — is declared once and shared with
+ * every other anchor in the application.
  */
-export function actionLink(actionClass: string, href: string, label: string): string {
-  return link(href, label, `${actionClass} ui-link`);
+export function actionLink(fixedClass: string, href: string, label: string): string {
+  return link(href, label, fixedClass);
 }
 
 /**

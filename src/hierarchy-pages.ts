@@ -397,7 +397,7 @@ function clientsListPage(snapshot: Snapshot): Page {
       `<li class="row">${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</li>`,
   );
   const body = [
-    `<p class="primary-action">${actionLink("action-primary", "/clients/new", "Add client")}</p>`,
+    `<p class="primary-action">${actionLink("action-primary ui-link", "/clients/new", "Add client")}</p>`,
     rowsOr(rows, NO_CLIENTS_SENTENCE),
   ].join("\n");
   return renderPage("Clients", body);

@@ -41,7 +41,7 @@
  * handler decodes it exactly once, and a segment that is not exactly that
  * encoding is refused as a missing record.
  */
-import { escapeHtml, renderPage, uiLink, type Page } from "./html.ts";
+import { escapeHtml, link, renderPage, uiLink, type Page } from "./html.ts";
 import { layoutContextFor, type LayoutContext } from "./layout.ts";
 import { MissingRecordError } from "./model.ts";
 import type { Snapshot, Store, Transcript, TranscriptSource } from "./store.ts";
@@ -496,7 +496,7 @@ function passageRowHtml(
     `<span class="position">line ${passage.location.line}, column ${passage.location.column}</span>`,
     ...(location === "" ? [] : [`<span class="location">${escapeHtml(location)}</span>`]),
     ...(partIndex === 1 ? [] : [`<span class="continuation">continuation ${partIndex}</span>`]),
-    `<a class="passage-link ui-link" href="${escapeHtml(`${linkHref}#${encodeURIComponent(anchor)}`)}">link to this passage</a>`,
+    link(`${linkHref}#${encodeURIComponent(anchor)}`, "link to this passage", "passage-link ui-link"),
   ].join(" ");
   return (
     `<li class="passage" id="${escapeHtml(anchor)}">` +

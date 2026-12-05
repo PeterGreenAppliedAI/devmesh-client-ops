@@ -302,7 +302,7 @@ export function meetingList(
         '<li class="row">',
         `<time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time>`,
         titleLink(href, meeting.title),
-        actionLink("action-secondary row-edit", `${href}/edit`, "Edit"),
+        actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit"),
         "</li>",
       ].join(" ");
     })

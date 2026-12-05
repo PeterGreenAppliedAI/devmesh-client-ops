@@ -273,7 +273,7 @@ export function renderWorkspaceListPage(
   const records = selectWorkspaceRecords(snapshot, family, requested);
   const addHref = createStartHref(spec.add);
   const body = [
-    `<p class="primary-action">${actionLink("action-primary", addHref, spec.addLabel)}</p>`,
+    `<p class="primary-action">${actionLink("action-primary ui-link", addHref, spec.addLabel)}</p>`,
     records.length === 0
       ? `<p>${escapeHtml(spec.empty)}</p>`
       : tableBody(family, records, today, snapshot, active),
