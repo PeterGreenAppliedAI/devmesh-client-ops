@@ -25,7 +25,7 @@
  */
 import { isEffectivelyArchived } from "./archive.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { escapeHtml, uiLink } from "./html.ts";
+import { escapeHtml, link, uiLink } from "./html.ts";
 import type { Snapshot } from "./store.ts";
 import { matchTranscriptSourcePath, resolveSourceTarget, sourceHref } from "./transcript-source-pages.ts";
 import { UI_STYLE } from "./ui-style.ts";
@@ -580,7 +580,7 @@ export function renderLayoutDocument(
     `<style>${UI_STYLE}</style>`,
     "</head>",
     "<body>",
-    '<a class="skip-link ui-link" href="#main">Skip to main content</a>',
+    link("#main", "Skip to main content", "skip-link ui-link"),
     '<div class="layout">',
     '<header class="masthead app-header">',
     `<p class="product-name">${uiLink("/", PRODUCT_NAME)}</p>`,

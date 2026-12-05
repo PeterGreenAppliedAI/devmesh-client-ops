@@ -625,7 +625,7 @@ describe("create start: the chooser layout", () => {
         assert.equal(reply.status, 200, `the ${width} px chooser is served`);
         assert.match(String(reply.headers["content-security-policy"]), /default-src 'none'/, "the CSP forbids scripts");
         assert.ok(!/<script/i.test(reply.body), "the document carries no script");
-        assert.match(reply.body, /<a class="skip-link ui-link" href="#main">Skip to main content<\/a>/, "the skip link is offered");
+        assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/, "the skip link is offered");
         assert.match(reply.body, /<main id="main">/, "and its target is the main landmark");
         assert.ok(mainOf(reply.body).includes("A".repeat(80)), "the long name is rendered");
         assert.ok(!mainOf(reply.body).includes("<client>"), "the long name's markup is escaped");

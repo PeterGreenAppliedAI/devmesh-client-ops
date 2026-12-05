@@ -469,7 +469,7 @@ describe("leaf record pages: one summary before every detail section", () => {
         // At most one filled action per page, and no script anywhere.
         assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1, `${leaf.path} has one filled action`);
         assert.doesNotMatch(page.body, /<script\b/i, `${leaf.path} loads no script`);
-        assert.match(page.body, /<a class="skip-link ui-link" href="#main">/, `${leaf.path} offers the skip link`);
+        assert.match(page.body, /<a href="#main" class="skip-link ui-link">/, `${leaf.path} offers the skip link`);
       }
     } finally {
       await server.close();

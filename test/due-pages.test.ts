@@ -361,7 +361,7 @@ describe("due: the full list and its rows", () => {
       assert.match(String(due.headers["content-type"]), /^text\/html; charset=utf-8/);
       assert.match(due.body, /<title>Due<\/title>/);
       assert.match(due.body, /<h1>Due<\/h1>/);
-      assert.match(due.body, /<a class="skip-link ui-link" href="#main">Skip to main content<\/a>/);
+      assert.match(due.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
       assert.match(String(due.headers["content-security-policy"]), /default-src 'none'/);
       assert.deepEqual(groupsOf(due.body), { overdue: [13, 10, 2], dueSoon: [3, 4, 1] });
       for (const n of [5, 6, 7, 8, 9, 11, 12]) {

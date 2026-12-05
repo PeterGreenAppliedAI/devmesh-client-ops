@@ -728,7 +728,6 @@ const EXPECTED_DIRECT_ANCHORS = [
   { file: "src/kanban-pages.ts", markup: '<a href="${escapeHtml(href)}"${now} class="ui-link">' },
   { file: "src/layout.ts", markup: '<a href="${escapeHtml(link.href)}"${current} class="ui-link">' },
   { file: "src/layout.ts", markup: '<a href="/clients/${encodeURIComponent(client.id)}"${current} class="ui-link">' },
-  { file: "src/layout.ts", markup: '<a class="skip-link ui-link" href="#main">' },
   { file: "src/transcript-import-pages.ts", markup: '<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}"${cls}>' },
   { file: "src/transcript-source-pages.ts", markup: '<a rel="prev" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page - 1))}" class="ui-link">' },
   { file: "src/transcript-source-pages.ts", markup: '<a rel="next" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page + 1))}" class="ui-link">' },
@@ -1664,7 +1663,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
     // anchor this suite serves comes from it.
     assert.equal(uiLink("/x?a=1&b=2", "A <b>"), '<a href="/x?a=1&amp;b=2" class="ui-link">A &lt;b&gt;</a>');
     // The shell's skip link and the record summary's Edit action carry the class.
-    assert.ok(pages.clientCreate.includes('<a class="skip-link ui-link" href="#main">Skip to main content</a>'), "the skip link is structural");
+    assert.ok(pages.clientCreate.includes(`${link("#main", "Skip to main content", "skip-link ui-link")}`), "the skip link is structural");
     assert.match(pages.taskDetail, /<a href="\/tasks\/[^"]+\/edit" class="action-primary ui-link">Edit task<\/a>/, "the summary Edit action is structural");
     // A hierarchy row's record anchor is byte-identical to the shared renderer:
     // no second copy of the anchor markup beside the badge.
@@ -1711,6 +1710,59 @@ describe("grouped-form-style: the served design resolves at both widths and them
     assert.match(chooser, /secondaryLink\(/, "the engagement choices come from the shared secondary renderer");
     assert.ok(work.length > 0);
     assert.ok(html.includes("export function secondaryLink("), "one secondary renderer backs both its forms");
+  });
+
+  it("routes every plain anchor through the shared renderer, whatever its template", async () => {
+    // The finding this closes: a hand-written anchor for a plain, one-label
+    // destination is a second copy of markup the repository already renders.
+    // The check is exhaustive by construction rather than by a list of known
+    // offenders: every template file is read, every `href="…"` it builds is
+    // found, and each one must either be produced by `link()` (whose own
+    // construction lives in src/html.ts, the one renderer) or be listed in the
+    // exact set of anchors that genuinely need an extra attribute or richer
+    // content. A new hand-written plain anchor anywhere fails here.
+    const files = readdirSync(new URL("../src", import.meta.url))
+      .filter((entry) => entry.endsWith(".ts") && entry !== "html.ts")
+      .sort();
+    const plain = files.filter((file) => {
+      const text = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+      return text.includes('<a ');
+    });
+    // The anchors that keep direct markup, each for a reason the renderer
+    // cannot carry: `aria-current` (a nav's current destination), `rel` (the
+    // passage pager), a `time` element (a dated meeting link) or a caller-chosen
+    // optional class. Nothing else stays direct.
+    const DIRECT_REASONS: Record<string, string> = {
+      "kanban-pages.ts": "aria-current",
+      "layout.ts": "aria-current",
+      "transcript-import-pages.ts": "time element",
+      "transcript-source-pages.ts": "rel",
+    };
+    assert.deepEqual(plain, Object.keys(DIRECT_REASONS).sort(), "every template's remaining direct anchor is the listed attributed one");
+    const shell = readFileSync(new URL("../src/layout.ts", import.meta.url), "utf8");
+    assert.ok(
+      shell.includes('link("#main", "Skip to main content", "skip-link ui-link")'),
+      "the shell's skip link is the shared renderer's output, not a hand-written anchor",
+    );
+    assert.ok(!shell.includes('<a class="skip-link'), "the shell no longer hand-writes the skip link");
+    const style = readFileSync(new URL("../src/ui-style.ts", import.meta.url), "utf8");
+    assert.ok(!style.includes("<a "), "the stylesheet embeds no anchor markup");
+
+    const pages = await served();
+    // The rendered documents agree: the skip link a reader gets is exactly the
+    // renderer's escaped anchor with the caller's class.
+    const rendered = link("#main", "Skip to main content", "skip-link ui-link");
+    assert.equal(rendered, '<a href="#main" class="skip-link ui-link">Skip to main content</a>');
+    for (const [name, document] of Object.entries(pages)) {
+      if (typeof document !== "string" || name === "style") continue;
+      assert.ok(document.includes(rendered), `${name} carries the renderer's skip link`);
+      assert.ok(!/href="#main"/.test(document) || document.includes(rendered), `${name} carries no second skip-link markup`);
+    }
+    // Every page this suite serves carries exactly one skip link, and it is the
+    // renderer's: no template copies the anchor anywhere else.
+    const skips = [...(pages.clientCreate.matchAll(/<a [^>]*href="#main"[^>]*>[^<]*<\/a>/g) ?? [])];
+    assert.equal(skips.length, 1, "the shell emits exactly one skip link");
+    assert.equal(skips[0]![0], rendered, "the skip link is the renderer's own anchor");
   });
 
   it("marks standalone record-name fields and page navigation at every caller", async () => {

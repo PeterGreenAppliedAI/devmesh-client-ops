@@ -207,7 +207,7 @@ function assertHtmlResponse(reply: Reply, where: string): void {
   assert.ok(!/<link[\s>]/.test(reply.body), `${where} loads no external asset`);
   assert.ok(!/\son[a-z]+\s*=/.test(reply.body), `${where} carries no inline event handler`);
   assert.equal(reply.body.split('<main id="main">').length - 1, 1, `${where} has one main landmark`);
-  assert.match(reply.body, /<a class="skip-link ui-link" href="#main">Skip to main content<\/a>/, `${where} keeps the skip link`);
+  assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/, `${where} keeps the skip link`);
 }
 
 /** The one New… disclosure: its four ordinary links, in order. */
@@ -669,7 +669,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       assert.ok(reply.body.includes(escapeHtml(hostile.name)));
       assert.ok(!reply.body.includes(hostile.name), "the hostile name is escaped wherever it appears");
       assert.equal(reply.body.split('<main id="main">').length - 1, 1);
-      assert.match(reply.body, /<a class="skip-link ui-link" href="#main">Skip to main content<\/a>/);
+      assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
     } finally {
       await server.close();
     }
