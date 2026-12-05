@@ -451,7 +451,7 @@ describe("layout: every application page is wrapped in the shared shell", () => 
         // The location header is still present, naming the current page alone.
         assert.match(
           reply.body,
-          /<header class="location"><nav class="breadcrumb" aria-label="Location"><ol><li><span aria-current="page">[^<]+<\/span><\/li><\/ol><\/nav><\/header>/,
+          /<header class="location"><nav class="breadcrumb visually-hidden" aria-label="Location"><ol><li><span aria-current="page">[^<]+<\/span><\/li><\/ol><\/nav><\/header>/,
           `${path} has a location header`,
         );
         const links = navLinks(reply.body);
@@ -696,7 +696,7 @@ describe("layout: every application page is wrapped in the shared shell", () => 
       // The global New client page still has a location header, no ancestors.
       assert.match(
         newClient.body,
-        /<header class="location"><nav class="breadcrumb" aria-label="Location"><ol><li><span aria-current="page">New client<\/span><\/li><\/ol><\/nav><\/header>/,
+        /<header class="location"><nav class="breadcrumb visually-hidden" aria-label="Location"><ol><li><span aria-current="page">New client<\/span><\/li><\/ol><\/nav><\/header>/,
       );
     } finally {
       await server.close();
@@ -792,7 +792,7 @@ describe("layout: every application page is wrapped in the shared shell", () => 
       // A refused client create is still a global page with a location header.
       assert.match(
         clientRefused.body,
-        /<header class="location"><nav class="breadcrumb" aria-label="Location"><ol><li><span aria-current="page">[^<]+<\/span><\/li><\/ol><\/nav><\/header>/,
+        /<header class="location"><nav class="breadcrumb visually-hidden" aria-label="Location"><ol><li><span aria-current="page">[^<]+<\/span><\/li><\/ol><\/nav><\/header>/,
       );
       mainContentOf(clientRefused.body);
     } finally {
@@ -1003,7 +1003,14 @@ describe("layout: presentation", () => {
       // Laptop: a persistent sidebar beside the content.
       const laptop = style.slice(style.indexOf("@media (min-width:901px)"));
       assert.ok(laptop.includes(".sidebar{display:block"), "sidebar is persistent on laptops");
-      assert.ok(laptop.includes("grid-template-columns:16rem minmax(0,1fr)"));
+      // The rail is 14 rem beside one shrinking content track, and the
+      // masthead spans both tracks across the viewport.
+      assert.ok(laptop.includes("grid-template-columns:14rem minmax(0,1fr)"), "14 rem rail beside the content track");
+      assert.ok(laptop.includes("grid-template-areas:'masthead masthead' 'sidebar content'"), "the masthead spans both tracks");
+      assert.match(rule(style, ".sidebar"), /display:none/);
+      assert.ok(laptop.includes("background:var(--surface);border-right:1px solid var(--divider)"), "the rail is surface-backed with a divider");
+      assert.ok(laptop.includes(".content{padding:var(--space-0) var(--space-8)"), "content keeps 32 px inline padding");
+      assert.ok(laptop.includes(".masthead .phone-menu{display:none}"), "the phone Menu is absent on desktop");
       // A narrow phone still reflows without clipping actions.
       assert.ok(style.includes("@media (max-width:560px)"));
       // Long unbroken stored names wrap instead of overflowing the sidebar or
@@ -1099,6 +1106,141 @@ describe("layout: presentation", () => {
       // shared token's Segoe-first system stack.
       assert.match(resolvedBy(declaration(rule(style, "body"), "font-family"), tokens.light), /^'Segoe UI',Roboto/);
       assert.ok(!style.includes("@font-face"));
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The full-width frame: masthead, rail, disclosures and the hidden crumb
+// ---------------------------------------------------------------------------
+
+describe("layout: the full-width frame and its disclosures", () => {
+  it("spans the masthead across the viewport over a surface-backed 14 rem rail", async () => {
+    const server = await running();
+    try {
+      await seed(server.store);
+      const style = styleOf((await send(server.origin, { path: "/tasks" })).body);
+      // No outer grid gutter: the masthead and the content carry their own
+      // inline padding, so the surface runs edge to edge at both widths.
+      const layout = rule(style, ".layout");
+      assert.equal(declaration(layout, "padding"), "var(--space-0)", "the grid has no outer gutter");
+      assert.match(declaration(layout, "grid-template-columns"), /minmax\(0,1fr\)/, "one shrinkable track on a phone");
+      assert.equal(declaration(rule(style, ".masthead"), "padding"), "var(--space-3) var(--space-3)", "the masthead carries its own 12 px gutter");
+      assert.match(declaration(rule(style, ".content"), "padding"), /^var\(--space-0\) var\(--space-3\)/, "the content carries its own 12 px gutter");
+      const laptop = style.slice(style.indexOf("@media (min-width:901px)"));
+      assert.ok(laptop.includes("grid-template-columns:14rem minmax(0,1fr)"), "a 14 rem rail beside the content track");
+      assert.ok(laptop.includes(".content{padding:var(--space-0) var(--space-8)"), "32 px inline padding on the desktop content");
+      assert.ok(laptop.includes(".sidebar{display:block;grid-area:sidebar;background:var(--surface);border-right:1px solid var(--divider)"), "the rail is surface-backed and divided");
+      assert.ok(style.includes(".masthead{padding:var(--space-3) var(--space-6)}"), "the desktop masthead keeps its own gutter");
+      // The wordmark takes the heading stack and the shared ink in both link states.
+      assert.match(style, /\.product-name a:link,\.product-name a:visited\{color:var\(--text\)\}/);
+      // Main has no ch or rem maximum; prose alone keeps the 70ch measure.
+      assert.equal(declaration(rule(style, "main"), "max-width"), "none", "main is uncapped");
+      assert.match(declaration(rule(style, "p,dd.prose,li.prose,dd:is(.prose)"), "max-width"), /var\(--prose-measure\)/, "prose keeps its measure");
+      assert.equal(declaration(rule(style, "form"), "max-width"), "32rem", "an ordinary form keeps its measure");
+      assert.match(declaration(rule(style, "main.bare"), "max-width"), /none/, "the bare main treatment stays");
+
+      const tasks = await send(server.origin, { path: "/tasks" });
+      assert.match(tasks.body, /<header class="masthead app-header">/);
+      assert.match(tasks.body, /<p class="product-name"><a href="\/" class="ui-link">DevMesh Client Operations<\/a><\/p>/);
+      const disclosure = /<details class="new-menu">([\s\S]*?)<\/details>/.exec(tasks.body);
+      assert.ok(disclosure !== null && !disclosure[0].startsWith('<details class="new-menu" open'), "New… is initially closed and native");
+      // A 200-character unbroken client name wraps inside the disclosure and
+      // the shortcuts, and the frame adds no second title band.
+      const long = await server.store.createClient({ name: "C" + "x".repeat(199) });
+      const detail = await send(server.origin, { path: `/clients/${long.id}` });
+      assert.equal(detail.status, 200);
+      assert.ok(detail.body.includes(escapeHtml(long.name)), "the 200-character name is rendered");
+      for (const copy of detail.body.matchAll(/<details class="client-shortcuts-menu">([\s\S]*?)<\/details>/g)) {
+        assert.ok(copy[1].includes(escapeHtml(long.name)), "the shortcuts disclosure carries the whole name");
+        assert.ok(!/<details class="client-shortcuts-menu" open/.test(copy[0]), "the client shortcuts start closed");
+      }
+      assert.match(style, /\.new-menu a,\.client-shortcuts a,\.primary-nav a\{[^}]*overflow-wrap:anywhere/, "navigation labels wrap anywhere");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("collapses the client shortcuts in both copies and omits an archived client", async () => {
+    const server = await running();
+    try {
+      const r = await seed(server.store);
+      const archived = await server.store.createClient({ name: "Gone away" });
+      await server.store.setArchived("client", archived.id, true);
+      const detail = await send(server.origin, { path: `/clients/${r.client.id}` });
+      assert.equal(detail.status, 200);
+      const disclosures = [...detail.body.matchAll(/<details class="client-shortcuts-menu">([\s\S]*?)<\/details>/g)];
+      assert.equal(disclosures.length, 2, "one initially closed disclosure per navigation copy");
+      const active = server.store.snapshot().clients.filter((client) => client.id !== archived.id);
+      for (const disclosure of disclosures) {
+        assert.match(disclosure[0], /^<details class="client-shortcuts-menu"><summary>Client shortcuts<\/summary>/, "a named summary");
+        assert.ok(!disclosure[0].startsWith('<details class="client-shortcuts-menu" open'), "initially closed");
+        assert.ok(disclosure[1].includes('<nav class="client-shortcuts" aria-label="Client shortcuts">'), "the named landmark stays inside");
+        const links = [...disclosure[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)];
+        assert.deepEqual(
+          links.map((match) => unescapeHtml(match[1])),
+          active.map((client) => `/clients/${client.id}`),
+          "stored order, archived omitted",
+        );
+        assert.deepEqual(
+          links.filter((match) => match[2].includes('aria-current="location"')).map((match) => unescapeHtml(match[1])),
+          [`/clients/${r.client.id}`],
+          "only the current client is marked as the location",
+        );
+      }
+      // With no active clients at all the disclosure is absent altogether.
+      const empty = renderLayoutDocument({ clients: [], ancestry: [] }, "Home", "<p>body</p>");
+      assert.ok(!empty.includes('class="client-shortcuts-menu"'), "no clients, no disclosure");
+      assert.ok(!empty.includes("Client shortcuts"), "not even an empty landmark");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("hides the empty-ancestry crumb visually while keeping it available", async () => {
+    const server = await running();
+    try {
+      const r = await seed(server.store);
+      const tasks = await send(server.origin, { path: "/tasks" });
+      assert.match(
+        tasks.body,
+        /<nav class="breadcrumb visually-hidden" aria-label="Location"><ol><li><span aria-current="page">Tasks<\/span><\/li><\/ol><\/nav>/,
+        "the single-item global crumb is hidden but named",
+      );
+      assert.equal(tasks.body.split("<h1>").length - 1, 1, "one page heading");
+      // A record page's chain is visible even with a single linked ancestor,
+      // and its stored names read back as literal text.
+      const task = await send(server.origin, { path: `/tasks/${r.task.id}` });
+      assert.match(task.body, /<nav class="breadcrumb" aria-label="Location">/, "a record crumb is visible");
+      assert.ok(!task.body.includes('<nav class="breadcrumb visually-hidden"'), "the linked ancestry is never hidden");
+      assert.deepEqual(
+        ancestryOf(task.body).map((crumb) => crumb.href),
+        [`/clients/${r.client.id}`, `/engagements/${r.engagement.id}`, `/projects/${r.project.id}`],
+        "the stored client, engagement and project in order",
+      );
+      assert.deepEqual(
+        ancestryOf(task.body).map((crumb) => crumb.label),
+        [r.client.name, r.engagement.name, r.project.name],
+        "stored names with < and & read back literally",
+      );
+      // The visually hidden utility clips the crumb without removing it.
+      assert.match(rule(styleOf(tasks.body), ".visually-hidden"), /^position:absolute;width:1px;height:1px/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the skip link, the one main and its one h1 reachable", async () => {
+    const server = await running();
+    try {
+      await seed(server.store);
+      const reply = await send(server.origin, { path: "/tasks" });
+      assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
+      const main = mainContentOf(reply.body);
+      assert.match(main, /<h1>Tasks<\/h1>/);
+      assert.equal(reply.body.split("<h1>").length - 1, 1, "the sole visible page title");
     } finally {
       await server.close();
     }

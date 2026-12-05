@@ -951,7 +951,7 @@ describe("due: presentation", () => {
       // Phone (390 px) and desktop (1366 px) widths share one grid: the content
       // column can shrink to nothing and every value wraps, so the page never
       // scrolls sideways; focus and the skip link are the shell's own.
-      assert.match(due.body, /\.content\{grid-area:content;min-width:0\}/);
+      assert.match(due.body, /\.content\{grid-area:content;min-width:0;padding:/);
       assert.match(due.body, /\.field-value\{min-width:0;overflow-wrap:anywhere\}/);
       assert.match(due.body, /@media \(min-width:901px\)/, "the laptop sidebar layout is kept");
       // The focus ring resolves through the shared `--focus` token, so this

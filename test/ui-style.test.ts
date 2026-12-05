@@ -383,7 +383,7 @@ describe("ui-style: one shared stylesheet for both document shells", () => {
     assert.equal(Math.round(Number.parseFloat(tokens.base.get("--radius-control") ?? "") * 16), 8, "controls have 8 px corners");
     assert.equal(Math.round(Number.parseFloat(tokens.base.get("--radius-panel") ?? "") * 16), 12, "panels have 12 px corners");
     assert.equal(tokens.base.get("--radius-pill"), "999px", "badges are pills");
-    assert.match(declaration(rule(UI_STYLE, "p,dd,.prose li"), "max-width"), /var\(--prose-measure\)/);
+    assert.match(declaration(rule(UI_STYLE, "p,dd.prose,li.prose,dd:is(.prose)"), "max-width"), /var\(--prose-measure\)/);
     // The h1 resolves through the heading stack with the heading leading and
     // tracking, and the phone size arrives in a top-level 560 px query.
     assert.equal(declaration(rule(UI_STYLE, "h1"), "font-size"), "var(--size-xl)");
@@ -950,16 +950,19 @@ describe("ui-style: reflow at the specified widths", () => {
     const sidebarEnd = UI_STYLE.indexOf(sidebarRule, desktop);
     assert.ok(sidebarEnd > desktop, "the desktop query holds the sidebar rule");
     assert.ok(sidebarEnd + sidebarRule.length < phone, "the phone query follows the desktop one");
+    // The desktop block still closes before the phone query opens, and every
+    // desktop rule — including the rail's own list rule — sits inside it.
     assert.equal(
-      UI_STYLE.slice(sidebarEnd, sidebarEnd + sidebarRule.length + 1),
-      `${sidebarRule}}`,
-      "the desktop media block closes immediately after the sidebar rule",
+      UI_STYLE.slice(UI_STYLE.indexOf("}}", desktop), UI_STYLE.indexOf("}}", desktop) + 2),
+      "}}",
+      "the desktop block closes",
     );
+    assert.ok(UI_STYLE.slice(sidebarEnd, sidebarEnd + sidebarRule.length + 1).startsWith(sidebarRule), "the rail list rule is in the desktop block");
     // The phone query's payload is the 12 px gutter rule, and the sheet's
     // braces balance, so nothing after it is trapped inside another block.
     assert.equal(
       UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2),
-      "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.layout{padding:var(--space-0) var(--space-3) var(--space-8)}}",
+      "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}}",
       "the phone query narrows the shell gutters to 12 px and the h1 to 28 px",
     );
     assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
@@ -982,7 +985,10 @@ describe("ui-style: reflow at the specified widths", () => {
       // the whole value is reachable: it wraps inside the column rather than
       // being clipped, truncated or scrolled away.
       assert.ok(LONG_CLIENT_NAME.length * GLYPH_PX > width, `the 200-character name is wider than ${width} px`);
-      assert.ok(!/text-overflow:ellipsis|white-space:nowrap|overflow:hidden/.test(resolved), "no clipping");
+      // The one exception is the visually hidden utility, which clips the
+    // duplicate global crumb deliberately; no page content is clipped.
+    const withoutHidden = resolved.replace(/\.[^{}]*visually-hidden\{[^}]*\}/, "");
+    assert.ok(!/text-overflow:ellipsis|white-space:nowrap|overflow:hidden/.test(withoutHidden), "no clipping");
     }
   });
 
@@ -1011,7 +1017,7 @@ describe("ui-style: reflow at the specified widths", () => {
 
   it("keeps prose near 70ch while grids and tables use the available width", () => {
     // Prose is measured; grids and tables are not.
-    assert.match(UI_STYLE, /p,dd,\.prose li\{max-width:var\(--prose-measure\)\}/);
+    assert.match(UI_STYLE, /p,dd\.prose,li\.prose,dd:is\(\.prose\)\{max-width:var\(--prose-measure\)\}/);
     assert.match(UI_STYLE, /table\{width:100%/);
     assert.match(UI_STYLE, /\.grid\{display:grid/);
     assert.match(BOARD_STYLE, /\.board-card (p|dd)/);
@@ -1052,5 +1058,68 @@ describe("ui-style: reflow at the specified widths", () => {
     assert.equal(declaration(badge, "display"), "inline-block");
     assert.match(declaration(badge, "font-size"), /var\(--size-sm\)/);
     assert.ok(!/text-indent|visibility|display:none/.test(badge));
+  });
+});
+
+describe("ui-style: the full-width frame", () => {
+  it("spans the masthead over the rail and leaves the work area uncapped", () => {
+    // The grid has no outer gutter and the masthead spans both desktop tracks.
+    assert.equal(declaration(rule(UI_STYLE, ".layout"), "padding"), "var(--space-0)");
+    const desktop = UI_STYLE.slice(UI_STYLE.indexOf("@media (min-width:901px){"));
+    assert.ok(desktop.includes("grid-template-columns:14rem minmax(0,1fr)"), "14 rem rail and one content track");
+    assert.ok(desktop.includes("grid-template-areas:'masthead masthead' 'sidebar content'"), "the masthead spans both tracks");
+    assert.ok(desktop.includes(".content{padding:var(--space-0) var(--space-8)"), "32 px content padding");
+    assert.ok(desktop.includes(".sidebar{display:block;grid-area:sidebar;background:var(--surface);border-right:1px solid var(--divider)"), "surface-backed rail with a divider");
+    assert.ok(desktop.includes(".masthead .phone-menu{display:none}"), "no phone Menu on desktop");
+    // The masthead keeps the one token shadow, and the wordmark is the shared ink.
+    assert.match(rule(UI_STYLE, ".masthead"), /box-shadow:var\(--shadow-masthead\)/);
+    assert.equal(declaration(rule(UI_STYLE, ".product-name"), "font-family"), "var(--font-heading)");
+    assert.match(UI_STYLE, /\.product-name a:link,\.product-name a:visited\{color:var\(--text\)\}/);
+    // Main is uncapped, prose keeps its measure, ordinary rows and tables do not.
+    assert.equal(declaration(rule(UI_STYLE, "main"), "max-width"), "none", "no ch or rem maximum on main");
+    assert.match(declaration(rule(UI_STYLE, "p,dd.prose,li.prose,dd:is(.prose)"), "max-width"), /var\(--prose-measure\)/);
+    assert.equal(declaration(rule(UI_STYLE, "table"), "width"), "100%", "a table uses the working width");
+    assert.ok(!UI_STYLE.includes("p,dd,.prose li{max-width"), "no blanket prose selector remains");
+    assert.ok(!/max-width:64rem/.test(UI_STYLE), "the 64 rem cap is gone");
+    assert.equal(declaration(rule(UI_STYLE, "form"), "max-width"), "32rem");
+  });
+
+  it("keeps disclosures in flow and inactive primary labels quiet", () => {
+    // An open disclosure stays in normal flow with shrinking containers.
+    const open = rule(UI_STYLE, ".phone-menu[open],.new-menu[open],.client-shortcuts-menu[open]");
+    assert.equal(declaration(open, "display"), "block");
+    assert.equal(declaration(open, "max-width"), "100%");
+    assert.ok(!/position:absolute|position:fixed/.test(open), "an open disclosure is in flow");
+    assert.match(UI_STYLE, /\.client-shortcuts-menu>summary\{[^}]*min-height:44px/, "the shortcuts summary is a 44 px target");
+    // Inactive primary destinations are quiet and un-underlined; the current
+    // one keeps the accent fill, bold weight and on-accent text in both states.
+    const resting = rule(UI_STYLE, ".primary-nav a:link,.primary-nav a:visited");
+    assert.equal(declaration(resting, "color"), "var(--text)", "an inactive destination is quiet ink");
+    assert.equal(declaration(rule(UI_STYLE, ".ui-link"), "text-decoration"), "none", "and un-underlined at rest");
+    assert.ok(!/text-decoration:none/.test(resting), "the resting label never suppresses the hover underline");
+    const current = rule(UI_STYLE, ".primary-nav a[aria-current=page]");
+    assert.equal(declaration(current, "background"), "var(--accent)");
+    assert.equal(declaration(current, "font-weight"), "var(--weight-bold)");
+    assert.match(UI_STYLE, /\.primary-nav a\[aria-current=page\]:link,\.primary-nav a\[aria-current=page\]:visited\{color:var\(--on-accent\)\}/);
+    assert.match(declaration(rule(UI_STYLE, ".new-menu a,.client-shortcuts a,.primary-nav a"), "min-height"), /44px/);
+    // Focus outlines and local table scrolling are untouched.
+    assert.match(UI_STYLE, /\.table-scroll\{max-width:100%;overflow-x:auto/);
+    assert.match(UI_STYLE, /a:focus-visible[^}]*outline:3px solid var\(--focus\)/);
+  });
+
+  it("hides the single-item crumb without removing it from the tree", () => {
+    const hidden = rule(UI_STYLE, ".visually-hidden");
+    assert.equal(declaration(hidden, "position"), "absolute");
+    assert.equal(declaration(hidden, "width"), "1px");
+    assert.equal(declaration(hidden, "height"), "1px");
+    assert.match(declaration(hidden, "clip"), /rect\(0 0 0 0\)/);
+    assert.ok(!/display:none|visibility:hidden/.test(hidden), "the crumb stays in the accessibility tree");
+    // The phone query narrows only the shell's own gutters and the h1.
+    const phone = topLevelQuery(UI_STYLE, "(max-width:560px)");
+    assert.equal(
+      UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2),
+      "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}}",
+    );
+    assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
   });
 });
