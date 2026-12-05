@@ -503,11 +503,12 @@ describe("leaf record pages: the task summary at a fixed reference day", () => {
       assert.equal(factText(page.body, "Priority"), "High");
       assert.doesNotMatch(factOf(page.body, "Priority")!, /<span class="badge/, "priority is not a badge");
       assert.equal(factText(page.body, "Owner"), "Sam");
-      // The project link is the summary's own placement fact; an engagement-only
-      // record states `No project` once instead.
-      assert.equal(factText(page.body, "Project"), "Rollout");
-      assert.equal(anchorLabelled(factOf(page.body, "Project")!, "Rollout").href, `/projects/${seeded.projectId}`);
+      // The project is the task's linked ancestry, stated once by the shell's
+      // Location breadcrumb; the summary carries no Project fact for a placed
+      // task, so the page names no missing project either.
+      assert.equal(factOf(page.body, "Project"), null, "a placed task has no Project fact");
       assert.ok(!summary.includes("No project"), "a placed task states no missing project");
+      assert.ok(!summary.includes("/projects/"), "the summary repeats no project link");
       assert.ok(
         summary.includes('<time datetime="2028-02-29">Tue 29 Feb 2028</time>'),
         "the due date is a semantic time element with readable text",
@@ -1020,6 +1021,33 @@ describe("leaf record pages: an engagement-only record and its editable round tr
     }
   });
 
+  it("states No project once on an engagement-only meeting", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const meeting = await server.store.createMeeting({
+        clientId: seeded.clientId,
+        engagementId: seeded.engagementId,
+        title: "Engagement only meeting",
+        date: "2028-02-29",
+        notes: "Talked.",
+      });
+      const page = await send(server.origin, { path: `/meetings/${meeting.id}` });
+      assert.equal(page.status, 200);
+      // Location names the actual client and engagement and no project.
+      assert.deepEqual(
+        locationLinks(page.body).map((entry) => entry.href),
+        [`/clients/${seeded.clientId}`, `/engagements/${seeded.engagementId}`],
+        "Location links the client and engagement with no project",
+      );
+      assert.equal(factText(page.body, "Project"), "No project", "the facts state the missing project");
+      assert.equal(page.body.split("No project").length - 1, 1, "No project appears once");
+      assert.equal(page.body.split("Talked.").length - 1, 1, "the stored notes appear once");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("follows Edit task to the prefilled grouped form, saves through it and reads the value back", async () => {
     const server = await running({ now: fixedClock() });
     try {
@@ -1081,6 +1109,31 @@ describe("leaf record pages: the record summary and detail grid at both widths",
     assert.match(UI_STYLE, /\.row:has\(>\.row-content\)\{display:grid;grid-template-columns:minmax\(0,1fr\) auto/);
     assert.match(UI_STYLE, /\.row-content\{min-width:0;overflow-wrap:anywhere\}/);
     assert.match(UI_STYLE, /\.row>\.row-edit\{margin-top:var\(--space-0\);justify-self:end\}/);
+  });
+
+  it("marks a lone remaining panel detail-single and leaves two panels on two tracks", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      // A blank-notes meeting with no archive notice has one populated panel.
+      const meeting = await server.store.createMeeting({
+        clientId: seeded.clientId,
+        engagementId: seeded.engagementId,
+        title: "Blank notes",
+        date: "2028-02-29",
+        notes: "",
+      });
+      const page = await send(server.origin, { path: `/meetings/${meeting.id}` });
+      assert.equal(page.status, 200);
+      assert.match(page.body, /<div class="detail-grid detail-single">/, "the lone panel spans the detail area");
+      assert.equal(page.body.split('class="detail-grid').length - 1, 1, "one detail grid per page");
+      // A populated task has two headed panels, so it keeps the two tracks.
+      const task = await send(server.origin, { path: `/tasks/${seeded.taskId}` });
+      assert.match(task.body, /<div class="detail-grid">/, "two panels share the grid");
+      assert.ok(!mainBody(task.body).includes("detail-single"), "two panels are not a lone panel");
+    } finally {
+      await server.close();
+    }
   });
 
   it("groups each served work and meeting row's content beside its own Edit link", async () => {

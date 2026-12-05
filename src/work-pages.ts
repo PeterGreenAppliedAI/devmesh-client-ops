@@ -375,22 +375,19 @@ export function recordPage(options: RecordPageOptions): Page {
     .filter((section) => section.title === "" && section.body.trim() !== "")
     .map((section) => `<p class="record-empty">${escapeHtml(section.body)}</p>`)
     .join("\n");
-  const sections = options.sections
+  // The populated panels stay one array of their own, so the count that picks
+  // `detail-single` and the markup that is joined are the same length.
+  const panels = options.sections
     .filter((section) => section.title !== "" && section.body.trim() !== "")
     .map(
       (section) =>
         `<section class="section"><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`,
-    )
-    .join("\n");
-  const details =
-    sections.length === 0
-      ? quiet
-      : [
-          quiet,
-          `<div class="detail-grid${sections.length === 1 ? " detail-single" : ""}">${sections}</div>`,
-        ]
-          .filter((part) => part !== "")
-          .join("\n");
+    );
+  const grid =
+    panels.length === 0
+      ? ""
+      : `<div class="detail-grid${panels.length === 1 ? " detail-single" : ""}">${panels.join("\n")}</div>`;
+  const details = [quiet, grid].filter((part) => part !== "").join("\n");
   return renderPage(options.title, [summary, details].join("\n"), options.layout);
 }
 
@@ -1696,14 +1693,11 @@ export function workRoutes(
   }
 
   /** The summary facts of a task, from its stored fields and the one day. */
-  function taskSummaryFacts(
-    task: Task,
-    today: string,
-    project: Project | undefined,
-  ): readonly SummaryFact[] {
+  function taskSummaryFacts(task: Task, today: string): readonly SummaryFact[] {
     // The title is the shell's single h1, never a summary fact: the record's
-    // name and its linked ancestry are stated by the shell and the Location
-    // breadcrumb, so a summary never repeats them.
+    // name is stated by the shell and its linked ancestry, including an
+    // assigned project, by the Location breadcrumb. The one Project fact is the
+    // absence Location cannot state.
     const facts: SummaryFact[] = [
       { label: "Status", value: statusBadge(task.status) },
       { label: "Priority", value: escapeHtml(enumLabel(task.priority)) },
@@ -1715,14 +1709,10 @@ export function workRoutes(
             ? showValue("")
             : `<time datetime="${escapeHtml(task.dueDate)}">${escapeHtml(readableDate(task.dueDate))}</time>`,
       },
-      {
-        label: "Project",
-        value:
-          project === undefined
-            ? escapeHtml("No project")
-            : uiLink(`/projects/${encodeURIComponent(project.id)}`, project.name),
-      },
     ];
+    if (task.projectId === undefined) {
+      facts.push({ label: "Project", value: escapeHtml("No project") });
+    }
     if (task.dueDate !== undefined && task.dueDate !== "") {
       const label = dueLabel(task.status, task.dueDate, today);
       if (label !== "") {
@@ -1739,16 +1729,12 @@ export function workRoutes(
     const snap = snapshot();
     const id = decodeId(idFromPath(request.path), "task");
     const task = findRecord(snap.tasks, id, "task");
-    const project =
-      task.projectId === undefined
-        ? undefined
-        : findRecord(snap.projects, task.projectId, "project");
     // One reference day for this page: the summary's attention marker and
     // every marker its sections carry are resolved from it.
     const day = today();
     return recordPage({
       title: task.title,
-      facts: taskSummaryFacts(task, day, project),
+      facts: taskSummaryFacts(task, day),
       editHref: `/tasks/${encodeURIComponent(task.id)}/edit`,
       editLabel: "Edit task",
       layout: layoutContextFor(request.path, snap),
@@ -1773,24 +1759,19 @@ export function workRoutes(
     const snap = snapshot();
     const id = decodeId(idFromPath(request.path), "item");
     const item = findRecord(snap.items, id, "item");
-    const project =
-      item.projectId === undefined
-        ? undefined
-        : findRecord(snap.projects, item.projectId, "project");
     return recordPage({
       title: item.title,
+      // The item's project is its linked ancestry, stated once by the shell's
+      // Location breadcrumb; the facts state only the absence, when there is no
+      // project to link.
       facts: [
         // Kind is stored vocabulary, not a workflow state: it is shown as
         // plain text, so a kind `waiting` never borrows a status's warning tone.
         { label: "Kind", value: escapeHtml(enumLabel(item.kind)) },
         { label: "State", value: statusBadge(item.state) },
-        {
-          label: "Project",
-          value:
-            project === undefined
-              ? escapeHtml("No project")
-              : uiLink(`/projects/${encodeURIComponent(project.id)}`, project.name),
-        },
+        ...(item.projectId === undefined
+          ? [{ label: "Project", value: escapeHtml("No project") }]
+          : []),
       ],
       editHref: `/items/${encodeURIComponent(item.id)}/edit`,
       editLabel: "Edit work item",

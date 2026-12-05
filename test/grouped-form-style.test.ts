@@ -1783,7 +1783,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
     };
     for (const [document, label, href] of [
       [pages.clientDetail, "Board", "/clients/"],
-      [pages.taskDetail, "Project", "/projects/"],
+      [pages.meetingDetail, "Project", "/projects/"],
     ] as const) {
       const field = summaryField(document, label);
       if (!field.includes("<a ")) continue;
@@ -1798,11 +1798,14 @@ describe("grouped-form-style: the served design resolves at both widths and them
     // breadcrumb, so no summary repeats them and no paragraph is left behind.
     const taskParent = /<section><h2>Identity<\/h2>([\s\S]*?)<\/section>/.exec(pages.taskDetail)?.[1] ?? "";
     assert.equal(taskParent, "", "a leaf record page has no Identity block");
-    // A task's linked parent ancestry is the shell's Location breadcrumb now,
-    // so the summary no longer repeats it as paragraphs; the client's Board
-    // fact and the task's Project fact stay the marked navigation values.
+    // A task's linked parent ancestry, including its project, is the shell's
+    // Location breadcrumb now, so the summary repeats no Project fact; the
+    // breadcrumb's own project link is the marked navigation value.
+    const taskLocation = /<nav class="breadcrumb" aria-label="Location"><ol>([\s\S]*?)<\/ol>/.exec(pages.taskDetail)?.[1] ?? "";
+    assert.match(taskLocation, /<a href="\/projects\/[^"]+" class="ui-link">/, "the task's Location project link is marked");
+    assert.equal(/<dt>Project<\/dt>/.test(pages.taskDetail), false, "a placed task carries no Project fact");
     assert.match(summaryField(pages.clientDetail, "Board"), /class="[^"]*ui-link[^"]*"/, "the client board fact is marked");
-    assert.match(summaryField(pages.taskDetail, "Project"), /class="[^"]*ui-link[^"]*"/, "the task project fact is marked");
+    assert.equal(summaryField(pages.meetingDetail, "Project"), "No project", "an engagement-only meeting's Project fact states the missing project");
     // An anchor that stays prose stays classless: a row's ancestry link and a
     // paragraph sentence naming a record.
     const prose = /It is hidden through an archived ancestor: ([\s\S]*?)\./.exec(pages.archived)?.[1] ?? "";

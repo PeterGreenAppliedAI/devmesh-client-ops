@@ -941,6 +941,12 @@ export function meetingRoutes(store: Store): MeetingRoutes {
         value: `<time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time>`,
       },
     ];
+    // The meeting's parents, including its project, are the shell's Location
+    // breadcrumb; the summary adds only the one fact Location cannot state —
+    // that an engagement-only meeting is placed on no project at all.
+    if (meeting.projectId === undefined) {
+      facts.push({ label: "Project", value: escapeHtml("No project") });
+    }
     // A meeting has no archive flag of its own, so it is hidden only through
     // its ancestors: the shared Archived badge states that, and the notice
     // names the responsible ancestor with no direct archive or restore action.

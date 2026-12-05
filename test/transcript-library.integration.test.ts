@@ -111,30 +111,20 @@ function pageMeetingLabel(document: string): string {
 /**
  * The project a meeting page states in its summary's Project fact: the link's
  * href, or "" for the `No project` wording. A meeting's linked ancestry is the
- * shell's Location breadcrumb, so the Project placement fact is the one place
- * the page names its project.
+ * shell's Location breadcrumb, so the summary states only the absence: an
+ * assigned project is named once, by Location, and a meeting with no project
+ * reads `No project` in its facts.
  */
 function profileProject(meetingPage: string): string {
-  // A project is part of the meeting's linked ancestry, so it is read from the
-  // shell's Location breadcrumb, in its place in the chain.
   const nav = /<nav class="breadcrumb" aria-label="Location"><ol>([\s\S]*?)<\/ol>/.exec(meetingPage);
   assert.notEqual(nav, null, "a meeting page renders its Location breadcrumb");
   const projects = [...nav![1].matchAll(/<a href="([^"]*\/projects\/[^"]*)"[^>]*>/g)];
-  if (projects.length === 0) {
-    assert.ok(!nav![1].includes("/projects/"), "no project link when the meeting has none");
-    return "";
-  }
-  return unescapeHtml(projects[0][1]);
-}
-
-/** The project link a meeting page states, when it states one. */
-function unusedProfileProject(meetingPage: string): string {
-  const match = /<dt>Project<\/dt><dd>([\s\S]*?)<\/dd>/.exec(meetingPage);
-  assert.notEqual(match, null, "the summary shows the Project fact");
-  const value = match![1];
-  const link = /^<a href="([^"]+)"[^>]*>/.exec(value);
-  if (link !== null) return unescapeHtml(link[1]);
-  assert.equal(value, "No project", "the Project fact shows a project link or the no-project wording");
+  if (projects.length > 0) return unescapeHtml(projects[0][1]);
+  assert.ok(!nav![1].includes("/projects/"), "no project link when the meeting has none");
+  // No project link in Location, so the facts state the missing project once.
+  const fact = /<dt>Project<\/dt><dd>([\s\S]*?)<\/dd>/.exec(meetingPage);
+  assert.notEqual(fact, null, "the summary shows the Project fact for a meeting with no project");
+  assert.equal(fact![1], "No project", "the Project fact reads the no-project wording");
   return "";
 }
 
