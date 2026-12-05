@@ -879,13 +879,13 @@ describe("leaf record pages: scoped history rows", () => {
       assert.ok(itemSection.indexOf("Add work item") < itemSection.indexOf("No work items recorded yet."), "Add work item precedes the missing-content sentence");
       // The meeting history leads with its own Add meeting when it can create
       // one, and keeps the scoped import destination beside it.
-      const meetingSection = sectionOf(project.body, "Meeting history");
+      const meetingSection = sectionOf(project.body, "Meetings");
       assert.equal(anchorsOf(meetingSection).filter((a) => a.label === "Add meeting").length, 1);
       assert.equal(anchorsOf(meetingSection).filter((a) => a.label === "Import transcript").length, 1);
       assert.equal(anchorLabelled(meetingSection, "Add meeting").href, `/projects/${seeded.projectId}/meetings/new`);
       // With a meeting in scope, Add meeting sits above its row.
       const withMeeting = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
-      const history = sectionOf(withMeeting.body, "Meeting history");
+      const history = sectionOf(withMeeting.body, "Meetings");
       assert.ok(history.indexOf("Add meeting") < history.indexOf('<li class="row">'), "Add meeting sits above the rows");
     } finally {
       await server.close();
@@ -907,7 +907,7 @@ describe("leaf record pages: scoped history rows", () => {
       assert.equal(page.status, 200);
       assert.equal(sectionText(page.body, "Tasks"), "Add task\nNo tasks recorded yet.");
       assert.equal(sectionText(page.body, "Work items"), "Add work item\nNo work items recorded yet.");
-      assert.equal(sectionText(page.body, "Meeting history"), "Add meeting\nImport transcript\nNo meetings recorded yet.");
+      assert.equal(sectionText(page.body, "Meetings"), "Add meeting\nImport transcript\nNo meetings recorded yet.");
       assert.ok(!page.body.includes("None yet."), "an empty work list never says None yet.");
       assert.equal(anchorsOf(sectionOf(page.body, "Tasks")).filter((a) => a.label === "Add task").length, 1);
     } finally {

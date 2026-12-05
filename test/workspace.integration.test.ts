@@ -151,11 +151,32 @@ function mainContentOf(body: string): string {
  * section's closing tag. Anchoring on the heading tag keeps a section from
  * being confused with a link to the same title elsewhere on the page.
  */
-function sectionOf(body: string, title: string): string {
-  const start = body.indexOf(`<h2>${escapeHtml(title)}</h2>`);
-  if (start < 0) return "";
-  const end = body.indexOf("</section>", start);
-  return body.slice(start, end < 0 ? undefined : end);
+/**
+ * The markup of one section, from its heading up to its own next sibling
+ * section or the close of the section that encloses it. Nested groups inside
+ * the section are included, so a section that holds its own groups returns
+ * their markup too.
+ */
+function sectionOf(document: string, title: string): string {
+  const body = document;
+  const heading = `<h2>${escapeHtml(title)}</h2>`;
+  const start = body.indexOf(heading);
+  assert.ok(start >= 0, `the page renders a ${title} section`);
+  const before = body.slice(0, start);
+  const depth = (before.match(/<section\b/g) ?? []).length - (before.match(/<\/section>/g) ?? []).length;
+  const rest = body.slice(start);
+  const tokens = /<section\b|<\/section>/g;
+  let level = depth;
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(rest)) !== null) {
+    if (match[0] === "<section") {
+      if (level === depth) return rest.slice(0, match.index);
+      level += 1;
+    } else if (--level === depth - 1) {
+      return rest.slice(0, match.index);
+    }
+  }
+  return rest;
 }
 
 /**
@@ -717,7 +738,7 @@ describe("workspace integration: linked overview and restart", () => {
 
       // The client-wide meeting history: every meeting of this client once,
       // ordered by date descending with a stable tie order.
-      const clientHistory = sectionOf(overview.body, "Meeting history");
+      const clientHistory = sectionOf(overview.body, "Meetings");
       for (const meeting of [alphaEngagementMeeting, alphaProjectMeeting, betaMeeting, alphaTieOld, alphaTieNew]) {
         assert.match(clientHistory, new RegExp(`href="/meetings/${meeting}"`));
         const occurrences = clientHistory.split(`href="/meetings/${meeting}"`).length - 1;
@@ -760,7 +781,7 @@ describe("workspace integration: linked overview and restart", () => {
       // -- The engagement history: direct and project meetings once each. ----
       const alphaPage = await send(base, { path: `/engagements/${alpha}` });
       assert.equal(alphaPage.status, 200);
-      const alphaHistory = sectionOf(alphaPage.body, "Meeting history");
+      const alphaHistory = sectionOf(alphaPage.body, "Meetings");
       for (const meeting of [alphaEngagementMeeting, alphaProjectMeeting, alphaTieOld, alphaTieNew]) {
         const occurrences = alphaHistory.split(`href="/meetings/${meeting}"`).length - 1;
         assert.equal(occurrences, 1, meeting);
@@ -771,7 +792,7 @@ describe("workspace integration: linked overview and restart", () => {
 
       // -- The project history: only its meetings. ---------------------------
       const alphaProjectPage = await send(base, { path: `/projects/${alphaProject}` });
-      const alphaProjectHistory = sectionOf(alphaProjectPage.body, "Meeting history");
+      const alphaProjectHistory = sectionOf(alphaProjectPage.body, "Meetings");
       assert.match(alphaProjectHistory, new RegExp(`href="/meetings/${alphaProjectMeeting}"`));
       for (const meeting of [alphaEngagementMeeting, betaMeeting, alphaTieOld, alphaTieNew]) {
         assert.ok(!alphaProjectHistory.includes(`href="/meetings/${meeting}"`), meeting);
@@ -779,14 +800,14 @@ describe("workspace integration: linked overview and restart", () => {
 
       // -- The sibling engagement and project views stay scoped. -------------
       const betaPage = await send(base, { path: `/engagements/${beta}` });
-      const betaHistory = sectionOf(betaPage.body, "Meeting history");
+      const betaHistory = sectionOf(betaPage.body, "Meetings");
       assert.match(betaHistory, new RegExp(`href="/meetings/${betaMeeting}"`));
       for (const meeting of [alphaEngagementMeeting, alphaProjectMeeting, alphaTieOld, alphaTieNew]) {
         assert.ok(!betaHistory.includes(`href="/meetings/${meeting}"`), meeting);
       }
       assert.ok(!betaPage.body.includes("Alpha kickoff"));
       const betaProjectPage = await send(base, { path: `/projects/${betaProject}` });
-      assert.match(sectionOf(betaProjectPage.body, "Meeting history"), /No meetings recorded yet\./);
+      assert.match(sectionOf(betaProjectPage.body, "Meetings"), /No meetings recorded yet\./);
 
       // Closed and completed work stays reachable through its record lists.
       const alphaRecord = await send(base, { path: `/engagements/${alpha}` });
@@ -957,7 +978,7 @@ describe("workspace integration: linked overview and restart", () => {
       assert.match(sectionOf(emptyOverview.body, "Next steps"), /No open follow-ups\./);
       assert.match(sectionOf(emptyOverview.body, "Next steps"), /No open commitments\./);
       assert.match(sectionOf(emptyOverview.body, "Next steps"), /No open waiting items\./);
-      assert.match(sectionOf(emptyOverview.body, "Meeting history"), /No meetings recorded yet\./);
+      assert.match(sectionOf(emptyOverview.body, "Meetings"), /No meetings recorded yet\./);
       assert.ok(!emptyOverview.body.includes("/engagements//"));
       // That client is not part of the first client's overview main content.
       assert.ok(!mainContentOf(overview.body).includes("Empty client"));
@@ -995,14 +1016,14 @@ describe("workspace integration: linked overview and restart", () => {
       // stays reachable after the restart.
       const engagementPage = await send(app.url, { path: `/engagements/${ids.engagements[0]}` });
       assert.ok(
-        sectionOf(engagementPage.body, "Meeting history").includes(
+        sectionOf(engagementPage.body, "Meetings").includes(
           `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${ids.meetings[0]}" class="ui-link">Alpha kickoff (edited)</a>`,
         ),
       );
       assert.match(engagementPage.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
       assert.match(engagementPage.body, new RegExp(`href="/items/${ids.items[2]}"`));
       assert.match(engagementPage.body, new RegExp(`href="/items/${ids.items[6]}"`));
-      assert.ok(sectionOf(engagementPage.body, "Meeting history").includes(escapeHtml(ids.probeTitle)));
+      assert.ok(sectionOf(engagementPage.body, "Meetings").includes(escapeHtml(ids.probeTitle)));
       const probeDetail = await send(app.url, { path: `/meetings/${ids.probe}` });
       assert.equal(probeDetail.status, 200);
       assert.ok(probeDetail.body.includes(escapeHtml(ids.probeTitle)));
@@ -1039,7 +1060,7 @@ describe("workspace integration: linked overview and restart", () => {
         [...currentTasks(overview.body).matchAll(/href="\/tasks\/([^"/]+)"/g)].map((match) => match[1]),
         [ids.tasks[0], ids.tasks[1]],
       );
-      const clientHistory = sectionOf(overview.body, "Meeting history");
+      const clientHistory = sectionOf(overview.body, "Meetings");
       assert.equal(clientHistory.split(`href="/meetings/${ids.meetings[1]}"`).length - 1, 1);
       // The probe meeting created and edited by the positive control survived
       // the restart, with its edited title, in the client-wide history and on

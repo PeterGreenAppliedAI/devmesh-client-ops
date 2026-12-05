@@ -625,7 +625,7 @@ describe("transcript library over loopback HTTP", () => {
       const alphaHref = `/engagements/${encodeURIComponent(alphaEngagementId)}`;
       const alphaPage = await get(base, alphaHref);
       assert.equal(alphaPage.status, 200);
-      const alphaHistory = sectionOf(alphaPage.body, "Meeting history");
+      const alphaHistory = sectionOf(alphaPage.body, "Meetings");
       const pasteAction = historyImportLink(alphaHistory);
       assert.match(pasteAction, /^\/engagements\/[^/]+\/transcripts\/import$/, "the history links the engagement import");
 
@@ -788,7 +788,7 @@ describe("transcript library over loopback HTTP", () => {
 
       // -- Import 7: the DOCX and 8: the PDF, through the project's action. --
       const projectPage = await get(base, projectHref);
-      const projectHistory = sectionOf(projectPage.body, "Meeting history");
+      const projectHistory = sectionOf(projectPage.body, "Meetings");
       const docxAction = historyImportLink(projectHistory);
       assert.match(docxAction, /^\/projects\/[^/]+\/transcripts\/import$/, "the project history links the project import");
       const docxForm = parseForm((await get(base, docxAction)).body);
@@ -896,7 +896,7 @@ describe("transcript library over loopback HTTP", () => {
       // so a refusal that changed the list is visible; and the source rows of
       // every meeting in the engagement, so a refusal that appended a source to
       // any meeting (not only the one it was aimed past) is visible.
-      const entriesBeforeRefusals = historyEntries(sectionOf((await get(base, alphaHref)).body, "Meeting history"));
+      const entriesBeforeRefusals = historyEntries(sectionOf((await get(base, alphaHref)).body, "Meetings"));
       const meetingsBeforeRefusals = [...entriesBeforeRefusals.values()];
       const meetingRowsBefore = new Map<string, ReturnType<typeof sourceRows>>();
       for (const meeting of meetingsBeforeRefusals) {
@@ -947,7 +947,7 @@ describe("transcript library over loopback HTTP", () => {
         // A refusal adds no meeting to the engagement history (same labels and
         // same destinations), and adds no source to any of its meetings.
         expectHistory(
-          sectionOf((await get(base, alphaHref)).body, "Meeting history"),
+          sectionOf((await get(base, alphaHref)).body, "Meetings"),
           [...entriesBeforeRefusals.entries()],
           `${refusal.name} left the engagement's meetings as they were`,
         );
@@ -978,7 +978,7 @@ describe("transcript library over loopback HTTP", () => {
       const clientPath = `/clients/${encodeURIComponent(clientId)}`;
       const clientPage = await get(base, clientPath);
       assert.equal(clientPage.status, 200, "the client page is rendered");
-      const clientHistory = sectionOf(clientPage.body, "Meeting history");
+      const clientHistory = sectionOf(clientPage.body, "Meetings");
       assert.notEqual(clientHistory, "", "the client page renders its meeting history section");
       assert.equal(historyImportLink(clientHistory), "", "the client history offers no single import action");
       // The histories render newest first, so the expected sequence is by date.
@@ -1018,17 +1018,17 @@ describe("transcript library over loopback HTTP", () => {
       // rendered history section that lists none of these meetings.
       const foreignPage = await get(base, `/engagements/${encodeURIComponent(foreignEngagementId)}`);
       assert.equal(foreignPage.status, 200, "the other client's engagement is readable");
-      const foreignEngagementSection = sectionOf(foreignPage.body, "Meeting history");
+      const foreignEngagementSection = sectionOf(foreignPage.body, "Meetings");
       assert.notEqual(foreignEngagementSection, "", "the other client's engagement renders its history section");
       expectHistory(foreignEngagementSection, [], "the other client's engagement holds no meeting");
       const foreignClientPage = await get(base, `/clients/${encodeURIComponent(anotherClientId)}`);
       assert.equal(foreignClientPage.status, 200, "the other client's page is readable");
-      const foreignClientSection = sectionOf(foreignClientPage.body, "Meeting history");
+      const foreignClientSection = sectionOf(foreignClientPage.body, "Meetings");
       assert.notEqual(foreignClientSection, "", "the other client's page renders its history section");
       expectHistory(foreignClientSection, [], "the other client's history is empty");
 
       // -- The engagement history, including project meetings once. ----------
-      const alphaHistoryNow = sectionOf((await get(base, alphaHref)).body, "Meeting history");
+      const alphaHistoryNow = sectionOf((await get(base, alphaHref)).body, "Meetings");
       assert.notEqual(alphaHistoryNow, "", "the engagement page renders its history section");
       expectHistory(
         alphaHistoryNow,
@@ -1061,7 +1061,7 @@ describe("transcript library over loopback HTTP", () => {
       // -- The project history, only its assigned meetings. ------------------
       const projectHistoryPage = await get(base, projectHref);
       assert.equal(projectHistoryPage.status, 200, "the project page is readable");
-      const projectHistorySection = sectionOf(projectHistoryPage.body, "Meeting history");
+      const projectHistorySection = sectionOf(projectHistoryPage.body, "Meetings");
       assert.notEqual(projectHistorySection, "", "the project page renders its history section");
       expectHistory(
         projectHistorySection,
@@ -1085,7 +1085,7 @@ describe("transcript library over loopback HTTP", () => {
       }
       const siblingHistorySection = sectionOf(
         (await get(base, `/projects/${encodeURIComponent(siblingProjectId)}`)).body,
-        "Meeting history",
+        "Meetings",
       );
       assert.notEqual(siblingHistorySection, "", "the sibling project renders its history section");
       expectHistory(siblingHistorySection, [[siblingLabel, siblingMeetingPath]], "the sibling project lists only its own meeting");
@@ -1212,7 +1212,7 @@ describe("transcript library over loopback HTTP", () => {
       // histories are read as a 200 page carrying its rendered section.
       const archivedEngagementPage = await get(base, alphaHref);
       assert.equal(archivedEngagementPage.status, 200, "the engagement page is readable after archiving");
-      const archivedEngagementSection = sectionOf(archivedEngagementPage.body, "Meeting history");
+      const archivedEngagementSection = sectionOf(archivedEngagementPage.body, "Meetings");
       assert.notEqual(archivedEngagementSection, "", "the engagement page renders its history section after archiving");
       expectHistory(
         archivedEngagementSection,
@@ -1228,7 +1228,7 @@ describe("transcript library over loopback HTTP", () => {
       assert.equal(historyCardFor(archivedEngagementSection, pdfLabel, pdfMeeting), "", "the archived project's PDF meeting left the engagement history");
       const archivedClientPage = await get(base, clientPath);
       assert.equal(archivedClientPage.status, 200, "the client page is readable after archiving");
-      const archivedClientSection = sectionOf(archivedClientPage.body, "Meeting history");
+      const archivedClientSection = sectionOf(archivedClientPage.body, "Meetings");
       assert.notEqual(archivedClientSection, "", "the client page renders its history section after archiving");
       expectHistory(
         archivedClientSection,
@@ -1249,7 +1249,7 @@ describe("transcript library over loopback HTTP", () => {
       const archivedProjectPage = await get(base, projectHref);
       assert.equal(archivedProjectPage.status, 200, "the archived project page is readable");
       assert.match(archivedProjectPage.body, /This record is archived/);
-      const archivedProjectSection = sectionOf(archivedProjectPage.body, "Meeting history");
+      const archivedProjectSection = sectionOf(archivedProjectPage.body, "Meetings");
       assert.notEqual(archivedProjectSection, "", "the archived project page renders its meeting history section");
       expectHistory(archivedProjectSection, [], "the archived project lists no active meeting");
 
@@ -1290,7 +1290,7 @@ describe("transcript library over loopback HTTP", () => {
       // pages are rediscovered from the histories, not from the saved paths.
       const restartedAlpha = await get(restarted, alphaHref);
       assert.equal(restartedAlpha.status, 200);
-      const restartedAlphaHistorySection = sectionOf(restartedAlpha.body, "Meeting history");
+      const restartedAlphaHistorySection = sectionOf(restartedAlpha.body, "Meetings");
       assert.notEqual(restartedAlphaHistorySection, "", "the restarted engagement page renders its history section");
       expectHistory(
         restartedAlphaHistorySection,
@@ -1305,7 +1305,7 @@ describe("transcript library over loopback HTTP", () => {
       const restartedAlphaEntries = historyEntries(restartedAlphaHistorySection);
       const restartedClientPage = await get(restarted, clientPath);
       assert.equal(restartedClientPage.status, 200);
-      const restartedClientHistorySection = sectionOf(restartedClientPage.body, "Meeting history");
+      const restartedClientHistorySection = sectionOf(restartedClientPage.body, "Meetings");
       assert.notEqual(restartedClientHistorySection, "", "the restarted client page renders its history section");
       expectHistory(
         restartedClientHistorySection,
@@ -1325,7 +1325,7 @@ describe("transcript library over loopback HTTP", () => {
       const restartedProjectPage = await get(restarted, projectHref);
       assert.equal(restartedProjectPage.status, 200, "the archived project page is readable after the restart");
       assert.match(restartedProjectPage.body, /This record is archived/);
-      const restartedProjectSection = sectionOf(restartedProjectPage.body, "Meeting history");
+      const restartedProjectSection = sectionOf(restartedProjectPage.body, "Meetings");
       assert.notEqual(restartedProjectSection, "", "the archived project still renders its history section");
       expectHistory(restartedProjectSection, [], "the archived project still lists no active meeting after the restart");
       // The archived meetings are still directly readable after the restart.

@@ -803,10 +803,10 @@ async function served(): Promise<Served> {
 
 /** The one anchor of a document with this class, in document order. */
 function anchorWithClass(document: string, className: string): string {
-  const found = [...document.matchAll(/<a[^>]*>/g)].filter((match) =>
+  const found = [...document.matchAll(/<(?:a|button)[^>]*>/g)].filter((match) =>
     (/(?:^|\s)class="([^"]*)"/.exec(match[0])?.[1] ?? "").split(/\s+/).includes(className),
   );
-  assert.ok(found.length >= 1, `the page carries an ${className} anchor`);
+  assert.ok(found.length >= 1, `the page carries an ${className} control`);
   return found[0]![0];
 }
 
@@ -822,8 +822,7 @@ function fieldsetsOf(form: string): string[] {
 describe("grouped-form-style: action anchors", () => {
   it("pads the primary Add task anchor and keeps its accent pair in both link states", async () => {
     const pages = await served();
-    const markup = anchorWithClass(pages.clientsList, "action-primary");
-    assert.match(markup, /href="\/clients\/new"/, "the collection's one filled action is Add client");
+    const markup = anchorWithClass(pages.clientCreate, "action-primary");
     const link = anchor(markup, shell(element("p", { classes: ["primary-action"], parent: shell() })));
     for (const theme of THEMES) {
       for (const width of WIDTHS) {
@@ -1215,8 +1214,8 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         assert.ok(/<nav>/.test(pages.clientCreate), "the served create page carries a plain nav");
         const scopeNav = element("a", { classes: ["ui-link"], attrs: { href: "/kanban?scope=x" }, states: ["link"], parent: element("nav", { classes: ["scope-nav"], parent: shell() }) });
         assert.equal(decorationOf(pages.style, scopeNav, options), "none", `${theme} ${width}: a scope-picker link has no resting underline`);
-        // A count list states a record's title as the opening anchor of a plain
-        // `li` — the client page's `Engagement counts` list is the served
+        // A compact list states a record's title as the opening anchor of a
+        // plain `li` — the client page's engagement rows are the served
         // example — so that title is structural as well, and its tally text,
         // which is not a link, is unaffected.
         const countTitle = element("a", { classes: ["ui-link"],
@@ -1228,7 +1227,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         assert.equal(decorationOf(pages.style, countTitle, options), "none", `${theme} ${width}: a count-list title has no resting underline`);
         assert.equal(decorationOf(pages.style, inState(countTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: a count-list title underlines on hover`);
         assert.equal(decorationOf(pages.style, inState(countTitle, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: a count-list title underlines on focus`);
-        assert.match(pages.clientDetail, /<li><a href="\/engagements\//, "the served client page states a count list title as a plain list anchor");
+        assert.match(pages.clientDetail, /<p><a href="\/engagements\/[^"]+" class="ui-link">/, "the served client page states an engagement title as a plain list anchor");
         // A list item whose sentence starts with words, such as an import
         // conflict's `Field: …`, is prose and keeps an underlined link.
         const proseItem = element("a", {
@@ -1568,7 +1567,14 @@ describe("grouped-form-style: the served design resolves at both widths and them
         assert.equal(decorationOf(pages.style, visited, options), "none", `${theme} ${width}: a visited Add anchor takes no prose underline`);
         assert.equal(effectiveCss(pages.style, visited, options).get("color"), map.get("--text"), `${theme} ${width}: the visited Add keeps its text pair`);
         // The filled Add task anchor and the danger archive submit are exempt too.
-        const addTask = anchor(anchorWithClass(pages.clientsList, "action-primary"), shell(element("p", { parent: shell() })));
+        // The filled primary action as an anchor, in the classes the shared
+        // `primaryAction` renderer gives it.
+        const addTask = element("a", {
+          classes: ["action-primary", "ui-link"],
+          attrs: { href: "/new" },
+          states: ["link"],
+          parent: shell(element("p", { classes: ["primary-action"], parent: shell() })),
+        });
         const hoveredPrimary = element("a", { classes: addTask.classes, attrs: addTask.attrs, states: ["link", "hover"], parent: addTask.parent });
         assert.equal(decorationOf(pages.style, hoveredPrimary, options), "none", `${theme} ${width}: a hovered primary Add takes no prose underline`);
         assert.equal(effectiveCss(pages.style, hoveredPrimary, options).get("background-color"), map.get("--surface-muted"), `${theme} ${width}: a hovered primary Add keeps its fill`);

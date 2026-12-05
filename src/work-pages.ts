@@ -343,6 +343,18 @@ export interface RecordPageOptions {
   readonly editLabel: string;
   readonly sections: readonly PageSection[];
   readonly layout?: LayoutContext;
+  /**
+   * An optional extra class on the detail grid, for a page family with its own
+   * composition: the hierarchy details name their grid so the sheet can place
+   * its management panel after the work and meetings.
+   */
+  readonly gridClass?: string;
+  /**
+   * When true, the final populated panel spans the whole detail area on the
+   * desktop grid, so a page whose last section is its Record management panel
+   * keeps it full-width below the two-column sections above it.
+   */
+  readonly spanLast?: boolean;
 }
 
 /**
@@ -383,10 +395,18 @@ export function recordPage(options: RecordPageOptions): Page {
       (section) =>
         `<section class="section"><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`,
     );
+  // A page whose last panel is its record management puts that panel on its own
+  // full-width row below the sections above it.
+  const spanning =
+    options.spanLast === true && panels.length > 1
+      ? panels.pop()!.replace('<section class="section">', '<section class="section grid-span-last">')
+      : "";
   const grid =
-    panels.length === 0
+    panels.length === 0 && spanning === ""
       ? ""
-      : `<div class="detail-grid${panels.length === 1 ? " detail-single" : ""}">${panels.join("\n")}</div>`;
+      : `<div class="detail-grid${panels.length === 1 && spanning === "" ? " detail-single" : ""}${
+          options.gridClass === undefined ? "" : escapeHtml(options.gridClass)
+        }">${[...panels, spanning].filter((panel) => panel !== "").join("\n")}</div>`;
   const details = [quiet, grid].filter((part) => part !== "").join("\n");
   return renderPage(options.title, [summary, details].join("\n"), options.layout);
 }

@@ -1239,7 +1239,7 @@ describe("meeting pages: histories", () => {
       assert.ok(!engagementPage.body.includes("Other client meeting"));
       // Dates are ordered descending with a stable tie order (by id descending)
       // within the rendered history list.
-      const historyStart = engagementPage.body.indexOf("Meeting history");
+      const historyStart = engagementPage.body.indexOf("<h2>Meetings</h2>");
       const historyEnd = engagementPage.body.indexOf("</section>", historyStart);
       const history = engagementPage.body.slice(historyStart, historyEnd);
       const allOrder = [inP2, inP, tieNew, tieOld, only].map((meeting) => history.indexOf(`href="/meetings/${meeting.id}"`));
@@ -1399,9 +1399,12 @@ describe("meeting pages: client overview", () => {
 
       const page = await send(server.origin, { path: `/clients/${h.client.id}` });
       assert.equal(page.status, 200);
-      const nextStepsAt = page.body.indexOf("Next steps");
-      assert.ok(nextStepsAt >= 0);
-      const nextSteps = page.body.slice(nextStepsAt, page.body.indexOf("</section>", nextStepsAt));
+      // The client's Work section holds its populated groups only: Current
+      // tasks, then the open next-step kinds and every decision, each its own
+      // nested heading. An empty group renders no heading at all.
+      const workAt = page.body.indexOf("<h2>Work</h2>");
+      assert.ok(workAt >= 0, "the page renders the Work section");
+      const nextSteps = page.body.slice(workAt, page.body.indexOf("<h2>Meetings</h2>", workAt));
       // Each kind is its own labelled group, with only that kind inside it.
       const group = (start: string, end: string): string => {
         const from = nextSteps.indexOf(start);
@@ -1425,8 +1428,9 @@ describe("meeting pages: client overview", () => {
       assert.ok(!page.body.includes("Other follow"));
       assert.ok(!page.body.includes(`href="/items/${other.id}"`));
       // Decisions include the open decision.
-      const decisionsAt = page.body.indexOf("Decisions");
-      const decisions = page.body.slice(decisionsAt, page.body.indexOf("</section>", decisionsAt));
+      const decisionsAt = nextSteps.indexOf("<h2>Decisions</h2>");
+      assert.ok(decisionsAt >= 0, "the Decisions group is rendered");
+      const decisions = nextSteps.slice(decisionsAt);
       assert.match(decisions, new RegExp(`href="/items/${openDecision.id}"`));
 
       // The overview offers no client-level creation shortcut: no guessed
@@ -1441,15 +1445,11 @@ describe("meeting pages: client overview", () => {
       const emptyPage = await send(server.origin, { path: `/clients/${empty.id}` });
       assert.equal(emptyPage.status, 200);
       assert.match(emptyPage.body, /No engagements yet\./);
-      assert.match(emptyPage.body, /No current tasks\./);
-      assert.match(emptyPage.body, /No decisions recorded yet\./);
+      assert.match(emptyPage.body, /No current work\./);
       // A client with no engagement is told to create one before it can add
       // work, and the client's own new-engagement form is the next step.
       assert.match(emptyPage.body, /Add an engagement before adding projects\./);
       assert.ok(!emptyPage.body.includes("/engagements//"));
-      assert.match(emptyPage.body, /No open follow-ups\./);
-      assert.match(emptyPage.body, /No open commitments\./);
-      assert.match(emptyPage.body, /No open waiting items\./);
       assert.match(emptyPage.body, /No meetings recorded yet\./);
       assert.ok(!emptyPage.body.includes("/engagements//"));
     } finally {
