@@ -19,6 +19,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { onlyCardOf, faceOf, optionsOf } from "./fixtures/board-card.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import {
@@ -204,19 +205,6 @@ function columnOf(body: string, heading: string): string {
   return body.slice(start < 0 ? at : start, end < 0 ? undefined : end);
 }
 
-/** The closed `Task options` disclosure of one card. */
-function optionsOf(card: string): string {
-  const at = card.indexOf('<details class="card-options">');
-  assert.ok(at >= 0, "the card offers one Task options disclosure");
-  const end = card.indexOf("</details>", at);
-  return card.slice(at, end < 0 ? undefined : end + "</details>".length);
-}
-
-/** One card's face: its title and facts, without the disclosed options. */
-function faceOf(card: string): string {
-  const at = card.indexOf('<details class="card-options">');
-  return at < 0 ? card : card.slice(0, at);
-}
 
 /** The task ids linked from inside one board column body. */
 function columnTaskIds(column: string): string[] {
@@ -362,13 +350,13 @@ describe("board pages over HTTP", () => {
       // the readable date with its attention badge, all escaped. Status is the
       // lane heading, so the face repeats none of it.
       const openColumn = columnOf(reply.body, "Open");
-      const face = faceOf(openColumn);
+      const face = faceOf(onlyCardOf(openColumn));
       assert.ok(face.includes(escapeHtml("Open <task>")));
       assert.ok(!face.includes("<task>"));
       assert.match(face, /<p class="card-facts"><span class="card-priority">High<\/span><span class="card-owner">Ada<\/span><span class="card-date"><time datetime="2026-06-30">Tue 30 Jun 2026<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/span><\/p>/);
       assert.doesNotMatch(face, /<dl|<dt>|<select|<form|badge-info/, "the closed face carries no table, status badge, select or form");
       // The ancestry and the form sit in the one closed Task options disclosure.
-      const options = optionsOf(openColumn);
+      const options = optionsOf(onlyCardOf(openColumn));
       assert.match(options, /<details class="card-options"><summary>Task options<\/summary>/);
       assert.match(options, new RegExp(`<dt>Client</dt><dd><a href="/clients/${h.client.id}" class="ui-link">Acme &lt;client&gt;</a></dd>`));
       assert.match(options, new RegExp(`<dt>Engagement</dt><dd><a href="/engagements/${h.engagement.id}" class="ui-link">Delivery</a></dd>`));
@@ -378,11 +366,11 @@ describe("board pages over HTTP", () => {
       assert.doesNotMatch(face, /Draft/);
       // The waiting task's closed face omits the owner entirely and its options
       // identify the owner as unset.
-      const waitingFace = faceOf(columnOf(reply.body, "Waiting"));
+      const waitingFace = faceOf(onlyCardOf(columnOf(reply.body, "Waiting")));
       assert.doesNotMatch(waitingFace, /card-owner/);
-      assert.match(optionsOf(columnOf(reply.body, "Waiting")), /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
+      assert.match(optionsOf(onlyCardOf(columnOf(reply.body, "Waiting"))), /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
       // The project task names its actual project inside its options.
-      assert.match(optionsOf(columnOf(reply.body, "Done")), new RegExp(`href="/projects/${h.project.id}" class="ui-link">Project &lt;one&gt;</a>`));
+      assert.match(optionsOf(onlyCardOf(columnOf(reply.body, "Done"))), new RegExp(`href="/projects/${h.project.id}" class="ui-link">Project &lt;one&gt;</a>`));
 
       // The move forms post to each task's own endpoint with the validated scope
       // and current identity as assertions, and one card discloses one form.
@@ -588,7 +576,7 @@ describe("board pages over HTTP", () => {
         status: "open",
       });
       const board = await send(server.origin, { path: "/kanban" });
-      const form = parseForm(optionsOf(columnOf(board.body, "Open")));
+      const form = parseForm(optionsOf(onlyCardOf(columnOf(board.body, "Open"))));
       // The rendered control is a native select on the card's own status.
       assert.equal(form.controls.get("status"), "open");
       // Submit it unchanged: a movement to the status the card already holds
@@ -636,7 +624,7 @@ describe("board pages over HTTP", () => {
         status: "open",
       });
       const board = await send(server.origin, { path: "/kanban" });
-      const form = parseForm(optionsOf(columnOf(board.body, "Open")));
+      const form = parseForm(optionsOf(onlyCardOf(columnOf(board.body, "Open"))));
       // The rendered form shows the card's own status; the movement submits a
       // different one through the status select a browser would submit.
       assert.equal(form.controls.get("status"), "open");
@@ -674,7 +662,7 @@ describe("board pages over HTTP", () => {
         title: "Project task",
       });
       const board = await send(server.origin, { path: `/projects/${h.project.id}/kanban` });
-      const form = parseForm(optionsOf(columnOf(board.body, "Open")));
+      const form = parseForm(optionsOf(onlyCardOf(columnOf(board.body, "Open"))));
       assert.equal(form.controls.get("scopeKind"), "project");
       assert.equal(form.controls.get("scopeId"), h.project.id);
       assert.equal(form.controls.get("status"), "open");
@@ -854,7 +842,7 @@ describe("board movement refusals", () => {
       });
       // The rendered card form carries assertions; dropping some or all keeps
       // them optional in the submission, as the interface says they are.
-      const rendered = parseForm(optionsOf(columnOf((await send(server.origin, { path: "/kanban" })).body, "Open")));
+      const rendered = parseForm(optionsOf(onlyCardOf(columnOf((await send(server.origin, { path: "/kanban" })).body, "Open"))));
       const submissions: Record<string, string>[] = [
         { status: "paused", scopeKind: "all", scopeId: "" },
         { status: "paused", scopeKind: "all", scopeId: "", id: task.id },

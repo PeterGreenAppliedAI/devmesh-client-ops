@@ -17,6 +17,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { cardsOf, faceOf, optionsOf } from "./fixtures/board-card.ts";
 import { parseForm, unescapeHtml } from "./fixtures/transcript-http.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
@@ -186,24 +187,6 @@ function columnOf(document: string, heading: string): string {
   return document.slice(start, end < 0 ? undefined : end);
 }
 
-/** One card's face: its title and facts, without the disclosed options. */
-function faceOf(card: string): string {
-  const at = card.indexOf('<details class="card-options">');
-  return at < 0 ? card : card.slice(0, at);
-}
-
-/** One card's closed `Task options` disclosure, holding its form. */
-function optionsOf(card: string): string {
-  const at = card.indexOf('<details class="card-options">');
-  assert.ok(at >= 0, "the card offers one Task options disclosure");
-  const end = card.indexOf("</details>", at);
-  return card.slice(at, end < 0 ? undefined : end + "</details>".length);
-}
-
-/** The `<li class="row board-card">` rows of one column, in document order. */
-function cardsOf(column: string): string[] {
-  return [...column.matchAll(/<li class="row board-card">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
-}
 
 /** The title element id each card carries and the form that names it. */
 function titleIdsOf(cards: readonly string[]): string[] {

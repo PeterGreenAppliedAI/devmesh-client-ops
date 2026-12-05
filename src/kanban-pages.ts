@@ -291,10 +291,15 @@ function card(
     owner,
     date,
   ].filter((fact) => fact !== "").join("");
+  // The face is its own element so a reader never has to infer where it ends
+  // from the position of the disclosure that follows it: the markup names both
+  // regions, and every board that renders a card renders them here.
   return [
     `<li class="row board-card">`,
+    `<div class="card-face">`,
     `<p class="card-title" id="${escapeHtml(titleId)}">${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,
     `<p class="card-facts">${facts}</p>`,
+    `</div>`,
     `<details class="card-options"><summary>${TASK_OPTIONS}</summary>`,
     `<dl class="card-options-fields">`,
     `<dt>Client</dt><dd>${clientLink}</dd>`,
@@ -480,21 +485,25 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
  * than one filled primary action.
  */
 export const BOARD_STYLE = [
-  ".board-toolbar{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-3);margin:var(--space-0) var(--space-0) var(--space-4)}",
+  ".board-toolbar{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-4);margin:var(--space-0) var(--space-0) var(--space-4)}",
   ".board-toolbar>*{min-width:0;max-width:100%;overflow-wrap:anywhere}",
-  ".board-toolbar p{margin:var(--space-0)}",
-  ".board-scope>summary{cursor:pointer;font-weight:var(--weight-semibold);padding:var(--space-2) var(--space-4);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);overflow-wrap:anywhere}",
+  ".board-toolbar p{margin:var(--space-0);display:flex;flex-wrap:wrap;align-items:center}",
+  ".board-scope>summary{cursor:pointer;font-weight:var(--weight-semibold);font-size:var(--size-sm);padding:var(--space-2) var(--space-3);min-height:24px;border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);overflow-wrap:anywhere}",
   ".board-scope[open]>summary{margin-bottom:var(--space-2)}",
   ".board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-4);align-items:start}",
   ".board-column{min-width:0;border:1px solid var(--divider);border-radius:var(--radius-control);padding:var(--space-3);background:var(--surface-muted);overflow-wrap:anywhere}",
   ".board-column h2{font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-1) var(--space-0) var(--space-1)}",
   ".board-card{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;margin:var(--space-2) var(--space-0);padding:var(--space-3);border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--surface);overflow-wrap:anywhere}",
   ".board-card p,.board-card dd,.board-card dt{max-width:none}",
+  ".board-card .card-face{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;overflow-wrap:anywhere}",
   ".board-card .card-title{font-weight:var(--weight-bold);margin:var(--space-0)}",
-  ".board-card .card-facts{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-2);margin:var(--space-0);font-size:var(--size-sm);color:var(--text)}",
+  ".board-card .card-facts{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);margin:var(--space-0);font-size:var(--size-sm);color:var(--text)}",
+  ".board-card .card-facts>*{color:var(--text)}",
   ".board-card .card-facts .card-priority{font-weight:var(--weight-semibold)}",
+  ".board-card .card-facts .card-date{color:var(--text);white-space:normal}",
+  ".board-card .card-facts .card-date time{color:var(--text)}",
   ".board-card .card-options{min-width:0;overflow-wrap:anywhere}",
-  ".board-card .card-options>summary{cursor:pointer;font-size:var(--size-sm);font-weight:var(--weight-semibold)}",
+  ".board-card .card-options>summary{cursor:pointer;font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--text);line-height:var(--line-height);padding:var(--space-1) var(--space-3);min-width:24px;min-height:24px;border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--surface-muted)}",
   ".board-card .card-options-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2);margin:var(--space-2) var(--space-0) var(--space-0)}",
   ".board-card .card-options-fields dt{font-weight:var(--weight-semibold);color:var(--muted)}",
   ".board-card .card-options-fields dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
