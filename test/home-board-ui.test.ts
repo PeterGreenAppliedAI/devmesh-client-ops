@@ -378,7 +378,20 @@ describe("home rows: the same task facts as one compact row", () => {
       assert.doesNotMatch(document, /<script\b/);
       assert.doesNotMatch(document, /\son[a-z]+="/);
 
-      for (const title of ["Overdue tasks", "High-priority tasks"]) {
+      // Each task is shown once, in the first attention group it qualifies for.
+      const reviewRows = rowsOf(sectionOf(document, "Overdue tasks")).filter((row) =>
+        row.includes(`href="/tasks/${seeded.reviewId}"`),
+      );
+      assert.equal(reviewRows.length, 1, "Review <A> appears exactly once in Overdue tasks");
+      assert.equal(document.split(`href="/tasks/${seeded.reviewId}"`).length - 1, 2, "once in attention and once in the journal");
+      // The dated review task appears in the high-priority group only if it
+      // were not already shown; it is not, so that group holds the other three.
+      assert.equal(
+        rowsOf(sectionOf(document, "High-priority tasks")).filter((row) => row.includes(`href="/tasks/${seeded.reviewId}"`)).length,
+        0,
+        "the review task is not repeated in High-priority tasks",
+      );
+      for (const title of ["Overdue tasks"]) {
         const rows = rowsOf(sectionOf(document, title)).filter((row) => row.includes(`href="/tasks/${seeded.reviewId}"`));
         assert.equal(rows.length, 1, `Review <A> appears exactly once in ${title}`);
         const row = rows[0];
@@ -420,11 +433,13 @@ describe("home rows: the same task facts as one compact row", () => {
     try {
       const seeded = await seedRows(server.store);
       const document = (await send(server.origin, { path: "/" })).body;
+      // The compact summary names the request-local day readably beside the
+      // Due counts, whose numbers come from the whole selection.
       assert.ok(
         document.includes(
-          'Attention across the workspace as of <time datetime="2028-03-01">Wed 1 Mar 2028</time>.',
+          '<p class="due-summary"><time datetime="2028-03-01">Wed 1 Mar 2028</time> \u00b7 <a href="/due" class="ui-link">',
         ),
-        "the introduction names the day readably",
+        "the summary names the day readably",
       );
       // The overdue range runs from the first selected overdue task through
       // yesterday; the due-soon range runs today through today + 7.
@@ -464,10 +479,15 @@ describe("home rows: the same task facts as one compact row", () => {
       assert.ok(laterRow !== undefined, "the March 9 task is listed as high priority");
       assert.ok(laterRow!.includes('<time datetime="2028-03-09">Thu 9 Mar 2028</time>'));
       assert.doesNotMatch(laterRow!, /data-tone="(danger|warning)"/, "a later task has no attention badge");
-      // The /due link counts the same rows the sections show.
+      // The /due link counts the whole selection, not the displayed rows: the
+      // overdue high-priority review task still counts once as overdue.
       assert.ok(
         document.includes('href="/due" class="ui-link">1 overdue \u00b7 2 due this week</a>'),
-        "the due summary counts the rows",
+        "the due summary counts the selection",
+      );
+      assert.ok(
+        document.includes('<p class="due-summary"><time datetime="2028-03-01">Wed 1 Mar 2028</time> \u00b7 <a href="/due" class="ui-link">1 overdue \u00b7 2 due this week</a></p>'),
+        "the summary pairs the day with the counts",
       );
       void seeded;
     } finally {
@@ -512,86 +532,61 @@ describe("home rows: the same task facts as one compact row", () => {
     }
   });
 
-  it("keeps the eleven headings in order, the row structure and the empty-state guidance", async () => {
+  it("keeps the populated groups in order, the row structure and the one attention sentence", async () => {
     const populated = await running({ now: fixedClock() });
     try {
       const seeded = await seedRows(populated.store);
       const document = (await send(populated.origin, { path: "/" })).body;
-      const expected = [
+      // Only the groups with a displayed row are drawn: each task appears once,
+      // in the first qualifying group, and empty groups are suppressed.
+      assert.deepEqual(headingsOf(document), [
         "Overdue tasks",
         "Tasks due soon",
-        "Open blockers",
-        "Open questions",
-        "Open commitments",
         "Open waiting items",
         "High-priority tasks",
-        "Waiting tasks",
         "Open follow-ups",
         "Recent activity",
         "Engagements in progress",
-      ];
-      assert.deepEqual(headingsOf(document), expected);
-      for (const title of ["Overdue tasks", "Tasks due soon", "High-priority tasks", "Open follow-ups", "Open waiting items", "Recent activity", "Engagements in progress"]) {
+      ]);
+      for (const title of ["Tasks due soon", "Open follow-ups", "Open waiting items", "Recent activity", "Engagements in progress"]) {
         assert.ok(sectionOf(document, title).includes('<ul class="rows">'), `${title} is one ul.rows`);
       }
       // Every populated row is a compact list row, never a card.
-      for (const row of rowsOf(sectionOf(document, "Overdue tasks"))) {
+      for (const row of rowsOf(sectionOf(document, "Tasks due soon"))) {
         assert.doesNotMatch(row, /class="card"/, "a Home row is a compact list row");
       }
-      assert.deepEqual(linkedIds(sectionOf(document, "Overdue tasks"), "tasks"), [seeded.reviewId]);
-      // High-priority rows keep the selector's order: due date, then id, undated last.
+      // The overdue review task leads, because it is the first group it qualifies for.
+      assert.deepEqual(linkedIds(sectionOf(document, "Tasks due soon"), "tasks"), [seeded.soonId, seeded.endOfWindowId]);
+      assert.deepEqual(linkedIds(sectionOf(document, "Open follow-ups"), "items"), [seeded.followUpId]);
+      assert.deepEqual(linkedIds(sectionOf(document, "Open waiting items"), "items"), [seeded.waitingItemId]);
+      // The high-priority group keeps the selector's order, without a repeat of
+      // the dated task that already leads its own overdue/due-soon row.
       assert.deepEqual(linkedIds(sectionOf(document, "High-priority tasks"), "tasks"), [
-        seeded.reviewId,
         seeded.laterId,
         seeded.projectlessId,
         seeded.undatedId,
       ]);
-      assert.deepEqual(linkedIds(sectionOf(document, "Open follow-ups"), "items"), [seeded.followUpId]);
-      assert.deepEqual(linkedIds(sectionOf(document, "Open waiting items"), "items"), [seeded.waitingItemId]);
       assert.deepEqual(
         linkedIds(sectionOf(document, "Engagements in progress"), "engagements"),
         [seeded.onHoldId, seeded.engagementId],
       );
-      // Empty attention sections keep their sentence and their browse link.
-      for (const title of ["Open blockers", "Open questions", "Open commitments", "Waiting tasks"]) {
-        const section = sectionOf(document, title);
-        assert.ok(section.includes("Nothing needs attention here."), title);
-        assert.ok(section.includes('href="/clients"'), title);
-        assert.ok(section.includes("Browse clients"), title);
-        assert.doesNotMatch(section, /<ul class="rows">/, `${title} is empty`);
-      }
+      // No empty group heading and no empty-state sentence is drawn at all.
+      assert.ok(!document.includes("Nothing needs attention here."));
+      assert.ok(!document.includes("Nothing needs attention."));
+      assert.ok(!document.includes("Browse clients"));
     } finally {
       await populated.close();
     }
-    // And an empty workspace keeps every heading, its sentence and its link.
+    // And an empty workspace draws one sentence and no group at all.
     const empty = await running({ now: fixedClock() });
     try {
       const document = (await send(empty.origin, { path: "/" })).body;
-      // An empty feed emits no Recent activity section at all.
-      assert.equal(headingsOf(document).length, 10);
-      assert.deepEqual(
-        headingsOf(document),
-        [
-          "Overdue tasks",
-          "Tasks due soon",
-          "Open blockers",
-          "Open questions",
-          "Open commitments",
-          "Open waiting items",
-          "High-priority tasks",
-          "Waiting tasks",
-          "Open follow-ups",
-          "Engagements in progress",
-        ],
-      );
+      assert.deepEqual(headingsOf(document), []);
+      assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence");
       assert.ok(!document.includes("No recorded activity yet."));
-      assert.ok(sectionOf(document, "Overdue tasks").includes("No tasks are overdue. Nothing needs attention here."));
-      assert.ok(
-        sectionOf(document, "Engagements in progress").includes(
-          "No unfinished engagements (planned, active or on hold).",
-        ),
-      );
-      assert.ok(document.includes(">0 overdue \u00b7 0 due this week</a>"));
+      assert.ok(document.includes('<h1>Home</h1>'));
+      assert.ok(document.includes('<time datetime="2028-03-01">Wed 1 Mar 2028</time>'));
+      assert.ok(document.includes('href="/due" class="ui-link">0 overdue \u00b7 0 due this week</a>'));
     } finally {
       await empty.close();
     }

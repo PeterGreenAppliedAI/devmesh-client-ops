@@ -756,9 +756,9 @@ describe("canonical origin and Host checks", () => {
       );
       // An open blocker is shown; the question on the archived client is not.
       assert.match(sectionOf("Open blockers"), new RegExp(`href="/items/${blocker.id}"`));
-      assert.ok(!sectionOf("Open questions").includes(`href="/items/${archivedItem.id}"`));
-      assert.ok(sectionOf("Open questions").includes("Nothing needs attention here."));
-      assert.match(sectionOf("Open questions"), /href="\/clients"/);
+      assert.ok(!home.body.includes(`href="/items/${archivedItem.id}"`));
+      assert.ok(!home.body.includes("Nothing needs attention here."));
+      assert.ok(!home.body.includes("Browse clients"));
       // Escaped, linked ancestry and the record's own link.
       assert.ok(!home.body.includes("<client>"));
       assert.ok(home.body.includes("Alpha &lt;client&gt;"));
@@ -806,13 +806,20 @@ describe("canonical origin and Host checks", () => {
         assert.ok(at >= 0, title);
         return home.body.slice(at, home.body.indexOf("</section>", at));
       };
-      // A high open task and a dated waiting task; both are shown, and the
-      // waiting task also qualifies for the due-soon range.
-      assert.match(sectionOf("High-priority tasks"), new RegExp(`href="/tasks/${high.id}"`));
-      assert.match(sectionOf("High-priority tasks"), / High <time datetime="2026-11-21">/);
-      assert.doesNotMatch(sectionOf("High-priority tasks"), /badge[^>]*>High</, "priority is plain text");
-      assert.match(sectionOf("Waiting tasks"), new RegExp(`href="/tasks/${waiting.id}"`));
+      // A high open task and a dated waiting task: each is shown once, in the
+      // first attention group it qualifies for, so both are in the overdue
+      // group rather than repeated under a high-priority or waiting heading.
+      assert.equal(sectionOf("Overdue tasks").split(`href="/tasks/${high.id}"`).length - 1, 1, "the high task leads");
+      assert.match(sectionOf("Overdue tasks"), / High <time datetime="2026-11-21">/);
+      assert.doesNotMatch(sectionOf("Overdue tasks"), /badge[^>]*>High</, "priority is plain text");
+      const attentionArea = home.body.slice(0, home.body.indexOf("<h2>Recent activity</h2>"));
+      assert.equal(attentionArea.split(`href="/tasks/${waiting.id}"`).length - 1, 1, "the waiting task is shown once");
+      // The waiting task is due inside the window, so it leads the due-soon
+      // group; the high task due yesterday leads the overdue group.
       assert.match(sectionOf("Tasks due soon"), new RegExp(`href="/tasks/${waiting.id}"`));
+      // Neither duplicate group is drawn just for those rows.
+      assert.equal(attentionArea.indexOf("<h2>High-priority tasks</h2>"), -1);
+      assert.equal(attentionArea.indexOf("<h2>Waiting tasks</h2>"), -1);
       // Open follow-ups have their own section.
       assert.match(sectionOf("Open follow-ups"), new RegExp(`href="/items/${followUp.id}"`));
       // The unfinished engagement links its engagement and its client.
@@ -820,11 +827,11 @@ describe("canonical origin and Host checks", () => {
       assert.match(sectionOf("Engagements in progress"), new RegExp(`client <a href="/clients/${client.id}"[^>]*>Acme</a>`));
       // The high task links its own record and its actual ancestry, including
       // the engagement's projects only when the record names one.
-      assert.match(sectionOf("High-priority tasks"), new RegExp(`client <a href="/clients/${client.id}"[^>]*>Acme</a>`));
-      assert.match(sectionOf("High-priority tasks"), new RegExp(`engagement <a href="/engagements/${engagement.id}"[^>]*>Delivery</a>`));
-      // The waiting task is ordered after nothing here; it links its record.
+      assert.match(sectionOf("Overdue tasks"), new RegExp(`client <a href="/clients/${client.id}"[^>]*>Acme</a>`));
+      assert.match(sectionOf("Overdue tasks"), new RegExp(`engagement <a href="/engagements/${engagement.id}"[^>]*>Delivery</a>`));
+      // The waiting task keeps its waiting badge inside its own display row.
       assert.match(
-        sectionOf("Waiting tasks"),
+        sectionOf("Tasks due soon"),
         /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/,
       );
       // Recent activity lists the current records, newest first, and the

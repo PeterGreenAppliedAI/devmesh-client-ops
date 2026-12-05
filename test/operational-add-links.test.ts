@@ -350,49 +350,61 @@ const ITEM_SECTIONS = [
   "Open follow-ups",
 ];
 
-describe("home: every attention list offers its own Add action", () => {
-  it("offers one Add task and one Add work item per section, empty and populated", async () => {
+/** The one Home creation area inside `main`, from its own wrapper to its close. */
+function actionsOfHome(document: string): string {
+  const main = mainOf(document);
+  const at = main.indexOf('<div class="home-actions">');
+  assert.ok(at >= 0, "Home carries its one compact creation area");
+  const end = main.indexOf("</div>", at);
+  return main.slice(at, end < 0 ? undefined : end);
+}
+
+describe("home: one compact creation area for the whole page", () => {
+  it("offers Add task and Add work item once each, empty and populated", async () => {
     const server = await running({ now: fixedClock() });
     try {
-      // An empty workspace first: every attention section is empty but still
-      // offers its action, and keeps its explanatory sentence and next step.
+      // An empty workspace first: no per-group Add action and no empty heading
+      // remains, and each creation destination is offered once for the page.
       const empty = await get(server.origin, "/");
       assert.equal(empty.status, 200);
-      for (const title of TASK_SECTIONS) {
-        assertOneAction(sectionOf(empty.body, title), "Add task", "/new/task");
+      const emptyActions = actionsOfHome(empty.body);
+      assertOneAction(emptyActions, "Add task", "/new/task");
+      assertOneAction(emptyActions, "Add work item", "/new/work-item");
+      for (const title of [...TASK_SECTIONS, ...ITEM_SECTIONS]) {
+        assert.equal(
+          mainOf(empty.body).includes(`<h2>${escapeHtml(title)}</h2>`),
+          false,
+          `${title} is suppressed rather than drawn empty`,
+        );
       }
-      for (const title of ITEM_SECTIONS) {
-        assertOneAction(sectionOf(empty.body, title), "Add work item", "/new/work-item");
-      }
-      assert.ok(
-        sectionOf(empty.body, "Overdue tasks").includes("No tasks are overdue. Nothing needs attention here."),
-      );
-      assert.ok(sectionOf(empty.body, "Open follow-ups").includes("No open follow-ups here. Nothing needs attention here."));
-      assert.ok(sectionOf(empty.body, "Open follow-ups").includes("Browse clients"));
+      assert.equal(empty.body.split("Nothing needs attention.").length - 1, 1, "one sentence");
+      assert.ok(!empty.body.includes("Browse clients"));
+      // No active client, so the creation area offers Add client and the
+      // existing prerequisite instead of an engagement disclosure.
+      assert.equal(emptyActions.split('href="/clients/new"').length - 1, 1, "one Add client start");
+      assert.ok(emptyActions.includes(escapeHtml(ADD_CLIENT_PREREQUISITE)));
+      assert.ok(!emptyActions.includes("Add engagement</summary>"));
 
-      // A populated workspace: the same actions, unchanged by the rows.
+      // A populated workspace: the same one action area, unchanged by the rows.
       const seeded = await seedWorkspace(server.store);
       const before = stored(server.store);
       const populated = await get(server.origin, "/");
       assert.equal(populated.status, 200);
-      for (const title of TASK_SECTIONS) {
-        assertOneAction(sectionOf(populated.body, title), "Add task", "/new/task");
-      }
-      for (const title of ITEM_SECTIONS) {
-        assertOneAction(sectionOf(populated.body, title), "Add work item", "/new/work-item");
-      }
+      const actions = actionsOfHome(populated.body);
+      assertOneAction(actions, "Add task", "/new/task");
+      assertOneAction(actions, "Add work item", "/new/work-item");
       assert.ok(populated.body.includes(`href="/tasks/${seeded.reviewTaskId}"`), "the review task is listed");
 
       // Recent activity is a journal, not a creatable list: no action at all.
       const activity = sectionOf(populated.body, "Recent activity");
       assert.equal(addActionsOf(activity).length, 0, "Recent activity offers no creation action");
       assert.ok(rowsOf(activity).length > 0, "the journal lists what happened");
-      assert.ok(!activity.includes("No recorded activity yet."));
 
-      // The main-content Due count link is still the summary's own link.
-      const summary = /<p class="due-summary"><a href="\/due" class="ui-link">([^<]+)<\/a><\/p>/.exec(populated.body);
+      // The main-content Due count link is still the summary's own link, now
+      // beside the request-local day in the one compact summary.
+      const summary = /<p class="due-summary"><time datetime="[^"]+">[^<]+<\/time> \u00b7 <a href="\/due" class="ui-link">([^<]+)<\/a><\/p>/.exec(populated.body);
       assert.notEqual(summary, null, "Home keeps its Due count link");
-      assert.match(summary![1], /^\d+ overdue · \d+ due this week$/);
+      assert.equal(summary![1].split("overdue").length, 2, "the summary counts overdue tasks");
 
       assert.equal(stored(server.store), before, "reading Home writes nothing");
     } finally {
@@ -420,26 +432,30 @@ describe("home: every attention list offers its own Add action", () => {
       const seeded = await seedWorkspace(server.store);
       const home = await get(server.origin, "/");
       assert.equal(home.status, 200);
-      const engagement = sectionOf(home.body, "Engagements in progress");
-      const actions = addActionsOf(engagement);
+      // The engagement starts sit behind one closed native disclosure in the
+      // page's single creation area, never repeated under a group heading.
+      const area = actionsOfHome(home.body);
+      assert.ok(area.includes('<details class="add-engagement"><summary>Add engagement</summary>'), "one closed disclosure");
+      assert.ok(!area.includes('<details class="add-engagement" open'), "it starts closed");
+      const actions = addActionsOf(area);
       assert.deepEqual(
-        actions.map((anchor) => anchor.label),
+        actions.map((anchor) => anchor.label).filter((label) => label.startsWith("Add engagement for")),
         ["Add engagement for Alpha review", "Add engagement for Beta review"],
         "one action per active client, in stored order",
       );
       assert.deepEqual(
-        actions.map((anchor) => anchor.href),
+        actions.map((anchor) => anchor.href).filter((href) => href.endsWith("/engagements/new")),
         [`/clients/${seeded.alphaId}/engagements/new`, `/clients/${seeded.betaId}/engagements/new`],
       );
       assert.ok(!home.body.includes('href="/engagements/new"'), "no GET write endpoint is offered");
-      assert.ok(rowsOf(engagement).length > 0, "the unfinished engagements are listed beside their actions");
+      assert.ok(rowsOf(sectionOf(home.body, "Engagements in progress")).length > 0, "the unfinished engagements are listed");
 
       // An archived client leaves only the active one.
       await server.store.setArchived("client", seeded.betaId, true);
       const narrowed = await get(server.origin, "/");
       assert.equal(narrowed.status, 200);
       assert.deepEqual(
-        addActionsOf(sectionOf(narrowed.body, "Engagements in progress")).map((anchor) => anchor.href),
+        addActionsOf(actionsOfHome(narrowed.body)).map((anchor) => anchor.href).filter((href) => href.endsWith("/engagements/new")),
         [`/clients/${seeded.alphaId}/engagements/new`],
       );
       assert.ok(!narrowed.body.includes(`/clients/${seeded.betaId}/engagements/new`));
@@ -453,21 +469,20 @@ describe("home: every attention list offers its own Add action", () => {
     try {
       const home = await get(server.origin, "/");
       assert.equal(home.status, 200);
-      const engagement = sectionOf(home.body, "Engagements in progress");
+      const area = actionsOfHome(home.body);
       assert.deepEqual(
-        addActionsOf(engagement).map((anchor) => [anchor.label, anchor.href]),
-        [["Add client", "/clients/new"]],
+        addActionsOf(area).map((anchor) => [anchor.label, anchor.href]),
+        [
+          ["Add task", "/new/task"],
+          ["Add work item", "/new/work-item"],
+          ["Add client", "/clients/new"],
+        ],
       );
-      // The link comes first and the prerequisite follows it, both after the
-      // heading and before the empty-state sentence.
-      const addClientAt = engagement.indexOf('<a href="/clients/new" class="action-secondary ui-link">');
-      const prerequisiteAt = engagement.indexOf(escapeHtml(ADD_CLIENT_PREREQUISITE));
-      const emptyAt = engagement.indexOf("<p>No unfinished engagements");
-      assert.ok(addClientAt >= 0 && prerequisiteAt >= 0 && emptyAt >= 0, "the list shows its link, prerequisite and empty sentence");
+      // The prerequisite follows the Add client link it depends on.
+      const addClientAt = area.indexOf('<a href="/clients/new" class="action-secondary ui-link">');
+      const prerequisiteAt = area.indexOf(escapeHtml(ADD_CLIENT_PREREQUISITE));
+      assert.ok(addClientAt >= 0 && prerequisiteAt >= 0, "both are rendered in the one action area");
       assert.ok(addClientAt < prerequisiteAt, "Add client comes before the prerequisite");
-      assert.ok(prerequisiteAt < emptyAt, "both sit before the empty-state sentence");
-      assert.ok(engagement.includes(escapeHtml(ADD_CLIENT_PREREQUISITE)), "the prerequisite names the client");
-      assert.ok(engagement.includes("No unfinished engagements (planned, active or on hold)."));
       assert.ok(!home.body.includes('href="/engagements/new"'));
     } finally {
       await server.close();
@@ -973,13 +988,19 @@ describe("every offered action is a native focusable anchor after its own headin
           assert.doesNotMatch(anchor.href, /^(javascript|#)/);
         }
       }
-      // Every Home action sits inside a paragraph of its own, after its heading.
-      for (const section of [...TASK_SECTIONS, ...ITEM_SECTIONS]) {
-        const scope = sectionOf(home.body, section);
-        for (const anchor of addActionsOf(scope)) {
-          assert.match(scope, new RegExp(`<p><a href="${escapeHtml(anchor.href)}" class="action-secondary ui-link"[^>]*>`));
-        }
+      // Every Home action sits inside a paragraph of its own, in the one compact
+      // creation area after the work, never repeated under a group heading.
+      const area = actionsOfHome(home.body);
+      for (const anchor of addActionsOf(area)) {
+        // A work start is its own paragraph; a client-scoped engagement start
+        // is one row inside the closed disclosure that groups them.
+        assert.match(
+          area,
+          new RegExp(`(?:<p>|<li class="row">)<a href="${escapeHtml(anchor.href)}" class="action-secondary ui-link"[^>]*>`),
+        );
       }
+      assert.equal(mainOf(home.body).split('href="/new/task"').length - 1, 1, "one Add task start");
+      assert.equal(mainOf(home.body).split('href="/new/work-item"').length - 1, 1, "one Add work item start");
     } finally {
       await server.close();
     }
@@ -1010,7 +1031,7 @@ describe("the outlined secondary action is declared once and reused", () => {
         /<a class="action-secondary"/,
         `${page} hand-assembles no outline markup of its own`,
       );
-      assert.match(source, /secondaryAction\(/, `${page} names its own destination and calls the renderer`);
+      assert.match(source, /secondary(?:Action|Link)\(/, `${page} names its own destination and calls the renderer`);
     }
   });
 

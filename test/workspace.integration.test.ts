@@ -848,7 +848,11 @@ describe("workspace integration: linked overview and restart", () => {
       assert.ok(!home.body.includes("<form"));
       assert.ok(!home.body.includes('<input'));
       assert.ok(!home.body.includes('<textarea'));
-      const homeHeadings = [
+      // Home draws only the attention groups with a displayed row, then the
+      // activity feed and the engagement overview, in the selector's order.
+      // The date-dependent groups follow the server's real calendar day, so the
+      // drawn set is checked for order against the selector rather than fixed.
+      const selectorOrder = [
         "Overdue tasks",
         "Tasks due soon",
         "Open blockers",
@@ -861,13 +865,30 @@ describe("workspace integration: linked overview and restart", () => {
         "Recent activity",
         "Engagements in progress",
       ];
-      let headingAt = -1;
-      for (const title of homeHeadings) {
-        const at = home.body.indexOf(`<h2>${title}</h2>`);
-        assert.ok(at >= 0, title);
-        assert.ok(at > headingAt, `${title} keeps its place`);
-        headingAt = at;
+      const mainStart = home.body.indexOf('<main id="main"');
+      const drawn = [...home.body.slice(mainStart).matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => match[1]);
+      assert.ok(drawn.length > 0, "the populated groups are drawn");
+      let orderAt = 0;
+      for (const title of drawn) {
+        const at = selectorOrder.indexOf(title, orderAt);
+        assert.ok(at >= 0, `${title} keeps the selector's place`);
+        orderAt = at;
       }
+      // The day-independent groups are always populated in this fixture.
+      for (const title of [
+        "Open blockers",
+        "Open questions",
+        "Open commitments",
+        "Open waiting items",
+        "Open follow-ups",
+        "Recent activity",
+        "Engagements in progress",
+      ]) {
+        assert.ok(drawn.includes(title), `${title} is drawn`);
+      }
+      // Empty groups are suppressed rather than drawn with a sentence.
+      assert.ok(!home.body.includes("Nothing needs attention here."));
+      assert.ok(!home.body.includes("Browse clients"));
       // The undated in-progress task and the completed task never enter the
       // date sections; the dated open task does appear in one of them.
       const taskSections = sectionOf(home.body, "Overdue tasks") + sectionOf(home.body, "Tasks due soon");
@@ -920,9 +941,11 @@ describe("workspace integration: linked overview and restart", () => {
       const homeActivity = sectionOf(home.body, "Recent activity");
       assert.match(homeActivity, new RegExp(`href="/engagements/${alpha}"`));
       assert.match(homeActivity, /<span class="action">(Created|Edited|Archived|Restored)<\/span>/);
-      // Empty sections explain and link to /clients; none is empty here, so
-      // the dashboard offers the client list from its own navigation instead.
-      assert.ok(home.body.includes('href="/clients"'));
+      // The page offers each workspace creation destination once, in its one
+      // compact action area rather than under any group heading.
+      for (const href of ["/new/task", "/new/work-item"]) {
+        assert.equal(mainContentOf(home.body).split(`href="${href}"`).length - 1, 1, href);
+      }
 
       // A client with no engagements shows meaningful empty states and offers
       // no creation shortcuts that would guess a parent.

@@ -294,12 +294,43 @@ export const UI_STYLE = [
   // from the work area by one divider, the phone Menu is absent, and the
   // content keeps 32 px inline padding. `New…` sits at the trailing edge.
   "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:14rem minmax(0,1fr);gap:var(--space-0) var(--space-0);padding:var(--space-0)}.masthead{padding:var(--space-3) var(--space-6)}.masthead .phone-menu{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:block;grid-area:sidebar;background:var(--surface);border-right:1px solid var(--divider);padding:var(--space-4)}.sidebar .primary-nav ul{margin-top:var(--space-0)}.content{padding:var(--space-0) var(--space-8);min-width:0}}",
+  // Home is the one page with two working panels. Below the desktop breakpoint
+  // the grid is a single shrinking track with 16 px gaps, so the summary, the
+  // attention groups, the activity feed and the engagement overview read in one
+  // column in that order. A sole populated panel fills the track it is given.
+  ".home-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}",
+  ".home-grid>*{min-width:0}",
+  ".home-panel{min-width:0;overflow-wrap:anywhere}",
+  // The compact creation area: the two work starts sit together as adjacent
+  // targets with a token gap, the engagement disclosure stays in normal flow
+  // below them, and the whole area wraps its own line on a narrow screen.
+  ".home-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);margin-top:var(--space-6);min-width:0}",
+  ".home-actions>p{margin:var(--space-0)}",
+  // The disclosure is one more item on the same wrapped line as the two work
+  // starts rather than a full-width bar, so the three add controls read alike.
+  ".home-actions .add-engagement{flex:0 1 auto;min-width:0;margin:var(--space-0)}",
+  // The engagement disclosure's summary is one more outlined secondary control
+  // beside the two work starts, so the three add controls read as the same kind
+  // of thing while the disclosure keeps its native marker and keyboard behaviour.
+  ".home-actions .add-engagement>summary{padding:var(--space-2) var(--space-4);min-width:24px;min-height:24px;margin-top:var(--space-0);cursor:pointer;font-weight:var(--weight-semibold);font-size:var(--size-base);line-height:var(--line-height);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);overflow-wrap:anywhere}",
+  // The disclosure's own list stays in normal flow below its summary inside the
+  // wrapped area, so an open disclosure pushes the page down rather than over it.
+  ".home-actions .add-engagement ul.rows{margin-top:var(--space-2);min-width:0}",
+  // A Home group holds its heading, its range and one ul.rows; nothing here
+  // draws a panel around a group, so the rows stay compact.
+  ".home-panel .group{min-width:0}",
+  ".home-empty{font-weight:var(--weight-semibold)}",
   // Top level, after the desktop block closes: a rule nested inside the
   // desktop query would never apply on a phone.
   // The dark theme re-points `--focus`, so the shared outline rule already
   // resolves the dark focus colour: there is no second, dark-only outline
   // declaration, and the scroller keeps its own edge in both themes.
   ".table-scroll:focus-visible{scroll-margin:var(--space-2)}",
+  // At 901 px both populated panels share the working width: the attention
+  // work takes the wider 2fr track and the secondary panel the narrower 1fr,
+  // with the larger 24 px token gap between them. A sole populated panel keeps
+  // a single track and fills the work area rather than sitting in half of it.
+  "@media (min-width:901px){.home-grid{grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:var(--space-6)}.home-grid.home-single{grid-template-columns:minmax(0,1fr)}}",
   // The phone h1 is 28 px in rem: a top-level query, sibling to the desktop
   // one above, so it narrows the shell's side gutters to 12 px and the title
   // to the phone size at 560 px and below.

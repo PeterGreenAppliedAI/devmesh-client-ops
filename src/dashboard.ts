@@ -23,7 +23,8 @@ import { activityAge } from "./activity-age.ts";
 import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
 import { selectRecentActivity, type ActivityEvent, type ActivityTargetKind } from "./activity.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
+import { escapeHtml, renderPage, secondaryAction, secondaryLink, type Page } from "./html.ts";
+import { layoutContextFor } from "./layout.ts";
 import type { Client, Snapshot, Task, WorkItem } from "./store.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { link, titleLink } from "./work-pages.ts";
@@ -594,21 +595,8 @@ function compareTasks(
   return 0;
 }
 
-/** The empty-state sentence for a section: nothing needs attention there. */
-function emptyMessage(section: DashboardSection): string {
-  switch (section.kind) {
-    case "overdue":
-      return "No tasks are overdue. Nothing needs attention here.";
-    case "due_soon":
-      return "No tasks are due in this range. Nothing needs attention here.";
-    case "recent_activity":
-      return "No recorded activity yet.";
-    case "engagement":
-      return "No unfinished engagements (planned, active or on hold).";
-    default:
-      return `No open ${section.title.replace(/^Open /, "").toLowerCase()} here. Nothing needs attention here.`;
-  }
-}
+/** The one sentence Home states when no attention group has a displayed row. */
+const NOTHING_NEEDS_ATTENTION = "Nothing needs attention.";
 
 /** The past-tense wording of each typed activity action. */
 const ACTION_LABELS: Readonly<Record<string, string>> = Object.freeze({
@@ -641,44 +629,44 @@ interface RenderContext {
 const ADD_CLIENT_PREREQUISITE = "Add a client before adding an engagement.";
 
 /**
- * The creation actions one section offers, placed after its heading and range
- * and before its first row or empty-state sentence. Task sections start the
- * workspace Add task flow, item sections the Add work item flow, and the
- * engagement section offers one client-scoped new-engagement form per active
- * client in stored order, or the client prerequisite and its Add client link.
- * Recent activity is a journal, not a list of creatable records, and offers
- * nothing.
+ * Home's one compact creation area: each workspace creation destination is
+ * offered exactly once for the whole page, never repeated under a heading. Add
+ * task and Add work item sit together as the two work starts and share one
+ * `nav`; the engagement starts are behind one closed native `Add engagement`
+ * disclosure built from the active clients in stored order, each link the
+ * client-scoped new-engagement GET with the id encoded and the label escaped.
+ * With no active client the area offers Add client instead, beside the existing
+ * prerequisite sentence.
  */
-function sectionActions(section: DashboardSection, context: RenderContext): string {
-  switch (section.kind) {
-    case "overdue":
-    case "due_soon":
-    case "high_priority":
-    case "waiting_tasks":
-      return secondaryAction(createStartHref("task"), "Add task", true);
-    case "blocker":
-    case "question":
-    case "commitment":
-    case "waiting":
-    case "follow_up":
-      return secondaryAction(createStartHref("work-item"), "Add work item", true);
-    case "engagement": {
-      if (context.activeClients.length === 0) {
-        return `${secondaryAction("/clients/new", "Add client", true)}\n<p>${escapeHtml(ADD_CLIENT_PREREQUISITE)}</p>`;
-      }
-      return context.activeClients
-        .map((client) =>
-          secondaryAction(
-            `/clients/${encodeURIComponent(client.id)}/engagements/new`,
-            `Add engagement for ${client.name}`,
-            true,
-          ),
-        )
-        .join("\n");
-    }
-    case "recent_activity":
-      return "";
+function homeActions(context: RenderContext): string {
+  const starts = [
+    secondaryAction(createStartHref("task"), "Add task", true),
+    secondaryAction(createStartHref("work-item"), "Add work item", true),
+  ].join("\n");
+  if (context.activeClients.length === 0) {
+    return [
+      `<div class="home-actions">`,
+      starts,
+      secondaryAction("/clients/new", "Add client", true),
+      `<p>${escapeHtml(ADD_CLIENT_PREREQUISITE)}</p>`,
+      `</div>`,
+    ].join("\n");
   }
+  const links = context.activeClients
+    .map((client) =>
+      `<li class="row">${secondaryLink(
+        `/clients/${encodeURIComponent(client.id)}/engagements/new`,
+        `Add engagement for ${client.name}`,
+        true,
+      )}</li>`,
+    )
+    .join("");
+  return [
+    `<div class="home-actions">`,
+    starts,
+    `<details class="add-engagement"><summary>Add engagement</summary><ul class="rows">${links}</ul></details>`,
+    `</div>`,
+  ].join("\n");
 }
 
 /** A stored calendar day as a semantic `time` element, both parts escaped. */
@@ -870,37 +858,66 @@ function renderActivityFeed(
 }
 
 /**
- * One section: its heading, its two range endpoints and its creation actions —
- * composed once, before the empty/populated branch so both states offer the
- * same action — then its compact rows or its empty sentence and next step.
+ * One attention group: its heading, its two range endpoints and its surviving
+ * compact rows. A group is rendered only when it holds at least one displayed
+ * row, so no empty heading and no empty-state sentence is drawn.
  */
-function renderSection(section: DashboardSection, context: RenderContext): string {
+function renderGroup(section: DashboardSection, rows: readonly DashboardRow[], context: RenderContext): string {
   const heading = `<h2>${escapeHtml(section.title)}</h2>`;
   const range = rangeMarkup(section, context);
-  const actions = sectionActions(section, context);
-  const lead = `${heading}${range}${actions === "" ? "" : `\n${actions}`}`;
-  // Recent activity is a journal with nothing to offer and nothing to say when
-  // it holds no event, so an empty feed emits no section at all rather than an
-  // empty-state sentence.
-  if (section.kind === "recent_activity") {
-    if (section.rows.length === 0) return "";
-    return renderActivityFeed(section, lead, context);
+  const rendered = rows.map((row) => renderRow(row, context)).join("");
+  return `<section class="group">${heading}${range}<ul class="rows">${rendered}</ul></section>`;
+}
+
+/**
+ * The attention area: every attention group in the selector's own order, each
+ * task shown once in the first group it qualifies for. A request-local set of
+ * displayed task ids keeps the first occurrence and drops later repeats, while
+ * items keep their own rows untouched. Groups with no surviving row are
+ * suppressed.
+ */
+function attentionGroups(sections: readonly DashboardSection[], context: RenderContext): string {
+  const shownTasks = new Set<string>();
+  const groups: string[] = [];
+  for (const section of sections) {
+    if (section.attention === false) continue;
+    const rows = section.rows.filter((row) => {
+      if (row.kind !== "task") return true;
+      if (shownTasks.has(row.id)) return false;
+      shownTasks.add(row.id);
+      return true;
+    });
+    if (rows.length === 0) continue;
+    groups.push(renderGroup(section, rows, context));
   }
-  if (section.rows.length === 0) {
-    const browse =
-      section.attention === false ? "" : `\n<p>${titleLink("/clients", "Browse clients")}</p>`;
-    return `<section>${lead}<p>${escapeHtml(emptyMessage(section))}</p>${browse}</section>`;
+  return groups.join("\n");
+}
+
+/**
+ * Home's secondary panel: the recent-activity feed first, then the engagement
+ * overview rows in the selector's own order. Neither list is an attention set,
+ * so an empty one is omitted rather than explained. A panel with neither list
+ * populated is omitted altogether.
+ */
+function secondaryPanel(sections: readonly DashboardSection[], context: RenderContext): string {
+  const activity = sections.find((section) => section.kind === "recent_activity");
+  const engagements = sections.find((section) => section.kind === "engagement");
+  const parts: string[] = [];
+  if (activity !== undefined && activity.rows.length > 0) {
+    parts.push(renderActivityFeed(activity, `<h2>${escapeHtml(activity.title)}</h2>`, context));
   }
-  const rows = section.rows.map((row) => renderRow(row, context)).join("");
-  return `<section>${lead}<ul class="rows">${rows}</ul></section>`;
+  if (engagements !== undefined && engagements.rows.length > 0) {
+    parts.push(renderGroup(engagements, engagements.rows, context));
+  }
+  return parts.join("\n");
 }
 
 /**
  * Render the dashboard as a page. The snapshot is read once; the reference day
  * is the given clock's local calendar day. The typed record lookups are built
  * from that same snapshot, so a row is rendered from its record's own fields.
- * The page is built through `renderPage` so the server wraps it in the shared
- * shell exactly as the other pages are, and every stored value is escaped.
+ * The page is built through `renderPage` with the shell's own Home context so
+ * the shared header supplies the `Home` h1, and every stored value is escaped.
  */
 export function renderDashboard(
   snapshot: Snapshot,
@@ -918,17 +935,29 @@ export function renderDashboard(
     // active clients, in stored order, filtered by the effective archive test.
     activeClients: snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client)),
   };
+  // The Due counts come from the whole selection, never from the rows Home
+  // actually displays, so a task shown once in its first group still counts in
+  // both sections it qualifies for.
   const countOf = (kind: DashboardSectionKind): number =>
     dashboard.sections.find((section) => section.kind === kind)?.rows.length ?? 0;
   const summary =
-    `<p class="due-summary">${titleLink(
+    `<p class="due-summary">${dayTime(dashboard.today)} \u00b7 ${titleLink(
       "/due",
       `${countOf("overdue")} overdue \u00b7 ${countOf("due_soon")} due this week`,
     )}</p>`;
+  const attention = attentionGroups(dashboard.sections, context);
+  const secondary = secondaryPanel(dashboard.sections, context);
+  const panels = [
+    attention === "" ? "" : `<div class="home-panel home-work">${attention}</div>`,
+    secondary === "" ? "" : `<div class="home-panel home-secondary">${secondary}</div>`,
+  ].filter((panel) => panel !== "");
   const body = [
-    `<p>Attention across the workspace as of ${dayTime(dashboard.today)}.</p>`,
     summary,
-    ...dashboard.sections.map((section) => renderSection(section, context)),
-  ].join("\n");
-  return renderPage("Client operations", body);
+    attention === "" ? `<p class="home-empty">${escapeHtml(NOTHING_NEEDS_ATTENTION)}</p>` : "",
+    `<div class="home-grid${panels.length === 1 ? " home-single" : ""}">${panels.join("\n")}</div>`,
+    homeActions(context),
+  ]
+    .filter((part) => part !== "")
+    .join("\n");
+  return renderPage("Home", body, layoutContextFor("/", snapshot));
 }
