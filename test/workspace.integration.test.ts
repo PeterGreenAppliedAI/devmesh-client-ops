@@ -982,7 +982,7 @@ describe("workspace integration: linked overview and restart", () => {
       // their clients.
       const homeEngagements = sectionOf(home.body, "Engagements in progress");
       assert.match(homeEngagements, new RegExp(`<a href="/engagements/${alpha}"[^>]*>`));
-      assert.match(homeEngagements, new RegExp(`client <a href="/clients/${ids.client}"[^>]*>`));
+      assert.match(homeEngagements, new RegExp(`<a href="/clients/${ids.client}"[^>]*>`));
       assert.match(homeEngagements, new RegExp(`<a href="/engagements/${ids.otherEngagement}"[^>]*>`));
       // Serving the pages recorded events, so the recent-activity section links
       // the current records it names.

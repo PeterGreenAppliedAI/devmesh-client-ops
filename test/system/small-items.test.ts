@@ -136,7 +136,7 @@ function homeActivityPortions(document: string): {
   const earlierPart = disclosureAt < 0 ? "" : section.slice(disclosureAt);
   const instantsOf = (part: string): string[] =>
     [...part.matchAll(/<time datetime="([^"]+)">/g)].map((match) => unescapeHtml(match[1]));
-  const summary = /<summary>([^<]+)<\/summary>/.exec(earlierPart);
+  const summary = /<summary>([^<]*)/.exec(earlierPart);
   assert.ok(!/<details[^>]*\sopen\b/.test(section), "the disclosure is closed in the served markup");
   return {
     initial: instantsOf(initialPart),

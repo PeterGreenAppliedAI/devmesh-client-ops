@@ -620,7 +620,6 @@ interface RenderContext {
   readonly now: Date;
   readonly tasks: ReadonlyMap<string, Task>;
   readonly items: ReadonlyMap<string, WorkItem>;
-  readonly engagements: ReadonlyMap<string, Snapshot["engagements"][number]>;
   readonly events: ReadonlyMap<string, ActivityEvent>;
   /** The active clients, in stored order, an engagement action can start from. */
   readonly activeClients: readonly Client[];
@@ -802,28 +801,29 @@ function renderItemRow(row: DashboardRow, item: WorkItem): string {
   ].join("");
 }
 
-/** One engagement row: its engagement link, its status badge and its client link. */
-function renderEngagementRow(
-  row: DashboardRow,
-  engagement: Snapshot["engagements"][number],
-): string {
-  const client = `client ${link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName)}`;
-  return [
-    `<li class="row">`,
-    `<span class="target">${titleLink(row.href, row.title)}</span>`,
-    ` ${statusBadge(engagement.status)}`,
-    ` <span class="ancestry">${client}</span>`,
-    `</li>`,
-  ].join("");
-}
+/**
+ * The decorative glyph each typed target kind earns in the activity feed: a
+ * fixed, authored icon per family, never a value read from an event, so the
+ * small tile identifies the kind of record while the linked title names it.
+ */
+const EVENT_ICONS: Readonly<Record<ActivityTargetKind, IconName>> = Object.freeze({
+  client: "clients",
+  engagement: "board",
+  project: "grid",
+  task: "tasks",
+  item: "items",
+  meeting: "meeting",
+});
 
 /**
- * One recent-activity row: one inline group holding the past-tense action and
- * the current target's record link, and one small metadata group holding the
+ * One recent-activity row: a decorative tile naming the target's kind, then the
+ * connected event body — the current target's record link, the target's
+ * ancestry links and one metadata line holding the past-tense action and the
  * stored instant as a machine-readable `time` element whose visible text is the
- * relative age against the request clock, and the target's ancestry links.
+ * relative age against the request clock.
  */
 function renderActivityRow(row: DashboardRow, event: ActivityEvent, context: RenderContext): string {
+  const kind = row.targetKind ?? "task";
   const target = titleLink(row.href, row.title);
   const client = link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName);
   const ancestry =
@@ -836,24 +836,32 @@ function renderActivityRow(row: DashboardRow, event: ActivityEvent, context: Ren
   const age = activityAge(at, context.now);
   return [
     `<li class="row">`,
-    `<span class="activity-inline">`,
-    `<span class="action">${escapeHtml(ACTION_LABELS[event.action] ?? event.action)}</span> `,
+    `<span class="event-icon ${kind}" aria-hidden="true">${icon(EVENT_ICONS[kind])}</span>`,
+    `<span class="activity-inline activity-body">`,
     `<span class="target">${target}</span>`,
-    `</span>`,
+    ancestry === "" ? "" : `<span class="ancestry">${ancestry}</span>`,
     `<small class="activity-meta">`,
+    `<span class="action">${escapeHtml(ACTION_LABELS[event.action] ?? event.action)}</span> \u00b7 `,
     `<time datetime="${escapeHtml(at)}">${escapeHtml(age)}</time>`,
-    ancestry === "" ? "" : ` <span class="ancestry">${ancestry}</span>`,
     `</small>`,
+    `</span>`,
     `</li>`,
   ].join("");
 }
+
+/**
+ * The row kinds the shared row renderer receives. An engagement row is never
+ * among them: the engagements panel renders each selected engagement with its
+ * own compact tile, so the renderer's switch is exhaustive over these three.
+ */
+type RenderedRow = DashboardRow & { readonly kind: "task" | "item" | "activity" };
 
 /**
  * One selected row as a compact list row. A record row renders from the typed
  * record the same snapshot holds; a row whose record is absent from the
  * snapshot is not rendered at all.
  */
-function renderRow(row: DashboardRow, context: RenderContext): string {
+function renderRow(row: RenderedRow, context: RenderContext): string {
   switch (row.kind) {
     case "task": {
       const task = context.tasks.get(row.id);
@@ -862,10 +870,6 @@ function renderRow(row: DashboardRow, context: RenderContext): string {
     case "item": {
       const item = context.items.get(row.id);
       return item === undefined ? "" : renderItemRow(row, item);
-    }
-    case "engagement": {
-      const engagement = context.engagements.get(row.id);
-      return engagement === undefined ? "" : renderEngagementRow(row, engagement);
     }
     case "activity": {
       const event = context.events.get(row.id);
@@ -878,24 +882,59 @@ function renderRow(row: DashboardRow, context: RenderContext): string {
 const ACTIVITY_LEAD_ROWS = 5;
 
 /**
- * The recent-activity feed: the newest `ACTIVITY_LEAD_ROWS` selected events in
- * one `ul.rows` and every older one in a second `ul.rows` inside a single closed
- * native `details`, whose summary names that slice's own count.
+ * The recent-activity panel: the newest `ACTIVITY_LEAD_ROWS` selected events in
+ * one ordered list and every older one in a second ordered list inside a
+ * single closed native `details` in the panel's footer, whose summary names
+ * that slice's own count and turns its glyph when opened. The panel's own heading names the feed, so no lead markup
+ * is supplied by the caller.
  */
-function renderActivityFeed(
-  section: DashboardSection,
-  lead: string,
-  context: RenderContext,
-): string {
+function renderActivityFeed(section: DashboardSection, context: RenderContext): string {
   const rowsOf = (slice: readonly DashboardRow[]): string =>
-    slice.map((row) => renderRow(row, context)).join("");
+    slice.map((row) => renderRow(row as RenderedRow, context)).join("");
   const fresh = section.rows.slice(0, ACTIVITY_LEAD_ROWS);
   const earlier = section.rows.slice(ACTIVITY_LEAD_ROWS);
   const disclosure =
     earlier.length === 0
       ? ""
-      : `<details class="activity-earlier"><summary>${earlier.length} earlier ${earlier.length === 1 ? "event" : "events"}</summary><ul class="rows">${rowsOf(earlier)}</ul></details>`;
-  return `<section>${lead}<ul class="rows">${rowsOf(fresh)}</ul>${disclosure}</section>`;
+      : `<details class="activity-earlier"><summary>${earlier.length} earlier ${earlier.length === 1 ? "event" : "events"}${icon("down")}</summary><ol class="rows">${rowsOf(earlier)}</ol></details>`;
+  return [
+    `<section class="panel panel-feed" id="${GROUP_IDS.recent_activity}">`,
+    `<div class="panelhead">${icon("activity")}<h2>${escapeHtml(section.title)}</h2></div>`,
+    `<ol class="rows activity-list">${rowsOf(fresh)}</ol>`,
+    disclosure,
+    `</section>`,
+  ].join("\n");
+}
+
+/**
+ * The engagements panel: one compact tile per selected engagement, in the
+ * selector's own order. Each tile carries the client's decorative initials,
+ * the linked engagement title, the linked client name from that row and the
+ * engagement's own stored status badge.
+ */
+function renderEngagementPanel(section: DashboardSection): string {
+  const rows = section.rows.map((row) => {
+    const initials = ownerInitials(row.clientName);
+    const tile =
+      initials === "" ? "" : `<span class="client-tile" aria-hidden="true">${escapeHtml(initials)}</span>`;
+    const client = link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName);
+    return [
+      `<div class="mini-eng">`,
+      tile,
+      `<span class="eng-body">`,
+      `<h3 class="target">${titleLink(row.href, row.title)}</h3>`,
+      `<p class="ancestry">${client}</p>`,
+      `</span>`,
+      statusBadge(row.badges[0] ?? ""),
+      `</div>`,
+    ].join("");
+  });
+  return [
+    `<section class="panel panel-engagements" id="${GROUP_IDS.engagement}">`,
+    `<div class="panelhead">${icon("items")}<h2>${escapeHtml(section.title)}</h2></div>`,
+    `<div class="engagement-list">${rows.join("\n")}</div>`,
+    `</section>`,
+  ].join("\n");
 }
 
 /**
@@ -944,7 +983,7 @@ export const GROUP_IDS: Readonly<Record<DashboardSectionKind, string>> = Object.
 function renderGroup(section: DashboardSection, rows: readonly DashboardRow[], context: RenderContext): string {
   const heading = `<h2>${escapeHtml(section.title)}</h2>`;
   const range = rangeMarkup(section, context);
-  const rendered = rows.map((row) => renderRow(row, context)).join("");
+  const rendered = rows.map((row) => renderRow(row as RenderedRow, context)).join("");
   return `<section class="group agenda-group" id="${GROUP_IDS[section.kind]}">${heading}${range}<ul class="rows">${rendered}</ul></section>`;
 }
 
@@ -1124,19 +1163,21 @@ function introduction(h1Html: string, today: string): string {
 }
 
 /**
- * Home's secondary panel: the recent-activity feed first, then the engagement
- * overview rows in the selector's own order. Neither list is an attention set,
- * so an empty one is omitted rather than explained.
+ * Home's secondary column: the Recent activity panel first, then the
+ * Engagements in progress panel, each its own section with its own heading and
+ * independently populated. Neither list is an attention set, so an empty one
+ * is omitted rather than explained, and when both are empty the column is not
+ * drawn at all.
  */
-function secondaryPanel(sections: readonly DashboardSection[], context: RenderContext): string {
-  const activity = sections.find((section) => section.kind === "recent_activity");
-  const engagements = sections.find((section) => section.kind === "engagement");
+function secondaryPanel(byKind: ReadonlyMap<DashboardSectionKind, DashboardSection>, context: RenderContext): string {
   const parts: string[] = [];
+  const activity = byKind.get("recent_activity");
+  const engagements = byKind.get("engagement");
   if (activity !== undefined && activity.rows.length > 0) {
-    parts.push(renderActivityFeed(activity, `<h2>${escapeHtml(activity.title)}</h2>`, context));
+    parts.push(renderActivityFeed(activity, context));
   }
   if (engagements !== undefined && engagements.rows.length > 0) {
-    parts.push(renderGroup(engagements, engagements.rows, context));
+    parts.push(renderEngagementPanel(engagements));
   }
   return parts.join("\n");
 }
@@ -1161,7 +1202,6 @@ export function renderDashboard(
     today: dashboard.today,
     tasks: byId(snapshot.tasks),
     items: byId(snapshot.items),
-    engagements: byId(snapshot.engagements),
     events: new Map((snapshot.activity ?? []).map((event) => [String(event.id), event])),
     now,
     activeClients: snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client)),
@@ -1179,7 +1219,7 @@ export function renderDashboard(
     `${countOf("overdue")} overdue \u00b7 ${countOf("due_soon")} due this week`,
   )}</p>`;
   const agendaResult = agenda(byKind, context);
-  const secondary = secondaryPanel(dashboard.sections, context);
+  const secondary = secondaryPanel(byKind, context);
   const agendaPanel = [
     `<section class="panel agenda">`,
     `<div class="panelhead"><h2>${icon("tasks")}Task agenda</h2><p class="board-link">${uiLink("/kanban", "Open board")}</p></div>`,

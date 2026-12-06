@@ -165,6 +165,11 @@ function rowsOf(section: string): string[] {
   return [...section.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
 }
 
+/** The compact engagement tiles of one section, in document order. */
+function engagementTilesOf(section: string): string[] {
+  return [...section.matchAll(/<div class="mini-eng">([\s\S]*?)<\/div>/g)].map((match) => match[1]);
+}
+
 /** The record ids one section links, in document order, for one family. */
 function linkedIds(section: string, family: string): string[] {
   return [...section.matchAll(new RegExp(`href="/${family}/([^"/]+)"`, "g"))].map((match) =>
@@ -525,7 +530,7 @@ describe("home rows: the same task facts as one compact row", () => {
         assert.match(detail.body, /<span class="badge badge-info" data-tone="info">Open<\/span>/);
       }
       // An on-hold engagement is a warning badge with its human wording.
-      const engagements = rowsOf(sectionOf(document, "Engagements in progress"));
+      const engagements = engagementTilesOf(sectionOf(document, "Engagements in progress"));
       const onHold = engagements.find((row) => row.includes(`href="/engagements/${seeded.onHoldId}"`));
       assert.ok(onHold !== undefined, "the on-hold engagement is listed");
       assert.match(onHold!, /<span class="badge badge-warning" data-tone="warning">On hold<\/span>/);
@@ -551,9 +556,19 @@ describe("home rows: the same task facts as one compact row", () => {
         "Recent activity",
         "Engagements in progress",
       ]);
-      for (const title of ["Tasks due soon", "Open follow-ups", "Open waiting items", "Recent activity", "Engagements in progress"]) {
+      for (const title of ["Tasks due soon", "Open follow-ups", "Open waiting items"]) {
         assert.ok(sectionOf(document, title).includes('<ul class="rows">'), `${title} is one ul.rows`);
       }
+      // The two secondary panels are named sections of their own, each with its
+      // own heading and its own list.
+      assert.ok(
+        sectionOf(document, "Recent activity").includes('<ol class="rows activity-list">'),
+        "Recent activity is one ul.rows",
+      );
+      assert.ok(
+        sectionOf(document, "Engagements in progress").includes('<div class="engagement-list">'),
+        "Engagements in progress is one ul.rows",
+      );
       // Every populated row is a compact list row, never a card.
       for (const row of rowsOf(sectionOf(document, "Tasks due soon"))) {
         assert.doesNotMatch(row, /class="card"/, "a Home row is a compact list row");

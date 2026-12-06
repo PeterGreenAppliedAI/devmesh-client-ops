@@ -824,7 +824,7 @@ describe("canonical origin and Host checks", () => {
       assert.match(sectionOf("Open follow-ups"), new RegExp(`href="/items/${followUp.id}"`));
       // The unfinished engagement links its engagement and its client.
       assert.match(sectionOf("Engagements in progress"), new RegExp(`<a href="/engagements/${engagement.id}"[^>]*>Delivery</a>`));
-      assert.match(sectionOf("Engagements in progress"), new RegExp(`client <a href="/clients/${client.id}"[^>]*>Acme</a>`));
+      assert.match(sectionOf("Engagements in progress"), new RegExp(`<a href="/clients/${client.id}"[^>]*>Acme</a>`));
       // The high task links its own record and its actual ancestry, including
       // the engagement's projects only when the record names one.
       assert.match(sectionOf("Overdue tasks"), new RegExp(`client <a href="/clients/${client.id}"[^>]*>Acme</a>`));
