@@ -1402,17 +1402,24 @@ describe("meeting pages: client overview", () => {
       // The client's Work section holds its populated groups only: Current
       // tasks, then the open next-step kinds and every decision, each its own
       // nested heading. An empty group renders no heading at all.
-      const workAt = page.body.indexOf("<h2>Work</h2>");
-      assert.ok(workAt >= 0, "the page renders the Work section");
-      const nextSteps = page.body.slice(workAt, page.body.indexOf("<h2>Meetings</h2>", workAt));
+      // The work panels are located directly: the Work pair holds Current tasks
+      // and the populated open next-step groups, and Decisions sits beside the
+      // meeting history in the Meetings pair.
+      const workAt = page.body.indexOf('<div class="detail-grid hierarchy-detail client-pair client-work-area" id="work">');
+      assert.ok(workAt >= 0, "the page renders the Work pair");
+      const workEnd = page.body.indexOf('<div class="detail-grid hierarchy-detail client-pair client-meeting-area" id="meetings">', workAt);
+      assert.ok(workEnd > workAt, "the Work pair closes before the Meetings pair");
+      const nextSteps = page.body.slice(workAt, workEnd);
+      const decisionsAt = page.body.indexOf('data-work-group="decisions"');
+      assert.ok(decisionsAt >= 0, "the page renders its Decisions panel");
       // Each kind is its own labelled group, found by the key the renderer
       // marks it with, so no group depends on the position of another heading.
       const group = (slug: string): string => {
-        const open = `<section data-work-group="${slug}">`;
-        const from = nextSteps.indexOf(open);
+        const open = `<section data-work-group="${slug}"`;
+        const from = page.body.indexOf(open);
         assert.ok(from >= 0, slug);
-        const to = nextSteps.indexOf("</section>", from + open.length);
-        return nextSteps.slice(from, to < 0 ? undefined : to);
+        const to = page.body.indexOf("</section>", from + open.length);
+        return page.body.slice(from, to < 0 ? undefined : to);
       };
       const followUps = group("open-follow-ups");
       const commitments = group("open-commitments");
@@ -1447,7 +1454,7 @@ describe("meeting pages: client overview", () => {
       // One compact Engagements line: the one Add engagement and the required
       // prerequisite, and no second empty sentence.
       assert.doesNotMatch(emptyPage.body, /No engagements yet\./);
-      assert.match(emptyPage.body, /No current work\./);
+      assert.match(emptyPage.body, /No current tasks\./);
       // A client with no engagement is told to create one before it can add
       // work, and the client's own new-engagement form is the next step.
       assert.match(emptyPage.body, /Add an engagement before adding projects\./);

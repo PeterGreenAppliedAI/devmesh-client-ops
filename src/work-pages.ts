@@ -21,6 +21,7 @@ import {
   renderPage,
   renderFormSummary,
   recordPresentation,
+  richLink,
   secondaryAction,
   secondaryLink,
   uiLink,
@@ -572,6 +573,14 @@ export function workList(
     readonly newLabel?: string;
     /** The scope's own missing-content sentence, instead of the family default. */
     readonly empty?: string;
+    /**
+     * Opt in to the client page's row presentation: the quiet Edit control
+     * carries an accessible name built from the record's escaped title, so a
+     * page with many rows never offers a list of identical `Edit` links to a
+     * screen reader. Absent, the row keeps the plain `Edit` label every other
+     * caller has always rendered.
+     */
+    readonly editName?: boolean;
   } = {},
 ): string {
   const parts: string[] = [];
@@ -650,7 +659,14 @@ export function workList(
       // auto-width track beside it, so a long value wraps inside the content
       // before it can force the action onto a line of its own.
       const content = `<span class="row-content">${pieces.filter((piece) => piece !== "").join(" ")}</span>`;
-      const edit = actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit");
+      const edit =
+        options.editName === true
+          ? richLink(
+              `${href}/edit`,
+              "action-secondary row-edit ui-link",
+              `Edit<span class="visually-hidden"> ${escapeHtml(entry.title)}</span>`,
+            )
+          : actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit");
       return `<li class="row">${content}${edit}</li>`;
     })
     .join("\n");

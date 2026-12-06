@@ -18,6 +18,7 @@ import { readableDate, statusBadge } from "./ui-values.ts";
 import { archiveNotice } from "./archive-pages.ts";
 import {
   actionLink,
+  richLink,
   escapeHtml,
   fieldErrorsFor,
   FormError,
@@ -285,7 +286,15 @@ export function projectMeetings(
  */
 export function meetingList(
   meetings: readonly Meeting[],
-  options: { readonly newHref?: string } = {},
+  options: {
+    readonly newHref?: string;
+    /**
+     * Opt in to the client page's row presentation: the quiet Edit control
+     * carries an accessible name built from the meeting's escaped title.
+     * Absent, the row keeps the plain `Edit` label every other caller renders.
+     */
+    readonly editName?: boolean;
+  } = {},
 ): string {
   const parts: string[] = [];
   if (options.newHref !== undefined && options.newHref !== "") {
@@ -307,7 +316,14 @@ export function meetingList(
         titleLink(href, meeting.title),
         "</span>",
       ].join(" ");
-      const edit = actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit");
+      const edit =
+        options.editName === true
+          ? richLink(
+              `${href}/edit`,
+              "action-secondary row-edit ui-link",
+              `Edit<span class="visually-hidden"> ${escapeHtml(meeting.title)}</span>`,
+            )
+          : actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit");
       return `<li class="row">${content}${edit}</li>`;
     })
     .join("\n");
@@ -336,6 +352,7 @@ export function meetingSection(
   meetings: readonly Meeting[],
   nextStep?: { readonly href: string; readonly label: string },
   importHref = "",
+  options: { readonly editName?: boolean } = {},
 ): PageSection {
   const body: string[] = [];
   // Creation leads the section when the scope has one; the scoped import
@@ -351,7 +368,7 @@ export function meetingSection(
     const next = newHref === "" && importHref === "" ? nextStep : undefined;
     body.push(emptyState("No meetings recorded yet.", next));
   } else {
-    body.push(meetingList(meetings));
+    body.push(meetingList(meetings, { editName: options.editName === true }));
   }
   return { title, body: body.join("\n") };
 }

@@ -131,6 +131,27 @@ function sectionOf(document: string, title: string): string {
 }
 
 /**
+ * The markup of one section inside an already-sliced fragment, from its heading
+ * up to the close of the section that encloses it.
+ */
+function sectionIn(fragment: string, title: string): string {
+  const heading = `<h2>${escapeHtml(title)}</h2>`;
+  const start = fragment.indexOf(heading);
+  assert.ok(start >= 0, `the fragment renders a ${title} section`);
+  const before = fragment.slice(0, start);
+  const depth = (before.match(/<section\b/g) ?? []).length - (before.match(/<\/section>/g) ?? []).length;
+  const rest = fragment.slice(start);
+  const tokens = /<section\b|<\/section>/g;
+  let level = depth;
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(rest)) !== null) {
+    if (match[0] === "<section") level += 1;
+    else if (--level === depth - 1) return rest.slice(0, match.index);
+  }
+  return rest;
+}
+
+/**
  * The markup of the one `.summary` element of `main`, from its own opening tag
  * to its closing tag, so a test checks that element itself rather than a slice
  * that happens to run to the next `</div>`.
@@ -145,9 +166,61 @@ function summaryOf(fragment: string): string {
 
 /** The direct `h2` headings of `main`, in order: one per top-level section. */
 function sectionHeadings(document: string): readonly string[] {
-  return [...mainBody(document).matchAll(/<section class="section(?: [^"]*)?"><h2>([\s\S]*?)<\/h2>/g)].map(
-    (match) => unescapeHtml(match[1]),
-  );
+  return [
+    ...mainBody(document).matchAll(/<section\b[^>]*class="section(?: [^"]*)?"[^>]*><h2>([\s\S]*?)<\/h2>/g),
+  ].map((match) => unescapeHtml(match[1]));
+}
+
+/**
+ * The composed client header of a client detail page: from its own opening
+ * tag to its closing tag, so the header's own contents are checked directly
+ * rather than by slicing the page.
+ */
+function clientHeaderOf(document: string): string {
+  const start = document.indexOf('<header class="client-header">');
+  assert.ok(start >= 0, "the page renders its composed client header");
+  const end = document.indexOf("</header>", start);
+  assert.ok(end > start, "the client header is closed");
+  return document.slice(start, end + "</header>".length);
+}
+
+/** The markup of the one element carrying the fragment id, whole. */
+function fragmentOf(document: string, id: string): string {
+  const opening = new RegExp(`<(section|div)\\b[^>]*\\bid="${id}"[^>]*>`, "u").exec(document);
+  assert.ok(opening !== null, `the page carries the #${id} fragment`);
+  const start = opening.index;
+  const tokens = /<(section|div)\b|<\/(section|div)>/g;
+  tokens.lastIndex = start;
+  let level = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(document)) !== null) {
+    if (match[0].startsWith("</")) {
+      level -= 1;
+      if (level === 0) return document.slice(start, match.index + match[0].length);
+    } else {
+      level += 1;
+    }
+  }
+  assert.fail(`the #${id} fragment closes`);
+}
+
+/** The client page's Work pair: its Current tasks and its other work panels. */
+function clientWorkFragment(document: string): string {
+  return fragmentOf(document, "work");
+}
+
+/** The client page's Meetings pair: its history beside its Decisions panel. */
+function clientMeetingFragment(document: string): string {
+  return fragmentOf(document, "meetings");
+}
+
+/** The label each status tally row shows, in the order the rows appear. */
+/** The count and label of each status tally row, in the order they appear. */
+function tallyOf(fragment: string): readonly (readonly [number, string])[] {
+  return [...fragment.matchAll(/<li>(\d+) ([^<]+)<\/li>/g)].map((match) => [
+    Number(match[1]),
+    unescapeHtml(match[2]),
+  ] as const);
 }
 
 function unescapeHtml(value: string): string {
@@ -311,28 +384,39 @@ describe("hierarchy: summaries and direct sections", () => {
       const s = await seed(server.store);
       const client = await send(server.origin, `/clients/${s.client.id}`);
       const clientMain = mainBody(client.body);
-      // The shell owns the one h1, and the summary is the first element below it.
-      assert.equal(anchorLabelled(clientMain, "Edit client").href, `/clients/${s.client.id}/edit`);
-      assert.ok(
-        clientMain.indexOf('<div class="summary">') < clientMain.indexOf('<section class="section">'),
-        "the summary comes before every detail section",
-      );
-      const summary = summaryOf(clientMain);
-      // The shell heading carries the stored name; the summary states the one
-      // workflow status, the visible child count and the board link, and the
-      // name is not repeated as a fact.
-      assert.equal(unescapeHtml(/<h1>([\s\S]*?)<\/h1>/.exec(clientMain)![1]), s.client.name);
-      assert.doesNotMatch(summary, /<dt>Name<\/dt>/, "the name is not repeated as a summary fact");
-      assert.ok(summary.includes(statusBadge("active")), "the summary carries the Active badge");
-      assert.equal(anchorLabelled(summary, "Edit client").href, `/clients/${s.client.id}/edit`);
-      assert.equal(anchorsOf(summary).filter((a) => a.label === "Edit client").length, 1);
-      assert.match(
-        summary,
-        new RegExp(`${escapeHtml("2 visible engagements")}`),
-        "the summary names the visible engagement count",
-      );
-      assert.match(summary, new RegExp(`href="/clients/${s.client.id}/kanban"`));
-      assert.deepEqual(sectionHeadings(client.body), ["Profile", "Engagements", "Work", "Meetings", "Record management"]);
+      // The shell's one h1 sits inside the composed client header, and the
+      // header carries the status, the visible-engagement count and Edit.
+      const header = clientHeaderOf(clientMain);
+      const headings = [...clientMain.matchAll(/<h1>([\s\S]*?)<\/h1>/g)];
+      assert.equal(headings.length, 1, "the client page carries exactly one h1");
+      assert.equal(unescapeHtml(headings[0][1]), s.client.name);
+      assert.ok(header.includes(headings[0][0]), "the one h1 is inside the client header");
+      assert.ok(header.includes(statusBadge("active")), "the header carries the Active badge");
+      assert.match(header, new RegExp(`${escapeHtml("2 visible engagements")}`));
+      assert.equal(anchorLabelled(header, "Edit client").href, `/clients/${s.client.id}/edit`);
+      assert.ok(header.includes("Client profile"), "the header names the record type");
+      // The jump bar follows the header, and each in-page destination lands on
+      // a real fragment of the page below it.
+      const jump = /<nav class="client-jump" aria-label="Client sections">([\s\S]*?)<\/nav>/.exec(clientMain)?.[1] ?? "";
+      assert.ok(jump !== "", "the page renders its labelled jump bar");
+      assert.ok(clientMain.indexOf("</header>") < clientMain.indexOf('class="client-jump"'), "the jump bar follows the header");
+      for (const [label, fragment] of [
+        ["Profile", "profile"],
+        ["Work", "work"],
+        ["Meetings", "meetings"],
+      ] as const) {
+        assert.equal(anchorLabelled(jump, label).href, `#${fragment}`);
+        assert.ok(fragmentOf(clientMain, fragment).length > 0, `#${fragment} resolves`);
+      }
+      assert.equal(anchorLabelled(jump, "Client board").href, `/clients/${s.client.id}/kanban`);
+      assert.deepEqual(sectionHeadings(client.body), [
+        "Profile",
+        "Engagements",
+        "Current tasks",
+        "Meetings",
+        "Decisions",
+        "Record management",
+      ]);
 
       const engagement = await send(server.origin, `/engagements/${s.e1.id}`);
       const engagementSummary = summaryOf(mainBody(engagement.body));
@@ -353,19 +437,21 @@ describe("hierarchy: summaries and direct sections", () => {
       assert.equal(anchorsOf(projectSummary).filter((a) => a.label === "Edit project").length, 1);
       assert.deepEqual(sectionHeadings(project.body), ["Details", "Work", "Meetings", "Record management"]);
 
-      // The summary is the first element of main and the shell heading is the
-      // only h1 above it.
+      // The engagement and project pages keep the shared record summary: it
+      // immediately follows the shell heading, and the shell heading is the
+      // only h1 above it. The client page's summary is its composed header
+      // instead, which carries the same one h1 and its one Edit.
       for (const [page, edit] of [
-        [client, "Edit client"],
         [engagement, "Edit engagement"],
         [project, "Edit project"],
       ] as const) {
-        // The summary immediately follows the shell heading.
         assert.match(mainBody(page.body).trimStart(), /^<h1>[\s\S]*?<\/h1>\s*<div class="summary">/);
         assert.ok(mainBody(page.body).indexOf('<div class="summary">') < mainBody(page.body).indexOf('<section class="section">'));
         assert.equal((page.body.match(/<h1>/g) ?? []).length, 1);
         assert.equal(anchorsOf(mainBody(page.body)).filter((a) => a.label === edit).length, 1);
       }
+      assert.equal((client.body.match(/<h1>/g) ?? []).length, 1);
+      assert.equal(anchorsOf(clientMain).filter((a) => a.label === "Edit client").length, 1);
 
       // No section uses its own action's literal label as a heading.
       for (const page of [client, engagement, project]) {
@@ -385,19 +471,21 @@ describe("hierarchy: client-scoped work and creation paths", () => {
     try {
       const s = await seed(server.store);
       const page = await send(server.origin, `/clients/${s.client.id}`);
-      const work = sectionOf(page.body, "Work");
-      // The engagement-only task and the P task, each exactly once; never the
-      // sibling client's task.
+      // The Work jump lands on the pair whose Current tasks panel carries the
+      // client's own tasks, each exactly once and never the sibling client's.
+      const work = fragmentOf(mainBody(page.body), "work");
       for (const task of [s.onlyTask, s.projectTask]) {
         assert.equal(work.split(`href="/tasks/${task.id}"`).length - 1, 1, task.id);
       }
       assert.ok(!work.includes(`href="/tasks/${s.siblingTask.id}"`));
       assert.ok(!page.body.includes("Sibling task"));
-      // The client's one Add task is the client-restricted chooser, before the
-      // first populated group's rows.
-      assert.equal(anchorLabelled(work, "Add task").href, `/new/task?client=${s.client.id}`);
-      assert.equal(anchorLabelled(work, "Add work item").href, `/new/work-item?client=${s.client.id}`);
-      assert.ok(work.indexOf("Add task") < work.indexOf('<li class="row">'));
+      // The client's one Add task chooser leads its Current tasks panel, before
+      // that panel's rows; its one Add work item chooser leads Decisions.
+      const current = sectionIn(work, "Current tasks");
+      assert.equal(anchorLabelled(current, "Add task").href, `/new/task?client=${s.client.id}`);
+      assert.equal(anchorLabelled(fragmentOf(mainBody(page.body), "meetings"), "Add work item").href, `/new/work-item?client=${s.client.id}`);
+      assert.equal(anchorLabelled(current, "Add task").href, `/new/task?client=${s.client.id}`);
+      assert.ok(current.indexOf("Add task") < current.indexOf('<li class="row">'));
 
       // Following it offers exactly this client's engagements.
       const chooser = await send(server.origin, anchorLabelled(work, "Add task").href);
@@ -409,16 +497,18 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       );
       assert.ok(!mainBody(chooser.body).includes(s.other.id));
 
-      // Each populated group is its own nested heading with no second action,
-      // and an empty group renders no heading at all.
-      const group = sectionOf(page.body, "Current tasks");
-      assert.ok(group.includes(`href="/tasks/${s.onlyTask.id}"`));
-      assert.ok(group.includes(`href="/tasks/${s.projectTask.id}"`));
-      assert.equal(anchorsOf(group).filter((a) => a.label.startsWith("Add ")).length, 0);
-      for (const empty of ["Open blockers", "Open questions", "Decisions", "Open follow-ups", "Open commitments", "Open waiting items"]) {
+      // Current tasks carries both tasks; Decisions keeps its panel with its one
+      // chooser even when the client has no decision yet, and the empty
+      // categories render no heading at all.
+      assert.ok(current.includes(`href="/tasks/${s.onlyTask.id}"`));
+      assert.ok(current.includes(`href="/tasks/${s.projectTask.id}"`));
+      const decisions = sectionIn(fragmentOf(mainBody(page.body), "meetings"), "Decisions");
+      assert.match(decisions, /No decisions recorded yet\./);
+      assert.equal(anchorLabelled(decisions, "Add work item").href, `/new/work-item?client=${s.client.id}`);
+      for (const empty of ["Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items"]) {
         assert.ok(!work.includes(`<h2>${empty}</h2>`), empty);
       }
-      const meetings = sectionOf(page.body, "Meetings");
+      const meetings = sectionIn(fragmentOf(mainBody(page.body), "meetings"), "Meetings");
       assert.equal(anchorLabelled(meetings, "Add meeting").href, `/new/meeting?client=${s.client.id}`);
       const meetingChooser = await send(server.origin, anchorLabelled(meetings, "Add meeting").href);
       assert.deepEqual(
@@ -520,11 +610,17 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       assert.equal(anchorsOf(engagements)[0].label, "Add engagement");
       assert.ok(engagements.indexOf("Add engagement") < engagements.indexOf("Add an engagement before adding projects."));
       assert.equal((engagements.match(/<a href="\/clients\/[^"]*" class="action-secondary ui-link"/g) ?? []).length, 1);
-      // The Work and Meetings sections offer their own client-restricted
-      // choosers beside their one empty sentence.
-      assert.match(sectionOf(page.body, "Work"), /No current work\./);
-      assert.equal(sectionOf(page.body, "Work").split('class="action-secondary ui-link"').length - 1, 2);
-      assert.match(sectionOf(page.body, "Meetings"), /No meetings recorded yet\./);
+      // The Work and Meetings pairs offer their own client-restricted choosers
+      // beside their own quiet empty sentences.
+      const emptyWork = clientWorkFragment(mainBody(page.body));
+      assert.match(sectionIn(clientWorkFragment(mainBody(page.body)), "Current tasks"), /No current tasks\./);
+      assert.match(sectionIn(clientMeetingFragment(mainBody(page.body)), "Decisions"), /No decisions recorded yet\./);
+      assert.equal(
+        emptyWork.split('class="action-secondary ui-link"').length - 1,
+        1,
+        "one Add task in the Work pair",
+      );
+      assert.match(sectionIn(clientMeetingFragment(mainBody(page.body)), "Meetings"), /No meetings recorded yet\./);
       // A record summary's Edit is the shared secondary action, so a detail
       // page carries no filled primary slot of its own.
       assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 0);
@@ -565,12 +661,13 @@ describe("hierarchy: one readable detail per record", () => {
       assert.equal((main.match(/<h1>/g) ?? []).length, 1);
       assert.equal(unescapeHtml(/<h1>([\s\S]*?)<\/h1>/.exec(main)![1]), "Acme & Co");
       assert.ok(main.includes("Acme &amp; Co"));
-      // One Active status, the visible engagement count and the board link.
-      const summary = summaryOf(main);
-      assert.equal(summary.split(statusBadge("active")).length - 1, 1, "one Active status");
-      assert.match(summary, new RegExp(`${escapeHtml("0 visible engagements")}`));
-      assert.equal(anchorLabelled(summary, "Client board").href, `/clients/${client.id}/kanban`);
-      assert.equal(anchorLabelled(summary, "Edit client").href, `/clients/${client.id}/edit`);
+      // One Active status and the visible engagement count in the header; the
+      // one Client board destination is the last entry of the jump bar.
+      const header = clientHeaderOf(main);
+      assert.equal(header.split(statusBadge("active")).length - 1, 1, "one Active status");
+      assert.match(header, new RegExp(`${escapeHtml("0 visible engagements")}`));
+      assert.equal(anchorLabelled(header, "Edit client").href, `/clients/${client.id}/edit`);
+      assert.equal(anchorLabelled(main, "Client board").href, `/clients/${client.id}/kanban`);
 
       // Profile is exactly Background then Contacts, escaped, no Name fact.
       const profile = sectionOf(page.body, "Profile");
@@ -583,6 +680,7 @@ describe("hierarchy: one readable detail per record", () => {
       assert.doesNotMatch(profile, /Stakeholders|Requirements|Objectives|Status/);
       // Meetings is one section with one heading.
       assert.equal(sectionOf(page.body, "Meetings").split("<h2>").length - 1, 1);
+      assert.match(sectionIn(clientWorkFragment(mainBody(page.body)), "Current tasks"), /No current tasks\./);
 
       // The shell's Location chain and shortcuts are the parent navigation.
       const location = page.body.slice(page.body.indexOf('aria-label="Location"'));
@@ -741,7 +839,7 @@ describe("hierarchy: one readable detail per record", () => {
       // The long title still wraps inside a history row, whose trailing Edit
       // keeps its own track.
       const clientPage = await send(server.origin, `/clients/${client.id}`);
-      const work = sectionOf(clientPage.body, "Work");
+      const work = clientWorkFragment(mainBody(clientPage.body));
       const row = work.slice(work.indexOf('<li class="row">'));
       assert.match(row, /class="row-content"/);
       assert.match(row, /class="action-secondary row-edit ui-link"/);
@@ -845,13 +943,13 @@ describe("hierarchy: human counts, dates and status badges", () => {
         dueDate: "2028-03-09",
       });
       const page = await send(server.origin, `/clients/${s.client.id}`);
-      const row = rowFor(sectionOf(page.body, "Current tasks"), `/tasks/${dated.id}`);
+      const row = rowFor(sectionIn(clientWorkFragment(mainBody(page.body)), "Current tasks"), `/tasks/${dated.id}`);
       assert.ok(row.includes(`<time datetime="2028-03-08">Wed 8 Mar 2028</time>`));
       assert.ok(!row.includes("<time datetime=\"2028-04-01\">"), "a date-shaped owner stays text");
       assert.ok(row.includes("2028-04-01"), "the owner is shown as text");
       // +7 is Due soon; +8 is unmarked.
-      assert.match(rowFor(sectionOf(page.body, "Current tasks"), `/tasks/${soon.id}`), /Due soon/);
-      assert.ok(!rowFor(sectionOf(page.body, "Current tasks"), `/tasks/${later.id}`).includes("Due soon"));
+      assert.match(rowFor(sectionIn(clientWorkFragment(mainBody(page.body)), "Current tasks"), `/tasks/${soon.id}`), /Due soon/);
+      assert.ok(!rowFor(sectionIn(clientWorkFragment(mainBody(page.body)), "Current tasks"), `/tasks/${later.id}`).includes("Due soon"));
     } finally {
       restore();
       await server.close();
@@ -936,9 +1034,9 @@ describe("hierarchy: archive inheritance", () => {
       await server.store.setArchived("client", s.client.id, true);
       const hidden = await send(server.origin, `/clients/${s.client.id}`);
       assert.equal(hidden.status, 200);
-      const summary = summaryOf(mainBody(hidden.body));
-      assert.ok(summary.includes(statusBadge("archived")), "the summary carries the Archived badge");
-      assert.match(summary, new RegExp(`${escapeHtml("0 visible engagements")}`));
+      const header = clientHeaderOf(mainBody(hidden.body));
+      assert.ok(header.includes(statusBadge("archived")), "the header carries the Archived badge");
+      assert.match(header, new RegExp(`${escapeHtml("0 visible engagements")}`));
       // One Restore control, on the client's own record, in Record management.
       assert.equal((hidden.body.match(/>Restore<\/button>/g) ?? []).length, 1);
       const management = sectionOf(hidden.body, "Record management");
@@ -986,7 +1084,7 @@ describe("hierarchy: archive inheritance", () => {
         "both visible engagements offer their own project destination",
       );
       assert.equal(
-        anchorLabelled(sectionOf(visible.body, "Work"), "Add task").href,
+        anchorLabelled(sectionIn(clientWorkFragment(mainBody(visible.body)), "Current tasks"), "Add task").href,
         `/new/task?client=${s.client.id}`,
       );
       assert.equal(

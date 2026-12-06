@@ -16,6 +16,7 @@ import {
   renderPage,
   recordPresentation,
   secondaryAction,
+  secondaryLink,
   uiLink,
   type FieldSpec,
   type FormPresentation,
@@ -32,6 +33,7 @@ import { layoutContextFor } from "./layout.ts";
 import type {
   Client,
   ClientCreate,
+  Meeting,
   Engagement,
   EngagementCreate,
   Project,
@@ -60,6 +62,7 @@ import {
   clientMeetings,
   engagementImportHref,
   engagementMeetings,
+  meetingList,
   meetingSection,
   projectImportHref,
   projectMeetings,
@@ -443,10 +446,10 @@ interface WorkGroup {
  * rendered, so a reader picks a group by that key rather than by its position
  * among the headings or by slicing the page between two heading strings.
  */
-function workGroup(group: WorkGroup, today: string): string {
+function workGroup(group: WorkGroup, today: string, editName = false): string {
   return `<section data-work-group="${escapeHtml(group.slug)}"><h2>${escapeHtml(
     group.title,
-  )}</h2>${workList(group.base, group.entries, { today })}</section>`;
+  )}</h2>${workList(group.base, group.entries, { today, editName })}</section>`;
 }
 
 /**
@@ -485,19 +488,22 @@ function scopeWork(
 }
 
 /**
- * The client-wide live work, as the populated groups only: Current tasks (open,
- * in-progress and waiting), Open blockers, Open questions, every decision, then
- * the three open next-step kinds. The client's one Add task and one Add work
- * item lead the area; each populated group then renders its rows through the
- * shared renderer without a second creation action. A client with no populated
- * group gets the one compact `No current work.` sentence beside those actions,
- * so the seven group headings never appear empty.
+ * The client's Work and Meetings panels. Current tasks always renders (the Work
+ * jump needs a stable destination whatever the task count) and leads its pair
+ * with the client's one Add task chooser; every populated work group follows in
+ * its own panel. The second pair holds the meeting history (with the client's
+ * one Add meeting chooser) beside Decisions, which carries the client's one Add
+ * work item chooser because that chooser serves every work-item kind. A group
+ * with no rows renders no heading at all, so no empty category leaves an empty
+ * panel; the two panels that always render state their own quiet guidance.
  */
-function clientWorkSections(
+function clientWorkPanels(
   tasks: readonly Task[],
   items: readonly WorkItem[],
-  actions: string,
+  choosers: { readonly task: string; readonly item: string },
   today: string,
+  meetings: readonly Meeting[],
+  meetingChooser: string,
 ): string {
   const currentTasks = tasks.filter(
     (task) => task.status === "open" || task.status === "in_progress" || task.status === "waiting",
@@ -505,26 +511,58 @@ function clientWorkSections(
   const openItems = (kind: string) =>
     items.filter((item) => item.kind === kind && item.state === "open");
   const groups: readonly WorkGroup[] = [
-    { slug: "current-tasks", title: "Current tasks", base: "/tasks", entries: taskEntries(currentTasks) },
     { slug: "open-blockers", title: "Open blockers", base: "/items", entries: itemEntries(openItems("blocker")) },
     { slug: "open-questions", title: "Open questions", base: "/items", entries: itemEntries(openItems("question")) },
-    {
-      slug: "decisions",
-      title: "Decisions",
-      base: "/items",
-      entries: itemEntries(items.filter((item) => item.kind === "decision")),
-    },
     { slug: "open-follow-ups", title: "Open follow-ups", base: "/items", entries: itemEntries(openItems("follow_up")) },
     { slug: "open-commitments", title: "Open commitments", base: "/items", entries: itemEntries(openItems("commitment")) },
     { slug: "open-waiting-items", title: "Open waiting items", base: "/items", entries: itemEntries(openItems("waiting")) },
   ];
-  const populated = groups.filter((group) => group.entries.length > 0);
+  const decisions = itemEntries(items.filter((item) => item.kind === "decision"));
+  const currentRows = taskEntries(currentTasks);
+  const workPanels = [
+    `<section data-work-group="current-tasks" class="section client-work"><h2>${escapeHtml(
+      "Current tasks",
+    )}</h2>${[
+      choosers.task,
+      currentRows.length === 0
+        ? `<p>${escapeHtml("No current tasks.")}</p>`
+        : workList("/tasks", currentRows, { today, editName: true }),
+    ]
+      .filter((part) => part !== "")
+      .join("\n")}</section>`,
+    ...groups
+      .filter((group) => group.entries.length > 0)
+      .map((group) => workGroup(group, today, true)),
+  ];
+  const meetingPanels = [
+    `<section class="section client-meetings" data-panel="meetings"><h2>${escapeHtml("Meetings")}</h2>${[
+      meetingChooser,
+      meetings.length === 0
+        ? `<p>${escapeHtml("No meetings recorded yet.")}</p>`
+        : meetingList(meetings, { editName: true }),
+    ]
+      .filter((part) => part !== "")
+      .join("\n")}</section>`,
+    `<section data-work-group="decisions" class="section client-decisions"><h2>${escapeHtml(
+      "Decisions",
+    )}</h2>${[
+      choosers.item,
+      decisions.length === 0
+        ? `<p>${escapeHtml("No decisions recorded yet.")}</p>`
+        : workList("/items", decisions, { editName: true }),
+    ]
+      .filter((part) => part !== "")
+      .join("\n")}</section>`,
+  ];
   return [
-    actions,
-    populated.length === 0
-      ? `<p>${escapeHtml("No current work.")}</p>`
-      : populated.map((group) => workGroup(group, today)).join("\n"),
-  ].filter((part) => part !== "").join("\n");
+    `<div class="detail-grid hierarchy-detail client-pair client-work-area" id="work">${workPanels.join("\n")}</div>`,
+    `<div class="detail-grid hierarchy-detail client-pair client-meeting-area" id="meetings">${meetingPanels.join("\n")}</div>`,
+  ].join("\n");
+}
+
+/** One detail panel: its own heading and its already-escaped body. */
+function panel(section: PageSection): string {
+  return `<section class="section"><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`;
 }
 
 /**
@@ -567,10 +605,58 @@ function clientEngagementRow(
 }
 
 /**
- * The client detail page: the summary first, then Profile, Engagements, Work,
- * Meetings and Record management, in that order. Every selector is narrowed by
- * this client id, so a sibling client's records never appear in the lists,
- * histories or counts.
+ * The one h1 of the client page, in the composed client header: decorative
+ * initials, the Client profile label, the shell's own heading, the workflow
+ * status, the visible-engagement count and the trailing Edit client action.
+ * The shell builds and escapes the heading itself and hands it here, so the
+ * stored name arrives as the page's single h1 and never as an attribute or a
+ * second copy of the title.
+ */
+function clientHeader(
+  client: Client,
+  initials: string,
+  status: string,
+  engagementCount: number,
+  editHref: string,
+  heading: string,
+): string {
+  return [
+    '<header class="client-header">',
+    `<span class="client-initials" aria-hidden="true">${escapeHtml(initials)}</span>`,
+    '<div class="client-head-text">',
+    '<p class="client-type">Client profile</p>',
+    heading,
+    `<p class="client-meta">${statusBadge(status)}<span>${escapeHtml(
+      tallyPhrase(engagementCount, "visible engagement", "visible engagements"),
+    )}</span></p>`,
+    "</div>",
+    secondaryLink(editHref, "Edit client", true),
+    "</header>",
+  ].join("\n");
+}
+
+/**
+ * The decorative initials of a client header: the first letter of each of the
+ * first two words of the stored name, upper-cased. A name of one word, or one
+ * unbroken word, contributes its own first letter only. The letters are read
+ * by code point, so a name outside the basic plane never splits a character.
+ */
+function clientInitials(name: string): string {
+  return name
+    .trim()
+    .split(/\s+/u)
+    .filter((word) => word !== "")
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0] ?? "")
+    .join("")
+    .toUpperCase();
+}
+
+/**
+ * The client detail page: the composed client header and its jump bar, then
+ * the Profile and Engagements pair, the Work and Meetings panels and finally
+ * Record management. Every selector is narrowed by this client id, so a
+ * sibling client's records never appear in the lists, histories or counts.
  */
 function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page {
   const clientId = client.id;
@@ -599,12 +685,6 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   // work actions here, where the archived decision is made, so the renderer
   // below never has to guard a chooser that cannot exist.
   const meetingHref = archived ? "" : createStartHref("meeting", { kind: "client", id: clientId });
-  const workActions = archived
-    ? ""
-    : [
-        secondaryAction(createStartHref("task", { kind: "client", id: clientId }), "Add task", true),
-        secondaryAction(createStartHref("work-item", { kind: "client", id: clientId }), "Add work item", true),
-      ].join("\n");
 
   // Every rendered engagement row has a project destination: a client with no
   // visible engagement renders no row at all, so an archived client's rows
@@ -640,13 +720,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
       .join("\n"),
   };
 
-  const workSection: PageSection = {
-    title: "Work",
-    body: clientWorkSections(tasks, items, workActions, today),
-  };
-
   const meetings = clientMeetings(store, clientId);
-  const meetingSectionContent = meetingSection("Meetings", meetingHref, meetings);
 
   const managementSection: PageSection = {
     title: "Record management",
@@ -659,28 +733,56 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
       .join("\n"),
   };
 
-  return recordPage({
-    title: client.name,
-    facts: [
+  const editHref = `/clients/${encodeURIComponent(clientId)}/edit`;
+  const boardHref = `/clients/${encodeURIComponent(clientId)}/kanban`;
+
+  // The labelled jump bar follows the header, and each in-page destination is
+  // a fragment on a real section below: Profile and Engagements share the pair
+  // `#profile`, Current tasks carries `#work` (and stays rendered when it is
+  // empty, so the jump always lands somewhere) and the Meetings stack carries
+  // `#meetings`. The Client board is the existing encoded client board route.
+  const jumpBar = [
+    '<nav class="client-jump" aria-label="Client sections">',
+    uiLink("#profile", "Profile"),
+    uiLink("#work", "Work"),
+    uiLink("#meetings", "Meetings"),
+    uiLink(boardHref, "Client board"),
+    "</nav>",
+  ].join("\n");
+
+  // The composed page body: the jump bar, then the panel pairs. Profile is
+  // paired with Engagements under `#profile`; the work panels carry `#work` and
+  // the meeting stack `#meetings`; Record management is last.
+  const body = [
+    jumpBar,
+    `<div class="detail-grid hierarchy-detail client-pair" id="profile">${panel(profileSection)}\n${panel(engagementSection)}</div>`,
+    clientWorkPanels(
+      tasks,
+      items,
       {
-        label: "Status",
-        value: statusBadge(archived ? "archived" : "active"),
+        task: archived ? "" : secondaryAction(createStartHref("task", { kind: "client", id: clientId }), "Add task", true),
+        item: archived
+          ? ""
+          : secondaryAction(createStartHref("work-item", { kind: "client", id: clientId }), "Add work item", true),
       },
-      {
-        label: "Engagements",
-        value: escapeHtml(tallyPhrase(engagements.length, "visible engagement", "visible engagements")),
-      },
-      {
-        label: "Board",
-        value: uiLink(`/clients/${encodeURIComponent(clientId)}/kanban`, "Client board"),
-      },
-    ],
-    editHref: `/clients/${encodeURIComponent(clientId)}/edit`,
-    editLabel: "Edit client",
-    sections: [profileSection, engagementSection, workSection, meetingSectionContent, managementSection],
-    layout: layoutContextFor(`/clients/${encodeURIComponent(clientId)}`, snapshot),
-    gridClass: " hierarchy-detail",
-    spanLast: true,
+      today,
+      meetings,
+      meetingHref === "" ? "" : secondaryAction(meetingHref, "Add meeting", true),
+    ),
+    `<section class="section client-management"><h2>${escapeHtml("Record management")}</h2>${managementSection.body}</section>`,
+  ].join("\n");
+
+  return renderPage(client.name, body, {
+    ...layoutContextFor(`/clients/${encodeURIComponent(clientId)}`, snapshot),
+    renderHeading: (heading) =>
+      clientHeader(
+        client,
+        clientInitials(client.name),
+        archived ? "archived" : "active",
+        engagements.length,
+        editHref,
+        heading,
+      ),
   });
 }
 
