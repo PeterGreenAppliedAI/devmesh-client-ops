@@ -32,6 +32,7 @@ import { renderSearchPassages } from "../src/search-pages.ts";
 import { meetingList } from "../src/meeting-pages.ts";
 import { workList } from "../src/work-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
+import { homeGroup } from "./home-groups.ts";
 
 // The two guidance sentences the operational pages show when a creation flow is
 // not open yet, written out here so the suite reads them as a user would and
@@ -135,10 +136,18 @@ function anchorsOf(scope: string): Anchor[] {
   });
 }
 
-/** The creation actions of one scope: focusable `a.action-secondary[href]` anchors. */
+/**
+ * The creation actions of one scope: the anchors carrying one of the three
+ * authored creation roles — the filled `primary-add`, the outlined
+ * `action-secondary` start and the borderless `secondary-add` text action.
+ */
 function addActionsOf(scope: string): Anchor[] {
   return anchorsOf(scope).filter(
-    (anchor) => anchor.classes.includes("action-secondary") && anchor.href !== "",
+    (anchor) =>
+      anchor.href !== "" &&
+      (anchor.classes.includes("action-secondary") ||
+        anchor.classes.includes("primary-add") ||
+        anchor.classes.includes("secondary-add")),
   );
 }
 
@@ -421,7 +430,7 @@ describe("home: one compact creation area for the whole page", () => {
       // existing prerequisite instead of an engagement disclosure.
       assert.equal(emptyActions.split('href="/clients/new"').length - 1, 1, "one Add client start");
       assert.ok(emptyActions.includes(escapeHtml(ADD_CLIENT_PREREQUISITE)));
-      assert.ok(!emptyActions.includes("Add engagement</summary>"));
+      assert.ok(!emptyActions.includes("Add engagement<"), "no disclosure without a client");
 
       // A populated workspace: the same one action area, unchanged by the rows.
       const seeded = await seedWorkspace(server.store);
@@ -433,15 +442,14 @@ describe("home: one compact creation area for the whole page", () => {
       assert.ok(populated.body.includes(`href="/tasks/${seeded.reviewTaskId}"`), "the review task is listed");
 
       // Recent activity is a journal, not a creatable list: no action at all.
-      const activity = sectionOf(populated.body, "Recent activity");
+      const activity = homeGroup(populated.body, "Recent activity");
       assert.equal(addActionsOf(activity).length, 0, "Recent activity offers no creation action");
       assert.ok(rowsOf(activity).length > 0, "the journal lists what happened");
 
-      // The main-content Due count link is still the summary's own link, now
-      // beside the request-local day in the one compact summary.
-      const summary = /<p class="due-summary"><time datetime="[^"]+">[^<]+<\/time> \u00b7 <a href="\/due" class="ui-link">([^<]+)<\/a><\/p>/.exec(populated.body);
-      assert.notEqual(summary, null, "Home keeps its Due count link");
-      assert.equal(summary![1].split("overdue").length, 2, "the summary counts overdue tasks");
+      // The summary tiles carry the counts, and the navigation keeps its live
+      // Due destination; the redundant dated count line is gone.
+      assert.ok(!populated.body.includes('class="due-summary"'), "no dated count line is drawn");
+      assert.match(populated.body, /<a href="\/due"[^>]*>[\s\S]*?Due<\/span>/);
 
       assert.equal(stored(server.store), before, "reading Home writes nothing");
     } finally {
@@ -472,7 +480,7 @@ describe("home: one compact creation area for the whole page", () => {
       // The engagement starts sit behind one closed native disclosure in the
       // page's single creation area, never repeated under a group heading.
       const area = actionsOfHome(home.body);
-      assert.ok(area.includes('<details class="add-engagement"><summary>Add engagement</summary>'), "one closed disclosure");
+      assert.ok(area.includes('<details class="add-engagement dropdown"><summary>Add engagement'), "one closed disclosure");
       assert.ok(!area.includes('<details class="add-engagement" open'), "it starts closed");
       const actions = addActionsOf(area);
       assert.deepEqual(
@@ -485,7 +493,7 @@ describe("home: one compact creation area for the whole page", () => {
         [`/clients/${seeded.alphaId}/engagements/new`, `/clients/${seeded.betaId}/engagements/new`],
       );
       assert.ok(!home.body.includes('href="/engagements/new"'), "no GET write endpoint is offered");
-      assert.ok(tilesOf(sectionOf(home.body, "Engagements in progress")).length > 0, "the unfinished engagements are listed");
+      assert.ok(tilesOf(homeGroup(home.body, "Engagements in progress")).length > 0, "the unfinished engagements are listed");
 
       // An archived client leaves only the active one.
       await server.store.setArchived("client", seeded.betaId, true);
@@ -514,7 +522,7 @@ describe("home: one compact creation area for the whole page", () => {
       const home = await get(server.origin, "/");
       assert.equal(home.status, 200);
       const area = actionsOfHome(home.body);
-      assert.ok(area.includes('<details class="add-engagement"><summary>Add engagement</summary>'), "one closed disclosure");
+      assert.ok(area.includes('<details class="add-engagement dropdown"><summary>Add engagement'), "one closed disclosure");
       assert.ok(!area.includes('<details class="add-engagement" open'), "it starts closed");
       assert.deepEqual(
         addActionsOf(area).map((anchor) => anchor.href).filter((href) => href.endsWith("/engagements/new")),
@@ -1067,7 +1075,12 @@ describe("every offered action is a native focusable anchor after its own headin
         const actions = addActionsOf(page.body);
         assert.ok(actions.length > 0, "the page offers creation actions");
         for (const anchor of actions) {
-          assert.ok(anchor.classes.includes("action-secondary"), "the action is an outlined secondary action");
+          assert.ok(
+            anchor.classes.includes("action-secondary") ||
+              anchor.classes.includes("primary-add") ||
+              anchor.classes.includes("secondary-add"),
+            "the action carries one of the three authored creation roles",
+          );
           assert.ok(anchor.href.length > 0, "the action is a real link");
           assert.doesNotMatch(anchor.href, /^(javascript|#)/);
         }
@@ -1076,11 +1089,14 @@ describe("every offered action is a native focusable anchor after its own headin
       // creation area after the work, never repeated under a group heading.
       const area = actionsOfHome(home.body);
       for (const anchor of addActionsOf(area)) {
-        // A work start is its own paragraph; a client-scoped engagement start
-        // is one row inside the closed disclosure that groups them.
+        // A work start is the borderless text action of its own; a
+        // client-scoped engagement start is one row inside the closed
+        // disclosure that groups them.
         assert.match(
           area,
-          new RegExp(`(?:<p>|<li class="row">)<a href="${escapeHtml(anchor.href)}" class="action-secondary ui-link"[^>]*>`),
+          new RegExp(
+            `(?:<p>|<li class="row">|<div class="home-actions">\\n)<a href="${escapeHtml(anchor.href)}" class="(?:action-secondary|secondary-add) ui-link"[^>]*>`,
+          ),
         );
       }
       assert.equal(mainOf(home.body).split('href="/new/task"').length - 1, 1, "one Add task start");

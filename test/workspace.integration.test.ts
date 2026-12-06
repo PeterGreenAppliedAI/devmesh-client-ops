@@ -9,6 +9,7 @@ import { startApplication, type Application } from "../src/index.ts";
 import { BusyStoreError, openStore, PersistenceError } from "../src/store.ts";
 import { openTranscriptStore } from "../src/transcript-store.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
+import { HOME_GROUP_IDS, homeGroup, homeGroupId } from "./home-groups.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -918,11 +919,15 @@ describe("workspace integration: linked overview and restart", () => {
         "Engagements in progress",
       ];
       const mainStart = home.body.indexOf('<main id="main"');
-      const drawn = [...home.body.slice(mainStart).matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => match[1]);
+      const drawn = [...home.body.slice(mainStart).matchAll(/<section class="(?:group agenda-group|panel [^"]*)" id="([^"]+)">/g)].map(
+        (match) => match[1],
+      );
       assert.ok(drawn.length > 0, "the populated groups are drawn");
       let orderAt = 0;
-      for (const title of drawn) {
-        const at = selectorOrder.indexOf(title, orderAt);
+      for (const id of drawn) {
+        const title = Object.keys(HOME_GROUP_IDS).find((name) => HOME_GROUP_IDS[name] === id);
+        assert.ok(title !== undefined, `${id} names a selector group`);
+        const at = selectorOrder.indexOf(title!, orderAt);
         assert.ok(at >= 0, `${title} keeps the selector's place`);
         orderAt = at;
       }
@@ -936,36 +941,36 @@ describe("workspace integration: linked overview and restart", () => {
         "Recent activity",
         "Engagements in progress",
       ]) {
-        assert.ok(drawn.includes(title), `${title} is drawn`);
+        assert.ok(drawn.includes(homeGroupId(title)), `${title} is drawn`);
       }
       // Empty groups are suppressed rather than drawn with a sentence.
       assert.ok(!home.body.includes("Nothing needs attention here."));
       assert.ok(!home.body.includes("Browse clients"));
       // The undated in-progress task and the completed task never enter the
       // date sections; the dated open task does appear in one of them.
-      const taskSections = sectionOf(home.body, "Overdue tasks") + sectionOf(home.body, "Tasks due soon");
+      const taskSections = homeGroup(home.body, "Overdue tasks") + homeGroup(home.body, "Tasks due soon");
       assert.ok(!taskSections.includes(`href="/tasks/${ids.tasks[1]}"`), "an undated task is never due");
       assert.ok(!taskSections.includes(`href="/tasks/${ids.tasks[2]}"`), "a completed task is never due");
       assert.match(taskSections, new RegExp(`href="/tasks/${ids.tasks[0]}"`));
-      // The row names its client and engagement, each linked.
-      assert.match(taskSections, new RegExp(`client <a href="/clients/${ids.client}"[^>]*>`));
-      assert.match(taskSections, new RegExp(`engagement <a href="/engagements/${alpha}"[^>]*>`));
-      const homeBlockers = sectionOf(home.body, "Open blockers");
+      // The row's ancestry line links its client and engagement.
+      assert.match(taskSections, new RegExp(`<a href="/clients/${ids.client}"[^>]*>`));
+      assert.match(taskSections, new RegExp(`<a href="/engagements/${alpha}"[^>]*>`));
+      const homeBlockers = homeGroup(home.body, "Open blockers");
       // Alpha's closed blocker and the follow-up are excluded; Beta's open
       // blocker is included across clients, with its own ancestry.
       assert.ok(!homeBlockers.includes(`href="/items/${ids.items[2]}"`));
       assert.ok(!homeBlockers.includes(`href="/items/${ids.items[5]}"`));
       assert.match(homeBlockers, new RegExp(`href="/items/${ids.items[9]}"`));
-      assert.match(homeBlockers, new RegExp(`engagement <a href="/engagements/${beta}"[^>]*>Beta</a>`));
-      const homeQuestions = sectionOf(home.body, "Open questions");
+      assert.match(homeBlockers, new RegExp(`<a href="/engagements/${beta}"[^>]*>Beta</a>`));
+      const homeQuestions = homeGroup(home.body, "Open questions");
       assert.match(homeQuestions, new RegExp(`href="/items/${ids.items[1]}"`));
       assert.match(homeQuestions, new RegExp(`href="/items/${ids.items[8]}"`));
-      const homeCommitments = sectionOf(home.body, "Open commitments");
+      const homeCommitments = homeGroup(home.body, "Open commitments");
       assert.match(homeCommitments, new RegExp(`href="/items/${ids.items[3]}"`));
-      const homeWaiting = sectionOf(home.body, "Open waiting items");
+      const homeWaiting = homeGroup(home.body, "Open waiting items");
       assert.match(homeWaiting, new RegExp(`href="/items/${ids.items[4]}"`));
       // Open follow-ups, from both clients, now have their own section.
-      const homeFollowUps = sectionOf(home.body, "Open follow-ups");
+      const homeFollowUps = homeGroup(home.body, "Open follow-ups");
       assert.match(homeFollowUps, new RegExp(`href="/items/${ids.items[5]}"`));
       // The sibling client's own follow-up is the other-client item.
       assert.match(homeFollowUps, new RegExp(`href="/items/${ids.otherItem}"`));
@@ -979,18 +984,18 @@ describe("workspace integration: linked overview and restart", () => {
       // A high-priority open task (the sibling client's, which the store
       // created with priority high) is listed in the high-priority section.
       assert.match(
-        sectionOf(home.body, "High-priority tasks"),
+        homeGroup(home.body, "High-priority tasks"),
         new RegExp(`href="/tasks/${ids.otherTask}"`),
       );
       // The unfinished engagements are listed with links to themselves and
       // their clients.
-      const homeEngagements = sectionOf(home.body, "Engagements in progress");
+      const homeEngagements = homeGroup(home.body, "Engagements in progress");
       assert.match(homeEngagements, new RegExp(`<a href="/engagements/${alpha}"[^>]*>`));
       assert.match(homeEngagements, new RegExp(`<a href="/clients/${ids.client}"[^>]*>`));
       assert.match(homeEngagements, new RegExp(`<a href="/engagements/${ids.otherEngagement}"[^>]*>`));
       // Serving the pages recorded events, so the recent-activity section links
       // the current records it names.
-      const homeActivity = sectionOf(home.body, "Recent activity");
+      const homeActivity = homeGroup(home.body, "Recent activity");
       assert.match(homeActivity, new RegExp(`href="/engagements/${alpha}"`));
       assert.match(homeActivity, /<span class="action">(Created|Edited|Archived|Restored)<\/span>/);
       // The page offers each workspace creation destination once, in its one

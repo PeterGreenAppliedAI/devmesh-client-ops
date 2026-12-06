@@ -23,7 +23,17 @@ import { activityAge } from "./activity-age.ts";
 import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
 import { selectRecentActivity, type ActivityEvent, type ActivityTargetKind } from "./activity.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { escapeHtml, renderPage, richLink, secondaryAction, secondaryLink, uiLink, type Page } from "./html.ts";
+import {
+  escapeHtml,
+  primaryAddLink,
+  renderPage,
+  richLink,
+  secondaryAction,
+  secondaryAddLink,
+  secondaryLink,
+  uiLink,
+  type Page,
+} from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import type { Client, Snapshot, Task, WorkItem } from "./store.ts";
 import { icon, type IconName } from "./ui-icons.ts";
@@ -115,6 +125,18 @@ const SECTION_TITLES: Readonly<Record<DashboardSectionKind, string>> = Object.fr
   follow_up: "Open follow-ups",
   recent_activity: "Recent activity",
   engagement: "Engagements in progress",
+});
+
+/**
+ * The shorter display labels the three lead agenda groups carry in their tinted
+ * heading bands, as the approved Home reference writes them. The section titles
+ * themselves stay as the selector names them, so the contract values that tests
+ * and other callers read are unchanged.
+ */
+const GROUP_LABELS: Readonly<Partial<Record<DashboardSectionKind, string>>> = Object.freeze({
+  overdue: "Overdue",
+  due_soon: "Due soon",
+  waiting_tasks: "Waiting",
 });
 
 /** The work-item kinds that have their own attention section; decisions do not. */
@@ -651,7 +673,7 @@ function engagementActions(context: RenderContext): string {
       )}</li>`,
     )
     .join("");
-  return `<details class="add-engagement"><summary>Add engagement</summary><ul class="rows">${links}</ul></details>`;
+  return `<details class="add-engagement dropdown"><summary>Add engagement ${icon("down")}</summary><ul class="rows drop-panel">${links}</ul></details>`;
 }
 
 /**
@@ -663,23 +685,51 @@ function engagementActions(context: RenderContext): string {
 function homeActions(context: RenderContext): string {
   return [
     `<div class="home-actions">`,
-    secondaryAction(createStartHref("work-item"), "Add work item", true),
+    secondaryAddLink(createStartHref("work-item"), "Add work item"),
     engagementActions(context),
     `</div>`,
   ].join("\n");
 }
 
+/** The long English spelling of the months, for Home's introduction. */
+const LONG_MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+const LONG_WEEKDAYS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+] as const;
+
 /**
- * A stored calendar day as a short, semantic `time` element: day and month, with
- * the year only when it differs from the reference day's, so a tile's hint stays
- * one short written line.
+ * One already-selected calendar day written in long English form, such as
+ * `Saturday, 5 December 2026`: the weekday and month names are spelled out and
+ * the day is unpadded. The weekday comes from the stored components through UTC
+ * arithmetic only, so formatting the day can never shift it, and the day itself
+ * is always the one the selection used.
  */
-function shortDay(day: string, today: string): string {
-  const readable = readableDate(day);
-  const parts = readable.split(" ");
-  const sameYear = day.slice(0, 4) === today.slice(0, 4);
-  const text = sameYear ? `${parts[1]} ${parts[2]}` : `${parts[1]} ${parts[2]} ${parts[3]}`;
-  return `<time datetime="${escapeHtml(day)}">${escapeHtml(text)}</time>`;
+export function longDate(day: string): string {
+  const year = Number(day.slice(0, 4));
+  const month = Number(day.slice(5, 7));
+  const date = Number(day.slice(8, 10));
+  const at = new Date(0);
+  at.setUTCFullYear(year, month - 1, date);
+  return `${LONG_WEEKDAYS[at.getUTCDay()]}, ${date} ${LONG_MONTHS[month - 1]} ${day.slice(0, 4)}`;
 }
 
 /** A stored calendar day as a semantic `time` element, both parts escaped. */
@@ -688,8 +738,28 @@ function dayTime(day: string): string {
 }
 
 /**
- * A section's two range endpoints as separate semantic dates, derived from the
- * request-local day and the stored due dates the section's selection holds,
+ * A compact written date: the day and abbreviated month, with the year only when
+ * it differs from the reference day's. The semantic `datetime` carries the exact
+ * stored day and the `title` the accessible full date, so the short visible text
+ * never costs the reader the real calendar day.
+ */
+function compactDay(day: string, today: string): string {
+  const readable = readableDate(day);
+  const parts = readable.split(" ");
+  const sameYear = day.slice(0, 4) === today.slice(0, 4);
+  const text = sameYear ? `${parts[1]} ${parts[2]}` : `${parts[1]} ${parts[2]} ${parts[3]}`;
+  return `<time datetime="${escapeHtml(day)}" title="${escapeHtml(readable)}">${escapeHtml(text)}</time>`;
+}
+
+/** A stored calendar day as a short, semantic `time` element for a tile hint. */
+function shortDay(day: string, today: string): string {
+  return compactDay(day, today);
+}
+
+/**
+ * A section's two range endpoints as a compact written range, each endpoint its
+ * own semantic `time` with the accessible full date in its title, derived from
+ * the request-local day and the stored due dates the section's selection holds,
  * never from the selector's display string.
  */
 function rangeMarkup(section: DashboardSection, context: RenderContext): string {
@@ -703,33 +773,59 @@ function rangeMarkup(section: DashboardSection, context: RenderContext): string 
     from = start;
     to = addCalendarDays(context.today, -1);
   }
-  return `<p class="range">${dayTime(from)} to ${dayTime(to)}</p>`;
-}
-
-/** The client, engagement and (when present) project links of a record row. */
-function ancestry(row: DashboardRow): string {
-  const client = `client ${link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName)}`;
-  const engagement = `engagement ${link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName)}`;
-  const project =
-    row.projectId === undefined
-      ? ""
-      : ` · project ${link(`/projects/${encodeURIComponent(row.projectId)}`, row.projectName ?? "")}`;
-  return `<span class="ancestry">${client} · ${engagement}${project}</span>`;
+  return `<span class="range">${compactDay(from, context.today)}–${compactDay(to, context.today)}</span>`;
 }
 
 /**
- * One task's date facts: a readable `time` element for a stored due date, the
- * shared attention badge the date earns at the reference day, or the literal
- * `No due date` for a task that carries none. This is the one task-date
- * renderer both surfaces use, each passing its own request-local day.
+ * The record's ancestry as one slash-separated line of working links: its actual
+ * client, its engagement and, when it has one, its project. The separators are
+ * decorative spans, so a reader following the line moves from the client
+ * through the engagement to the project, exactly as the approved Home reference
+ * writes it.
+ */
+function ancestry(row: DashboardRow): string {
+  const parts = [
+    link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName),
+    link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName),
+  ];
+  if (row.projectId !== undefined) {
+    parts.push(link(`/projects/${encodeURIComponent(row.projectId)}`, row.projectName ?? ""));
+  }
+  const separator = '<span aria-hidden="true">/</span>';
+  return `<span class="ancestry">${parts.join(separator)}</span>`;
+}
+
+/**
+ * One task's date facts for the shared surfaces that show a record's own due
+ * date: a readable `time` element for a stored due date, the shared attention
+ * badge the date earns at the reference day, or the literal `No due date` for a
+ * task that carries none. This is the one task-date renderer Kanban's card and
+ * detail use, each passing its own request-local day.
  */
 export function taskDate(task: Task, today: string): string {
   const dueDate = task.dueDate ?? "";
   if (dueDate === "") return `<span class="detail">No due date</span>`;
   const label = dueLabel(task.status, dueDate, today);
-  const attention =
-    label === "" ? "" : ` ${statusBadge(label === "Overdue" ? "overdue" : "due_soon")}`;
-  return `${dayTime(dueDate)}${attention}`;
+  return `${dayTime(dueDate)}${label === "" ? "" : ` ${statusBadge(label === "Overdue" ? "overdue" : "due_soon")}`}`;
+}
+
+/**
+ * Home's compact date presentation for a task row: a calendar glyph beside a
+ * compact written day whose `datetime` is the exact stored day and whose `title`
+ * is the accessible full date; a task dated the request day reads `Today ·` and
+ * one that carries no date says `No due date`. A late date takes the row's own
+ * late ink. Kanban keeps the exported `taskDate`, so the shared card is
+ * unchanged.
+ */
+function homeTaskDate(task: Task, today: string): string {
+  const dueDate = task.dueDate ?? "";
+  if (dueDate === "") {
+    return `<span class="date"><span class="detail">No due date</span></span>`;
+  }
+  const label = dueLabel(task.status, dueDate, today);
+  const ink = label === "Overdue" ? " late" : dueDate === today ? " today" : "";
+  const prefix = dueDate === today ? "Today \u00b7 " : "";
+  return `<span class="date${ink}">${icon("calendar")}${prefix}${compactDay(dueDate, today)}</span>`;
 }
 
 /**
@@ -756,10 +852,28 @@ function ownerMarkup(task: Task): string {
   if (task.owner === "") return "";
   const initials = initialsOf(task.owner);
   const tile =
-    initials === ""
-      ? ""
-      : `<span class="avatar" aria-hidden="true">${escapeHtml(initials)}</span>`;
-  return ` <span class="owner">${tile}${escapeHtml(task.owner)}</span>`;
+    initials === "" ? "" : `<span class="avatar" aria-hidden="true">${escapeHtml(initials)}</span>`;
+  return `<span class="owner">${tile}${escapeHtml(task.owner)}</span>`;
+}
+
+/** The decorative glyph each stored priority earns in a Home row. */
+const PRIORITY_ICONS: ReadonlyMap<string, IconName> = new Map([
+  ["high", "high"],
+  ["low", "low"],
+  ["normal", "flag"],
+]);
+
+/**
+ * One task's priority facts: the priority's own glyph beside its shared enum
+ * wording, with the word `priority` supplied to assistive technology so the
+ * compact row still says what the glyph and word describe.
+ */
+function priorityMarkup(task: Task): string {
+  const glyph = PRIORITY_ICONS.get(task.priority);
+  const drawn = glyph === undefined ? "" : icon(glyph);
+  return `<span class="priority ${escapeHtml(task.priority)}">${drawn}${escapeHtml(
+    enumLabel(task.priority),
+  )}<span class="visually-hidden"> priority</span></span>`;
 }
 
 /**
@@ -773,32 +887,40 @@ function rowDomId(row: DashboardRow): string {
 }
 
 /**
- * One task row: its record link, its status badge, its plain priority wording,
- * its owner initials beside the escaped full owner name, its semantic date and
- * attention badge, its actual client, engagement and optional project links,
- * and its own distinct row id.
+ * One task row, in the reference's three lines: the linked title with its status
+ * badge opposite, the slash-separated ancestry links, then the owner's initials
+ * and name with the priority glyph and word at the left and the task's calendar
+ * date at the right. Its own distinct row id lets a tile name exactly this row.
  */
 function renderTaskRow(row: DashboardRow, task: Task, context: RenderContext): string {
   return [
     `<li class="row">`,
-    `<span class="target" id="${rowDomId(row)}">${titleLink(row.href, row.title)}</span>`,
-    ` ${statusBadge(task.status)}`,
-    ` ${escapeHtml(enumLabel(task.priority))}`,
-    ownerMarkup(task),
-    ` ${taskDate(task, context.today)}`,
+    `<span class="rowtop"><span class="target" id="${rowDomId(row)}">${titleLink(
+      row.href,
+      row.title,
+    )}</span> ${statusBadge(task.status)}</span>`,
     ` ${ancestry(row)}`,
+    `<span class="facts">${ownerMarkup(task)} ${priorityMarkup(task)} ${homeTaskDate(
+      task,
+      context.today,
+    )}</span>`,
     `</li>`,
   ].join("");
 }
 
-/** One work-item row: its record link, its plain kind, its state badge and ancestry. */
+/**
+ * One work-item row: the linked title with its state badge opposite, the
+ * slash-separated ancestry links and, at the right, the item's plain kind.
+ */
 function renderItemRow(row: DashboardRow, item: WorkItem): string {
   return [
     `<li class="row">`,
-    `<span class="target" id="${rowDomId(row)}">${titleLink(row.href, row.title)}</span>`,
-    ` ${escapeHtml(enumLabel(item.kind))}`,
-    ` ${statusBadge(item.state)}`,
+    `<span class="rowtop"><span class="target" id="${rowDomId(row)}">${titleLink(
+      row.href,
+      row.title,
+    )}</span> ${statusBadge(item.state)}</span>`,
     ` ${ancestry(row)}`,
+    `<span class="facts"><span class="priority">${escapeHtml(enumLabel(item.kind))}</span></span>`,
     `</li>`,
   ].join("");
 }
@@ -962,6 +1084,17 @@ export const AGENDA_ORDER: readonly DashboardSectionKind[] = [
  * at take the reference's own anchor names; the rest are named after their kind,
  * so every populated group is addressable and no fragment names absent content.
  */
+/**
+ * The tint class each agenda group's heading band carries. The three lead groups
+ * take the reference's own danger, info and warning inks; every other populated
+ * group takes the plain band, so a reader can tell the leads apart at a glance.
+ */
+const GROUP_TINTS: Readonly<Partial<Record<DashboardSectionKind, string>>> = Object.freeze({
+  overdue: "overdue",
+  due_soon: "due-soon",
+  waiting_tasks: "waiting",
+});
+
 export const GROUP_IDS: Readonly<Record<DashboardSectionKind, string>> = Object.freeze({
   overdue: "overdue",
   due_soon: "due-soon",
@@ -983,10 +1116,11 @@ export const GROUP_IDS: Readonly<Record<DashboardSectionKind, string>> = Object.
  * drawn.
  */
 function renderGroup(section: DashboardSection, rows: readonly DashboardRow[], context: RenderContext): string {
-  const heading = `<h2>${escapeHtml(section.title)}</h2>`;
+  const label = GROUP_LABELS[section.kind] ?? section.title;
   const range = rangeMarkup(section, context);
   const rendered = rows.map((row) => renderRow(row as RenderedRow, context)).join("");
-  return `<section class="group agenda-group" id="${GROUP_IDS[section.kind]}">${heading}${range}<ul class="rows">${rendered}</ul></section>`;
+  const tint = GROUP_TINTS[section.kind] ?? "other";
+  return `<section class="group agenda-group" id="${GROUP_IDS[section.kind]}"><div class="grouphead ${tint}"><h2><i aria-hidden="true"></i>${escapeHtml(label)}</h2>${range}</div><ul class="rows">${rendered}</ul></section>`;
 }
 
 /** The rows each group actually displays, plus the fragments the tiles need. */
@@ -1118,10 +1252,10 @@ function tiles(
   const dueToday = dueSoon.filter((row) => row.detail === context.today).length;
   const lastDay = addCalendarDays(context.today, DUE_SOON_DAYS);
   const overdueHint = overdue.length === 0 ? "Nothing overdue" : escapeHtml(overdue[0].title);
-  const dueHint = `${dueToday} due today <span class="stat-range">${shortDay(context.today, context.today)} to ${shortDay(
-    lastDay,
+  const dueHint = `${dueToday} due today \u00b7 <span class="stat-range">${compactDay(
     context.today,
-  )}</span>`;
+    context.today,
+  )}\u2013${compactDay(lastDay, context.today)}</span>`;
   const waitingHint = agendaResult.waitingHint ?? "Nothing waiting";
   return [
     `<div class="stats">`,
@@ -1157,9 +1291,11 @@ function introduction(h1Html: string, today: string): string {
     `<div class="home-intro">`,
     `<div class="home-intro-text">`,
     h1Html,
-    `<p class="home-day">${icon("calendar")}${dayTime(today)}</p>`,
+    `<p class="home-day">${icon("calendar")}<time datetime="${escapeHtml(today)}">${escapeHtml(
+      longDate(today),
+    )}</time></p>`,
     `</div>`,
-    `<p class="home-start">${secondaryLink(createStartHref("task"), "Add task", true)}</p>`,
+    `<p class="home-start">${primaryAddLink(createStartHref("task"), "Add task")}</p>`,
     `</div>`,
   ].join("\n");
 }
@@ -1213,21 +1349,17 @@ export function renderDashboard(
   const byKind = new Map<DashboardSectionKind, DashboardSection>(
     dashboard.sections.map((section) => [section.kind, section]),
   );
-  const countOf = (kind: DashboardSectionKind): number => byKind.get(kind)?.rows.length ?? 0;
-  // The full-count Due link names the whole unfiltered selection, so it stays
-  // meaningful even when all three tiles are inert.
-  const summary = `<p class="due-summary">${dayTime(dashboard.today)} \u00b7 ${titleLink(
-    "/due",
-    `${countOf("overdue")} overdue \u00b7 ${countOf("due_soon")} due this week`,
-  )}</p>`;
   const agendaResult = agenda(byKind, context);
   const secondary = secondaryPanel(byKind, context);
   const agendaPanel = [
     `<section class="panel agenda">`,
-    `<div class="panelhead"><h2>${icon("tasks")}Task agenda</h2><p class="board-link">${uiLink("/kanban", "Open board")}</p></div>`,
+    `<div class="panelhead"><h2>${icon("tasks")}Task agenda</h2><p class="board-link">${richLink(
+      "/kanban",
+      "board-link ui-link",
+      `Open board ${icon("arrow")}`,
+    )}</p></div>`,
     agendaResult.html,
     agendaResult.html === "" ? `<p class="home-empty">${escapeHtml(NOTHING_NEEDS_ATTENTION)}</p>` : "",
-    summary,
     homeActions(context),
     `</section>`,
   ]

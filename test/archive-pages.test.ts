@@ -29,6 +29,7 @@ import {
   type FileSystem,
   type Store,
 } from "../src/store.ts";
+import { homeGroup } from "./home-groups.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1223,10 +1224,7 @@ describe("overviews and rollups agree with the lists", () => {
       // exactly as they are left out of every list, tally and history.
       const dashboardRows = (body: string): string => {
         const sections = ["Overdue tasks", "Tasks due soon", "Open blockers"]
-          .map((title) => {
-            const at = body.indexOf(`<h2>${title}</h2>`);
-            return at < 0 ? "" : body.slice(at, body.indexOf("</section>", at));
-          })
+          .map((title) => homeGroup(body, title))
           .join("");
         return sections;
       };

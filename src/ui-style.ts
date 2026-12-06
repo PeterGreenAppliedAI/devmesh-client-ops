@@ -311,11 +311,10 @@ export const UI_STYLE = [
   ".stat .stat-range{display:block;min-width:0}",
   // The featured overdue tile is the reference's wide navy one: white content
   // over its contour lines, and a written urgency label rather than a colour.
-  ".stat-overdue{grid-column:1/-1;border-color:var(--featured);background:var(--featured);color:var(--on-nav)}",
+  ".stat-overdue{border-color:var(--featured);background:var(--featured);color:var(--on-nav)}",
   ".stat-overdue:link,.stat-overdue:visited,.stat-overdue:hover{color:var(--on-nav)}",
   ".stat-overdue .stat-label,.stat-overdue .stat-label .ico,.stat-overdue .hint{color:var(--on-nav)}",
   ".stat-overdue .stat-label .ico{background:var(--featured-icon)}",
-  ".stat-overdue .stat-label::after{content:'Needs attention now';font-weight:var(--weight-semibold);font-size:var(--size-xs);border:1px solid var(--on-nav);border-radius:var(--radius-pill);padding:var(--space-0) var(--space-2);margin-top:var(--space-1);flex:1 0 100%;width:max-content;max-width:100%;box-sizing:border-box;text-align:center}",
   // An empty featured tile is not an alarm: it falls back to the same quiet
   // surface as its companions and says nothing beyond its own hint, so no
   // bordered pill and no second "All clear" line competes with `Nothing
@@ -325,7 +324,6 @@ export const UI_STYLE = [
   ".stat-overdue.is-zero .stat-label,.stat-overdue.is-zero .stat-label .ico,.stat-overdue.is-zero .hint{color:var(--muted)}",
   ".stat-overdue.is-zero .stat-label .ico{color:var(--accent);background:var(--info-bg)}",
   ".stat-overdue.is-zero .contour{display:none}",
-  ".stat-overdue.is-zero .stat-label::after{content:'';display:none}",
   ".stat-waiting .stat-label .ico{color:var(--warning-text);background:var(--warning-bg)}",
   ".stat-due .stat-label .ico{color:var(--accent);background:var(--info-bg)}",
   ".contour{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none;stroke:var(--featured-line);stroke-width:1}",
@@ -339,21 +337,48 @@ export const UI_STYLE = [
   ".panelhead h2{margin:var(--space-0);display:flex;align-items:center;gap:var(--space-2);min-width:0;overflow-wrap:anywhere}",
   // The board control sits at the far end of the panel header, so the heading and
   // the control never read as one run of text.
-  ".panelhead .board-link{margin:var(--space-0) var(--space-0) var(--space-0) auto;min-width:0;font-size:var(--size-sm)}",
+  ".panelhead .board-link{margin:var(--space-0) var(--space-0) var(--space-0) auto;min-width:0;font-size:var(--size-xs);font-weight:var(--weight-semibold)}",
+  ".panelhead .board-link>a{display:inline-flex;align-items:center;gap:var(--space-1);color:var(--accent);text-decoration:none;min-height:28px;overflow-wrap:anywhere}",
+  ".panelhead .board-link .ico{width:14px;height:14px}",
   // The full-count Due link is a sibling of the panel header, directly after the
   // groups, so this is the selector that actually matches the emitted markup.
   ".agenda .due-summary{margin:var(--space-3) var(--space-0) var(--space-0);min-width:0;font-size:var(--size-sm);overflow-wrap:anywhere}",
-  ".agenda-group{border-top:1px solid var(--divider);padding-top:var(--space-2);min-width:0;scroll-margin-top:var(--space-4)}",
-  ".agenda-group>h2{margin:var(--space-2) var(--space-0) var(--space-1);font-size:var(--size-md);display:flex;align-items:center;gap:var(--space-2);min-width:0;overflow-wrap:anywhere}",
-  ".agenda-group>h2::before{content:'';width:var(--space-2);height:var(--space-2);border-radius:var(--radius-pill);background:var(--accent);flex:0 0 auto}",
-  "#overdue>h2::before{background:var(--danger-text)}",
-  "#waiting>h2::before,#waiting-items>h2::before{background:var(--warning-text)}",
-  ".agenda-group .range{margin:var(--space-0);font-size:var(--size-sm);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
-  ".group .rows{margin-top:var(--space-1)}",
-  ".group li.row{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);display:block;min-width:0}",
-  ".group .target{font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
-  ".group .ancestry{font-size:var(--size-sm);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
-  ".group .owner{display:inline-flex;align-items:center;gap:var(--space-2);min-width:0}",
+  ".agenda-group{border-top:1px solid var(--divider);min-width:0;scroll-margin-top:var(--space-4)}",
+  ".agenda-group:first-of-type{border-top:var(--space-0) solid var(--divider)}",
+  // Each group opens with its tinted heading band: the leading dot and the
+  // group's display name together at the left, the applicable range opposite.
+  ".grouphead{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-1) var(--space-3);background:var(--surface-muted);border-block:1px solid var(--divider);padding:var(--space-2) var(--space-0);min-width:0}",
+  ".grouphead>h2{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);letter-spacing:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".grouphead>h2>i{width:7px;height:7px;border-radius:var(--radius-pill);background:var(--accent);flex:0 0 auto}",
+  ".grouphead.overdue>h2>i{background:var(--danger-text)}",
+  ".grouphead.due-soon>h2>i{background:var(--info-text)}",
+  ".grouphead.waiting>h2>i{background:var(--warning-text)}",
+  ".grouphead.overdue>h2{color:var(--danger-text)}",
+  ".grouphead.due-soon>h2{color:var(--info-text)}",
+  ".grouphead.waiting>h2{color:var(--warning-text)}",
+  ".grouphead>.range{font-size:var(--size-xs);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".group .rows{margin:var(--space-0)}",
+  // One task row in three lines: the linked title with its status badge
+  // opposite, the slash-separated ancestry line, then the owner and priority at
+  // the left with the calendar date at the right. The title and ancestry tracks
+  // shrink and wrap, so the status, date and actions are never pushed out.
+  ".group li.row{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);display:flex;flex-direction:column;gap:var(--space-1);min-width:0}",
+  ".group li.row:last-child{border-bottom:var(--space-0) solid var(--divider)}",
+  ".group .rowtop{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-2);min-width:0}",
+  ".group .target{font-weight:var(--weight-semibold);min-width:0;flex:1 1 auto;overflow-wrap:anywhere}",
+  ".group .target>a{min-width:0;max-width:100%;overflow-wrap:anywhere}",
+  ".group .ancestry{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-0) var(--space-2);font-size:var(--size-xs);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".group .ancestry>a{min-width:0;max-width:100%;color:var(--muted);text-decoration:none;overflow-wrap:anywhere}",
+  ".group .ancestry>a:hover,.group .ancestry>a:focus-visible{color:var(--accent);text-decoration:underline}",
+  ".group .facts{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);min-width:0;font-size:var(--size-xs);color:var(--muted)}",
+  ".group .owner{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
+  ".group .priority{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
+  ".group .priority .ico{width:14px;height:14px}",
+  ".group .priority.high{color:var(--danger-text)}",
+  ".group .date{display:inline-flex;align-items:center;gap:var(--space-1);margin-left:auto;min-width:0;overflow-wrap:anywhere}",
+  ".group .date .ico{width:14px;height:14px}",
+  ".group .date.late{color:var(--danger-text)}",
+  ".group .date.today{color:var(--accent)}",
   ".avatar{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:var(--radius-pill);background:var(--info-bg);color:var(--info-text);font-size:var(--size-xs);font-weight:var(--weight-bold);flex:0 0 auto}",
   ".home-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}",
   ".home-grid>*{min-width:0}",
@@ -361,8 +386,11 @@ export const UI_STYLE = [
   ".home-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);margin-top:var(--space-6);min-width:0}",
   ".home-actions>p{margin:var(--space-0)}",
   ".home-actions .add-engagement{flex:0 1 auto;min-width:0;margin:var(--space-0)}",
-  ".home-actions .add-engagement>summary{padding:var(--space-2) var(--space-4);min-width:24px;min-height:24px;margin-top:var(--space-0);cursor:pointer;font-weight:var(--weight-semibold);font-size:var(--size-base);line-height:var(--line-height);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);overflow-wrap:anywhere}",
-  ".home-actions .add-engagement ul.rows{margin-top:var(--space-2);min-width:0}",
+  ".home-actions .add-engagement>summary{display:inline-flex;align-items:center;gap:var(--space-1);padding:var(--space-1) var(--space-0);min-width:24px;min-height:24px;margin-top:var(--space-0);cursor:pointer;font-weight:var(--weight-semibold);font-size:var(--size-xs);line-height:var(--line-height);border:var(--space-0) solid var(--divider);border-radius:var(--radius-control);background:var(--surface);color:var(--accent);overflow-wrap:anywhere}",
+  ".home-actions .add-engagement>summary .ico{width:13px;height:13px}",
+  ".home-actions .add-engagement[open]>summary .ico{transform:rotate(180deg)}",
+  ".home-actions .add-engagement ul.rows{margin-top:var(--space-2);min-width:0;max-width:80vw;border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--surface);padding:var(--space-1)}",
+  ".home-actions .add-engagement ul.rows>li.row{border-bottom:var(--space-0) solid var(--divider);padding:var(--space-1) var(--space-2);display:block}",
   ".home-panel .group{min-width:0}",
   // The secondary column: two separate panels stacked in one column, the
   // activity feed above the engagements. Both are ordinary panels, so they keep
@@ -423,7 +451,10 @@ export const UI_STYLE = [
   ".table-scroll:focus-visible{scroll-margin:var(--space-2)}",
   ".tasks-table .phone-label{display:none}",
   "@media (min-width:901px){.home-grid{grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:var(--space-6)}.home-grid.home-single{grid-template-columns:minmax(0,1fr)}}",
-  "@media (min-width:561px){.stat-overdue{grid-column:1/-1}.stats{grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr)}}",
+  // At a phone width the featured tile takes the whole first row and the two
+  // quieter tiles share the second; from 561 px each tile keeps one track of
+  // the reference's wider-featured three-track row.
+  "@media (min-width:561px){.stats{grid-template-columns:minmax(0,1.24fr) minmax(0,1fr) minmax(0,1fr)}}",
   "@media (min-width:901px){.detail-grid{grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:var(--space-6)}.detail-grid.detail-single{grid-template-columns:minmax(0,1fr)}}",
   ".hierarchy-detail .engagement-content{min-width:0;overflow-wrap:anywhere}",
   ".hierarchy-detail .engagement-content>:first-child{margin-top:var(--space-0)}",

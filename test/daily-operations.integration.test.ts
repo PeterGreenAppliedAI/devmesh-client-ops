@@ -46,11 +46,12 @@ import { after, describe, it } from "node:test";
 import { appRoutes, startServer, type StartedServer } from "../src/server.ts";
 import { registerRoutes } from "../src/index.ts";
 import { escapeHtml } from "../src/html.ts";
-import { localCalendarToday } from "../src/dashboard.ts";
+import { localCalendarToday, longDate } from "../src/dashboard.ts";
 import { readableDate } from "../src/ui-values.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { acquireWorkspaceLock } from "../src/workspace-lock.ts";
 import type { ActivityEvent } from "../src/activity.ts";
+import { HOME_GROUP_IDS, homeGroup, homeGroupId } from "./home-groups.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -86,6 +87,14 @@ function day(offset: number): string {
 /** A stored calendar day as the page's semantic `time` element, both parts escaped. */
 function dayTime(value: string): string {
   return `<time datetime="${escapeHtml(value)}">${escapeHtml(readableDate(value))}</time>`;
+}
+
+/** The compact written day Home's rows and bands carry, with its full title. */
+function compactDay(value: string): string {
+  const parts = readableDate(value).split(" ");
+  return `<time datetime="${escapeHtml(value)}" title="${escapeHtml(readableDate(value))}">${escapeHtml(
+    `${parts[1]} ${parts[2]}`,
+  )}</time>`;
 }
 
 /** One fixed journal instant: a canonical UTC instant `seconds` from the base. */
@@ -764,13 +773,15 @@ describe("F2 daily operations integration", () => {
       const home = await send(base, { path: "/" });
       assert.equal(home.status, 200);
       assert.match(String(home.headers["content-type"]), /^text\/html; charset=utf-8/);
-      // Home's compact summary pairs the fixed local day with the Due counts.
+      // The introduction states the fixed local day in long English form, and
+      // the summary tiles carry the counts; no dated count line remains.
       assert.ok(
         home.body.includes(
-          `<p class="due-summary"><time datetime="${escapeHtml(TODAY)}">${escapeHtml(readableDate(TODAY))}</time> \u00b7 <a href="/due" class="ui-link">`,
+          `<time datetime="${escapeHtml(TODAY)}">${escapeHtml(longDate(TODAY))}</time>`,
         ),
-        "the fixed day is shown readably beside the Due counts",
+        "the fixed day is shown readably in the introduction",
       );
+      assert.ok(!home.body.includes('class="due-summary"'), "no dated count line is drawn");
       // The dashboard is a read-only page: it offers no form.
       assert.ok(!mainContentOf(home.body).includes("<form"));
       // Every drawn group follows the selector's own order, and a group is
@@ -784,16 +795,20 @@ describe("F2 daily operations integration", () => {
         "Open blockers", "Open questions", "Open commitments", "Open waiting items",
         "Open follow-ups", "Recent activity", "Engagements in progress",
       ];
-      const drawn = [...home.body.matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => unescapeHtml(match[1]));
+      const drawn = [...home.body.matchAll(/<section class="(?:group agenda-group|panel [^"]*)" id="([^"]+)">/g)].map(
+        (match) => match[1],
+      );
       assert.ok(drawn.length > 0, "the populated groups are drawn");
       let index = 0;
-      for (const title of drawn) {
-        const at = selectorOrder.indexOf(title, index);
+      for (const id of drawn) {
+        const title = Object.keys(HOME_GROUP_IDS).find((name) => HOME_GROUP_IDS[name] === id);
+        assert.ok(title !== undefined, `${id} names a selector group`);
+        const at = selectorOrder.indexOf(title!, index);
         assert.ok(at >= 0, `${title} follows the selector's order`);
         index = at;
       }
       for (const title of ["Overdue tasks", "Tasks due soon", "Open blockers", "Open questions"]) {
-        assert.ok(drawn.includes(title), `${title} is populated and drawn`);
+        assert.ok(drawn.includes(homeGroupId(title)), `${title} is populated and drawn`);
       }
       assert.ok(!home.body.includes("Nothing needs attention here."));
       assert.ok(!home.body.includes("Browse clients"));
@@ -801,35 +816,37 @@ describe("F2 daily operations integration", () => {
       // Overdue: the high task due yesterday is there, the done and undated
       // tasks are not, and the range runs from the earliest due date through
       // yesterday.
-      const overdue = sectionOf(home.body, "Overdue tasks");
+      const overdue = homeGroup(home.body, "Overdue tasks");
       assert.deepEqual(idsLinked(overdue, "/tasks"), [ids.high]);
       assert.ok(
-        overdue.includes(
-          `${dayTime(day(-1))} to ${dayTime(day(-1))}`,
-        ),
+        overdue.includes(`${compactDay(day(-1))}\u2013${compactDay(day(-1))}`),
+        "the overdue band names its own range",
       );
       // Due soon: today..today+7, holding the dated waiting task, the other
       // client's high task and the normal-priority task, ordered by due date,
       // with the range text.
-      const dueSoon = sectionOf(home.body, "Tasks due soon");
+      const dueSoon = homeGroup(home.body, "Tasks due soon");
       assert.deepEqual(idsLinked(dueSoon, "/tasks"), [ids.tasks[5], ids.tasks[2], ids.tasks[4]]);
-      assert.ok(dueSoon.includes(`${dayTime(TODAY)} to ${dayTime(day(7))}`));
+      assert.ok(
+        dueSoon.includes(`${compactDay(TODAY)}\u2013${compactDay(day(7))}`),
+        "the due-soon band names its own inclusive range",
+      );
       assert.ok(!dueSoon.includes(`href="/tasks/${ids.done}"`), "a done task is never due");
       // Open blockers: the engagement-scoped blocker only (not the closed one).
-      assert.deepEqual(idsLinked(sectionOf(home.body, "Open blockers"), "/items"), [ids.items[0]]);
-      assert.deepEqual(idsLinked(sectionOf(home.body, "Open questions"), "/items"), [ids.items[1]]);
-      assert.deepEqual(idsLinked(sectionOf(home.body, "Open commitments"), "/items"), [ids.items[2]]);
-      assert.deepEqual(idsLinked(sectionOf(home.body, "Open waiting items"), "/items"), [ids.items[3]]);
-      assert.deepEqual(idsLinked(sectionOf(home.body, "Open follow-ups"), "/items"), [ids.items[4]]);
+      assert.deepEqual(idsLinked(homeGroup(home.body, "Open blockers"), "/items"), [ids.items[0]]);
+      assert.deepEqual(idsLinked(homeGroup(home.body, "Open questions"), "/items"), [ids.items[1]]);
+      assert.deepEqual(idsLinked(homeGroup(home.body, "Open commitments"), "/items"), [ids.items[2]]);
+      assert.deepEqual(idsLinked(homeGroup(home.body, "Open waiting items"), "/items"), [ids.items[3]]);
+      assert.deepEqual(idsLinked(homeGroup(home.body, "Open follow-ups"), "/items"), [ids.items[4]]);
       // A decision never appears in an attention section; its create event is
       // still listed in recent activity, which links its current record.
       const attention = [
         "Overdue tasks", "Tasks due soon", "Open blockers", "Open questions",
         "Open commitments", "Open waiting items", "Open follow-ups",
         "Engagements in progress",
-      ].map((title) => sectionOf(home.body, title)).join("");
+      ].map((title) => homeGroup(home.body, title)).join("");
       assert.ok(!attention.includes(`href="/items/${ids.items[5]}"`));
-      assert.ok(sectionOf(home.body, "Recent activity").includes(`href="/items/${ids.items[5]}"`));
+      assert.ok(homeGroup(home.body, "Recent activity").includes(`href="/items/${ids.items[5]}"`));
       // Every qualifying task is shown once across the whole attention area:
       // the display set is exactly the union of the selector's task groups, and
       // each record appears in exactly one displayed row.
@@ -843,19 +860,19 @@ describe("F2 daily operations integration", () => {
       );
       assert.equal(displayedTasks.length, new Set(displayedTasks).size, "no task is shown twice");
       assert.ok(!displayedTasks.includes(ids.done), "a done task is never due");
-      // The high task leads the overdue group with its plain priority text.
-      assert.match(overdue, /<\/span> High /, "priority is plain text after its status badge");
+      // The high task leads the overdue group with its priority glyph and word.
+      assert.match(overdue, /<span class="priority high">[\s\S]*?High/, "the priority is its glyph and word");
       assert.doesNotMatch(overdue, /badge[^>]*>High</, "priority is never a status badge");
       // The waiting task keeps its waiting badge in its own display row.
       assert.match(attentionArea, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
 
       // Unfinished engagements: active and planned, ordered by client name,
       // engagement name then id: Contoso before Northwind.
-      const engagementsSection = sectionOf(home.body, "Engagements in progress");
+      const engagementsSection = homeGroup(home.body, "Engagements in progress");
       assert.deepEqual(idsLinked(engagementsSection, "/engagements"), [ids.betaEngagement, ids.alphaEngagement]);
       assert.ok(engagementsSection.includes(`href="/clients/${ids.betaClient}"`));
       // Recent activity lists current records, newest first: the last creates.
-      const activity = sectionOf(home.body, "Recent activity");
+      const activity = homeGroup(home.body, "Recent activity");
       assert.ok(activity.includes('<span class="action">Created</span>'));
       // The newest row is the last create, stamped by the journal clock, and
       // reads its relative age against the same request clock.
@@ -887,23 +904,23 @@ describe("F2 daily operations integration", () => {
       // it has one, its project; the engagement rows link the engagement and
       // its client.
       for (const title of ["Overdue tasks", "Tasks due soon", "High-priority tasks"]) {
-        const section = sectionOf(home.body, title);
+        const section = homeGroup(home.body, title);
         for (const taskId of idsLinked(section, "/tasks")) {
           assert.ok(ids.tasks.includes(taskId), `${taskId} is a fixture task`);
           const at = section.indexOf(`href="/tasks/${taskId}"`);
           const row = section.slice(at, section.indexOf("</li>", at));
-          assert.match(row, /client <a href="\/clients\/[^"]+"[^>]*>/, "the row links its client");
-          assert.match(row, /engagement <a href="\/engagements\/[^"]+"[^>]*>/, "the row links its engagement");
+          assert.match(row, /<a href="\/clients\/[^"]+"[^>]*>/, "the row links its client");
+          assert.match(row, /<a href="\/engagements\/[^"]+"[^>]*>/, "the row links its engagement");
           const detail = await send(base, { path: `/tasks/${taskId}` });
           assert.equal(detail.status, 200);
         }
       }
       // A project-scoped task's row links its actual project as well.
       const overdueRow = overdue.slice(overdue.indexOf(`href="/tasks/${ids.high}"`));
-      assert.match(overdueRow, new RegExp(`project <a href="/projects/${ids.alphaProject}"[^>]*>`));
+      assert.match(overdueRow, new RegExp(`<a href="/projects/${ids.alphaProject}"[^>]*>`));
       // Every item section row links a reachable item page.
       for (const title of ["Open blockers", "Open questions", "Open commitments", "Open waiting items", "Open follow-ups"]) {
-        for (const itemId of idsLinked(sectionOf(home.body, title), "/items")) {
+        for (const itemId of idsLinked(homeGroup(home.body, title), "/items")) {
           const detail = await send(base, { path: `/items/${itemId}` });
           assert.equal(detail.status, 200);
         }
@@ -1140,13 +1157,13 @@ describe("F2 daily operations integration", () => {
         1,
         "the moved task is shown exactly once",
       );
-      const movedOverdue = sectionOf(afterWaitingHome.body, "Overdue tasks");
+      const movedOverdue = homeGroup(afterWaitingHome.body, "Overdue tasks");
       assert.match(movedOverdue, new RegExp(`href="/tasks/${ids.high}"`));
-      assert.match(movedOverdue, /<\/span> High /, "the moved task keeps its plain priority text");
+      assert.match(movedOverdue, /<span class="priority high">[\s\S]*?High/, "the moved task keeps its priority glyph and word");
       assert.doesNotMatch(movedOverdue, /badge[^>]*>High</, "priority is never a status badge");
       // Recent activity now shows the movement as its newest action, linking
       // the task's current record.
-      const activityAfter = sectionOf(afterWaitingHome.body, "Recent activity");
+      const activityAfter = homeGroup(afterWaitingHome.body, "Recent activity");
       const newest = activityAfter.slice(activityAfter.indexOf('<li class="row">'), activityAfter.indexOf("</li>"));
       assert.ok(newest.includes('<span class="action">Edited</span>'));
       assert.ok(newest.includes(`href="/tasks/${ids.high}"`));
@@ -1220,7 +1237,7 @@ describe("F2 daily operations integration", () => {
       // The high-priority group keeps only the undated open high task: the
       // other open high task already leads its own due-soon row.
       assert.deepEqual(
-        idsLinked(sectionOf(afterDoneHome.body, "High-priority tasks"), "/tasks"),
+        idsLinked(homeGroup(afterDoneHome.body, "High-priority tasks"), "/tasks"),
         [ids.highUnassigned],
         "each high task is shown once, in the first group it qualifies for",
       );

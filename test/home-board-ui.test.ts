@@ -24,6 +24,7 @@ import { registerRoutes } from "../src/index.ts";
 import { renderBoard } from "../src/kanban-pages.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
+import { HOME_GROUP_IDS, homeGroup } from "./home-groups.ts";
 
 // ---------------------------------------------------------------------------
 // The temporary workspaces and the fixed clock
@@ -182,10 +183,21 @@ function linkedIds(section: string, family: string): string[] {
  * own `Task agenda` head and the secondary panel's feed and overview headings
  * are not agenda groups, so they are read separately by their own tests.
  */
+/**
+ * The selector names of the Home groups the page actually draws, in document
+ * order: each agenda group is read by its stable fragment id and each companion
+ * panel by its own, so the check follows the page's own destinations rather than
+ * the short display labels its bands carry.
+ */
 function headingsOf(document: string): string[] {
-  return [...document.matchAll(/<h2>([^<]+)<\/h2>/g)]
-    .map((match) => unescapeHtml(match[1]))
-    .filter((title) => title !== "Task agenda");
+  const ids = [...document.matchAll(/<section class="(?:group agenda-group|panel [^"]*)" id="([^"]+)">/g)].map(
+    (match) => match[1],
+  );
+  return ids.map((id) => {
+    const title = Object.keys(HOME_GROUP_IDS).find((name) => HOME_GROUP_IDS[name] === id);
+    assert.ok(title !== undefined, `the drawn group ${id} has a selector name`);
+    return title!;
+  });
 }
 
 /** One board lane, from its counted heading to the close of its section. */
@@ -387,7 +399,7 @@ describe("home rows: the same task facts as one compact row", () => {
       assert.doesNotMatch(document, /\son[a-z]+="/);
 
       // Each task is shown once, in the first attention group it qualifies for.
-      const reviewRows = rowsOf(sectionOf(document, "Overdue tasks")).filter((row) =>
+      const reviewRows = rowsOf(homeGroup(document, "Overdue tasks")).filter((row) =>
         row.includes(`href="/tasks/${seeded.reviewId}"`),
       );
       assert.equal(reviewRows.length, 1, "Review <A> appears exactly once in Overdue tasks");
@@ -395,35 +407,37 @@ describe("home rows: the same task facts as one compact row", () => {
       // The dated review task appears in the high-priority group only if it
       // were not already shown; it is not, so that group holds the other three.
       assert.equal(
-        rowsOf(sectionOf(document, "High-priority tasks")).filter((row) => row.includes(`href="/tasks/${seeded.reviewId}"`)).length,
+        rowsOf(homeGroup(document, "High-priority tasks")).filter((row) => row.includes(`href="/tasks/${seeded.reviewId}"`)).length,
         0,
         "the review task is not repeated in High-priority tasks",
       );
       for (const title of ["Overdue tasks"]) {
-        const rows = rowsOf(sectionOf(document, title)).filter((row) => row.includes(`href="/tasks/${seeded.reviewId}"`));
+        const rows = rowsOf(homeGroup(document, title)).filter((row) => row.includes(`href="/tasks/${seeded.reviewId}"`));
         assert.equal(rows.length, 1, `Review <A> appears exactly once in ${title}`);
         const row = rows[0];
         assert.ok(row.includes(escapeHtml("Review <A>")), "the title is escaped text, never markup");
         assert.ok(!row.includes("<A>"), "the title's angle brackets never become markup");
         // Status is the shared info badge with its human wording.
         assert.match(row, /<span class="badge badge-info" data-tone="info">In progress<\/span>/);
-        // Priority is plain enum wording, never a badge.
-        assert.match(row, /In progress<\/span> High <span class="owner">/);
-        assert.doesNotMatch(row, /badge[^>]*>High</);
+        // Priority is its own glyph beside plain enum wording, never a badge.
+        assert.match(row, /<span class="priority high">[\s\S]*?High/);
+        assert.doesNotMatch(row, /badge[^>]*>High/);
         // The stored owner is literal text, its underscore and ampersand kept.
         assert.ok(row.includes(escapeHtml("on_hold & Co")), "the owner survives literally");
-        // The date is one semantic element with readable text.
-        assert.ok(row.includes('<time datetime="2028-02-29">Tue 29 Feb 2028</time>'));
-        // The attention marker is the shared danger badge.
-        assert.match(row, /<span class="badge badge-danger" data-tone="danger">Overdue<\/span>/);
-        // The actual client, engagement and project, each linked.
-        assert.ok(row.includes(`client <a href="/clients/${seeded.clientId}">Northwind &amp; Sons</a>`), "client link");
-        assert.ok(row.includes(`engagement <a href="/engagements/${seeded.engagementId}">Retainer</a>`), "engagement link");
-        assert.ok(row.includes(`project <a href="/projects/${seeded.projectId}">Rollout</a>`), "project link");
+        // The date is one semantic element: the exact stored day in `datetime`,
+        // the accessible full date in `title` and a compact written day.
+        assert.ok(row.includes('<time datetime="2028-02-29" title="Tue 29 Feb 2028">29 Feb</time>'));
+        // The late date takes the row's own late ink rather than a badge.
+        assert.match(row, /<span class="date late">/);
+        // The actual client, engagement and project, each linked, slash-separated.
+        assert.ok(row.includes(`<a href="/clients/${seeded.clientId}">Northwind &amp; Sons</a>`), "client link");
+        assert.ok(row.includes(`<a href="/engagements/${seeded.engagementId}">Retainer</a>`), "engagement link");
+        assert.ok(row.includes(`<a href="/projects/${seeded.projectId}">Rollout</a>`), "project link");
+        assert.match(row, /<span class="ancestry">[\s\S]*<\/span>/);
       }
 
       // A projectless row invents no project link.
-      const projectlessRows = rowsOf(sectionOf(document, "High-priority tasks")).filter((row) =>
+      const projectlessRows = rowsOf(homeGroup(document, "High-priority tasks")).filter((row) =>
         row.includes(`href="/tasks/${seeded.projectlessId}"`),
       );
       assert.equal(projectlessRows.length, 1);
@@ -441,17 +455,16 @@ describe("home rows: the same task facts as one compact row", () => {
     try {
       const seeded = await seedRows(server.store);
       const document = (await send(server.origin, { path: "/" })).body;
-      // The compact summary names the request-local day readably beside the
-      // Due counts, whose numbers come from the whole selection.
+      // The introduction names the request-local day in long English form.
       assert.ok(
-        document.includes(
-          '<p class="due-summary"><time datetime="2028-03-01">Wed 1 Mar 2028</time> \u00b7 <a href="/due" class="ui-link">',
-        ),
-        "the summary names the day readably",
+        document.includes('<time datetime="2028-03-01">Wednesday, 1 March 2028</time>'),
+        "the introduction names the day readably",
       );
+      // The redundant dated count line is gone; the tiles carry the counts.
+      assert.ok(!document.includes('class="due-summary"'), "no dated count line is drawn");
       // The overdue range runs from the first selected overdue task through
       // yesterday; the due-soon range runs today through today + 7.
-      const overdueRange = /<p class="range">([\s\S]*?)<\/p>/.exec(sectionOf(document, "Overdue tasks"));
+      const overdueRange = /<span class="range">([\s\S]*?)<\/span>/.exec(homeGroup(document, "Overdue tasks"));
       assert.notEqual(overdueRange, null);
       assert.deepEqual(
         [...overdueRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
@@ -459,10 +472,11 @@ describe("home rows: the same task facts as one compact row", () => {
       );
       assert.ok(
         overdueRange![1].includes(
-          '<time datetime="2028-02-29">Tue 29 Feb 2028</time> to <time datetime="2028-02-29">Tue 29 Feb 2028</time>',
+          '<time datetime="2028-02-29" title="Tue 29 Feb 2028">29 Feb</time>\u2013<time datetime="2028-02-29" title="Tue 29 Feb 2028">29 Feb</time>',
         ),
+        "the overdue band names its own range compactly",
       );
-      const soonRange = /<p class="range">([\s\S]*?)<\/p>/.exec(sectionOf(document, "Tasks due soon"));
+      const soonRange = /<span class="range">([\s\S]*?)<\/span>/.exec(homeGroup(document, "Tasks due soon"));
       assert.notEqual(soonRange, null);
       assert.deepEqual(
         [...soonRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
@@ -470,33 +484,31 @@ describe("home rows: the same task facts as one compact row", () => {
       );
       assert.ok(
         soonRange![1].includes(
-          '<time datetime="2028-03-01">Wed 1 Mar 2028</time> to <time datetime="2028-03-08">Wed 8 Mar 2028</time>',
+          '<time datetime="2028-03-01" title="Wed 1 Mar 2028">1 Mar</time>\u2013<time datetime="2028-03-08" title="Wed 8 Mar 2028">8 Mar</time>',
         ),
+        "the due-soon band names its own range compactly",
       );
-      // Both in-range tasks are unfinished and earn the warning attention badge.
-      const soonRows = rowsOf(sectionOf(document, "Tasks due soon"));
-      assert.deepEqual(linkedIds(sectionOf(document, "Tasks due soon"), "tasks"), [seeded.soonId, seeded.endOfWindowId]);
+      // Both in-range tasks are unfinished and their dates are inside the band.
+      const soonRows = rowsOf(homeGroup(document, "Tasks due soon"));
+      assert.deepEqual(linkedIds(homeGroup(document, "Tasks due soon"), "tasks"), [seeded.soonId, seeded.endOfWindowId]);
       for (const row of soonRows) {
-        assert.match(row, /<span class="badge badge-warning" data-tone="warning">Due soon<\/span>/, "each in-range task is Due soon");
+        assert.ok(row.includes('title="Wed 1 Mar 2028"') || row.includes('title="Wed 8 Mar 2028"'), "each row names its own date");
       }
       // A task due past the horizon has no attention badge, and one due inside
       // the window does; both are dated.
-      const laterRow = rowsOf(sectionOf(document, "High-priority tasks")).find((row) =>
+      const laterRow = rowsOf(homeGroup(document, "High-priority tasks")).find((row) =>
         row.includes(`href="/tasks/${seeded.laterId}"`),
       );
       assert.ok(laterRow !== undefined, "the March 9 task is listed as high priority");
-      assert.ok(laterRow!.includes('<time datetime="2028-03-09">Thu 9 Mar 2028</time>'));
+      assert.ok(laterRow!.includes('<time datetime="2028-03-09" title="Thu 9 Mar 2028">9 Mar</time>'));
       assert.doesNotMatch(laterRow!, /data-tone="(danger|warning)"/, "a later task has no attention badge");
-      // The /due link counts the whole selection, not the displayed rows: the
+      // The tiles count the whole selection, not the displayed rows: the
       // overdue high-priority review task still counts once as overdue.
-      assert.ok(
-        document.includes('href="/due" class="ui-link">1 overdue \u00b7 2 due this week</a>'),
-        "the due summary counts the selection",
-      );
-      assert.ok(
-        document.includes('<p class="due-summary"><time datetime="2028-03-01">Wed 1 Mar 2028</time> \u00b7 <a href="/due" class="ui-link">1 overdue \u00b7 2 due this week</a></p>'),
-        "the summary pairs the day with the counts",
-      );
+      const tiles = tilesOf(document);
+      assert.deepEqual(tiles.map((one) => one.count), [1, 2, 0], "the tiles count the whole selection");
+      // Every summary tile reaches a fragment in this page, or stays inert.
+      assert.equal(tiles[0].href, "#overdue");
+      assert.equal(tiles[1].href, "#due-soon");
       void seeded;
     } finally {
       await server.close();
@@ -508,15 +520,17 @@ describe("home rows: the same task facts as one compact row", () => {
     try {
       const seeded = await seedRows(server.store);
       const document = (await send(server.origin, { path: "/" })).body;
-      const followUps = rowsOf(sectionOf(document, "Open follow-ups"));
+      const followUps = rowsOf(homeGroup(document, "Open follow-ups"));
       assert.equal(followUps.length, 1);
       assert.ok(followUps[0].includes(`href="/items/${seeded.followUpId}"`));
-      assert.ok(followUps[0].includes('Follow-up <span class="badge badge-info" data-tone="info">Open</span>'));
+      assert.ok(followUps[0].includes('Follow-up'));
+      assert.match(followUps[0], /<span class="badge badge-info" data-tone="info">Open<\/span>/);
       assert.doesNotMatch(followUps[0], /badge[^>]*>Follow-up</, "kind is plain text, never a status badge");
-      const waitingItems = rowsOf(sectionOf(document, "Open waiting items"));
+      const waitingItems = rowsOf(homeGroup(document, "Open waiting items"));
       assert.equal(waitingItems.length, 1);
       assert.ok(waitingItems[0].includes(`href="/items/${seeded.waitingItemId}"`));
-      assert.ok(waitingItems[0].includes('Waiting <span class="badge badge-info" data-tone="info">Open</span>'));
+      assert.ok(waitingItems[0].includes('>Waiting<'));
+      assert.match(waitingItems[0], /<span class="badge badge-info" data-tone="info">Open<\/span>/);
       assert.doesNotMatch(waitingItems[0], /badge[^>]*>Waiting</, "the waiting kind is plain text");
       assert.ok(waitingItems[0].includes("on_review"), "a stored underscore survives literally");
       // The item detail pages carry the same status markup for the same record.
@@ -530,7 +544,7 @@ describe("home rows: the same task facts as one compact row", () => {
         assert.match(detail.body, /<span class="badge badge-info" data-tone="info">Open<\/span>/);
       }
       // An on-hold engagement is a warning badge with its human wording.
-      const engagements = engagementTilesOf(sectionOf(document, "Engagements in progress"));
+      const engagements = engagementTilesOf(homeGroup(document, "Engagements in progress"));
       const onHold = engagements.find((row) => row.includes(`href="/engagements/${seeded.onHoldId}"`));
       assert.ok(onHold !== undefined, "the on-hold engagement is listed");
       assert.match(onHold!, /<span class="badge badge-warning" data-tone="warning">On hold<\/span>/);
@@ -557,35 +571,35 @@ describe("home rows: the same task facts as one compact row", () => {
         "Engagements in progress",
       ]);
       for (const title of ["Tasks due soon", "Open follow-ups", "Open waiting items"]) {
-        assert.ok(sectionOf(document, title).includes('<ul class="rows">'), `${title} is one ul.rows`);
+        assert.ok(homeGroup(document, title).includes('<ul class="rows">'), `${title} is one ul.rows`);
       }
       // The two secondary panels are named sections of their own, each with its
       // own heading and its own list.
       assert.ok(
-        sectionOf(document, "Recent activity").includes('<ol class="rows activity-list">'),
+        homeGroup(document, "Recent activity").includes('<ol class="rows activity-list">'),
         "Recent activity is one ul.rows",
       );
       assert.ok(
-        sectionOf(document, "Engagements in progress").includes('<div class="engagement-list">'),
+        homeGroup(document, "Engagements in progress").includes('<div class="engagement-list">'),
         "Engagements in progress is one ul.rows",
       );
       // Every populated row is a compact list row, never a card.
-      for (const row of rowsOf(sectionOf(document, "Tasks due soon"))) {
+      for (const row of rowsOf(homeGroup(document, "Tasks due soon"))) {
         assert.doesNotMatch(row, /class="card"/, "a Home row is a compact list row");
       }
       // The overdue review task leads, because it is the first group it qualifies for.
-      assert.deepEqual(linkedIds(sectionOf(document, "Tasks due soon"), "tasks"), [seeded.soonId, seeded.endOfWindowId]);
-      assert.deepEqual(linkedIds(sectionOf(document, "Open follow-ups"), "items"), [seeded.followUpId]);
-      assert.deepEqual(linkedIds(sectionOf(document, "Open waiting items"), "items"), [seeded.waitingItemId]);
+      assert.deepEqual(linkedIds(homeGroup(document, "Tasks due soon"), "tasks"), [seeded.soonId, seeded.endOfWindowId]);
+      assert.deepEqual(linkedIds(homeGroup(document, "Open follow-ups"), "items"), [seeded.followUpId]);
+      assert.deepEqual(linkedIds(homeGroup(document, "Open waiting items"), "items"), [seeded.waitingItemId]);
       // The high-priority group keeps the selector's order, without a repeat of
       // the dated task that already leads its own overdue/due-soon row.
-      assert.deepEqual(linkedIds(sectionOf(document, "High-priority tasks"), "tasks"), [
+      assert.deepEqual(linkedIds(homeGroup(document, "High-priority tasks"), "tasks"), [
         seeded.laterId,
         seeded.projectlessId,
         seeded.undatedId,
       ]);
       assert.deepEqual(
-        linkedIds(sectionOf(document, "Engagements in progress"), "engagements"),
+        linkedIds(homeGroup(document, "Engagements in progress"), "engagements"),
         [seeded.onHoldId, seeded.engagementId],
       );
       // No empty group heading and no empty-state sentence is drawn at all.
@@ -603,8 +617,10 @@ describe("home rows: the same task facts as one compact row", () => {
       assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence");
       assert.ok(!document.includes("No recorded activity yet."));
       assert.ok(document.includes('<h1>Workspace overview</h1>'));
-      assert.ok(document.includes('<time datetime="2028-03-01">Wed 1 Mar 2028</time>'));
-      assert.ok(document.includes('href="/due" class="ui-link">0 overdue \u00b7 0 due this week</a>'));
+      assert.ok(document.includes('<time datetime="2028-03-01">Wednesday, 1 March 2028</time>'));
+      assert.ok(!document.includes('class="due-summary"'), "no dated count line is drawn");
+      // The navigation keeps its live Due destination even with nothing to count.
+      assert.match(document, /<a href="\/due"/);
     } finally {
       await empty.close();
     }
@@ -633,7 +649,7 @@ describe("home recent activity: past-tense actions and full instants", () => {
       await server.store.setArchived("task", task.id, true);
       await server.store.setArchived("task", task.id, false);
       const document = (await send(server.origin, { path: "/" })).body;
-      const section = sectionOf(document, "Recent activity");
+      const section = homeGroup(document, "Recent activity");
       const rows = rowsOf(section);
       assert.ok(rows.length >= 4, "every recorded event is listed");
       const byAction = (label: string): string[] => rows.filter((row) => row.includes(`<span class="action">${label}</span>`));
@@ -1083,42 +1099,43 @@ describe("home composition: one row per qualifying record in its first attention
       const ids = await seedComposed(server.store);
       const document = (await send(server.origin, { path: "/" })).body;
       const attention = attentionOf(document);
-      assert.ok(
-        attention.includes('href="/due" class="ui-link">1 overdue \u00b7 1 due this week</a>'),
-        "the counts come from the whole selection",
-      );
+      // The tiles carry the counts, each from the whole selection, and the
+      // navigation keeps its live Due destination.
+      const tiles = tilesOf(document);
+      assert.deepEqual(tiles.map((one) => one.count), [1, 1, 1], "the counts come from the whole selection");
+      // The live Due destination stays in the navigation, outside main.
+      assert.match(document, /<a href="\/due"[^>]*>[\s\S]*?Due<\/span>/);
       assert.equal(attention.split(`href="/tasks/${ids.renewId}"`).length - 1, 1, "Renew once");
       assert.equal(attention.split(`href="/tasks/${ids.replyId}"`).length - 1, 1, "Reply once");
       assert.equal(attention.split(`href="/items/${ids.accessId}"`).length - 1, 1, "Access once");
-      assert.deepEqual(linkedIds(sectionOf(document, "Overdue tasks"), "tasks"), [ids.renewId]);
-      assert.deepEqual(linkedIds(sectionOf(document, "Tasks due soon"), "tasks"), [ids.replyId]);
-      assert.deepEqual(linkedIds(sectionOf(document, "Open blockers"), "items"), [ids.accessId]);
+      assert.deepEqual(linkedIds(homeGroup(document, "Overdue tasks"), "tasks"), [ids.renewId]);
+      assert.deepEqual(linkedIds(homeGroup(document, "Tasks due soon"), "tasks"), [ids.replyId]);
+      assert.deepEqual(linkedIds(homeGroup(document, "Open blockers"), "items"), [ids.accessId]);
 
-      // Renew reads its plain priority and its overdue badge; Reply its waiting
-      // state and due-soon badge; Access its kind and its open state badge.
-      const renew = rowsOf(sectionOf(document, "Overdue tasks"))[0];
-      assert.ok(renew.includes("High"), "Renew reads its priority");
-      assert.match(renew, /<span class="badge badge-danger" data-tone="danger">Overdue<\/span>/);
-      const reply = rowsOf(sectionOf(document, "Tasks due soon"))[0];
+      // Renew reads its priority glyph and word and its late date; Reply its
+      // waiting status and its own calendar date; Access its kind and state.
+      const renew = rowsOf(homeGroup(document, "Overdue tasks"))[0];
+      assert.match(renew, /<span class="priority high">[\s\S]*?High/);
+      assert.match(renew, /<span class="date late">/);
+      const reply = rowsOf(homeGroup(document, "Tasks due soon"))[0];
       assert.match(reply, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
-      assert.match(reply, /<span class="badge badge-warning" data-tone="warning">Due soon<\/span>/);
-      const access = rowsOf(sectionOf(document, "Open blockers"))[0];
+      const access = rowsOf(homeGroup(document, "Open blockers"))[0];
       assert.ok(access.includes("Blocker"), "the kind is plain text");
       assert.match(access, /<span class="badge badge-info" data-tone="info">Open<\/span>/);
 
       // The rows keep their ancestry and the tasks their owner and due date.
-      assert.ok(renew.includes(`project <a href="/projects/${ids.projectId}">Rollout</a>`));
-      assert.ok(renew.includes(`client <a href="/clients/${ids.clientId}">Northwind &amp; Sons</a>`));
-      assert.ok(renew.includes(`engagement <a href="/engagements/${ids.engagementId}">Retainer &lt;2026&gt;</a>`));
+      assert.ok(renew.includes(`<a href="/projects/${ids.projectId}">Rollout</a>`));
+      assert.ok(renew.includes(`<a href="/clients/${ids.clientId}">Northwind &amp; Sons</a>`));
+      assert.ok(renew.includes(`<a href="/engagements/${ids.engagementId}">Retainer &lt;2026&gt;</a>`));
       assert.ok(renew.includes("Ada"), "the stored owner is shown");
-      assert.ok(renew.includes('<time datetime="2026-12-03">Thu 3 Dec 2026</time>'));
+      assert.ok(renew.includes('<time datetime="2026-12-03" title="Thu 3 Dec 2026">3 Dec</time>'));
       assert.match(renew, /<span class="badge badge-info" data-tone="info">Open<\/span>/);
       assert.ok(reply.includes("Bo"));
-      assert.ok(reply.includes('<time datetime="2026-12-09">Wed 9 Dec 2026</time>'));
+      assert.ok(reply.includes('<time datetime="2026-12-09" title="Wed 9 Dec 2026">9 Dec</time>'));
 
       // The duplicate groups are absent because their records already lead.
-      assert.ok(!document.includes("<h2>High-priority tasks</h2>"), "no duplicate high-priority group");
-      assert.ok(!document.includes("<h2>Waiting tasks</h2>"), "no duplicate waiting group");
+      assert.ok(!document.includes('id="high-priority"'), "no duplicate high-priority group");
+      assert.ok(!document.includes('id="waiting"'), "no duplicate waiting group");
     } finally {
       await server.close();
     }
@@ -1129,23 +1146,29 @@ describe("home composition: one row per qualifying record in its first attention
     try {
       await seedComposed(server.store);
       const document = (await send(server.origin, { path: "/" })).body;
-      const overdueRange = /<p class="range">([\s\S]*?)<\/p>/.exec(sectionOf(document, "Overdue tasks"));
+      const overdueRange = /<span class="range">([\s\S]*?)<\/span>/.exec(homeGroup(document, "Overdue tasks"));
       assert.notEqual(overdueRange, null);
       assert.deepEqual(
         [...overdueRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
         ["2026-12-03", "2026-12-03"],
       );
       assert.ok(
-        overdueRange![1].includes('<time datetime="2026-12-03">Thu 3 Dec 2026</time> to <time datetime="2026-12-03">Thu 3 Dec 2026</time>'),
+        overdueRange![1].includes(
+          '<time datetime="2026-12-03" title="Thu 3 Dec 2026">3 Dec</time>\u2013<time datetime="2026-12-03" title="Thu 3 Dec 2026">3 Dec</time>',
+        ),
+        "the overdue band names its own range compactly",
       );
-      const soonRange = /<p class="range">([\s\S]*?)<\/p>/.exec(sectionOf(document, "Tasks due soon"));
+      const soonRange = /<span class="range">([\s\S]*?)<\/span>/.exec(homeGroup(document, "Tasks due soon"));
       assert.notEqual(soonRange, null);
       assert.deepEqual(
         [...soonRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
         ["2026-12-04", "2026-12-11"],
       );
       assert.ok(
-        soonRange![1].includes('<time datetime="2026-12-04">Fri 4 Dec 2026</time> to <time datetime="2026-12-11">Fri 11 Dec 2026</time>'),
+        soonRange![1].includes(
+          '<time datetime="2026-12-04" title="Fri 4 Dec 2026">4 Dec</time>\u2013<time datetime="2026-12-11" title="Fri 11 Dec 2026">11 Dec</time>',
+        ),
+        "the due-soon band names its own range compactly",
       );
     } finally {
       await server.close();
@@ -1161,9 +1184,9 @@ describe("home composition: one row per qualifying record in its first attention
       });
       assert.notEqual(undated.id, ids.renewId, "the two Renew records are distinct");
       const document = (await send(server.origin, { path: "/" })).body;
-      assert.deepEqual(linkedIds(sectionOf(document, "Overdue tasks"), "tasks"), [ids.renewId]);
-      assert.deepEqual(linkedIds(sectionOf(document, "High-priority tasks"), "tasks"), [undated.id]);
-      const row = rowsOf(sectionOf(document, "High-priority tasks"))[0];
+      assert.deepEqual(linkedIds(homeGroup(document, "Overdue tasks"), "tasks"), [ids.renewId]);
+      assert.deepEqual(linkedIds(homeGroup(document, "High-priority tasks"), "tasks"), [undated.id]);
+      const row = rowsOf(homeGroup(document, "High-priority tasks"))[0];
       assert.ok(row.includes("No due date"), "an undated task says so");
       assert.doesNotMatch(row, /<time\b/, "an undated task carries no time element");
     } finally {
@@ -1178,7 +1201,7 @@ describe("home composition: one row per qualifying record in its first attention
       const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery" });
       // The Add task start leads to the real chooser and the scoped form.
       const home = await send(server.origin, { path: "/" });
-      const addTask = /<a href="([^"]+)" class="action-secondary ui-link">Add task<\/a>/.exec(home.body);
+      const addTask = /<a href="([^"]+)" class="action-primary primary-add ui-link">[\s\S]*?<span>Add task<\/span><\/a>/.exec(home.body);
       assert.notEqual(addTask, null, "Home offers one Add task start");
       const chooser = await send(server.origin, { path: unescapeHtml(addTask![1]) });
       assert.equal(chooser.status, 200);
@@ -1193,7 +1216,7 @@ describe("home composition: one row per qualifying record in its first attention
       const taskId = decodeURIComponent(String(created.headers.location)).split("/").pop()!;
       const after = await send(server.origin, { path: "/" });
       assert.equal(attentionOf(after.body).split(`href="/tasks/${escapeHtml(taskId)}"`).length - 1, 1, "the new task is shown once");
-      assert.ok(sectionOf(after.body, "Overdue tasks").includes(`href="/tasks/${escapeHtml(taskId)}"`));
+      assert.ok(homeGroup(after.body, "Overdue tasks").includes(`href="/tasks/${escapeHtml(taskId)}"`));
       // Archiving its ancestor removes the descendant on the next GET /.
       await server.store.setArchived("engagement", engagement.id, true);
       const archived = await send(server.origin, { path: "/" });
@@ -1323,6 +1346,79 @@ describe("home tiles: three counts at the request-local day, each naming its wor
       // The undated high task and the blocker keep their own linked rows.
       assert.ok(document.includes(`href="/tasks/${highTask.id}"`));
       assert.ok(document.includes(`href="/items/${blocker.id}"`));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads Saturday, 5 December 2026 with 1/3/1 and rolls the same fixture to Sunday, 6 December 2026 with 2/2/1", async () => {
+    let day = "2026-12-05";
+    const server = await running({ now: () => new Date(`${day}T12:00:00`) });
+    try {
+      const client = await server.store.createClient({ name: "Northwind" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Q1 plan" });
+      const base = { clientId: client.id, engagementId: engagement.id };
+      const overdue = await server.store.createTask({ ...base, title: "Renew", status: "open", dueDate: "2026-12-02" });
+      const today = await server.store.createTask({ ...base, title: "Call", status: "open", dueDate: "2026-12-05" });
+      const later = await server.store.createTask({ ...base, title: "Review", status: "open", dueDate: "2026-12-09" });
+      const last = await server.store.createTask({ ...base, title: "Send", status: "open", dueDate: "2026-12-12" });
+      const waiting = await server.store.createTask({ ...base, title: "Chase", status: "waiting", dueDate: "2026-12-18" });
+
+      const document = (await send(server.origin, { path: "/" })).body;
+      // The introduction states the long English spelling of the same local day
+      // that selected the tasks.
+      assert.ok(
+        document.includes('<time datetime="2026-12-05">Saturday, 5 December 2026</time>'),
+        "the request day reads in long form",
+      );
+      const tiles = tilesOf(document);
+      assert.deepEqual(tiles.map((one) => one.count), [1, 3, 1], "one overdue, three due this week, one waiting");
+      assert.match(tiles[1].text, /1 due today/, "one task falls due on the request day");
+      assert.ok(tiles[0].text.includes("Renew"), "the overdue tile names its task");
+      assert.ok(tiles[2].text.includes("Chase"), "the waiting tile names its task");
+
+      // The two lead bands name their own compact calendar ranges.
+      const overdueRange = /<span class="range">([\s\S]*?)<\/span>/.exec(homeGroup(document, "Overdue tasks"));
+      assert.notEqual(overdueRange, null);
+      assert.deepEqual(
+        [...overdueRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
+        ["2026-12-02", "2026-12-04"],
+        "the overdue band covers the earliest late date through yesterday",
+      );
+      assert.ok(
+        overdueRange![1].includes(
+          '<time datetime="2026-12-02" title="Wed 2 Dec 2026">2 Dec</time>\u2013<time datetime="2026-12-04" title="Fri 4 Dec 2026">4 Dec</time>',
+        ),
+        "the overdue range reads compactly",
+      );
+      const soonRange = /<span class="range">([\s\S]*?)<\/span>/.exec(homeGroup(document, "Tasks due soon"));
+      assert.notEqual(soonRange, null);
+      assert.deepEqual(
+        [...soonRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
+        ["2026-12-05", "2026-12-12"],
+        "the due-soon band covers today through today plus seven",
+      );
+      assert.deepEqual(
+        linkedIds(homeGroup(document, "Tasks due soon"), "tasks"),
+        [today.id, later.id, last.id],
+        "the due-soon group lists today, its own +4 and its own +7",
+      );
+
+      // The next local day moves both the date and the selection together.
+      day = "2026-12-06";
+      const next = (await send(server.origin, { path: "/" })).body;
+      assert.ok(
+        next.includes('<time datetime="2026-12-06">Sunday, 6 December 2026</time>'),
+        "the advanced day reads in long form",
+      );
+      assert.deepEqual(tilesOf(next).map((one) => one.count), [2, 2, 1], "the December 5 task has turned late");
+      assert.deepEqual(
+        linkedIds(homeGroup(next, "Overdue tasks"), "tasks"),
+        [overdue.id, today.id],
+        "the December 5 task now leads the overdue group",
+      );
+      assert.deepEqual(linkedIds(homeGroup(next, "Tasks due soon"), "tasks"), [later.id, last.id]);
+      assert.ok(next.includes(`href="/tasks/${waiting.id}"`), "the waiting task keeps its row");
     } finally {
       await server.close();
     }
