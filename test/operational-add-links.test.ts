@@ -22,7 +22,8 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { get, parseForm, unescapeHtml, type Reply } from "./fixtures/transcript-http.ts";
 import { renderDashboard } from "../src/dashboard.ts";
-import { escapeHtml, secondaryAction } from "../src/html.ts";
+import { escapeHtml, pencilEditLink, primaryAddLink, secondaryAction, secondaryAddLink } from "../src/html.ts";
+import { UI_STYLE } from "../src/ui-style.ts";
 import { registerRoutes } from "../src/index.ts";
 
 import { startServer } from "../src/server.ts";
@@ -1142,5 +1143,51 @@ describe("the outlined secondary action is declared once and reused", () => {
       meetingList([], { newHref: "/new/meeting" }).split("\n")[0],
       secondaryAction("/new/meeting", "Add meeting", true),
     );
+  });
+});
+
+describe("the opt-in action roles a page renderer can choose explicitly", () => {
+  it("renders one filled primary Add with an inline plus and visible text", () => {
+    const html = primaryAddLink("/new/task?client=a&b", "Add task for A & <B>");
+    assert.equal(
+      html,
+      '<a href="/new/task?client=a&amp;b" class="action-primary primary-add ui-link"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span>Add task for A &amp; &lt;B&gt;</span></a>',
+      "one anchor, one decorative plus and the escaped label",
+    );
+    assert.equal(html.match(/<svg/g)?.length, 1, "exactly one inline plus");
+    assert.equal(html.match(/<a /g)?.length, 1, "exactly one anchor");
+    // The label is the control's name: the glyph carries no name of its own.
+    assert.match(html, /aria-hidden="true"/);
+    assert.ok(!html.includes("Add task for A & <B>"), "the raw label never reaches the page");
+  });
+
+  it("renders the compact secondary Add with the same inline plus", () => {
+    const html = secondaryAddLink("/new/work-item", "Add work item");
+    assert.equal(
+      html,
+      '<a href="/new/work-item" class="action-secondary secondary-add ui-link"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span>Add work item</span></a>',
+    );
+    assert.equal(html.match(/<svg/g)?.length, 1, "exactly one inline plus");
+  });
+
+  it("renders a separately named pencil edit link with a visually hidden record name", () => {
+    const html = pencilEditLink("/clients/C1/edit", "Acme & <Co>");
+    assert.equal(
+      html,
+      '<a href="/clients/C1/edit" class="pencil-edit ui-link"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m4 16 11-11 4 4L8 20l-5 1zM13 7l4 4"/></svg><span>Edit</span><span class="visually-hidden"> Acme &amp; &lt;Co&gt;</span></a>',
+      "the pencil glyph, the visible Edit word and the hidden record name",
+    );
+    assert.match(html, /<span>Edit<\/span><span class="visually-hidden"> /, "the visible word and the hidden suffix are separate");
+  });
+
+  it("styles each role in the shared sheet without changing an existing caller", () => {
+    for (const selector of [".primary-add", ".secondary-add", ".pencil-edit"]) {
+      assert.ok(UI_STYLE.includes(`${selector}`), `the shared sheet styles ${selector}`);
+    }
+    assert.match(UI_STYLE, /\.primary-add,\.secondary-add\{[^}]*display:inline-flex/, "both Add roles carry their glyph inline");
+    // An existing row edit keeps its action-secondary treatment and its plain
+    // `Edit` word: choosing the pencil role is an explicit opt-in.
+    const shared = readFileSync(join(REPO, "src/html.ts"), "utf8");
+    assert.match(shared, /const fixedClass = "action-secondary row-edit ui-link";/, "rowEdit keeps its class");
   });
 });

@@ -751,12 +751,16 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
     const primary = UI_STYLE.slice(UI_STYLE.indexOf(".primary-nav a{") + 1);
     assert.match(primary.slice(0, primary.indexOf("}")), /min-height:44px/);
     assert.match(primary.slice(0, primary.indexOf("}")), /min-width:44px/);
-    assert.match(UI_STYLE, /\.primary-nav a\[aria-current=page\]\{background:var\(--accent\);font-weight:var\(--weight-bold\)/);
+    // The current row is the reference's quieter lighter-navy fill with its left
+    // accent, not a bright accent fill.
+    assert.match(UI_STYLE, /\.primary-nav a\[aria-current=page\]\{background:var\(--nav-current\);font-weight:var\(--weight-bold\)/);
+    assert.match(UI_STYLE, /--nav-current:#34476b/, "the light theme's current row is the reference's lighter navy");
+    assert.match(UI_STYLE, /\.sidebar \.primary-nav a\[aria-current=page\],\.sidebar \.archived-nav a\[aria-current=page\]\{background:var\(--nav-current\);border-left:3px solid var\(--focus-rail\)/);
     // The current shortcut carries a visible non-colour cue, and both themes
     // resolve every frame colour through the shared tokens.
     assert.match(
       UI_STYLE,
-      /\.client-shortcuts a\[aria-current=location\]\{font-weight:var\(--weight-bold\);border-left:3px solid var\(--accent\)/,
+      /\.client-shortcuts a\[aria-current=location\]\{font-weight:var\(--weight-bold\);background:var\(--nav-current\);border-left:3px solid var\(--accent\)/,
     );
     assert.ok(!/\.client-shortcuts[^{]*\{[^}]*#[0-9a-f]{3,6}/i.test(UI_STYLE), "no literal colour in the shortcut rule");
     // Header controls and long shortcut names wrap within shrinking columns.
@@ -800,14 +804,20 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
   });
 });
 
-/** Every Client shortcuts disclosure of one document, as its links in order. */
-function shortcutDisclosures(body: string): Link[][] {
-  const disclosures = [...body.matchAll(/<details class="client-shortcuts-menu"><summary>Client shortcuts<\/summary>([\s\S]*?)<\/details>/g)];
-  assert.equal(disclosures.length, 2, "both presentations carry the client shortcuts disclosure");
-  return disclosures.map((match) => linksOf(/<nav[\s\S]*<\/nav>/.exec(match[1])?.[0] ?? ""));
+/**
+ * Every Client shortcuts landmark of one document, as its links in order. The
+ * shortcuts are visible on arrival: one named navigation landmark with its own
+ * `Client shortcuts` heading, never a disclosure that has to be opened first.
+ */
+function shortcutLandmarks(body: string): Link[][] {
+  const landmark = /<nav class="client-shortcuts" aria-label="Client shortcuts">(<div class="nav-title">Client shortcuts<\/div>)([\s\S]*?)<\/nav>/g;
+  return [...body.matchAll(landmark)].map((match) => {
+    assert.ok(match[1] !== undefined, "every landmark names its own heading");
+    return linksOf(match[2]);
+  });
 }
 
-describe("app frame: the full-width masthead and the collapsed shortcuts", () => {
+describe("app frame: the full-width masthead and the visible shortcuts", () => {
   it("serves a viewport-wide masthead with the wordmark home link and a closed New…", async () => {
     const server = await running();
     try {
@@ -846,36 +856,68 @@ describe("app frame: the full-width masthead and the collapsed shortcuts", () =>
     }
   });
 
-  it("collapses the client shortcuts in both copies and marks only the current one", async () => {
+  it("shows the client shortcuts in both presentations and marks only the current one", async () => {
     const server = await running();
     try {
       const s = await seed(server.store);
       const detail = await send(server.origin, { path: `/clients/${s.clients[1].id}` });
       assert.equal(detail.status, 200);
-      const disclosures = [...detail.body.matchAll(/<details class="client-shortcuts-menu">([\s\S]*?)<\/details>/g)];
-      assert.equal(disclosures.length, 2, "one disclosure per presentation");
-      for (const disclosure of disclosures) {
-        assert.match(disclosure[0], /^<details class="client-shortcuts-menu"><summary>Client shortcuts<\/summary>/, "named and initially closed");
+      assert.equal((detail.body.match(/<details class="client-shortcuts-menu">/g) ?? []).length, 0, "no closed shortcut disclosure");
+      const landmarks = shortcutLandmarks(detail.body);
+      assert.equal(landmarks.length, 2, "one visible landmark per presentation");
+      for (const links of landmarks) {
+        assert.deepEqual(
+          links.map((link) => [link.label, link.href]),
+          s.clients.map((client) => [client.name, `/clients/${encodeURIComponent(client.id)}`]),
+          "the active clients in stored order with their encoded detail hrefs",
+        );
+        assert.deepEqual(
+          links.filter((link) => link.current === "location").map((link) => link.label),
+          [s.clients[1].name],
+          "only the detail page's own client is the current location",
+        );
       }
       assertShortcuts(detail.body, s.clients.map((client) => client.id), s.clients[1].id, "the client detail page");
       assert.ok(!detail.body.includes(`/clients/${s.archived.id}`), "the archived client is omitted");
-      // A 200-character unbroken name is carried whole and wraps.
+      // A 200-character unbroken name is carried whole and wraps in the rail.
       const long = await server.store.createClient({ name: "N".repeat(200) });
       const withLong = await send(server.origin, { path: `/clients/${long.id}` });
-      for (const links of shortcutDisclosures(withLong.body)) {
-        assert.ok(links.some((link) => link.label === "N".repeat(200)), "the whole long name is inside the disclosure");
+      for (const links of shortcutLandmarks(withLong.body)) {
+        assert.ok(links.some((link) => link.label === "N".repeat(200)), "the whole long name is inside the landmark");
       }
       assert.match(UI_STYLE, /overflow-wrap:anywhere/);
-      assert.match(UI_STYLE, /\.client-shortcuts-menu\[open\]\{display:block;flex-basis:100%;min-width:0;max-width:100%\}/, "an open disclosure stays in flow");
+      assert.match(UI_STYLE, /\.client-shortcuts a\{[^}]*overflow-wrap:anywhere/, "a shortcut wraps inside its track");
     } finally {
       await server.close();
     }
   });
 
-  it("removes the disclosure entirely when no client is active", () => {
+  it("scrolls a long rail to Archived and keeps a short page's rail at the window bottom", () => {
+    // The rail is a viewport-height sticky column, so a short page still draws
+    // it to the bottom of the window and an overfull one scrolls to Archived.
+    const desktop = UI_STYLE.slice(UI_STYLE.indexOf("@media (min-width:901px){"));
+    assert.match(desktop, /\.sidebar\{[^}]*position:sticky/, "the rail sticks to the viewport");
+    assert.match(desktop, /\.sidebar\{[^}]*max-height:100vh/, "the rail is at least a viewport tall");
+    assert.match(desktop, /\.sidebar\{[^}]*overflow-y:auto/, "an overfull rail scrolls to Archived");
+    assert.match(desktop, /\.sidebar \.nav-foot\{[^}]*margin-top:auto/, "Archived sits at the foot on short pages");
+    assert.match(desktop, /grid-template-rows:auto minmax\(0,1fr\)/, "the masthead keeps a content-sized row");
+    // A list long enough to scroll still carries Archived at its foot.
+    const document = renderLayoutDocument(
+      { clients: Array.from({ length: 40 }, (_, i) => ({ id: `c${i}`, name: `Client ${i}` })), ancestry: [] },
+      "Home",
+      "<p>body</p>",
+    );
+    assert.equal(shortcutLandmarks(document).length, 2, "both presentations carry the long list");
+    for (const nav of archivedLinks(document)) {
+      assert.deepEqual(nav.map((link) => link.href), ["/archived"], "Archived stays at the foot");
+    }
+  });
+
+  it("removes the shortcut landmark entirely when no client is active", () => {
     const document = renderLayoutDocument({ clients: [], ancestry: [] }, "Home", "<p>body</p>");
-    assert.ok(!document.includes('class="client-shortcuts-menu"'), "no disclosure with no clients");
+    assert.ok(!document.includes('class="client-shortcuts"'), "no landmark with no clients");
     assert.ok(!document.includes('aria-label="Client shortcuts"'), "and no empty shortcut landmark");
+    assert.ok(!document.includes("Client shortcuts"), "and no empty heading");
     assertPrimary(document, null, "a context with no clients and no section");
   });
 
@@ -974,23 +1016,22 @@ describe("app frame: the four acceptance cases", () => {
         assert.deepEqual(nav.map((link) => link.href), ["/archived"], "Archived near the foot");
         assert.deepEqual(nav.filter((link) => link.current), [], "Archived is not current here");
       }
-      // The shortcut disclosure is closed and carries exactly the two active
+      // The shortcuts are visible on arrival and carry exactly the two active
       // clients in stored order, archived omitted, and no script.
-      const disclosures = [...reply.body.matchAll(/<details class="client-shortcuts-menu">([\s\S]*?)<\/details>/g)];
-      assert.equal(disclosures.length, 2, "one disclosure per presentation");
-      for (const disclosure of disclosures) {
-        assert.match(disclosure[0], /^<details class="client-shortcuts-menu"><summary>Client shortcuts<\/summary>/);
+      const landmarks = shortcutLandmarks(reply.body);
+      assert.equal(landmarks.length, 2, "one landmark per presentation");
+      for (const links of landmarks) {
         assert.deepEqual(
-          linksOf(disclosure[1]).map((link) => [link.label, link.href]),
+          links.map((link) => [link.label, link.href]),
           [
-            ["Due", `/clients/${due.id}`],
-            ["A & B", `/clients/${amp.id}`],
+            ["Due", `/clients/${encodeURIComponent(due.id)}`],
+            ["A & B", `/clients/${encodeURIComponent(amp.id)}`],
           ],
           "the two active clients in stored order with their own hrefs",
         );
       }
       assert.ok(!reply.body.includes(`/clients/${gone.id}`), "the archived client keeps no shortcut");
-      assert.ok(!reply.body.includes("<script"), "the disclosure opens without script");
+      assert.ok(!reply.body.includes("<script"), "the shortcuts need no script");
     } finally {
       await server.close();
     }

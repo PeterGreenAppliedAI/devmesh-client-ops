@@ -119,6 +119,40 @@ export function rowEdit(href: string, title?: string): string {
 }
 
 /**
+ * The filled primary Add action: the one principal create control a page
+ * offers, an indigo anchor carrying one decorative inline plus beside its
+ * escaped label. The caller chooses this role explicitly by calling this
+ * helper, so no render site inherits a primary treatment from its position or
+ * from words the user stored.
+ */
+export function primaryAddLink(href: string, label: string): string {
+  return richLink(href, "action-primary primary-add ui-link", `${icon("plus")}<span>${escapeHtml(label)}</span>`);
+}
+
+/**
+ * The compact secondary `+ Add …` text link: an ordinary outlined control with
+ * the same inline plus, for a page that already offers one filled primary and
+ * still needs a second, quieter way to start a record.
+ */
+export function secondaryAddLink(href: string, label: string): string {
+  return richLink(href, "action-secondary secondary-add ui-link", `${icon("plus")}<span>${escapeHtml(label)}</span>`);
+}
+
+/**
+ * The separately named pencil edit control: one compact anchor with the
+ * reference's pencil glyph and a visible `Edit` word. The record name the
+ * control edits is carried as a visually-hidden suffix, so the accessible name
+ * is `Edit <record name>` while the row stays as compact as every other one.
+ */
+export function pencilEditLink(href: string, recordName: string): string {
+  return richLink(
+    href,
+    "pencil-edit ui-link",
+    `${icon("edit")}<span>Edit</span><span class="visually-hidden"> ${escapeHtml(recordName)}</span>`,
+  );
+}
+
+/**
  * One anchor opt-in to the structural link treatment: a record title, a
  * navigation destination or a sort link, all of which read as part of the
  * page's structure rather than as a word inside a sentence. The class, not the
@@ -133,6 +167,7 @@ export function uiLink(path: string, label: string): string {
 
 import { renderLayoutDocument, type LayoutContext } from "./layout.ts";
 import { UI_STYLE } from "./ui-style.ts";
+import { icon } from "./ui-icons.ts";
 import { enumLabel } from "./ui-values.ts";
 
 /**

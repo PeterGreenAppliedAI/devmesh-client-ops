@@ -918,8 +918,10 @@ describe("grouped-form-style: action anchors", () => {
           for (const states of [["link"], ["visited"]] as const) {
             const current = element("a", { classes: ["ui-link"], attrs: { href: "/due", "aria-current": "page" }, states: [...states], parent });
             const css = effectiveCss(pages.style, current, options);
-            assert.equal(css.get("color"), themeTokens(pages.style, theme).get("--on-accent"), `${theme} ${width}: the current label`);
-            assert.equal(css.get("background-color"), themeTokens(pages.style, theme).get("--accent"), `${theme} ${width}: the current fill`);
+            // The reference's restrained current row: the lighter-navy fill with
+            // its own on-navy label, never a bright accent fill.
+            assert.equal(css.get("color"), themeTokens(pages.style, theme).get("--on-nav"), `${theme} ${width}: the current label`);
+            assert.equal(css.get("background-color"), themeTokens(pages.style, theme).get("--nav-current"), `${theme} ${width}: the current fill`);
             assert.ok(contrast(css.get("color") ?? "", css.get("background-color") ?? "") >= 4.5, `${theme} ${width}: the current pair`);
           }
           const hover = element("a", { classes: ["ui-link"], attrs: { href: "/due" }, states: ["link", "hover"], parent });
@@ -1101,10 +1103,12 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
           if (name === "GET /clients") {
             // The list surface is measured from the list and rows it actually
             // serves, so the probe never asserts a grid the page does not emit.
-            const servedList = /<ul class="([^"]*)"/.exec(html);
+            const servedList = /<ul class="([^"]*)">([\s\S]*?)<\/ul>/.exec(html);
             assert.ok(servedList !== null, `${name}: the page carries its served list`);
             const list = element("ul", { classes: servedList![1].split(/\s+/), parent: shell() });
-            const servedRow = /<li class="([^"]*)"([^>]*)>([\s\S]*?)<\/li>/.exec(html);
+            // The row is read from inside the served list, not from the first
+            // list item on the page, which is a navigation destination.
+            const servedRow = /<li class="([^"]*)"([^>]*)>([\s\S]*?)<\/li>/.exec(servedList[2]);
             assert.ok(servedRow !== null, `${name}: the served list carries rows`);
             const row = element("li", { classes: servedRow![1].split(/\s+/), parent: list });
             const rowCss = effectiveCss(pages.style, row, { width, theme });

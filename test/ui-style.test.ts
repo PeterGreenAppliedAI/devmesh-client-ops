@@ -669,8 +669,9 @@ describe("ui-style: component and board values resolve through the shared tokens
       !UI_STYLE.includes('form[action="/clients/new"] button[type=submit]'),
       "no redundant client-form override repeats the primary fill",
     );
-    // The current navigation item and the skip link use the accent too.
-    assert.match(declaration(rule(UI_STYLE, ".primary-nav a[aria-current=page]"), "background"), /var\(--accent\)/);
+    // The current row takes the reference's restrained lighter-navy fill; the
+    // skip link keeps the accent, so the accent still marks a primary action.
+    assert.match(declaration(rule(UI_STYLE, ".primary-nav a[aria-current=page]"), "background"), /var\(--nav-current\)/);
     assert.match(declaration(rule(UI_STYLE, ".skip-link:link,.skip-link:visited"), "background"), /var\(--accent\)/);
     assert.match(declaration(rule(UI_STYLE, ".action-danger"), "color"), /var\(--danger-text\)/);
     // The skip link still reveals on focus, and the layout keeps no overlay.
@@ -820,18 +821,18 @@ describe("ui-style: both palettes clear WCAG AA", () => {
         UI_STYLE,
         ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited",
       );
-      assert.equal(resolve(declaration(currentVisited, "color"), map), resolve("var(--on-accent)", map));
+      assert.equal(resolve(declaration(currentVisited, "color"), map), resolve("var(--on-nav)", map));
       const visited = rule(UI_STYLE, "a:visited");
       assert.ok(contrast(resolve(declaration(visited, "color"), map), resolve("var(--ground)", map)) >= 4.5);
       // The board keeps the same accent for its current scope.
       // The Archived destination takes the same current pair as the primary
       // navigation, in its link and visited states.
       const archivedCurrent = rule(UI_STYLE, ".archived-nav a[aria-current=page]");
-      assert.equal(declaration(archivedCurrent, "background"), "var(--accent)");
+      assert.equal(declaration(archivedCurrent, "background"), "var(--nav-current)");
       assert.equal(declaration(archivedCurrent, "font-weight"), "var(--weight-bold)");
-      assert.equal(declaration(archivedCurrent, "color"), "var(--on-accent)");
+      assert.equal(declaration(archivedCurrent, "color"), "var(--on-nav)");
       const archivedVisited = rule(UI_STYLE, ".archived-nav a[aria-current=page]:link,.archived-nav a[aria-current=page]:visited");
-      assert.equal(declaration(archivedVisited, "color"), "var(--on-accent)");
+      assert.equal(declaration(archivedVisited, "color"), "var(--on-nav)");
       const scopeCurrent = rule(BOARD_STYLE, ".scope-nav a[aria-current=page]");
       assert.equal(resolve(declaration(scopeCurrent, "color"), map), resolve("var(--accent)", map));
       const scopeVisited = rule(BOARD_STYLE, ".scope-nav a[aria-current=page]:visited");
@@ -1304,7 +1305,8 @@ describe("ui-style: the full-width frame", () => {
     assert.ok(desktop.includes("grid-template-columns:14rem minmax(0,1fr)"), "14 rem rail and one content track");
     assert.ok(desktop.includes("grid-template-areas:'sidebar masthead' 'sidebar content'"), "the rail spans the top bar and content rows");
     assert.ok(desktop.includes(".content{padding:var(--space-0) var(--space-8)"), "32 px content padding");
-    assert.ok(desktop.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "navy-backed rail with a divider");
+    assert.ok(desktop.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;position:sticky"), "the viewport-height sticky rail");
+    assert.ok(desktop.includes("background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "navy-backed rail with a divider");
     assert.ok(desktop.includes(".masthead .phone-menu{display:none}"), "no phone Menu on desktop");
     // The masthead keeps the one token shadow, and the wordmark is the shared ink.
     assert.match(rule(UI_STYLE, ".masthead"), /box-shadow:var\(--shadow-masthead\)/);
@@ -1323,11 +1325,14 @@ describe("ui-style: the full-width frame", () => {
 
   it("keeps disclosures in flow and inactive primary labels quiet", () => {
     // An open disclosure stays in normal flow with shrinking containers.
-    const open = rule(UI_STYLE, ".phone-menu[open],.new-menu[open],.client-shortcuts-menu[open]");
+    const open = rule(UI_STYLE, ".phone-menu[open],.new-menu[open]");
     assert.equal(declaration(open, "display"), "block");
     assert.equal(declaration(open, "max-width"), "100%");
     assert.ok(!/position:absolute|position:fixed/.test(open), "an open disclosure is in flow");
-    assert.match(UI_STYLE, /\.client-shortcuts-menu>summary\{[^}]*min-height:44px/, "the shortcuts summary is a 44 px target");
+    // The shortcuts are visible on arrival, so they carry no summary at all:
+    // the landmark and its heading are emitted, nothing has to be opened.
+    assert.ok(!UI_STYLE.includes("client-shortcuts-menu"), "no obsolete shortcut disclosure style survives");
+    assert.match(UI_STYLE, /\.client-shortcuts\{[^}]*border-top:1px solid var\(--divider\)/, "the visible shortcuts take one divider");
     // Inactive primary destinations are quiet and un-underlined; the current
     // one keeps the accent fill, bold weight and on-accent text in both states.
     const resting = rule(UI_STYLE, ".primary-nav a:link,.primary-nav a:visited");
@@ -1349,9 +1354,9 @@ describe("ui-style: the full-width frame", () => {
     assert.equal(declaration(rule(UI_STYLE, ".ui-link"), "text-decoration"), "none", "and un-underlined at rest");
     assert.ok(!/text-decoration:none/.test(resting), "the resting label never suppresses the hover underline");
     const current = rule(UI_STYLE, ".primary-nav a[aria-current=page]");
-    assert.equal(declaration(current, "background"), "var(--accent)");
+    assert.equal(declaration(current, "background"), "var(--nav-current)", "the restrained lighter-navy current row");
     assert.equal(declaration(current, "font-weight"), "var(--weight-bold)");
-    assert.match(UI_STYLE, /\.primary-nav a\[aria-current=page\]:link,\.primary-nav a\[aria-current=page\]:visited\{color:var\(--on-accent\)\}/);
+    assert.match(UI_STYLE, /\.primary-nav a\[aria-current=page\]:link,\.primary-nav a\[aria-current=page\]:visited\{color:var\(--on-nav\)\}/);
     assert.match(declaration(rule(UI_STYLE, ".new-menu a,.client-shortcuts a,.primary-nav a"), "min-height"), /44px/);
     // Focus outlines and local table scrolling are untouched.
     assert.match(UI_STYLE, /\.table-scroll\{max-width:100%;overflow-x:auto/);
@@ -1624,6 +1629,40 @@ describe("ui-style: the Tasks phone row reflow", () => {
 // The mockup's palette and typography, applied to the served components
 // ---------------------------------------------------------------------------
 
+describe("ui-style: dotted status pills and shortcut dots", () => {
+  it("paints an empty decorative dot in the pill's own ink behind each badge", () => {
+    // One pseudo-element, no repeated bytes per badge and no colour meaning of
+    // its own: the dot takes `currentColor`, so the written label stays the
+    // whole meaning and every tone keeps its tint.
+    const badge = rule(UI_STYLE, ".badge");
+    assert.equal(declaration(badge, "display"), "inline-block", "the pill stays an inline text label");
+    const dot = rule(UI_STYLE, ".badge::before");
+    assert.match(declaration(dot, "background-color"), /currentColor/, "the dot takes the pill's ink");
+    assert.ok(!/#[0-9a-f]{3,6}/i.test(dot), "the dot authors no literal colour");
+    assert.match(declaration(dot, "content"), /^''$/, "the dot carries no text of its own");
+    assert.match(declaration(dot, "border-radius"), /var\(--radius-pill\)/, "the dot is round");
+    // Each tone keeps its own tint pair, so the pill still shows a tint with
+    // its dot and its written label.
+    for (const tone of ["badge-info", "badge-success", "badge-warning", "badge-danger"]) {
+      assert.ok(UI_STYLE.includes(`.${tone}{`), `the ${tone} tint survives`);
+    }
+    assert.ok(UI_STYLE.includes('.badge[data-tone="neutral"]'), "the neutral fallback survives");
+  });
+
+  it("paints the shortcut dots from the link's own ink on both surfaces", () => {
+    const dot = rule(UI_STYLE, ".client-shortcuts a::before");
+    assert.match(declaration(dot, "background-color"), /currentColor/, "the shortcut dot takes the link ink");
+    assert.ok(!/#[0-9a-f]{3,6}/i.test(dot), "no literal colour");
+    assert.match(declaration(dot, "border-radius"), /var\(--radius-pill\)/, "the dot is round");
+    assert.match(declaration(rule(UI_STYLE, ".client-shortcuts a"), "min-height"), /^33px$/, "the reference's compact shortcut row");
+    // The current shortcut keeps its left accent and its own current fill.
+    assert.match(
+      UI_STYLE,
+      /\.client-shortcuts a\[aria-current=location\]\{[^}]*background:var\(--nav-current\);[^}]*border-left:3px solid var\(--accent\)/,
+    );
+  });
+});
+
 describe("ui-style: the approved mockup's palette and typography", () => {
   const MOCKUP = {
     light: {
@@ -1765,11 +1804,16 @@ describe("ui-style: the approved mockup's palette and typography", () => {
         const at = (name: string): string => resolve(`var(${name})`, map);
         // The rail repaints its shortcuts: unvisited, visited and hover each
         // take the rail-readable navigation text on the navy surface.
-        const rail = rule(style, ".sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover");
+        const rail = rule(style, ".sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited");
         assert.equal(declaration(rail, "color"), "var(--navtext)", `${theme}: rail shortcuts take the navigation text`);
         assert.ok(
           contrast(resolve(declaration(rail, "color"), map), at("--nav") ) >= 4.5,
           `${theme}: rail shortcut text on the navy rail`,
+        );
+        const railShortcutHover = rule(style, ".sidebar .client-shortcuts a:hover");
+        assert.ok(
+          contrast(resolve(declaration(railShortcutHover, "color"), map), resolve(declaration(railShortcutHover, "background"), map)) >= 4.5,
+          `${theme}: the rail shortcut hover pair`,
         );
         // The rail's inactive primary destinations keep the navigation text on
         // the navy rail; the masthead's take the body ink on its white surface.
@@ -1791,18 +1835,16 @@ describe("ui-style: the approved mockup's palette and typography", () => {
         );
         // The rail's shortcuts summary keeps the shared control border instead
         // of repainting it the rail colour, which vanished into the navy.
-        const railSummary = rule(style, ".sidebar .client-shortcuts-menu>summary");
-        assert.equal(declaration(railSummary, "background"), "var(--nav)", `${theme}: the rail summary sits on the rail`);
-        assert.ok(!/border-color/.test(railSummary), `${theme}: the rail summary never repaints its border`);
-        assert.ok(
-          contrast(at("--control-border"), at("--nav")) >= 3,
-          `${theme}: the shared control border against the navy rail`,
-        );
+        const railShortcuts = rule(style, ".sidebar .client-shortcuts");
+        assert.match(railShortcuts, /border-top:1px solid var\(--navline\)/, `${theme}: the shortcuts sit under one rail divider`);
+        // The visible shortcut heading keeps the rail's own navigation ink.
+        const railShortcutTitle = rule(style, ".sidebar .nav-title");
+        assert.equal(declaration(railShortcutTitle, "color"), "var(--navtext)", `${theme}: the rail's captions take the navigation text`);
         // The desktop rail rebinds --focus for its own dark surface, and the
         // shared outline still names the token.
         const sidebar = style.slice(style.indexOf("@media (min-width:901px)"));
         assert.ok(
-          sidebar.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}"),
+          sidebar.includes("background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}"),
           `${theme}: the rail binds its own focus colour`,
         );
         assert.equal(declaration(rule(style, "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible"), "outline"), "3px solid var(--focus)", "the shared outline is preserved");
@@ -1816,7 +1858,7 @@ describe("ui-style: the approved mockup's palette and typography", () => {
       assert.ok(contrast(resolve("var(--focus)", light), resolve("var(--nav)", light)) < 3);
       assert.ok(reply.body.includes("<aside class=\"sidebar\">"), "the record renders the desktop rail");
       assert.match(reply.body, /<nav class="client-shortcuts" aria-label="Client shortcuts">[\s\S]*class="ui-link"|class="ui-link"[\s\S]*<\/nav>/);
-      assert.ok(!/#[0-9a-f]{3,6}/i.test(rule(style, ".sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover")), "no literal colour in the shortcut rule");
+      assert.ok(!/#[0-9a-f]{3,6}/i.test(rule(style, ".sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited")), "no literal colour in the shortcut rule");
     } finally {
       await app.close();
     }

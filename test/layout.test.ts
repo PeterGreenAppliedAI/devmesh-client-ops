@@ -228,7 +228,7 @@ function ancestryOf(body: string): { href: string; label: string }[] {
 function locationTexts(body: string): string[] {
   const header = /<header class="location">([\s\S]*?)<\/header>/.exec(body);
   if (header === null) return [];
-  return [...header[1].matchAll(/<li><span[^>]*>([\s\S]*?)<\/span><\/li>/g)].map((match) =>
+  return [...header[1].matchAll(/<li>(?:<svg[\s\S]*?<\/svg>)?<span[^>]*>([\s\S]*?)<\/span><\/li>/g)].map((match) =>
     unescapeHtml(text(match[1])),
   );
 }
@@ -447,7 +447,7 @@ describe("layout context", () => {
     );
     assert.equal(html.split('<main id="main">').length - 1, 1);
     assert.match(html, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
-    assert.match(html, /<details class="phone-menu"><summary>Menu<\/summary>/);
+    assert.match(html, /<details class="phone-menu"><summary><svg class="ico"[^>]*>[\s\S]*?<\/svg><span>Menu<\/span><\/summary>/);
     assert.match(html, /<aside class="sidebar">/);
     assert.match(html, /aria-label="Primary"/);
   });
@@ -996,7 +996,7 @@ describe("layout: presentation", () => {
       const reply = await send(server.origin, { path: "/" });
       assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
       // A native details/summary is keyboard operable without scripts.
-      assert.match(reply.body, /<details class="phone-menu"><summary>Menu<\/summary>/);
+      assert.match(reply.body, /<details class="phone-menu"><summary><svg class="ico"[^>]*>[\s\S]*?<\/svg><span>Menu<\/span><\/summary>/);
       assert.match(reply.body, /<aside class="sidebar">/);
       assert.equal((reply.body.match(/aria-label="Primary"/g) ?? []).length, 2);
       // The content security policy still forbids scripts and external assets.
@@ -1153,7 +1153,7 @@ describe("layout: presentation", () => {
 // The full-width frame: masthead, rail, disclosures and the hidden crumb
 // ---------------------------------------------------------------------------
 
-describe("layout: the full-width frame and its disclosures", () => {
+describe("layout: the full-width frame and its navigation", () => {
   it("spans the masthead across the viewport over a surface-backed 14 rem rail", async () => {
     const server = await running();
     try {
@@ -1168,8 +1168,16 @@ describe("layout: the full-width frame and its disclosures", () => {
       assert.match(declaration(rule(style, ".content"), "padding"), /^var\(--space-0\) var\(--space-3\)/, "the content carries its own 12 px gutter");
       const laptop = style.slice(style.indexOf("@media (min-width:901px)"));
       assert.ok(laptop.includes("grid-template-columns:14rem minmax(0,1fr)"), "a 14 rem rail beside the content track");
+      // The rail is a viewport-height sticky column with a content-sized masthead
+      // row, so a short page's rail reaches the window bottom and an overfull
+      // one scrolls to Archived.
+      assert.ok(laptop.includes("grid-template-rows:auto minmax(0,1fr)"), "the masthead keeps a content-sized row");
+      assert.ok(laptop.includes("position:sticky"), "the rail sticks to the viewport");
+      assert.ok(laptop.includes("max-height:100dvh"), "the rail is at least a viewport tall");
+      assert.ok(laptop.includes("overflow-y:auto"), "an overfull rail scrolls to Archived");
       assert.ok(laptop.includes(".content{padding:var(--space-0) var(--space-8)"), "32 px inline padding on the desktop content");
-      assert.ok(laptop.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the rail is navy-backed and divided");
+      assert.ok(laptop.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;position:sticky"), "the rail is a sticky column");
+      assert.ok(laptop.includes("background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the rail is navy-backed and divided");
       assert.ok(style.includes(".masthead{padding:var(--space-3) var(--space-6)}"), "the desktop masthead keeps its own gutter");
       // The two-line wordmark takes the heading stack and the shared ink.
       assert.match(style, /\.brand>span\{[^}]*font-family:var\(--font-heading\)/);
@@ -1190,17 +1198,20 @@ describe("layout: the full-width frame and its disclosures", () => {
       const detail = await send(server.origin, { path: `/clients/${long.id}` });
       assert.equal(detail.status, 200);
       assert.ok(detail.body.includes(escapeHtml(long.name)), "the 200-character name is rendered");
-      for (const copy of detail.body.matchAll(/<details class="client-shortcuts-menu">([\s\S]*?)<\/details>/g)) {
-        assert.ok(copy[1].includes(escapeHtml(long.name)), "the shortcuts disclosure carries the whole name");
-        assert.ok(!/<details class="client-shortcuts-menu" open/.test(copy[0]), "the client shortcuts start closed");
+      const shortcutCopies = [...detail.body.matchAll(/<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/g)];
+      assert.equal(shortcutCopies.length, 2, "both presentations carry the visible shortcuts");
+      for (const copy of shortcutCopies) {
+        assert.ok(copy[1].includes(escapeHtml(long.name)), "the visible shortcut carries the whole name");
+        assert.match(copy[1], /^<div class="nav-title">Client shortcuts<\/div>/, "under its own visible heading");
       }
+      assert.ok(!detail.body.includes('class="client-shortcuts-menu"'), "no closed disclosure hides them");
       assert.match(style, /\.new-menu a,\.client-shortcuts a,\.primary-nav a\{[^}]*overflow-wrap:anywhere/, "navigation labels wrap anywhere");
     } finally {
       await server.close();
     }
   });
 
-  it("collapses the client shortcuts in both copies and omits an archived client", async () => {
+  it("shows the client shortcuts in both copies and omits an archived client", async () => {
     const server = await running();
     try {
       const r = await seed(server.store);
@@ -1208,13 +1219,11 @@ describe("layout: the full-width frame and its disclosures", () => {
       await server.store.setArchived("client", archived.id, true);
       const detail = await send(server.origin, { path: `/clients/${r.client.id}` });
       assert.equal(detail.status, 200);
-      const disclosures = [...detail.body.matchAll(/<details class="client-shortcuts-menu">([\s\S]*?)<\/details>/g)];
-      assert.equal(disclosures.length, 2, "one initially closed disclosure per navigation copy");
+      const disclosures = [...detail.body.matchAll(/<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/g)];
+      assert.equal(disclosures.length, 2, "one visible landmark per navigation copy");
       const active = server.store.snapshot().clients.filter((client) => client.id !== archived.id);
       for (const disclosure of disclosures) {
-        assert.match(disclosure[0], /^<details class="client-shortcuts-menu"><summary>Client shortcuts<\/summary>/, "a named summary");
-        assert.ok(!disclosure[0].startsWith('<details class="client-shortcuts-menu" open'), "initially closed");
-        assert.ok(disclosure[1].includes('<nav class="client-shortcuts" aria-label="Client shortcuts">'), "the named landmark stays inside");
+        assert.match(disclosure[0], /^<nav class="client-shortcuts" aria-label="Client shortcuts"><div class="nav-title">Client shortcuts<\/div>/, "named by its own heading");
         const links = [...disclosure[1].matchAll(/<a href="([^"]*)"([^>]*)>([\s\S]*?)<\/a>/g)];
         assert.deepEqual(
           links.map((match) => unescapeHtml(match[1])),
@@ -1229,7 +1238,7 @@ describe("layout: the full-width frame and its disclosures", () => {
       }
       // With no active clients at all the disclosure is absent altogether.
       const empty = renderLayoutDocument({ clients: [], ancestry: [] }, "Home", "<p>body</p>");
-      assert.ok(!empty.includes('class="client-shortcuts-menu"'), "no clients, no disclosure");
+      assert.ok(!empty.includes('class="client-shortcuts"'), "no clients, no landmark");
       assert.ok(!empty.includes("Client shortcuts"), "not even an empty landmark");
     } finally {
       await server.close();
