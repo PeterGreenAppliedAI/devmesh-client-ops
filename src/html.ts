@@ -63,7 +63,18 @@ export function secondaryAction(href: string, label: string, structural: boolean
  */
 export function link(path: string, label: string, fixedClass = ""): string {
   const cls = fixedClass === "" ? "" : ` class="${escapeHtml(fixedClass)}"`;
-  return `<a href="${escapeHtml(path)}"${cls}>${escapeHtml(label)}</a>`;
+  // The plain entry point escapes its own label, then hands the anchor's
+  // construction to the one renderer below.
+  return anchor(path, cls, escapeHtml(label));
+}
+
+/**
+ * The one anchor constructor: the escaped destination, the caller's class
+ * attribute and the closing tag are written here, and nowhere else, so every
+ * anchor in the application shares them. The content is already-final markup.
+ */
+function anchor(path: string, cls: string, content: string): string {
+  return `<a href="${escapeHtml(path)}"${cls}>${content}</a>`;
 }
 
 /**
@@ -74,10 +85,9 @@ export function link(path: string, label: string, fixedClass = ""): string {
  * the page bodies are.
  */
 export function richLink(path: string, fixedClass: string, content: string): string {
-  // The one plain renderer above owns the anchor markup; this variant keeps the
-  // same escaped destination and class and adds the caller's trusted content.
-  const open = "<a" + ` href="${escapeHtml(path)}" class="${escapeHtml(fixedClass)}">`;
-  return open + content + "</a>";
+  // The plain renderer above escapes a label and delegates; this variant
+  // supplies its own composed markup to the same anchor constructor instead.
+  return anchor(path, ` class="${escapeHtml(fixedClass)}"`, content);
 }
 
 /**

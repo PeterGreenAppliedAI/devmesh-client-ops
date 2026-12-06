@@ -958,6 +958,12 @@ interface Agenda {
    * null when no waiting task is selected at all.
    */
   readonly waitingFragment: string | null;
+  /**
+   * The Waiting tile's hint: the title of the first row the Waiting group
+   * actually displays, or, when that group is empty, the title of the task the
+   * tile's fragment targets. Null when no waiting task is selected at all.
+   */
+  readonly waitingHint: string | null;
 }
 
 /**
@@ -967,8 +973,7 @@ interface Agenda {
  * the first occurrence and drops later repeats, while each item group keeps its
  * own rows untouched. Groups with no surviving row are suppressed.
  */
-function agenda(sections: readonly DashboardSection[], context: RenderContext): Agenda {
-  const byKind = new Map(sections.map((section) => [section.kind, section]));
+function agenda(byKind: ReadonlyMap<DashboardSectionKind, DashboardSection>, context: RenderContext): Agenda {
   const shownTasks = new Set<string>();
   const displayed = new Map<DashboardSectionKind, readonly DashboardRow[]>();
   const parts: string[] = [];
@@ -987,14 +992,18 @@ function agenda(sections: readonly DashboardSection[], context: RenderContext): 
   const waiting = byKind.get("waiting_tasks");
   const waitingShown = displayed.get("waiting_tasks") ?? [];
   let waitingFragment: string | null = null;
+  let waitingHint: string | null = null;
   if (waitingShown.length > 0) {
     waitingFragment = `#${GROUP_IDS.waiting_tasks}`;
+    // The hint names the row the group leads with, not the raw selection.
+    waitingHint = escapeHtml(waitingShown[0].title);
   } else if (waiting !== undefined && waiting.rows.length > 0) {
     // Every selected waiting task already leads a date group: the tile names the
     // row where the first one is actually displayed.
     waitingFragment = `#${rowDomId(waiting.rows[0])}`;
+    waitingHint = escapeHtml(waiting.rows[0].title);
   }
-  return { html: parts.join("\n"), waitingFragment };
+  return { html: parts.join("\n"), waitingFragment, waitingHint };
 }
 
 /**
@@ -1056,8 +1065,11 @@ function tile(
  * qualifies for; the Due tile's today subtotal counts the selected rows whose
  * stored due date is the request-local day.
  */
-function tiles(agendaResult: Agenda, sections: readonly DashboardSection[], context: RenderContext): string {
-  const byKind = new Map(sections.map((section) => [section.kind, section]));
+function tiles(
+  agendaResult: Agenda,
+  byKind: ReadonlyMap<DashboardSectionKind, DashboardSection>,
+  context: RenderContext,
+): string {
   const rowsOf = (kind: DashboardSectionKind): readonly DashboardRow[] => byKind.get(kind)?.rows ?? [];
   const overdue = rowsOf("overdue");
   const dueSoon = rowsOf("due_soon");
@@ -1069,7 +1081,7 @@ function tiles(agendaResult: Agenda, sections: readonly DashboardSection[], cont
     lastDay,
     context.today,
   )}</span>`;
-  const waitingHint = waiting.length === 0 ? "Nothing waiting" : escapeHtml(waiting[0].title);
+  const waitingHint = agendaResult.waitingHint ?? "Nothing waiting";
   return [
     `<div class="stats">`,
     tile(
@@ -1154,15 +1166,19 @@ export function renderDashboard(
     now,
     activeClients: snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client)),
   };
-  const countOf = (kind: DashboardSectionKind): number =>
-    dashboard.sections.find((section) => section.kind === kind)?.rows.length ?? 0;
+  // The section index is built once here and read by the agenda, the tiles and
+  // the Due summary, so no part of the page re-scans the selection.
+  const byKind = new Map<DashboardSectionKind, DashboardSection>(
+    dashboard.sections.map((section) => [section.kind, section]),
+  );
+  const countOf = (kind: DashboardSectionKind): number => byKind.get(kind)?.rows.length ?? 0;
   // The full-count Due link names the whole unfiltered selection, so it stays
   // meaningful even when all three tiles are inert.
   const summary = `<p class="due-summary">${dayTime(dashboard.today)} \u00b7 ${titleLink(
     "/due",
     `${countOf("overdue")} overdue \u00b7 ${countOf("due_soon")} due this week`,
   )}</p>`;
-  const agendaResult = agenda(dashboard.sections, context);
+  const agendaResult = agenda(byKind, context);
   const secondary = secondaryPanel(dashboard.sections, context);
   const agendaPanel = [
     `<section class="panel agenda">`,
@@ -1180,7 +1196,7 @@ export function renderDashboard(
     secondary === "" ? "" : `<div class="home-panel home-secondary">${secondary}</div>`
   }</div>`;
   const body = [
-    tiles(agendaResult, dashboard.sections, context),
+    tiles(agendaResult, byKind, context),
     grid,
   ].join("\n");
   const layout = layoutContextFor("/", snapshot);

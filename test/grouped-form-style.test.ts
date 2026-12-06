@@ -1982,7 +1982,11 @@ describe("grouped-form-style: the served design resolves at both widths and them
     const html = readFileSync(new URL("../src/html.ts", import.meta.url), "utf8");
     const work = readFileSync(new URL("../src/work-pages.ts", import.meta.url), "utf8");
     assert.match(html, /export function link\(path: string, label: string, fixedClass = ""\)/, "one renderer takes an optional fixed class");
-    assert.match(html, /return `<a href="\$\{escapeHtml\(path\)\}"\$\{cls\}>\$\{escapeHtml\(label\)\}<\/a>`/, "it builds the one anchor");
+    // The plain entry point escapes its own label and delegates to the one
+    // anchor constructor, which writes the destination, class and closing tag.
+    assert.match(html, /return anchor\(path, cls, escapeHtml\(label\)\);/, "the plain form delegates to the one constructor");
+    assert.match(html, /function anchor\(path: string, cls: string, content: string\): string \{/, "one anchor constructor exists");
+    assert.match(html, /return `<a href="\$\{escapeHtml\(path\)\}"\$\{cls\}>\$\{content\}<\/a>`/, "the constructor builds the one anchor");
     assert.match(html, /export function uiLink\(path: string, label: string\): string \{\s*return link\(path, label, "ui-link"\);/, "uiLink is that renderer with the one class");
     assert.ok(!/`<a href="\$\{escapeHtml\(path\)\}">\$\{escapeHtml\(label\)\}<\/a>`/.test(work), "no second anchor construction in work-pages");
     assert.match(work, /export \{ link \};/, "work-pages re-exports the one renderer");
