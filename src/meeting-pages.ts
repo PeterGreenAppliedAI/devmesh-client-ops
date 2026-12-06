@@ -362,7 +362,6 @@ export function meetingSection(
   meetings: readonly Meeting[],
   nextStep?: { readonly href: string; readonly label: string },
   importHref = "",
-  options: { readonly editName?: boolean } = {},
 ): PageSection {
   const body: string[] = [];
   // Creation leads the section when the scope has one; the scoped import
@@ -378,7 +377,7 @@ export function meetingSection(
     const next = newHref === "" && importHref === "" ? nextStep : undefined;
     body.push(emptyState("No meetings recorded yet.", next));
   } else {
-    body.push(meetingList(meetings, { editName: options.editName === true }));
+    body.push(meetingList(meetings));
   }
   return { title, body: body.join("\n") };
 }

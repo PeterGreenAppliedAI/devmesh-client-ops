@@ -849,6 +849,69 @@ describe("hierarchy: one readable detail per record", () => {
   });
 });
 
+describe("hierarchy: one readable detail per record", () => {
+  it("names each client row's Edit control with its own escaped record title", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Escaping & Co" });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Discovery",
+        status: "active",
+      });
+      // A title carrying an HTML metacharacter: the visible link text and the
+      // Edit control's accessible name both have to escape it once.
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Task <review> & plan",
+        status: "open",
+      });
+      const item = await server.store.createItem({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Decision <now> & then",
+        kind: "decision",
+        state: "open",
+      });
+      const meeting = await server.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Kickoff <1> & 2",
+        date: "2028-02-01",
+      });
+
+      const page = await send(server.origin, `/clients/${client.id}`);
+      const work = clientWorkFragment(mainBody(page.body));
+      const meetings = clientMeetingFragment(mainBody(page.body));
+
+      // Each Edit anchor is located by its own destination, and its accessible
+      // name is the quiet `Edit` plus the row's own stored title.
+      for (const [fragment, href, title] of [
+        [work, `/tasks/${task.id}/edit`, "Task <review> & plan"],
+        [meetings, `/items/${item.id}/edit`, "Decision <now> & then"],
+        [meetings, `/meetings/${meeting.id}/edit`, "Kickoff <1> & 2"],
+      ] as const) {
+        const edit = anchorsOf(fragment).filter((a) => a.href === href);
+        assert.equal(edit.length, 1, `one Edit anchor for ${href}`);
+        assert.equal(edit[0].label, `Edit ${title}`, `${href} names its own record`);
+        const row = fragment.slice(fragment.indexOf(`href="${href}"`) - 1);
+        assert.match(
+          row.slice(0, row.indexOf("</li>")),
+          new RegExp(`Edit<span class="visually-hidden"> ${escapeHtml(title).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<\\/span>`),
+          `${href} carries its own visually hidden name`,
+        );
+      }
+      // The escaped metacharacter never reaches the markup raw.
+      assert.ok(work.includes(escapeHtml("Task <review> & plan")));
+      assert.ok(!work.includes("Task <review> & plan"));
+      assert.ok(meetings.includes(escapeHtml("Kickoff <1> & 2")));
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 describe("hierarchy: human counts, dates and status badges", () => {
   it("words each scope's tally number-first, with singular and zero forms", async () => {
     const server = await running();

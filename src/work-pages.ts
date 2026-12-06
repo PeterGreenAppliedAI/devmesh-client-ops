@@ -326,6 +326,25 @@ export interface SummaryFact {
 }
 
 /**
+ * One detail panel: the `.section` wrapper every composed page puts around a
+ * heading and its already-escaped body. A caller that needs the panel marked
+ * (a fragment target, a work group key) supplies its own authored attributes
+ * through `options`; both `recordPage` and the client page compose their panels
+ * here, so the two never spell the same wrapper twice.
+ */
+export function sectionPanel(
+  section: PageSection,
+  options: { readonly marker?: string; readonly className?: string } = {},
+): string {
+  const marker = options.marker === undefined || options.marker === "" ? "" : ` ${options.marker}`;
+  const className =
+    options.className === undefined || options.className === ""
+      ? "section"
+      : `section ${options.className}`;
+  return `<section${marker} class="${className}"><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`;
+}
+
+/**
  * One reusable record page: a summary surface, one Edit action and the ordered
  * detail sections that follow it. It is the single renderer for the task,
  * work-item and meeting detail GETs, so those pages cannot drift apart in
@@ -389,13 +408,13 @@ export function recordPage(options: RecordPageOptions): Page {
     .map((section) => `<p class="record-empty">${escapeHtml(section.body)}</p>`)
     .join("\n");
   // The populated panels stay one array of their own, so the count that picks
-  // `detail-single` and the markup that is joined are the same length.
+  // `detail-single` and the markup that is joined are the same length. Each
+  // panel is rendered by the one shared section renderer, so every page family
+  // that composes panels — a record page or a composed client page — shows the
+  // same `.section` markup with the same escaped heading.
   const panels = options.sections
     .filter((section) => section.title !== "" && section.body.trim() !== "")
-    .map(
-      (section) =>
-        `<section class="section"><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`,
-    );
+    .map((section) => sectionPanel(section));
   // A page whose last panel is its record management puts that panel on its own
   // full-width row below the sections above it.
   const spanning =

@@ -27,7 +27,7 @@ import {
 import { isEffectivelyArchived } from "./archive.ts";
 import { ENGAGEMENT_STATUSES, MissingRecordError, ValidationError } from "./model.ts";
 import { statusBadge } from "./ui-values.ts";
-import { localCalendarToday } from "./dashboard.ts";
+import { initialsOf, localCalendarToday } from "./dashboard.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import { layoutContextFor } from "./layout.ts";
 import type {
@@ -50,6 +50,7 @@ import {
   profileFields,
   projectWork,
   recordPage,
+  sectionPanel,
   taskEntries,
   taskStatusCounts,
   titleLink,
@@ -518,51 +519,52 @@ function clientWorkPanels(
     { slug: "open-waiting-items", title: "Open waiting items", base: "/items", entries: itemEntries(openItems("waiting")) },
   ];
   const decisions = itemEntries(items.filter((item) => item.kind === "decision"));
-  const currentRows = taskEntries(currentTasks);
+  // Both panels hand their guarded chooser URL, their own missing-content
+  // sentence and the client row presentation to the shared list renderers, so
+  // the empty and the populated case take the same path: a chooser is offered
+  // only when the caller passed one, and an empty list states the sentence the
+  // panel names rather than a generic family default.
   const workPanels = [
-    `<section data-work-group="current-tasks" class="section client-work"><h2>${escapeHtml(
-      "Current tasks",
-    )}</h2>${[
-      choosers.task,
-      currentRows.length === 0
-        ? `<p>${escapeHtml("No current tasks.")}</p>`
-        : workList("/tasks", currentRows, { today, editName: true }),
-    ]
-      .filter((part) => part !== "")
-      .join("\n")}</section>`,
+    sectionPanel(
+      {
+        title: "Current tasks",
+        body: workList("/tasks", taskEntries(currentTasks), {
+          today,
+          editName: true,
+          newHref: choosers.task,
+          empty: "No current tasks.",
+        }),
+      },
+      { marker: 'data-work-group="current-tasks"', className: "client-work" },
+    ),
     ...groups
       .filter((group) => group.entries.length > 0)
       .map((group) => workGroup(group, today, true)),
   ];
   const meetingPanels = [
-    `<section class="section client-meetings" data-panel="meetings"><h2>${escapeHtml("Meetings")}</h2>${[
-      meetingChooser,
-      meetings.length === 0
-        ? `<p>${escapeHtml("No meetings recorded yet.")}</p>`
-        : meetingList(meetings, { editName: true }),
-    ]
-      .filter((part) => part !== "")
-      .join("\n")}</section>`,
-    `<section data-work-group="decisions" class="section client-decisions"><h2>${escapeHtml(
-      "Decisions",
-    )}</h2>${[
-      choosers.item,
-      decisions.length === 0
-        ? `<p>${escapeHtml("No decisions recorded yet.")}</p>`
-        : workList("/items", decisions, { editName: true }),
-    ]
-      .filter((part) => part !== "")
-      .join("\n")}</section>`,
+    sectionPanel(
+      {
+        title: "Meetings",
+        body: meetingList(meetings, { newHref: meetingChooser, editName: true }),
+      },
+      { marker: 'data-panel="meetings"', className: "client-meetings" },
+    ),
+    sectionPanel(
+      {
+        title: "Decisions",
+        body: workList("/items", decisions, {
+          editName: true,
+          newHref: choosers.item,
+          empty: "No decisions recorded yet.",
+        }),
+      },
+      { marker: 'data-work-group="decisions"', className: "client-decisions" },
+    ),
   ];
   return [
     `<div class="detail-grid hierarchy-detail client-pair client-work-area" id="work">${workPanels.join("\n")}</div>`,
     `<div class="detail-grid hierarchy-detail client-pair client-meeting-area" id="meetings">${meetingPanels.join("\n")}</div>`,
   ].join("\n");
-}
-
-/** One detail panel: its own heading and its already-escaped body. */
-function panel(section: PageSection): string {
-  return `<section class="section"><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`;
 }
 
 /**
@@ -633,23 +635,6 @@ function clientHeader(
     secondaryLink(editHref, "Edit client", true),
     "</header>",
   ].join("\n");
-}
-
-/**
- * The decorative initials of a client header: the first letter of each of the
- * first two words of the stored name, upper-cased. A name of one word, or one
- * unbroken word, contributes its own first letter only. The letters are read
- * by code point, so a name outside the basic plane never splits a character.
- */
-function clientInitials(name: string): string {
-  return name
-    .trim()
-    .split(/\s+/u)
-    .filter((word) => word !== "")
-    .slice(0, 2)
-    .map((word) => Array.from(word)[0] ?? "")
-    .join("")
-    .toUpperCase();
 }
 
 /**
@@ -755,19 +740,17 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   // the meeting stack `#meetings`; Record management is last.
   const body = [
     jumpBar,
-    `<div class="detail-grid hierarchy-detail client-pair" id="profile">${panel(profileSection)}\n${panel(engagementSection)}</div>`,
+    `<div class="detail-grid hierarchy-detail client-pair" id="profile">${sectionPanel(profileSection)}\n${sectionPanel(engagementSection)}</div>`,
     clientWorkPanels(
       tasks,
       items,
       {
-        task: archived ? "" : secondaryAction(createStartHref("task", { kind: "client", id: clientId }), "Add task", true),
-        item: archived
-          ? ""
-          : secondaryAction(createStartHref("work-item", { kind: "client", id: clientId }), "Add work item", true),
+        task: archived ? "" : createStartHref("task", { kind: "client", id: clientId }),
+        item: archived ? "" : createStartHref("work-item", { kind: "client", id: clientId }),
       },
       today,
       meetings,
-      meetingHref === "" ? "" : secondaryAction(meetingHref, "Add meeting", true),
+      meetingHref,
     ),
     `<section class="section client-management"><h2>${escapeHtml("Record management")}</h2>${managementSection.body}</section>`,
   ].join("\n");
@@ -777,7 +760,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
     renderHeading: (heading) =>
       clientHeader(
         client,
-        clientInitials(client.name),
+        initialsOf(client.name),
         archived ? "archived" : "active",
         engagements.length,
         editHref,
