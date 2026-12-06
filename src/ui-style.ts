@@ -281,7 +281,7 @@ export const UI_STYLE = [
   ".stat-overdue:link,.stat-overdue:visited,.stat-overdue:hover{color:var(--on-nav)}",
   ".stat-overdue .stat-label,.stat-overdue .stat-label .ico,.stat-overdue .hint{color:var(--on-nav)}",
   ".stat-overdue .stat-label .ico{background:var(--featured-icon)}",
-  ".stat-overdue .stat-label::after{content:'Needs attention now';font-weight:var(--weight-semibold);font-size:var(--size-xs);border:1px solid var(--on-nav);border-radius:var(--radius-pill);padding:var(--space-0) var(--space-2);margin-left:var(--space-1);flex:0 1 auto;white-space:normal}",
+  ".stat-overdue .stat-label::after{content:'Needs attention now';font-weight:var(--weight-semibold);font-size:var(--size-xs);border:1px solid var(--on-nav);border-radius:var(--radius-pill);padding:var(--space-0) var(--space-2);margin-top:var(--space-1);flex:1 0 100%;width:max-content;max-width:100%;box-sizing:border-box;text-align:center}",
   ".stat-overdue.is-zero .stat-label::after{content:'All clear'}",
   ".stat-waiting .stat-label .ico{color:var(--warning-text);background:var(--warning-bg)}",
   ".stat-due .stat-label .ico{color:var(--accent);background:var(--info-bg)}",
