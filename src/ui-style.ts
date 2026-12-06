@@ -278,11 +278,10 @@ export const UI_STYLE = [
   // The featured overdue tile is the reference's wide navy one: white content
   // over its contour lines, and a written urgency label rather than a colour.
   ".stat-overdue{grid-column:1/-1;border-color:var(--featured);background:var(--featured);color:var(--on-nav)}",
-  "a.stat-overdue,a.stat-overdue:link,a.stat-overdue:visited{border-color:var(--featured)}",
   ".stat-overdue:link,.stat-overdue:visited,.stat-overdue:hover{color:var(--on-nav)}",
   ".stat-overdue .stat-label,.stat-overdue .stat-label .ico,.stat-overdue .hint{color:var(--on-nav)}",
   ".stat-overdue .stat-label .ico{background:var(--featured-icon)}",
-  ".stat-overdue .stat-label::after{content:'Needs attention now';font-weight:var(--weight-semibold);font-size:var(--size-xs);border:1px solid var(--on-nav);border-radius:var(--radius-pill);padding:0 var(--space-2);margin-left:auto}",
+  ".stat-overdue .stat-label::after{content:'Needs attention now';font-weight:var(--weight-semibold);font-size:var(--size-xs);border:1px solid var(--on-nav);border-radius:var(--radius-pill);padding:var(--space-0) var(--space-2);margin-left:var(--space-1);flex:0 1 auto;white-space:normal}",
   ".stat-overdue.is-zero .stat-label::after{content:'All clear'}",
   ".stat-waiting .stat-label .ico{color:var(--warning-text);background:var(--warning-bg)}",
   ".stat-due .stat-label .ico{color:var(--accent);background:var(--info-bg)}",
