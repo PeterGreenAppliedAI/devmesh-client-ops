@@ -1457,6 +1457,15 @@ describe("ui-style: the approved mockup's palette and typography", () => {
           contrast(resolve(declaration(mastheadNav, "color"), map), at("--surface")) >= 4.5,
           `${theme}: masthead destination text on the white masthead`,
         );
+        // The rail's shortcuts summary keeps the shared control border instead
+        // of repainting it the rail colour, which vanished into the navy.
+        const railSummary = rule(style, ".sidebar .client-shortcuts-menu>summary");
+        assert.equal(declaration(railSummary, "background"), "var(--nav)", `${theme}: the rail summary sits on the rail`);
+        assert.ok(!/border-color/.test(railSummary), `${theme}: the rail summary never repaints its border`);
+        assert.ok(
+          contrast(at("--control-border"), at("--nav")) >= 3,
+          `${theme}: the shared control border against the navy rail`,
+        );
         // The desktop rail rebinds --focus for its own dark surface, and the
         // shared outline still names the token.
         const sidebar = style.slice(style.indexOf("@media (min-width:901px)"));
