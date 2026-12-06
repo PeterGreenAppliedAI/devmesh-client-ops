@@ -58,10 +58,10 @@
  */
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
-  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-hover:#2c3850;--on-nav:#ffffff;--focus-rail:#91a8ff;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
+  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-hover:#2c3850;--on-nav:#ffffff;--focus-rail:#91a8ff;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
   // The dark theme resets the native scheme and overrides the same colour
   // properties and the one shadow, once.
-  "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101521;--surface:#1b2131;--surface-muted:#283144;--text:#f1f2fa;--muted:#b0b9cc;--border:#8b94a8;--control-border:#8b94a8;--divider:#364056;--accent:#b1bcff;--on-accent:#101521;--focus:#ffd479;--link:#b1bcff;--visited:#dac2ff;--info-bg:#293857;--info-text:#b3c7ff;--info-line:#b3c7ff;--success-bg:#213d33;--success-text:#9ce1b9;--success-line:#9ce1b9;--warning-bg:#2e2410;--warning-text:#f4cb86;--warning-line:#f4cb86;--danger-bg:#452c38;--danger-text:#ffadba;--danger-line:#ffadba;--nav:#101626;--navtext:#c9d1e1;--navline:#323a50;--nav-hover:#1f2a40;--on-nav:#ffffff;--focus-rail:#91a8ff;--shadow-masthead:0 2px 5px rgba(0,0,0,.24)}}",
+  "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101521;--surface:#1b2131;--surface-muted:#283144;--text:#f1f2fa;--muted:#b0b9cc;--border:#8b94a8;--control-border:#8b94a8;--divider:#364056;--accent:#b1bcff;--on-accent:#101521;--focus:#ffd479;--link:#b1bcff;--visited:#dac2ff;--info-bg:#293857;--info-text:#b3c7ff;--info-line:#b3c7ff;--success-bg:#213d33;--success-text:#9ce1b9;--success-line:#9ce1b9;--warning-bg:#2e2410;--warning-text:#f4cb86;--warning-line:#f4cb86;--danger-bg:#452c38;--danger-text:#ffadba;--danger-line:#ffadba;--nav:#101626;--navtext:#c9d1e1;--navline:#323a50;--nav-hover:#1f2a40;--on-nav:#ffffff;--focus-rail:#91a8ff;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(0,0,0,.24)}}",
   "*{box-sizing:border-box}",
   "html{font-size:100%;background:var(--ground)}",
   // Headings, body text and controls take the one Inter-first stack through
@@ -258,30 +258,33 @@ export const UI_STYLE = [
   ".home-day .ico{margin-right:var(--space-1);color:var(--muted)}",
   ".home-start{margin:var(--space-0);min-width:0;flex:0 1 auto}",
   ".home-start>.action-secondary{margin-top:var(--space-0)}",
-  // The tiles: two shrinkable tracks, the featured tile across both on a phone.
+  // The tiles: two shrinkable tracks, the featured overdue tile across both on
+  // a phone. Every tile keeps the same white surface; the featured one is the
+  // reference's wider navy tile with its contour lines behind the content.
   ".stats{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-3);min-width:0;margin-bottom:var(--space-4)}",
   ".stats>*{min-width:0;overflow-wrap:anywhere}",
-  ".stat{display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-4);border:1px solid var(--divider);border-radius:var(--radius-panel);background:var(--surface);color:var(--text);text-decoration:none;min-width:0;position:relative}",
+  ".stat{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);padding:var(--space-4);border:1px solid var(--divider);border-radius:var(--radius-panel);background:var(--surface);color:var(--text);text-decoration:none;min-width:0;position:relative;overflow:clip}",
   ".stat:link,.stat:visited,.stat:hover{color:var(--text)}",
   ".stat:hover,.stat:focus-visible{border-color:var(--accent)}",
-  ".stat-label{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
-  ".stat strong{font-size:var(--size-xl);font-weight:var(--weight-bold);line-height:var(--line-height-tight);font-variant-numeric:tabular-nums}",
-  ".stat .hint{font-size:var(--size-sm);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".stat-label{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted);min-width:0;overflow-wrap:anywhere;position:relative;z-index:1}",
+  ".stat-label .ico{width:24px;height:24px;padding:var(--space-1);border-radius:var(--radius-control);color:var(--accent);background:var(--info-bg);box-sizing:content-box}",
+  ".stat strong{font-size:var(--size-xl);font-weight:var(--weight-bold);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);font-variant-numeric:tabular-nums;position:relative;z-index:1}",
+  ".stat .hint{font-size:var(--size-sm);color:var(--muted);min-width:0;overflow-wrap:anywhere;position:relative;z-index:1}",
   ".stat .hint time{white-space:normal}",
-  // The featured overdue tile is the wider indigo one, with the reference's own
-  // contour lines behind its content and a written urgency label.
-  ".stat-featured,.stat-overdue{grid-column:1/-1;border-color:var(--accent);background:var(--accent);color:var(--on-accent)}",
-  ".stat-featured:link,.stat-featured:visited,.stat-featured:hover,.stat-overdue:link,.stat-overdue:visited,.stat-overdue:hover{color:var(--on-accent)}",
-  ".stat-overdue .stat-label,.stat-overdue .hint{color:var(--on-accent)}",
-  ".stat-overdue .stat-label::after{content:'Needs attention now';font-weight:var(--weight-bold);text-transform:uppercase;letter-spacing:.08em;font-size:var(--size-xs);border:1px solid var(--on-accent);border-radius:var(--radius-pill);padding:0 var(--space-2);margin-left:auto}",
+  // The featured overdue tile is the reference's wide navy one: white content
+  // over its contour lines, and a written urgency label rather than a colour.
+  ".stat-featured,.stat-overdue{grid-column:1/-1;border-color:var(--featured);background:var(--featured);color:var(--on-nav)}",
+  ".stat-featured:link,.stat-featured:visited,.stat-featured:hover,.stat-overdue:link,.stat-overdue:visited,.stat-overdue:hover{color:var(--on-nav)}",
+  ".stat-overdue .stat-label,.stat-overdue .stat-label .ico,.stat-overdue .hint{color:var(--on-nav)}",
+  ".stat-overdue .stat-label .ico{background:var(--featured-icon)}",
+  ".stat-overdue .stat-label::after{content:'Needs attention now';font-weight:var(--weight-semibold);font-size:var(--size-xs);border:1px solid var(--on-nav);border-radius:var(--radius-pill);padding:0 var(--space-2);margin-left:auto}",
   ".stat-overdue.is-zero .stat-label::after{content:'All clear'}",
-  ".stat-waiting{border-color:var(--warning-line);background:var(--warning-bg);color:var(--warning-text)}",
-  ".stat-waiting:link,.stat-waiting:visited,.stat-waiting:hover,.stat-waiting .stat-label,.stat-waiting .hint{color:var(--warning-text)}",
-  ".stat-due .stat-label .ico{color:var(--accent)}",
+  ".stat-waiting .stat-label .ico{color:var(--warning-text);background:var(--warning-bg)}",
+  ".stat-due .stat-label .ico{color:var(--accent);background:var(--info-bg)}",
+  ".contour{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none;stroke:var(--featured-line);stroke-width:1}",
+  ".stat.is-zero{color:var(--text)}",
   ".stat.is-zero strong{color:var(--muted)}",
-  ".stat-overdue.is-zero{border-color:var(--divider);background:var(--surface);color:var(--text)}",
-  ".stat-overdue.is-zero .stat-label,.stat-overdue.is-zero .hint{color:var(--muted)}",
-  ".stat-overdue.is-zero .stat-label::after{color:var(--muted);border-color:var(--divider)}",
+  ".stat-overdue.is-zero strong{color:var(--on-nav)}",
   // The agenda: one panel of divided groups, each with its own tinted heading
   // rule, then the rows and the footer starts.
   ".panel{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-4);min-width:0;overflow-wrap:anywhere}",

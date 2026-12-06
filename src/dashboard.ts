@@ -670,6 +670,19 @@ function homeActions(context: RenderContext): string {
   ].join("\n");
 }
 
+/**
+ * A stored calendar day as a short, semantic `time` element: day and month, with
+ * the year only when it differs from the reference day's, so a tile's hint stays
+ * one short written line.
+ */
+function shortDay(day: string, today: string): string {
+  const readable = readableDate(day);
+  const parts = readable.split(" ");
+  const sameYear = day.slice(0, 4) === today.slice(0, 4);
+  const text = sameYear ? `${parts[1]} ${parts[2]}` : `${parts[1]} ${parts[2]} ${parts[3]}`;
+  return `<time datetime="${escapeHtml(day)}">${escapeHtml(text)}</time>`;
+}
+
 /** A stored calendar day as a semantic `time` element, both parts escaped. */
 function dayTime(day: string): string {
   return `<time datetime="${escapeHtml(day)}">${escapeHtml(readableDate(day))}</time>`;
@@ -990,6 +1003,31 @@ function agenda(sections: readonly DashboardSection[], context: RenderContext): 
  * destination, so a zero tile is readable and inert rather than a dead link.
  * The label, the count, the icon and the written hint are all visible text.
  */
+/** The reference's contour lines behind the featured tile, as trusted markup. */
+const CONTOURS = [
+  "M30 -20 C190 48, 5 100, 130 200",
+  "M45 -20 C202 48, 23 100, 145 200",
+  "M60 -20 C214 48, 41 100, 160 200",
+  "M75 -20 C226 48, 59 100, 175 200",
+  "M90 -20 C238 48, 77 100, 190 200",
+  "M105 -20 C250 48, 95 100, 205 200",
+  "M120 -20 C262 48, 113 100, 220 200",
+  "M135 -20 C274 48, 131 100, 235 200",
+  "M150 -20 C286 48, 149 100, 250 200",
+  "M165 -20 C298 48, 167 100, 265 200",
+]
+  .map((path) => `<path d="${path}"/>`)
+  .join("");
+const CONTOUR_SVG = `<svg class="contour" viewBox="0 0 240 180" preserveAspectRatio="none" aria-hidden="true" focusable="false">${CONTOURS}</svg>`;
+
+/**
+ * One summary tile: a real fragment link when the count is nonzero and the
+ * content it names exists, and otherwise ordinary readable content with no
+ * destination, so a zero tile is readable and inert rather than a dead link. The
+ * label, the count, the icon and the written hint are all visible text; the
+ * featured tile also carries the reference's contour lines, which are decorative
+ * and hidden from assistive technology.
+ */
 function tile(
   className: string,
   fragment: string | null,
@@ -998,7 +1036,9 @@ function tile(
   count: number,
   hint: string,
 ): string {
+  const contours = className.includes("stat-overdue") ? CONTOUR_SVG : "";
   const body = [
+    contours,
     `<span class="stat-label">${icon(iconName)}${escapeHtml(label)}</span>`,
     `<strong>${count}</strong>`,
     `<span class="hint">${hint}</span>`,
@@ -1025,7 +1065,7 @@ function tiles(agendaResult: Agenda, sections: readonly DashboardSection[], cont
   const dueToday = dueSoon.filter((row) => row.detail === context.today).length;
   const lastDay = addCalendarDays(context.today, DUE_SOON_DAYS);
   const overdueHint = overdue.length === 0 ? "Nothing overdue" : escapeHtml(overdue[0].title);
-  const dueHint = `${dueToday} due today \u00b7 ${dayTime(context.today)} to ${dayTime(lastDay)}`;
+  const dueHint = `${dueToday} due today \u00b7 ${shortDay(context.today, context.today)}\u2013${shortDay(lastDay, context.today)}`;
   const waitingHint = waiting.length === 0 ? "Nothing waiting" : escapeHtml(waiting[0].title);
   return [
     `<div class="stats">`,
