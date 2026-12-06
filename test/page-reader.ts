@@ -1,0 +1,310 @@
+/**
+ * Reading a rendered page the way a person does: by the elements it shows,
+ * their text, their destinations and their order.
+ *
+ * A test that pins markup fails whenever the page is restyled, and it cannot
+ * tell a missing row from a changed class. This module parses a document into
+ * an element tree once -- with each element's tag, its attributes, the text it
+ * contains and the elements around it -- so an assertion can name a record by
+ * its stored id, read the words in its own row and follow its own links.
+ *
+ * It is dependency-free and test-only: the application emits a small, regular
+ * subset of HTML, so a stack scanner over start tags, end tags and text nodes
+ * reads it faithfully. Attribute values are decoded, so a stored name carrying
+ * `&amp;` reads back as `&`; the raw markup stays available through `outer`
+ * when a test needs to check escaping itself.
+ */
+
+/** One attribute as written, with its value decoded. */
+export interface PageAttr {
+  readonly name: string;
+  readonly value: string;
+}
+
+/** One element of a parsed document. */
+export interface PageElement {
+  readonly tag: string;
+  /** Every attribute on the start tag, in document order, values decoded. */
+  readonly attrs: readonly PageAttr[];
+  /** The decoded href, or undefined when the element carries none. */
+  readonly href: string | undefined;
+  /** The decoded id, or undefined. */
+  readonly id: string | undefined;
+  /** The open elements around this one, outermost first. */
+  readonly ancestors: readonly PageElement[];
+  /** Every text node inside this element, in document order, decoded and joined. */
+  readonly text: string;
+  /** Every descendant element, in document order. */
+  readonly children: readonly PageElement[];
+  /** The element's own raw markup, start tag through end tag. */
+  readonly outer: string;
+}
+
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "source",
+  "track",
+  "wbr",
+]);
+
+/** The five characters `escapeHtml` writes, decoded back to their source. */
+const ENTITIES: Readonly<Record<string, string>> = Object.freeze({
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+});
+
+/** Decode the entities the renderer writes; unknown forms stay as written. */
+export function decodeText(value: string): string {
+  return value.replace(/&(?:amp|lt|gt|quot|#39);/g, (match) => ENTITIES[match] ?? match);
+}
+
+const TOKEN =
+  /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)\s*(\/?)>/g;
+const ATTR = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+
+interface MutableElement {
+  tag: string;
+  attrs: PageAttr[];
+  href: string | undefined;
+  id: string | undefined;
+  ancestors: MutableElement[];
+  text: string[];
+  children: MutableElement[];
+  outerStart: number;
+  outerEnd: number;
+}
+
+function attrsOf(source: string): PageAttr[] {
+  const attrs: PageAttr[] = [];
+  for (const match of source.matchAll(ATTR)) {
+    const raw = match[2] ?? match[3] ?? match[4] ?? "";
+    attrs.push({ name: (match[1] ?? "").toLowerCase(), value: decodeText(raw) });
+  }
+  return attrs;
+}
+
+function attr(element: { attrs: readonly PageAttr[] }, name: string): string | undefined {
+  return element.attrs.find((entry) => entry.name === name)?.value;
+}
+
+interface Built extends PageElement {
+  children: PageElement[];
+}
+
+function finish(element: MutableElement, html: string, ancestors: PageElement[]): Built {
+  return {
+    tag: element.tag,
+    attrs: element.attrs,
+    href: element.href,
+    id: element.id,
+    ancestors,
+    text: element.text.join(""),
+    children: [],
+    outer: html.slice(element.outerStart, element.outerEnd),
+  };
+}
+
+/**
+ * Every element of a document, in document order, each carrying its parentage,
+ * its decoded text and its own raw markup.
+ */
+export function parsePage(html: string): PageElement[] {
+  const open: MutableElement[] = [];
+  const all: MutableElement[] = [];
+  const closedAt = new Map<MutableElement, number>();
+  let textAt = 0;
+
+  const flushText = (end: number) => {
+    if (end <= textAt) return;
+    const raw = html.slice(textAt, end);
+    textAt = end;
+    if (raw.trim() === "") return;
+    for (const element of open) element.text.push(decodeText(raw));
+  };
+
+  for (const match of html.matchAll(TOKEN)) {
+    const at = match.index ?? 0;
+    if (at < textAt) continue;
+    flushText(at);
+    const tag = (match[2] ?? "").toLowerCase();
+    const startTagEnd = at + match[0].length;
+    textAt = startTagEnd;
+    if (match[1] === "/") {
+      // Pop through the matching start tag, tolerating a page that leaves one
+      // open: the closed element and everything opened after it end here.
+      let index = open.length - 1;
+      while (index >= 0 && open[index].tag !== tag) index -= 1;
+      if (index >= 0) {
+        for (const element of open.splice(index, open.length - index)) {
+          closedAt.set(element, startTagEnd);
+        }
+      }
+      continue;
+    }
+    const attrs = attrsOf(match[3] ?? "");
+    const element: MutableElement = {
+      tag,
+      attrs,
+      href: attr({ attrs }, "href"),
+      id: attr({ attrs }, "id"),
+      ancestors: [...open],
+      text: [],
+      children: [],
+      outerStart: at,
+      outerEnd: startTagEnd,
+    };
+    for (const parent of open) parent.children.push(element);
+    open.push(element);
+    all.push(element);
+    if (VOID_TAGS.has(tag)) {
+      open.pop();
+      closedAt.set(element, startTagEnd);
+    }
+  }
+  for (const element of open) closedAt.set(element, html.length);
+
+  // A parent always opens before its children, so one pass in document order
+  // has every ancestor and every already-built sibling available.
+  const done = new Map<MutableElement, Built>();
+  for (const element of all) {
+    element.outerEnd = closedAt.get(element) ?? html.length;
+    const ancestors = element.ancestors
+      .map((parent) => done.get(parent))
+      .filter((parent): parent is Built => parent !== undefined);
+    const built = finish(element, html, ancestors);
+    done.set(element, built);
+    const parent = element.ancestors[element.ancestors.length - 1];
+    if (parent !== undefined) done.get(parent)?.children.push(built);
+  }
+  return all.map((element) => done.get(element) as PageElement);
+}
+
+/** One parsed document: its elements in order, plus the lookups tests repeat. */
+export class Page {
+  readonly html: string;
+  readonly elements: readonly PageElement[];
+
+  constructor(html: string) {
+    this.html = html;
+    this.elements = parsePage(html);
+  }
+
+  /** Every element carrying that attribute, in document order. */
+  withAttr(name: string): PageElement[] {
+    return this.elements.filter((element) => attr(element, name) !== undefined);
+  }
+
+  /** Every element whose attribute `name` has that exact value, in order. */
+  having(name: string, value: string): PageElement[] {
+    return this.elements.filter((element) => attr(element, name) === value);
+  }
+
+  /** The element carrying that id. */
+  byId(id: string): PageElement | undefined {
+    return this.elements.find((element) => element.id === id);
+  }
+
+  /** The element carrying an id built from a prefix and a stored id. */
+  byRecordId(prefix: string, id: string): PageElement | undefined {
+    return this.byId(`${prefix}${id}`);
+  }
+
+  /** Every descendant element of the scope, in document order. */
+  descendants(scope: PageElement | undefined): PageElement[] {
+    if (scope === undefined) return [];
+    return scope.children.flatMap((child) => [child, ...this.descendants(child)]);
+  }
+
+  /** Every element inside the scope carrying that attribute, in order. */
+  within(scope: PageElement | undefined, name: string): PageElement[] {
+    return this.descendants(scope).filter((element) => attr(element, name) !== undefined);
+  }
+
+  /** The first element carrying `name` inside the scope, or undefined. */
+  first(scope: PageElement | undefined, name: string): PageElement | undefined {
+    return this.within(scope, name)[0];
+  }
+
+  /** Every anchor inside the scope, or the whole document for no scope. */
+  links(scope: PageElement | undefined): PageElement[] {
+    const pool = scope === undefined ? this.elements : this.descendants(scope);
+    return pool.filter((element) => element.tag === "a");
+  }
+
+  /** True when this element or one of its ancestors carries that attribute. */
+  inside(element: PageElement, name: string): boolean {
+    return [element, ...element.ancestors].some((entry) => attr(entry, name) !== undefined);
+  }
+
+  /** Every anchor with that href, in document order. */
+  withHref(href: string): PageElement[] {
+    return this.elements.filter((element) => element.tag === "a" && element.href === href);
+  }
+
+  /** Every `time` element's `datetime`, in document order. */
+  times(): string[] {
+    return this.elements
+      .filter((element) => element.tag === "time")
+      .map((element) => attr(element, "datetime") ?? "");
+  }
+}
+
+/**
+ * One disclosure: the native `details` element's summary and whether it is
+ * open, plus the rows it holds. Its contents are hidden until the element is
+ * open, so a reader asks which rows are shown and which are merely disclosed
+ * rather than counting every row it finds.
+ */
+export interface Disclosure {
+  /** The summary's own visible text, such as `1 earlier event`. */
+  readonly summary: string;
+  /** True when the element carries `open`; a closed disclosure shows no rows. */
+  readonly open: boolean;
+  /** Every row inside the element, in document order. */
+  readonly rows: readonly PageElement[];
+}
+
+/** Read one disclosure element's summary, open state and rows. */
+export function readDisclosure(page: Page, element: PageElement | undefined): Disclosure | undefined {
+  if (element === undefined) return undefined;
+  const summary = page.descendants(element).find((child) => child.tag === "summary");
+  return {
+    summary: visibleText(summary),
+    open: element.attrs.some((entry) => entry.name === "open"),
+    rows: page.within(element, "data-row"),
+  };
+}
+
+/** One element's visible text, trimmed, with runs of whitespace collapsed. */
+export function visibleText(element: PageElement | undefined): string {
+  if (element === undefined) return "";
+  return element.text.replace(/\s+/g, " ").trim();
+}
+
+/** One attribute of an element, decoded, or "" when it carries none. */
+export function attrOf(element: PageElement | undefined, name: string): string {
+  return element === undefined ? "" : attr(element, name) ?? "";
+}
+
+/**
+ * The fragment an href names, or "" for a plain path. A card's href is a
+ * fragment link the page resolves inside the same document, so a test follows
+ * it by looking that target element up in the same document.
+ */
+export function fragmentOf(href: string | undefined): string {
+  if (href === undefined) return "";
+  const at = href.indexOf("#");
+  return at < 0 ? "" : href.slice(at + 1);
+}
