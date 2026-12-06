@@ -282,19 +282,33 @@ export const UI_STYLE = [
   ".stat-overdue .stat-label,.stat-overdue .stat-label .ico,.stat-overdue .hint{color:var(--on-nav)}",
   ".stat-overdue .stat-label .ico{background:var(--featured-icon)}",
   ".stat-overdue .stat-label::after{content:'Needs attention now';font-weight:var(--weight-semibold);font-size:var(--size-xs);border:1px solid var(--on-nav);border-radius:var(--radius-pill);padding:var(--space-0) var(--space-2);margin-top:var(--space-1);flex:1 0 100%;width:max-content;max-width:100%;box-sizing:border-box;text-align:center}",
-  ".stat-overdue.is-zero .stat-label::after{content:'All clear'}",
+  // An empty featured tile is not an alarm: it falls back to the same quiet
+  // surface as its companions and says nothing beyond its own hint, so no
+  // bordered pill and no second "All clear" line competes with `Nothing
+  // overdue`. Its decorative contour lines are hidden so they cannot cross the
+  // words.
+  ".stat-overdue.is-zero{border-color:var(--divider);background:var(--surface);color:var(--text)}",
+  ".stat-overdue.is-zero .stat-label,.stat-overdue.is-zero .stat-label .ico,.stat-overdue.is-zero .hint{color:var(--muted)}",
+  ".stat-overdue.is-zero .stat-label .ico{color:var(--accent);background:var(--info-bg)}",
+  ".stat-overdue.is-zero .contour{display:none}",
+  ".stat-overdue.is-zero .stat-label::after{content:'';display:none}",
   ".stat-waiting .stat-label .ico{color:var(--warning-text);background:var(--warning-bg)}",
   ".stat-due .stat-label .ico{color:var(--accent);background:var(--info-bg)}",
   ".contour{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none;stroke:var(--featured-line);stroke-width:1}",
   ".stat.is-zero{color:var(--text)}",
   ".stat.is-zero strong{color:var(--muted)}",
-  ".stat-overdue.is-zero strong{color:var(--on-nav)}",
+  ".stat-overdue.is-zero strong{color:var(--text)}",
   // The agenda: one panel of divided groups, each with its own tinted heading
   // rule, then the rows and the footer starts.
   ".panel{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-4);min-width:0;overflow-wrap:anywhere}",
   ".panelhead{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);min-width:0;margin-bottom:var(--space-2)}",
   ".panelhead h2{margin:var(--space-0);display:flex;align-items:center;gap:var(--space-2);min-width:0;overflow-wrap:anywhere}",
-  ".panelhead .due-summary,.panelhead .board-link{margin:var(--space-0);min-width:0;font-size:var(--size-sm)}",
+  // The board control sits at the far end of the panel header, so the heading and
+  // the control never read as one run of text.
+  ".panelhead .board-link{margin:var(--space-0) var(--space-0) var(--space-0) auto;min-width:0;font-size:var(--size-sm)}",
+  // The full-count Due link is a sibling of the panel header, directly after the
+  // groups, so this is the selector that actually matches the emitted markup.
+  ".agenda .due-summary{margin:var(--space-3) var(--space-0) var(--space-0);min-width:0;font-size:var(--size-sm);overflow-wrap:anywhere}",
   ".agenda-group{border-top:1px solid var(--divider);padding-top:var(--space-2);min-width:0;scroll-margin-top:var(--space-4)}",
   ".agenda-group>h2{margin:var(--space-2) var(--space-0) var(--space-1);font-size:var(--size-md);display:flex;align-items:center;gap:var(--space-2);min-width:0;overflow-wrap:anywhere}",
   ".agenda-group>h2::before{content:'';width:var(--space-2);height:var(--space-2);border-radius:var(--radius-pill);background:var(--accent);flex:0 0 auto}",
