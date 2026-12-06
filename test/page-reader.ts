@@ -32,7 +32,7 @@ export interface PageElement {
   readonly id: string | undefined;
   /** The open elements around this one, outermost first. */
   readonly ancestors: readonly PageElement[];
-  /** Every text node inside this element, in document order, decoded and joined. */
+  /** Every text node inside this element, in document order, decoded, joined and whitespace-collapsed. */
   readonly text: string;
   /** Every descendant element, in document order. */
   readonly children: readonly PageElement[];
@@ -110,7 +110,7 @@ function finish(element: MutableElement, html: string, ancestors: PageElement[])
     href: element.href,
     id: element.id,
     ancestors,
-    text: element.text.join(""),
+    text: element.text.join("").replace(/\s+/g, " ").trim(),
     children: [],
     outer: html.slice(element.outerStart, element.outerEnd),
   };
@@ -130,7 +130,9 @@ export function parsePage(html: string): PageElement[] {
     if (end <= textAt) return;
     const raw = html.slice(textAt, end);
     textAt = end;
-    if (raw.trim() === "") return;
+    // Whitespace-only nodes are kept: the space between two inline elements is
+    // what keeps their words apart. Runs of whitespace collapse once the text
+    // has been joined, in `finish`.
     for (const element of open) element.text.push(decodeText(raw));
   };
 
