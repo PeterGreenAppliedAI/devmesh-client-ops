@@ -154,12 +154,12 @@ function countLinkOf(body: string): { href: string; text: string } {
 
 /** Every primary navigation presentation, each as its links in order. */
 function allNavs(body: string): { href: string; label: string; current: boolean }[][] {
-  const navs = [...body.matchAll(/<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/g)];
-  assert.ok(navs.length >= 2, "both the phone menu and the sidebar carry navigation");
+  const navs = [...body.matchAll(/<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>[\s\S]*?<nav class="archived-nav" aria-label="Archived">([\s\S]*?)<\/nav>/g)];
+  assert.equal(navs.length, 2, "both the phone menu and the sidebar carry navigation");
   return navs.map((nav) =>
-    [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((m) => ({
+    [...(nav[1] + nav[2]).matchAll(/<a href="([^"]*)"([^>]*)>([\s\S]*?)<\/a>/g)].map((m) => ({
       href: unescapeHtml(m[1]),
-      label: unescapeHtml(m[3]),
+      label: unescapeHtml(text(m[3])),
       current: m[2].includes('aria-current="page"'),
     })),
   );
@@ -170,21 +170,27 @@ function allShortcuts(body: string): { href: string; label: string; current: boo
   const navs = [...body.matchAll(/<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/g)];
   assert.ok(navs.length >= 2, "both presentations carry the client shortcuts");
   return navs.map((nav) =>
-    [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((m) => ({
+    [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([\s\S]*?)<\/a>/g)].map((m) => ({
       href: unescapeHtml(m[1]),
-      label: unescapeHtml(m[3]),
+      label: unescapeHtml(text(m[3])),
       current: m[2].includes('aria-current="location"'),
     })),
   );
 }
 
 /** The one New… disclosure's four creation links, in order. */
+/** The visible text of one control: its markup with every decorative SVG removed. */
+function text(inner: string): string {
+  return inner.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]*>/g, "").trim();
+}
+
 function newLinks(body: string): { href: string; label: string }[] {
-  const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
-  assert.ok(disclosure !== null, "the header carries the New… disclosure");
-  return [...disclosure[1].matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((m) => ({
+  const disclosure = /<details class="new-menu"><summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/.exec(body);
+  assert.ok(disclosure !== null, "the top bar carries the one New record disclosure");
+  assert.equal(text(disclosure[1]), "New record", "the creation disclosure is named in visible text");
+  return [...disclosure[2].matchAll(/<li><a href="([^"]*)"[^>]*>([\s\S]*?)<\/a><\/li>/g)].map((m) => ({
     href: unescapeHtml(m[1]),
-    label: unescapeHtml(m[2]),
+    label: unescapeHtml(text(m[2])),
   }));
 }
 

@@ -28,6 +28,7 @@ import { createStartHref } from "./create-start-pages.ts";
 import { escapeHtml, link, uiLink } from "./html.ts";
 import type { Snapshot } from "./store.ts";
 import { matchTranscriptSourcePath, resolveSourceTarget, sourceHref } from "./transcript-source-pages.ts";
+import { devMeshMark, icon, type IconName } from "./ui-icons.ts";
 import { UI_STYLE } from "./ui-style.ts";
 
 /** One client shortcut: its id and its escaped-by-render name. */
@@ -493,17 +494,61 @@ export function layoutContextForFormError(
 }
 
 /**
- * The primary navigation list: exactly the fixed destinations, in order, with
- * the one destination the accepted path belongs to marked current. It is
- * shared by the sidebar and the phone menu, so both presentations carry the
- * same links in the same order.
+ * The one icon each primary destination draws. The name of a destination is
+ * what names its link; the glyph is decoration beside it. The one Archived
+ * destination is deliberately absent here, because it is drawn at the foot of
+ * the rail by `archivedNav` rather than in the Workspace list. Every
+ * destination that `destination` renders has an icon, so the parameter is a
+ * required `IconName` and no unrendered fallback branch survives.
  */
-function primaryNav(context: LayoutContext): string {
-  const items = PRIMARY_LINKS.map((link) => {
-    const current = link.href === context.section ? ' aria-current="page"' : "";
-    return `<li><a href="${escapeHtml(link.href)}"${current} class="ui-link">${escapeHtml(link.name)}</a></li>`;
-  }).join("");
-  return `<nav class="primary-nav" aria-label="Primary"><ul>${items}</ul></nav>`;
+const PRIMARY_ICONS: Readonly<Record<string, IconName>> = {
+  "/": "home",
+  "/search": "search",
+  "/due": "calendar",
+  "/clients": "clients",
+  "/tasks": "tasks",
+  "/items": "items",
+  "/meetings": "meeting",
+  "/kanban": "board",
+};
+
+/** The eight Workspace destinations: the primary table without Archived. */
+const WORKSPACE_LINKS = PRIMARY_LINKS.filter((link) => link.href !== "/archived");
+
+/** The one Archived destination, drawn near the foot of the rail. */
+const ARCHIVED_LINK = PRIMARY_LINKS.find((link) => link.href === "/archived")!;
+
+/**
+ * One navigation destination: its decorative icon, then the visible text that
+ * names it. The icon never carries a name and the label never carries a glyph.
+ */
+function destination(item: { readonly name: string; readonly href: string }, iconName: IconName, current: boolean): string {
+  const mark = `${icon(iconName)}<span>${escapeHtml(item.name)}</span>`;
+  return `<li><a href="${escapeHtml(item.href)}"${current ? ' aria-current="page"' : ""} class="ui-link">${mark}</a></li>`;
+}
+
+/**
+ * The Workspace list: exactly the eight fixed destinations of the primary
+ * table that carry a section, in order, with the one destination the accepted
+ * path belongs to marked current. It is shared by the rail and the phone menu,
+ * so both presentations carry the same links in the same order.
+ */
+function workspaceNav(context: LayoutContext): string {
+  const items = WORKSPACE_LINKS.map((link) =>
+    destination(link, PRIMARY_ICONS[link.href], link.href === context.section),
+  ).join("");
+  return `<div class="nav-title">Workspace</div><nav class="primary-nav" aria-label="Primary"><ul>${items}</ul></nav>`;
+}
+
+/**
+ * The separate Archived destination near the foot of the navigation. It is a
+ * primary destination like the eight above it, but it is not one of the
+ * Workspace links, so it keeps its own landmark and its own place: the same
+ * current marker is derived from the same canonical href.
+ */
+function archivedNav(context: LayoutContext): string {
+  const current = ARCHIVED_LINK.href === context.section;
+  return `<nav class="archived-nav" aria-label="Archived"><ul>${destination(ARCHIVED_LINK, "archive", current)}</ul></nav>`;
 }
 
 /**
@@ -543,44 +588,81 @@ function newMenu(): string {
     const href = "family" in entry ? createStartHref(entry.family) : entry.href;
     return `<li>${uiLink(href, entry.name)}</li>`;
   }).join("");
-  return `<details class="new-menu"><summary>New…</summary><ul>${items}</ul></details>`;
+  return `<details class="new-menu"><summary>${icon("plus")}<span>New record</span>${icon("down")}</summary><ul>${items}</ul></details>`;
 }
 
 /**
- * The location header: the known ancestry chain, or, for a global page, the
- * page's own name. A global page has no ancestors, so its header carries the
- * current location alone rather than an invented chain. That single-item
- * crumb repeats the page's own h1, so it is marked visually hidden while its
- * `Location` landmark, its `aria-current="page"` item and its text stay in the
- * accessibility tree. A record page's linked chain is a real location and is
- * always visible, even when it holds one ancestor only.
+ * The Location landmark of the top bar: the Workspace root, the section the
+ * accepted path belongs to and the known ancestry chain, in order. A section
+ * is the page's own place, so it is text marked as the current page; the
+ * ancestors are real linked destinations, deduplicated by href so two records
+ * with the same name each keep their own link. A page with neither a section
+ * nor an ancestor still names itself with its escaped title.
+ *
+ * The landmark is shared by both presentations: it stays visible on a wrapping
+ * phone row rather than collapsing into the phone Menu, because the ancestor
+ * links are the one path back up the hierarchy.
  */
 function locationHeader(context: LayoutContext, title: string): string {
-  if (context.ancestry.length === 0) {
-    return `<header class="location"><nav class="breadcrumb visually-hidden" aria-label="Location"><ol><li><span aria-current="page">${escapeHtml(title)}</span></li></ol></nav></header>`;
+  const items: string[] = ["<li><span>Workspace</span></li>"];
+  const sectionName =
+    context.section === undefined
+      ? undefined
+      : PRIMARY_LINKS.find((link) => link.href === context.section)?.name;
+  if (sectionName !== undefined) {
+    items.push(`<li><span aria-current="page">${escapeHtml(sectionName)}</span></li>`);
+  } else if (context.ancestry.length === 0) {
+    items.push(`<li><span class="crumb-title">${escapeHtml(title)}</span></li>`);
   }
-  const items = context.ancestry
-    .map(
-      (link) =>
-        `<li>${uiLink(link.href, link.name)}</li>`,
-    )
-    .join("");
-  return `<header class="location"><nav class="breadcrumb" aria-label="Location"><ol>${items}</ol></nav></header>`;
+  const seen = new Set<string>();
+  for (const ancestor of context.ancestry) {
+    if (seen.has(ancestor.href)) continue;
+    seen.add(ancestor.href);
+    items.push(`<li>${uiLink(ancestor.href, ancestor.name)}</li>`);
+  }
+  return `<header class="location"><nav class="breadcrumb" aria-label="Location"><ol>${items.join("")}</ol></nav></header>`;
+}
+
+/**
+ * The two-line brand: the drawn mark, then the product's first word over its
+ * quieter second line. The brand link is the one destination home, and its
+ * name is the visible text, never the mark.
+ */
+function brand(extraClass: string): string {
+  const cls = extraClass === "" ? "brand ui-link" : `brand ${extraClass} ui-link`;
+  return [
+    `<a class="${cls}" href="/">`,
+    devMeshMark(),
+    `<span>DevMesh<small>Client operations</small></span>`,
+    "</a>",
+  ].join("");
+}
+
+/**
+ * The one navigation fragment, shared by the laptop rail and the phone Menu:
+ * the Workspace links, the native client-shortcuts disclosure between them and
+ * the separate Archived destination at the foot. Both presentations therefore
+ * offer exactly the same destinations, in the same order, with the same current
+ * markers, and the per-client markup is emitted twice rather than re-derived.
+ */
+function navigation(context: LayoutContext): string {
+  return `${workspaceNav(context)}${clientShortcuts(context)}<div class="nav-foot">${archivedNav(context)}</div>`;
 }
 
 /**
  * Render one complete application document around its main content: the skip
- * link, the product header (product name, New… disclosure, phone Menu),
- * the persistent laptop sidebar, the location header and one `<main id="main">`
- * landmark holding the page title and body. Every value is escaped; the body is
- * already-escaped application markup.
+ * link, the top bar (compact brand, phone Menu, the Location landmark and the
+ * one New record disclosure), the persistent laptop rail, and one
+ * `<main id="main">` landmark holding the page heading and body. Every value is
+ * escaped; the body is already-escaped application markup. The skip link, the
+ * single main landmark and the one page heading stay the document renderer's
+ * own responsibility.
  */
 export function renderLayoutDocument(
   context: LayoutContext,
   title: string,
   body: string,
 ): string {
-  const nav = `${primaryNav(context)}${clientShortcuts(context)}`;
   return [
     "<!doctype html>",
     '<html lang="en">',
@@ -593,14 +675,9 @@ export function renderLayoutDocument(
     "<body>",
     link("#main", "Skip to main content", "skip-link ui-link"),
     '<div class="layout">',
-    '<header class="masthead app-header">',
-    `<p class="product-name">${uiLink("/", PRODUCT_NAME)}</p>`,
-    newMenu(),
-    `<details class="phone-menu"><summary>Menu</summary>${nav}</details>`,
-    "</header>",
-    `<aside class="sidebar">${nav}</aside>`,
+    `<header class="masthead app-header">${brand("mobile-brand")}<details class="phone-menu"><summary>Menu</summary>${navigation(context)}</details>${locationHeader(context, title)}${newMenu()}</header>`,
+    `<aside class="sidebar">${brand("")}${navigation(context)}</aside>`,
     '<div class="content">',
-    locationHeader(context, title),
     `<main id="main"><h1>${escapeHtml(title)}</h1>`,
     body,
     "</main>",

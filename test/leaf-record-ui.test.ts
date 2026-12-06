@@ -246,19 +246,27 @@ function headingText(document: string): string {
   return unescapeHtml(all[0][1]);
 }
 
-/** The ancestry entries inside `nav[aria-label=Location]`, in order. */
+/**
+ * The linked ancestry entries inside `nav[aria-label=Location]`, in order. The
+ * landmark also names the Workspace root and the current section as text, so
+ * only its real linked destinations are returned here.
+ */
 function locationLinks(document: string): readonly { readonly label: string; readonly href?: string }[] {
   const nav = /<nav class="breadcrumb" aria-label="Location"><ol>([\s\S]*?)<\/ol><\/nav>/.exec(document);
   assert.notEqual(nav, null, "the document renders a Location breadcrumb");
-  return [...nav![1].matchAll(/<li>([\s\S]*?)<\/li>/g)].map((match) => {
+  const entries: { label: string; href?: string }[] = [];
+  for (const match of nav![1].matchAll(/<li>([\s\S]*?)<\/li>/g)) {
     const link = /<a href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/.exec(match[1]);
     if (link === null) {
-      const current = /<span aria-current="page">([\s\S]*?)<\/span>/.exec(match[1]);
-      assert.notEqual(current, null, "a breadcrumb entry is a link or the current page");
-      return { label: unescapeHtml(current![1]) };
+      // The root and the current place are text: they carry no ancestor href.
+      const named = /<span[^>]*>([\s\S]*?)<\/span>/.exec(match[1]);
+      assert.notEqual(named, null, "a Location entry is a link or a named place");
+      continue;
     }
-    return { label: unescapeHtml(link[2]), href: unescapeHtml(link[1]) };
-  });
+    const label = link[2].replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]*>/g, "");
+    entries.push({ label: unescapeHtml(label), href: unescapeHtml(link[1]) });
+  }
+  return entries;
 }
 
 /** One rendered anchor: its href and its text. */

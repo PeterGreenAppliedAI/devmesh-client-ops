@@ -759,9 +759,17 @@ describe("archived discovery page", () => {
         // The Archived anchor carries its current attribute on `/archived`
         // alone; the other two pages still offer it, unmarked.
         const anchor = path === "/archived"
-          ? '<li><a href="/archived" aria-current="page" class="ui-link">Archived</a></li>'
-          : '<li><a href="/archived" class="ui-link">Archived</a></li>';
-        assert.ok(reply.body.includes(anchor), `${path} links Archived`);
+          ? 'aria-current="page" class="ui-link"><svg class="ico"'
+          : 'class="ui-link"><svg class="ico"';
+        // The separate Archived destination sits at the foot of both navigation
+        // presentations, marked current on the archived page alone.
+        const foot = [...reply.body.matchAll(/<nav class="archived-nav" aria-label="Archived">([\s\S]*?)<\/nav>/g)];
+        assert.equal(foot.length, 2, `${path} offers Archived in both presentations`);
+        for (const nav of foot) {
+          assert.ok(nav[1].includes('href="/archived"'), `${path} links Archived`);
+          assert.ok(nav[1].includes(anchor), `${path} keeps its current marker`);
+          assert.ok(nav[1].includes("<span>Archived</span>"), `${path} names Archived in visible text`);
+        }
       }
     } finally {
       await server.close();

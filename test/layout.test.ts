@@ -205,22 +205,41 @@ async function seed(store: Store): Promise<Records> {
 }
 
 /** The breadcrumb links of the location header, in order. */
+/** The visible text of one control: its markup with every decorative SVG removed. */
+function text(inner: string): string {
+  return inner.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]*>/g, "").trim();
+}
+
+/**
+ * The linked ancestor entries of the Location landmark, in order. The landmark
+ * also names the Workspace root and the current section as text, so only its
+ * linked destinations are returned here.
+ */
 function ancestryOf(body: string): { href: string; label: string }[] {
   const header = /<header class="location">([\s\S]*?)<\/header>/.exec(body);
   if (header === null) return [];
-  return [...header[1].matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((match) => ({
+  return [...header[1].matchAll(/<li><a href="([^"]*)"[^>]*>([\s\S]*?)<\/a><\/li>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
-    label: unescapeHtml(match[2]),
+    label: unescapeHtml(text(match[2])),
   }));
+}
+
+/** Every text entry of the Location landmark (the root and the current place). */
+function locationTexts(body: string): string[] {
+  const header = /<header class="location">([\s\S]*?)<\/header>/.exec(body);
+  if (header === null) return [];
+  return [...header[1].matchAll(/<li><span[^>]*>([\s\S]*?)<\/span><\/li>/g)].map((match) =>
+    unescapeHtml(text(match[1])),
+  );
 }
 
 /** The navigation links of the first primary nav, with current markers. */
 function navLinks(body: string): { href: string; label: string; current: boolean }[] {
-  const nav = /<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/.exec(body);
+  const nav = /<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>[\s\S]*?<nav class="archived-nav" aria-label="Archived">([\s\S]*?)<\/nav>/.exec(body);
   assert.ok(nav !== null, "page has the primary navigation");
-  return [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((match) => ({
+  return [...(nav[1] + nav[2]).matchAll(/<a href="([^"]*)"([^>]*)>([\s\S]*?)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
-    label: unescapeHtml(match[3]),
+    label: unescapeHtml(text(match[3])),
     current: match[2].includes('aria-current="page"'),
   }));
 }
@@ -229,20 +248,21 @@ function navLinks(body: string): { href: string; label: string; current: boolean
 function shortcutLinks(body: string): { href: string; label: string; current: boolean }[] {
   const nav = /<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/.exec(body);
   assert.ok(nav !== null, "page has the client shortcuts");
-  return [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)].map((match) => ({
+  return [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([\s\S]*?)<\/a>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
-    label: unescapeHtml(match[3]),
+    label: unescapeHtml(text(match[3])),
     current: match[2].includes('aria-current="location"'),
   }));
 }
 
 /** The one New… disclosure's creation links, in order. */
 function newMenuLinks(body: string): { href: string; label: string }[] {
-  const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
-  assert.ok(disclosure !== null, "the header carries the New… disclosure");
-  return [...disclosure[1].matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((match) => ({
+  const disclosure = /<details class="new-menu"><summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/.exec(body);
+  assert.ok(disclosure !== null, "the top bar carries the one New record disclosure");
+  assert.equal(text(disclosure[1]), "New record", "the creation disclosure is named in visible text");
+  return [...disclosure[2].matchAll(/<li><a href="([^"]*)"[^>]*>([\s\S]*?)<\/a><\/li>/g)].map((match) => ({
     href: unescapeHtml(match[1]),
-    label: unescapeHtml(match[2]),
+    label: unescapeHtml(text(match[2])),
   }));
 }
 
@@ -448,11 +468,12 @@ describe("layout: every application page is wrapped in the shared shell", () => 
         assert.match(String(reply.headers["content-type"]), /^text\/html; charset=utf-8/);
         mainContentOf(reply.body);
         assert.deepEqual(ancestryOf(reply.body), [], `${path} has no invented ancestors`);
-        // The location header is still present, naming the current page alone.
-        assert.match(
-          reply.body,
-          /<header class="location"><nav class="breadcrumb visually-hidden" aria-label="Location"><ol><li><span aria-current="page">[^<]+<\/span><\/li><\/ol><\/nav><\/header>/,
-          `${path} has a location header`,
+        // The Location landmark is present, naming the Workspace root and the
+        // page's own section as text, with no invented link.
+        assert.deepEqual(
+          locationTexts(reply.body),
+          ["Workspace", path === "/" ? "Home" : "Health"],
+          `${path} names the Workspace root and its own place`,
         );
         const links = navLinks(reply.body);
         assert.deepEqual(
@@ -693,10 +714,11 @@ describe("layout: every application page is wrapped in the shared shell", () => 
       const newClient = await send(server.origin, { path: "/clients/new" });
       assert.equal(newClient.status, 200);
       assert.deepEqual(ancestryOf(newClient.body), []);
-      // The global New client page still has a location header, no ancestors.
-      assert.match(
-        newClient.body,
-        /<header class="location"><nav class="breadcrumb visually-hidden" aria-label="Location"><ol><li><span aria-current="page">New client<\/span><\/li><\/ol><\/nav><\/header>/,
+      // The global New client page still has a Location landmark, no ancestors.
+      assert.deepEqual(
+        locationTexts(newClient.body),
+        ["Workspace", "Clients"],
+        "the create form names the root and its own section",
       );
     } finally {
       await server.close();
@@ -789,11 +811,8 @@ describe("layout: every application page is wrapped in the shared shell", () => 
       });
       assert.equal(clientRefused.status, 400);
       assert.deepEqual(ancestryOf(clientRefused.body), []);
-      // A refused client create is still a global page with a location header.
-      assert.match(
-        clientRefused.body,
-        /<header class="location"><nav class="breadcrumb visually-hidden" aria-label="Location"><ol><li><span aria-current="page">[^<]+<\/span><\/li><\/ol><\/nav><\/header>/,
-      );
+      // A refused client create is still a global page with a Location landmark.
+      assert.deepEqual(locationTexts(clientRefused.body), ["Workspace", "Clients"]);
       mainContentOf(clientRefused.body);
     } finally {
       await server.close();
@@ -1002,11 +1021,11 @@ describe("layout: presentation", () => {
       assert.match(rule(style, "form"), /max-width:32rem/);
       // Laptop: a persistent sidebar beside the content.
       const laptop = style.slice(style.indexOf("@media (min-width:901px)"));
-      assert.ok(laptop.includes(".sidebar{display:block"), "sidebar is persistent on laptops");
+      assert.ok(laptop.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;"), "sidebar is persistent on laptops");
       // The rail is 14 rem beside one shrinking content track, and the
       // masthead spans both tracks across the viewport.
       assert.ok(laptop.includes("grid-template-columns:14rem minmax(0,1fr)"), "14 rem rail beside the content track");
-      assert.ok(laptop.includes("grid-template-areas:'masthead masthead' 'sidebar content'"), "the masthead spans both tracks");
+      assert.ok(laptop.includes("grid-template-areas:'sidebar masthead' 'sidebar content'"), "the rail spans the top bar and content rows");
       assert.match(rule(style, ".sidebar"), /display:none/);
       assert.ok(laptop.includes("background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the rail is navy-backed with a divider");
       assert.ok(laptop.includes(".content{padding:var(--space-0) var(--space-8)"), "content keeps 32 px inline padding");
@@ -1015,7 +1034,8 @@ describe("layout: presentation", () => {
       assert.ok(style.includes("@media (max-width:560px)"));
       // Long unbroken stored names wrap instead of overflowing the sidebar or
       // the viewport into the content and its actions.
-      assert.match(rule(style, ".primary-nav a"), /overflow-wrap:anywhere/);
+      assert.match(rule(style, ".primary-nav a,.archived-nav a"), /min-height:44px/);
+      assert.match(style, /\.breadcrumb li\{[^}]*overflow-wrap:anywhere/);
       assert.match(rule(style, ".breadcrumb li"), /overflow-wrap:anywhere/);
       assert.match(rule(style, "main"), /overflow-wrap:anywhere/);
       assert.match(rule(style, ".content"), /min-width:0/);
@@ -1085,6 +1105,22 @@ describe("layout: presentation", () => {
           `visited active client contrast in ${theme}`,
         );
 
+        // The current Archived anchor keeps the primary current pair, so its
+        // label clears 4.5:1 on the accent fill as a link and once visited.
+        const archivedCurrent = rule(style, ".archived-nav a[aria-current=page]");
+        assert.ok(
+          contrast(at(declaration(archivedCurrent, "color")), at(declaration(archivedCurrent, "background"))) >= 4.5,
+          `current Archived contrast in ${theme}`,
+        );
+        const archivedVisited = rule(
+          style,
+          ".archived-nav a[aria-current=page]:link,.archived-nav a[aria-current=page]:visited",
+        );
+        assert.ok(
+          contrast(at(declaration(archivedVisited, "color")), at(declaration(archivedCurrent, "background"))) >= 4.5,
+          `visited current Archived contrast in ${theme}`,
+        );
+
         // The skip link keeps its text on its accent background once visited.
         const skipLinks = rule(style, ".skip-link:link,.skip-link:visited");
         assert.ok(
@@ -1133,10 +1169,10 @@ describe("layout: the full-width frame and its disclosures", () => {
       const laptop = style.slice(style.indexOf("@media (min-width:901px)"));
       assert.ok(laptop.includes("grid-template-columns:14rem minmax(0,1fr)"), "a 14 rem rail beside the content track");
       assert.ok(laptop.includes(".content{padding:var(--space-0) var(--space-8)"), "32 px inline padding on the desktop content");
-      assert.ok(laptop.includes(".sidebar{display:block;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the rail is navy-backed and divided");
+      assert.ok(laptop.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the rail is navy-backed and divided");
       assert.ok(style.includes(".masthead{padding:var(--space-3) var(--space-6)}"), "the desktop masthead keeps its own gutter");
-      // The wordmark takes the heading stack and the shared ink in both link states.
-      assert.match(style, /\.product-name a:link,\.product-name a:visited\{color:var\(--text\)\}/);
+      // The two-line wordmark takes the heading stack and the shared ink.
+      assert.match(style, /\.brand>span\{[^}]*font-family:var\(--font-heading\)/);
       // Main has no ch or rem maximum; prose alone keeps the 70ch measure.
       assert.equal(declaration(rule(style, "main"), "max-width"), "none", "main is uncapped");
       assert.match(declaration(rule(style, "p,dd.prose,li.prose,dd:is(.prose)"), "max-width"), /var\(--prose-measure\)/, "prose keeps its measure");
@@ -1145,7 +1181,7 @@ describe("layout: the full-width frame and its disclosures", () => {
 
       const tasks = await send(server.origin, { path: "/tasks" });
       assert.match(tasks.body, /<header class="masthead app-header">/);
-      assert.match(tasks.body, /<p class="product-name"><a href="\/" class="ui-link">DevMesh Client Operations<\/a><\/p>/);
+      assert.match(tasks.body, /<a class="brand mobile-brand ui-link" href="\/"><svg class="mark"[^>]*aria-hidden="true" focusable="false">[\s\S]*?<\/svg><span>DevMesh<small>Client operations<\/small><\/span><\/a>/, "the two-line brand names the product in visible text");
       const disclosure = /<details class="new-menu">([\s\S]*?)<\/details>/.exec(tasks.body);
       assert.ok(disclosure !== null && !disclosure[0].startsWith('<details class="new-menu" open'), "New… is initially closed and native");
       // A 200-character unbroken client name wraps inside the disclosure and
@@ -1179,7 +1215,7 @@ describe("layout: the full-width frame and its disclosures", () => {
         assert.match(disclosure[0], /^<details class="client-shortcuts-menu"><summary>Client shortcuts<\/summary>/, "a named summary");
         assert.ok(!disclosure[0].startsWith('<details class="client-shortcuts-menu" open'), "initially closed");
         assert.ok(disclosure[1].includes('<nav class="client-shortcuts" aria-label="Client shortcuts">'), "the named landmark stays inside");
-        const links = [...disclosure[1].matchAll(/<a href="([^"]*)"([^>]*)>([^<]*)<\/a>/g)];
+        const links = [...disclosure[1].matchAll(/<a href="([^"]*)"([^>]*)>([\s\S]*?)<\/a>/g)];
         assert.deepEqual(
           links.map((match) => unescapeHtml(match[1])),
           active.map((client) => `/clients/${client.id}`),
@@ -1205,10 +1241,10 @@ describe("layout: the full-width frame and its disclosures", () => {
     try {
       const r = await seed(server.store);
       const tasks = await send(server.origin, { path: "/tasks" });
-      assert.match(
-        tasks.body,
-        /<nav class="breadcrumb visually-hidden" aria-label="Location"><ol><li><span aria-current="page">Tasks<\/span><\/li><\/ol><\/nav>/,
-        "the single-item global crumb is hidden but named",
+      assert.deepEqual(
+        locationTexts(tasks.body),
+        ["Workspace", "Tasks"],
+        "the Location landmark names the root and the current section",
       );
       assert.equal(tasks.body.split("<h1>").length - 1, 1, "one page heading");
       // A record page's chain is visible even with a single linked ancestor,

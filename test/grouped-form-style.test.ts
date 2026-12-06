@@ -727,8 +727,9 @@ const REPO = new URL("..", import.meta.url);
  */
 const EXPECTED_DIRECT_ANCHORS = [
   { file: "src/kanban-pages.ts", markup: '<a href="${escapeHtml(href)}"${now} class="ui-link">' },
-  { file: "src/layout.ts", markup: '<a href="${escapeHtml(link.href)}"${current} class="ui-link">' },
+  { file: "src/layout.ts", markup: '<a href="${escapeHtml(item.href)}"${current ? \' aria-current="page"\' : ""} class="ui-link">' },
   { file: "src/layout.ts", markup: '<a href="/clients/${encodeURIComponent(client.id)}"${current} class="ui-link">' },
+  { file: "src/layout.ts", markup: '<a class="${cls}" href="/">' },
   { file: "src/transcript-import-pages.ts", markup: '<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}"${cls}>' },
   { file: "src/transcript-source-pages.ts", markup: '<a rel="prev" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page - 1))}" class="ui-link">' },
   { file: "src/transcript-source-pages.ts", markup: '<a rel="next" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page + 1))}" class="ui-link">' },
@@ -1799,13 +1800,23 @@ describe("grouped-form-style: the served design resolves at both widths and them
     }
     assert.equal((nav.match(/<a [^>]*>/g) ?? []).length, 2, "the plain nav carries no other anchor");
     // The wordmark and the New… menu entries are plain destinations too.
-    assert.ok(pages.clientCreate.includes(`<p class="product-name">${uiLink("/", "DevMesh Client Operations")}</p>`), "the wordmark is rendered by the shared helper");
+    assert.ok(pages.clientCreate.includes('<span>DevMesh<small>Client operations</small></span>'), "the two-line brand names the product in visible text");
     assert.ok(pages.clientCreate.includes(`<li>${uiLink("/clients/new", "Client")}</li>`), "a New menu entry is rendered by the shared helper");
     // An anchor that needs an extra attribute or richer content keeps its
     // direct markup: the pager states `rel`, the primary nav states
     // `aria-current`, and a dated meeting link carries a `time` element.
-    assert.ok(pages.clientCreate.includes(`<li>${uiLink("/search", "Search")}</li>`), "a plain primary nav anchor is rendered by the helper");
-    assert.match(pages.clientCreate, /<li><a href="\/clients" aria-current="page" class="ui-link">Clients<\/a><\/li>/, "the current primary nav anchor keeps its direct markup");
+    // A primary destination carries a decorative icon before its text, so every
+    // nav anchor keeps its direct markup; the visible label is still the name.
+    assert.match(
+      pages.clientCreate,
+      /<li><a href="\/search" class="ui-link"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">[\s\S]*?<\/svg><span>Search<\/span><\/a><\/li>/,
+      "a primary nav anchor carries its decorative icon and its visible name",
+    );
+    assert.match(
+      pages.clientCreate,
+      /<li><a href="\/clients" aria-current="page" class="ui-link"><svg class="ico"[\s\S]*?<\/svg><span>Clients<\/span><\/a><\/li>/,
+      "the current primary nav anchor keeps its current marker",
+    );
     const pager = readFileSync(new URL("../src/transcript-source-pages.ts", import.meta.url), "utf8");
     assert.match(pager, /<a rel="prev" href="\$\{escapeHtml\(sourcePageHref/, "the pager keeps its direct markup for the rel attribute");
     assert.match(pager, /<a rel="next" href="\$\{escapeHtml\(href\)\}" class="ui-link">Next<\/a>/, "the placeholder pager keeps its direct markup");

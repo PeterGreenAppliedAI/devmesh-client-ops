@@ -91,17 +91,27 @@ export const UI_STYLE = [
   // The masthead is the surface-backed top bar: the mockup's white bar with
   // its one-pixel divider beneath and its restrained 2 px shadow.
   ".masthead{grid-area:masthead;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);padding:var(--space-3) var(--space-3);background:var(--surface);border-bottom:1px solid var(--divider);box-shadow:var(--shadow-masthead);min-width:0}",
-  ".product-name{margin:0;font-family:var(--font-heading);font-size:var(--size-md);font-weight:var(--weight-bold);letter-spacing:var(--tracking-heading);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
-  ".product-name a{color:var(--text)}",
-  ".product-name a:link,.product-name a:visited{color:var(--text)}",
+  // The two-line brand: the reference's indigo mark beside a tight wordmark
+  // over its quieter second line. The label is visible text, so the mark
+  // itself stays decorative.
+  ".brand{display:inline-flex;align-items:center;gap:var(--space-2);color:var(--text);text-decoration:none;min-width:0;flex:0 0 auto}",
+  ".brand:link,.brand:visited{color:var(--text)}",
+  ".brand:hover{color:var(--accent)}",
+  ".mark{width:34px;height:34px;flex:0 0 auto}",
+  ".brand>span{font-family:var(--font-heading);font-size:var(--size-md);font-weight:var(--weight-bold);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);min-width:0;overflow-wrap:anywhere}",
+  ".brand small{display:block;font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted);letter-spacing:var(--space-0)}",
   ".sidebar{display:none}",
   ".content{grid-area:content;min-width:0;padding:var(--space-0) var(--space-3)}",
   ".phone-menu,.new-menu,.client-shortcuts-menu{margin:var(--space-0);flex:0 0 auto;min-width:0}",
+  // The decorative glyph keeps its reference proportions: 18 px by default,
+  // 17 px on the rail, and never a shrinking flex item.
+  ".ico{display:inline-block;width:18px;height:18px;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}",
+  ".nav-title{font-size:var(--size-xs);font-weight:var(--weight-bold);text-transform:uppercase;letter-spacing:.13em;color:var(--muted);margin:var(--space-4) var(--space-3) var(--space-2)}",
   ".client-shortcuts-menu{margin-top:var(--space-2)}",
   // The header disclosures read as the mockup's `.btn` and `.dropdown
   // summary`: one outlined surface, 8 px corners, 37 px minimum height, a
   // semibold 14 px label and the inset surface on hover.
-  ".phone-menu>summary,.new-menu>summary,.client-shortcuts-menu>summary{display:block;font-weight:var(--weight-semibold);font-size:var(--size-sm);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);min-width:44px;min-height:44px}",
+  ".phone-menu>summary,.new-menu>summary,.client-shortcuts-menu>summary{display:flex;align-items:center;gap:var(--space-2);font-weight:var(--weight-semibold);font-size:var(--size-sm);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);min-width:44px;min-height:44px;overflow-wrap:anywhere}",
   ".phone-menu>summary:hover,.new-menu>summary:hover,.client-shortcuts-menu>summary:hover{background:var(--surface-muted)}",
   ".phone-menu[open],.new-menu[open],.client-shortcuts-menu[open]{display:block;flex-basis:100%;min-width:0;max-width:100%}",
   ".primary-nav,.client-shortcuts{display:block;min-width:0;margin-top:var(--space-2)}",
@@ -115,18 +125,30 @@ export const UI_STYLE = [
   // a hover takes the mockup's lighter raised navy fill with white text. Both
   // link states are pinned, so history never repaints them.
   ".primary-nav a:link,.primary-nav a:visited{color:var(--text)}",
-  ".primary-nav a{padding:var(--space-2) var(--space-3);border-radius:var(--radius-control);font-weight:var(--weight-semibold);font-size:var(--size-sm);min-height:44px}",
+  ".primary-nav a,.archived-nav a{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-2) var(--space-3);border-radius:var(--radius-control);font-weight:var(--weight-semibold);font-size:var(--size-sm);min-height:44px;text-decoration:none}",
+  ".archived-nav ul{list-style:none;margin:var(--space-0);padding:var(--space-0);min-width:0}",
   ".primary-nav a:hover{background:var(--nav-hover);color:var(--on-nav)}",
   ".primary-nav a[aria-current=page]{background:var(--accent);font-weight:var(--weight-bold);color:var(--on-accent)}",
   ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited{color:var(--on-accent)}",
+  // The separate Archived destination is a primary destination too, so its
+  // current page takes exactly the primary current pair, in the link state and
+  // once visited, rather than the quieter navigation ink: the anchor stays
+  // readable on its accent fill in both themes.
+  ".archived-nav a[aria-current=page]{background:var(--accent);font-weight:var(--weight-bold);color:var(--on-accent)}",
+  ".archived-nav a[aria-current=page]:link,.archived-nav a[aria-current=page]:visited{color:var(--on-accent)}",
   ".client-shortcuts a[aria-current=location]{font-weight:var(--weight-bold);border-left:3px solid var(--accent);padding-left:var(--space-2)}",
   // The location header is the mockup's crumb: a quiet 13 px muted line over
   // one decorative divider, with its current item in the body ink.
-  ".location{padding:var(--space-3) 0;border-bottom:1px solid var(--divider);min-width:0}",
-  ".breadcrumb ol{list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-2);margin:var(--space-0);padding:var(--space-0)}",
-  ".breadcrumb li{min-width:0;overflow-wrap:anywhere;font-size:var(--size-sm);color:var(--muted)}",
-  ".breadcrumb a{overflow-wrap:anywhere}",
-  ".breadcrumb li+li::before{content:'\\203A';margin-right:var(--space-2);color:var(--muted)}",
+  // The top bar's Location landmark takes a full row of its own when the bar
+  // wraps, so a deep chain of long names keeps its links inside the bar rather
+  // than pushing the page sideways.
+  ".location{padding:var(--space-0);min-width:0;flex:1 1 20rem}",
+  ".breadcrumb ol{list-style:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);margin:var(--space-0);padding:var(--space-0);min-width:0}",
+  ".breadcrumb li{display:flex;align-items:center;gap:var(--space-2);min-width:0;max-width:100%;overflow-wrap:anywhere;font-size:var(--size-sm);color:var(--muted)}",
+  ".breadcrumb a{overflow-wrap:anywhere;max-width:100%}",
+  ".breadcrumb li:first-child{gap:var(--space-1)}",
+  ".breadcrumb li+li::before{content:'\\203A';color:var(--muted)}",
+  ".breadcrumb [aria-current=page]{color:var(--text);font-weight:var(--weight-semibold);overflow-wrap:anywhere;min-width:0}",
   "main{padding:var(--space-4) 0;max-width:none;min-width:0;overflow-wrap:anywhere}",
   "main.bare{max-width:none;padding:var(--space-6) var(--space-4)}",
   // The mockup's heading treatments: a large tight-tracked h1, a 19 px
@@ -217,7 +239,13 @@ export const UI_STYLE = [
   // At 901 px the masthead spans both tracks, the rail becomes the mockup's
   // fixed 220 px navy column with its own text pair, and the content keeps
   // 32 px inline padding.
-  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:14rem minmax(0,1fr);gap:var(--space-0) var(--space-0);padding:var(--space-0)}.masthead{padding:var(--space-3) var(--space-6)}.masthead .phone-menu{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:block;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}.sidebar .primary-nav ul{margin-top:var(--space-0)}.sidebar .primary-nav a:link:not([aria-current=page]),.sidebar .primary-nav a:visited:not([aria-current=page]){color:var(--navtext)}.sidebar .primary-nav a:hover:not([aria-current=page]){background:var(--nav-hover);color:var(--on-nav)}.sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover{color:var(--navtext)}.sidebar .client-shortcuts-menu>summary{background:var(--nav);color:var(--navtext)}.sidebar .client-shortcuts-menu>summary:hover{background:var(--nav-hover);color:var(--on-nav)}.content{padding:var(--space-0) var(--space-8);min-width:0}}",
+  // At 901 px the navy rail spans the top bar and the content rows in one
+  // full-height column, the top bar keeps the Location landmark and the one New
+  // record disclosure, the phone Menu and compact brand step aside, and the
+  // content keeps 32 px inline padding. The rail paints its own ink, rebinds the
+  // focus ring to the periwinkle that clears 3:1 on navy, and keeps Archived at
+  // its foot.
+  "@media (min-width:901px){.layout{grid-template-areas:'sidebar masthead' 'sidebar content';grid-template-columns:14rem minmax(0,1fr);gap:var(--space-0) var(--space-0);padding:var(--space-0)}.masthead{padding:var(--space-3) var(--space-6)}.masthead .phone-menu{display:none}.masthead .brand.mobile-brand{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:flex;flex-direction:column;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}.sidebar .brand,.sidebar .brand:link,.sidebar .brand:visited,.sidebar .brand:hover{color:var(--on-nav)}.sidebar .brand small{color:var(--navtext)}.sidebar .nav-title{color:var(--navtext)}.sidebar .primary-nav ul,.sidebar .archived-nav ul{margin-top:var(--space-0)}.sidebar .primary-nav a:link:not([aria-current=page]),.sidebar .primary-nav a:visited:not([aria-current=page]),.sidebar .archived-nav a:link:not([aria-current=page]),.sidebar .archived-nav a:visited:not([aria-current=page]){color:var(--navtext)}.sidebar .primary-nav a:hover:not([aria-current=page]),.sidebar .archived-nav a:hover:not([aria-current=page]){background:var(--nav-hover);color:var(--on-nav)}.sidebar .primary-nav a[aria-current=page],.sidebar .archived-nav a[aria-current=page]{border-left:3px solid var(--focus-rail);padding-left:var(--space-2)}.sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover{color:var(--navtext)}.sidebar .client-shortcuts-menu{border-top:1px solid var(--navline);margin-top:var(--space-4);padding-top:var(--space-4)}.sidebar .client-shortcuts-menu>summary{background:var(--nav);color:var(--navtext);border:1px solid var(--nav);border-radius:var(--radius-control);padding:var(--space-2) var(--space-3);min-height:44px;font-weight:var(--weight-semibold)}.sidebar .client-shortcuts-menu>summary:hover{background:var(--nav-hover);color:var(--on-nav)}.sidebar .client-shortcuts a[aria-current=location]{color:var(--on-nav);background:var(--nav-hover);border-left:3px solid var(--focus-rail);padding-left:var(--space-2)}.sidebar .nav-foot{border-top:1px solid var(--navline);margin-top:auto;padding-top:var(--space-2)}.content{padding:var(--space-0) var(--space-8);min-width:0}}",
   ".home-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}",
   ".home-grid>*{min-width:0}",
   ".home-panel{min-width:0;overflow-wrap:anywhere}",

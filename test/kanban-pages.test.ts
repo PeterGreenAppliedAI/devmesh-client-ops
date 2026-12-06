@@ -1165,7 +1165,11 @@ describe("board navigation", () => {
       for (const path of ["/", "/clients", `/clients/${h.client.id}`, `/engagements/${h.engagement.id}`]) {
         const reply = await send(server.origin, { path });
         assert.equal(reply.status, 200, path);
-        assert.match(reply.body, /<li><a href="\/kanban" class="ui-link">Kanban<\/a><\/li>/, `${path} links to Kanban`);
+        assert.match(
+          reply.body,
+          /<li><a href="\/kanban" class="ui-link"><svg class="ico"[^>]*aria-hidden="true" focusable="false">[\s\S]*?<\/svg><span>Kanban<\/span><\/a><\/li>/,
+          `${path} links to Kanban with its icon and visible name`,
+        );
       }
     } finally {
       await server.close();
