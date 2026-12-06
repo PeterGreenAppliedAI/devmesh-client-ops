@@ -1065,7 +1065,10 @@ function tiles(agendaResult: Agenda, sections: readonly DashboardSection[], cont
   const dueToday = dueSoon.filter((row) => row.detail === context.today).length;
   const lastDay = addCalendarDays(context.today, DUE_SOON_DAYS);
   const overdueHint = overdue.length === 0 ? "Nothing overdue" : escapeHtml(overdue[0].title);
-  const dueHint = `${dueToday} due today \u00b7 ${shortDay(context.today, context.today)}\u2013${shortDay(lastDay, context.today)}`;
+  const dueHint = `${dueToday} due today <span class="stat-range">${shortDay(context.today, context.today)} to ${shortDay(
+    lastDay,
+    context.today,
+  )}</span>`;
   const waitingHint = waiting.length === 0 ? "Nothing waiting" : escapeHtml(waiting[0].title);
   return [
     `<div class="stats">`,
