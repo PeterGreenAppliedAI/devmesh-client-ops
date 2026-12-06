@@ -330,6 +330,49 @@ export const UI_STYLE = [
   ".home-actions .add-engagement>summary{padding:var(--space-2) var(--space-4);min-width:24px;min-height:24px;margin-top:var(--space-0);cursor:pointer;font-weight:var(--weight-semibold);font-size:var(--size-base);line-height:var(--line-height);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);overflow-wrap:anywhere}",
   ".home-actions .add-engagement ul.rows{margin-top:var(--space-2);min-width:0}",
   ".home-panel .group{min-width:0}",
+  // The secondary column: two separate panels stacked in one column, the
+  // activity feed above the engagements. Both are ordinary panels, so they keep
+  // the shared surface, divider and radius; only the interior lists are scoped
+  // here. Every text track shrinks, and every link and name wraps rather than
+  // pushing the column wider than its track.
+  ".home-secondary{display:flex;flex-direction:column;gap:var(--space-4);min-width:0}",
+  ".home-secondary>.panel{padding:var(--space-0);min-width:0}",
+  ".home-secondary .panelhead{padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--divider);margin:var(--space-0)}",
+  ".home-secondary .panelhead h2{margin:var(--space-0);font-size:var(--size-md);min-width:0;overflow-wrap:anywhere}",
+  ".home-secondary .panelhead h2 .ico{width:19px;height:19px;color:var(--muted)}",
+  // The connected activity list: a small decorative kind tile in its own
+  // track, one vertical connector between neighbours, and a body track that
+  // holds the linked title, the ancestry line and the action-with-age line.
+  ".home-secondary .activity-list,.home-secondary .engagement-list{list-style:none;margin:var(--space-0);padding:var(--space-3) var(--space-4) var(--space-0);min-width:0}",
+  ".home-secondary li.row.activity-row{display:grid;grid-template-columns:30px minmax(0,1fr);gap:var(--space-2) var(--space-3);position:relative;padding:var(--space-0) var(--space-0) var(--space-3);border-bottom:var(--space-0) solid var(--divider);align-items:start;min-width:0}",
+  ".home-secondary li.row.activity-row:not(:last-child)::before{content:'';position:absolute;top:31px;bottom:var(--space-1);left:14px;width:1px;background:var(--divider)}",
+  ".event-icon{width:30px;height:30px;display:grid;place-items:center;border-radius:var(--radius-control);color:var(--info-text);background:var(--info-bg);flex:0 0 auto}",
+  ".event-icon .ico{width:16px;height:16px}",
+  ".event-icon.engagement,.event-icon.item{color:var(--info-text);background:var(--info-bg)}",
+  ".event-icon.client,.event-icon.project{color:var(--success-text);background:var(--success-bg)}",
+  ".event-icon.meeting{color:var(--warning-text);background:var(--warning-bg)}",
+  ".activity-body{display:flex;flex-direction:column;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
+  ".activity-body .target{font-weight:var(--weight-semibold);font-size:var(--size-sm);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
+  ".activity-body .target>a{min-width:0;max-width:100%;overflow-wrap:anywhere}",
+  ".activity-body .ancestry{font-size:var(--size-xs);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".activity-body .activity-meta{margin:var(--space-0);font-size:var(--size-xs);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  // The earlier events sit in normal flow in the panel's own footer, under one
+  // divider, as one native disclosure that starts closed and rotates its own
+  // glyph when opened.
+  ".home-secondary .activity-earlier{border-top:1px solid var(--divider);min-width:0}",
+  ".home-secondary .activity-earlier>summary{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);padding:var(--space-3) var(--space-4);min-width:24px;min-height:44px;cursor:pointer;color:var(--accent);font-weight:var(--weight-semibold);font-size:var(--size-xs);overflow-wrap:anywhere}",
+      ".home-secondary .activity-earlier>ul{margin:var(--space-0);padding:var(--space-0) var(--space-4) var(--space-0)}",
+  // The compact engagement rows: the client's initials tile, the linked
+  // engagement title over the linked client name, and the stored status badge
+  // at the far end.
+  ".home-secondary li.row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);border-top:1px solid var(--divider);border-bottom:var(--space-0) solid var(--divider);padding:var(--space-3) var(--space-4);min-width:0}",
+  ".home-secondary li.row:first-child{border-top:var(--space-0) solid var(--divider)}",
+  ".home-secondary li.row>.client-tile{width:33px;height:33px;border-radius:var(--radius-control);font-size:var(--size-xs);flex:0 0 auto}",
+  ".eng-body{display:flex;flex-direction:column;gap:var(--space-0);flex:1 1 8rem;min-width:0;overflow-wrap:anywhere}",
+  ".eng-body .target{font-weight:var(--weight-semibold);font-size:var(--size-sm);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
+  ".eng-body .target>a{min-width:0;max-width:100%;overflow-wrap:anywhere}",
+  ".eng-body .ancestry{font-size:var(--size-xs);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".home-secondary li.row>.badge{margin-left:auto;flex:0 0 auto}",
   ".home-empty{font-weight:var(--weight-semibold)}",
   ".group li.row:last-child{border-bottom:var(--space-0) solid var(--divider)}",
   ".agenda .home-actions{margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid var(--divider)}",

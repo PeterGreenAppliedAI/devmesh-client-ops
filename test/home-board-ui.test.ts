@@ -551,9 +551,19 @@ describe("home rows: the same task facts as one compact row", () => {
         "Recent activity",
         "Engagements in progress",
       ]);
-      for (const title of ["Tasks due soon", "Open follow-ups", "Open waiting items", "Recent activity", "Engagements in progress"]) {
+      for (const title of ["Tasks due soon", "Open follow-ups", "Open waiting items"]) {
         assert.ok(sectionOf(document, title).includes('<ul class="rows">'), `${title} is one ul.rows`);
       }
+      // The two secondary panels are named sections of their own, each with its
+      // own heading and its own list.
+      assert.ok(
+        sectionOf(document, "Recent activity").includes('<ul class="rows activity-list">'),
+        "Recent activity is one ul.rows",
+      );
+      assert.ok(
+        sectionOf(document, "Engagements in progress").includes('<ul class="rows engagement-list">'),
+        "Engagements in progress is one ul.rows",
+      );
       // Every populated row is a compact list row, never a card.
       for (const row of rowsOf(sectionOf(document, "Tasks due soon"))) {
         assert.doesNotMatch(row, /class="card"/, "a Home row is a compact list row");

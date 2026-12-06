@@ -247,7 +247,7 @@ describe("home feed: eligibility, ties and current links", () => {
         ],
       };
       const html = renderDashboard(planted as never, new Date(2026, 10, 22, 12, 0, 0)).html;
-      const actions = [...html.matchAll(/<span class="action">([^<]+)<\/span> <span class="target">/g)].map(
+      const actions = [...html.matchAll(/<span class="action">([^<]+)<\/span> \u00b7 <time /g)].map(
         (match) => match[1],
       );
       assert.deepEqual(actions, ["Edited", "Created"], "the tie breaks by descending id");
@@ -279,7 +279,7 @@ describe("home feed: target ancestry", () => {
       const html = renderDashboard(planted as never, new Date(2026, 10, 22, 12, 0, 0)).html;
       const rows = [...html.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)]
         .map((match) => match[1])
-        .filter((row) => row.includes('class="activity-inline"'));
+        .filter((row) => row.includes('class="activity-inline activity-body"'));
       assert.equal(rows.length, 2);
       const clientRow = rows.find((row) => !row.includes("/engagements/"))!;
       const engagementRow = rows.find((row) => row.includes(`href="/engagements/${engagement.id}"`))!;
@@ -287,9 +287,11 @@ describe("home feed: target ancestry", () => {
       assert.ok(!clientRow.includes("/engagements/"), "a client target has no engagement link");
       assert.equal(engagementRow.split(`href="/engagements/${engagement.id}"`).length - 1, 1, "an engagement target is linked once");
       assert.ok(engagementRow.includes(`client <a href="/clients/${client.id}">North &amp; Co</a>`));
-      // The action and target sit in one inline group, the metadata in a small.
-      assert.match(clientRow, /<span class="activity-inline"><span class="action">Created<\/span> <span class="target"><a href="\/clients\//);
-      assert.match(clientRow, /<small class="activity-meta"><time datetime="[^"]+">/);
+      // The kind tile is decoration; the linked title leads the connected body
+      // and the action-with-age line sits under it.
+      assert.match(clientRow, /<span class="event-icon client" aria-hidden="true"><svg class="ico"[^>]*>/);
+      assert.match(clientRow, /<span class="activity-inline activity-body"><span class="target"><a href="\/clients\//);
+      assert.match(clientRow, /<small class="activity-meta"><span class="action">Created<\/span> \u00b7 <time datetime="[^"]+">/);
     } finally {
       await store.close();
     }
