@@ -888,6 +888,48 @@ describe("grouped-form-style: action anchors", () => {
     }
   });
 
+  it("keeps inactive destinations readable on both navigation surfaces", async () => {
+    const pages = await served();
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        // The phone masthead is a white surface: an inactive destination there
+        // takes the body ink, so it clears 4.5:1 on the masthead, not on navy.
+        const masthead = element("nav", { classes: ["primary-nav"], parent: shell() });
+        const restingLabel = element("a", { classes: ["ui-link"], attrs: { href: "/due" }, states: ["link"], parent: masthead });
+        const rest = effectiveCss(pages.style, restingLabel, options);
+        assert.equal(rest.get("color"), themeTokens(pages.style, theme).get("--text"), `${theme} ${width}: a masthead destination takes the body ink`);
+        assert.ok(contrast(rest.get("color") ?? "", paintedBackground(pages.style, restingLabel, options)) >= 4.5, `${theme} ${width}: a masthead destination on the masthead`);
+        assert.ok(contrast(rest.get("color") ?? "", themeTokens(pages.style, theme).get("--surface") ?? "") >= 4.5, `${theme} ${width}: a masthead destination on the white masthead`);
+        // The desktop rail keeps the mockup's navigation text on its navy
+        // surface, scoped to the inactive destinations only.
+        const rail = element("aside", { classes: ["sidebar"], parent: shell() });
+        const railNav = element("nav", { classes: ["primary-nav"], parent: rail });
+        const railLabel = element("a", { classes: ["ui-link"], attrs: { href: "/due" }, states: ["link"], parent: railNav });
+        if (width > 900) {
+          const railCss = effectiveCss(pages.style, railLabel, options);
+          assert.equal(railCss.get("color"), themeTokens(pages.style, theme).get("--navtext"), `${theme} ${width}: a rail destination takes the navigation text`);
+          assert.ok(contrast(railCss.get("color") ?? "", themeTokens(pages.style, theme).get("--nav") ?? "") >= 4.5, `${theme} ${width}: a rail destination on the navy rail`);
+        }
+        // The current page keeps its accent fill and on-accent label in both
+        // the masthead and the rail, and after a visit.
+        for (const parent of [masthead, railNav]) {
+          for (const states of [["link"], ["visited"]] as const) {
+            const current = element("a", { classes: ["ui-link"], attrs: { href: "/due", "aria-current": "page" }, states: [...states], parent });
+            const css = effectiveCss(pages.style, current, options);
+            assert.equal(css.get("color"), themeTokens(pages.style, theme).get("--on-accent"), `${theme} ${width}: the current label`);
+            assert.equal(css.get("background-color"), themeTokens(pages.style, theme).get("--accent"), `${theme} ${width}: the current fill`);
+            assert.ok(contrast(css.get("color") ?? "", css.get("background-color") ?? "") >= 4.5, `${theme} ${width}: the current pair`);
+          }
+          const hover = element("a", { classes: ["ui-link"], attrs: { href: "/due" }, states: ["link", "hover"], parent });
+          const hoverCss = effectiveCss(pages.style, hover, options);
+          assert.equal(hoverCss.get("color"), themeTokens(pages.style, theme).get("--on-nav"), `${theme} ${width}: the hover label`);
+          assert.ok(contrast(hoverCss.get("color") ?? "", hoverCss.get("background-color") ?? "") >= 4.5, `${theme} ${width}: the hover pair`);
+        }
+      }
+    }
+  });
+
   it("keeps adjacent navigation links apart and lets the groups wrap", async () => {
     const pages = await served();
     for (const theme of THEMES) {
@@ -1519,7 +1561,8 @@ describe("grouped-form-style: structural links, action hovers and target minima"
       /12px `--radius-panel` corners and 16px padding/,
       /semibold `--muted` labels/,
       /tabular numerals/i,
-      /pill \(`--radius-pill`\)/,
+      /5px corners \(`--radius-badge`/,
+      /compatible alias/,
       /bounded `fieldset` with a visible `legend`/,
       /owns its hover treatment/,
     ]) {
@@ -1550,9 +1593,9 @@ describe("grouped-form-style: the served design resolves at both widths and them
         assert.equal(Number(h1.get("font-weight")), 700, `${theme} ${width}: the h1 is bold`);
         assert.equal(Number(h1.get("line-height")), 1.2, `${theme} ${width}: 1.2 leading`);
         assert.equal(h1.get("letter-spacing")?.replace(/^-(?=\.)/, "-0"), "-0.025em", `${theme} ${width}: -0.025em tracking`);
-        assert.match(h1.get("font-family") ?? "", /^'Trebuchet MS'/, `${theme} ${width}: the Trebuchet-first stack`);
+        assert.match(h1.get("font-family") ?? "", /^Inter/, `${theme} ${width}: the Inter-first stack`);
         const body = effectiveCss(pages.style, element("body"), options);
-        assert.equal(body.get("font-family"), "'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif");
+        assert.equal(body.get("font-family"), "Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif");
         assert.equal(px(body.get("font-size") ?? ""), 16, `${theme} ${width}: a 16 px base`);
         const label = effectiveCss(pages.style, element("label", { parent: element("div", { parent: element("form", { parent: shell() }) }) }), options);
         assert.equal(Number(label.get("font-weight")), 600, `${theme} ${width}: labels are semibold`);
