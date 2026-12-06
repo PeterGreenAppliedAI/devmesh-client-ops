@@ -31,7 +31,6 @@ import {
   secondaryAction,
   secondaryAddLink,
   secondaryLink,
-  uiLink,
   type Page,
 } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
@@ -691,45 +690,27 @@ function homeActions(context: RenderContext): string {
   ].join("\n");
 }
 
-/** The long English spelling of the months, for Home's introduction. */
-const LONG_MONTHS = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-] as const;
-const LONG_WEEKDAYS = [
-  "Sunday",
-  "Monday",
-  "Tuesday",
-  "Wednesday",
-  "Thursday",
-  "Friday",
-  "Saturday",
-] as const;
+/**
+ * The one UTC English long-date formatter: the platform spells the weekday and
+ * month and orders the parts, so Home carries no second implementation of the
+ * calendar parsing and weekday arithmetic `readableDate` already owns.
+ */
+const LONG_DATE = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "UTC",
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
 
 /**
  * One already-selected calendar day written in long English form, such as
- * `Saturday, 5 December 2026`: the weekday and month names are spelled out and
- * the day is unpadded. The weekday comes from the stored components through UTC
- * arithmetic only, so formatting the day can never shift it, and the day itself
- * is always the one the selection used.
+ * `Saturday, 5 December 2026`. The formatter reads the stored components through
+ * UTC only, so formatting the day can never shift it, and the day it shows is
+ * always the one the selection used.
  */
 export function longDate(day: string): string {
-  const year = Number(day.slice(0, 4));
-  const month = Number(day.slice(5, 7));
-  const date = Number(day.slice(8, 10));
-  const at = new Date(0);
-  at.setUTCFullYear(year, month - 1, date);
-  return `${LONG_WEEKDAYS[at.getUTCDay()]}, ${date} ${LONG_MONTHS[month - 1]} ${day.slice(0, 4)}`;
+  return LONG_DATE.format(new Date(`${day}T00:00:00.000Z`));
 }
 
 /** A stored calendar day as a semantic `time` element, both parts escaped. */
@@ -749,11 +730,6 @@ function compactDay(day: string, today: string): string {
   const sameYear = day.slice(0, 4) === today.slice(0, 4);
   const text = sameYear ? `${parts[1]} ${parts[2]}` : `${parts[1]} ${parts[2]} ${parts[3]}`;
   return `<time datetime="${escapeHtml(day)}" title="${escapeHtml(readable)}">${escapeHtml(text)}</time>`;
-}
-
-/** A stored calendar day as a short, semantic `time` element for a tile hint. */
-function shortDay(day: string, today: string): string {
-  return compactDay(day, today);
 }
 
 /**
@@ -932,12 +908,22 @@ function renderItemRow(row: DashboardRow, item: WorkItem): string {
  */
 const EVENT_ICONS: Readonly<Record<ActivityTargetKind, IconName>> = Object.freeze({
   client: "clients",
-  engagement: "board",
-  project: "grid",
+  engagement: "items",
+  project: "folder",
   task: "tasks",
   item: "items",
   meeting: "meeting",
 });
+
+/**
+ * The glyph one event's target earns: the family glyph above, except that a work
+ * item stored as a decision takes the shared decision glyph, so the tile shows
+ * the decision the record actually is rather than the family it belongs to.
+ */
+function eventIcon(kind: ActivityTargetKind, targetId: string, context: RenderContext): IconName {
+  if (kind === "item" && context.items.get(targetId)?.kind === "decision") return "decision";
+  return EVENT_ICONS[kind];
+}
 
 /**
  * One recent-activity row: a decorative tile naming the target's kind, then the
@@ -960,7 +946,7 @@ function renderActivityRow(row: DashboardRow, event: ActivityEvent, context: Ren
   const age = activityAge(at, context.now);
   return [
     `<li class="row">`,
-    `<span class="event-icon ${kind}" aria-hidden="true">${icon(EVENT_ICONS[kind])}</span>`,
+    `<span class="event-icon ${kind}" aria-hidden="true">${icon(eventIcon(kind, event.targetId, context))}</span>`,
     `<span class="activity-inline activity-body">`,
     `<span class="target">${target}</span>`,
     ancestry === "" ? "" : `<span class="ancestry">${ancestry}</span>`,

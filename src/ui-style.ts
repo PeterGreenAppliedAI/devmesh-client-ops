@@ -245,7 +245,6 @@ export const UI_STYLE = [
   "th{overflow-wrap:normal;text-wrap:nowrap}",
   "th{font-weight:var(--weight-semibold);background:var(--surface-muted);color:var(--muted)}",
   "time,small,dd,.field-value{font-variant-numeric:tabular-nums}",
-  ".due-summary{font-weight:var(--weight-semibold);font-variant-numeric:tabular-nums}",
   ".due-filter{max-width:32rem}",
   ".due-list{list-style:none;margin:var(--space-0);padding:var(--space-0)}",
   ".due-row{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);min-width:0;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}",
@@ -291,7 +290,6 @@ export const UI_STYLE = [
   ".home-day{margin:var(--space-0);color:var(--muted);font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
   ".home-day .ico{margin-right:var(--space-1);color:var(--muted)}",
   ".home-start{margin:var(--space-0);min-width:0;flex:0 1 auto}",
-  ".home-start>.action-secondary{margin-top:var(--space-0)}",
   // The tiles: two shrinkable tracks, the featured overdue tile across both on
   // a phone. Every tile keeps the same white surface; the featured one is the
   // reference's wider navy tile with its contour lines behind the content.
@@ -340,9 +338,6 @@ export const UI_STYLE = [
   ".panelhead .board-link{margin:var(--space-0) var(--space-0) var(--space-0) auto;min-width:0;font-size:var(--size-xs);font-weight:var(--weight-semibold)}",
   ".panelhead .board-link>a{display:inline-flex;align-items:center;gap:var(--space-1);color:var(--accent);text-decoration:none;min-height:28px;overflow-wrap:anywhere}",
   ".panelhead .board-link .ico{width:14px;height:14px}",
-  // The full-count Due link is a sibling of the panel header, directly after the
-  // groups, so this is the selector that actually matches the emitted markup.
-  ".agenda .due-summary{margin:var(--space-3) var(--space-0) var(--space-0);min-width:0;font-size:var(--size-sm);overflow-wrap:anywhere}",
   ".agenda-group{border-top:1px solid var(--divider);min-width:0;scroll-margin-top:var(--space-4)}",
   ".agenda-group:first-of-type{border-top:var(--space-0) solid var(--divider)}",
   // Each group opens with its tinted heading band: the leading dot and the
@@ -362,7 +357,7 @@ export const UI_STYLE = [
   // opposite, the slash-separated ancestry line, then the owner and priority at
   // the left with the calendar date at the right. The title and ancestry tracks
   // shrink and wrap, so the status, date and actions are never pushed out.
-  ".group li.row{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);display:flex;flex-direction:column;gap:var(--space-1);min-width:0}",
+  ".group li.row{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);display:flex;flex-direction:column;align-items:stretch;gap:var(--space-1);min-width:0}",
   ".group li.row:last-child{border-bottom:var(--space-0) solid var(--divider)}",
   ".group .rowtop{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-2);min-width:0}",
   ".group .target{font-weight:var(--weight-semibold);min-width:0;flex:1 1 auto;overflow-wrap:anywhere}",
@@ -446,7 +441,6 @@ export const UI_STYLE = [
   ".home-secondary .mini-eng>.badge{margin-left:auto;flex:0 0 auto}",
   ".home-secondary .eng-body .ancestry{margin:var(--space-0)}",
   ".home-empty{font-weight:var(--weight-semibold)}",
-  ".group li.row:last-child{border-bottom:var(--space-0) solid var(--divider)}",
   ".agenda .home-actions{margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid var(--divider)}",
   ".table-scroll:focus-visible{scroll-margin:var(--space-2)}",
   ".tasks-table .phone-label{display:none}",
@@ -494,5 +488,5 @@ export const UI_STYLE = [
   "#profile,#work,#meetings{scroll-margin-top:var(--space-4)}",
 
   "@media (min-width:901px){.detail-grid.hierarchy-detail{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-6)}.detail-grid.hierarchy-detail>.grid-span-last{grid-column:1/-1}}",
-  "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0;width:100%;max-width:100%;display:block}.tasks-table>thead,.tasks-table>tbody{display:block;min-width:0;max-width:100%}.tasks-table>thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}.tasks-table>thead>tr>th{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0) var(--space-0) var(--space-1);max-width:100%}.tasks-table>thead>tr>th.col-status,.tasks-table>thead>tr>th.col-owner{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);clip:rect(0 0 0 0);clip-path:inset(50%)}.tasks-table>tbody>tr{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1) var(--space-3);min-width:0;max-width:100%;border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0)}.tasks-table>tbody>tr>td{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0);min-width:0;max-width:100%;overflow-wrap:anywhere;grid-column:1}.tasks-table .phone-label{display:block;font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted)}.tasks-table td.cell-title{order:1}.tasks-table td.cell-status{order:2}.tasks-table td.cell-due{order:3}.tasks-table td.cell-owner{order:4}.tasks-table td.cell-client{order:5}.client-header{grid-template-columns:auto minmax(0,1fr);gap:var(--space-3)}.client-header>.action-secondary{grid-column:1/-1;justify-self:start}.client-jump a:last-child{margin-left:var(--space-0)}}",
+  "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0;width:100%;max-width:100%;display:block}.tasks-table>thead,.tasks-table>tbody{display:block;min-width:0;max-width:100%}.tasks-table>thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}.tasks-table>thead>tr>th{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0) var(--space-0) var(--space-1);max-width:100%}.tasks-table>thead>tr>th.col-status,.tasks-table>thead>tr>th.col-owner{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);clip:rect(0 0 0 0);clip-path:inset(50%)}.tasks-table>tbody>tr{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1) var(--space-3);min-width:0;max-width:100%;border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0)}.tasks-table>tbody>tr>td{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0);min-width:0;max-width:100%;overflow-wrap:anywhere;grid-column:1}.tasks-table .phone-label{display:block;font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted)}.tasks-table td.cell-title{order:1}.tasks-table td.cell-status{order:2}.tasks-table td.cell-due{order:3}.tasks-table td.cell-owner{order:4}.tasks-table td.cell-client{order:5}.client-header{grid-template-columns:auto minmax(0,1fr);gap:var(--space-3)}.client-header>.action-secondary{grid-column:1/-1;justify-self:start}.client-jump a:last-child{margin-left:var(--space-0)}.stat-overdue{grid-column:1/-1}}",
 ].join("");
