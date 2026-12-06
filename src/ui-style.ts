@@ -355,6 +355,12 @@ export const UI_STYLE = [
   ".activity-body .target{font-weight:var(--weight-semibold);font-size:var(--size-sm);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
   ".activity-body .target>a{min-width:0;max-width:100%;overflow-wrap:anywhere}",
   ".activity-body .ancestry{font-size:var(--size-xs);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  // The ancestry anchors sit in the muted track rather than the body ink, so a
+  // long client and engagement pair reads as one quiet line under the title
+  // instead of competing with it; they keep the ordinary link treatment and take
+  // the accent on hover and focus.
+  ".activity-body .ancestry a,.activity-body .ancestry a:visited,.eng-body .ancestry a,.eng-body .ancestry a:visited{color:var(--muted);overflow-wrap:anywhere;max-width:100%}",
+  ".activity-body .ancestry a:hover,.eng-body .ancestry a:hover,.activity-body .ancestry a:focus-visible,.eng-body .ancestry a:focus-visible{color:var(--accent)}",
   ".activity-body .activity-meta{margin:var(--space-0);font-size:var(--size-xs);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
   // The earlier events sit in normal flow in the panel's own footer, under one
   // divider, as one native disclosure that starts closed and rotates its own
