@@ -1086,6 +1086,216 @@ describe("ui-style: reflow at the specified widths", () => {
   });
 });
 
+/** One compound selector part: a tag, its classes and its attribute hooks. */
+interface CssPart {
+  readonly tag: string;
+  readonly classes: readonly string[];
+  readonly attrs: readonly string[];
+}
+
+/** One emitted CSS rule: its selector alternatives, declarations and queries. */
+interface CssRule {
+  readonly alternatives: readonly (readonly CssPart[])[];
+  readonly declarations: ReadonlyMap<string, string>;
+  readonly conditions: readonly string[];
+}
+
+/** One part of a compound selector: `header.masthead.app-header`. */
+function cssPart(part: string): CssPart {
+  return {
+    tag: /^[a-z]+/.exec(part)?.[0] ?? "",
+    classes: [...part.matchAll(/\.([A-Za-z0-9_-]+)/g)].map((match) => match[1]),
+    attrs: [...part.matchAll(/\[([a-z-]+)\]/g)].map((match) => match[1]),
+  };
+}
+
+/** Every rule of a sheet in source order, each under the queries enclosing it. */
+function cssRules(style: string): CssRule[] {
+  const rules: CssRule[] = [];
+  const stack: string[] = [];
+  let index = 0;
+  while (index < style.length) {
+    const open = style.indexOf("{", index);
+    if (open < 0) break;
+    const head = style.slice(index, open).trim();
+    if (head.startsWith("@media")) {
+      stack.push(head.slice("@media".length).trim());
+      index = open + 1;
+      continue;
+    }
+    const close = style.indexOf("}", open);
+    if (close < 0) break;
+    const declared = new Map<string, string>();
+    for (const declaration of style.slice(open + 1, close).split(";")) {
+      const colon = declaration.indexOf(":");
+      if (colon >= 0) declared.set(declaration.slice(0, colon).trim(), declaration.slice(colon + 1).trim());
+    }
+    rules.push({
+      alternatives: head.split(",").map((alternative) =>
+        alternative
+          .trim()
+          .split(/\s+/)
+          .filter((part) => part !== "" && part !== ">" && part !== "+")
+          .map(cssPart),
+      ),
+      declarations: declared,
+      conditions: [...stack],
+    });
+    index = close + 1;
+    while (index < style.length && style[index] === "}") {
+      stack.pop();
+      index += 1;
+    }
+  }
+  return rules;
+}
+
+/** One frame element: its own tag, classes and open attributes, and its ancestors. */
+interface FrameElement {
+  readonly tag: string;
+  readonly classes: readonly string[];
+  readonly attrs?: readonly string[];
+  readonly ancestors?: readonly FrameElement[];
+}
+
+/** True when one part names this element. */
+function partMatches(part: CssPart, element: FrameElement): boolean {
+  if (part.tag !== "" && part.tag !== element.tag) return false;
+  return (
+    part.classes.every((cls) => element.classes.includes(cls)) &&
+    part.attrs.every((attr) => (element.attrs ?? []).includes(attr))
+  );
+}
+
+/** True when the parts name this element and walk up its ancestors in order. */
+function selectorMatches(parts: readonly CssPart[], element: FrameElement): boolean {
+  const last = parts[parts.length - 1];
+  if (last === undefined || !partMatches(last, element)) return false;
+  let cursor = parts.length - 2;
+  for (const ancestor of element.ancestors ?? []) {
+    if (cursor < 0) return true;
+    if (partMatches(parts[cursor] as CssPart, ancestor)) cursor -= 1;
+  }
+  return cursor < 0;
+}
+
+/** The specificity of one alternative: every class and attribute, then tags. */
+function specificity(parts: readonly CssPart[]): number {
+  return parts.reduce(
+    (total, part) => total + part.classes.length * 100 + part.attrs.length * 100 + (part.tag === "" ? 0 : 1),
+    0,
+  );
+}
+
+/** The viewport and colour scheme one rule is evaluated in. */
+interface Frame {
+  readonly width: number;
+  readonly theme: "light" | "dark";
+}
+
+/** True when a media condition holds in this frame. */
+function conditionMatches(condition: string, frame: Frame): boolean {
+  const width = /^\((min|max)-width:(\d+)px\)$/.exec(condition);
+  if (width !== null) return width[1] === "min" ? frame.width >= Number(width[2]) : frame.width <= Number(width[2]);
+  return condition === "(prefers-color-scheme:dark)" && frame.theme === "dark";
+}
+
+/**
+ * The winning value of one property on one element at one width and theme: the
+ * most specific applicable selector wins and the last one wins a tie, exactly
+ * as the browser cascades the sheet. A rule under a query that does not match
+ * the frame never contributes, so a hidden-by-default rule that is only
+ * supposed to apply in one presentation shows up here when it applies to both.
+ */
+function computed(rules: readonly CssRule[], element: FrameElement, property: string, frame: Frame): string {
+  let winner = "";
+  let best = -1;
+  for (const rule of rules) {
+    if (!rule.conditions.every((condition) => conditionMatches(condition, frame))) continue;
+    const value = rule.declarations.get(property);
+    if (value === undefined) continue;
+    for (const parts of rule.alternatives) {
+      if (!selectorMatches(parts, element)) continue;
+      const score = specificity(parts);
+      if (score >= best) {
+        best = score;
+        winner = value;
+      }
+    }
+  }
+  return winner;
+}
+
+/** One parsed element of a rendered document: tag, classes, attributes, ancestors. */
+interface ParsedElement extends FrameElement {
+  readonly href?: string;
+  readonly ancestors: readonly ParsedElement[];
+}
+
+const VOID_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+]);
+
+/**
+ * Every element of a rendered document, each with the open elements around it.
+ * The frame is read from the document the renderer actually emitted rather than
+ * from a hand-written selector list, so an element the renderer adds, renames or
+ * moves is still checked wherever it lands.
+ */
+function documentElements(html: string): ParsedElement[] {
+  const elements: ParsedElement[] = [];
+  const stack: ParsedElement[] = [];
+  for (const match of html.matchAll(/<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:[^>"]|"[^"]*")*)>/g)) {
+    const tag = match[2].toLowerCase();
+    if (match[1] === "/") {
+      stack.pop();
+      continue;
+    }
+    if (VOID_TAGS.has(tag) || /\/\s*$/.test(match[3])) continue;
+    const classes = /class="([^"]*)"/.exec(match[3])?.[1].split(/\s+/).filter((name) => name !== "") ?? [];
+    const attrs = [...match[3].replace(/"[^"]*"/g, '""').matchAll(/([a-zA-Z][a-zA-Z0-9-]*)(?==)/g)].map((attr) =>
+      attr[1].toLowerCase(),
+    );
+    const element: ParsedElement = {
+      tag,
+      classes,
+      attrs,
+      href: /href="([^"]*)"/.exec(match[3])?.[1],
+      ancestors: [...stack],
+    };
+    elements.push(element);
+    stack.push(element);
+  }
+  return elements;
+}
+
+/** True when the element and every element around it paint at this frame. */
+function shown(rules: readonly CssRule[], element: ParsedElement, frame: Frame): boolean {
+  return [element, ...element.ancestors].every(
+    (node) =>
+      computed(rules, node, "display", frame) !== "none" &&
+      computed(rules, node, "visibility", frame) !== "hidden",
+  );
+}
+
+/** True when this element sits inside an element carrying that class. */
+function inside(element: ParsedElement, cls: string): boolean {
+  return element.ancestors.some((ancestor) => ancestor.classes.includes(cls));
+}
+
+/** The hrefs of every anchor inside one presentation, in emitted order. */
+function hrefsWithin(elements: readonly ParsedElement[], cls: string): string[] {
+  return elements
+    .filter(
+      (element) =>
+        element.tag === "a" &&
+        element.href !== undefined &&
+        !element.classes.includes("brand") &&
+        inside(element, cls),
+    )
+    .map((element) => element.href as string);
+}
+
 describe("ui-style: the full-width frame", () => {
   it("spans the masthead over the rail and leaves the work area uncapped", () => {
     // The grid has no outer gutter and the masthead spans both desktop tracks.
@@ -1165,6 +1375,118 @@ describe("ui-style: the full-width frame", () => {
       "the phone query narrows only the shell gutters, the h1 and the Tasks table",
     );
     assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
+  });
+
+  it("shows the drawn mark and its two-line wordmark beside Menu wherever the phone bar shows", () => {
+    // The mark and the wordmark are read from the rendered document, not from a
+    // selector: whichever anchor the renderer puts first in the top bar is the
+    // brand, and it has to paint at 390 px in both themes and step aside only at
+    // the laptop width, where the rail's own copy carries the same link.
+    const html = renderLayoutDocument(EMPTY_LAYOUT, "Home", "<p>body</p>");
+    const rules = cssRules(UI_STYLE);
+    const elements = documentElements(html);
+    const masthead = elements.find((element) => element.classes.includes("masthead"));
+    assert.ok(masthead !== undefined, "the document emits the top bar");
+    const topLevel = elements.filter((element) => element.ancestors[element.ancestors.length - 1] === masthead);
+    const firstAnchor = topLevel.find((element) => element.tag === "a");
+    assert.ok(firstAnchor !== undefined, "the top bar opens on an anchor");
+    assert.ok(firstAnchor.classes.includes("brand"), "the first control of the top bar is the brand");
+    assert.equal(firstAnchor.href, "/", "the brand is the one destination home");
+    assert.match(
+      html,
+      /<a class="brand mobile-brand ui-link" href="\/"><svg class="mark"[^>]*aria-hidden="true" focusable="false">[\s\S]*?<\/svg><span>DevMesh<small>Client operations<\/small><\/span><\/a>/,
+      "the brand carries the decorative mark and the visible two-line wordmark",
+    );
+    const railBrand = elements.find(
+      (element) => element.tag === "a" && element.classes.includes("brand") && inside(element, "sidebar"),
+    );
+    assert.ok(railBrand !== undefined, "the rail carries its own copy of the brand");
+    const menu = elements.find((element) => element.classes.includes("phone-menu"));
+    assert.ok(menu !== undefined, "the top bar carries the phone Menu");
+    for (const theme of ["light", "dark"] as const) {
+      const phone: Frame = { width: 390, theme };
+      const laptop: Frame = { width: 1366, theme };
+      assert.ok(shown(rules, firstAnchor, phone), `the top bar opens on a visible brand at 390 px (${theme})`);
+      assert.ok(!shown(rules, firstAnchor, laptop), `the compact brand steps aside at 1366 px (${theme})`);
+      assert.ok(shown(rules, railBrand, laptop), `the rail brand paints at 1366 px (${theme})`);
+      assert.ok(shown(rules, menu, phone), `the phone Menu paints at 390 px (${theme})`);
+      assert.ok(!shown(rules, menu, laptop), `the phone Menu steps aside at 1366 px (${theme})`);
+    }
+    // By construction: no rule outside the laptop query hides a brand, so no
+    // base rule can quietly delete the phone copy at every width again.
+    for (const rule of rules) {
+      if (rule.declarations.get("display") !== "none") continue;
+      const hidesBrand = rule.alternatives.some((parts) =>
+        parts.some((part) => part.classes.some((cls) => cls === "brand" || cls === "mobile-brand")),
+      );
+      if (!hidesBrand) continue;
+      assert.ok(
+        rule.conditions.some((condition) => /min-width:901px/.test(condition)),
+        `a rule hiding the brand (${rule.alternatives.flatMap((parts) => parts.map((p) => `.${p.classes.join(".")}`)).join(" ")}) lives in the laptop query`,
+      );
+    }
+  });
+
+  it("offers the phone Menu and the laptop rail the same destinations on every page", async () => {
+    // Every served page is read through the same parse and cascade: the two
+    // navigation presentations must carry the identical ordered hrefs, and the
+    // first control of the top bar must paint at 390 px in both themes.
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: LONG_CLIENT_NAME });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: LONG_CLIENT_NAME });
+      const project = await server.store.createProject({ engagementId: engagement.id, name: LONG_CLIENT_NAME });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        projectId: project.id,
+        title: LONG_TASK_TITLE,
+        status: "open",
+      });
+      const paths = [
+        "/",
+        "/search",
+        "/due",
+        "/clients",
+        "/tasks",
+        "/items",
+        "/meetings",
+        "/kanban",
+        "/archived",
+        "/clients/new",
+        `/clients/${client.id}`,
+        `/clients/${client.id}/edit`,
+        `/engagements/${engagement.id}`,
+        `/projects/${project.id}/edit`,
+        `/tasks/${task.id}`,
+      ];
+      for (const path of paths) {
+        const reply = await send(server.origin, path);
+        assert.equal(reply.status, 200, path);
+        const rules = cssRules(styleBlocks(reply.body)[0] ?? "");
+        const elements = documentElements(reply.body);
+        const masthead = elements.find((element) => element.classes.includes("masthead"));
+        assert.ok(masthead !== undefined, `${path} emits the top bar`);
+        const firstAnchor = elements.find(
+          (element) => element.tag === "a" && element.ancestors[element.ancestors.length - 1] === masthead,
+        );
+        assert.ok(firstAnchor !== undefined, `${path} opens the top bar on an anchor`);
+        assert.ok(firstAnchor.classes.includes("brand"), `${path} opens the top bar on the brand`);
+        for (const theme of ["light", "dark"] as const) {
+          assert.ok(
+            shown(rules, firstAnchor, { width: 390, theme }),
+            `${path} paints the mark and wordmark at 390 px (${theme})`,
+          );
+        }
+        assert.deepEqual(
+          hrefsWithin(elements, "phone-menu"),
+          hrefsWithin(elements, "sidebar"),
+          `${path} offers the same destinations in the Menu and the rail`,
+        );
+      }
+    } finally {
+      await server.close();
+    }
   });
 });
 

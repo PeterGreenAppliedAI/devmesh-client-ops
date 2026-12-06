@@ -143,7 +143,6 @@ export const UI_STYLE = [
   // wraps, so a deep chain of long names keeps its links inside the bar rather
   // than pushing the page sideways.
   ".location{padding:var(--space-0);min-width:0;flex:1 1 20rem}",
-  ".masthead .brand.mobile-brand{display:none}",
   ".breadcrumb ol{list-style:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);margin:var(--space-0);padding:var(--space-0);min-width:0}",
   ".breadcrumb li{display:flex;align-items:center;gap:var(--space-2);min-width:0;max-width:100%;overflow-wrap:anywhere;font-size:var(--size-sm);color:var(--muted)}",
   ".breadcrumb a{overflow-wrap:anywhere;max-width:100%}",
