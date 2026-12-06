@@ -58,10 +58,10 @@
  */
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
-  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-hover:#2c3850;--on-nav:#ffffff;--nav-current:#34476b;--focus-rail:#91a8ff;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
+  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-hover:#2c3850;--on-nav:#ffffff;--focus-rail:#91a8ff;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
   // The dark theme resets the native scheme and overrides the same colour
   // properties and the one shadow, once.
-  "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101521;--surface:#1b2131;--surface-muted:#283144;--text:#f1f2fa;--muted:#b0b9cc;--border:#8b94a8;--control-border:#8b94a8;--divider:#364056;--accent:#b1bcff;--on-accent:#101521;--focus:#ffd479;--link:#b1bcff;--visited:#dac2ff;--info-bg:#293857;--info-text:#b3c7ff;--info-line:#b3c7ff;--success-bg:#213d33;--success-text:#9ce1b9;--success-line:#9ce1b9;--warning-bg:#2e2410;--warning-text:#f4cb86;--warning-line:#f4cb86;--danger-bg:#452c38;--danger-text:#ffadba;--danger-line:#ffadba;--nav:#101626;--navtext:#c9d1e1;--navline:#323a50;--nav-hover:#1f2a40;--on-nav:#ffffff;--nav-current:#34476b;--focus-rail:#91a8ff;--shadow-masthead:0 2px 5px rgba(0,0,0,.24)}}",
+  "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101521;--surface:#1b2131;--surface-muted:#283144;--text:#f1f2fa;--muted:#b0b9cc;--border:#8b94a8;--control-border:#8b94a8;--divider:#364056;--accent:#b1bcff;--on-accent:#101521;--focus:#ffd479;--link:#b1bcff;--visited:#dac2ff;--info-bg:#293857;--info-text:#b3c7ff;--info-line:#b3c7ff;--success-bg:#213d33;--success-text:#9ce1b9;--success-line:#9ce1b9;--warning-bg:#2e2410;--warning-text:#f4cb86;--warning-line:#f4cb86;--danger-bg:#452c38;--danger-text:#ffadba;--danger-line:#ffadba;--nav:#101626;--navtext:#c9d1e1;--navline:#323a50;--nav-hover:#1f2a40;--on-nav:#ffffff;--focus-rail:#91a8ff;--shadow-masthead:0 2px 5px rgba(0,0,0,.24)}}",
   "*{box-sizing:border-box}",
   "html{font-size:100%;background:var(--ground)}",
   // Headings, body text and controls take the one Inter-first stack through
@@ -91,75 +91,41 @@ export const UI_STYLE = [
   // The masthead is the surface-backed top bar: the mockup's white bar with
   // its one-pixel divider beneath and its restrained 2 px shadow.
   ".masthead{grid-area:masthead;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);padding:var(--space-3) var(--space-3);background:var(--surface);border-bottom:1px solid var(--divider);box-shadow:var(--shadow-masthead);min-width:0}",
-  ".brand{margin:0;flex:0 0 auto;min-width:0;display:flex;align-items:center;gap:var(--space-2)}",
-  ".brand>a{display:block;color:var(--text);text-decoration:none;min-height:44px}",
-  ".brand>a:link,.brand>a:visited{color:var(--text)}",
-  ".brand .mark{width:2.25rem;height:2.25rem;flex:0 0 auto}",
-  ".brand span{font-family:var(--font-heading);font-size:var(--size-md);font-weight:var(--weight-bold);letter-spacing:var(--tracking-heading);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
-  ".brand small{display:block;color:var(--muted);font-size:var(--size-xs);font-weight:var(--weight-normal);letter-spacing:0}",
-  // One glyph vocabulary: a decorative inline SVG inheriting the text colour.
-  ".icon{display:inline-block;width:1.125rem;height:1.125rem;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}",
   ".product-name{margin:0;font-family:var(--font-heading);font-size:var(--size-md);font-weight:var(--weight-bold);letter-spacing:var(--tracking-heading);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
   ".product-name a{color:var(--text)}",
   ".product-name a:link,.product-name a:visited{color:var(--text)}",
   ".sidebar{display:none}",
   ".content{grid-area:content;min-width:0;padding:var(--space-0) var(--space-3)}",
   ".phone-menu,.new-menu,.client-shortcuts-menu{margin:var(--space-0);flex:0 0 auto;min-width:0}",
-  ".masthead .new-menu{margin-left:auto}",
   ".client-shortcuts-menu{margin-top:var(--space-2)}",
   // The header disclosures read as the mockup's `.btn` and `.dropdown
-  // summary`: one outlined surface, 8 px corners, a 44 px target, a semibold
-  // 14 px label and the inset surface on hover. The labels carry their glyphs
-  // beside visible text, so each control is named by its words.
-  ".phone-menu>summary,.new-menu>summary,.client-shortcuts-menu>summary{display:flex;align-items:center;gap:var(--space-2);font-weight:var(--weight-semibold);font-size:var(--size-sm);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);min-width:44px;min-height:44px;max-width:100%;overflow-wrap:anywhere}",
+  // summary`: one outlined surface, 8 px corners, 37 px minimum height, a
+  // semibold 14 px label and the inset surface on hover.
+  ".phone-menu>summary,.new-menu>summary,.client-shortcuts-menu>summary{display:block;font-weight:var(--weight-semibold);font-size:var(--size-sm);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);min-width:44px;min-height:44px}",
   ".phone-menu>summary:hover,.new-menu>summary:hover,.client-shortcuts-menu>summary:hover{background:var(--surface-muted)}",
-  // An open disclosure stays in flow and takes a whole row, so its links and
-  // focus rings remain reachable rather than covering the page.
   ".phone-menu[open],.new-menu[open],.client-shortcuts-menu[open]{display:block;flex-basis:100%;min-width:0;max-width:100%}",
-  ".new-menu>ul,.phone-menu .menu-panel{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-control);padding:var(--space-1);margin-top:var(--space-1);min-width:0;max-width:100%}",
-  ".primary-nav,.client-shortcuts,.archive-nav{display:block;min-width:0;margin-top:var(--space-2)}",
+  ".primary-nav,.client-shortcuts{display:block;min-width:0;margin-top:var(--space-2)}",
   ".new-menu>ul,.primary-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-0);padding:var(--space-0);min-width:0}",
-  // The original grouped block-anchor rule, unchanged: `ui-link` anchors in the
-  // New… list, the shortcuts and the primary navigation are one kind of target.
   ".new-menu a,.client-shortcuts a,.primary-nav a{display:block;padding:var(--space-2);border-radius:var(--radius-control);min-height:44px;min-width:44px;overflow-wrap:anywhere}",
   ".new-menu>ul,.client-shortcuts{display:flex;flex-direction:column;flex-wrap:wrap;gap:var(--space-1);min-width:0}",
   "nav:not([class]){display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-3);min-width:0}",
-  // A navigation destination reads as the mockup's `.nav a`: its glyph beside
-  // a semibold label on one row, a 7 px corner and a 44 px minimum target. The
-  // current page keeps the accent fill with its on-accent label and adds the
-  // mockup's inset current-section bar, so the cue is never colour alone; a
-  // hover takes the shared raised fill. Both link states are pinned, so history
-  // never repaints them.
-  // Each destination row is its glyph beside its text anchor: the glyph is
-  // decorative and sits outside the link, so the link's name is its own text
-  // alone. The row carries the shared gap and the link carries the target.
-  ".primary-nav li{display:flex;align-items:center;gap:var(--space-3);min-width:0;max-width:100%}",
-  ".archive-nav{display:flex;align-items:center;gap:var(--space-3)}",
-  ".primary-nav a,.archive-nav a{display:block;padding:var(--space-2) var(--space-3);border-radius:var(--radius-control);font-weight:var(--weight-semibold);font-size:var(--size-sm);min-height:44px;max-width:100%;min-width:0;text-decoration:none;flex:1 1 auto;overflow-wrap:anywhere}",
+  // A navigation destination reads as the mockup's `.nav a`: quiet navigation
+  // text on the navy rail, semibold, a 7 px corner and a 44 px minimum target;
+  // the current page takes the indigo accent fill with its on-accent label, and
+  // a hover takes the mockup's lighter raised navy fill with white text. Both
+  // link states are pinned, so history never repaints them.
   ".primary-nav a:link,.primary-nav a:visited{color:var(--text)}",
-  ".archive-nav a:link,.archive-nav a:visited{color:var(--text)}",
-  ".primary-nav a:hover,.archive-nav a:hover{background:var(--nav-hover);color:var(--on-nav)}",
-  ".primary-nav a[aria-current=page]{background:var(--accent);border-left:3px solid var(--on-accent);font-weight:var(--weight-bold);padding-left:var(--space-2);color:var(--on-accent)}",
+  ".primary-nav a{padding:var(--space-2) var(--space-3);border-radius:var(--radius-control);font-weight:var(--weight-semibold);font-size:var(--size-sm);min-height:44px}",
+  ".primary-nav a:hover{background:var(--nav-hover);color:var(--on-nav)}",
+  ".primary-nav a[aria-current=page]{background:var(--accent);font-weight:var(--weight-bold);color:var(--on-accent)}",
   ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited{color:var(--on-accent)}",
-  ".archive-nav a[aria-current=page]{background:var(--accent);border-left:3px solid var(--on-accent);font-weight:var(--weight-bold);padding-left:var(--space-2);color:var(--on-accent)}",
-  ".archive-nav a[aria-current=page]:link,.archive-nav a[aria-current=page]:visited{color:var(--on-accent)}",
-  ".nav-title{font-size:var(--size-xs);font-weight:var(--weight-bold);text-transform:uppercase;letter-spacing:.13em;color:var(--muted);margin:0 var(--space-2) var(--space-2)}",
-  // A repeated client entry stays one compact text anchor: no glyph, a quiet
-  // label and a 33 px row, and the current client carries a distinct cue of its
-  // own, an accent bar beside its name.
-  ".client-shortcuts a{font-size:var(--size-xs);min-height:33px;padding:var(--space-1) var(--space-2)}",
   ".client-shortcuts a[aria-current=location]{font-weight:var(--weight-bold);border-left:3px solid var(--accent);padding-left:var(--space-2)}",
   // The location header is the mockup's crumb: a quiet 13 px muted line over
   // one decorative divider, with its current item in the body ink.
-  ".location{grid-area:location;padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--divider);min-width:0;overflow-wrap:anywhere;display:flex;align-items:center}",
-  // The location landmark takes a whole row of its own once it no longer fits
-  // beside the brand and the two disclosures, and its long names break.
-  ".location:has(ol>li:nth-child(4)){flex-basis:100%;grid-column:1/-1}",
-  ".breadcrumb{min-width:0;max-width:100%}",
-  ".breadcrumb ol{list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-2);margin:var(--space-0);padding:var(--space-0)}",
-  ".breadcrumb li{min-width:0;max-width:100%;overflow-wrap:anywhere;font-size:var(--size-sm);color:var(--muted)}",
-  ".breadcrumb a{overflow-wrap:anywhere;min-width:0}",
-  ".breadcrumb .crumb-root{display:inline-flex;align-items:center;gap:var(--space-2);color:var(--muted)}",
+  ".location{padding:var(--space-3) 0;border-bottom:1px solid var(--divider);min-width:0}",
+  ".breadcrumb ol{list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-2);margin:var(--space-0);padding:var(--space-0)}",
+  ".breadcrumb li{min-width:0;overflow-wrap:anywhere;font-size:var(--size-sm);color:var(--muted)}",
+  ".breadcrumb a{overflow-wrap:anywhere}",
   ".breadcrumb li+li::before{content:'\\203A';margin-right:var(--space-2);color:var(--muted)}",
   "main{padding:var(--space-4) 0;max-width:none;min-width:0;overflow-wrap:anywhere}",
   "main.bare{max-width:none;padding:var(--space-6) var(--space-4)}",
@@ -251,14 +217,7 @@ export const UI_STYLE = [
   // At 901 px the masthead spans both tracks, the rail becomes the mockup's
   // fixed 220 px navy column with its own text pair, and the content keeps
   // 32 px inline padding.
-  // At 901 px the navy rail becomes the mockup's full-height column beside
-  // both rows: it carries the two-line wordmark at its head, the Workspace
-  // destinations, the client shortcuts and Archived near its foot, and it
-  // spans the top bar and the content rows so the navy runs the whole height.
-  // The top bar keeps one row of Location and New record; the phone Menu and
-  // the masthead brand are hidden there. The rail rebinds `--focus` to the
-  // mockup's own periwinkle so its rings read on navy.
-  "@media (min-width:901px){.layout{grid-template-areas:'sidebar masthead' 'sidebar content';grid-template-columns:14rem minmax(0,1fr);gap:var(--space-0) var(--space-0);padding:var(--space-0)}.masthead{padding:var(--space-3) var(--space-6);flex-wrap:nowrap;box-shadow:none}.masthead>.brand{display:none}.masthead .phone-menu{display:none}.masthead .new-menu{margin-left:auto;flex:0 0 auto}.masthead .location{flex:1 1 auto;border-bottom-color:var(--surface);padding:var(--space-0)}.masthead .location:has(ol>li:nth-child(4)){flex-basis:auto;grid-column:auto}.sidebar{display:block;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail);min-width:0;overflow-wrap:anywhere}.sidebar{display:flex;flex-direction:column}.sidebar>.brand{flex:0 0 auto;margin-bottom:var(--space-6);padding:0 var(--space-1)}.sidebar>.brand>a:link,.sidebar>.brand>a:visited,.sidebar>.brand span{color:var(--on-nav)}.sidebar>.brand small{color:var(--navtext)}.sidebar .primary-nav ul{display:flex;flex-direction:column;flex:1 1 auto}.sidebar .primary-nav li:last-child{margin-top:auto}.sidebar .primary-nav{margin-top:var(--space-0)}.sidebar .primary-nav ul{margin-top:var(--space-0)}.sidebar .primary-nav a:link:not([aria-current=page]),.sidebar .primary-nav a:visited:not([aria-current=page]){color:var(--navtext)}.sidebar .primary-nav a:hover:not([aria-current=page]){background:var(--nav-hover);color:var(--on-nav)}.sidebar .archive-nav a:link:not([aria-current=page]),.sidebar .archive-nav a:visited:not([aria-current=page]){color:var(--navtext)}.sidebar .archive-nav a:hover:not([aria-current=page]){background:var(--nav-hover);color:var(--on-nav)}.sidebar .primary-nav a[aria-current=page],.sidebar .archive-nav a[aria-current=page]{background:var(--nav-current);border-left:3px solid var(--focus-rail);padding-left:var(--space-2);color:var(--on-nav)}.sidebar .primary-nav a[aria-current=page]:link,.sidebar .primary-nav a[aria-current=page]:visited,.sidebar .archive-nav a[aria-current=page]:link,.sidebar .archive-nav a[aria-current=page]:visited{color:var(--on-nav)}.sidebar .client-shortcuts-menu{margin-top:var(--space-4);border-top:1px solid var(--navline);padding-top:var(--space-4)}.sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover{color:var(--navtext)}.sidebar .client-shortcuts a[aria-current=location],.sidebar .client-shortcuts a[aria-current=location]:link,.sidebar .client-shortcuts a[aria-current=location]:visited{color:var(--on-nav);border-left-color:var(--focus-rail)}.sidebar .client-shortcuts-menu>summary{background:var(--nav);color:var(--navtext)}.sidebar .client-shortcuts-menu>summary:hover{background:var(--nav-hover);color:var(--on-nav)}.sidebar .archive-nav{margin-top:auto;padding-top:var(--space-2);border-top:1px solid var(--navline)}.content{padding:var(--space-0) var(--space-8);min-width:0}}",
+  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:14rem minmax(0,1fr);gap:var(--space-0) var(--space-0);padding:var(--space-0)}.masthead{padding:var(--space-3) var(--space-6)}.masthead .phone-menu{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:block;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}.sidebar .primary-nav ul{margin-top:var(--space-0)}.sidebar .primary-nav a:link:not([aria-current=page]),.sidebar .primary-nav a:visited:not([aria-current=page]){color:var(--navtext)}.sidebar .primary-nav a:hover:not([aria-current=page]){background:var(--nav-hover);color:var(--on-nav)}.sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover{color:var(--navtext)}.sidebar .client-shortcuts-menu>summary{background:var(--nav);color:var(--navtext)}.sidebar .client-shortcuts-menu>summary:hover{background:var(--nav-hover);color:var(--on-nav)}.content{padding:var(--space-0) var(--space-8);min-width:0}}",
   ".home-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}",
   ".home-grid>*{min-width:0}",
   ".home-panel{min-width:0;overflow-wrap:anywhere}",
