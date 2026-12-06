@@ -170,7 +170,10 @@ export function parsePage(html: string): PageElement[] {
     for (const parent of open) parent.children.push(element);
     open.push(element);
     all.push(element);
-    if (VOID_TAGS.has(tag)) {
+    // A start tag that closes itself (`<path ... />`, as SVG writes it) has no
+    // end tag: it ends where its own start tag ends, so it must not stay open
+    // and swallow the elements that follow it.
+    if (VOID_TAGS.has(tag) || match[4] === "/") {
       open.pop();
       closedAt.set(element, startTagEnd);
     }
