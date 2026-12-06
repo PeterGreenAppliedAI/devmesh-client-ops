@@ -497,7 +497,9 @@ export function layoutContextForFormError(
  * The one icon each primary destination draws. The name of a destination is
  * what names its link; the glyph is decoration beside it. The one Archived
  * destination is deliberately absent here, because it is drawn at the foot of
- * the rail by `archivedNav` rather than in the Workspace list.
+ * the rail by `archivedNav` rather than in the Workspace list. Every
+ * destination that `destination` renders has an icon, so the parameter is a
+ * required `IconName` and no unrendered fallback branch survives.
  */
 const PRIMARY_ICONS: Readonly<Record<string, IconName>> = {
   "/": "home",
@@ -520,9 +522,9 @@ const ARCHIVED_LINK = PRIMARY_LINKS.find((link) => link.href === "/archived")!;
  * One navigation destination: its decorative icon, then the visible text that
  * names it. The icon never carries a name and the label never carries a glyph.
  */
-function destination(item: { readonly name: string; readonly href: string }, iconName: IconName | undefined, current: boolean): string {
-  const mark = iconName === undefined ? "" : `${icon(iconName)}<span>${escapeHtml(item.name)}</span>`;
-  return `<li><a href="${escapeHtml(item.href)}"${current ? ' aria-current="page"' : ""} class="ui-link">${mark || escapeHtml(item.name)}</a></li>`;
+function destination(item: { readonly name: string; readonly href: string }, iconName: IconName, current: boolean): string {
+  const mark = `${icon(iconName)}<span>${escapeHtml(item.name)}</span>`;
+  return `<li><a href="${escapeHtml(item.href)}"${current ? ' aria-current="page"' : ""} class="ui-link">${mark}</a></li>`;
 }
 
 /**

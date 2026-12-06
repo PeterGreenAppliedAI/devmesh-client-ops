@@ -824,6 +824,14 @@ describe("ui-style: both palettes clear WCAG AA", () => {
       const visited = rule(UI_STYLE, "a:visited");
       assert.ok(contrast(resolve(declaration(visited, "color"), map), resolve("var(--ground)", map)) >= 4.5);
       // The board keeps the same accent for its current scope.
+      // The Archived destination takes the same current pair as the primary
+      // navigation, in its link and visited states.
+      const archivedCurrent = rule(UI_STYLE, ".archived-nav a[aria-current=page]");
+      assert.equal(declaration(archivedCurrent, "background"), "var(--accent)");
+      assert.equal(declaration(archivedCurrent, "font-weight"), "var(--weight-bold)");
+      assert.equal(declaration(archivedCurrent, "color"), "var(--on-accent)");
+      const archivedVisited = rule(UI_STYLE, ".archived-nav a[aria-current=page]:link,.archived-nav a[aria-current=page]:visited");
+      assert.equal(declaration(archivedVisited, "color"), "var(--on-accent)");
       const scopeCurrent = rule(BOARD_STYLE, ".scope-nav a[aria-current=page]");
       assert.equal(resolve(declaration(scopeCurrent, "color"), map), resolve("var(--accent)", map));
       const scopeVisited = rule(BOARD_STYLE, ".scope-nav a[aria-current=page]:visited");
@@ -1084,7 +1092,7 @@ describe("ui-style: the full-width frame", () => {
     assert.equal(declaration(rule(UI_STYLE, ".layout"), "padding"), "var(--space-0)");
     const desktop = UI_STYLE.slice(UI_STYLE.indexOf("@media (min-width:901px){"));
     assert.ok(desktop.includes("grid-template-columns:14rem minmax(0,1fr)"), "14 rem rail and one content track");
-    assert.ok(desktop.includes("grid-template-areas:'masthead masthead' 'sidebar content'"), "the masthead spans both tracks");
+    assert.ok(desktop.includes("grid-template-areas:'sidebar masthead' 'sidebar content'"), "the rail spans the top bar and content rows");
     assert.ok(desktop.includes(".content{padding:var(--space-0) var(--space-8)"), "32 px content padding");
     assert.ok(desktop.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "navy-backed rail with a divider");
     assert.ok(desktop.includes(".masthead .phone-menu{display:none}"), "no phone Menu on desktop");

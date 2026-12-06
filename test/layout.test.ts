@@ -1025,7 +1025,7 @@ describe("layout: presentation", () => {
       // The rail is 14 rem beside one shrinking content track, and the
       // masthead spans both tracks across the viewport.
       assert.ok(laptop.includes("grid-template-columns:14rem minmax(0,1fr)"), "14 rem rail beside the content track");
-      assert.ok(laptop.includes("grid-template-areas:'masthead masthead' 'sidebar content'"), "the masthead spans both tracks");
+      assert.ok(laptop.includes("grid-template-areas:'sidebar masthead' 'sidebar content'"), "the rail spans the top bar and content rows");
       assert.match(rule(style, ".sidebar"), /display:none/);
       assert.ok(laptop.includes("background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the rail is navy-backed with a divider");
       assert.ok(laptop.includes(".content{padding:var(--space-0) var(--space-8)"), "content keeps 32 px inline padding");
@@ -1103,6 +1103,22 @@ describe("layout: presentation", () => {
         assert.ok(
           contrast(at(declaration(currentVisited, "color")), at(declaration(current, "background"))) >= 4.5,
           `visited active client contrast in ${theme}`,
+        );
+
+        // The current Archived anchor keeps the primary current pair, so its
+        // label clears 4.5:1 on the accent fill as a link and once visited.
+        const archivedCurrent = rule(style, ".archived-nav a[aria-current=page]");
+        assert.ok(
+          contrast(at(declaration(archivedCurrent, "color")), at(declaration(archivedCurrent, "background"))) >= 4.5,
+          `current Archived contrast in ${theme}`,
+        );
+        const archivedVisited = rule(
+          style,
+          ".archived-nav a[aria-current=page]:link,.archived-nav a[aria-current=page]:visited",
+        );
+        assert.ok(
+          contrast(at(declaration(archivedVisited, "color")), at(declaration(archivedCurrent, "background"))) >= 4.5,
+          `visited current Archived contrast in ${theme}`,
         );
 
         // The skip link keeps its text on its accent background once visited.
