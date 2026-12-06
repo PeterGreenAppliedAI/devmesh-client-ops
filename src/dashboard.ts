@@ -620,7 +620,6 @@ interface RenderContext {
   readonly now: Date;
   readonly tasks: ReadonlyMap<string, Task>;
   readonly items: ReadonlyMap<string, WorkItem>;
-  readonly engagements: ReadonlyMap<string, Snapshot["engagements"][number]>;
   readonly events: ReadonlyMap<string, ActivityEvent>;
   /** The active clients, in stored order, an engagement action can start from. */
   readonly activeClients: readonly Client[];
@@ -802,21 +801,6 @@ function renderItemRow(row: DashboardRow, item: WorkItem): string {
   ].join("");
 }
 
-/** One engagement row: its engagement link, its status badge and its client link. */
-function renderEngagementRow(
-  row: DashboardRow,
-  engagement: Snapshot["engagements"][number],
-): string {
-  const client = `client ${link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName)}`;
-  return [
-    `<li class="row">`,
-    `<span class="target">${titleLink(row.href, row.title)}</span>`,
-    ` ${statusBadge(engagement.status)}`,
-    ` <span class="ancestry">${client}</span>`,
-    `</li>`,
-  ].join("");
-}
-
 /**
  * The decorative glyph each typed target kind earns in the activity feed: a
  * fixed, authored icon per family, never a value read from an event, so the
@@ -866,11 +850,18 @@ function renderActivityRow(row: DashboardRow, event: ActivityEvent, context: Ren
 }
 
 /**
+ * The row kinds the shared row renderer receives. An engagement row is never
+ * among them: the engagements panel renders each selected engagement with its
+ * own compact tile, so the renderer's switch is exhaustive over these three.
+ */
+type RenderedRow = DashboardRow & { readonly kind: "task" | "item" | "activity" };
+
+/**
  * One selected row as a compact list row. A record row renders from the typed
  * record the same snapshot holds; a row whose record is absent from the
  * snapshot is not rendered at all.
  */
-function renderRow(row: DashboardRow, context: RenderContext): string {
+function renderRow(row: RenderedRow, context: RenderContext): string {
   switch (row.kind) {
     case "task": {
       const task = context.tasks.get(row.id);
@@ -879,10 +870,6 @@ function renderRow(row: DashboardRow, context: RenderContext): string {
     case "item": {
       const item = context.items.get(row.id);
       return item === undefined ? "" : renderItemRow(row, item);
-    }
-    case "engagement": {
-      const engagement = context.engagements.get(row.id);
-      return engagement === undefined ? "" : renderEngagementRow(row, engagement);
     }
     case "activity": {
       const event = context.events.get(row.id);
@@ -903,7 +890,7 @@ const ACTIVITY_LEAD_ROWS = 5;
  */
 function renderActivityFeed(section: DashboardSection, context: RenderContext): string {
   const rowsOf = (slice: readonly DashboardRow[]): string =>
-    slice.map((row) => renderRow(row, context)).join("");
+    slice.map((row) => renderRow(row as RenderedRow, context)).join("");
   const fresh = section.rows.slice(0, ACTIVITY_LEAD_ROWS);
   const earlier = section.rows.slice(ACTIVITY_LEAD_ROWS);
   const disclosure =
@@ -996,7 +983,7 @@ export const GROUP_IDS: Readonly<Record<DashboardSectionKind, string>> = Object.
 function renderGroup(section: DashboardSection, rows: readonly DashboardRow[], context: RenderContext): string {
   const heading = `<h2>${escapeHtml(section.title)}</h2>`;
   const range = rangeMarkup(section, context);
-  const rendered = rows.map((row) => renderRow(row, context)).join("");
+  const rendered = rows.map((row) => renderRow(row as RenderedRow, context)).join("");
   return `<section class="group agenda-group" id="${GROUP_IDS[section.kind]}">${heading}${range}<ul class="rows">${rendered}</ul></section>`;
 }
 
@@ -1215,7 +1202,6 @@ export function renderDashboard(
     today: dashboard.today,
     tasks: byId(snapshot.tasks),
     items: byId(snapshot.items),
-    engagements: byId(snapshot.engagements),
     events: new Map((snapshot.activity ?? []).map((event) => [String(event.id), event])),
     now,
     activeClients: snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client)),
