@@ -1070,17 +1070,6 @@ export const AGENDA_ORDER: readonly DashboardSectionKind[] = [
  * at take the reference's own anchor names; the rest are named after their kind,
  * so every populated group is addressable and no fragment names absent content.
  */
-/**
- * The tint class each agenda group's heading band carries. The three lead groups
- * take the reference's own danger, info and warning inks; every other populated
- * group takes the plain band, so a reader can tell the leads apart at a glance.
- */
-const GROUP_TINTS: Readonly<Partial<Record<DashboardSectionKind, string>>> = Object.freeze({
-  overdue: "overdue",
-  due_soon: "due-soon",
-  waiting_tasks: "waiting",
-});
-
 export const GROUP_IDS: Readonly<Record<DashboardSectionKind, string>> = Object.freeze({
   overdue: "overdue",
   due_soon: "due-soon",
@@ -1105,8 +1094,7 @@ function renderGroup(section: DashboardSection, rows: readonly DashboardRow[], c
   const label = GROUP_LABELS[section.kind] ?? section.title;
   const range = rangeMarkup(section, context);
   const rendered = rows.map((row) => renderRow(row as RenderedRow, context)).join("");
-  const tint = GROUP_TINTS[section.kind] ?? "other";
-  return `<section class="group agenda-group" id="${GROUP_IDS[section.kind]}"><div class="grouphead ${tint}"><h2><i aria-hidden="true"></i>${escapeHtml(label)}</h2>${range}</div><ul class="rows">${rendered}</ul></section>`;
+  return `<section class="group agenda-group" id="${GROUP_IDS[section.kind]}"><div class="grouphead"><h2><i aria-hidden="true"></i>${escapeHtml(label)}</h2>${range}</div><ul class="rows">${rendered}</ul></section>`;
 }
 
 /** The rows each group actually displays, plus the fragments the tiles need. */

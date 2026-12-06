@@ -306,7 +306,7 @@ export const UI_STYLE = [
   ".stat strong{font-size:var(--size-xl);font-weight:var(--weight-bold);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);font-variant-numeric:tabular-nums;position:relative;z-index:1}",
   ".stat .hint{font-size:var(--size-sm);color:var(--muted);min-width:0;overflow-wrap:anywhere;position:relative;z-index:1}",
   ".stat .hint time{white-space:normal}",
-  ".stat .stat-range{display:block;min-width:0}",
+  ".stat .stat-range{display:inline;min-width:0}",
   // The featured overdue tile is the reference's wide navy one: white content
   // over its contour lines, and a written urgency label rather than a colour.
   ".stat-overdue{border-color:var(--featured);background:var(--featured);color:var(--on-nav)}",
