@@ -29,7 +29,19 @@ export type IconName =
   | "grid"
   | "alert"
   | "pause"
-  | "activity";
+  | "activity"
+  | "arrow"
+  | "clock"
+  | "folder"
+  | "flag"
+  | "edit"
+  | "more"
+  | "scope"
+  | "check"
+  | "file"
+  | "low"
+  | "high"
+  | "decision";
 
 /** The fixed geometry table: one trusted path set per icon name. */
 const GEOMETRY: Readonly<Record<IconName, string>> = {
@@ -51,6 +63,20 @@ const GEOMETRY: Readonly<Record<IconName, string>> = {
   alert: '<path d="M10.3 4.8a2 2 0 0 1 3.4 0L21 17.3a2 2 0 0 1-1.7 3H4.7a2 2 0 0 1-1.7-3Z"/><path d="M12 9v4m0 3h.01"/>',
   pause: '<circle cx="12" cy="12" r="9"/><path d="M9.5 8.5v7m5-7v7"/>',
   activity: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
+  arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  folder:
+    '<path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  flag: '<path d="M5 21V4m0 1c5-4 9 4 15 0v10c-6 4-10-4-15 0"/>',
+  edit: '<path d="m4 16 11-11 4 4L8 20l-5 1zM13 7l4 4"/>',
+  more: '<circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="20" cy="12" r="1" fill="currentColor"/>',
+  scope:
+    '<path d="M3 7h8m4 0h6M3 17h3m4 0h11"/><circle cx="13" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  check: '<path d="m4 12 5 5L20 6"/>',
+  file: '<path d="M5 3h9l5 5v13H5zm9 0v6h5M8 13h8m-8 4h5"/>',
+  low: '<path d="M5 17v-3m6 3v-6m6 6V6" opacity=".3"/><path d="M5 17v-3"/>',
+  high: '<path d="m6 13 6-6 6 6m-12 5 6-6 6 6"/>',
+  decision: '<path d="m12 3 9 9-9 9-9-9z"/><path d="M12 8v5m0 3h.01"/>',
 };
 
 /**

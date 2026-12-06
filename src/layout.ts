@@ -567,12 +567,11 @@ function archivedNav(context: LayoutContext): string {
  * current page's client is marked as the current location, and an archived
  * client is absent even on its own detail page.
  *
- * The shortcuts are a long, per-workspace list, so they sit in one native
- * `details` disclosure labelled `Client shortcuts` and closed on arrival: the
- * navigation landmark and its compact anchors are unchanged inside it, and a
- * workspace with no active client emits nothing at all rather than an empty
- * disclosure. The fragment is shared by the rail and the phone Menu, so both
- * presentations carry the same disclosure.
+ * The shortcuts are visible on arrival rather than hidden in a disclosure: one
+ * named navigation landmark carrying its own `Client shortcuts` heading and
+ * the compact anchors under it. A workspace with no active client emits nothing
+ * at all, so no empty landmark appears. The fragment is shared by the rail and
+ * the phone Menu, so both presentations carry the same list.
  */
 function clientShortcuts(context: LayoutContext): string {
   if (context.clients.length === 0) return "";
@@ -585,7 +584,7 @@ function clientShortcuts(context: LayoutContext): string {
       return `<a href="/clients/${encodeURIComponent(client.id)}"${current} class="ui-link">${escapeHtml(client.name)}</a>`;
     })
     .join("");
-  return `<details class="client-shortcuts-menu"><summary>Client shortcuts</summary><nav class="client-shortcuts" aria-label="Client shortcuts">${items}</nav></details>`;
+  return `<nav class="client-shortcuts" aria-label="Client shortcuts"><div class="nav-title">Client shortcuts</div>${items}</nav>`;
 }
 
 /**
@@ -614,7 +613,7 @@ function newMenu(): string {
  * links are the one path back up the hierarchy.
  */
 function locationHeader(context: LayoutContext, title: string): string {
-  const items: string[] = ["<li><span>Workspace</span></li>"];
+  const items: string[] = [`<li>${icon("grid")}<span>Workspace</span></li>`];
   const sectionName =
     context.section === undefined
       ? undefined
@@ -630,7 +629,14 @@ function locationHeader(context: LayoutContext, title: string): string {
     seen.add(ancestor.href);
     items.push(`<li>${uiLink(ancestor.href, ancestor.name)}</li>`);
   }
-  return `<header class="location"><nav class="breadcrumb" aria-label="Location"><ol>${items.join("")}</ol></nav></header>`;
+  // The chevron between consecutive entries is drawn by the renderer as a
+  // fixed decorative glyph, never by the stylesheet's generated content.
+  const withChevrons = items
+    .map((item, index) =>
+      index === 0 ? item : `<li class="crumb-sep" aria-hidden="true">${icon("right")}</li>${item}`,
+    )
+    .join("");
+  return `<header class="location"><nav class="breadcrumb" aria-label="Location"><ol>${withChevrons}</ol></nav></header>`;
 }
 
 /**
@@ -673,6 +679,9 @@ export function renderLayoutDocument(
   title: string,
   body: string,
 ): string {
+  // The one navigation fragment is built once per document and inserted in both
+  // presentations, so the rail and the phone Menu cannot drift apart.
+  const nav = navigation(context);
   // The one page heading is built here, once, from the escaped title; a
   // supplied renderer receives exactly this markup and includes it once.
   const heading = `<h1>${escapeHtml(title)}</h1>`;
@@ -690,8 +699,8 @@ export function renderLayoutDocument(
     "<body>",
     link("#main", "Skip to main content", "skip-link ui-link"),
     '<div class="layout">',
-    `<header class="masthead app-header">${brand("mobile-brand")}<details class="phone-menu"><summary>Menu</summary>${navigation(context)}</details>${locationHeader(context, title)}${newMenu()}</header>`,
-    `<aside class="sidebar">${brand("")}${navigation(context)}</aside>`,
+    `<header class="masthead app-header">${brand("mobile-brand")}<details class="phone-menu"><summary>${icon("menu")}<span>Menu</span></summary>${nav}</details>${locationHeader(context, title)}${newMenu()}</header>`,
+    `<aside class="sidebar">${brand("")}${nav}</aside>`,
     '<div class="content">',
     `<main id="main">${pageHeading}`,
     body,

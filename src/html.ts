@@ -119,6 +119,42 @@ export function rowEdit(href: string, title?: string): string {
 }
 
 /**
+ * The filled primary Add action: the one principal create control a page
+ * offers, an indigo anchor carrying one decorative inline plus beside its
+ * escaped label. The caller chooses this role explicitly by calling this
+ * helper, so no render site inherits a primary treatment from its position or
+ * from words the user stored.
+ */
+export function primaryAddLink(href: string, label: string): string {
+  return richLink(href, "action-primary primary-add ui-link", `${icon("plus")}<span>${escapeHtml(label)}</span>`);
+}
+
+/**
+ * The compact secondary `+ Add …` text link: the reference's borderless text
+ * action, carrying the same inline plus beside its label, for a page that
+ * already offers one filled primary and still needs a second, quieter way to
+ * start a record. It is its own role, so it never borrows the outlined
+ * `action-secondary` box: no border, no fill, just the accent word and glyph.
+ */
+export function secondaryAddLink(href: string, label: string): string {
+  return richLink(href, "secondary-add ui-link", `${icon("plus")}<span>${escapeHtml(label)}</span>`);
+}
+
+/**
+ * The separately named pencil edit control: one compact anchor with the
+ * reference's pencil glyph alone. The whole accessible name — `Edit <record
+ * name>` — is carried in one visually-hidden span beside the glyph, so the row
+ * stays as compact as every other one and the record name is always escaped.
+ */
+export function pencilEditLink(href: string, recordName: string): string {
+  return richLink(
+    href,
+    "pencil-edit ui-link",
+    `${icon("edit")}<span class="visually-hidden">Edit ${escapeHtml(recordName)}</span>`,
+  );
+}
+
+/**
  * One anchor opt-in to the structural link treatment: a record title, a
  * navigation destination or a sort link, all of which read as part of the
  * page's structure rather than as a word inside a sentence. The class, not the
@@ -133,6 +169,7 @@ export function uiLink(path: string, label: string): string {
 
 import { renderLayoutDocument, type LayoutContext } from "./layout.ts";
 import { UI_STYLE } from "./ui-style.ts";
+import { icon } from "./ui-icons.ts";
 import { enumLabel } from "./ui-values.ts";
 
 /**

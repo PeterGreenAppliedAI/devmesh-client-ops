@@ -58,10 +58,10 @@
  */
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
-  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-hover:#2c3850;--on-nav:#ffffff;--focus-rail:#91a8ff;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
+  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-hover:#2c3850;--nav-current:#34476b;--on-nav:#ffffff;--focus-rail:#91a8ff;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
   // The dark theme resets the native scheme and overrides the same colour
   // properties and the one shadow, once.
-  "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101521;--surface:#1b2131;--surface-muted:#283144;--text:#f1f2fa;--muted:#b0b9cc;--border:#8b94a8;--control-border:#8b94a8;--divider:#364056;--accent:#b1bcff;--on-accent:#101521;--focus:#ffd479;--link:#b1bcff;--visited:#dac2ff;--info-bg:#293857;--info-text:#b3c7ff;--info-line:#b3c7ff;--success-bg:#213d33;--success-text:#9ce1b9;--success-line:#9ce1b9;--warning-bg:#2e2410;--warning-text:#f4cb86;--warning-line:#f4cb86;--danger-bg:#452c38;--danger-text:#ffadba;--danger-line:#ffadba;--nav:#101626;--navtext:#c9d1e1;--navline:#323a50;--nav-hover:#1f2a40;--on-nav:#ffffff;--focus-rail:#91a8ff;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(0,0,0,.24)}}",
+  "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101521;--surface:#1b2131;--surface-muted:#283144;--text:#f1f2fa;--muted:#b0b9cc;--border:#8b94a8;--control-border:#8b94a8;--divider:#364056;--accent:#b1bcff;--on-accent:#101521;--focus:#ffd479;--link:#b1bcff;--visited:#dac2ff;--info-bg:#293857;--info-text:#b3c7ff;--info-line:#b3c7ff;--success-bg:#213d33;--success-text:#9ce1b9;--success-line:#9ce1b9;--warning-bg:#2e2410;--warning-text:#f4cb86;--warning-line:#f4cb86;--danger-bg:#452c38;--danger-text:#ffadba;--danger-line:#ffadba;--nav:#101626;--navtext:#c9d1e1;--navline:#323a50;--nav-hover:#1f2a40;--nav-current:#26314a;--on-nav:#ffffff;--focus-rail:#91a8ff;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(0,0,0,.24)}}",
   "*{box-sizing:border-box}",
   "html{font-size:100%;background:var(--ground)}",
   // Headings, body text and controls take the one Inter-first stack through
@@ -102,22 +102,30 @@ export const UI_STYLE = [
   ".brand small{display:block;font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted);letter-spacing:var(--space-0)}",
   ".sidebar{display:none}",
   ".content{grid-area:content;min-width:0;padding:var(--space-0) var(--space-3)}",
-  ".phone-menu,.new-menu,.client-shortcuts-menu{margin:var(--space-0);flex:0 0 auto;min-width:0}",
+  ".phone-menu,.new-menu{margin:var(--space-0);flex:0 0 auto;min-width:0}",
   // The decorative glyph keeps its reference proportions: 18 px by default,
   // 17 px on the rail, and never a shrinking flex item.
   ".ico{display:inline-block;width:18px;height:18px;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}",
   ".nav-title{font-size:var(--size-xs);font-weight:var(--weight-bold);text-transform:uppercase;letter-spacing:.13em;color:var(--muted);margin:var(--space-4) var(--space-3) var(--space-2)}",
-  ".client-shortcuts-menu{margin-top:var(--space-2)}",
+  // The client shortcuts are a visible, named block under one divider: their
+  // heading is the same quiet caption as the Workspace one, and each compact
+  // link carries a decorative dot painted in the current ink.
+  ".client-shortcuts{border-top:1px solid var(--divider);margin-top:var(--space-2);padding-top:var(--space-2);min-width:0}",
+  ".client-shortcuts .nav-title{margin:var(--space-1) var(--space-3) var(--space-2)}",
   // The header disclosures read as the mockup's `.btn` and `.dropdown
   // summary`: one outlined surface, 8 px corners, 37 px minimum height, a
   // semibold 14 px label and the inset surface on hover.
-  ".phone-menu>summary,.new-menu>summary,.client-shortcuts-menu>summary{display:flex;align-items:center;gap:var(--space-2);font-weight:var(--weight-semibold);font-size:var(--size-sm);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);min-width:44px;min-height:44px;overflow-wrap:anywhere}",
-  ".phone-menu>summary:hover,.new-menu>summary:hover,.client-shortcuts-menu>summary:hover{background:var(--surface-muted)}",
-  ".phone-menu[open],.new-menu[open],.client-shortcuts-menu[open]{display:block;flex-basis:100%;min-width:0;max-width:100%}",
+  ".phone-menu>summary,.new-menu>summary{display:flex;align-items:center;gap:var(--space-2);font-weight:var(--weight-semibold);font-size:var(--size-sm);cursor:pointer;padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text);min-width:44px;min-height:44px;overflow-wrap:anywhere}",
+  ".phone-menu>summary:hover,.new-menu>summary:hover{background:var(--surface-muted)}",
+  ".phone-menu[open],.new-menu[open]{display:block;flex-basis:100%;min-width:0;max-width:100%}",
   ".primary-nav,.client-shortcuts{display:block;min-width:0;margin-top:var(--space-2)}",
   ".new-menu>ul,.primary-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-0);padding:var(--space-0);min-width:0}",
   ".new-menu a,.client-shortcuts a,.primary-nav a{display:block;padding:var(--space-2);border-radius:var(--radius-control);min-height:44px;min-width:44px;overflow-wrap:anywhere}",
   ".new-menu>ul,.client-shortcuts{display:flex;flex-direction:column;flex-wrap:wrap;gap:var(--space-1);min-width:0}",
+  // A shortcut is a compact anchor with a decorative dot in its own track, so
+  // a long client name wraps inside the rail instead of widening it.
+  ".client-shortcuts a{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-2);border-radius:var(--radius-control);font-size:var(--size-sm);min-height:33px;min-width:0;overflow-wrap:anywhere;text-decoration:none}",
+  ".client-shortcuts a::before{content:'';width:8px;height:8px;border-radius:var(--radius-pill);background-color:currentColor;flex:0 0 auto}",
   "nav:not([class]){display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-3);min-width:0}",
   // A navigation destination reads as the mockup's `.nav a`: quiet navigation
   // text on the navy rail, semibold, a 7 px corner and a 44 px minimum target;
@@ -128,15 +136,15 @@ export const UI_STYLE = [
   ".primary-nav a,.archived-nav a{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-2) var(--space-3);border-radius:var(--radius-control);font-weight:var(--weight-semibold);font-size:var(--size-sm);min-height:44px;text-decoration:none}",
   ".archived-nav ul{list-style:none;margin:var(--space-0);padding:var(--space-0);min-width:0}",
   ".primary-nav a:hover{background:var(--nav-hover);color:var(--on-nav)}",
-  ".primary-nav a[aria-current=page]{background:var(--accent);font-weight:var(--weight-bold);color:var(--on-accent)}",
-  ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited{color:var(--on-accent)}",
+  ".primary-nav a[aria-current=page]{background:var(--nav-current);font-weight:var(--weight-bold);color:var(--on-nav)}",
+  ".primary-nav a[aria-current=page]:link,.primary-nav a[aria-current=page]:visited{color:var(--on-nav)}",
   // The separate Archived destination is a primary destination too, so its
   // current page takes exactly the primary current pair, in the link state and
   // once visited, rather than the quieter navigation ink: the anchor stays
   // readable on its accent fill in both themes.
-  ".archived-nav a[aria-current=page]{background:var(--accent);font-weight:var(--weight-bold);color:var(--on-accent)}",
-  ".archived-nav a[aria-current=page]:link,.archived-nav a[aria-current=page]:visited{color:var(--on-accent)}",
-  ".client-shortcuts a[aria-current=location]{font-weight:var(--weight-bold);border-left:3px solid var(--accent);padding-left:var(--space-2)}",
+  ".archived-nav a[aria-current=page]{background:var(--nav-current);font-weight:var(--weight-bold);color:var(--on-nav)}",
+  ".archived-nav a[aria-current=page]:link,.archived-nav a[aria-current=page]:visited{color:var(--on-nav)}",
+  ".client-shortcuts a[aria-current=location]{font-weight:var(--weight-bold);background:var(--nav-current);border-left:3px solid var(--accent);padding-left:var(--space-2);color:var(--on-nav)}",
   // The location header is the mockup's crumb: a quiet 13 px muted line over
   // one decorative divider, with its current item in the body ink.
   // The top bar's Location landmark takes a full row of its own when the bar
@@ -147,7 +155,10 @@ export const UI_STYLE = [
   ".breadcrumb li{display:flex;align-items:center;gap:var(--space-2);min-width:0;max-width:100%;overflow-wrap:anywhere;font-size:var(--size-sm);color:var(--muted)}",
   ".breadcrumb a{overflow-wrap:anywhere;max-width:100%}",
   ".breadcrumb li:first-child{gap:var(--space-1)}",
-  ".breadcrumb li+li::before{content:'\\203A';color:var(--muted)}",
+  // The separator is the renderer's own decorative chevron, sitting in its own
+  // list item with no generated content behind it.
+  ".breadcrumb li.crumb-sep{display:flex;align-items:center;color:var(--muted)}",
+  ".breadcrumb li.crumb-sep .ico{width:14px;height:14px}",
   ".breadcrumb [aria-current=page]{color:var(--text);font-weight:var(--weight-semibold);overflow-wrap:anywhere;min-width:0}",
   "main{padding:var(--space-4) 0;max-width:none;min-width:0;overflow-wrap:anywhere}",
   "main.bare{max-width:none;padding:var(--space-6) var(--space-4)}",
@@ -182,6 +193,26 @@ export const UI_STYLE = [
   ".action-danger{border:1px solid var(--danger-line);background:var(--danger-bg);color:var(--danger-text);min-height:44px;min-width:44px}",
   ".action-danger:link,.action-danger:visited{color:var(--danger-text)}",
   ".action-danger:hover{background:var(--danger-text);color:var(--danger-bg);border-color:var(--danger-text)}",
+  // The three explicit action roles a page renderer can opt into: the filled
+  // primary Add with its inline plus, the compact secondary Add, and the
+  // pencil edit control. Each keeps one glyph beside visible text, so the word
+  // is always the control's name.
+  ".primary-add{display:inline-flex;align-items:center;gap:var(--space-2);text-decoration:none;width:fit-content}",
+  // The secondary Add is the reference's borderless text action: the accent
+  // word with its small plus, no boundary and no fill (an anchor paints no
+  // background of its own), underlined on hover and on keyboard focus like
+  // every other text action.
+  ".secondary-add{display:inline-flex;align-items:center;gap:var(--space-1);margin:var(--space-0);padding:var(--space-1) var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);line-height:var(--line-height);color:var(--accent);text-decoration:none;border:var(--space-0) solid var(--divider);width:fit-content;min-height:24px}",
+  ".secondary-add:link,.secondary-add:visited{color:var(--accent)}",
+  ".secondary-add:hover,.secondary-add:focus-visible{text-decoration:underline}",
+  ".secondary-add .ico{width:14px;height:14px}",
+  // The pencil edit control is the reference's icon-only row action: one muted
+  // glyph in a square target, whose whole name is the visually-hidden
+  // `Edit <record name>` label beside it.
+  ".pencil-edit{display:inline-grid;place-items:center;margin:var(--space-0);padding:var(--space-0);width:30px;height:30px;min-height:24px;min-width:24px;border-radius:var(--radius-control);text-decoration:none}",
+  ".pencil-edit:link,.pencil-edit:visited{color:var(--muted)}",
+  ".pencil-edit:hover,.pencil-edit:focus-visible{background:var(--surface-muted);color:var(--accent)}",
+  ".pencil-edit .ico{width:15px;height:15px}",
   "[role=alert]{color:var(--danger-text);font-weight:var(--weight-semibold)}",
   // A panel is the mockup's `.panel`: one surface, one 1 px line, 12 px
   // corners and 16 px padding. The one authored shadow stays on the masthead.
@@ -226,9 +257,11 @@ export const UI_STYLE = [
   ".archive-control>summary{padding:var(--space-2) var(--space-3);min-width:24px;min-height:24px;cursor:pointer}",
   ".archive-notice{border:1px solid var(--warning-line);border-left-width:var(--space-1);background:var(--warning-bg);color:var(--warning-text);padding:var(--space-2) var(--space-3);margin:var(--space-3) 0;border-radius:var(--radius-control)}",
   // The mockup's compact status badge: a 5 px corner, a 11-14 px semibold
-  // label, one dot-free inline tint pair per tone and no border ring, so the
-  // label is the whole meaning and colour never carries it alone.
-  ".badge{display:inline-block;overflow-wrap:normal;text-wrap:nowrap;border-radius:var(--radius-badge);padding:0 var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);line-height:var(--line-height-badge);background:var(--info-bg);color:var(--info-text);border:1px solid var(--info-line)}",
+  // label, one tint pair per tone and no border ring, so the label is the whole
+  // meaning and colour never carries it alone. The dot is decorative, painted
+  // in the label's own ink, so it adds no colour meaning.
+  ".badge{display:inline-block;overflow-wrap:normal;text-wrap:nowrap;border-radius:var(--radius-badge);padding:var(--space-0) var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);line-height:var(--line-height-badge);background:var(--info-bg);color:var(--info-text)}",
+  ".badge::before{content:'';display:inline-block;width:5px;height:5px;margin-right:var(--space-1);border-radius:var(--radius-pill);background-color:currentColor;vertical-align:middle}",
   ".badge-info{background:var(--info-bg);color:var(--info-text);border-color:var(--info-line)}",
   ".badge-success{background:var(--success-bg);color:var(--success-text);border-color:var(--success-line)}",
   ".badge-warning{background:var(--warning-bg);color:var(--warning-text);border-color:var(--warning-line)}",
@@ -245,7 +278,8 @@ export const UI_STYLE = [
   // content keeps 32 px inline padding. The rail paints its own ink, rebinds the
   // focus ring to the periwinkle that clears 3:1 on navy, and keeps Archived at
   // its foot.
-  "@media (min-width:901px){.layout{grid-template-areas:'sidebar masthead' 'sidebar content';grid-template-columns:14rem minmax(0,1fr);gap:var(--space-0) var(--space-0);padding:var(--space-0)}.masthead{padding:var(--space-3) var(--space-6)}.masthead .phone-menu{display:none}.masthead .brand.mobile-brand{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:flex;flex-direction:column;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}.sidebar .brand,.sidebar .brand:link,.sidebar .brand:visited,.sidebar .brand:hover{color:var(--on-nav)}.sidebar .brand small{color:var(--navtext)}.sidebar .nav-title{color:var(--navtext)}.sidebar .primary-nav ul,.sidebar .archived-nav ul{margin-top:var(--space-0)}.sidebar .primary-nav a:link:not([aria-current=page]),.sidebar .primary-nav a:visited:not([aria-current=page]),.sidebar .archived-nav a:link:not([aria-current=page]),.sidebar .archived-nav a:visited:not([aria-current=page]){color:var(--navtext)}.sidebar .primary-nav a:hover:not([aria-current=page]),.sidebar .archived-nav a:hover:not([aria-current=page]){background:var(--nav-hover);color:var(--on-nav)}.sidebar .primary-nav a[aria-current=page],.sidebar .archived-nav a[aria-current=page]{border-left:3px solid var(--focus-rail);padding-left:var(--space-2)}.sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover{color:var(--navtext)}.sidebar .client-shortcuts-menu{border-top:1px solid var(--navline);margin-top:var(--space-4);padding-top:var(--space-4)}.sidebar .client-shortcuts-menu>summary{background:var(--nav);color:var(--navtext);border:1px solid var(--nav);border-radius:var(--radius-control);padding:var(--space-2) var(--space-3);min-height:44px;font-weight:var(--weight-semibold)}.sidebar .client-shortcuts-menu>summary:hover{background:var(--nav-hover);color:var(--on-nav)}.sidebar .client-shortcuts a[aria-current=location]{color:var(--on-nav);background:var(--nav-hover);border-left:3px solid var(--focus-rail);padding-left:var(--space-2)}.sidebar .nav-foot{border-top:1px solid var(--navline);margin-top:auto;padding-top:var(--space-2)}.content{padding:var(--space-0) var(--space-8);min-width:0}}",
+  "@media (min-width:901px){.layout{grid-template-areas:'sidebar masthead' 'sidebar content';grid-template-columns:14rem minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:var(--space-0) var(--space-0);padding:var(--space-0);min-height:100vh;min-height:100dvh}.masthead{padding:var(--space-3) var(--space-6)}.masthead .phone-menu{display:none}.masthead .brand.mobile-brand{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:flex;flex-direction:column;grid-area:sidebar;position:sticky;top:var(--space-0);max-height:100vh;max-height:100dvh;overflow-y:auto;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}.sidebar .brand,.sidebar .brand:link,.sidebar .brand:visited,.sidebar .brand:hover{color:var(--on-nav)}.sidebar .brand small{color:var(--navtext)}.sidebar .nav-title{color:var(--navtext)}.sidebar .primary-nav ul,.sidebar .archived-nav ul{margin-top:var(--space-0)}.sidebar .primary-nav a:link:not([aria-current=page]),.sidebar .primary-nav a:visited:not([aria-current=page]),.sidebar .archived-nav a:link:not([aria-current=page]),.sidebar .archived-nav a:visited:not([aria-current=page]){color:var(--navtext)}.sidebar .primary-nav a:hover:not([aria-current=page]),.sidebar .archived-nav a:hover:not([aria-current=page]){background:var(--nav-hover);color:var(--on-nav)}.sidebar .primary-nav a[aria-current=page],.sidebar .archived-nav a[aria-current=page]{background:var(--nav-current);border-left:3px solid var(--focus-rail);padding-left:var(--space-2)}.sidebar .client-shortcuts{border-top:1px solid var(--navline);margin-top:var(--space-4);padding-top:var(--space-4)}.sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited{color:var(--navtext)}.sidebar .client-shortcuts a:hover{background:var(--nav-hover);color:var(--on-nav)}.sidebar .client-shortcuts a[aria-current=location]{color:var(--on-nav);background:var(--nav-current);border-left:3px solid var(--focus-rail);padding-left:var(--space-2)}.sidebar .nav-foot{border-top:1px solid var(--navline);margin-top:auto;padding-top:var(--space-2)}.content{padding:var(--space-0) var(--space-8);min-width:0}}",
+
   // Home's introduction, tiles and agenda. Every rule here is scoped to a
   // Home-owned class, so no other surface inherits the overview's composition:
   // the introduction is the heading with its request-local date beside one
