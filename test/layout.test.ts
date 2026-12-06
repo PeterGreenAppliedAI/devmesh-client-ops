@@ -487,6 +487,27 @@ describe("layout: every application page is wrapped in the shared shell", () => 
           path === "/" ? ["/"] : [],
           `${path} marks only its own primary destination`,
         );
+        if (path === "/") {
+          // The served Home breadcrumb draws the grid icon beside Workspace, then
+          // the decorative right chevron, then the current Home place: one
+          // assertion over the landmark's own markup, entry by entry.
+          const crumb = /<header class="location">([\s\S]*?)<\/header>/.exec(reply.body);
+          assert.ok(crumb !== null, "Home has a Location landmark");
+          const entries = [...crumb[1].matchAll(/<li([^>]*)>([\s\S]*?)<\/li>/g)].map((match) => ({
+            chevron: match[1].includes('aria-hidden="true"') ? "right" : "",
+            glyph: /<rect x="3" y="3"/.test(match[2]) ? "grid" : "",
+            text: unescapeHtml(text(match[2])),
+          }));
+          assert.deepEqual(
+            entries,
+            [
+              { chevron: "", glyph: "grid", text: "Workspace" },
+              { chevron: "right", glyph: "", text: "" },
+              { chevron: "", glyph: "", text: "Home" },
+            ],
+            "the served Home breadcrumb is the grid icon, Workspace, the right chevron and Home, in order",
+          );
+        }
         const shortcuts = shortcutLinks(reply.body);
         assert.deepEqual(
           shortcuts.map((link) => link.href),

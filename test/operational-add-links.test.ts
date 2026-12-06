@@ -1161,30 +1161,47 @@ describe("the opt-in action roles a page renderer can choose explicitly", () => 
     assert.ok(!html.includes("Add task for A & <B>"), "the raw label never reaches the page");
   });
 
-  it("renders the compact secondary Add with the same inline plus", () => {
+  it("renders the compact secondary Add as a borderless text link with one inline plus", () => {
     const html = secondaryAddLink("/new/work-item", "Add work item");
     assert.equal(
       html,
-      '<a href="/new/work-item" class="action-secondary secondary-add ui-link"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span>Add work item</span></a>',
+      '<a href="/new/work-item" class="secondary-add ui-link"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span>Add work item</span></a>',
+      "its own role, an inline plus and the escaped label",
     );
     assert.equal(html.match(/<svg/g)?.length, 1, "exactly one inline plus");
+    // The secondary role never borrows the outlined action box: the class list
+    // carries `secondary-add` alone, so the borderless presentation is what the
+    // shared sheet paints.
+    assert.ok(!html.includes("action-secondary"), "no outlined action class on the text link");
+    const sheetRule = /\.secondary-add\{([^}]*)\}/.exec(UI_STYLE);
+    assert.ok(sheetRule !== null, "the shared sheet has its own .secondary-add rule");
+    assert.doesNotMatch(sheetRule[1], /border:\s*(?!0|var\(--space-0\))/, "the text link has no visible border");
+    assert.match(sheetRule[1], /color:var\(--accent\)/, "the text link takes the accent word");
+    assert.ok(!/background:/.test(sheetRule[1]), "the text link paints no fill");
+    assert.match(sheetRule[1], /color:var\(--accent\)/, "the text link takes the accent word");
   });
 
-  it("renders a separately named pencil edit link with a visually hidden record name", () => {
+  it("renders a separately named pencil edit link whose whole label is one hidden span", () => {
     const html = pencilEditLink("/clients/C1/edit", "Acme & <Co>");
     assert.equal(
       html,
-      '<a href="/clients/C1/edit" class="pencil-edit ui-link"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m4 16 11-11 4 4L8 20l-5 1zM13 7l4 4"/></svg><span>Edit</span><span class="visually-hidden"> Acme &amp; &lt;Co&gt;</span></a>',
-      "the pencil glyph, the visible Edit word and the hidden record name",
+      '<a href="/clients/C1/edit" class="pencil-edit ui-link"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m4 16 11-11 4 4L8 20l-5 1zM13 7l4 4"/></svg><span class="visually-hidden">Edit Acme &amp; &lt;Co&gt;</span></a>',
+      "one hidden span carries the full `Edit <record name>` name",
     );
-    assert.match(html, /<span>Edit<\/span><span class="visually-hidden"> /, "the visible word and the hidden suffix are separate");
+    const hidden = [...html.matchAll(/<span class="visually-hidden">([\s\S]*?)<\/span>/g)];
+    assert.equal(hidden.length, 1, "exactly one visually hidden span");
+    assert.match(hidden[0][1], /^Edit /, "the hidden span carries the Edit word and the name together");
+    assert.ok(!html.includes(">Edit<"), "no separate visible Edit word beside the glyph");
+    assert.ok(!html.includes("Acme & <Co>"), "the raw record name never reaches the page");
   });
 
   it("styles each role in the shared sheet without changing an existing caller", () => {
     for (const selector of [".primary-add", ".secondary-add", ".pencil-edit"]) {
       assert.ok(UI_STYLE.includes(`${selector}`), `the shared sheet styles ${selector}`);
     }
-    assert.match(UI_STYLE, /\.primary-add,\.secondary-add\{[^}]*display:inline-flex/, "both Add roles carry their glyph inline");
+    assert.match(UI_STYLE, /\.primary-add\{[^}]*display:inline-flex/, "the primary Add carries its glyph inline");
+    assert.match(UI_STYLE, /\.secondary-add\{[^}]*display:inline-flex[^}]*width:fit-content/, "the secondary Add carries its glyph inline as its own role");
+    assert.match(UI_STYLE, /\.secondary-add\{[^}]*border:var\(--space-0\)/, "the secondary Add is borderless");
     // An existing row edit keeps its action-secondary treatment and its plain
     // `Edit` word: choosing the pencil role is an explicit opt-in.
     const shared = readFileSync(join(REPO, "src/html.ts"), "utf8");

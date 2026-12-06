@@ -130,25 +130,27 @@ export function primaryAddLink(href: string, label: string): string {
 }
 
 /**
- * The compact secondary `+ Add …` text link: an ordinary outlined control with
- * the same inline plus, for a page that already offers one filled primary and
- * still needs a second, quieter way to start a record.
+ * The compact secondary `+ Add …` text link: the reference's borderless text
+ * action, carrying the same inline plus beside its label, for a page that
+ * already offers one filled primary and still needs a second, quieter way to
+ * start a record. It is its own role, so it never borrows the outlined
+ * `action-secondary` box: no border, no fill, just the accent word and glyph.
  */
 export function secondaryAddLink(href: string, label: string): string {
-  return richLink(href, "action-secondary secondary-add ui-link", `${icon("plus")}<span>${escapeHtml(label)}</span>`);
+  return richLink(href, "secondary-add ui-link", `${icon("plus")}<span>${escapeHtml(label)}</span>`);
 }
 
 /**
  * The separately named pencil edit control: one compact anchor with the
- * reference's pencil glyph and a visible `Edit` word. The record name the
- * control edits is carried as a visually-hidden suffix, so the accessible name
- * is `Edit <record name>` while the row stays as compact as every other one.
+ * reference's pencil glyph alone. The whole accessible name — `Edit <record
+ * name>` — is carried in one visually-hidden span beside the glyph, so the row
+ * stays as compact as every other one and the record name is always escaped.
  */
 export function pencilEditLink(href: string, recordName: string): string {
   return richLink(
     href,
     "pencil-edit ui-link",
-    `${icon("edit")}<span>Edit</span><span class="visually-hidden"> ${escapeHtml(recordName)}</span>`,
+    `${icon("edit")}<span class="visually-hidden">Edit ${escapeHtml(recordName)}</span>`,
   );
 }
 

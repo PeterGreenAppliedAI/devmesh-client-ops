@@ -197,8 +197,19 @@ export const UI_STYLE = [
   // primary Add with its inline plus, the compact secondary Add, and the
   // pencil edit control. Each keeps one glyph beside visible text, so the word
   // is always the control's name.
-  ".primary-add,.secondary-add{display:inline-flex;align-items:center;gap:var(--space-2);text-decoration:none;width:fit-content}",
-  ".pencil-edit{display:inline-flex;align-items:center;gap:var(--space-1);margin:var(--space-0);padding:var(--space-1) var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);min-height:24px;min-width:24px;border-radius:var(--radius-control);text-decoration:none}",
+  ".primary-add{display:inline-flex;align-items:center;gap:var(--space-2);text-decoration:none;width:fit-content}",
+  // The secondary Add is the reference's borderless text action: the accent
+  // word with its small plus, no boundary and no fill (an anchor paints no
+  // background of its own), underlined on hover and on keyboard focus like
+  // every other text action.
+  ".secondary-add{display:inline-flex;align-items:center;gap:var(--space-1);margin:var(--space-0);padding:var(--space-1) var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);line-height:var(--line-height);color:var(--accent);text-decoration:none;border:var(--space-0) solid var(--divider);width:fit-content;min-height:24px}",
+  ".secondary-add:link,.secondary-add:visited{color:var(--accent)}",
+  ".secondary-add:hover,.secondary-add:focus-visible{text-decoration:underline}",
+  ".secondary-add .ico{width:14px;height:14px}",
+  // The pencil edit control is the reference's icon-only row action: one muted
+  // glyph in a square target, whose whole name is the visually-hidden
+  // `Edit <record name>` label beside it.
+  ".pencil-edit{display:inline-grid;place-items:center;margin:var(--space-0);padding:var(--space-0);width:30px;height:30px;min-height:24px;min-width:24px;border-radius:var(--radius-control);text-decoration:none}",
   ".pencil-edit:link,.pencil-edit:visited{color:var(--muted)}",
   ".pencil-edit:hover,.pencil-edit:focus-visible{background:var(--surface-muted);color:var(--accent)}",
   ".pencil-edit .ico{width:15px;height:15px}",
