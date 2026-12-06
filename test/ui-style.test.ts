@@ -956,8 +956,8 @@ describe("ui-style: reflow at the specified widths", () => {
     const desktop = topLevelQuery(UI_STYLE, "(min-width:901px)");
     const phone = topLevelQuery(UI_STYLE, "(max-width:560px)");
     assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
-    assert.match(UI_STYLE, /\.sidebar\{display:block/);
-    const sidebarRule = ".sidebar .primary-nav ul{margin-top:var(--space-0)}";
+    assert.match(UI_STYLE, /\.sidebar\{display:flex/);
+    const sidebarRule = ".sidebar .primary-nav ul,.sidebar .archived-nav ul{margin-top:var(--space-0)}";
     const sidebarEnd = UI_STYLE.indexOf(sidebarRule, desktop);
     assert.ok(sidebarEnd > desktop, "the desktop query holds the sidebar rule");
     assert.ok(sidebarEnd + sidebarRule.length < phone, "the phone query follows the desktop one");
@@ -1086,12 +1086,14 @@ describe("ui-style: the full-width frame", () => {
     assert.ok(desktop.includes("grid-template-columns:14rem minmax(0,1fr)"), "14 rem rail and one content track");
     assert.ok(desktop.includes("grid-template-areas:'masthead masthead' 'sidebar content'"), "the masthead spans both tracks");
     assert.ok(desktop.includes(".content{padding:var(--space-0) var(--space-8)"), "32 px content padding");
-    assert.ok(desktop.includes(".sidebar{display:block;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "navy-backed rail with a divider");
+    assert.ok(desktop.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "navy-backed rail with a divider");
     assert.ok(desktop.includes(".masthead .phone-menu{display:none}"), "no phone Menu on desktop");
     // The masthead keeps the one token shadow, and the wordmark is the shared ink.
     assert.match(rule(UI_STYLE, ".masthead"), /box-shadow:var\(--shadow-masthead\)/);
-    assert.equal(declaration(rule(UI_STYLE, ".product-name"), "font-family"), "var(--font-heading)");
-    assert.match(UI_STYLE, /\.product-name a:link,\.product-name a:visited\{color:var\(--text\)\}/);
+    assert.equal(declaration(rule(UI_STYLE, ".brand>span"), "font-family"), "var(--font-heading)");
+    // The two-line wordmark names the product beside the decorative mark.
+    assert.match(UI_STYLE, /\.brand>span\{[^}]*font-family:var\(--font-heading\)/);
+    assert.match(UI_STYLE, /\.brand small\{display:block;font-size:var\(--size-xs\)/);
     // Main is uncapped, prose keeps its measure, ordinary rows and tables do not.
     assert.equal(declaration(rule(UI_STYLE, "main"), "max-width"), "none", "no ch or rem maximum on main");
     assert.match(declaration(rule(UI_STYLE, "p,dd.prose,li.prose,dd:is(.prose)"), "max-width"), /var\(--prose-measure\)/);
@@ -1117,12 +1119,12 @@ describe("ui-style: the full-width frame", () => {
     assert.equal(declaration(resting, "color"), "var(--text)", "an inactive masthead destination takes the body ink");
     assert.match(
       UI_STYLE,
-      /\.sidebar \.primary-nav a:link:not\(\[aria-current=page\]\),\.sidebar \.primary-nav a:visited:not\(\[aria-current=page\]\)\{color:var\(--navtext\)\}/,
+      /\.sidebar \.primary-nav a:link:not\(\[aria-current=page\]\),\.sidebar \.primary-nav a:visited:not\(\[aria-current=page\]\),\.sidebar \.archived-nav a:link:not\(\[aria-current=page\]\),\.sidebar \.archived-nav a:visited:not\(\[aria-current=page\]\)\{color:var\(--navtext\)\}/,
       "the rail scopes the navigation text to its inactive destinations",
     );
     assert.match(
       UI_STYLE,
-      /\.sidebar \.primary-nav a:hover:not\(\[aria-current=page\]\)\{background:var\(--nav-hover\);color:var\(--on-nav\)\}/,
+      /\.sidebar \.primary-nav a:hover:not\(\[aria-current=page\]\),\.sidebar \.archived-nav a:hover:not\(\[aria-current=page\]\)\{background:var\(--nav-hover\);color:var\(--on-nav\)\}/,
       "the rail keeps the hover pair",
     );
     assert.ok(!/\.primary-nav a:link[^}]*color:var\(--navtext\)/.test(resting), "the masthead no longer takes the rail colour");
@@ -1441,13 +1443,13 @@ describe("ui-style: the approved mockup's palette and typography", () => {
         );
         // The rail's inactive primary destinations keep the navigation text on
         // the navy rail; the masthead's take the body ink on its white surface.
-        const railNav = rule(style, ".sidebar .primary-nav a:link:not([aria-current=page]),.sidebar .primary-nav a:visited:not([aria-current=page])");
+        const railNav = rule(style, ".sidebar .primary-nav a:link:not([aria-current=page]),.sidebar .primary-nav a:visited:not([aria-current=page]),.sidebar .archived-nav a:link:not([aria-current=page]),.sidebar .archived-nav a:visited:not([aria-current=page])");
         assert.equal(declaration(railNav, "color"), "var(--navtext)", `${theme}: rail destinations take the navigation text`);
         assert.ok(
           contrast(resolve(declaration(railNav, "color"), map), at("--nav")) >= 4.5,
           `${theme}: rail destination text on the navy rail`,
         );
-        const railHover = rule(style, ".sidebar .primary-nav a:hover:not([aria-current=page])");
+        const railHover = rule(style, ".sidebar .primary-nav a:hover:not([aria-current=page]),.sidebar .archived-nav a:hover:not([aria-current=page])");
         assert.ok(
           contrast(resolve(declaration(railHover, "color"), map), resolve(declaration(railHover, "background"), map)) >= 4.5,
           `${theme}: the rail hover pair`,
@@ -1470,7 +1472,7 @@ describe("ui-style: the approved mockup's palette and typography", () => {
         // shared outline still names the token.
         const sidebar = style.slice(style.indexOf("@media (min-width:901px)"));
         assert.ok(
-          sidebar.includes(".sidebar{display:block;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}"),
+          sidebar.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}"),
           `${theme}: the rail binds its own focus colour`,
         );
         assert.equal(declaration(rule(style, "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible"), "outline"), "3px solid var(--focus)", "the shared outline is preserved");
