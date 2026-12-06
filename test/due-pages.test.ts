@@ -180,7 +180,7 @@ function allShortcuts(body: string): { href: string; label: string; current: boo
 
 /** The one New… disclosure's four creation links, in order. */
 function newLinks(body: string): { href: string; label: string }[] {
-  const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
+  const disclosure = /<details class="new-menu"><summary>New record<\/summary>([\s\S]*?)<\/details>/.exec(body);
   assert.ok(disclosure !== null, "the header carries the New… disclosure");
   return [...disclosure[1].matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((m) => ({
     href: unescapeHtml(m[1]),

@@ -28,6 +28,7 @@ import { createStartHref } from "./create-start-pages.ts";
 import { escapeHtml, link, uiLink } from "./html.ts";
 import type { Snapshot } from "./store.ts";
 import { matchTranscriptSourcePath, resolveSourceTarget, sourceHref } from "./transcript-source-pages.ts";
+import { brandMark, icon, type UiIconName } from "./ui-icons.ts";
 import { UI_STYLE } from "./ui-style.ts";
 
 /** One client shortcut: its id and its escaped-by-render name. */
@@ -79,6 +80,23 @@ const NEW_ENTRIES = [
 
 /** The product name the header bar carries. */
 export const PRODUCT_NAME = "DevMesh Client Operations";
+
+/**
+ * The glyph each primary destination shows, selected by its canonical href and
+ * never by its title. Archived is drawn in its own landmark near the foot of
+ * the rail, but it is still one entry of the same table.
+ */
+const SECTION_ICON: Readonly<Record<string, UiIconName>> = {
+  "/": "home",
+  "/search": "search",
+  "/due": "due",
+  "/clients": "clients",
+  "/tasks": "tasks",
+  "/items": "items",
+  "/meetings": "meetings",
+  "/kanban": "kanban",
+  "/archived": "archive",
+};
 
 /**
  * The explicit layout context for one response: the active clients for the
@@ -493,17 +511,18 @@ export function layoutContextForFormError(
 }
 
 /**
- * The primary navigation list: exactly the fixed destinations, in order, with
- * the one destination the accepted path belongs to marked current. It is
- * shared by the sidebar and the phone menu, so both presentations carry the
- * same links in the same order.
+ * The primary navigation list: exactly the nine destinations of the shared
+ * table, in table order, with the one the accepted path belongs to marked
+ * current. It is shared by the rail and the phone Menu, so both presentations
+ * carry the same links in the same order. Archived keeps its table position and
+ * is drawn near the foot of the rail by the frame's own layout rules.
  */
 function primaryNav(context: LayoutContext): string {
   const items = PRIMARY_LINKS.map((link) => {
     const current = link.href === context.section ? ' aria-current="page"' : "";
-    return `<li><a href="${escapeHtml(link.href)}"${current} class="ui-link">${escapeHtml(link.name)}</a></li>`;
+    return `<li>${icon(SECTION_ICON[link.href])}<a href="${escapeHtml(link.href)}"${current} class="ui-link">${escapeHtml(link.name)}</a></li>`;
   }).join("");
-  return `<nav class="primary-nav" aria-label="Primary"><ul>${items}</ul></nav>`;
+  return `<nav class="primary-nav" aria-label="Primary"><ul><li class="nav-title">Workspace</li>${items}</ul></nav>`;
 }
 
 /**
@@ -534,46 +553,78 @@ function clientShortcuts(context: LayoutContext): string {
 }
 
 /**
- * The header's one New… disclosure: four ordinary creation links, no form.
- * The work hrefs are built here, at call time, so `createStartHref` is read
- * only after its module has finished initializing.
+ * The top bar's one New record disclosure: four ordinary creation links, no
+ * form. The work hrefs are built here, at call time, so `createStartHref` is
+ * read only after its module has finished initializing.
  */
 function newMenu(): string {
   const items = NEW_ENTRIES.map((entry) => {
     const href = "family" in entry ? createStartHref(entry.family) : entry.href;
     return `<li>${uiLink(href, entry.name)}</li>`;
   }).join("");
-  return `<details class="new-menu"><summary>New…</summary><ul>${items}</ul></details>`;
+  return `<details class="new-menu"><summary>New record</summary><ul>${items}</ul></details>`;
 }
 
 /**
- * The location header: the known ancestry chain, or, for a global page, the
- * page's own name. A global page has no ancestors, so its header carries the
- * current location alone rather than an invented chain. That single-item
- * crumb repeats the page's own h1, so it is marked visually hidden while its
- * `Location` landmark, its `aria-current="page"` item and its text stay in the
- * accessibility tree. A record page's linked chain is a real location and is
- * always visible, even when it holds one ancestor only.
+ * The location landmark: the `Workspace` root label, the current primary
+ * section and every linked ancestor, in hierarchy order. One landmark serves
+ * both widths and may take a whole row of its own on a phone. Ancestors are
+ * deduplicated by href, so an identical destination is listed once while equal
+ * names on different records survive as different links. A page with no section
+ * and no ancestry falls back to its escaped title, kept available but visually
+ * hidden because it repeats the one main heading.
  */
 function locationHeader(context: LayoutContext, title: string): string {
-  if (context.ancestry.length === 0) {
-    return `<header class="location"><nav class="breadcrumb visually-hidden" aria-label="Location"><ol><li><span aria-current="page">${escapeHtml(title)}</span></li></ol></nav></header>`;
+  const ancestors: LayoutAncestryLink[] = [];
+  const seen = new Set<string>();
+  for (const ancestor of context.ancestry) {
+    if (seen.has(ancestor.href)) continue;
+    seen.add(ancestor.href);
+    ancestors.push(ancestor);
   }
-  const items = context.ancestry
-    .map(
-      (link) =>
-        `<li>${uiLink(link.href, link.name)}</li>`,
-    )
-    .join("");
-  return `<header class="location"><nav class="breadcrumb" aria-label="Location"><ol>${items}</ol></nav></header>`;
+  const section = context.section === undefined
+    ? undefined
+    : PRIMARY_LINKS.find((link) => link.href === context.section);
+  // A global page carries no ancestry: its single-item crumb names the page
+  // alone and is visually hidden, because it repeats the one main heading. Its
+  // `Location` landmark and its current item stay in the accessibility tree and
+  // the `Workspace` root label is left out of that fallback only.
+  if (ancestors.length === 0) {
+    const sectionItem =
+      section === undefined
+        ? `<li><span aria-current="page">${escapeHtml(title)}</span></li>`
+        : `<li><a href="${escapeHtml(section.href)}" aria-current="page" class="ui-link">${escapeHtml(section.name)}</a></li>`;
+    return `<header class="location"><nav class="breadcrumb visually-hidden" aria-label="Location"><ol>${sectionItem}</ol></nav></header>`;
+  }
+  const items: string[] = [];
+  if (section !== undefined) {
+    items.push(
+      `<li class="crumb-section"><a href="${escapeHtml(section.href)}" class="ui-link">${escapeHtml(section.name)}</a></li>`,
+    );
+  }
+  for (const ancestor of ancestors) {
+    items.push(`<li>${uiLink(ancestor.href, ancestor.name)}</li>`);
+  }
+  return `<header class="location"><p class="crumb-root">${icon("grid")}<span>Workspace</span></p><nav class="breadcrumb" aria-label="Location"><ol>${items.join("")}</ol></nav></header>`;
+}
+
+/**
+ * The two-line wordmark: the drawn mark and the product name over the
+ * `Client Operations` line, one link home. The mark is decorative, so the
+ * product name alone names the destination.
+ */
+function brand(): string {
+  return `<p class="brand">${brandMark()}<a href="/" class="ui-link"><span>DevMesh</span><small>Client Operations</small></a></p>`;
 }
 
 /**
  * Render one complete application document around its main content: the skip
- * link, the product header (product name, New… disclosure, phone Menu),
- * the persistent laptop sidebar, the location header and one `<main id="main">`
- * landmark holding the page title and body. Every value is escaped; the body is
- * already-escaped application markup.
+ * link, the shared top bar (two-line wordmark on a phone, the Location
+ * landmark and one New record disclosure), the persistent navy laptop rail
+ * with the same navigation, and one `<main id="main">` landmark holding the
+ * page title and body. Every value is escaped; the body is already-escaped
+ * application markup. The navigation fragment is built once and placed in both
+ * presentations, so the rail and the phone Menu can never drift apart.
  */
 export function renderLayoutDocument(
   context: LayoutContext,
@@ -594,13 +645,13 @@ export function renderLayoutDocument(
     link("#main", "Skip to main content", "skip-link ui-link"),
     '<div class="layout">',
     '<header class="masthead app-header">',
-    `<p class="product-name">${uiLink("/", PRODUCT_NAME)}</p>`,
-    newMenu(),
-    `<details class="phone-menu"><summary>Menu</summary>${nav}</details>`,
-    "</header>",
-    `<aside class="sidebar">${nav}</aside>`,
-    '<div class="content">',
+    brand(),
     locationHeader(context, title),
+    `<details class="phone-menu"><summary>Menu</summary><div class="menu-panel">${nav}</div></details>`,
+    newMenu(),
+    "</header>",
+    `<aside class="sidebar">${brand()}${nav}</aside>`,
+    '<div class="content">',
     `<main id="main"><h1>${escapeHtml(title)}</h1>`,
     body,
     "</main>",
