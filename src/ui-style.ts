@@ -249,7 +249,7 @@ export const UI_STYLE = [
   // label, one tint pair per tone and no border ring, so the label is the whole
   // meaning and colour never carries it alone. The dot is decorative, painted
   // in the label's own ink, so it adds no colour meaning.
-  ".badge{display:inline-block;overflow-wrap:normal;text-wrap:nowrap;border-radius:var(--radius-badge);padding:var(--space-0) var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);line-height:var(--line-height-badge);background:var(--info-bg);color:var(--info-text);border:1px solid var(--info-line)}",
+  ".badge{display:inline-block;overflow-wrap:normal;text-wrap:nowrap;border-radius:var(--radius-badge);padding:var(--space-0) var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);line-height:var(--line-height-badge);background:var(--info-bg);color:var(--info-text)}",
   ".badge::before{content:'';display:inline-block;width:5px;height:5px;margin-right:var(--space-1);border-radius:var(--radius-pill);background-color:currentColor;vertical-align:middle}",
   ".badge-info{background:var(--info-bg);color:var(--info-text);border-color:var(--info-line)}",
   ".badge-success{background:var(--success-bg);color:var(--success-text);border-color:var(--success-line)}",
