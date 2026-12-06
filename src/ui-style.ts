@@ -343,9 +343,9 @@ export const UI_STYLE = [
   // The connected activity list: a small decorative kind tile in its own
   // track, one vertical connector between neighbours, and a body track that
   // holds the linked title, the ancestry line and the action-with-age line.
-  ".home-secondary .activity-list,.home-secondary .engagement-list{list-style:none;margin:var(--space-0);padding:var(--space-3) var(--space-4) var(--space-0);min-width:0}",
-  ".home-secondary li.row.activity-row{display:grid;grid-template-columns:30px minmax(0,1fr);gap:var(--space-2) var(--space-3);position:relative;padding:var(--space-0) var(--space-0) var(--space-3);border-bottom:var(--space-0) solid var(--divider);align-items:start;min-width:0}",
-  ".home-secondary li.row.activity-row:not(:last-child)::before{content:'';position:absolute;top:31px;bottom:var(--space-1);left:14px;width:1px;background:var(--divider)}",
+  ".home-secondary .activity-list{margin:var(--space-0);padding:var(--space-3) var(--space-4) var(--space-0);min-width:0}",
+  ".home-secondary .activity-list>li.row,.home-secondary .activity-earlier ol>li.row{display:grid;grid-template-columns:30px minmax(0,1fr);gap:var(--space-2) var(--space-3);position:relative;padding:var(--space-0) var(--space-0) var(--space-3);border-bottom:var(--space-0) solid var(--divider);align-items:start;min-width:0}",
+  ".home-secondary .activity-list>li.row:not(:last-child)::before,.home-secondary .activity-earlier ol>li.row:not(:last-child)::before{content:'';position:absolute;top:31px;bottom:var(--space-1);left:14px;width:1px;background:var(--divider)}",
   ".event-icon{width:30px;height:30px;display:grid;place-items:center;border-radius:var(--radius-control);color:var(--info-text);background:var(--info-bg);flex:0 0 auto}",
   ".event-icon .ico{width:16px;height:16px}",
   ".event-icon.engagement,.event-icon.item{color:var(--info-text);background:var(--info-bg)}",
@@ -367,18 +367,22 @@ export const UI_STYLE = [
   // glyph when opened.
   ".home-secondary .activity-earlier{border-top:1px solid var(--divider);min-width:0}",
   ".home-secondary .activity-earlier>summary{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);padding:var(--space-3) var(--space-4);min-width:24px;min-height:44px;cursor:pointer;color:var(--accent);font-weight:var(--weight-semibold);font-size:var(--size-xs);overflow-wrap:anywhere}",
-      ".home-secondary .activity-earlier>ul{margin:var(--space-0);padding:var(--space-0) var(--space-4) var(--space-0)}",
+  ".home-secondary .activity-earlier>ol{margin:var(--space-0);padding:var(--space-0) var(--space-4) var(--space-0);border-top:1px solid var(--divider)}",
+  ".home-secondary .activity-earlier>summary .ico{width:15px;height:15px}",
+  ".home-secondary .activity-earlier[open]>summary .ico{transform:rotate(180deg)}",
   // The compact engagement rows: the client's initials tile, the linked
   // engagement title over the linked client name, and the stored status badge
   // at the far end.
-  ".home-secondary li.row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);border-top:1px solid var(--divider);border-bottom:var(--space-0) solid var(--divider);padding:var(--space-3) var(--space-4);min-width:0}",
-  ".home-secondary li.row:first-child{border-top:var(--space-0) solid var(--divider)}",
-  ".home-secondary li.row>.client-tile{width:33px;height:33px;border-radius:var(--radius-control);font-size:var(--size-xs);flex:0 0 auto}",
+  ".home-secondary .engagement-list{display:flex;flex-direction:column;min-width:0}",
+  ".home-secondary .mini-eng{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);border-top:1px solid var(--divider);padding:var(--space-3) var(--space-4);min-width:0}",
+  ".home-secondary .mini-eng:first-child{border-top:var(--space-0) solid var(--divider)}",
+  ".home-secondary .mini-eng>.client-tile{display:inline-flex;align-items:center;justify-content:center;width:33px;height:33px;border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);font-weight:var(--weight-bold);font-size:var(--size-xs);flex:0 0 auto}",
   ".eng-body{display:flex;flex-direction:column;gap:var(--space-0);flex:1 1 8rem;min-width:0;overflow-wrap:anywhere}",
-  ".eng-body .target{font-weight:var(--weight-semibold);font-size:var(--size-sm);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
+  ".eng-body .target{margin:var(--space-0);font-weight:var(--weight-semibold);font-size:var(--size-sm);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
   ".eng-body .target>a{min-width:0;max-width:100%;overflow-wrap:anywhere}",
   ".eng-body .ancestry{font-size:var(--size-xs);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
-  ".home-secondary li.row>.badge{margin-left:auto;flex:0 0 auto}",
+  ".home-secondary .mini-eng>.badge{margin-left:auto;flex:0 0 auto}",
+  ".home-secondary .eng-body .ancestry{margin:var(--space-0)}",
   ".home-empty{font-weight:var(--weight-semibold)}",
   ".group li.row:last-child{border-bottom:var(--space-0) solid var(--divider)}",
   ".agenda .home-actions{margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid var(--divider)}",

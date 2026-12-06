@@ -132,7 +132,7 @@ function feedOf(panel: string): {
     [...part.matchAll(/<span class="target"><a href="\/tasks\/([^"/]+)"/g)].map((match) =>
       unescapeHtml(match[1]),
     );
-  const summary = /<summary>([^<]+)<\/summary>/.exec(earlierPart);
+  const summary = /<summary>([^<]*)/.exec(earlierPart);
   const detailsTag = /<details[^>]*>/.exec(earlierPart);
   return {
     initial: ids(initialPart),
@@ -192,16 +192,19 @@ describe("home panels: Recent activity and Engagements in progress are separate 
     try {
       const document = (await get(server.origin, "/")).body;
       const panel = panelOf(document, "Engagements in progress");
-      const rows = [...panel.matchAll(/<li class="row">[\s\S]*?<\/li>/g)].map((match) => match[0]);
-      assert.equal(rows.length, 1, "exactly one engagement row");
-      const row = rows[0];
+      const tiles = [...panel.matchAll(/<div class="mini-eng">[\s\S]*?<\/div>/g)].map((match) => match[0]);
+      assert.equal(tiles.length, 1, "exactly one engagement tile");
+      const row = tiles[0];
       assert.ok(row.includes('href="/engagements/engagement-1" class="ui-link">Delivery</a>'), "its Delivery link");
-      assert.ok(row.includes('client <a href="/clients/client-1">Acme</a>'), "its Acme client link");
+      assert.ok(row.includes('<a href="/clients/client-1">Acme</a>'), "its Acme client link");
       assert.match(row, /<span class="badge badge-info" data-tone="info">Active<\/span>/);
       assert.ok(!panel.includes("Finished work"), "a completed sibling is not listed");
       assert.ok(!panel.includes("active</"), "the stored token never reaches the reader raw");
       // The client's initials tile is decoration; the client name is the text.
-      assert.match(row, /<span class="client-tile avatar" aria-hidden="true">A<\/span>/);
+      assert.match(row, /<span class="client-tile" aria-hidden="true">A<\/span>/);
+      // The panel is not a generic group: no `ul.rows` and no `li.row` in it.
+      assert.ok(!panel.includes('<ul class="rows engagement-list">'), "no generic group list");
+      assert.ok(!/<li class="row">/.test(panel), "an engagement tile is not a generic task row");
       // Recent activity is a separate, independently populated section above it.
       const feed = panelOf(document, "Recent activity");
       assert.ok(
@@ -250,7 +253,10 @@ describe("home panels: the single-column stack at phone width", () => {
     );
     // The connector between neighbours, and the text tracks that shrink so a
     // long linked title wraps instead of widening the document.
-    assert.match(UI_STYLE, /\.home-secondary li\.row\{[^}]*grid-template-columns:30px minmax\(0,1fr\)|\.home-secondary li\.row\.activity-row\{[^}]*grid-template-columns:30px minmax\(0,1fr\)/);
+    assert.match(
+      UI_STYLE,
+      /\.home-secondary \.activity-list>li\.row,\.home-secondary \.activity-earlier ol>li\.row\{[^}]*grid-template-columns:30px minmax\(0,1fr\)/,
+    );
     assert.match(UI_STYLE, /\.activity-body\{[^}]*min-width:0;overflow-wrap:anywhere/);
     assert.match(UI_STYLE, /\.activity-body \.target>a\{[^}]*overflow-wrap:anywhere/);
     assert.match(UI_STYLE, /\.eng-body\{[^}]*min-width:0;overflow-wrap:anywhere/);
@@ -258,6 +264,10 @@ describe("home panels: the single-column stack at phone width", () => {
     // as a real target, so it stays reachable at 390 px.
     assert.match(UI_STYLE, /\.home-secondary \.activity-earlier\{border-top:1px solid var\(--divider\);min-width:0\}/);
     assert.match(UI_STYLE, /\.home-secondary \.activity-earlier>summary\{[^}]*min-height:44px/);
-    assert.match(UI_STYLE, /\.home-secondary \.activity-earlier>ul\{[^}]*padding:var\(--space-0\) var\(--space-4\)/);
+    assert.match(UI_STYLE, /\.home-secondary \.activity-earlier>ol\{[^}]*padding:var\(--space-0\) var\(--space-4\)/);
+    // The disclosure is one ordered list under one rule, in normal flow.
+    assert.match(UI_STYLE, /\.home-secondary \.activity-earlier\{border-top:1px solid var\(--divider\);min-width:0\}/);
+    assert.match(UI_STYLE, /\.home-secondary \.activity-earlier\[open\]>summary \.ico\{transform:rotate\(180deg\)\}/);
+    assert.doesNotMatch(UI_STYLE, /\.home-secondary \.engagement-list\{[^}]*list-style/);
   });
 });

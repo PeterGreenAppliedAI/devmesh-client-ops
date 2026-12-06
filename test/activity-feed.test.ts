@@ -138,7 +138,7 @@ function feedOf(document: string): Portions {
     [...part.matchAll(/<span class="target"><a href="\/tasks\/([^"/]+)"/g)].map((match) =>
       unescapeHtml(match[1]),
     );
-  const summary = /<summary>([^<]+)<\/summary>/.exec(earlierPart);
+  const summary = /<summary>([^<]*)/.exec(earlierPart);
   const summaryTag = /<details[^>]*>/.exec(earlierPart);
   return {
     present: true,

@@ -896,9 +896,9 @@ const ACTIVITY_LEAD_ROWS = 5;
 
 /**
  * The recent-activity panel: the newest `ACTIVITY_LEAD_ROWS` selected events in
- * one `ol.rows` and every older one in a second `ol.rows` inside a single
- * closed native `details` in the panel's footer, whose summary names that
- * slice's own count. The panel's own heading names the feed, so no lead markup
+ * one ordered list and every older one in a second ordered list inside a
+ * single closed native `details` in the panel's footer, whose summary names
+ * that slice's own count and turns its glyph when opened. The panel's own heading names the feed, so no lead markup
  * is supplied by the caller.
  */
 function renderActivityFeed(section: DashboardSection, context: RenderContext): string {
@@ -909,43 +909,43 @@ function renderActivityFeed(section: DashboardSection, context: RenderContext): 
   const disclosure =
     earlier.length === 0
       ? ""
-      : `<details class="activity-earlier"><summary>${earlier.length} earlier ${earlier.length === 1 ? "event" : "events"}</summary><ul class="rows">${rowsOf(earlier)}</ul></details>`;
+      : `<details class="activity-earlier"><summary>${earlier.length} earlier ${earlier.length === 1 ? "event" : "events"}${icon("down")}</summary><ol class="rows">${rowsOf(earlier)}</ol></details>`;
   return [
     `<section class="panel panel-feed" id="${GROUP_IDS.recent_activity}">`,
     `<div class="panelhead">${icon("activity")}<h2>${escapeHtml(section.title)}</h2></div>`,
-    `<ul class="rows activity-list">${rowsOf(fresh)}</ul>`,
+    `<ol class="rows activity-list">${rowsOf(fresh)}</ol>`,
     disclosure,
     `</section>`,
   ].join("\n");
 }
 
 /**
- * The engagements panel: one compact row per selected engagement, in the
- * selector's own order. Each row carries the client's decorative initials
- * tile, the linked engagement title, the linked client name from that row and
- * the engagement's own stored status badge.
+ * The engagements panel: one compact tile per selected engagement, in the
+ * selector's own order. Each tile carries the client's decorative initials,
+ * the linked engagement title, the linked client name from that row and the
+ * engagement's own stored status badge.
  */
 function renderEngagementPanel(section: DashboardSection): string {
   const rows = section.rows.map((row) => {
     const initials = ownerInitials(row.clientName);
     const tile =
-      initials === "" ? "" : `<span class="client-tile avatar" aria-hidden="true">${escapeHtml(initials)}</span>`;
+      initials === "" ? "" : `<span class="client-tile" aria-hidden="true">${escapeHtml(initials)}</span>`;
     const client = link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName);
     return [
-      `<li class="row">`,
+      `<div class="mini-eng">`,
       tile,
       `<span class="eng-body">`,
-      `<span class="target">${titleLink(row.href, row.title)}</span>`,
-      `<span class="ancestry">client ${client}</span>`,
+      `<h3 class="target">${titleLink(row.href, row.title)}</h3>`,
+      `<p class="ancestry">${client}</p>`,
       `</span>`,
       statusBadge(row.badges[0] ?? ""),
-      `</li>`,
+      `</div>`,
     ].join("");
   });
   return [
     `<section class="panel panel-engagements" id="${GROUP_IDS.engagement}">`,
     `<div class="panelhead">${icon("items")}<h2>${escapeHtml(section.title)}</h2></div>`,
-    `<ul class="rows engagement-list">${rows.join("")}</ul>`,
+    `<div class="engagement-list">${rows.join("\n")}</div>`,
     `</section>`,
   ].join("\n");
 }

@@ -709,7 +709,7 @@ describe("dashboard rendering", () => {
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
       const section = sectionOf(document, "Engagements in progress");
       assert.match(section, new RegExp(`<a href="/engagements/${engagement.id}"[^>]*>Discovery &amp; design</a>`));
-      assert.match(section, new RegExp(`client <a href="/clients/${client.id}"[^>]*>Acme &lt;Ltd&gt;</a>`));
+      assert.match(section, new RegExp(`<a href="/clients/${client.id}">Acme &lt;Ltd&gt;</a>`));
       assert.match(section, /<span class="badge badge-info" data-tone="info">Planned<\/span>/);
       assert.ok(!section.includes("Completed one"));
     } finally {
@@ -1094,6 +1094,11 @@ describe("dashboard composition: one panel page", () => {
     return [...scope.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
   }
 
+  /** The compact engagement tiles of one scope, in document order. */
+  function tilesOf(scope: string): string[] {
+    return [...scope.matchAll(/<div class="mini-eng">([\s\S]*?)<\/div>/g)].map((match) => match[1]);
+  }
+
   /** The record ids a scope links, in order, for one family. */
   function linkedIds(scope: string, family: string): string[] {
     return [...scope.matchAll(new RegExp(`href="/${family}/([^"/]+)"`, "g"))].map((match) =>
@@ -1119,8 +1124,8 @@ describe("dashboard composition: one panel page", () => {
         (section) => section.kind === "engagement",
       )!.rows;
       assert.deepEqual(linkedIds(overview, "engagements"), selected.map((row) => row.id));
-      const rows = rowsOf(overview);
-      assert.equal(rows.length, selected.length, "one row per selected engagement");
+      const rows = tilesOf(overview);
+      assert.equal(rows.length, selected.length, "one tile per selected engagement");
       const statusOf: Readonly<Record<string, string>> = {
         [planned.id]: "Planned",
         [active.id]: "Active",
@@ -1130,7 +1135,7 @@ describe("dashboard composition: one panel page", () => {
         const id = selected[index].id;
         assert.ok(row.includes(`href="/engagements/${id}"`), `row ${index} links its engagement`);
         assert.ok(row.includes(`>${statusOf[id]}</span>`), `row ${index} reads its status`);
-        assert.match(row, /client <a href="\/clients\/[^"]+"/, `row ${index} links its client`);
+        assert.match(row, /<a href="\/clients\/[^"]+"/, `tile ${index} links its client`);
       }
       // A corresponding activity event still appears independently in the feed.
       assert.ok(sectionOf(document, "Recent activity").includes(`href="/engagements/${onHold.id}"`));

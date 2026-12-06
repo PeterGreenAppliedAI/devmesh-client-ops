@@ -188,6 +188,11 @@ function rowsOf(section: string): string[] {
   return [...section.matchAll(/<li class="row(?:\s[^"]*)?">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
 }
 
+/** The compact engagement tiles of one section, in document order. */
+function tilesOf(section: string): string[] {
+  return [...section.matchAll(/<div class="mini-eng">([\s\S]*?)<\/div>/g)].map((match) => match[1]);
+}
+
 /**
  * One board column, from its own `<section class="board-column">` to its close,
  * read inside `main` so a shell region can never satisfy the expectation.
@@ -479,7 +484,7 @@ describe("home: one compact creation area for the whole page", () => {
         [`/clients/${seeded.alphaId}/engagements/new`, `/clients/${seeded.betaId}/engagements/new`],
       );
       assert.ok(!home.body.includes('href="/engagements/new"'), "no GET write endpoint is offered");
-      assert.ok(rowsOf(sectionOf(home.body, "Engagements in progress")).length > 0, "the unfinished engagements are listed");
+      assert.ok(tilesOf(sectionOf(home.body, "Engagements in progress")).length > 0, "the unfinished engagements are listed");
 
       // An archived client leaves only the active one.
       await server.store.setArchived("client", seeded.betaId, true);
