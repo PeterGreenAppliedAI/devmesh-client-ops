@@ -339,7 +339,7 @@ export const UI_STYLE = [
   ".home-secondary>.panel{padding:var(--space-0);min-width:0}",
   ".home-secondary .panelhead{padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--divider);margin:var(--space-0)}",
   ".home-secondary .panelhead h2{margin:var(--space-0);font-size:var(--size-md);min-width:0;overflow-wrap:anywhere}",
-  ".home-secondary .panelhead h2 .ico{width:19px;height:19px;color:var(--muted)}",
+  ".home-secondary .panelhead>.ico{width:19px;height:19px;color:var(--muted)}",
   // The connected activity list: a small decorative kind tile in its own
   // track, one vertical connector between neighbours, and a body track that
   // holds the linked title, the ancestry line and the action-with-age line.
