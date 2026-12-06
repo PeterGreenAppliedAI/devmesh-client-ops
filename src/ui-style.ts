@@ -402,7 +402,7 @@ export const UI_STYLE = [
   // trailing Edit action. Every track shrinks, so a long unbroken client name
   // wraps inside the header instead of widening the page, and the header's
   // content wraps at narrow widths in reading order.
-  ".client-header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--space-3) var(--space-4);background:var(--featured);border:1px solid var(--featured-line);border-radius:var(--radius-panel);color:var(--on-nav);padding:var(--space-4);margin:var(--space-4) 0 0;min-width:0}",
+  ".client-header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--space-3) var(--space-4);--focus:var(--focus-rail);background:var(--featured);border:1px solid var(--featured-line);border-radius:var(--radius-panel);color:var(--on-nav);padding:var(--space-4);margin:var(--space-4) 0 0;min-width:0}",
   ".client-header .client-initials{display:flex;align-items:center;justify-content:center;width:2.75rem;height:2.75rem;border-radius:var(--radius-pill);background:var(--featured-icon);color:var(--on-nav);font-weight:var(--weight-bold);font-size:var(--size-sm);letter-spacing:var(--space-0);flex:0 0 auto}",
   ".client-header .client-head-text{min-width:0}",
   ".client-header .client-type{margin:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.13em;color:var(--navtext)}",

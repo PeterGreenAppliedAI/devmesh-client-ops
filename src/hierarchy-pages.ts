@@ -752,7 +752,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
       meetings,
       meetingHref,
     ),
-    `<section class="section client-management"><h2>${escapeHtml("Record management")}</h2>${managementSection.body}</section>`,
+    sectionPanel(managementSection, { className: "client-management" }),
   ].join("\n");
 
   return renderPage(client.name, body, {
