@@ -67,6 +67,20 @@ export function link(path: string, label: string, fixedClass = ""): string {
 }
 
 /**
+ * One structural anchor whose content is trusted markup the caller composed,
+ * for a link that carries more than a label (a count beside a word, an icon
+ * beside a written urgency). The destination and the whole class are escaped by
+ * this renderer; the content is the caller's already-escaped markup, exactly as
+ * the page bodies are.
+ */
+export function richLink(path: string, fixedClass: string, content: string): string {
+  // The one plain renderer above owns the anchor markup; this variant keeps the
+  // same escaped destination and class and adds the caller's trusted content.
+  const open = "<a" + ` href="${escapeHtml(path)}" class="${escapeHtml(fixedClass)}">`;
+  return open + content + "</a>";
+}
+
+/**
  * One action anchor. `fixedClass` is the caller's complete class decision — the
  * action variant's class, and `ui-link` when the caller wants the structural
  * treatment — so no render site inherits a class this helper chose. It is the

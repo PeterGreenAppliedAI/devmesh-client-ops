@@ -470,8 +470,9 @@ describe("dashboard rendering", () => {
     try {
       const page = renderDashboard(store.snapshot(), fixedClock("2026-11-22"));
       const document = page.html;
-      // Home is a shell page, so the shared layout supplies its h1.
-      assert.ok(document.includes('<h1>Home</h1>'), "the shell supplies the Home h1");
+      // Home is a shell page, so the shared layout supplies its one h1, which
+      // Home's introduction places under the page's own overview wording.
+      assert.ok(document.includes('<h1>Workspace overview</h1>'), "the shell supplies the one page heading");
       const titles = [
         "Overdue tasks",
         "Tasks due soon",
@@ -612,7 +613,7 @@ describe("dashboard rendering", () => {
     const store = await openStore(tempDir());
     try {
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
-      assert.ok(document.includes('<h1>Home</h1>'), "the shell supplies the Home h1");
+      assert.ok(document.includes('<h1>Workspace overview</h1>'), "the shell supplies the one page heading");
       assert.ok(
         document.includes('<time datetime="2026-11-22">Sun 22 Nov 2026</time>'),
         "the local reference day is a machine-readable time",
@@ -620,8 +621,26 @@ describe("dashboard rendering", () => {
       assert.ok(document.includes('href="/due" class="ui-link">0 overdue \u00b7 0 due this week</a>'));
       assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence");
       // No empty heading, panel or per-group Add action survives.
-      assert.equal(document.split("<h2>").length - 1, 0, "no group headings");
-      assert.ok(!document.includes('<div class="home-grid'), "no empty grid container is emitted");
+      // The one panel head is the agenda's own `Task agenda` and no attention
+      // group heading is drawn at all; the empty agenda keeps its starts and its
+      // one sentence, so the page is still actionable.
+      for (const title of [
+        "Overdue tasks",
+        "Tasks due soon",
+        "Open blockers",
+        "Open questions",
+        "Open commitments",
+        "Open waiting items",
+        "High-priority tasks",
+        "Waiting tasks",
+        "Open follow-ups",
+      ]) {
+        assert.equal(document.includes(`>${title}</h2>`), false, `${title} is suppressed`);
+      }
+      assert.ok(document.includes(">Task agenda</h2>"), "the agenda panel keeps its own head");
+      // The agenda panel, its starts and its one sentence are always drawn, so
+      // the grid is never an empty container.
+      assert.ok(document.includes('<div class="home-grid home-single">'), "the one panel takes the whole grid");
       assert.ok(!document.includes("Recent activity"));
       assert.ok(!document.includes("Engagements in progress"));
       assert.ok(!document.includes("Browse clients"));
@@ -637,11 +656,13 @@ describe("dashboard rendering", () => {
       for (const name of ["Client", "Task", "Work item", "Meeting"]) {
         assert.ok(document.includes(`>${name}</a>`), name);
       }
+      // The task start leads the introduction and the work-item start sits in
+      // the agenda footer, so the two are never duplicated in main.
       const starts = main.indexOf('href="/new/task"');
       const workStart = main.indexOf('href="/new/work-item"');
-      assert.ok(starts >= 0 && workStart > starts, "Add task and Add work item are adjacent");
-      const between = main.slice(starts, workStart);
-      assert.equal(between.split("href=").length - 1, 1, "no other start between them");
+      assert.ok(starts >= 0 && workStart > starts, "Add task precedes the agenda footer's Add work item");
+      assert.ok(starts < main.indexOf('<div class="stats">'), "Add task leads the introduction");
+      assert.ok(workStart > main.indexOf('<div class="home-actions">'), "Add work item sits in the footer");
     } finally {
       await store.close();
     }
@@ -1132,8 +1153,14 @@ describe("dashboard composition: one panel page", () => {
       assert.ok(!hasGroup(activityHome, "Engagements in progress"), "the empty overview is omitted");
       const sentenceAt = activityHome.indexOf("Nothing needs attention.");
       assert.ok(sentenceAt >= 0 && sentenceAt < activityHome.indexOf('<h2>Recent activity</h2>'), "the sentence precedes the panel");
-      assert.ok(!activityHome.includes('<div class="home-panel home-work">'), "no empty work panel");
-      assert.ok(activityHome.includes('<div class="home-grid home-single">'), "a sole populated panel is marked single");
+      // The work panel is never empty: the agenda keeps its head, the one sentence
+      // and the page's starts even when no attention row survives.
+      assert.ok(activityHome.includes('<p class="home-empty">Nothing needs attention.</p>'), "the sentence sits in the agenda panel");
+      assert.ok(!activityHome.includes('<section class="group'), "no attention group is drawn");
+      assert.ok(
+        !activityHome.includes('<div class="home-grid home-single">'),
+        "the agenda and the populated feed share the grid",
+      );
 
       // An engagements-only workspace: the feed is empty, so only the overview
       // is drawn, again after the one sentence.
@@ -1148,7 +1175,10 @@ describe("dashboard composition: one panel page", () => {
         engagementHome.indexOf("Nothing needs attention.") < engagementHome.indexOf('<h2>Engagements in progress</h2>'),
         "the sentence precedes the overview",
       );
-      assert.ok(engagementHome.includes('<div class="home-grid home-single">'), "the sole panel gets the lot");
+      assert.ok(
+        !engagementHome.includes('<div class="home-grid home-single">'),
+        "the agenda and the engagement overview share the grid",
+      );
     });
   });
 });

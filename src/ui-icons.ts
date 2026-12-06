@@ -26,7 +26,9 @@ export type IconName =
   | "down"
   | "menu"
   | "right"
-  | "grid";
+  | "grid"
+  | "alert"
+  | "pause";
 
 /** The fixed geometry table: one trusted path set per icon name. */
 const GEOMETRY: Readonly<Record<IconName, string>> = {
@@ -45,6 +47,8 @@ const GEOMETRY: Readonly<Record<IconName, string>> = {
   menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
   right: '<path d="m9 6 6 6-6 6"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  alert: '<path d="M10.3 4.8a2 2 0 0 1 3.4 0L21 17.3a2 2 0 0 1-1.7 3H4.7a2 2 0 0 1-1.7-3Z"/><path d="M12 9v4m0 3h.01"/>',
+  pause: '<circle cx="12" cy="12" r="9"/><path d="M9.5 8.5v7m5-7v7"/>',
 };
 
 /**

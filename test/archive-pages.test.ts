@@ -1234,7 +1234,7 @@ describe("overviews and rollups agree with the lists", () => {
       // cannot pass on an error page.
       const home = (reply: Reply): string => {
         assert.equal(reply.status, 200);
-        assert.ok(reply.body.includes("<h1>Home</h1>"), "the response is the Home page");
+        assert.ok(reply.body.includes("<h1>Workspace overview</h1>"), "the response is the Home page");
         return dashboardRows(reply.body);
       };
 

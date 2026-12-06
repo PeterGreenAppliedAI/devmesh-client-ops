@@ -94,6 +94,16 @@ export interface LayoutContext {
   readonly activeClientId?: string;
   readonly ancestry: readonly LayoutAncestryLink[];
   readonly section?: LayoutSection;
+  /**
+   * An optional presentation hook for the one page heading. The shell builds
+   * the complete, already escaped `h1` from the title and hands it to this
+   * trusted renderer, which places it once inside whatever introduction it
+   * composes; without a supplied renderer the shell emits that same `h1` at
+   * its own position, so every existing page is unchanged. The renderer never
+   * receives an unescaped title, so a stored value can still only arrive as
+   * text.
+   */
+  readonly renderHeading?: (h1Html: string) => string;
 }
 
 /** A record that can name an ancestor chain. */
@@ -663,6 +673,11 @@ export function renderLayoutDocument(
   title: string,
   body: string,
 ): string {
+  // The one page heading is built here, once, from the escaped title; a
+  // supplied renderer receives exactly this markup and includes it once.
+  const heading = `<h1>${escapeHtml(title)}</h1>`;
+  const pageHeading =
+    context.renderHeading === undefined ? heading : context.renderHeading(heading);
   return [
     "<!doctype html>",
     '<html lang="en">',
@@ -678,7 +693,7 @@ export function renderLayoutDocument(
     `<header class="masthead app-header">${brand("mobile-brand")}<details class="phone-menu"><summary>Menu</summary>${navigation(context)}</details>${locationHeader(context, title)}${newMenu()}</header>`,
     `<aside class="sidebar">${brand("")}${navigation(context)}</aside>`,
     '<div class="content">',
-    `<main id="main"><h1>${escapeHtml(title)}</h1>`,
+    `<main id="main">${pageHeading}`,
     body,
     "</main>",
     "</div>",
