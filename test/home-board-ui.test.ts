@@ -172,9 +172,15 @@ function linkedIds(section: string, family: string): string[] {
   );
 }
 
-/** The heading texts Home renders, in document order. */
+/**
+ * The agenda group heading texts Home renders, in document order. The panel's
+ * own `Task agenda` head and the secondary panel's feed and overview headings
+ * are not agenda groups, so they are read separately by their own tests.
+ */
 function headingsOf(document: string): string[] {
-  return [...document.matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => unescapeHtml(match[1]));
+  return [...document.matchAll(/<h2>([^<]+)<\/h2>/g)]
+    .map((match) => unescapeHtml(match[1]))
+    .filter((title) => title !== "Task agenda");
 }
 
 /** One board lane, from its counted heading to the close of its section. */
@@ -397,7 +403,7 @@ describe("home rows: the same task facts as one compact row", () => {
         // Status is the shared info badge with its human wording.
         assert.match(row, /<span class="badge badge-info" data-tone="info">In progress<\/span>/);
         // Priority is plain enum wording, never a badge.
-        assert.match(row, /In progress<\/span> High on_hold &amp; Co <time/);
+        assert.match(row, /In progress<\/span> High <span class="owner">/);
         assert.doesNotMatch(row, /badge[^>]*>High</);
         // The stored owner is literal text, its underscore and ampersand kept.
         assert.ok(row.includes(escapeHtml("on_hold & Co")), "the owner survives literally");
@@ -539,8 +545,8 @@ describe("home rows: the same task facts as one compact row", () => {
       assert.deepEqual(headingsOf(document), [
         "Overdue tasks",
         "Tasks due soon",
-        "Open waiting items",
         "High-priority tasks",
+        "Open waiting items",
         "Open follow-ups",
         "Recent activity",
         "Engagements in progress",
@@ -581,7 +587,7 @@ describe("home rows: the same task facts as one compact row", () => {
       assert.deepEqual(headingsOf(document), []);
       assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence");
       assert.ok(!document.includes("No recorded activity yet."));
-      assert.ok(document.includes('<h1>Home</h1>'));
+      assert.ok(document.includes('<h1>Workspace overview</h1>'));
       assert.ok(document.includes('<time datetime="2028-03-01">Wed 1 Mar 2028</time>'));
       assert.ok(document.includes('href="/due" class="ui-link">0 overdue \u00b7 0 due this week</a>'));
     } finally {
@@ -1178,6 +1184,160 @@ describe("home composition: one row per qualifying record in its first attention
       const archived = await send(server.origin, { path: "/" });
       assert.ok(!attentionOf(archived.body).includes(`href="/tasks/${escapeHtml(taskId)}"`), "the descendant disappears");
       assert.equal(archived.body.split("Nothing needs attention.").length - 1, 1, "one sentence remains");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Home: the three summary tiles and the agenda they name
+// ---------------------------------------------------------------------------
+
+/**
+ * The three summary tiles of a document, in document order: each tile's class,
+ * its count and its destination (or null when it is inert). Read from the
+ * `.stats` grid alone, so a count elsewhere on the page can never satisfy a
+ * tile's expectation.
+ */
+function tilesOf(document: string): {
+  readonly classes: string;
+  readonly count: number;
+  readonly href: string | null;
+  readonly text: string;
+}[] {
+  const at = document.indexOf('<div class="stats">');
+  assert.ok(at >= 0, "Home shows its three tiles");
+  const grid = document.slice(at, document.indexOf('<div class="home-grid'));
+  const starts = [...grid.matchAll(/<(a|span)\b[^>]*class="(stat [^"]*)"[^>]*>/g)];
+  return starts.map((match, index) => {
+    const open = match[0];
+    const end = index + 1 < starts.length ? starts[index + 1].index! : grid.length;
+    const content = grid.slice(match.index! + open.length, end);
+    const href = /\shref="([^"]*)"/.exec(open);
+    const count = /<strong>(\d+)<\/strong>/.exec(content);
+    assert.notEqual(count, null, "each tile carries its count");
+    return {
+      classes: unescapeHtml(match[2]),
+      href: href === null ? null : unescapeHtml(href[1]),
+      count: Number(count![1]),
+      text: content,
+    };
+  });
+}
+
+/** The fragment a tile names, resolved to the id its target carries. */
+function fragmentIdOf(href: string): string {
+  assert.match(href, /^#[^/]+$/, "a tile names a fragment, never another page");
+  return href.slice(1);
+}
+
+/**
+ * The markup of the element carrying one id, from its own tag to its close: a
+ * whole agenda group for a section id, or the one row for a row id.
+ */
+function targetOf(document: string, id: string): string {
+  const at = document.indexOf(`id="${escapeHtml(id)}"`);
+  assert.ok(at >= 0, `the document carries #${id}`);
+  const start = document.lastIndexOf("<", at);
+  const section = document.slice(start).startsWith("<section");
+  const end = document.indexOf(section ? "</section>" : "</li>", at);
+  return document.slice(start, end < 0 ? undefined : end);
+}
+
+describe("home tiles: three counts at the request-local day, each naming its work", () => {
+  it("counts Renew, Call and Review in order and lands each tile on its own group", async () => {
+    const server = await running({ now: clockAt("2026-12-05") });
+    try {
+      const client = await server.store.createClient({ name: "Northwind" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Q1 plan" });
+      const base = { clientId: client.id, engagementId: engagement.id };
+      const renew = await server.store.createTask({ ...base, title: "Renew", status: "open", priority: "normal", dueDate: "2026-12-02" });
+      const call = await server.store.createTask({ ...base, title: "Call", status: "open", priority: "high", dueDate: "2026-12-05" });
+      const review = await server.store.createTask({ ...base, title: "Review", status: "open", priority: "normal", dueDate: "2026-12-12" });
+      const reply = await server.store.createTask({ ...base, title: "Reply", status: "waiting", priority: "normal" });
+      const document = (await send(server.origin, { path: "/" })).body;
+
+      const tiles = tilesOf(document);
+      assert.equal(tiles.length, 3, "three tiles, no more");
+      assert.deepEqual(tiles.map((one) => one.classes.split(" ")[1]), [
+        "stat-overdue",
+        "stat-due",
+        "stat-waiting",
+      ], "Overdue, Due this week, Waiting");
+      assert.deepEqual(tiles.map((one) => one.count), [1, 2, 1], "each tile counts its whole selection");
+      assert.ok(tiles[0].text.includes("Renew"), "the overdue tile names its first task");
+      assert.match(tiles[1].text, /1 due today/, "the due tile names its due-today subtotal");
+      assert.ok(tiles[2].text.includes("Reply"), "the waiting tile names its first task");
+
+      // Each fragment resolves to the group that actually holds the work.
+      const overdueTarget = targetOf(document, fragmentIdOf(tiles[0].href!));
+      assert.ok(overdueTarget.includes(`href="/tasks/${renew.id}"`), "Overdue lands on Renew");
+      const dueTarget = targetOf(document, fragmentIdOf(tiles[1].href!));
+      const dueIds = [...dueTarget.matchAll(/href="\/tasks\/([^"]+)"/g)].map((m) => m[1]);
+      assert.deepEqual(dueIds, [call.id, review.id], "Due this week lands on Call then Review");
+      const waitingTarget = targetOf(document, fragmentIdOf(tiles[2].href!));
+      assert.ok(waitingTarget.includes(`href="/tasks/${reply.id}"`), "Waiting lands on Reply");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("counts a dated waiting task in both tiles and lists it once, with the waiting tile landing on that row", async () => {
+    const server = await running({ now: clockAt("2026-12-05") });
+    try {
+      const client = await server.store.createClient({ name: "Acme" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery" });
+      const base = { clientId: client.id, engagementId: engagement.id };
+      const waitingTask = await server.store.createTask({
+        ...base, title: "Chase", status: "waiting", dueDate: "2026-12-04",
+      });
+      const highTask = await server.store.createTask({ ...base, title: "Decide", status: "open", priority: "high" });
+      const blocker = await server.store.createItem({ ...base, kind: "blocker", title: "Access", state: "open" });
+      const document = (await send(server.origin, { path: "/" })).body;
+
+      const tiles = tilesOf(document);
+      assert.deepEqual(tiles.map((one) => one.count), [1, 0, 1], "the dated waiting task counts as overdue and as waiting");
+      const overdueTarget = targetOf(document, fragmentIdOf(tiles[0].href!));
+      assert.equal(overdueTarget.split(`href="/tasks/${waitingTask.id}"`).length - 1, 1, "one row under Overdue");
+      // The waiting group is empty, so the tile names the row it is shown in.
+      assert.equal(fragmentIdOf(tiles[2].href!), `home-row-${waitingTask.id}`, "the waiting tile names that row");
+      assert.ok(targetOf(document, fragmentIdOf(tiles[2].href!)).includes(`href="/tasks/${waitingTask.id}"`));
+      assert.equal(document.split(`href="/tasks/${waitingTask.id}"`).length - 1, 2, "once in the agenda and once in the journal");
+
+      // The undated high task and the blocker keep their own linked rows.
+      assert.ok(document.includes(`href="/tasks/${highTask.id}"`));
+      assert.ok(document.includes(`href="/items/${blocker.id}"`));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads three inert zeros and one sentence in an empty workspace, and keeps every start in main", async () => {
+    const server = await running({ now: clockAt("2026-12-05") });
+    try {
+      const document = (await send(server.origin, { path: "/" })).body;
+      const tiles = tilesOf(document);
+      assert.deepEqual(tiles.map((one) => one.count), [0, 0, 0], "three readable zeros");
+      assert.deepEqual(tiles.map((one) => one.href), [null, null, null], "a zero tile is inert");
+      for (const one of tiles) {
+        assert.ok(!/<a\b/.test(one.text), "no zero tile carries a fragment");
+        assert.ok(one.text.includes("stat-label"), "each zero tile is ordinary readable content");
+      }
+      assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence");
+      assert.ok(document.includes(">Task agenda</h2>"), "the agenda head stays");
+      assert.ok(document.includes('href="/kanban"'), "Open board stays available");
+      // The zero-count Due link opens the real Due view.
+      const main = document.slice(document.indexOf('<main id="main"'));
+      for (const href of ["/new/task", "/new/work-item", "/clients/new"]) {
+        assert.equal(main.split(`href="${href}"`).length - 1, 1, `${href} appears once in main`);
+      }
+      assert.ok(main.includes("Add a client before adding an engagement."), "the client prerequisite stays");
+      const due = await send(server.origin, { path: "/due" });
+      assert.equal(due.status, 200, "the zero-count Due link opens /due");
+      // Home's own heading is the introduction's, in the one h1 inside main.
+      assert.match(main, /<h1>Workspace overview<\/h1>/);
+      assert.equal(main.split("<h1>").length - 1, 1, "one page heading");
     } finally {
       await server.close();
     }

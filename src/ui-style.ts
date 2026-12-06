@@ -58,10 +58,10 @@
  */
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
-  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-hover:#2c3850;--on-nav:#ffffff;--focus-rail:#91a8ff;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
+  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-hover:#2c3850;--on-nav:#ffffff;--focus-rail:#91a8ff;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
   // The dark theme resets the native scheme and overrides the same colour
   // properties and the one shadow, once.
-  "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101521;--surface:#1b2131;--surface-muted:#283144;--text:#f1f2fa;--muted:#b0b9cc;--border:#8b94a8;--control-border:#8b94a8;--divider:#364056;--accent:#b1bcff;--on-accent:#101521;--focus:#ffd479;--link:#b1bcff;--visited:#dac2ff;--info-bg:#293857;--info-text:#b3c7ff;--info-line:#b3c7ff;--success-bg:#213d33;--success-text:#9ce1b9;--success-line:#9ce1b9;--warning-bg:#2e2410;--warning-text:#f4cb86;--warning-line:#f4cb86;--danger-bg:#452c38;--danger-text:#ffadba;--danger-line:#ffadba;--nav:#101626;--navtext:#c9d1e1;--navline:#323a50;--nav-hover:#1f2a40;--on-nav:#ffffff;--focus-rail:#91a8ff;--shadow-masthead:0 2px 5px rgba(0,0,0,.24)}}",
+  "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101521;--surface:#1b2131;--surface-muted:#283144;--text:#f1f2fa;--muted:#b0b9cc;--border:#8b94a8;--control-border:#8b94a8;--divider:#364056;--accent:#b1bcff;--on-accent:#101521;--focus:#ffd479;--link:#b1bcff;--visited:#dac2ff;--info-bg:#293857;--info-text:#b3c7ff;--info-line:#b3c7ff;--success-bg:#213d33;--success-text:#9ce1b9;--success-line:#9ce1b9;--warning-bg:#2e2410;--warning-text:#f4cb86;--warning-line:#f4cb86;--danger-bg:#452c38;--danger-text:#ffadba;--danger-line:#ffadba;--nav:#101626;--navtext:#c9d1e1;--navline:#323a50;--nav-hover:#1f2a40;--on-nav:#ffffff;--focus-rail:#91a8ff;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(0,0,0,.24)}}",
   "*{box-sizing:border-box}",
   "html{font-size:100%;background:var(--ground)}",
   // Headings, body text and controls take the one Inter-first stack through
@@ -246,6 +246,81 @@ export const UI_STYLE = [
   // focus ring to the periwinkle that clears 3:1 on navy, and keeps Archived at
   // its foot.
   "@media (min-width:901px){.layout{grid-template-areas:'sidebar masthead' 'sidebar content';grid-template-columns:14rem minmax(0,1fr);gap:var(--space-0) var(--space-0);padding:var(--space-0)}.masthead{padding:var(--space-3) var(--space-6)}.masthead .phone-menu{display:none}.masthead .brand.mobile-brand{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:flex;flex-direction:column;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}.sidebar .brand,.sidebar .brand:link,.sidebar .brand:visited,.sidebar .brand:hover{color:var(--on-nav)}.sidebar .brand small{color:var(--navtext)}.sidebar .nav-title{color:var(--navtext)}.sidebar .primary-nav ul,.sidebar .archived-nav ul{margin-top:var(--space-0)}.sidebar .primary-nav a:link:not([aria-current=page]),.sidebar .primary-nav a:visited:not([aria-current=page]),.sidebar .archived-nav a:link:not([aria-current=page]),.sidebar .archived-nav a:visited:not([aria-current=page]){color:var(--navtext)}.sidebar .primary-nav a:hover:not([aria-current=page]),.sidebar .archived-nav a:hover:not([aria-current=page]){background:var(--nav-hover);color:var(--on-nav)}.sidebar .primary-nav a[aria-current=page],.sidebar .archived-nav a[aria-current=page]{border-left:3px solid var(--focus-rail);padding-left:var(--space-2)}.sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover{color:var(--navtext)}.sidebar .client-shortcuts-menu{border-top:1px solid var(--navline);margin-top:var(--space-4);padding-top:var(--space-4)}.sidebar .client-shortcuts-menu>summary{background:var(--nav);color:var(--navtext);border:1px solid var(--nav);border-radius:var(--radius-control);padding:var(--space-2) var(--space-3);min-height:44px;font-weight:var(--weight-semibold)}.sidebar .client-shortcuts-menu>summary:hover{background:var(--nav-hover);color:var(--on-nav)}.sidebar .client-shortcuts a[aria-current=location]{color:var(--on-nav);background:var(--nav-hover);border-left:3px solid var(--focus-rail);padding-left:var(--space-2)}.sidebar .nav-foot{border-top:1px solid var(--navline);margin-top:auto;padding-top:var(--space-2)}.content{padding:var(--space-0) var(--space-8);min-width:0}}",
+  // Home's introduction, tiles and agenda. Every rule here is scoped to a
+  // Home-owned class, so no other surface inherits the overview's composition:
+  // the introduction is the heading with its request-local date beside one
+  // primary start, the tiles are a two-column grid whose featured overdue tile
+  // spans both tracks on a phone, and the agenda is a panel of divided groups.
+  ".home-intro{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:var(--space-3) var(--space-4);min-width:0;margin-bottom:var(--space-4)}",
+  ".home-intro-text{min-width:0;flex:1 1 20rem}",
+  ".home-intro h1{margin-bottom:var(--space-1)}",
+  ".home-day{margin:var(--space-0);color:var(--muted);font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
+  ".home-day .ico{margin-right:var(--space-1);color:var(--muted)}",
+  ".home-start{margin:var(--space-0);min-width:0;flex:0 1 auto}",
+  ".home-start>.action-secondary{margin-top:var(--space-0)}",
+  // The tiles: two shrinkable tracks, the featured overdue tile across both on
+  // a phone. Every tile keeps the same white surface; the featured one is the
+  // reference's wider navy tile with its contour lines behind the content.
+  ".stats{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-3);min-width:0;margin-bottom:var(--space-4)}",
+  ".stats>*{min-width:0;overflow-wrap:anywhere}",
+  ".stat{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);padding:var(--space-4);border:1px solid var(--divider);border-radius:var(--radius-panel);background:var(--surface);color:var(--text);text-decoration:none;min-width:0;position:relative;overflow:clip}",
+  ".stat:link,.stat:visited,.stat:hover{color:var(--text)}",
+  // An actionable tile is a control, so its edge is the shared control border in
+  // both themes rather than the softer divider the inert zero tile keeps.
+  ".stat:hover,.stat:focus-visible{border-color:var(--accent)}",
+  "a.stat{border:1px solid var(--control-border)}",
+  ".stat-label{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted);min-width:0;overflow-wrap:anywhere;position:relative;z-index:1}",
+  ".stat-label .ico{width:24px;height:24px;padding:var(--space-1);border-radius:var(--radius-control);color:var(--accent);background:var(--info-bg);box-sizing:content-box}",
+  ".stat strong{font-size:var(--size-xl);font-weight:var(--weight-bold);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);font-variant-numeric:tabular-nums;position:relative;z-index:1}",
+  ".stat .hint{font-size:var(--size-sm);color:var(--muted);min-width:0;overflow-wrap:anywhere;position:relative;z-index:1}",
+  ".stat .hint time{white-space:normal}",
+  ".stat .stat-range{display:block;min-width:0}",
+  // The featured overdue tile is the reference's wide navy one: white content
+  // over its contour lines, and a written urgency label rather than a colour.
+  ".stat-overdue{grid-column:1/-1;border-color:var(--featured);background:var(--featured);color:var(--on-nav)}",
+  ".stat-overdue:link,.stat-overdue:visited,.stat-overdue:hover{color:var(--on-nav)}",
+  ".stat-overdue .stat-label,.stat-overdue .stat-label .ico,.stat-overdue .hint{color:var(--on-nav)}",
+  ".stat-overdue .stat-label .ico{background:var(--featured-icon)}",
+  ".stat-overdue .stat-label::after{content:'Needs attention now';font-weight:var(--weight-semibold);font-size:var(--size-xs);border:1px solid var(--on-nav);border-radius:var(--radius-pill);padding:var(--space-0) var(--space-2);margin-top:var(--space-1);flex:1 0 100%;width:max-content;max-width:100%;box-sizing:border-box;text-align:center}",
+  // An empty featured tile is not an alarm: it falls back to the same quiet
+  // surface as its companions and says nothing beyond its own hint, so no
+  // bordered pill and no second "All clear" line competes with `Nothing
+  // overdue`. Its decorative contour lines are hidden so they cannot cross the
+  // words.
+  ".stat-overdue.is-zero{border-color:var(--divider);background:var(--surface);color:var(--text)}",
+  ".stat-overdue.is-zero .stat-label,.stat-overdue.is-zero .stat-label .ico,.stat-overdue.is-zero .hint{color:var(--muted)}",
+  ".stat-overdue.is-zero .stat-label .ico{color:var(--accent);background:var(--info-bg)}",
+  ".stat-overdue.is-zero .contour{display:none}",
+  ".stat-overdue.is-zero .stat-label::after{content:'';display:none}",
+  ".stat-waiting .stat-label .ico{color:var(--warning-text);background:var(--warning-bg)}",
+  ".stat-due .stat-label .ico{color:var(--accent);background:var(--info-bg)}",
+  ".contour{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none;stroke:var(--featured-line);stroke-width:1}",
+  ".stat.is-zero{color:var(--text)}",
+  ".stat.is-zero strong{color:var(--muted)}",
+  ".stat-overdue.is-zero strong{color:var(--text)}",
+  // The agenda: one panel of divided groups, each with its own tinted heading
+  // rule, then the rows and the footer starts.
+  ".panel{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-4);min-width:0;overflow-wrap:anywhere}",
+  ".panelhead{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);min-width:0;margin-bottom:var(--space-2)}",
+  ".panelhead h2{margin:var(--space-0);display:flex;align-items:center;gap:var(--space-2);min-width:0;overflow-wrap:anywhere}",
+  // The board control sits at the far end of the panel header, so the heading and
+  // the control never read as one run of text.
+  ".panelhead .board-link{margin:var(--space-0) var(--space-0) var(--space-0) auto;min-width:0;font-size:var(--size-sm)}",
+  // The full-count Due link is a sibling of the panel header, directly after the
+  // groups, so this is the selector that actually matches the emitted markup.
+  ".agenda .due-summary{margin:var(--space-3) var(--space-0) var(--space-0);min-width:0;font-size:var(--size-sm);overflow-wrap:anywhere}",
+  ".agenda-group{border-top:1px solid var(--divider);padding-top:var(--space-2);min-width:0;scroll-margin-top:var(--space-4)}",
+  ".agenda-group>h2{margin:var(--space-2) var(--space-0) var(--space-1);font-size:var(--size-md);display:flex;align-items:center;gap:var(--space-2);min-width:0;overflow-wrap:anywhere}",
+  ".agenda-group>h2::before{content:'';width:var(--space-2);height:var(--space-2);border-radius:var(--radius-pill);background:var(--accent);flex:0 0 auto}",
+  "#overdue>h2::before{background:var(--danger-text)}",
+  "#waiting>h2::before,#waiting-items>h2::before{background:var(--warning-text)}",
+  ".agenda-group .range{margin:var(--space-0);font-size:var(--size-sm);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".group .rows{margin-top:var(--space-1)}",
+  ".group li.row{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);display:block;min-width:0}",
+  ".group .target{font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
+  ".group .ancestry{font-size:var(--size-sm);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".group .owner{display:inline-flex;align-items:center;gap:var(--space-2);min-width:0}",
+  ".avatar{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:var(--radius-pill);background:var(--info-bg);color:var(--info-text);font-size:var(--size-xs);font-weight:var(--weight-bold);flex:0 0 auto}",
   ".home-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}",
   ".home-grid>*{min-width:0}",
   ".home-panel{min-width:0;overflow-wrap:anywhere}",
@@ -256,9 +331,12 @@ export const UI_STYLE = [
   ".home-actions .add-engagement ul.rows{margin-top:var(--space-2);min-width:0}",
   ".home-panel .group{min-width:0}",
   ".home-empty{font-weight:var(--weight-semibold)}",
+  ".group li.row:last-child{border-bottom:var(--space-0) solid var(--divider)}",
+  ".agenda .home-actions{margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid var(--divider)}",
   ".table-scroll:focus-visible{scroll-margin:var(--space-2)}",
   ".tasks-table .phone-label{display:none}",
   "@media (min-width:901px){.home-grid{grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:var(--space-6)}.home-grid.home-single{grid-template-columns:minmax(0,1fr)}}",
+  "@media (min-width:561px){.stat-overdue{grid-column:1/-1}.stats{grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr)}}",
   "@media (min-width:901px){.detail-grid{grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:var(--space-6)}.detail-grid.detail-single{grid-template-columns:minmax(0,1fr)}}",
   ".hierarchy-detail .engagement-content{min-width:0;overflow-wrap:anywhere}",
   ".hierarchy-detail .engagement-content>:first-child{margin-top:var(--space-0)}",

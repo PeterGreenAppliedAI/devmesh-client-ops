@@ -23,9 +23,10 @@ import { activityAge } from "./activity-age.ts";
 import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
 import { selectRecentActivity, type ActivityEvent, type ActivityTargetKind } from "./activity.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { escapeHtml, renderPage, secondaryAction, secondaryLink, type Page } from "./html.ts";
+import { escapeHtml, renderPage, richLink, secondaryAction, secondaryLink, uiLink, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import type { Client, Snapshot, Task, WorkItem } from "./store.ts";
+import { icon, type IconName } from "./ui-icons.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { link, titleLink } from "./work-pages.ts";
 
@@ -629,27 +630,17 @@ interface RenderContext {
 const ADD_CLIENT_PREREQUISITE = "Add a client before adding an engagement.";
 
 /**
- * Home's one compact creation area: each workspace creation destination is
- * offered exactly once for the whole page, never repeated under a heading. Add
- * task and Add work item sit together as the two work starts and share one
- * `nav`; the engagement starts are behind one closed native `Add engagement`
- * disclosure built from the active clients in stored order, each link the
- * client-scoped new-engagement GET with the id encoded and the label escaped.
- * With no active client the area offers Add client instead, beside the existing
- * prerequisite sentence.
+ * The active clients' engagement starts: one closed native `Add engagement`
+ * disclosure, each link the client-scoped new-engagement GET with the id
+ * encoded and the label escaped, in the stored order of the active clients.
+ * With no active client it offers Add client beside the existing prerequisite
+ * sentence instead of a disclosure with nothing in it.
  */
-function homeActions(context: RenderContext): string {
-  const starts = [
-    secondaryAction(createStartHref("task"), "Add task", true),
-    secondaryAction(createStartHref("work-item"), "Add work item", true),
-  ].join("\n");
+function engagementActions(context: RenderContext): string {
   if (context.activeClients.length === 0) {
     return [
-      `<div class="home-actions">`,
-      starts,
       secondaryAction("/clients/new", "Add client", true),
       `<p>${escapeHtml(ADD_CLIENT_PREREQUISITE)}</p>`,
-      `</div>`,
     ].join("\n");
   }
   const links = context.activeClients
@@ -661,12 +652,35 @@ function homeActions(context: RenderContext): string {
       )}</li>`,
     )
     .join("");
+  return `<details class="add-engagement"><summary>Add engagement</summary><ul class="rows">${links}</ul></details>`;
+}
+
+/**
+ * The agenda footer: Add work item, then the client-scoped engagement starts,
+ * or the client prerequisite when no client is active. Every destination is
+ * offered once for the page, and the footer survives an empty agenda, so the
+ * starts never depend on there being work to show.
+ */
+function homeActions(context: RenderContext): string {
   return [
     `<div class="home-actions">`,
-    starts,
-    `<details class="add-engagement"><summary>Add engagement</summary><ul class="rows">${links}</ul></details>`,
+    secondaryAction(createStartHref("work-item"), "Add work item", true),
+    engagementActions(context),
     `</div>`,
   ].join("\n");
+}
+
+/**
+ * A stored calendar day as a short, semantic `time` element: day and month, with
+ * the year only when it differs from the reference day's, so a tile's hint stays
+ * one short written line.
+ */
+function shortDay(day: string, today: string): string {
+  const readable = readableDate(day);
+  const parts = readable.split(" ");
+  const sameYear = day.slice(0, 4) === today.slice(0, 4);
+  const text = sameYear ? `${parts[1]} ${parts[2]}` : `${parts[1]} ${parts[2]} ${parts[3]}`;
+  return `<time datetime="${escapeHtml(day)}">${escapeHtml(text)}</time>`;
 }
 
 /** A stored calendar day as a semantic `time` element, both parts escaped. */
@@ -677,15 +691,10 @@ function dayTime(day: string): string {
 /**
  * A section's two range endpoints as separate semantic dates, derived from the
  * request-local day and the stored due dates the section's selection holds,
- * never from the selector's display string. A null range has no endpoints, and
- * neither does an overdue section whose first selected task carries no stored
- * due date to start from.
+ * never from the selector's display string.
  */
 function rangeMarkup(section: DashboardSection, context: RenderContext): string {
   if (section.range === null) return "";
-  // The overdue range starts at the earliest selected overdue task's own stored
-  // due date, through yesterday. Without that stored date there is no start to
-  // show, so the range is omitted rather than invented.
   let from = context.today;
   let to = addCalendarDays(context.today, DUE_SOON_DAYS);
   if (section.kind === "overdue") {
@@ -725,18 +734,56 @@ export function taskDate(task: Task, today: string): string {
 }
 
 /**
+ * The initials a stored owner name earns: the first letter of its first two
+ * words, uppercased, and nothing invented for an empty name. The full name is
+ * always shown as escaped text beside them, so the initials are decoration only.
+ */
+function ownerInitials(name: string): string {
+  const words = name.trim().split(/\s+/).filter((word) => word !== "");
+  return words
+    .slice(0, 2)
+    .map((word) => [...word][0] ?? "")
+    .join("")
+    .toUpperCase();
+}
+
+/**
+ * One task's owner facts: the initials in a decorative tile and the whole stored
+ * name as escaped text. A task with no stored owner renders nothing here.
+ */
+function ownerMarkup(task: Task): string {
+  if (task.owner === "") return "";
+  const initials = ownerInitials(task.owner);
+  const tile =
+    initials === ""
+      ? ""
+      : `<span class="avatar" aria-hidden="true">${escapeHtml(initials)}</span>`;
+  return ` <span class="owner">${tile}${escapeHtml(task.owner)}</span>`;
+}
+
+/**
+ * The stable DOM id of one displayed attention row, derived from the stored
+ * record id, so two records that share a title still have distinct rows and a
+ * tile can name exactly the row it means. The same escaped value is used in the
+ * `id` attribute and in the fragment href, so the two always agree.
+ */
+function rowDomId(row: DashboardRow): string {
+  return escapeHtml(`home-row-${row.id}`);
+}
+
+/**
  * One task row: its record link, its status badge, its plain priority wording,
- * its stored owner literally, its semantic date and attention badge, and its
- * actual client, engagement and optional project links.
+ * its owner initials beside the escaped full owner name, its semantic date and
+ * attention badge, its actual client, engagement and optional project links,
+ * and its own distinct row id.
  */
 function renderTaskRow(row: DashboardRow, task: Task, context: RenderContext): string {
-  const owner = task.owner === "" ? "" : ` ${escapeHtml(task.owner)}`;
   return [
     `<li class="row">`,
-    `<span class="target">${titleLink(row.href, row.title)}</span>`,
+    `<span class="target" id="${rowDomId(row)}">${titleLink(row.href, row.title)}</span>`,
     ` ${statusBadge(task.status)}`,
     ` ${escapeHtml(enumLabel(task.priority))}`,
-    owner,
+    ownerMarkup(task),
     ` ${taskDate(task, context.today)}`,
     ` ${ancestry(row)}`,
     `</li>`,
@@ -747,7 +794,7 @@ function renderTaskRow(row: DashboardRow, task: Task, context: RenderContext): s
 function renderItemRow(row: DashboardRow, item: WorkItem): string {
   return [
     `<li class="row">`,
-    `<span class="target">${titleLink(row.href, row.title)}</span>`,
+    `<span class="target" id="${rowDomId(row)}">${titleLink(row.href, row.title)}</span>`,
     ` ${escapeHtml(enumLabel(item.kind))}`,
     ` ${statusBadge(item.state)}`,
     ` ${ancestry(row)}`,
@@ -773,11 +820,8 @@ function renderEngagementRow(
 /**
  * One recent-activity row: one inline group holding the past-tense action and
  * the current target's record link, and one small metadata group holding the
- * stored instant as a machine-readable `time` element whose visible text is
- * the relative age against the request clock, and the target's ancestry links.
- * A client target has no ancestry beyond itself; an engagement target names
- * only its client; every other target names its resolved client and
- * engagement.
+ * stored instant as a machine-readable `time` element whose visible text is the
+ * relative age against the request clock, and the target's ancestry links.
  */
 function renderActivityRow(row: DashboardRow, event: ActivityEvent, context: RenderContext): string {
   const target = titleLink(row.href, row.title);
@@ -835,11 +879,8 @@ const ACTIVITY_LEAD_ROWS = 5;
 
 /**
  * The recent-activity feed: the newest `ACTIVITY_LEAD_ROWS` selected events in
- * one `ul.rows` and every older one in a second `ul.rows` inside a single
- * closed native `details`, whose summary names that slice's own count in
- * singular or plural words. Both lists render through the one row renderer
- * with the same request clock, so no event can move between portions and no
- * row can be rendered twice.
+ * one `ul.rows` and every older one in a second `ul.rows` inside a single closed
+ * native `details`, whose summary names that slice's own count.
  */
 function renderActivityFeed(
   section: DashboardSection,
@@ -858,46 +899,234 @@ function renderActivityFeed(
 }
 
 /**
- * One attention group: its heading, its two range endpoints and its surviving
- * compact rows. A group is rendered only when it holds at least one displayed
- * row, so no empty heading and no empty-state sentence is drawn.
+ * The agenda's display order: the date groups and the waiting tasks first, so
+ * the tiles' own destinations are the agenda's leading content, then the
+ * remaining high-priority tasks, then every item group in its established
+ * relative order.
+ */
+export const AGENDA_ORDER: readonly DashboardSectionKind[] = [
+  "overdue",
+  "due_soon",
+  "waiting_tasks",
+  "high_priority",
+  "blocker",
+  "question",
+  "commitment",
+  "waiting",
+  "follow_up",
+];
+
+/**
+ * The stable fragment id of each agenda group. The three a summary tile points
+ * at take the reference's own anchor names; the rest are named after their kind,
+ * so every populated group is addressable and no fragment names absent content.
+ */
+export const GROUP_IDS: Readonly<Record<DashboardSectionKind, string>> = Object.freeze({
+  overdue: "overdue",
+  due_soon: "due-soon",
+  blocker: "blockers",
+  question: "questions",
+  commitment: "commitments",
+  waiting: "waiting-items",
+  high_priority: "high-priority",
+  waiting_tasks: "waiting",
+  follow_up: "follow-ups",
+  recent_activity: "recent-activity",
+  engagement: "engagements",
+});
+
+/**
+ * One attention group: its stable fragment id, its heading, its two range
+ * endpoints and its surviving rows. A group is rendered only when it holds at
+ * least one displayed row, so no empty heading and no empty-state sentence is
+ * drawn.
  */
 function renderGroup(section: DashboardSection, rows: readonly DashboardRow[], context: RenderContext): string {
   const heading = `<h2>${escapeHtml(section.title)}</h2>`;
   const range = rangeMarkup(section, context);
   const rendered = rows.map((row) => renderRow(row, context)).join("");
-  return `<section class="group">${heading}${range}<ul class="rows">${rendered}</ul></section>`;
+  return `<section class="group agenda-group" id="${GROUP_IDS[section.kind]}">${heading}${range}<ul class="rows">${rendered}</ul></section>`;
+}
+
+/** The rows each group actually displays, plus the fragments the tiles need. */
+interface Agenda {
+  /** The agenda's rendered markup, empty when no attention row survives. */
+  readonly html: string;
+  /**
+   * The fragment the Waiting tile links to: the waiting group's own id when it
+   * holds a row, otherwise the first selected waiting task's displayed row, or
+   * null when no waiting task is selected at all.
+   */
+  readonly waitingFragment: string | null;
+  /**
+   * The Waiting tile's hint: the title of the first row the Waiting group
+   * actually displays, or, when that group is empty, the title of the task the
+   * tile's fragment targets. Null when no waiting task is selected at all.
+   */
+  readonly waitingHint: string | null;
 }
 
 /**
- * The attention area: every attention group in the selector's own order, each
- * task shown once in the first group it qualifies for. A request-local set of
- * displayed task ids keeps the first occurrence and drops later repeats, while
- * items keep their own rows untouched. Groups with no surviving row are
- * suppressed.
+ * The attention area: every agenda group in the display order, each task shown
+ * once in the first group it qualifies for. The displayed rows are prepared
+ * before any HTML is emitted, so a request-local set of displayed task ids keeps
+ * the first occurrence and drops later repeats, while each item group keeps its
+ * own rows untouched. Groups with no surviving row are suppressed.
  */
-function attentionGroups(sections: readonly DashboardSection[], context: RenderContext): string {
+function agenda(byKind: ReadonlyMap<DashboardSectionKind, DashboardSection>, context: RenderContext): Agenda {
   const shownTasks = new Set<string>();
-  const groups: string[] = [];
-  for (const section of sections) {
-    if (section.attention === false) continue;
+  const displayed = new Map<DashboardSectionKind, readonly DashboardRow[]>();
+  const parts: string[] = [];
+  for (const kind of AGENDA_ORDER) {
+    const section = byKind.get(kind);
+    if (section === undefined) continue;
     const rows = section.rows.filter((row) => {
       if (row.kind !== "task") return true;
       if (shownTasks.has(row.id)) return false;
       shownTasks.add(row.id);
       return true;
     });
-    if (rows.length === 0) continue;
-    groups.push(renderGroup(section, rows, context));
+    displayed.set(kind, rows);
+    if (rows.length > 0) parts.push(renderGroup(section, rows, context));
   }
-  return groups.join("\n");
+  const waiting = byKind.get("waiting_tasks");
+  const waitingShown = displayed.get("waiting_tasks") ?? [];
+  let waitingFragment: string | null = null;
+  let waitingHint: string | null = null;
+  if (waitingShown.length > 0) {
+    waitingFragment = `#${GROUP_IDS.waiting_tasks}`;
+    // The hint names the row the group leads with, not the raw selection.
+    waitingHint = escapeHtml(waitingShown[0].title);
+  } else if (waiting !== undefined && waiting.rows.length > 0) {
+    // Every selected waiting task already leads a date group: the tile names the
+    // row where the first one is actually displayed.
+    waitingFragment = `#${rowDomId(waiting.rows[0])}`;
+    waitingHint = escapeHtml(waiting.rows[0].title);
+  }
+  return { html: parts.join("\n"), waitingFragment, waitingHint };
+}
+
+/**
+ * One summary tile: a real fragment link when the count is nonzero and the
+ * content it names exists, and otherwise ordinary readable content with no
+ * destination, so a zero tile is readable and inert rather than a dead link.
+ * The label, the count, the icon and the written hint are all visible text.
+ */
+/** The reference's contour lines behind the featured tile, as trusted markup. */
+const CONTOURS = [
+  "M30 -20 C190 48, 5 100, 130 200",
+  "M45 -20 C202 48, 23 100, 145 200",
+  "M60 -20 C214 48, 41 100, 160 200",
+  "M75 -20 C226 48, 59 100, 175 200",
+  "M90 -20 C238 48, 77 100, 190 200",
+  "M105 -20 C250 48, 95 100, 205 200",
+  "M120 -20 C262 48, 113 100, 220 200",
+  "M135 -20 C274 48, 131 100, 235 200",
+  "M150 -20 C286 48, 149 100, 250 200",
+  "M165 -20 C298 48, 167 100, 265 200",
+]
+  .map((path) => `<path d="${path}"/>`)
+  .join("");
+const CONTOUR_SVG = `<svg class="contour" viewBox="0 0 240 180" preserveAspectRatio="none" aria-hidden="true" focusable="false">${CONTOURS}</svg>`;
+
+/**
+ * One summary tile: a real fragment link when the count is nonzero and the
+ * content it names exists, and otherwise ordinary readable content with no
+ * destination, so a zero tile is readable and inert rather than a dead link. The
+ * label, the count, the icon and the written hint are all visible text; the
+ * featured tile also carries the reference's contour lines, which are decorative
+ * and hidden from assistive technology.
+ */
+function tile(
+  className: string,
+  fragment: string | null,
+  label: string,
+  iconName: IconName,
+  count: number,
+  hint: string,
+): string {
+  const contours = className.includes("stat-overdue") ? CONTOUR_SVG : "";
+  const body = [
+    contours,
+    `<span class="stat-label">${icon(iconName)}${escapeHtml(label)}</span>`,
+    `<strong>${count}</strong>`,
+    `<span class="hint">${hint}</span>`,
+  ].join("");
+  if (fragment === null || count === 0) {
+    return `<span class="stat ${className} is-zero">${body}</span>`;
+  }
+  return richLink(fragment, `stat ${className} ui-link`, body);
+}
+
+/**
+ * The three tiles, in Overdue, Due this week, Waiting order, all derived from
+ * the one selected dashboard. Each tile counts its whole selection, never the
+ * deduplicated agenda, so a task displayed once still counts in both tiles it
+ * qualifies for; the Due tile's today subtotal counts the selected rows whose
+ * stored due date is the request-local day.
+ */
+function tiles(
+  agendaResult: Agenda,
+  byKind: ReadonlyMap<DashboardSectionKind, DashboardSection>,
+  context: RenderContext,
+): string {
+  const rowsOf = (kind: DashboardSectionKind): readonly DashboardRow[] => byKind.get(kind)?.rows ?? [];
+  const overdue = rowsOf("overdue");
+  const dueSoon = rowsOf("due_soon");
+  const waiting = rowsOf("waiting_tasks");
+  const dueToday = dueSoon.filter((row) => row.detail === context.today).length;
+  const lastDay = addCalendarDays(context.today, DUE_SOON_DAYS);
+  const overdueHint = overdue.length === 0 ? "Nothing overdue" : escapeHtml(overdue[0].title);
+  const dueHint = `${dueToday} due today <span class="stat-range">${shortDay(context.today, context.today)} to ${shortDay(
+    lastDay,
+    context.today,
+  )}</span>`;
+  const waitingHint = agendaResult.waitingHint ?? "Nothing waiting";
+  return [
+    `<div class="stats">`,
+    tile(
+      "stat-overdue",
+      overdue.length === 0 ? null : `#${GROUP_IDS.overdue}`,
+      "Overdue task",
+      "alert",
+      overdue.length,
+      overdueHint,
+    ),
+    tile(
+      "stat-due",
+      dueSoon.length === 0 ? null : `#${GROUP_IDS.due_soon}`,
+      "Due this week",
+      "calendar",
+      dueSoon.length,
+      dueHint,
+    ),
+    tile("stat-waiting", agendaResult.waitingFragment, "Waiting task", "pause", waiting.length, waitingHint),
+    `</div>`,
+  ].join("\n");
+}
+
+/**
+ * Home's introduction: the supplied `Workspace overview` heading, the
+ * request-local date as one semantic `time`, and the page's one Add task start.
+ * The heading arrives already escaped from the shell, which owns the title; this
+ * renderer only places it.
+ */
+function introduction(h1Html: string, today: string): string {
+  return [
+    `<div class="home-intro">`,
+    `<div class="home-intro-text">`,
+    h1Html,
+    `<p class="home-day">${icon("calendar")}${dayTime(today)}</p>`,
+    `</div>`,
+    `<p class="home-start">${secondaryLink(createStartHref("task"), "Add task", true)}</p>`,
+    `</div>`,
+  ].join("\n");
 }
 
 /**
  * Home's secondary panel: the recent-activity feed first, then the engagement
  * overview rows in the selector's own order. Neither list is an attention set,
- * so an empty one is omitted rather than explained. A panel with neither list
- * populated is omitted altogether.
+ * so an empty one is omitted rather than explained.
  */
 function secondaryPanel(sections: readonly DashboardSection[], context: RenderContext): string {
   const activity = sections.find((section) => section.kind === "recent_activity");
@@ -914,10 +1143,14 @@ function secondaryPanel(sections: readonly DashboardSection[], context: RenderCo
 
 /**
  * Render the dashboard as a page. The snapshot is read once; the reference day
- * is the given clock's local calendar day. The typed record lookups are built
- * from that same snapshot, so a row is rendered from its record's own fields.
- * The page is built through `renderPage` with the shell's own Home context so
- * the shared header supplies the `Home` h1, and every stored value is escaped.
+ * is the given clock's local calendar day, and every part of the page — the
+ * introduction's date, the tiles' counts and fragments, the agenda's groups and
+ * rows — is derived from that one selection and that one request clock.
+ *
+ * The shell keeps ownership of the title: it builds the escaped `h1` and hands
+ * it to Home's introduction through the layout context's heading hook, so the
+ * page shows `Workspace overview` while the document title, the Location
+ * landmark and the navigation label stay `Home`.
  */
 export function renderDashboard(
   snapshot: Snapshot,
@@ -931,39 +1164,44 @@ export function renderDashboard(
     engagements: byId(snapshot.engagements),
     events: new Map((snapshot.activity ?? []).map((event) => [String(event.id), event])),
     now,
-    // The engagement actions follow the shared navigation's own eligibility: the
-    // active clients, in stored order, filtered by the effective archive test.
     activeClients: snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client)),
   };
-  // The Due counts come from the whole selection, never from the rows Home
-  // actually displays, so a task shown once in its first group still counts in
-  // both sections it qualifies for.
-  const countOf = (kind: DashboardSectionKind): number =>
-    dashboard.sections.find((section) => section.kind === kind)?.rows.length ?? 0;
-  const summary =
-    `<p class="due-summary">${dayTime(dashboard.today)} \u00b7 ${titleLink(
-      "/due",
-      `${countOf("overdue")} overdue \u00b7 ${countOf("due_soon")} due this week`,
-    )}</p>`;
-  const attention = attentionGroups(dashboard.sections, context);
+  // The section index is built once here and read by the agenda, the tiles and
+  // the Due summary, so no part of the page re-scans the selection.
+  const byKind = new Map<DashboardSectionKind, DashboardSection>(
+    dashboard.sections.map((section) => [section.kind, section]),
+  );
+  const countOf = (kind: DashboardSectionKind): number => byKind.get(kind)?.rows.length ?? 0;
+  // The full-count Due link names the whole unfiltered selection, so it stays
+  // meaningful even when all three tiles are inert.
+  const summary = `<p class="due-summary">${dayTime(dashboard.today)} \u00b7 ${titleLink(
+    "/due",
+    `${countOf("overdue")} overdue \u00b7 ${countOf("due_soon")} due this week`,
+  )}</p>`;
+  const agendaResult = agenda(byKind, context);
   const secondary = secondaryPanel(dashboard.sections, context);
-  const panels = [
-    attention === "" ? "" : `<div class="home-panel home-work">${attention}</div>`,
-    secondary === "" ? "" : `<div class="home-panel home-secondary">${secondary}</div>`,
-  ].filter((panel) => panel !== "");
-  // A grid with no panel is omitted rather than emitted empty: the page then
-  // reads as one sentence and its creations, with no unreachable container.
-  const grid =
-    panels.length === 0
-      ? ""
-      : `<div class="home-grid${panels.length === 1 ? " home-single" : ""}">${panels.join("\n")}</div>`;
-  const body = [
+  const agendaPanel = [
+    `<section class="panel agenda">`,
+    `<div class="panelhead"><h2>${icon("tasks")}Task agenda</h2><p class="board-link">${uiLink("/kanban", "Open board")}</p></div>`,
+    agendaResult.html,
+    agendaResult.html === "" ? `<p class="home-empty">${escapeHtml(NOTHING_NEEDS_ATTENTION)}</p>` : "",
     summary,
-    attention === "" ? `<p class="home-empty">${escapeHtml(NOTHING_NEEDS_ATTENTION)}</p>` : "",
-    grid,
     homeActions(context),
+    `</section>`,
   ]
     .filter((part) => part !== "")
     .join("\n");
-  return renderPage("Home", body, layoutContextFor("/", snapshot));
+  const workPanel = `<div class="home-panel home-work">${agendaPanel}</div>`;
+  const grid = `<div class="home-grid${secondary === "" ? " home-single" : ""}">${workPanel}${
+    secondary === "" ? "" : `<div class="home-panel home-secondary">${secondary}</div>`
+  }</div>`;
+  const body = [
+    tiles(agendaResult, byKind, context),
+    grid,
+  ].join("\n");
+  const layout = layoutContextFor("/", snapshot);
+  return renderPage("Workspace overview", body, {
+    ...layout,
+    renderHeading: (h1Html: string) => introduction(h1Html, dashboard.today),
+  });
 }

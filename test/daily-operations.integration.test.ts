@@ -776,10 +776,13 @@ describe("F2 daily operations integration", () => {
       // Every drawn group follows the selector's own order, and a group is
       // drawn only when it holds a displayed row, so no empty heading and no
       // empty-state sentence survives.
+      // The agenda's own display order: the date groups and the waiting tasks,
+      // then the remaining high-priority tasks, then the item groups in their
+      // established relative order, then the secondary panel.
       const selectorOrder = [
-        "Overdue tasks", "Tasks due soon", "Open blockers", "Open questions",
-        "Open commitments", "Open waiting items", "High-priority tasks",
-        "Waiting tasks", "Open follow-ups", "Recent activity", "Engagements in progress",
+        "Overdue tasks", "Tasks due soon", "Waiting tasks", "High-priority tasks",
+        "Open blockers", "Open questions", "Open commitments", "Open waiting items",
+        "Open follow-ups", "Recent activity", "Engagements in progress",
       ];
       const drawn = [...home.body.matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => unescapeHtml(match[1]));
       assert.ok(drawn.length > 0, "the populated groups are drawn");

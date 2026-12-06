@@ -898,15 +898,17 @@ describe("workspace integration: linked overview and restart", () => {
       // activity feed and the engagement overview, in the selector's order.
       // The date-dependent groups follow the server's real calendar day, so the
       // drawn set is checked for order against the selector rather than fixed.
+      // Home's agenda display order: the date groups and the waiting tasks,
+      // then the remaining high-priority tasks, then the item groups.
       const selectorOrder = [
         "Overdue tasks",
         "Tasks due soon",
+        "Waiting tasks",
+        "High-priority tasks",
         "Open blockers",
         "Open questions",
         "Open commitments",
         "Open waiting items",
-        "High-priority tasks",
-        "Waiting tasks",
         "Open follow-ups",
         "Recent activity",
         "Engagements in progress",

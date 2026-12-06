@@ -364,11 +364,24 @@ const ITEM_SECTIONS = [
   "Open follow-ups",
 ];
 
-/** The one Home creation area inside `main`, from its own wrapper to its close. */
+/** Home's introduction inside `main`, from its own wrapper to its close. */
+function introOfHome(document: string): string {
+  const main = mainOf(document);
+  const at = main.indexOf('<div class="home-intro">');
+  assert.ok(at >= 0, "Home carries its introduction");
+  const end = main.indexOf("</div>\n</div>", at);
+  return main.slice(at, end < 0 ? main.indexOf('<div class="stats">') : end);
+}
+
+/**
+ * The agenda footer inside `main`, from its own wrapper to its close: the work
+ * item start and the client-scoped engagement starts, or the client
+ * prerequisite when no client is active.
+ */
 function actionsOfHome(document: string): string {
   const main = mainOf(document);
   const at = main.indexOf('<div class="home-actions">');
-  assert.ok(at >= 0, "Home carries its one compact creation area");
+  assert.ok(at >= 0, "Home carries its agenda creation footer");
   const end = main.indexOf("</div>", at);
   return main.slice(at, end < 0 ? undefined : end);
 }
@@ -378,12 +391,17 @@ describe("home: one compact creation area for the whole page", () => {
     const server = await running({ now: fixedClock() });
     try {
       // An empty workspace first: no per-group Add action and no empty heading
-      // remains, and each creation destination is offered once for the page.
+      // remains, and each creation destination is offered once for the page —
+      // the task start leads the introduction, the work-item start the footer.
       const empty = await get(server.origin, "/");
       assert.equal(empty.status, 200);
+      const emptyIntro = introOfHome(empty.body);
       const emptyActions = actionsOfHome(empty.body);
-      assertOneAction(emptyActions, "Add task", "/new/task");
+      assertOneAction(emptyIntro, "Add task", "/new/task");
       assertOneAction(emptyActions, "Add work item", "/new/work-item");
+      for (const href of ["/new/task", "/new/work-item"]) {
+        assert.equal(mainOf(empty.body).split(`href="${href}"`).length - 1, 1, `${href} is offered once in main`);
+      }
       for (const title of [...TASK_SECTIONS, ...ITEM_SECTIONS]) {
         assert.equal(
           mainOf(empty.body).includes(`<h2>${escapeHtml(title)}</h2>`),
@@ -404,9 +422,8 @@ describe("home: one compact creation area for the whole page", () => {
       const before = stored(server.store);
       const populated = await get(server.origin, "/");
       assert.equal(populated.status, 200);
-      const actions = actionsOfHome(populated.body);
-      assertOneAction(actions, "Add task", "/new/task");
-      assertOneAction(actions, "Add work item", "/new/work-item");
+      assertOneAction(introOfHome(populated.body), "Add task", "/new/task");
+      assertOneAction(actionsOfHome(populated.body), "Add work item", "/new/work-item");
       assert.ok(populated.body.includes(`href="/tasks/${seeded.reviewTaskId}"`), "the review task is listed");
 
       // Recent activity is a journal, not a creatable list: no action at all.
@@ -517,16 +534,18 @@ describe("home: one compact creation area for the whole page", () => {
     try {
       const home = await get(server.origin, "/");
       assert.equal(home.status, 200);
-      const area = actionsOfHome(home.body);
+      const main = mainOf(home.body);
       assert.deepEqual(
-        addActionsOf(area).map((anchor) => [anchor.label, anchor.href]),
+        addActionsOf(main).map((anchor) => [anchor.label, anchor.href]),
         [
           ["Add task", "/new/task"],
           ["Add work item", "/new/work-item"],
           ["Add client", "/clients/new"],
         ],
+        "each start appears once, the task in the introduction and the rest in the footer",
       );
       // The prerequisite follows the Add client link it depends on.
+      const area = actionsOfHome(home.body);
       const addClientAt = area.indexOf('<a href="/clients/new" class="action-secondary ui-link">');
       const prerequisiteAt = area.indexOf(escapeHtml(ADD_CLIENT_PREREQUISITE));
       assert.ok(addClientAt >= 0 && prerequisiteAt >= 0, "both are rendered in the one action area");
