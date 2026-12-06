@@ -212,7 +212,7 @@ function assertHtmlResponse(reply: Reply, where: string): void {
 
 /** The one New… disclosure: its four ordinary links, in order. */
 function newLinks(body: string): Link[] {
-  const disclosures = [...body.matchAll(/<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/g)];
+  const disclosures = [...body.matchAll(/<details class="new-menu"><summary>New record<\/summary>([\s\S]*?)<\/details>/g)];
   assert.equal(disclosures.length, 1, "the header carries exactly one New… disclosure");
   return linksOf(disclosures[0][1]);
 }

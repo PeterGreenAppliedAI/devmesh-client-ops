@@ -238,7 +238,7 @@ function shortcutLinks(body: string): { href: string; label: string; current: bo
 
 /** The one New… disclosure's creation links, in order. */
 function newMenuLinks(body: string): { href: string; label: string }[] {
-  const disclosure = /<details class="new-menu"><summary>New…<\/summary>([\s\S]*?)<\/details>/.exec(body);
+  const disclosure = /<details class="new-menu"><summary>New record<\/summary>([\s\S]*?)<\/details>/.exec(body);
   assert.ok(disclosure !== null, "the header carries the New… disclosure");
   return [...disclosure[1].matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((match) => ({
     href: unescapeHtml(match[1]),

@@ -1,5 +1,5 @@
 /**
- * The shared application shell: the product header with its New… disclosure,
+ * The shared application shell: the product header with its New record disclosure,
  * the primary navigation, the active-client shortcuts, a skip link, a location
  * header and one main landmark around every application HTML page.
  *
@@ -19,7 +19,7 @@
  * and only clients that exist and are not effectively archived are listed.
  *
  * The laptop sidebar is persistent; the phone header carries a native `details`
- * Menu control and a native `details` New… disclosure, so both open and close
+ * Menu control and a native `details` New record disclosure, so both open and close
  * from the keyboard with no script (the document's content security policy
  * forbids scripts).
  */
@@ -63,7 +63,7 @@ export const PRIMARY_LINKS = [
 export type LayoutSection = (typeof PRIMARY_LINKS)[number]["href"];
 
 /**
- * The New… disclosure's four entries: one fixed client destination and the
+ * The New record disclosure's four entries: one fixed client destination and the
  * three work families, whose hrefs are built by the chooser module's own
  * `createStartHref` when the menu is rendered. The work hrefs are evaluated at
  * call time on purpose: this module and `src/create-start-pages.ts` import each
@@ -534,7 +534,7 @@ function clientShortcuts(context: LayoutContext): string {
 }
 
 /**
- * The header's one New… disclosure: four ordinary creation links, no form.
+ * The header's one New record disclosure: four ordinary creation links, no form.
  * The work hrefs are built here, at call time, so `createStartHref` is read
  * only after its module has finished initializing.
  */
@@ -543,7 +543,7 @@ function newMenu(): string {
     const href = "family" in entry ? createStartHref(entry.family) : entry.href;
     return `<li>${uiLink(href, entry.name)}</li>`;
   }).join("");
-  return `<details class="new-menu"><summary>New…</summary><ul>${items}</ul></details>`;
+  return `<details class="new-menu"><summary>New record</summary><ul>${items}</ul></details>`;
 }
 
 /**
@@ -570,7 +570,7 @@ function locationHeader(context: LayoutContext, title: string): string {
 
 /**
  * Render one complete application document around its main content: the skip
- * link, the product header (product name, New… disclosure, phone Menu),
+ * link, the product header (product name, New record disclosure, phone Menu),
  * the persistent laptop sidebar, the location header and one `<main id="main">`
  * landmark holding the page title and body. Every value is escaped; the body is
  * already-escaped application markup.
