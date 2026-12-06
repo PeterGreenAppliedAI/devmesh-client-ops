@@ -1111,7 +1111,21 @@ describe("ui-style: the full-width frame", () => {
     // Inactive primary destinations are quiet and un-underlined; the current
     // one keeps the accent fill, bold weight and on-accent text in both states.
     const resting = rule(UI_STYLE, ".primary-nav a:link,.primary-nav a:visited");
-    assert.equal(declaration(resting, "color"), "var(--navtext)", "an inactive destination is the quiet navigation text");
+    // The phone masthead is a white surface, so an inactive destination there
+    // takes the body ink; the desktop rail scopes the quiet navigation text to
+    // its own navy surface, current page excluded from both.
+    assert.equal(declaration(resting, "color"), "var(--text)", "an inactive masthead destination takes the body ink");
+    assert.match(
+      UI_STYLE,
+      /\.sidebar \.primary-nav a:link:not\(\[aria-current=page\]\),\.sidebar \.primary-nav a:visited:not\(\[aria-current=page\]\)\{color:var\(--navtext\)\}/,
+      "the rail scopes the navigation text to its inactive destinations",
+    );
+    assert.match(
+      UI_STYLE,
+      /\.sidebar \.primary-nav a:hover:not\(\[aria-current=page\]\)\{background:var\(--nav-hover\);color:var\(--on-nav\)\}/,
+      "the rail keeps the hover pair",
+    );
+    assert.ok(!/\.primary-nav a:link[^}]*color:var\(--navtext\)/.test(resting), "the masthead no longer takes the rail colour");
     assert.equal(declaration(rule(UI_STYLE, ".ui-link"), "text-decoration"), "none", "and un-underlined at rest");
     assert.ok(!/text-decoration:none/.test(resting), "the resting label never suppresses the hover underline");
     const current = rule(UI_STYLE, ".primary-nav a[aria-current=page]");
@@ -1424,6 +1438,24 @@ describe("ui-style: the approved mockup's palette and typography", () => {
         assert.ok(
           contrast(resolve(declaration(rail, "color"), map), at("--nav") ) >= 4.5,
           `${theme}: rail shortcut text on the navy rail`,
+        );
+        // The rail's inactive primary destinations keep the navigation text on
+        // the navy rail; the masthead's take the body ink on its white surface.
+        const railNav = rule(style, ".sidebar .primary-nav a:link:not([aria-current=page]),.sidebar .primary-nav a:visited:not([aria-current=page])");
+        assert.equal(declaration(railNav, "color"), "var(--navtext)", `${theme}: rail destinations take the navigation text`);
+        assert.ok(
+          contrast(resolve(declaration(railNav, "color"), map), at("--nav")) >= 4.5,
+          `${theme}: rail destination text on the navy rail`,
+        );
+        const railHover = rule(style, ".sidebar .primary-nav a:hover:not([aria-current=page])");
+        assert.ok(
+          contrast(resolve(declaration(railHover, "color"), map), resolve(declaration(railHover, "background"), map)) >= 4.5,
+          `${theme}: the rail hover pair`,
+        );
+        const mastheadNav = rule(style, ".primary-nav a:link,.primary-nav a:visited");
+        assert.ok(
+          contrast(resolve(declaration(mastheadNav, "color"), map), at("--surface")) >= 4.5,
+          `${theme}: masthead destination text on the white masthead`,
         );
         // The desktop rail rebinds --focus for its own dark surface, and the
         // shared outline still names the token.

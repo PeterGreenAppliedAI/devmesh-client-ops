@@ -24,8 +24,10 @@
  * against the ground, the inset surface and a white panel, while dark keeps
  * the mockup's `#ffd479`; and the semantic pairs are darkened or lightened
  * only as far as the reference's own hues allow, so a badge label clears 4.5:1
- * on its tinted background in both themes. Navigation text keeps the
- * mockup's `--navtext` on its navy surface.
+ * on its tinted background in both themes. Navigation text is split by
+ * surface: the phone masthead is a white surface, so its inactive primary
+ * destinations take the body ink `--text`, while the desktop sidebar keeps
+ * the mockup's `--navtext` on its navy rail.
  *
  * The type scale is 13/14/16/20/24/32 px at the default 16 px root, the phone
  * h1 is 28 px at 560 px and below, the weights are 400/600/700, and the
@@ -51,7 +53,8 @@
  * `--focus` to the mockup's own periwinkle `--focus-rail` (`#91a8ff`,
  * 7.16:1 on the light rail and 7.94:1 on the dark one); the outline itself
  * is unchanged. Rail navigation text and its client shortcuts keep
- * `--navtext` in unvisited, visited and hover states.
+ * `--navtext` in unvisited and visited states, and the phone masthead's are
+ * `--text`; the current page and the hover pairs are the same on both.
  */
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
@@ -111,7 +114,7 @@ export const UI_STYLE = [
   // the current page takes the indigo accent fill with its on-accent label, and
   // a hover takes the mockup's lighter raised navy fill with white text. Both
   // link states are pinned, so history never repaints them.
-  ".primary-nav a:link,.primary-nav a:visited{color:var(--navtext)}",
+  ".primary-nav a:link,.primary-nav a:visited{color:var(--text)}",
   ".primary-nav a{padding:var(--space-2) var(--space-3);border-radius:var(--radius-control);font-weight:var(--weight-semibold);font-size:var(--size-sm);min-height:44px}",
   ".primary-nav a:hover{background:var(--nav-hover);color:var(--on-nav)}",
   ".primary-nav a[aria-current=page]{background:var(--accent);font-weight:var(--weight-bold);color:var(--on-accent)}",
@@ -214,7 +217,7 @@ export const UI_STYLE = [
   // At 901 px the masthead spans both tracks, the rail becomes the mockup's
   // fixed 220 px navy column with its own text pair, and the content keeps
   // 32 px inline padding.
-  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:14rem minmax(0,1fr);gap:var(--space-0) var(--space-0);padding:var(--space-0)}.masthead{padding:var(--space-3) var(--space-6)}.masthead .phone-menu{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:block;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}.sidebar .primary-nav ul{margin-top:var(--space-0)}.sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover{color:var(--navtext)}.sidebar .client-shortcuts-menu>summary{background:var(--nav);color:var(--navtext);border-color:var(--nav)}.sidebar .client-shortcuts-menu>summary:hover{background:var(--nav-hover);color:var(--on-nav)}.content{padding:var(--space-0) var(--space-8);min-width:0}}",
+  "@media (min-width:901px){.layout{grid-template-areas:'masthead masthead' 'sidebar content';grid-template-columns:14rem minmax(0,1fr);gap:var(--space-0) var(--space-0);padding:var(--space-0)}.masthead{padding:var(--space-3) var(--space-6)}.masthead .phone-menu{display:none}.masthead .new-menu{margin-left:auto}.sidebar{display:block;grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}.sidebar .primary-nav ul{margin-top:var(--space-0)}.sidebar .primary-nav a:link:not([aria-current=page]),.sidebar .primary-nav a:visited:not([aria-current=page]){color:var(--navtext)}.sidebar .primary-nav a:hover:not([aria-current=page]){background:var(--nav-hover);color:var(--on-nav)}.sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited,.sidebar .client-shortcuts a:hover{color:var(--navtext)}.sidebar .client-shortcuts-menu>summary{background:var(--nav);color:var(--navtext);border-color:var(--nav)}.sidebar .client-shortcuts-menu>summary:hover{background:var(--nav-hover);color:var(--on-nav)}.content{padding:var(--space-0) var(--space-8);min-width:0}}",
   ".home-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}",
   ".home-grid>*{min-width:0}",
   ".home-panel{min-width:0;overflow-wrap:anywhere}",
