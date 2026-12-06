@@ -994,6 +994,30 @@ describe("ui-style: reflow at the specified widths", () => {
     assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
   });
 
+  it("spans the featured tile across the first phone row only, and stretches each agenda row", () => {
+    // The featured overdue tile takes the whole first row on a phone and one
+    // track of the wider three-track row from 561 px, so the two quieter tiles
+    // share the second row at 390 px in both themes.
+    const phone = topLevelQuery(UI_STYLE, "(max-width:560px)");
+    const phoneBlock = UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2);
+    assert.ok(
+      phoneBlock.includes(".stat-overdue{grid-column:1/-1}"),
+      "the featured tile spans the first phone row",
+    );
+    const wide = topLevelQuery(UI_STYLE, "(min-width:561px)");
+    const wideBlock = UI_STYLE.slice(wide, UI_STYLE.indexOf("}}", wide) + 2);
+    assert.match(wideBlock, /\.stats\{grid-template-columns:minmax\(0,1\.24fr\)/, "each tile keeps one track from 561 px");
+    assert.ok(!wideBlock.includes("grid-column:1/-1"), "the full-row span is narrow-only");
+    for (const part of [UI_STYLE.slice(0, phone), UI_STYLE.slice(UI_STYLE.indexOf("}}", phone) + 2)]) {
+      assert.ok(!part.includes(".stat-overdue{grid-column:1/-1}"), "the full-row span is scoped to the phone query");
+    }
+    // Each agenda row stretches its own lines to the available width, so the
+    // title and the metadata line both fill the row.
+    assert.equal(declaration(rule(UI_STYLE, ".group li.row"), "align-items"), "stretch");
+    // The last-row rule is authored once.
+    assert.equal(UI_STYLE.split(".group li.row:last-child{").length - 1, 1, "one copy of the last-row rule");
+  });
+
   it("keeps the document at the viewport width at 390 and 1366 px", () => {
     for (const width of [390, 1366]) {
       const resolved = resolvedShell("light");
@@ -1074,7 +1098,7 @@ describe("ui-style: reflow at the specified widths", () => {
     for (const selector of [
       ".summary", ".section", ".row", ".table-scroll", ".badge", ".badge-info", ".badge-success",
       ".badge-warning", ".badge-danger", ".action-primary", ".action-secondary", ".action-danger",
-      ".archive-notice", ".field-label", ".due-summary", ".due-row",
+      ".archive-notice", ".field-label", ".due-row",
     ]) {
       assert.ok(UI_STYLE.includes(`${selector}{`), `the shared stylesheet provides ${selector}`);
     }

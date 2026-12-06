@@ -21,6 +21,7 @@ import { escapeHtml } from "../src/html.ts";
 import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { unescapeHtml, parseForm } from "./fixtures/transcript-http.ts";
+import { homeGroup, homeGroupId } from "./home-groups.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -142,14 +143,20 @@ function titleLinkOf(row: string): { href: string; text: string } {
   return { href: unescapeHtml(match[1]), text: unescapeHtml(match[2]) };
 }
 
-/** The dashboard's main-content count link: its href and its visible text. */
+/**
+ * Home's counts as the page states them now: the Overdue and Due-this-week
+ * tiles' own values, read from `main`, beside the live Due destination from the
+ * shared navigation, which is where a reader actually follows Due from.
+ */
 function countLinkOf(body: string): { href: string; text: string } {
   const main = mainContentOf(body);
-  const at = main.indexOf('class="due-summary"');
-  assert.ok(at >= 0, "the dashboard renders a count paragraph");
-  const match = /<a href="([^"]*)"[^>]*>([^<]*)<\/a>/.exec(main.slice(at));
-  assert.ok(match !== null, "the count paragraph links the Due page");
-  return { href: unescapeHtml(match[1]), text: unescapeHtml(match[2]) };
+  const at = main.indexOf('<div class="stats">');
+  assert.ok(at >= 0, "the dashboard renders its three summary tiles");
+  const counts = [...main.slice(at).matchAll(/<strong>(\d+)<\/strong>/g)].map((m) => Number(m[1]));
+  assert.equal(counts.length >= 2, true, "the tiles carry their own counts");
+  const nav = /<a href="\/due"[^>]*>/.exec(body);
+  assert.ok(nav !== null, "the navigation carries the live Due destination");
+  return { href: "/due", text: `${counts[0]} overdue \u00b7 ${counts[1]} due this week` };
 }
 
 /** Every primary navigation presentation, each as its links in order. */
@@ -589,8 +596,8 @@ describe("due: navigation and dashboard counts", () => {
       const count = countLinkOf(home);
       assert.equal(count.href, "/due");
       assert.equal(count.text, "3 overdue \u00b7 3 due this week");
-      assert.deepEqual(taskNumbers(groupOf(home, "Overdue tasks")), [13, 10, 2]);
-      assert.deepEqual(taskNumbers(groupOf(home, "Tasks due soon")), [3, 4, 1]);
+      assert.deepEqual(taskNumbers(homeGroup(home, "Overdue tasks")), [13, 10, 2]);
+      assert.deepEqual(taskNumbers(homeGroup(home, "Tasks due soon")), [3, 4, 1]);
 
       // Following the dashboard link after a filtered visit gives the full list.
       const followed = await send(app.origin, { path: count.href });

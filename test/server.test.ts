@@ -28,6 +28,7 @@ import {
 import { health as healthOf } from "../src/index.ts";
 import { selectKanban } from "../src/kanban.ts";
 import { MissingRecordError, openStore, ValidationError, type Store } from "../src/store.ts";
+import { homeGroup } from "./home-groups.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -739,9 +740,9 @@ describe("canonical origin and Host checks", () => {
       assert.match(String(home.headers["content-security-policy"]), /default-src 'none'/);
       assert.ok(home.body.includes("2026-11-22"));
       const sectionOf = (title: string): string => {
-        const at = home.body.indexOf(`<h2>${title}</h2>`);
-        assert.ok(at >= 0, title);
-        return home.body.slice(at, home.body.indexOf("</section>", at));
+        const section = homeGroup(home.body, title);
+        assert.ok(section !== "", title);
+        return section;
       };
       // Yesterday is overdue, today+7 is due soon, done is excluded.
       assert.match(sectionOf("Overdue tasks"), new RegExp(`href="/tasks/${overdue.id}"`));
@@ -751,7 +752,7 @@ describe("canonical origin and Host checks", () => {
       assert.match(sectionOf("Tasks due soon"), new RegExp(`href="/tasks/${waiting.id}"`));
       assert.ok(
         sectionOf("Tasks due soon").includes(
-          '<time datetime="2026-11-22">Sun 22 Nov 2026</time> to <time datetime="2026-11-29">Sun 29 Nov 2026</time>',
+          '<time datetime="2026-11-22" title="Sun 22 Nov 2026">22 Nov</time>\u2013<time datetime="2026-11-29" title="Sun 29 Nov 2026">29 Nov</time>',
         ),
       );
       // An open blocker is shown; the question on the archived client is not.
@@ -802,24 +803,24 @@ describe("canonical origin and Host checks", () => {
       const home = await send(server.origin, {});
       assert.equal(home.status, 200);
       const sectionOf = (title: string): string => {
-        const at = home.body.indexOf(`<h2>${title}</h2>`);
-        assert.ok(at >= 0, title);
-        return home.body.slice(at, home.body.indexOf("</section>", at));
+        const section = homeGroup(home.body, title);
+        assert.ok(section !== "", title);
+        return section;
       };
       // A high open task and a dated waiting task: each is shown once, in the
       // first attention group it qualifies for, so both are in the overdue
       // group rather than repeated under a high-priority or waiting heading.
       assert.equal(sectionOf("Overdue tasks").split(`href="/tasks/${high.id}"`).length - 1, 1, "the high task leads");
-      assert.match(sectionOf("Overdue tasks"), / High <time datetime="2026-11-21">/);
-      assert.doesNotMatch(sectionOf("Overdue tasks"), /badge[^>]*>High</, "priority is plain text");
-      const attentionArea = home.body.slice(0, home.body.indexOf("<h2>Recent activity</h2>"));
+      assert.match(sectionOf("Overdue tasks"), /<span class="priority high">[\s\S]*?High/);
+      assert.doesNotMatch(sectionOf("Overdue tasks"), /badge[^>]*>High</, "priority is never a status badge");
+      const attentionArea = home.body.slice(0, home.body.indexOf('id="recent-activity"'));
       assert.equal(attentionArea.split(`href="/tasks/${waiting.id}"`).length - 1, 1, "the waiting task is shown once");
       // The waiting task is due inside the window, so it leads the due-soon
       // group; the high task due yesterday leads the overdue group.
       assert.match(sectionOf("Tasks due soon"), new RegExp(`href="/tasks/${waiting.id}"`));
       // Neither duplicate group is drawn just for those rows.
-      assert.equal(attentionArea.indexOf("<h2>High-priority tasks</h2>"), -1);
-      assert.equal(attentionArea.indexOf("<h2>Waiting tasks</h2>"), -1);
+      assert.ok(!attentionArea.includes('id="high-priority"'));
+      assert.ok(!attentionArea.includes('id="waiting"'));
       // Open follow-ups have their own section.
       assert.match(sectionOf("Open follow-ups"), new RegExp(`href="/items/${followUp.id}"`));
       // The unfinished engagement links its engagement and its client.
@@ -827,8 +828,8 @@ describe("canonical origin and Host checks", () => {
       assert.match(sectionOf("Engagements in progress"), new RegExp(`<a href="/clients/${client.id}"[^>]*>Acme</a>`));
       // The high task links its own record and its actual ancestry, including
       // the engagement's projects only when the record names one.
-      assert.match(sectionOf("Overdue tasks"), new RegExp(`client <a href="/clients/${client.id}"[^>]*>Acme</a>`));
-      assert.match(sectionOf("Overdue tasks"), new RegExp(`engagement <a href="/engagements/${engagement.id}"[^>]*>Delivery</a>`));
+      assert.match(sectionOf("Overdue tasks"), new RegExp(`<a href="/clients/${client.id}"[^>]*>Acme</a>`));
+      assert.match(sectionOf("Overdue tasks"), new RegExp(`<a href="/engagements/${engagement.id}"[^>]*>Delivery</a>`));
       // The waiting task keeps its waiting badge inside its own display row.
       assert.match(
         sectionOf("Tasks due soon"),

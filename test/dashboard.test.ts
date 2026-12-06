@@ -13,6 +13,7 @@ import {
 } from "../src/dashboard.ts";
 import { escapeHtml } from "../src/html.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
+import { homeGroup } from "./home-groups.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -51,6 +52,28 @@ function rowIds(dashboard: ReturnType<typeof selectDashboard>, kind: string): st
 }
 
 /** The text content of each card's link, in document order, for one section. */
+/** The three summary tiles: their class, count, fragment and visible text. */
+function tilesOf(document: string): { classes: string; count: number; href: string | null; text: string }[] {
+  const at = document.indexOf('<div class="stats">');
+  assert.ok(at >= 0, "Home shows its three tiles");
+  const grid = document.slice(at, document.indexOf('<div class="home-grid'));
+  const starts = [...grid.matchAll(/<(?:a|span)\b[^>]*class="(stat [^"]*)"[^>]*>/g)];
+  return starts.map((match, index) => {
+    const open = match[0];
+    const end = index + 1 < starts.length ? starts[index + 1].index! : grid.length;
+    const content = grid.slice(match.index! + open.length, end);
+    const href = /\shref="([^"]*)"/.exec(open);
+    const count = /<strong>(\d+)<\/strong>/.exec(content);
+    assert.notEqual(count, null, "each tile carries its count");
+    return {
+      classes: match[1],
+      href: href === null ? null : href[1],
+      count: Number(count![1]),
+      text: content,
+    };
+  });
+}
+
 function sectionOf(document: string, title: string): string {
   const start = document.indexOf(`<h2>${escapeHtml(title)}</h2>`);
   if (start < 0) return "";
@@ -473,56 +496,52 @@ describe("dashboard rendering", () => {
       // Home is a shell page, so the shared layout supplies its one h1, which
       // Home's introduction places under the page's own overview wording.
       assert.ok(document.includes('<h1>Workspace overview</h1>'), "the shell supplies the one page heading");
-      const titles = [
-        "Overdue tasks",
-        "Tasks due soon",
-        "Open blockers",
-        "Open questions",
-        "Recent activity",
-        "Engagements in progress",
-      ];
+      // Every group carries its own stable fragment id; the three lead groups
+      // take the reference's short written labels.
+      const order = ["overdue", "due-soon", "blockers", "questions", "recent-activity", "engagements"];
       let last = -1;
-      for (const title of titles) {
-        const at = document.indexOf(`<h2>${escapeHtml(title)}</h2>`);
-        assert.ok(at >= 0, title);
-        assert.ok(at > last, `${title} keeps its place after the group before it`);
+      for (const id of order) {
+        const at = document.indexOf(`id="${id}"`);
+        assert.ok(at >= 0, id);
+        assert.ok(at > last, `${id} keeps its place after the group before it`);
         last = at;
       }
-      // Every empty group is suppressed rather than drawn with a sentence.
-      for (const title of [
-        "Open commitments",
-        "Open waiting items",
-        "High-priority tasks",
-        "Waiting tasks",
-        "Open follow-ups",
-      ]) {
-        assert.equal(document.indexOf(`<h2>${escapeHtml(title)}</h2>`), -1, `${title} is suppressed`);
+      for (const label of ["Overdue", "Due soon"]) {
+        assert.ok(document.includes(`>${label}</h2>`), `the ${label} band carries its short label`);
       }
-      // The compact summary pairs the local day with the Due counts link.
+      // Every empty group is suppressed rather than drawn with a sentence.
+      for (const id of ["waiting", "waiting-items", "high-priority", "commitments", "follow-ups"]) {
+        assert.equal(document.indexOf(`id="${id}"`), -1, `${id} is suppressed`);
+      }
+      // The introduction's own date is the long English spelling of the day the
+      // selection used, as one semantic time element.
       assert.ok(
-        document.includes(
-          '<p class="due-summary"><time datetime="2026-11-22">Sun 22 Nov 2026</time> \u00b7 <a href="/due" class="ui-link">1 overdue \u00b7 1 due this week</a></p>',
-        ),
-        "the summary carries the day and the counts",
+        document.includes('<time datetime="2026-11-22">Sunday, 22 November 2026</time>'),
+        "the introduction states the request day in long form",
       );
+      // The redundant dated count line and its Due link are gone from Home.
+      assert.ok(!document.includes('class="due-summary"'), "no dated count line is drawn");
+      // Each tile counts its whole selection, independently of the agenda.
+      const tiles = tilesOf(document);
+      assert.deepEqual(tiles.map((tile) => tile.count), [1, 1, 0], "the tiles count 1 overdue, 1 due this week and 0 waiting");
 
-      const overdue = sectionOf(document, "Overdue tasks");
+      const overdue = homeGroup(document, "Overdue tasks");
       // The row links to its record and names its client and engagement, linked.
       assert.match(overdue, new RegExp(`<a href="/tasks/${ids.overdue}"[^>]*>Overdue &lt;task&gt;</a>`));
-      assert.match(overdue, new RegExp(`client <a href="/clients/${ids.client}"[^>]*>Acme &lt;Ltd&gt; &amp; &quot;partners&quot;</a>`));
-      assert.match(overdue, new RegExp(`engagement <a href="/engagements/${ids.engagement}"[^>]*>Discovery &lt;phase&gt;</a>`));
-      // The actual due date is shown as a semantic time element.
-      assert.ok(overdue.includes('<time datetime="2026-11-21">Sat 21 Nov 2026</time>'));
-      // The range names the real calendar dates, each endpoint its own time.
+      assert.match(overdue, new RegExp(`<a href="/clients/${ids.client}"[^>]*>Acme &lt;Ltd&gt; &amp; &quot;partners&quot;</a>`));
+      assert.match(overdue, new RegExp(`<a href="/engagements/${ids.engagement}"[^>]*>Discovery &lt;phase&gt;</a>`));
+      // The actual due date is a semantic time with the compact written day.
+      assert.ok(overdue.includes('<time datetime="2026-11-21" title="Sat 21 Nov 2026">21 Nov</time>'));
+      // The band names the real calendar range, each endpoint its own time.
       assert.ok(
-        overdue.includes('<time datetime="2026-11-21">Sat 21 Nov 2026</time> to <time datetime="2026-11-21">Sat 21 Nov 2026</time>'),
+        overdue.includes('<time datetime="2026-11-21" title="Sat 21 Nov 2026">21 Nov</time>\u2013<time datetime="2026-11-21" title="Sat 21 Nov 2026">21 Nov</time>'),
       );
       // Stored markup is escaped, never emitted raw.
       assert.ok(!document.includes("<Ltd>"));
       // A status badge carries its own shared tone, never a bare badge.
       assert.ok(!document.includes('<span class="badge" data-tone="danger">overdue'));
 
-      const soon = sectionOf(document, "Tasks due soon");
+      const soon = homeGroup(document, "Tasks due soon");
       assert.match(soon, new RegExp(`<a href="/tasks/${ids.dueSoon}"[^>]*>Soon &amp; task</a>`));
       // Each record link appears exactly once across the attention area.
       for (const id of [ids.overdue, ids.dueSoon, ids.blocker, ids.question]) {
@@ -530,18 +549,19 @@ describe("dashboard rendering", () => {
         const count = document.split(`href="/${family}/${id}"`).length - 1;
         assert.ok(count >= 1, `${id} is shown`);
       }
-      assert.match(soon, new RegExp(`client <a href="/clients/${ids.otherClient}"[^>]*>Other &lt;client&gt;</a>`));
+      assert.match(soon, new RegExp(`<a href="/clients/${ids.otherClient}"[^>]*>Other &lt;client&gt;</a>`));
       assert.ok(
-        soon.includes('<time datetime="2026-11-22">Sun 22 Nov 2026</time> to <time datetime="2026-11-29">Sun 29 Nov 2026</time>'),
+        soon.includes('<time datetime="2026-11-22" title="Sun 22 Nov 2026">22 Nov</time>\u2013<time datetime="2026-11-29" title="Sun 29 Nov 2026">29 Nov</time>'),
+        "the due-soon band names its own inclusive range",
       );
-      assert.ok(soon.includes('<time datetime="2026-11-25">Wed 25 Nov 2026</time>'));
+      assert.ok(soon.includes('<time datetime="2026-11-25" title="Wed 25 Nov 2026">25 Nov</time>'));
 
-      const blockers = sectionOf(document, "Open blockers");
+      const blockers = homeGroup(document, "Open blockers");
       assert.match(blockers, new RegExp(`<a href="/items/${ids.blocker}"[^>]*>Blocked &quot;today&quot;</a>`));
-      assert.match(blockers, new RegExp(`engagement <a href="/engagements/${ids.engagement}"[^>]*>`));
-      const questions = sectionOf(document, "Open questions");
+      assert.match(blockers, new RegExp(`<a href="/engagements/${ids.engagement}"[^>]*>`));
+      const questions = homeGroup(document, "Open questions");
       assert.match(questions, new RegExp(`<a href="/items/${ids.question}"[^>]*>Question\\?</a>`));
-      assert.match(questions, new RegExp(`client <a href="/clients/${ids.otherClient}"[^>]*>`));
+      assert.match(questions, new RegExp(`<a href="/clients/${ids.otherClient}"[^>]*>`));
     } finally {
       await store.close();
     }
@@ -567,8 +587,8 @@ describe("dashboard rendering", () => {
         blockerIds.push(item.id);
       }
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
-      const overdue = sectionOf(document, "Overdue tasks");
-      const blockers = sectionOf(document, "Open blockers");
+      const overdue = homeGroup(document, "Overdue tasks");
+      const blockers = homeGroup(document, "Open blockers");
       // Every qualifying record appears in the selector's own order: ascending
       // due date then ascending id, so the display order is the sorted ids.
       const shown = [...overdue.matchAll(/href="\/tasks\/([^"]+)"/g)].map((match) => match[1]);
@@ -597,7 +617,7 @@ describe("dashboard rendering", () => {
       assert.equal(main.split('href="/clients/new"').length - 1, 0);
       // The seeded store has active clients, so the engagement starts sit in
       // one closed native disclosure, in stored order.
-      assert.ok(document.includes('<details class="add-engagement"><summary>Add engagement</summary>'), "one closed disclosure");
+      assert.ok(document.includes('<details class="add-engagement dropdown"><summary>Add engagement'), "one closed disclosure");
       assert.ok(!document.includes('<details class="add-engagement" open'), "it starts closed");
       // Recent activity comes first in the secondary panel, then engagements.
       const activity = document.indexOf('<h2>Recent activity</h2>');
@@ -615,10 +635,12 @@ describe("dashboard rendering", () => {
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
       assert.ok(document.includes('<h1>Workspace overview</h1>'), "the shell supplies the one page heading");
       assert.ok(
-        document.includes('<time datetime="2026-11-22">Sun 22 Nov 2026</time>'),
-        "the local reference day is a machine-readable time",
+        document.includes('<time datetime="2026-11-22">Sunday, 22 November 2026</time>'),
+        "the local reference day is a machine-readable time in long English form",
       );
-      assert.ok(document.includes('href="/due" class="ui-link">0 overdue \u00b7 0 due this week</a>'));
+      // The dated count line is gone; the navigation still carries Due.
+      assert.ok(!document.includes('class="due-summary"'), "no dated count line is drawn");
+      assert.ok(document.includes('href="/due"'), "the navigation keeps its live Due destination");
       assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence");
       // No empty heading, panel or per-group Add action survives.
       // The one panel head is the agenda's own `Task agenda` and no attention
@@ -685,16 +707,16 @@ describe("dashboard rendering", () => {
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
       // The high-priority dated task is shown once, in its first qualifying
       // group: Overdue tasks.
-      const overdue = sectionOf(document, "Overdue tasks");
+      const overdue = homeGroup(document, "Overdue tasks");
       assert.match(overdue, new RegExp(`href="/tasks/${task.id}"`));
-      assert.match(overdue, new RegExp(`project <a href="/projects/${project.id}"[^>]*>Phase &lt;one&gt;</a>`));
+      assert.match(overdue, new RegExp(`<a href="/projects/${project.id}"[^>]*>Phase &lt;one&gt;</a>`));
       assert.equal(overdue.split(`href="/tasks/${task.id}"`).length - 1, 1, "the task appears once in its first group");
       assert.equal(document.indexOf('<h2>High-priority tasks</h2>'), -1, "no duplicate high-priority group");
       assert.match(
-        sectionOf(document, "Open blockers"),
-        new RegExp(`project <a href="/projects/${project.id}"[^>]*>Phase &lt;one&gt;</a>`),
+        homeGroup(document, "Open blockers"),
+        new RegExp(`<a href="/projects/${project.id}"[^>]*>Phase &lt;one&gt;</a>`),
       );
-      assert.match(sectionOf(document, "Open blockers"), new RegExp(`href="/items/${item.id}"`));
+      assert.match(homeGroup(document, "Open blockers"), new RegExp(`href="/items/${item.id}"`));
     } finally {
       await store.close();
     }
@@ -707,7 +729,7 @@ describe("dashboard rendering", () => {
       const engagement = await store.createEngagement({ clientId: client.id, name: "Discovery & design" });
       await store.createEngagement({ clientId: client.id, name: "Completed one", status: "completed" });
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
-      const section = sectionOf(document, "Engagements in progress");
+      const section = homeGroup(document, "Engagements in progress");
       assert.match(section, new RegExp(`<a href="/engagements/${engagement.id}"[^>]*>Discovery &amp; design</a>`));
       assert.match(section, new RegExp(`<a href="/clients/${client.id}">Acme &lt;Ltd&gt;</a>`));
       assert.match(section, /<span class="badge badge-info" data-tone="info">Planned<\/span>/);
@@ -729,7 +751,7 @@ describe("dashboard rendering", () => {
       });
       await store.updateTask(task.id, { title: "Current <task>" });
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
-      const section = sectionOf(document, "Recent activity");
+      const section = homeGroup(document, "Recent activity");
       // The label is the record as it is now, never the stored title.
       assert.match(section, new RegExp(`<a href="/tasks/${task.id}"[^>]*>Current &lt;task&gt;</a>`));
       assert.match(section, new RegExp(`href="/clients/${client.id}">Acme &lt;Ltd&gt;</a>`));
@@ -1119,7 +1141,7 @@ describe("dashboard composition: one panel page", () => {
       const onHold = await store.createEngagement({ clientId: alpha.id, name: "Paused work", status: "on_hold" });
       await store.createEngagement({ clientId: alpha.id, name: "Finished", status: "completed" });
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
-      const overview = sectionOf(document, "Engagements in progress");
+      const overview = homeGroup(document, "Engagements in progress");
       const selected = selectDashboard(store.snapshot(), "2026-11-22").sections.find(
         (section) => section.kind === "engagement",
       )!.rows;
@@ -1138,7 +1160,7 @@ describe("dashboard composition: one panel page", () => {
         assert.match(row, /<a href="\/clients\/[^"]+"/, `tile ${index} links its client`);
       }
       // A corresponding activity event still appears independently in the feed.
-      assert.ok(sectionOf(document, "Recent activity").includes(`href="/engagements/${onHold.id}"`));
+      assert.ok(homeGroup(document, "Recent activity").includes(`href="/engagements/${onHold.id}"`));
     });
   });
 
