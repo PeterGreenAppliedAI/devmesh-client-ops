@@ -22,6 +22,7 @@ import {
   renderFormSummary,
   recordPresentation,
   richLink,
+  rowEdit,
   secondaryAction,
   secondaryLink,
   uiLink,
@@ -678,14 +679,7 @@ export function workList(
       // auto-width track beside it, so a long value wraps inside the content
       // before it can force the action onto a line of its own.
       const content = `<span class="row-content">${pieces.filter((piece) => piece !== "").join(" ")}</span>`;
-      const edit =
-        options.editName === true
-          ? richLink(
-              `${href}/edit`,
-              "action-secondary row-edit ui-link",
-              `Edit<span class="visually-hidden"> ${escapeHtml(entry.title)}</span>`,
-            )
-          : actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit");
+      const edit = rowEdit(`${href}/edit`, options.editName === true ? entry.title : undefined);
       return `<li class="row">${content}${edit}</li>`;
     })
     .join("\n");

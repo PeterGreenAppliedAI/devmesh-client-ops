@@ -17,8 +17,6 @@ import { layoutContextFor } from "./layout.ts";
 import { readableDate, statusBadge } from "./ui-values.ts";
 import { archiveNotice } from "./archive-pages.ts";
 import {
-  actionLink,
-  richLink,
   escapeHtml,
   fieldErrorsFor,
   FormError,
@@ -26,6 +24,7 @@ import {
   renderForm,
   renderPage,
   recordPresentation,
+  rowEdit,
   secondaryAction,
   type FieldSpec,
   type FormPresentation,
@@ -279,20 +278,6 @@ export function projectMeetings(
 }
 
 /**
- * The one Edit control a meeting row renders. `href` is the row's edit
- * destination; `title` is the optional record name that becomes the control's
- * visually-hidden accessible name. Without a title the row keeps the plain
- * `Edit` label every other caller renders, so the row's action class and the
- * anchor construction are declared here once instead of at each render site.
- */
-function rowEdit(href: string, title?: string): string {
-  const fixedClass = "action-secondary row-edit ui-link";
-  return title === undefined
-    ? actionLink(fixedClass, href, "Edit")
-    : richLink(href, fixedClass, `Edit<span class="visually-hidden"> ${escapeHtml(title)}</span>`);
-}
-
-/**
  * Render a list of meetings as compact rows with a readable date, a detail
  * link and its own edit link, or the missing-content sentence. The date's
  * stored value stays in the `datetime` attribute while the visible text is the
@@ -330,10 +315,7 @@ export function meetingList(
         titleLink(href, meeting.title),
         "</span>",
       ].join(" ");
-      const edit = rowEdit(
-        `${href}/edit`,
-        options.editName === true ? meeting.title : undefined,
-      );
+      const edit = rowEdit(`${href}/edit`, options.editName === true ? meeting.title : undefined);
       return `<li class="row">${content}${edit}</li>`;
     })
     .join("\n");

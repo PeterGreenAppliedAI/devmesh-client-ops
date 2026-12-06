@@ -447,10 +447,10 @@ interface WorkGroup {
  * rendered, so a reader picks a group by that key rather than by its position
  * among the headings or by slicing the page between two heading strings.
  */
-function workGroup(group: WorkGroup, today: string, editName = false): string {
+function workGroup(group: WorkGroup, today: string): string {
   return `<section data-work-group="${escapeHtml(group.slug)}"><h2>${escapeHtml(
     group.title,
-  )}</h2>${workList(group.base, group.entries, { today, editName })}</section>`;
+  )}</h2>${workList(group.base, group.entries, { today, editName: true })}</section>`;
 }
 
 /**
@@ -539,7 +539,7 @@ function clientWorkPanels(
     ),
     ...groups
       .filter((group) => group.entries.length > 0)
-      .map((group) => workGroup(group, today, true)),
+      .map((group) => workGroup(group, today)),
   ];
   const meetingPanels = [
     sectionPanel(
@@ -615,7 +615,6 @@ function clientEngagementRow(
  * second copy of the title.
  */
 function clientHeader(
-  client: Client,
   initials: string,
   status: string,
   engagementCount: number,
@@ -759,7 +758,6 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
     ...layoutContextFor(`/clients/${encodeURIComponent(clientId)}`, snapshot),
     renderHeading: (heading) =>
       clientHeader(
-        client,
         initialsOf(client.name),
         archived ? "archived" : "active",
         engagements.length,
