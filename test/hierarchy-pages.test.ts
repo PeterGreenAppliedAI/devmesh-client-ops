@@ -227,6 +227,73 @@ function sectionOf(document: string, title: string): string {
 }
 
 /**
+ * The markup of the one element carrying the given fragment id, whole. The walk
+ * counts nested section and div openings, so a pair of panels is returned with
+ * both of its panels rather than up to the first close.
+ */
+function fragmentOf(document: string, id: string): string {
+  const opening = new RegExp(`<(section|div)\\b[^>]*\\bid="${id}"[^>]*>`, "u").exec(document);
+  assert.ok(opening !== null, `the page carries the #${id} fragment`);
+  const start = opening.index;
+  const tokens = /<(section|div)\b|<\/(section|div)>/g;
+  tokens.lastIndex = start;
+  let level = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(document)) !== null) {
+    if (match[0].startsWith("</")) {
+      level -= 1;
+      if (level === 0) return document.slice(start, match.index + match[0].length);
+    } else {
+      level += 1;
+    }
+  }
+  assert.fail(`the #${id} fragment closes`);
+}
+
+/** The markup of one section inside an already-sliced fragment, whole. */
+function sectionIn(fragment: string, title: string): string {
+  const heading = `<h2>${escapeHtml(title)}</h2>`;
+  const start = fragment.indexOf(heading);
+  assert.ok(start >= 0, `the fragment renders a ${title} section`);
+  const before = fragment.slice(0, start);
+  const depth = (before.match(/<section\b/g) ?? []).length - (before.match(/<\/section>/g) ?? []).length;
+  const rest = fragment.slice(start);
+  const tokens = /<section\b|<\/section>/g;
+  let level = depth;
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(rest)) !== null) {
+    if (match[0] === "<section") level += 1;
+    else if (--level === depth - 1) return rest.slice(0, match.index);
+  }
+  return rest;
+}
+
+/** The client page's Work pair: its Current tasks and its other work panels. */
+function clientWorkFragment(document: string): string {
+  return fragmentOf(document, "work");
+}
+
+/** The client page's Meetings pair: its history beside its Decisions panel. */
+function clientMeetingFragment(document: string): string {
+  return fragmentOf(document, "meetings");
+}
+
+/**
+ * The one anchor labelled exactly `label` inside a fragment, with its
+ * destination.
+ */
+function anchorLabelled(fragment: string, label: string): { readonly href: string; readonly label: string } {
+  const found = [...fragment.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)]
+    .map((match) => ({
+      href: unescapeHtml(/\bhref="([^"]*)"/.exec(match[1])![1]),
+      label: unescapeHtml(match[2].replace(/<[^>]*>/g, "")),
+    }))
+    .filter((anchor) => anchor.label === label);
+  assert.equal(found.length, 1, `exactly one ${label} anchor`);
+  return found[0];
+}
+
+/**
  * The control a field's error is associated with: the input, textarea or select
  * that carries `aria-invalid="true"` and an `aria-describedby` that names a
  * message element with the same text as the field error.
@@ -1300,17 +1367,31 @@ describe("hierarchy pages", () => {
       );
       // The Profile section states the one quiet sentence.
       assert.match(sectionOf(empty.body, "Profile"), /No profile details yet\./);
-      // The Work section pairs its two client-wide actions with the one compact
-      // empty line, and never renders the seven empty subgroup headings.
-      const emptyWork = sectionOf(empty.body, "Work");
-      assert.match(emptyWork, /No current work\./);
-      assert.equal((emptyWork.match(/class="action-secondary ui-link"/g) ?? []).length, 2);
-      for (const title of ["Current tasks", "Open blockers", "Open questions", "Decisions", "Open follow-ups", "Open commitments", "Open waiting items"]) {
-        assert.ok(!emptyWork.includes(`<h2>${title}</h2>`), title);
-        assert.ok(!emptyWork.includes(`<h3>${title}</h3>`), title);
+      // The Work pair keeps its Current tasks and Decisions panels with one
+      // client-wide chooser each and their own quiet guidance, and never renders
+      // the empty next-step categories.
+      const emptyWork = clientWorkFragment(empty.body);
+      const emptyTasks = sectionIn(emptyWork, "Current tasks");
+      assert.match(emptyTasks, /No current tasks\./);
+      assert.equal(anchorLabelled(emptyTasks, "Add task").href, `/new/task?client=${client.id}`);
+      assert.equal(anchorLabelled(sectionIn(clientMeetingFragment(empty.body), "Decisions"), "Add work item").href, `/new/work-item?client=${client.id}`);
+      assert.match(sectionIn(clientMeetingFragment(empty.body), "Decisions"), /No decisions recorded yet\./);
+      assert.equal(
+        (emptyWork.match(/class="action-secondary ui-link"/g) ?? []).length,
+        1,
+        "one Add task in the Work pair",
+      );
+      assert.equal(
+        (clientMeetingFragment(empty.body).match(/class="action-secondary ui-link"/g) ?? []).length,
+        2,
+        "one Add work item and one Add meeting in the Meetings pair",
+      );
+      for (const title of ["Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items"]) {
+        assert.ok(!empty.body.includes(`<h2>${title}</h2>`), title);
+        assert.ok(!empty.body.includes(`<h3>${title}</h3>`), title);
       }
       // The meeting history offers the client-restricted meeting chooser.
-      const emptyHistory = sectionOf(empty.body, "Meetings");
+      const emptyHistory = sectionIn(clientMeetingFragment(empty.body), "Meetings");
       assert.match(emptyHistory, /No meetings recorded yet\./);
       assert.ok(emptyHistory.includes(`href="/new/meeting?client=${client.id}"`));
       assert.ok(!empty.body.includes("/engagements//"));
@@ -1324,16 +1405,21 @@ describe("hierarchy pages", () => {
       assert.match(engagements, new RegExp(`href="/engagements/${engagement.id}/projects/new" class="action-secondary ui-link">Add project</a>`));
       assert.ok(!engagements.includes(`/engagements//projects/new`));
       assert.ok(!engagements.includes("Add an engagement before adding projects."), "the prerequisite belongs to a client with no engagement");
-      const work = sectionOf(filled.body, "Work");
+      const work = clientWorkFragment(filled.body);
       assert.ok(work.includes(`href="/new/task?client=${client.id}" class="action-secondary ui-link">Add task</a>`));
-      assert.ok(work.includes(`href="/new/work-item?client=${client.id}" class="action-secondary ui-link">Add work item</a>`));
+      assert.ok(
+        clientMeetingFragment(filled.body).includes(
+          `href="/new/work-item?client=${client.id}" class="action-secondary ui-link">Add work item</a>`,
+        ),
+        "the client's one Add work item leads Decisions in the Meetings pair",
+      );
       assert.ok(!work.includes("/tasks/new"));
       assert.ok(!work.includes("/items/new"));
       assert.ok(!filled.body.includes("/engagements//"));
       // The client's own work lists never open the engagement as if it had been
       // chosen: they keep the client scope.
-      for (const title of ["Work", "Meetings"]) {
-        assert.ok(!sectionOf(filled.body, title).includes(`/engagements/${engagement.id}`), title);
+      for (const fragment of [work, clientMeetingFragment(filled.body)]) {
+        assert.ok(!fragment.includes(`/engagements/${engagement.id}`));
       }
     } finally {
       await server.close();

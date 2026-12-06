@@ -198,7 +198,7 @@ function partOf(body: string, start: string, end: string): string {
  * marks it with rather than by slicing between two heading strings.
  */
 function nextStepGroup(body: string, slug: string): string {
-  const open = `<section data-work-group="${slug}">`;
+  const open = `<section data-work-group="${slug}"`;
   const start = body.indexOf(open);
   assert.ok(start >= 0, `page contains the ${slug} group`);
   const end = body.indexOf("</section>", start + open.length);
@@ -712,10 +712,14 @@ describe("workspace integration: linked overview and restart", () => {
       // each with its own heading and list, containing only this client's open
       // items of that kind; there is no extra Next steps wrapper heading.
       assert.ok(!overview.body.includes("<h2>Next steps</h2>"), "no extra Next steps layer");
-      const work = partOf(overview.body, "<h2>Work</h2>", "<h2>Meetings</h2>");
-      // Decisions is a Work group that lists every decision regardless of its
-      // state; the three open next-step groups follow it.
-      assert.match(work, new RegExp(`href="/items/${ids.items[6]}"`), "Decisions lists the closed decision");
+      const workAt = overview.body.indexOf('class="detail-grid hierarchy-detail client-pair client-work-area" id="work"');
+      assert.ok(workAt >= 0, "the page renders the Work pair");
+      const workEnd = overview.body.indexOf('class="detail-grid hierarchy-detail client-pair client-meeting-area" id="meetings"', workAt);
+      assert.ok(workEnd > workAt, "the Work pair closes before the Meetings pair");
+      const work = overview.body.slice(workAt, workEnd);
+      // Decisions lists every decision regardless of its state, and sits beside
+      // the meeting history; the three open next-step groups follow it in Work.
+      assert.match(sectionOf(overview.body, "Decisions"), new RegExp(`href="/items/${ids.items[6]}"`), "Decisions lists the closed decision");
       const followUps = nextStepGroup(work, "open-follow-ups");
       const commitments = nextStepGroup(work, "open-commitments");
       const waiting = nextStepGroup(work, "open-waiting-items");
@@ -1005,11 +1009,12 @@ describe("workspace integration: linked overview and restart", () => {
       assert.doesNotMatch(emptyOverview.body, /No engagements yet\./);
       assert.match(emptyOverview.body, /Add an engagement before adding projects\./);
       assert.ok(!emptyOverview.body.includes("No projects yet\."));
-      // The whole work area is one compact sentence beside its two actions,
-      // and the empty next-step headings are not drawn at all.
-      assert.match(sectionOf(emptyOverview.body, "Work"), /No current work\./);
+      // The empty work panels each state their own quiet sentence beside their
+      // one client-wide chooser, and the empty next-step headings are not drawn.
+      assert.match(sectionOf(emptyOverview.body, "Current tasks"), /No current tasks\./);
+      assert.match(sectionOf(emptyOverview.body, "Decisions"), /No decisions recorded yet\./);
       for (const heading of ["Open follow-ups", "Open commitments", "Open waiting items"]) {
-        assert.ok(!sectionOf(emptyOverview.body, "Work").includes(`<h2>${heading}</h2>`), heading);
+        assert.ok(!emptyOverview.body.includes(`<h2>${heading}</h2>`), heading);
       }
       assert.match(sectionOf(emptyOverview.body, "Meetings"), /No meetings recorded yet\./);
       assert.ok(!emptyOverview.body.includes("/engagements//"));
@@ -1101,7 +1106,10 @@ describe("workspace integration: linked overview and restart", () => {
       assert.equal(clientHistory.split(`href="/meetings/${ids.probe}"`).length - 1, 1);
       assert.ok(clientHistory.includes(escapeHtml(ids.probeTitle)));
       // The open next-step groups of the Work section survive too.
-      const restartedWork = partOf(overview.body, "<h2>Work</h2>", "Record management");
+      const restartedWork = overview.body.slice(
+        overview.body.indexOf('id="work"'),
+        overview.body.indexOf('id="meetings"'),
+      );
       assert.match(nextStepGroup(restartedWork, "open-follow-ups"), new RegExp(`href="/items/${ids.items[5]}"`));
 
       // The closed decision, a decision listed regardless of its state, is

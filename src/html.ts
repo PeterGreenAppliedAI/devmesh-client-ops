@@ -104,6 +104,21 @@ export function actionLink(fixedClass: string, href: string, label: string): str
 }
 
 /**
+ * The one Edit control a record row renders. `href` is the row's own edit
+ * destination; `title` is the optional record name that becomes the control's
+ * visually-hidden accessible name. Without a title the row keeps the plain
+ * `Edit` label every other caller renders, so the row's action class and the
+ * anchor construction are declared once for every list renderer (tasks, work
+ * items and meetings) instead of at each render site.
+ */
+export function rowEdit(href: string, title?: string): string {
+  const fixedClass = "action-secondary row-edit ui-link";
+  return title === undefined
+    ? actionLink(fixedClass, href, "Edit")
+    : richLink(href, fixedClass, `Edit<span class="visually-hidden"> ${escapeHtml(title)}</span>`);
+}
+
+/**
  * One anchor opt-in to the structural link treatment: a record title, a
  * navigation destination or a sort link, all of which read as part of the
  * page's structure rather than as a word inside a sentence. The class, not the

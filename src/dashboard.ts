@@ -733,11 +733,13 @@ export function taskDate(task: Task, today: string): string {
 }
 
 /**
- * The initials a stored owner name earns: the first letter of its first two
- * words, uppercased, and nothing invented for an empty name. The full name is
- * always shown as escaped text beside them, so the initials are decoration only.
+ * The initials any stored personal name earns: the first letter of its first
+ * two words, uppercased, and nothing invented for an empty name. The full name
+ * is always shown as escaped text beside them, so the initials are decoration
+ * only. This is the one initials formatter: Home's owner tiles and the client
+ * header both read it, by code point, so neither can split a character.
  */
-function ownerInitials(name: string): string {
+export function initialsOf(name: string): string {
   const words = name.trim().split(/\s+/).filter((word) => word !== "");
   return words
     .slice(0, 2)
@@ -752,7 +754,7 @@ function ownerInitials(name: string): string {
  */
 function ownerMarkup(task: Task): string {
   if (task.owner === "") return "";
-  const initials = ownerInitials(task.owner);
+  const initials = initialsOf(task.owner);
   const tile =
     initials === ""
       ? ""
@@ -914,7 +916,7 @@ function renderActivityFeed(section: DashboardSection, context: RenderContext): 
  */
 function renderEngagementPanel(section: DashboardSection): string {
   const rows = section.rows.map((row) => {
-    const initials = ownerInitials(row.clientName);
+    const initials = initialsOf(row.clientName);
     const tile =
       initials === "" ? "" : `<span class="client-tile" aria-hidden="true">${escapeHtml(initials)}</span>`;
     const client = link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName);

@@ -17,7 +17,6 @@ import { layoutContextFor } from "./layout.ts";
 import { readableDate, statusBadge } from "./ui-values.ts";
 import { archiveNotice } from "./archive-pages.ts";
 import {
-  actionLink,
   escapeHtml,
   fieldErrorsFor,
   FormError,
@@ -25,6 +24,7 @@ import {
   renderForm,
   renderPage,
   recordPresentation,
+  rowEdit,
   secondaryAction,
   type FieldSpec,
   type FormPresentation,
@@ -285,7 +285,15 @@ export function projectMeetings(
  */
 export function meetingList(
   meetings: readonly Meeting[],
-  options: { readonly newHref?: string } = {},
+  options: {
+    readonly newHref?: string;
+    /**
+     * Opt in to the client page's row presentation: the quiet Edit control
+     * carries an accessible name built from the meeting's escaped title.
+     * Absent, the row keeps the plain `Edit` label every other caller renders.
+     */
+    readonly editName?: boolean;
+  } = {},
 ): string {
   const parts: string[] = [];
   if (options.newHref !== undefined && options.newHref !== "") {
@@ -307,7 +315,7 @@ export function meetingList(
         titleLink(href, meeting.title),
         "</span>",
       ].join(" ");
-      const edit = actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit");
+      const edit = rowEdit(`${href}/edit`, options.editName === true ? meeting.title : undefined);
       return `<li class="row">${content}${edit}</li>`;
     })
     .join("\n");

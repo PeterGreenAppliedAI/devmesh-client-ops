@@ -1948,10 +1948,14 @@ describe("grouped-form-style: the served design resolves at both widths and them
       assert.notEqual(found, "", `the page states its ${label} fact`);
       return found;
     };
-    for (const [document, label, href] of [
-      [pages.clientDetail, "Board", "/clients/"],
-      [pages.meetingDetail, "Project", "/projects/"],
-    ] as const) {
+    // The client page's one board destination is the last entry of its jump
+    // bar, marked as navigation where it is rendered.
+    const jumpBar = /<nav class="client-jump" aria-label="Client sections">([\s\S]*?)<\/nav>/.exec(pages.clientDetail)?.[1] ?? "";
+    assert.notEqual(jumpBar, "", "the client detail carries its labelled jump bar");
+    const board = (jumpBar.match(/<a[^>]*>Client board<\/a>/g) ?? [])[0] ?? "";
+    assert.match(board, /class="[^"]*ui-link[^"]*"/, "the client board link is marked");
+    assert.match(board, /href="\/clients\//, "the client board link links the client's board");
+    for (const [document, label, href] of [[pages.meetingDetail, "Project", "/projects/"]] as const) {
       const field = summaryField(document, label);
       if (!field.includes("<a ")) continue;
       // The class and the destination may sit in either attribute order.
@@ -1971,7 +1975,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
     const taskLocation = /<nav class="breadcrumb" aria-label="Location"><ol>([\s\S]*?)<\/ol>/.exec(pages.taskDetail)?.[1] ?? "";
     assert.match(taskLocation, /<a href="\/projects\/[^"]+" class="ui-link">/, "the task's Location project link is marked");
     assert.equal(/<dt>Project<\/dt>/.test(pages.taskDetail), false, "a placed task carries no Project fact");
-    assert.match(summaryField(pages.clientDetail, "Board"), /class="[^"]*ui-link[^"]*"/, "the client board fact is marked");
+    assert.match(board, /class="[^"]*ui-link[^"]*"/, "the client board link is marked");
     assert.equal(summaryField(pages.meetingDetail, "Project"), "No project", "an engagement-only meeting's Project fact states the missing project");
     // An anchor that stays prose stays classless: a row's ancestry link and a
     // paragraph sentence naming a record.

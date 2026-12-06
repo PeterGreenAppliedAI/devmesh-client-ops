@@ -21,6 +21,7 @@ import {
   renderPage,
   renderFormSummary,
   recordPresentation,
+  rowEdit,
   secondaryAction,
   secondaryLink,
   uiLink,
@@ -325,6 +326,25 @@ export interface SummaryFact {
 }
 
 /**
+ * One detail panel: the `.section` wrapper every composed page puts around a
+ * heading and its already-escaped body. A caller that needs the panel marked
+ * (a fragment target, a work group key) supplies its own authored attributes
+ * through `options`; both `recordPage` and the client page compose their panels
+ * here, so the two never spell the same wrapper twice.
+ */
+export function sectionPanel(
+  section: PageSection,
+  options: { readonly marker?: string; readonly className?: string } = {},
+): string {
+  const marker = options.marker === undefined || options.marker === "" ? "" : ` ${options.marker}`;
+  const className =
+    options.className === undefined || options.className === ""
+      ? "section"
+      : `section ${options.className}`;
+  return `<section${marker} class="${className}"><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`;
+}
+
+/**
  * One reusable record page: a summary surface, one Edit action and the ordered
  * detail sections that follow it. It is the single renderer for the task,
  * work-item and meeting detail GETs, so those pages cannot drift apart in
@@ -388,13 +408,13 @@ export function recordPage(options: RecordPageOptions): Page {
     .map((section) => `<p class="record-empty">${escapeHtml(section.body)}</p>`)
     .join("\n");
   // The populated panels stay one array of their own, so the count that picks
-  // `detail-single` and the markup that is joined are the same length.
+  // `detail-single` and the markup that is joined are the same length. Each
+  // panel is rendered by the one shared section renderer, so every page family
+  // that composes panels — a record page or a composed client page — shows the
+  // same `.section` markup with the same escaped heading.
   const panels = options.sections
     .filter((section) => section.title !== "" && section.body.trim() !== "")
-    .map(
-      (section) =>
-        `<section class="section"><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`,
-    );
+    .map((section) => sectionPanel(section));
   // A page whose last panel is its record management puts that panel on its own
   // full-width row below the sections above it.
   const spanning =
@@ -572,6 +592,14 @@ export function workList(
     readonly newLabel?: string;
     /** The scope's own missing-content sentence, instead of the family default. */
     readonly empty?: string;
+    /**
+     * Opt in to the client page's row presentation: the quiet Edit control
+     * carries an accessible name built from the record's escaped title, so a
+     * page with many rows never offers a list of identical `Edit` links to a
+     * screen reader. Absent, the row keeps the plain `Edit` label every other
+     * caller has always rendered.
+     */
+    readonly editName?: boolean;
   } = {},
 ): string {
   const parts: string[] = [];
@@ -650,7 +678,7 @@ export function workList(
       // auto-width track beside it, so a long value wraps inside the content
       // before it can force the action onto a line of its own.
       const content = `<span class="row-content">${pieces.filter((piece) => piece !== "").join(" ")}</span>`;
-      const edit = actionLink("action-secondary row-edit ui-link", `${href}/edit`, "Edit");
+      const edit = rowEdit(`${href}/edit`, options.editName === true ? entry.title : undefined);
       return `<li class="row">${content}${edit}</li>`;
     })
     .join("\n");

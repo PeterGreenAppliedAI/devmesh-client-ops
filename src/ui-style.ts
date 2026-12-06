@@ -396,6 +396,38 @@ export const UI_STYLE = [
   ".hierarchy-detail .engagement-content ul.rows{margin-top:var(--space-1)}",
   ".hierarchy-detail .engagement-content .scope-counts{margin-bottom:var(--space-0);font-weight:var(--weight-semibold);color:var(--muted)}",
   ".hierarchy-detail .engagement-content ul+p{margin-bottom:var(--space-0)}",
+  // The composed client header: the indigo feature surface of the mockup's
+  // client hero, with the decorative initials beside the readable profile
+  // label, the page's one h1, its status and visible-engagement count and the
+  // trailing Edit action. Every track shrinks, so a long unbroken client name
+  // wraps inside the header instead of widening the page, and the header's
+  // content wraps at narrow widths in reading order.
+  ".client-header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--space-3) var(--space-4);--focus:var(--focus-rail);background:var(--featured);border:1px solid var(--featured-line);border-radius:var(--radius-panel);color:var(--on-nav);padding:var(--space-4);margin:var(--space-4) 0 0;min-width:0}",
+  ".client-header .client-initials{display:flex;align-items:center;justify-content:center;width:2.75rem;height:2.75rem;border-radius:var(--radius-pill);background:var(--featured-icon);color:var(--on-nav);font-weight:var(--weight-bold);font-size:var(--size-sm);letter-spacing:var(--space-0);flex:0 0 auto}",
+  ".client-header .client-head-text{min-width:0}",
+  ".client-header .client-type{margin:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.13em;color:var(--navtext)}",
+  ".client-header h1{margin:var(--space-1) 0 var(--space-2);font-size:var(--size-lg);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);color:var(--on-nav);min-width:0;overflow-wrap:anywhere}",
+  ".client-header .client-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);margin:var(--space-0);font-size:var(--size-sm);color:var(--navtext);min-width:0;overflow-wrap:anywhere}",
+  ".client-header>.action-secondary{margin:var(--space-0);justify-self:end;min-width:0;overflow-wrap:anywhere}",
+  ".client-header .badge{flex:0 0 auto}",
+  // The jump bar under the header: one wrapping row of in-page destinations
+  // and the client board route, each at a full-size target.
+  ".client-jump{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);margin:var(--space-3) 0 var(--space-4);padding:var(--space-2);background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);min-width:0}",
+  ".client-jump a{display:inline-flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-3);border-radius:var(--radius-control);font-weight:var(--weight-semibold);font-size:var(--size-sm);min-height:44px;min-width:24px;overflow-wrap:anywhere;text-decoration:none}",
+  ".client-jump a:link,.client-jump a:visited{color:var(--text)}",
+  ".client-jump a:hover,.client-jump a:focus-visible{background:var(--surface-muted);color:var(--accent);text-decoration:underline}",
+  ".client-jump a:last-child{margin-left:auto}",
+  // The panel pairs stack in reading order on narrow screens and take two
+  // shrinkable tracks side by side from the shell's desktop breakpoint, so a
+  // long name, a long row or a wide tally never widens the document.
+  ".client-pair{min-width:0}",
+  ".client-pair .section:first-child{border-top:var(--space-0) solid var(--divider);padding-top:var(--space-0);margin-top:var(--space-0)}",
+  ".client-pair .section>h2{overflow-wrap:anywhere}",
+  ".client-management{min-width:0}",
+  // A jump destination sits below the masthead rather than under it, so the
+  // landed section's heading is not hidden by the sticky top bar.
+  "#profile,#work,#meetings{scroll-margin-top:var(--space-4)}",
+
   "@media (min-width:901px){.detail-grid.hierarchy-detail{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-6)}.detail-grid.hierarchy-detail>.grid-span-last{grid-column:1/-1}}",
-  "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0;width:100%;max-width:100%;display:block}.tasks-table>thead,.tasks-table>tbody{display:block;min-width:0;max-width:100%}.tasks-table>thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}.tasks-table>thead>tr>th{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0) var(--space-0) var(--space-1);max-width:100%}.tasks-table>thead>tr>th.col-status,.tasks-table>thead>tr>th.col-owner{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);clip:rect(0 0 0 0);clip-path:inset(50%)}.tasks-table>tbody>tr{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1) var(--space-3);min-width:0;max-width:100%;border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0)}.tasks-table>tbody>tr>td{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0);min-width:0;max-width:100%;overflow-wrap:anywhere;grid-column:1}.tasks-table .phone-label{display:block;font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted)}.tasks-table td.cell-title{order:1}.tasks-table td.cell-status{order:2}.tasks-table td.cell-due{order:3}.tasks-table td.cell-owner{order:4}.tasks-table td.cell-client{order:5}}",
+  "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0;width:100%;max-width:100%;display:block}.tasks-table>thead,.tasks-table>tbody{display:block;min-width:0;max-width:100%}.tasks-table>thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}.tasks-table>thead>tr>th{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0) var(--space-0) var(--space-1);max-width:100%}.tasks-table>thead>tr>th.col-status,.tasks-table>thead>tr>th.col-owner{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);clip:rect(0 0 0 0);clip-path:inset(50%)}.tasks-table>tbody>tr{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1) var(--space-3);min-width:0;max-width:100%;border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0)}.tasks-table>tbody>tr>td{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0);min-width:0;max-width:100%;overflow-wrap:anywhere;grid-column:1}.tasks-table .phone-label{display:block;font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted)}.tasks-table td.cell-title{order:1}.tasks-table td.cell-status{order:2}.tasks-table td.cell-due{order:3}.tasks-table td.cell-owner{order:4}.tasks-table td.cell-client{order:5}.client-header{grid-template-columns:auto minmax(0,1fr);gap:var(--space-3)}.client-header>.action-secondary{grid-column:1/-1;justify-self:start}.client-jump a:last-child{margin-left:var(--space-0)}}",
 ].join("");
