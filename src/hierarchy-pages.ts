@@ -448,9 +448,13 @@ interface WorkGroup {
  * among the headings or by slicing the page between two heading strings.
  */
 function workGroup(group: WorkGroup, today: string): string {
-  return `<section data-work-group="${escapeHtml(group.slug)}"><h2>${escapeHtml(
-    group.title,
-  )}</h2>${workList(group.base, group.entries, { today, editName: true })}</section>`;
+  return sectionPanel(
+    {
+      title: group.title,
+      body: workList(group.base, group.entries, { today, editName: true }),
+    },
+    { marker: `data-work-group="${escapeHtml(group.slug)}"` },
+  );
 }
 
 /**

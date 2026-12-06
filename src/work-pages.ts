@@ -21,7 +21,6 @@ import {
   renderPage,
   renderFormSummary,
   recordPresentation,
-  richLink,
   rowEdit,
   secondaryAction,
   secondaryLink,

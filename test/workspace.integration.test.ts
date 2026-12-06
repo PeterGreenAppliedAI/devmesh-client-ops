@@ -198,7 +198,7 @@ function partOf(body: string, start: string, end: string): string {
  * marks it with rather than by slicing between two heading strings.
  */
 function nextStepGroup(body: string, slug: string): string {
-  const open = `<section data-work-group="${slug}">`;
+  const open = `<section data-work-group="${slug}"`;
   const start = body.indexOf(open);
   assert.ok(start >= 0, `page contains the ${slug} group`);
   const end = body.indexOf("</section>", start + open.length);

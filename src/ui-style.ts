@@ -420,12 +420,10 @@ export const UI_STYLE = [
   // The panel pairs stack in reading order on narrow screens and take two
   // shrinkable tracks side by side from the shell's desktop breakpoint, so a
   // long name, a long row or a wide tally never widens the document.
-  ".client-pair{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}",
-  ".client-pair>*{min-width:0}",
+  ".client-pair{min-width:0}",
   ".client-pair .section:first-child{border-top:var(--space-0) solid var(--divider);padding-top:var(--space-0);margin-top:var(--space-0)}",
   ".client-pair .section>h2{overflow-wrap:anywhere}",
   ".client-management{min-width:0}",
-  "@media (min-width:901px){.client-pair{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-6)}}",
   // A jump destination sits below the masthead rather than under it, so the
   // landed section's heading is not hidden by the sticky top bar.
   "#profile,#work,#meetings{scroll-margin-top:var(--space-4)}",
