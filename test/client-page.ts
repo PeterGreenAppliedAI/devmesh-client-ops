@@ -261,7 +261,8 @@ export class ClientSection {
           attrOf(element, "data-fact") === "" &&
           this.page.links(element).length === 0 &&
           !this.page.inside(element, "data-record-id") &&
-          !this.page.inside(element, "data-engagement-id"),
+          !this.page.inside(element, "data-engagement-id") &&
+          !this.page.inside(element, "data-project-row"),
       )
       .map((element) => visibleText(element))
       .filter((text) => text !== "");
@@ -416,7 +417,9 @@ export class ClientEngagement {
         (element) =>
           element.tag === "p" &&
           attrOf(element, "data-fact") === "" &&
-          this.page.links(element).length === 0,
+          this.page.links(element).length === 0 &&
+          !this.page.inside(element, "data-project-row") &&
+          !this.page.inside(element, "data-project-id"),
       )
       .map((element) => visibleText(element))
       .filter((text) => text !== "");

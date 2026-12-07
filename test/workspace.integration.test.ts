@@ -661,20 +661,21 @@ describe("workspace integration: linked overview and restart", () => {
         overview.body.indexOf("<h2>Projects</h2>") < 0,
         "the client page has no page-wide Projects heading; projects nest under their engagement",
       );
-      // The status is the badge beside the project's own linked name, so a
-      // stored name is never read as part of the status.
-      assert.match(
-        engagementSection,
-        new RegExp(
-          `<a href="/projects/${alphaProject}" class="ui-link">Alpha project</a> <span class="badge badge-info" data-tone="info">Active</span>`,
-        ),
-      );
-      assert.match(
-        engagementSection,
-        new RegExp(
-          `<a href="/projects/${betaProject}" class="ui-link">Beta project</a> <span class="badge badge-info" data-tone="info">Active</span>`,
-        ),
-      );
+      // The status is the badge beside the project's own linked name, inside
+      // that project's own card, so a stored name is never read as part of the
+      // status and a sibling's badge never sits in this project's row.
+      for (const [id, name] of [
+        [alphaProject, "Alpha project"],
+        [betaProject, "Beta project"],
+      ] as const) {
+        const card = new RegExp(`data-record-id="${id}"[\\s\\S]*?<\\/li>`).exec(engagementSection)?.[0] ?? "";
+        assert.match(card, new RegExp(`<a href="/projects/${id}" class="ui-link">${name}</a>`), `${name} is linked in its own card`);
+        assert.match(
+          card,
+          /<span class="badge badge-info" data-tone="info">Active<\/span>/,
+          `${name}'s card badges its own Active status`,
+        );
+      }
       // Each engagement row's tally is its own, and its Add project is scoped.
       assert.match(engagementSection, new RegExp(`href="/engagements/${alpha}/projects/new"`));
       assert.match(engagementSection, new RegExp(`href="/engagements/${beta}/projects/new"`));

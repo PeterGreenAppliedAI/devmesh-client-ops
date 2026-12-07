@@ -680,15 +680,22 @@ function clientEngagementRow(
       engagementId: engagement.id,
       projectId: project.id,
     });
+    // The card opens on its `Project` label, states the folder-and-name heading
+    // opposite the stored status, then prints the project's own four labelled
+    // counts inside the card. The li keeps the original row hooks (`data-row`
+    // and the escaped `data-record-id`) so existing readers still tie the card
+    // to its stored project.
     return [
-      `<li class="row" data-project-row="" data-project-id="${escapeHtml(project.id)}">${uiLink(
+      `<li class="project" data-row="" data-project-row="" data-record-id="${escapeHtml(project.id)}">`,
+      `<p class="eyebrow">${escapeHtml("Project")}</p>`,
+      `<div class="eng-title project-head"><h4>${icon("folder")}${uiLink(
         `/projects/${encodeURIComponent(project.id)}`,
         project.name,
-      )} ${statusBadge(project.status)}<span class="eyebrow">${icon("folder")}<span>${escapeHtml("Project")}</span></span>`,
+      )}</h4>${statusBadge(project.status)}</div>`,
       `<p class="caption" data-fact="project-counts-label">${escapeHtml("Task counts")}</p>`,
       `<div data-fact="project-counts">${labelledCounts(projectCounts, "project")}</div>`,
       "</li>",
-    ].join("");
+    ].join("\n");
   });
   // The engagement's own tally is rendered beside its projects only when its
   // scope is genuinely wider than the project cards: zero or several visible
@@ -849,7 +856,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
     title: "Record management",
     body: [
       archiveNotice(snapshot, client, { family: "clients" }),
-      archiveControl("clients", client.id, client.archived === true),
+      archiveControl("clients", client.id, client.archived === true, { label: "Archive client" }),
       archived ? restorePrerequisite() : "",
     ]
       .filter((part) => part !== "")

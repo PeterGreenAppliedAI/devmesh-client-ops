@@ -973,9 +973,10 @@ describe("record pages stay usable when archived", () => {
       assert.equal(detail.status, 200);
       assert.ok(!detail.body.includes("This record is archived"), "active record has no notice");
       assert.match(detail.body, new RegExp(`action="/clients/${s.client.id}/archive"`), "archive control offered");
-      // The control is a closed native disclosure: `Archive…` first, then the
-      // exact sentence and the danger-styled confirmation in the POST form.
-      const disclosure = /<details class="archive-control">\s*<summary>Archive…<\/summary>([\s\S]*?)<\/details>/.exec(detail.body);
+      // The control is a closed native disclosure: the archive icon and the
+      // client's own `Archive client` label on the summary, then the exact
+      // sentence and the danger-styled confirmation in the POST form.
+      const disclosure = /<details class="archive-control">\s*<summary>(?:<svg[\s\S]*?<\/svg>)*<span>Archive client<\/span>(?:<svg[\s\S]*?<\/svg>)*<\/summary>([\s\S]*?)<\/details>/.exec(detail.body);
       assert.ok(disclosure !== null, "one closed archive disclosure");
       assert.ok(!/^<details class="archive-control" open/.test(detail.body), "it starts closed");
       assert.ok(
