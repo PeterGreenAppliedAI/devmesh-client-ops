@@ -16,6 +16,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { laneNamed, readKanban, type BoardCard } from "./kanban-page.ts";
+import { cardPartsOf, cardsOf, faceOf, optionsOf } from "./fixtures/board-card.ts";
 import { renderBoard } from "../src/kanban-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 
@@ -165,8 +166,36 @@ describe("a board card shows its decisions and discloses the rest", () => {
       }
       assert.ok(manyInOneLane >= 2, "the Open lane holds more than one card");
       assert.ok(seen > 8, "the boards rendered many cards");
-      // The closed face is emitted before the disclosure that follows it, and
-      // each card marks exactly one face and one options control.
+      // The raw markup agrees with the reader card for card: one list item per
+      // read card, each with one marked face and one Task options disclosure, so
+      // a card that loses either fails here as well as in the lane reader.
+      for (const scope of scopes.slice(0, 4)) {
+        const markup = renderBoard(snapshot, scope).html;
+        const board = readKanban(markup);
+        const laneMarkup = markup.split('data-lane="').slice(1);
+        assert.equal(laneMarkup.length, board.lanes.length, "the board draws every lane the reader finds");
+        let readCards = 0;
+        for (const [index, section] of laneMarkup.entries()) {
+          const kind = section.slice(0, section.indexOf('"'));
+          const lane = board.lanes[index];
+          assert.equal(lane.kind, kind, "the lane reader follows document order");
+          const cards = cardsOf(section);
+          assert.equal(cards.length, lane.cards.length, `the ${kind} lane's markup matches its read cards`);
+          for (const [position, card] of lane.cards.entries()) {
+            assert.equal(cards[position], card.outer, `the ${kind} lane's card markup is one list item`);
+            assert.equal(faceOf(card.outer), card.faceOuter.slice('<div class="card-face" data-field="face">'.length, -'</div>'.length), "the marked face is the read face");
+            assert.ok(optionsOf(card.outer).length > 0, "each card marks one Task options disclosure");
+            const parts = cardPartsOf(card.outer);
+            assert.equal(parts.length, 1, "a card is never read as a lane");
+            assert.deepEqual(Object.keys(parts[0]), ["face", "options"], "a card reads as one face and one disclosure");
+            assert.equal(card.options?.summary, "Task options", "the disclosure is named Task options");
+            readCards += 1;
+          }
+        }
+        assert.equal(readCards, board.lanes.reduce((total, lane) => total + lane.cards.length, 0), "every rendered card is read from its own markup");
+      }
+      // The disclosure control is emitted above the closed face it opens onto,
+      // and each card marks exactly one face and one options control.
       for (const lane of projectBoard.lanes) {
         for (const card of lane.cards) {
           const faceAt = card.outer.indexOf('data-field="face"');
@@ -175,7 +204,6 @@ describe("a board card shows its decisions and discloses the rest", () => {
           assert.ok(optionsAt < faceAt, "the options control sits above the face");
           assert.equal(card.outer.split('data-field="face"').length - 1, 1, "the card marks exactly one face");
           assert.equal(card.outer.split('data-disclosure="options"').length - 1, 1, "the card marks exactly one Task options");
-          assert.equal(card.options?.summary, "Task options", "the disclosure is named Task options");
         }
       }
       // An archived scope's board shows an empty board and no card at all.
