@@ -19,23 +19,13 @@
  * markup stays available through `outer` when an escaping check needs it.
  */
 import assert from "node:assert/strict";
-import { attrOf, decodeText, Page, visibleText, type PageElement } from "./page-reader.ts";
+import { attrOf, exactText, Page, visibleText, type PageElement } from "./page-reader.ts";
 import { readForm, type FormPage } from "./form-page.ts";
 
-/**
- * One element's text exactly as served: its own markup's text nodes, decoded
- * once, with every run of whitespace kept. The page reader's `text` collapses
- * whitespace for readable sentences, which is right for a label but wrong for a
- * quote: a filename, excerpt or quotation must read back byte for byte, so the
- * exact accessor takes the raw markup instead.
- */
-export function exactText(element: PageElement | undefined): string {
-  if (element === undefined) return "";
-  const open = element.outer.indexOf(">");
-  const close = element.outer.lastIndexOf("</");
-  const raw = open < 0 || close <= open ? "" : element.outer.slice(open + 1, close);
-  return decodeText(raw.replace(/<[^>]*>/g, ""));
-}
+// The exact, whitespace-preserving text accessor lives with the reader so every
+// document reader shares one spelling of it; re-exported here for the callers
+// that already read transcript documents.
+export { exactText };
 
 /** One line of an import result: its label, its visible words and its own markup. */
 export interface ResultLine {
@@ -297,6 +287,18 @@ export class TranscriptPage {
       page: visibleText(this.page.first(nav, "data-page-number")),
       range: visibleText(this.page.first(nav, "data-page-range")),
     };
+  }
+
+  /**
+   * The pager's own visible parts, in document order: its Previous relation,
+   * its page count, its row range and its Next relation. A pager that put a
+   * count before Previous or ran a relation together with the counts reads
+   * differently here, whatever its markup.
+   */
+  pagerParts(): string[] {
+    const nav = this.page.withAttr("data-passages-pager")[0];
+    if (nav === undefined) return [];
+    return nav.children.map((child) => visibleText(child)).filter((text) => text !== "");
   }
 
   /** The visible page count the pager states, such as `Page 1 of 2`, or "". */

@@ -298,6 +298,21 @@ export function visibleText(element: PageElement | undefined): string {
   return element.text.replace(/\s+/g, " ").trim();
 }
 
+/**
+ * One element's text exactly as served: its own markup's text nodes, decoded
+ * once, with every run of whitespace kept. The reader's `text` collapses
+ * whitespace for readable sentences, which is right for a label but wrong for a
+ * filename, excerpt or quotation: those must read back byte for byte, so the
+ * exact accessor takes the raw markup instead.
+ */
+export function exactText(element: PageElement | undefined): string {
+  if (element === undefined) return "";
+  const open = element.outer.indexOf(">");
+  const close = element.outer.lastIndexOf("</");
+  const raw = open < 0 || close <= open ? "" : element.outer.slice(open + 1, close);
+  return decodeText(raw.replace(/<[^>]*>/g, ""));
+}
+
 /** One attribute of an element, decoded, or "" when it carries none. */
 export function attrOf(element: PageElement | undefined, name: string): string {
   return element === undefined ? "" : attr(element, name) ?? "";

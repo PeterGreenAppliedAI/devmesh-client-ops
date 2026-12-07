@@ -22,6 +22,7 @@ import assert from "node:assert/strict";
 import {
   Page,
   attrOf,
+  exactText,
   readDisclosure,
   visibleText,
   type Disclosure,
@@ -496,12 +497,20 @@ function readSourceRow(page: Page, holder: PageElement): SourceRowRead | undefin
   assert.notEqual(original, undefined, "a source row links its original");
   assert.notEqual(text, undefined, "a source row links its text");
   assert.notEqual(passages, undefined, "a source row links its passages");
-  const label = marked(page, holder, "data-source-format-label");
+  // The format description reads the words before the parenthesized short code
+  // it contains, so the label is the description alone.
+  const labelElement = marked(page, holder, "data-source-format-label");
+  const code = exactText(format);
+  const labelText = exactText(labelElement);
+  const suffix = ` (${code})`;
+  const label = labelText.endsWith(suffix) ? labelText.slice(0, -suffix.length) : labelText;
   return {
     id: attrOf(holder, "data-source-id"),
-    filename: visibleText(filename),
-    format: visibleText(format),
-    formatLabel: visibleText(label),
+    // Filenames, excerpts and quotes are read exactly as served: decoded once,
+    // whitespace preserved, so a stored name reads back byte for byte.
+    filename: exactText(filename),
+    format: exactText(format),
+    formatLabel: label,
     original: original!,
     text: text!,
     passages: passages!,

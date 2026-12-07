@@ -315,7 +315,7 @@ function sourceListItem(meetingId: string, transcriptId: string, source: Transcr
   return (
     `<li class="card" data-source-id="${escapeHtml(source.id)}"><span class="row">` +
     `<span class="source-filename" data-source-filename>${escapeHtml(source.filename)}</span> ` +
-    `<span class="source-format-label" data-source-format-label>${escapeHtml(formatDescription(source.format))}</span> (` +
+    `<span class="source-format-label" data-source-format-label>${escapeHtml(formatDescription(source.format))} (` +
     `<span class="source-format" data-source-format>${escapeHtml(source.format)}</span>)</span> ${views}</span></li>`
   );
 }
