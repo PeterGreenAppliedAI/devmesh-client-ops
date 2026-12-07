@@ -137,18 +137,22 @@ export class CollectionRow {
    * nearest value of the same name elsewhere.
    */
   field(label: string): RowCell | undefined {
-    // A container whose own label is `label` is read first; only when the row
-    // carries no such container is a cell's own marked value taken, so a Due
-    // row's labelled fields and a table cell stay distinct.
+    // A container whose visible label words read `label` is read first -- a Due
+    // row states each field inside its own container, whose shown label is read
+    // here before the value inside that same container is taken. Only when the
+    // row carries no such container is a cell's own marked value taken, so a
+    // table cell, which marks its value instead of showing a row-level label,
+    // still reads back. A container whose label words do not match the wanted
+    // label yields nothing rather than the nearest value of the same name.
     const containers = this.page
       .within(this.element, "data-field-label")
-      .filter((element) => this.page.within(element, "data-field-value").length > 0)
-      .filter((element) => attrOf(element, "data-field-label") === label);
+      .filter((element) => this.page.within(element, "data-field-value").length > 0);
+    const container = this.fieldContainer(containers, label);
     const value = containers.length === 0
       ? marked(this.page, this.element, "data-field-value", label)
-      : containers.length === 1
-        ? this.page.first(containers[0], "data-field-value")
-        : undefined;
+      : container === undefined
+        ? undefined
+        : this.page.first(container, "data-field-value");
     if (value === undefined) return undefined;
     return {
       column: label,

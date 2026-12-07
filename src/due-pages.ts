@@ -102,7 +102,7 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
   const owner = `${ownerTile}${field("Owner", showValue(task.owner))}`;
   return [
     `<li class="row" data-row data-record-id="${escapeHtml(task.id)}">`,
-    `<span class="rowtop"><span class="target" data-field-label="Task"><span class="visually-hidden">Task</span><span data-field-value="Task">${titleLink(
+    `<span class="rowtop"><span class="target" data-field-label="Task"><span class="field-label">Task</span><span class="field-value" data-field-value="Task">${titleLink(
       `/tasks/${encodeURIComponent(task.id)}`,
       task.title,
     )}</span></span> ${field("Status", statusBadge(task.status))}</span>`,
