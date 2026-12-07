@@ -159,11 +159,15 @@ function sectionIn(fragment: string, title: string): string {
  * that happens to run to the next `</div>`.
  */
 function summaryOf(fragment: string): string {
-  const start = fragment.indexOf('<div class="summary"');
-  assert.ok(start >= 0, "the page renders a summary");
-  const end = fragment.indexOf("</div>", start);
-  assert.ok(end > start, "the summary element is closed");
-  return fragment.slice(start, end + "</div>".length);
+  const start = fragment.indexOf('data-record="summary"');
+  assert.ok(start >= 0, "the page renders a marked record header");
+  const open = fragment.lastIndexOf("<", start);
+  const tag = /^<(header|div|section)\b/.exec(fragment.slice(open));
+  assert.notEqual(tag, null, "the summary surface is a block element");
+  const close = `</${tag![1]}>`;
+  const end = fragment.indexOf(close, start);
+  assert.ok(end > start, "the summary surface is closed");
+  return fragment.slice(open, end + close.length);
 }
 
 /** The direct `h2` headings of `main`, in order: one per top-level section. */
@@ -447,8 +451,10 @@ describe("hierarchy: summaries and direct sections", () => {
         [engagement, "Edit engagement"],
         [project, "Edit project"],
       ] as const) {
-        assert.match(mainBody(page.body).trimStart(), /^<h1>[\s\S]*?<\/h1>\s*<div class="summary"/);
-        assert.ok(mainBody(page.body).indexOf('<div class="summary"') < mainBody(page.body).indexOf('<section'));
+        // The one h1 sits inside the record header, which opens main, and the
+        // header carries the labelled facts and the one family-specific Edit.
+        assert.match(mainBody(page.body).trimStart(), /^<header class="record-header"[\s\S]*<h1>[\s\S]*?<\/h1>[\s\S]*data-record="facts"/);
+        assert.ok(mainBody(page.body).indexOf('data-record="summary"') < mainBody(page.body).indexOf("<section"));
         assert.equal((page.body.match(/<h1>/g) ?? []).length, 1);
         assert.equal(anchorsOf(mainBody(page.body)).filter((a) => a.label === edit).length, 1);
       }
@@ -1502,6 +1508,85 @@ describe("record reader: engagement and project details", () => {
         ["Acme", "Discovery", "Prototype"],
         "the project links its own ancestry",
       );
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("record reader: the client profile's five detail pages carry their own history", () => {
+  it("D2: links Draft from Pricing's Tasks and Kickoff with both destinations from one engagement meeting row", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Northwind" });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Retainer",
+        status: "active",
+      });
+      const project = await server.store.createProject({
+        engagementId: engagement.id,
+        name: "Pricing",
+        status: "active",
+      });
+      const draft = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        projectId: project.id,
+        title: "Draft",
+        status: "waiting",
+        priority: "high",
+        owner: "Sam",
+        dueDate: "2026-12-02",
+      });
+      assert.equal(project.id, "project-1", "the first project is project-1");
+      assert.equal(draft.id, "task-1", "the first task is task-1");
+      const kickoff = await server.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Kickoff",
+        date: "2026-11-05",
+        notes: "Agreed Friday",
+      });
+      assert.equal(kickoff.id, "meeting-1", "the first meeting is meeting-1");
+
+      // Pricing's Tasks group holds Draft, with its owner, priority, status,
+      // due date and urgency, and its own named pencil edit.
+      const projectPage = await send(server.origin, `/projects/${project.id}`);
+      assert.equal(projectPage.status, 200);
+      const projectRecord = readRecord(projectPage.body);
+      assert.equal(projectRecord.title(), "Pricing");
+      const work = projectRecord.section("Work");
+      assert.ok(work !== undefined, "the project page shows its Work card");
+      const tasks = projectRecord.group(work.element, "Tasks");
+      assert.deepEqual(
+        tasks.rows.map((row) => [row.id, row.title, row.detailHref, row.editHref]),
+        [["task-1", "Draft", `/tasks/${draft.id}`, `/tasks/${draft.id}/edit`]],
+        "Pricing's Tasks group links Draft to its own record and edit form",
+      );
+      assert.equal(tasks.rows[0].datetime, "2026-12-02", "the row carries the task's due date");
+      assert.match(tasks.rows[0].text, /Sam/, "the row names the task's owner");
+      assert.match(tasks.rows[0].text, /High/, "the row states the priority");
+      assert.match(tasks.rows[0].text, /Waiting/, "the row states the workflow status");
+      assert.match(tasks.rows[0].text, /Overdue/, "the row states the urgency from the page's day");
+
+      // The engagement's meeting history links Kickoff and its edit form from
+      // the same row, even though Kickoff belongs to no project.
+      const engagementPage = await send(server.origin, `/engagements/${engagement.id}`);
+      assert.equal(engagementPage.status, 200);
+      const engagementRecord = readRecord(engagementPage.body);
+      const meetings = engagementRecord.section("Meetings");
+      assert.ok(meetings !== undefined, "the engagement page shows its Meetings card");
+      assert.deepEqual(
+        meetings.rows.map((row) => [row.id, row.title, row.detailHref, row.editHref]),
+        [["meeting-1", "Kickoff", `/meetings/${kickoff.id}`, `/meetings/${kickoff.id}/edit`]],
+        "one engagement meeting row carries Kickoff and its edit form",
+      );
+      assert.equal(meetings.rows[0].datetime, "2026-11-05", "the row carries the meeting's date");
+      // The inclusive history keeps an engagement-only meeting, and the scoped
+      // project history below it stays empty rather than borrowing it.
+      const meetingsSection = engagementRecord.sectionTitles();
+      assert.deepEqual(meetingsSection, ["Details", "Projects", "Work", "Meetings", "Record management"]);
     } finally {
       await server.close();
     }

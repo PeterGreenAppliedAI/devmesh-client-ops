@@ -1103,10 +1103,21 @@ describe("workspace integration: linked overview and restart", () => {
       // project decision in its work-item lists: closed and completed work
       // stays reachable after the restart.
       const engagementPage = await send(app.url, { path: `/engagements/${ids.engagements[0]}` });
+      // The engagement history row carries the meeting's own date and title in
+      // one row: the linked title and the readable date are read from the row
+      // whose content names that meeting.
+      const engagementHistory = sectionOf(engagementPage.body, "Meetings");
+      const meetingRows = [...engagementHistory.matchAll(/data-record-id="([^"]*)"([\s\S]*?)(?=<li class="row"|$)/g)]
+        .map((match) => ({ id: match[1], markup: match[0] }));
+      const editedRow = meetingRows.find((row) => row.id === ids.meetings[0]);
+      assert.notEqual(editedRow, undefined, "the engagement history draws the edited meeting's own row");
       assert.ok(
-        sectionOf(engagementPage.body, "Meetings").includes(
-          `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${ids.meetings[0]}" class="ui-link">Alpha kickoff (edited)</a>`,
-        ),
+        editedRow!.markup.includes(`<a href="/meetings/${ids.meetings[0]}" class="ui-link">Alpha kickoff (edited)</a>`),
+        "the row links the edited meeting by its title",
+      );
+      assert.ok(
+        editedRow!.markup.includes(`<time datetime="2026-01-20">Tue 20 Jan 2026</time>`),
+        "the row carries the edited meeting's readable date",
       );
       assert.match(engagementPage.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
       assert.match(engagementPage.body, new RegExp(`href="/items/${ids.items[2]}"`));

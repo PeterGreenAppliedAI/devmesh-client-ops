@@ -47,6 +47,7 @@ import type {
   WorkItem,
 } from "./store.ts";
 import {
+  cardPanel,
   engagementOnlyWork,
   itemEntries,
   openItemCount,
@@ -512,7 +513,7 @@ function workGroup(group: WorkGroup, today: string): string {
   return sectionPanel(
     {
       title: group.title,
-      body: workList(group.base, group.entries, { today, editName: true }),
+      body: workList(group.base, group.entries, { today, editName: true, clientRow: true }),
     },
     { marker: `data-work-group="${escapeHtml(group.slug)}"` },
   );
@@ -542,10 +543,10 @@ function scopeWork(
   ];
   const histories: string[] = [];
   if (taskRows.length > 0) {
-    histories.push(nested(headings.tasks, workList("/tasks", taskRows, { today })));
+    histories.push(nested(headings.tasks, workList("/tasks", taskRows, { today, clientRow: true })));
   }
   if (itemRows.length > 0) {
-    histories.push(nested(headings.items, workList("/items", itemRows, { today })));
+    histories.push(nested(headings.items, workList("/items", itemRows, { today, clientRow: true })));
   }
   return [
     ...actions,
@@ -648,7 +649,9 @@ function clientWorkPanels(
  * the card's body. The card carries the panel marker the page's reader scopes by
  * and the same `panel` surface every other card on the page uses, so the icons,
  * headings and actions of Profile, Engagements, Current tasks, Meetings and
- * Decisions are declared once here instead of at each render site.
+ * Decisions are declared once here instead of at each render site. The card
+ * markup itself is the shared renderer's, so the client profile and the five
+ * record detail pages cannot drift apart.
  */
 function panelWith(
   card: {
@@ -659,14 +662,7 @@ function panelWith(
   },
   options: { readonly marker?: string; readonly className?: string } = {},
 ): string {
-  const marker = options.marker === undefined || options.marker === "" ? "" : ` ${options.marker}`;
-  const className =
-    options.className === undefined || options.className === ""
-      ? "section panel"
-      : `section panel ${options.className}`;
-  return `<section${marker} class="${className}"><div class="panelhead"><span class="head-icon">${icon(
-    card.icon,
-  )}</span><h2>${escapeHtml(card.title)}</h2>${card.action}</div>${card.body}</section>`;
+  return cardPanel(card, options);
 }
 
 /**
@@ -969,6 +965,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   const objectives = engagement.objectives.trim();
   const detailsSection: PageSection = {
     title: "Details",
+    icon: "scope",
     body: [
       objectives === ""
         ? `<p>${escapeHtml("No objectives recorded yet.")}</p>`
@@ -994,6 +991,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   );
   const projectSection: PageSection = {
     title: "Projects",
+    icon: "folder",
     body: [
       secondaryAction(newProjectHref(engagementId), "Add project", true),
       rowsOr(projectRows, "No projects yet."),
@@ -1026,6 +1024,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
 
   const workSection: PageSection = {
     title: "Work",
+    icon: "tasks",
     body: [
       scopeWork(
         taskEntries(only.tasks),
@@ -1041,16 +1040,23 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   };
 
   const meetings = engagementMeetings(store, clientId, engagementId);
-  const meetingSectionContent = meetingSection(
-    "Meetings",
-    meetingHref,
-    meetings,
-    undefined,
-    engagementImportHref(engagement.id),
-  );
+  // The engagement history is inclusive: its engagement-only meetings and its
+  // projects' meetings, each once, in the dated tile rows the client profile
+  // draws with their named pencil.
+  const meetingSectionContent = {
+    ...meetingSection(
+      "Meetings",
+      meetingHref,
+      meetings,
+      undefined,
+      engagementImportHref(engagement.id),
+    ),
+    icon: "meeting" as const,
+  };
 
   const managementSection: PageSection = {
     title: "Record management",
+    icon: "archive",
     body: [
       archiveNotice(snapshot, engagement, { family: "engagements" }),
       archiveControl("engagements", engagement.id, engagement.archived === true),
@@ -1061,6 +1067,8 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
 
   return recordPage({
     title: engagement.name,
+    family: "Engagement",
+    icon: "clients",
     facts: [
       { label: "Status", value: statusBadge(engagement.status) },
       {
@@ -1098,6 +1106,7 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
   const objectives = project.objectives.trim();
   const detailsSection: PageSection = {
     title: "Details",
+    icon: "scope",
     body: [
       objectives === ""
         ? `<p>${escapeHtml("No objectives recorded yet.")}</p>`
@@ -1114,6 +1123,7 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
 
   const workSection: PageSection = {
     title: "Work",
+    icon: "tasks",
     body: scopeWork(
       taskEntries(work.tasks),
       itemEntries(work.items),
@@ -1126,16 +1136,20 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
   };
 
   const meetings = projectMeetings(store, clientId, engagementId, projectId);
-  const meetingSectionContent = meetingSection(
-    "Meetings",
-    createStartHref("meeting", { kind: "project", id: projectId }),
-    meetings,
-    undefined,
-    projectImportHref(projectId),
-  );
+  const meetingSectionContent = {
+    ...meetingSection(
+      "Meetings",
+      createStartHref("meeting", { kind: "project", id: projectId }),
+      meetings,
+      undefined,
+      projectImportHref(projectId),
+    ),
+    icon: "meeting" as const,
+  };
 
   const managementSection: PageSection = {
     title: "Record management",
+    icon: "archive",
     body: [
       archiveNotice(snapshot, project, { family: "projects" }),
       archiveControl("projects", project.id, project.archived === true),
@@ -1146,6 +1160,8 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
 
   return recordPage({
     title: project.name,
+    family: "Project",
+    icon: "folder",
     facts: [
       { label: "Status", value: statusBadge(project.status) },
       {
