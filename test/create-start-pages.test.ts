@@ -719,8 +719,24 @@ describe("create start: the chooser layout", () => {
         // Each choice is one full-row selection link under the panel header:
         // the reader finds it as the single anchor of its own marked row, and
         // the row rule gives the whole row a 44 px keyboard-reachable target.
+        // The parsed chooser says where that anchor sits: in a list item, and
+        // that list item inside the list of choices, so every engagement is a
+        // row of one list rather than an anchor run into the panel's words.
         const chooser = readChooser(reply.body);
         assert.equal(chooser.choices.length, 1, "the chooser offers its one engagement as one row");
+        const [row] = chooser.choiceRows;
+        assert.deepEqual(row!.choice, chooser.choices[0], "the row reader and the choice reader agree");
+        assert.equal(row!.item?.tag, "li", "the offered link belongs to a list item");
+        assert.ok(row!.list, "and that list item sits inside a list");
+        assert.ok(
+          (row!.list?.tag === "ul" || row!.list?.tag === "ol") && (row!.list?.text ?? "") !== "",
+          "the list renders the choice's words",
+        );
+        assert.deepEqual(
+          chooser.page.links(row!.item).map((anchor) => anchor.href),
+          [chooser.choices[0].href],
+          "the list item offers the one choice link as its own",
+        );
         assert.match(chooser.choices[0].href, /^\/engagements\/[^"]+\/tasks\/new$/, "the row links to the creation form");
         assert.ok(
           UI_STYLE.includes(
