@@ -482,11 +482,117 @@ export const UI_STYLE = [
   ".client-pair{min-width:0}",
   ".client-pair .section:first-child{border-top:var(--space-0) solid var(--divider);padding-top:var(--space-0);margin-top:var(--space-0)}",
   ".client-pair .section>h2{overflow-wrap:anywhere}",
-  ".client-management{min-width:0}",
+  // The page's footer: a divided, quiet Record management section whose archive
+  // icon and label ride the disclosure itself, with the confirmation form below
+  // it. It is a footer rule, never a card of its own.
+  ".client-management{min-width:0;margin-top:var(--space-6);padding:var(--space-4) var(--space-0);border-top:1px solid var(--divider);border-bottom:var(--space-0) solid var(--divider);color:var(--muted)}",
+  ".client-management>h2{font-size:var(--size-sm);margin:var(--space-0) 0 var(--space-2)}",
+  ".client-management .archive-control{min-width:0}",
+  ".client-management .archive-control>summary{display:inline-flex;align-items:center;gap:var(--space-2);width:fit-content;color:var(--muted);text-decoration:none;border-radius:var(--radius-control)}",
+  ".client-management .archive-control>summary .ico{width:15px;height:15px}",
+  ".client-management .archive-control p,.client-management .archive-control form{margin:var(--space-2) 0 var(--space-0);font-size:var(--size-sm)}",
+  ".client-management .archive-notice{margin:var(--space-0) 0 var(--space-2)}",
   // A jump destination sits below the masthead rather than under it, so the
   // landed section's heading is not hidden by the sticky top bar.
   "#profile,#work,#meetings{scroll-margin-top:var(--space-4)}",
 
+  // The client page's own composition: a patterned hero with its initials, a
+  // two-card upper grid and a lower grid whose left stack leads with Current
+  // tasks and whose right stack holds Meetings above Decisions. Every grid
+  // collapses to one column in document order at a phone width, and every track
+  // shrinks so a long name, a long metadata run or a wide tally wraps inside its
+  // own card instead of widening the page.
+  ".client-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0;margin-bottom:var(--space-4)}",
+  ".client-grid.lower{align-items:start}",
+  ".client-stack{display:flex;flex-direction:column;gap:var(--space-4);min-width:0}",
+  ".client-grid>.section,.client-stack>.section{min-width:0;overflow-wrap:anywhere;padding:var(--space-0)}",
+  ".client-grid .panelhead{padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--divider);margin:var(--space-0);min-width:0}",
+  ".client-grid .panelhead h2{font-size:var(--size-md);gap:var(--space-2)}",
+  ".client-grid .panelhead .head-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);flex:0 0 auto}",
+  ".client-grid .panelhead .head-icon .ico{width:16px;height:16px}",
+  ".client-grid .panelhead>.action-primary,.client-grid .panelhead>.secondary-add{margin-left:auto;margin-top:var(--space-0);flex:0 1 auto}",
+  ".client-grid .section>h2+:not(.panelhead),.client-grid .section>.panelhead+*{padding:var(--space-0) var(--space-4)}",
+  ".client-grid .section>.panelhead+p,.client-grid .section>.panelhead+ul,.client-grid .section>.panelhead+div,.client-grid .section>p,.client-grid .section>ul{margin-top:var(--space-0)}",
+  ".client-grid .section>p:last-child,.client-grid .section>ul:last-child,.client-grid .section>div:last-child{padding-bottom:var(--space-4)}",
+  ".client-grid .section>p{margin:var(--space-3) var(--space-4)}",
+  // The profile facts: a two-column label/value table, each pair one divided row.
+  ".client-grid .profile{margin:var(--space-0);padding:var(--space-0) var(--space-4) var(--space-2)}",
+  ".client-grid .profile>dl{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);column-gap:var(--space-4);margin:var(--space-0)}",
+  ".client-grid .profile dt{border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-2);min-width:0}",
+  ".client-grid .profile dt:first-of-type,.client-grid .profile dd:first-of-type{border-top:var(--space-0) solid var(--divider)}",
+  ".client-grid .profile dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted);text-transform:uppercase;letter-spacing:.08em;min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .profile dd{margin:var(--space-0);border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-2);min-width:0;overflow-wrap:anywhere}",
+  // One engagement row: its linked name and status, then each project card.
+  ".client-grid ul.engagements,.client-grid ul.projects,.client-grid ul.counts,.client-grid ul.rows{margin:var(--space-0);padding:var(--space-0);list-style:none}",
+  ".client-grid .engagement-content{padding:var(--space-3) var(--space-4);min-width:0}",
+  ".client-grid .section>.panelhead+ul.engagements{border-top:var(--space-0) solid var(--divider)}",
+  ".client-grid .eng-title{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);min-width:0}",
+  ".client-grid .eng-title h3,.client-grid .eng-title h4{margin:var(--space-0);font-size:var(--size-base);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .eng-title h4{display:flex;align-items:center;gap:var(--space-1);font-size:var(--size-sm)}",
+  // One nested project card: the `Project` label, the folder-and-name heading
+  // opposite the stored status, then the project's own tally as four columns of
+  // a number over its written status. The card encloses its content on its own
+  // soft surface inside the engagement's row.
+  ".client-grid .project{display:block;background:var(--surface-muted);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-3);margin:var(--space-3) 0 var(--space-2);min-width:0}",
+  ".client-grid .project .eng-title{justify-content:space-between;align-items:flex-start;gap:var(--space-2)}",
+  ".client-grid .project .eng-title>h4{flex:1 1 auto}",
+  ".client-grid .project .eng-title>.badge{flex:0 0 auto;margin-left:auto}",
+  ".client-grid .eyebrow{font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}",
+  ".client-grid .caption{margin:var(--space-2) var(--space-0) var(--space-1);font-size:var(--size-xs);color:var(--muted);min-width:0}",
+  // The four labelled task counts: a count over its written status, each in its
+  // own status colour, wrapping in the card rather than overflowing it.
+  ".client-grid ul.counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(5.5rem,1fr));gap:var(--space-2) var(--space-2)}",
+  ".client-grid ul.counts>li{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);min-width:0}",
+  ".client-grid ul.counts>li>strong{font-size:var(--size-md);font-weight:var(--weight-bold);line-height:var(--line-height-tight);font-variant-numeric:tabular-nums}",
+  ".client-grid ul.counts .badge{padding:var(--space-0);background-color:transparent;white-space:normal;overflow-wrap:anywhere;min-width:var(--space-0)}",
+  ".client-grid .engagements+.caption,.client-grid .caption+.counts{margin-top:var(--space-1)}",
+  ".client-grid [data-fact=add-project]{padding:var(--space-2) var(--space-0) var(--space-3)}",
+  // One client work row: the linked title and its pencil above one line of
+  // labelled facts, then the urgency when the row has one.
+  ".client-grid li.row{display:block;border-top:1px solid var(--divider);padding:var(--space-3) var(--space-4);min-width:0}",
+  ".client-grid li.row:first-child{border-top:var(--space-0) solid var(--divider)}",
+  ".client-grid .row-content{display:flex;flex-direction:column;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .rowtop{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-2);min-width:0}",
+  ".client-grid .rowtop .target{flex:1 1 auto;min-width:0;font-weight:var(--weight-semibold);overflow-wrap:anywhere}",
+  ".client-grid .rowtop .target>a{min-width:0;max-width:100%;overflow-wrap:anywhere}",
+  ".client-grid .rowtop .pencil-edit,.client-grid .client-meeting-row .pencil-edit{margin-left:auto;flex:0 0 auto}",
+  ".client-grid .facts{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);font-size:var(--size-xs);color:var(--muted);min-width:0}",
+  ".client-grid .facts .owner{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .facts .priority{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .facts .priority .ico{width:14px;height:14px}",
+  ".client-grid .facts .priority.high{color:var(--danger-text)}",
+  ".client-grid .facts .date{display:inline-flex;align-items:center;gap:var(--space-1);margin-left:auto;padding-left:var(--space-2);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .facts .date .ico{width:14px;height:14px}",
+  ".client-grid .urgency{margin:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);text-align:right;min-width:0}",
+  ".client-grid .urgency.late{color:var(--danger-text)}",
+  ".client-grid .urgency.soon{color:var(--warning-text)}",
+  // One meeting row: the month-and-day tile beside the linked title over its
+  // readable date, with the meeting's own pencil at the far end.
+  ".client-grid .client-meeting-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--space-1) var(--space-3);min-width:0}",
+  ".client-grid .daybox{display:flex;flex-direction:column;align-items:center;justify-content:center;width:44px;height:44px;border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);flex:0 0 auto}",
+  ".client-grid .daybox small{font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.06em;line-height:var(--line-height-tight)}",
+  ".client-grid .daybox b{font-size:var(--size-base);font-weight:var(--weight-bold);line-height:var(--line-height-tight);font-variant-numeric:tabular-nums}",
+  ".client-grid .meeting-text{display:flex;flex-direction:column;gap:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .meeting-text .target{font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .meeting-text .target>a{min-width:0;max-width:100%;overflow-wrap:anywhere}",
+  ".client-grid .meeting-text small{color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .section>.rows>li.row{display:block}",
+  "@media (min-width:901px){.client-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-6)}.client-grid.lower{grid-template-columns:minmax(0,1.34fr) minmax(0,1fr)}}",
+  ".client-hero .waves{position:absolute;right:-8%;top:0;width:60%;height:100%;pointer-events:none;fill:none;stroke:var(--featured-line);stroke-width:1}",
+  ".client-hero{position:relative;overflow:clip;min-height:6.5rem;padding:var(--space-6);gap:var(--space-4)}",
+  ".client-hero>*:not(.waves){position:relative;z-index:1}",
+  ".client-hero .hero-initial{display:flex;align-items:center;justify-content:center;width:4.5rem;height:4.5rem;border-radius:var(--radius-panel);background:var(--info-bg);color:var(--info-text);font-weight:var(--weight-bold);font-size:var(--size-lg);letter-spacing:var(--tracking-heading);flex:0 0 auto}",
+  ".client-hero h1{font-size:var(--size-xl)}",
+  ".client-hero>.action-secondary{display:inline-flex;align-items:center;gap:var(--space-1);border:1px solid var(--featured-line);background:var(--featured);color:var(--on-nav);margin-top:var(--space-0)}",
+  ".client-hero>.action-secondary:link,.client-hero>.action-secondary:visited{color:var(--on-nav)}",
+  ".client-hero>.action-secondary:hover,.client-hero>.action-secondary:focus-visible{background:var(--featured-icon);color:var(--on-nav)}",
+  ".client-hero>.action-secondary .ico{width:15px;height:15px}",
+  ".client-jump .board-link{margin-left:auto;display:inline-flex;min-width:0}",
+  ".client-jump .board-link>a{display:inline-flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-3);border-radius:var(--radius-control);font-weight:var(--weight-semibold);font-size:var(--size-sm);min-height:44px;min-width:24px;color:var(--accent);text-decoration:none;overflow-wrap:anywhere}",
+  ".client-jump .board-link>a:link,.client-jump .board-link>a:visited{color:var(--accent)}",
+  ".client-jump .board-link>a:hover,.client-jump .board-link>a:focus-visible{background:var(--surface-muted);text-decoration:underline}",
+  ".client-jump .board-link .ico{width:16px;height:16px}",
+
   "@media (min-width:901px){.detail-grid.hierarchy-detail{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-6)}.detail-grid.hierarchy-detail>.grid-span-last{grid-column:1/-1}}",
-  "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0;width:100%;max-width:100%;display:block}.tasks-table>thead,.tasks-table>tbody{display:block;min-width:0;max-width:100%}.tasks-table>thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}.tasks-table>thead>tr>th{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0) var(--space-0) var(--space-1);max-width:100%}.tasks-table>thead>tr>th.col-status,.tasks-table>thead>tr>th.col-owner{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);clip:rect(0 0 0 0);clip-path:inset(50%)}.tasks-table>tbody>tr{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1) var(--space-3);min-width:0;max-width:100%;border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0)}.tasks-table>tbody>tr>td{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0);min-width:0;max-width:100%;overflow-wrap:anywhere;grid-column:1}.tasks-table .phone-label{display:block;font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted)}.tasks-table td.cell-title{order:1}.tasks-table td.cell-status{order:2}.tasks-table td.cell-due{order:3}.tasks-table td.cell-owner{order:4}.tasks-table td.cell-client{order:5}.client-header{grid-template-columns:auto minmax(0,1fr);gap:var(--space-3)}.client-header>.action-secondary{grid-column:1/-1;justify-self:start}.client-jump a:last-child{margin-left:var(--space-0)}.stat-overdue{grid-column:1/-1}}",
+  "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0;width:100%;max-width:100%;display:block}.tasks-table>thead,.tasks-table>tbody{display:block;min-width:0;max-width:100%}.tasks-table>thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}.tasks-table>thead>tr>th{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0) var(--space-0) var(--space-1);max-width:100%}.tasks-table>thead>tr>th.col-status,.tasks-table>thead>tr>th.col-owner{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);clip:rect(0 0 0 0);clip-path:inset(50%)}.tasks-table>tbody>tr{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1) var(--space-3);min-width:0;max-width:100%;border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0)}.tasks-table>tbody>tr>td{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0);min-width:0;max-width:100%;overflow-wrap:anywhere;grid-column:1}.tasks-table .phone-label{display:block;font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted)}.tasks-table td.cell-title{order:1}.tasks-table td.cell-status{order:2}.tasks-table td.cell-due{order:3}.tasks-table td.cell-owner{order:4}.tasks-table td.cell-client{order:5}.client-header{grid-template-columns:auto minmax(0,1fr);gap:var(--space-3)}.client-header>.action-secondary{grid-column:1/-1;justify-self:start}.client-jump a:last-child{margin-left:var(--space-0)}.client-jump .board-link{margin-left:var(--space-0)}.client-grid .client-meeting-row{grid-template-columns:auto minmax(0,1fr)}.stat-overdue{grid-column:1/-1}}",
 ].join("");

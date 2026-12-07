@@ -1359,14 +1359,11 @@ describe("hierarchy pages", () => {
       const overview = await send(server.origin, { path: `/clients/${client.id}` });
       assert.equal(overview.status, 200);
       assert.match(overview.body, new RegExp(`href="/engagements/${engagement.id}"`));
-      // The client's engagement list leads with its one Add engagement action.
-      assert.match(
-        overview.body,
-        /<h2>Engagements<\/h2><p><a href="[^"]+" class="action-secondary ui-link">Add engagement<\/a><\/p>/,
-      );
-      // The engagement row carries the linked engagement and its status, then
-      // its own project with that project's status inside the same row.
+      // The client's engagement list carries its one Add engagement action and
+      // the linked engagement with its stored status; the page's own reader
+      // names the engagement by its linked name and status badge.
       const clientPage = new ClientPage(overview.body);
+      assert.equal(clientPage.section("engagements")?.link("Add engagement")?.href, `/clients/${client.id}/engagements/new`);
       const row = clientPage.engagement(engagement.id);
       assert.ok(row !== undefined, "the engagement's own row is read by its id");
       assert.equal(row.name, "Discovery");
@@ -1389,13 +1386,13 @@ describe("hierarchy pages", () => {
       // Work and Meetings sections offer the client-restricted choosers.
       const empty = await send(server.origin, { path: `/clients/${client.id}` });
       assert.equal(empty.status, 200);
-      const createEngagement = `<a href="/clients/${client.id}/engagements/new" class="action-secondary ui-link">Add engagement</a>`;
+      const createEngagement = `<a href="/clients/${client.id}/engagements/new" class="secondary-add ui-link">`;
       const emptyEngagements = sectionOf(empty.body, "Engagements");
       assert.ok(emptyEngagements.includes(createEngagement));
       assert.match(
         emptyEngagements,
-        new RegExp(`^<h2>Engagements<\\/h2><p>${createEngagement.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<\\/p>\\s*<p>Add an engagement before adding projects\\.<\\/p>$`),
-        "the engagement section is one Add engagement action and the one prerequisite sentence",
+        /<p>Add an engagement before adding projects\.<\/p>$/,
+        "the engagement section states its one prerequisite sentence",
       );
       // The Profile section states the one quiet sentence.
       assert.match(sectionOf(empty.body, "Profile"), /No profile details yet\./);
@@ -1409,12 +1406,12 @@ describe("hierarchy pages", () => {
       assert.equal(anchorLabelled(sectionIn(clientMeetingFragment(empty.body), "Decisions"), "Add work item").href, `/new/work-item?client=${client.id}`);
       assert.match(sectionIn(clientMeetingFragment(empty.body), "Decisions"), /No decisions recorded yet\./);
       assert.equal(
-        (emptyWork.match(/class="action-secondary ui-link"/g) ?? []).length,
+        (emptyWork.match(/class="action-primary primary-add ui-link"/g) ?? []).length,
         1,
         "one Add task in the Work pair",
       );
       assert.equal(
-        (clientMeetingFragment(empty.body).match(/class="action-secondary ui-link"/g) ?? []).length,
+        (clientMeetingFragment(empty.body).match(/class="secondary-add ui-link"/g) ?? []).length,
         2,
         "one Add work item and one Add meeting in the Meetings pair",
       );
@@ -1434,14 +1431,14 @@ describe("hierarchy pages", () => {
       const filled = await send(server.origin, { path: `/clients/${client.id}` });
       assert.equal(filled.status, 200);
       const engagements = sectionOf(filled.body, "Engagements");
-      assert.match(engagements, new RegExp(`href="/engagements/${engagement.id}/projects/new" class="action-secondary ui-link">Add project</a>`));
+      assert.match(engagements, new RegExp(`href="/engagements/${engagement.id}/projects/new" class="secondary-add ui-link">`));
       assert.ok(!engagements.includes(`/engagements//projects/new`));
       assert.ok(!engagements.includes("Add an engagement before adding projects."), "the prerequisite belongs to a client with no engagement");
       const work = clientWorkFragment(filled.body);
-      assert.ok(work.includes(`href="/new/task?client=${client.id}" class="action-secondary ui-link">Add task</a>`));
+      assert.ok(work.includes(`href="/new/task?client=${client.id}" class="action-primary primary-add ui-link">`));
       assert.ok(
         clientMeetingFragment(filled.body).includes(
-          `href="/new/work-item?client=${client.id}" class="action-secondary ui-link">Add work item</a>`,
+          `href="/new/work-item?client=${client.id}" class="secondary-add ui-link">`,
         ),
         "the client's one Add work item leads Decisions in the Meetings pair",
       );

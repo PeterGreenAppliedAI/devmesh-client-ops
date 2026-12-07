@@ -31,6 +31,7 @@ import type {
   WorkItem,
 } from "./store.ts";
 import { readableDate, statusBadge } from "./ui-values.ts";
+import { icon } from "./ui-icons.ts";
 import { emptyState, link, pageWith, titleLink, type ListEntry } from "./work-pages.ts";
 
 /** The five flag-carrying route families, in hierarchy order. */
@@ -337,12 +338,24 @@ const ARCHIVE_SENTENCE = "Archiving hides this record from normal lists. You can
  * renders beside this control. Callers that render the notice alone (edit and
  * correction pages) therefore still offer the single `Restore`.
  */
-export function archiveControl(family: ArchiveFamily, id: string, archived: boolean): string {
+export function archiveControl(
+  family: ArchiveFamily,
+  id: string,
+  archived: boolean,
+  options: { readonly label?: string } = {},
+): string {
   if (archived) return "";
   const action = `/${family}/${encodeURIComponent(id)}/archive`;
+  // A caller may name the disclosure in its own words (the client page's footer
+  // reads `Archive client`); the icon-led summary keeps the confirmation closed
+  // and the fieldless POST below it unchanged.
+  const summary =
+    options.label === undefined
+      ? "<summary>Archive…</summary>"
+      : `<summary>${icon("archive")}<span>${escapeHtml(options.label)}</span>${icon("down")}</summary>`;
   return [
     '<details class="archive-control">',
-    "<summary>Archive…</summary>",
+    summary,
     `<p>${ARCHIVE_SENTENCE}</p>`,
     `<form method="post" action="${escapeHtml(action)}"><button type="submit" class="action-danger">Confirm archive</button></form>`,
     "</details>",

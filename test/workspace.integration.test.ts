@@ -219,15 +219,38 @@ const TALLY_WORDS: Readonly<Record<string, readonly [string, string]>> = {
   done: ["done task", "done tasks"],
 };
 
-/** The count shown for a number-first tally row inside the given text. */
+/**
+ * The count a scope's labelled tally shows for one stored task status: the
+ * number and its written status label come from the same labelled count item,
+ * so the count read is that status's own and never a neighbour's.
+ */
 function countFor(text: string, label: string): number {
   const [singular, plural] = TALLY_WORDS[label] ?? [label, label];
+  // The engagement's own tally states each status once, beside its project
+  // cards; a project card's own counts are a different scope and are read by
+  // `projectCountFor`.
+  const scope = /<ul class="counts" data-count-scope="engagement">([\s\S]*?)<\/ul>/.exec(text)?.[1] ?? "";
+  const labelled = /<li><strong>(\d+)<\/strong><span class="badge[^"]*"[^>]*>([^<]+)<\/span><\/li>/g;
+  const pool = scope === "" ? text : scope;
+  for (const [, count, wording] of pool.matchAll(labelled)) {
+    if (STORE_STATUS[wording ?? ""] === label || wording === singular || wording === plural) {
+      return Number(count);
+    }
+  }
   const match = new RegExp(
     `<li>[^<]*(?:<a[^>]*>[^<]*</a>[^<]*)?(\\d+) (?:${singular}|${plural})<`,
-  ).exec(text);
+  ).exec(pool);
   assert.ok(match !== null, `no count for ${label}`);
   return Number(match[1]);
 }
+
+/** The stored token behind each written task-status label. */
+const STORE_STATUS: Readonly<Record<string, string>> = {
+  Open: "open",
+  "In progress": "in_progress",
+  Waiting: "waiting",
+  Done: "done",
+};
 
 /** One observed page: where it was read and the response it gave. */
 interface ObservedPage {
@@ -638,20 +661,21 @@ describe("workspace integration: linked overview and restart", () => {
         overview.body.indexOf("<h2>Projects</h2>") < 0,
         "the client page has no page-wide Projects heading; projects nest under their engagement",
       );
-      // The status is the badge beside the project's own linked name, so a
-      // stored name is never read as part of the status.
-      assert.match(
-        engagementSection,
-        new RegExp(
-          `<a href="/projects/${alphaProject}" class="ui-link">Alpha project</a> <span class="badge badge-info" data-tone="info">Active</span>`,
-        ),
-      );
-      assert.match(
-        engagementSection,
-        new RegExp(
-          `<a href="/projects/${betaProject}" class="ui-link">Beta project</a> <span class="badge badge-info" data-tone="info">Active</span>`,
-        ),
-      );
+      // The status is the badge beside the project's own linked name, inside
+      // that project's own card, so a stored name is never read as part of the
+      // status and a sibling's badge never sits in this project's row.
+      for (const [id, name] of [
+        [alphaProject, "Alpha project"],
+        [betaProject, "Beta project"],
+      ] as const) {
+        const card = new RegExp(`data-record-id="${id}"[\\s\\S]*?<\\/li>`).exec(engagementSection)?.[0] ?? "";
+        assert.match(card, new RegExp(`<a href="/projects/${id}" class="ui-link">${name}</a>`), `${name} is linked in its own card`);
+        assert.match(
+          card,
+          /<span class="badge badge-info" data-tone="info">Active<\/span>/,
+          `${name}'s card badges its own Active status`,
+        );
+      }
       // Each engagement row's tally is its own, and its Add project is scoped.
       assert.match(engagementSection, new RegExp(`href="/engagements/${alpha}/projects/new"`));
       assert.match(engagementSection, new RegExp(`href="/engagements/${beta}/projects/new"`));
@@ -673,7 +697,8 @@ describe("workspace integration: linked overview and restart", () => {
       // The task status and priority are shown as text badges beside the title.
       // A task row shows the shared semantic status badge and the human
       // priority wording, both from the row's structured fields.
-      assert.match(current, /<a href="\/tasks\/[^"]+"[^>]*>[^<]*<\/a> <span class="badge badge-info" data-tone="info">Open<\/span> High/);
+      assert.match(current, /<a href="\/tasks\/[^"]+"[^>]*>[^<]*<\/a>[\s\S]{0,600}?data-fact="status">[\s\S]{0,200}?<span class="badge badge-info" data-tone="info">Open<\/span>/);
+      assert.match(current, /<span class="[^"]*" data-fact="priority">[\s\S]{0,400}?<span>High<\/span>/);
       assert.match(current, /<span class="badge badge-info" data-tone="info">In progress<\/span>/);
       assert.ok(current.includes(escapeHtml("Alpha engagement task")));
       assert.ok(current.includes(escapeHtml("Alpha project task")));
@@ -702,8 +727,8 @@ describe("workspace integration: linked overview and restart", () => {
       );
       // A decision's kind is plain stored vocabulary and its state carries the
       // shared semantic badge, both read from the row's structured fields.
-      assert.match(decisions, /Decision <span class="badge badge-success" data-tone="success">Closed<\/span>/);
-      assert.match(decisions, /Decision <span class="badge badge-info" data-tone="info">Open<\/span>/);
+      assert.match(decisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"><span class="badge badge-success" data-tone="success">Closed<\/span>/);
+      assert.match(decisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"><span class="badge badge-info" data-tone="info">Open<\/span>/);
       // The closed decision is reachable and shows its closed state.
       const closedDecisionPage = await send(base, { path: `/items/${ids.items[6]}` });
       assert.equal(closedDecisionPage.status, 200);
@@ -713,9 +738,9 @@ describe("workspace integration: linked overview and restart", () => {
       // each with its own heading and list, containing only this client's open
       // items of that kind; there is no extra Next steps wrapper heading.
       assert.ok(!overview.body.includes("<h2>Next steps</h2>"), "no extra Next steps layer");
-      const workAt = overview.body.indexOf('class="detail-grid hierarchy-detail client-pair client-work-area" id="work"');
+      const workAt = overview.body.indexOf('id="work"');
       assert.ok(workAt >= 0, "the page renders the Work pair");
-      const workEnd = overview.body.indexOf('class="detail-grid hierarchy-detail client-pair client-meeting-area" id="meetings"', workAt);
+      const workEnd = overview.body.indexOf('<div class="client-stack" id="meetings">', workAt);
       assert.ok(workEnd > workAt, "the Work pair closes before the Meetings pair");
       const work = overview.body.slice(workAt, workEnd);
       // Decisions lists every decision regardless of its state, and sits beside
@@ -774,14 +799,19 @@ describe("workspace integration: linked overview and restart", () => {
         const occurrences = clientHistory.split(`href="/meetings/${meeting}"`).length - 1;
         assert.equal(occurrences, 1);
       }
-      // A history row renders its stored date semantically and its title as
-      // the meeting's own link.
+      // A history row states its stored date semantically, links the title to
+      // the meeting and words the month-and-day tile from the same day.
       assert.ok(
         clientHistory.includes(
-          `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${alphaEngagementMeeting}" class="ui-link">Alpha kickoff (edited)</a>`,
+          `href="/meetings/${alphaEngagementMeeting}" class="ui-link">Alpha kickoff (edited)</a>`,
         ),
-        "the edited meeting's row shows its readable date and title",
+        "the edited meeting's row links its title",
       );
+      assert.ok(
+        clientHistory.includes(`<time datetime="2026-01-20">Tue 20 Jan 2026</time>`),
+        "the edited meeting's row shows its readable date",
+      );
+      assert.ok(clientHistory.includes("<small>JAN</small><b>20</b>"), "the row's tile words the stored day");
       // Dates: 2026-03-02 (alpha project), 2026-02-01 (two ties), 2026-01-20
       // (the edited alpha engagement meeting). Ties order by id descending.
       const clientOrder = [alphaProjectMeeting, alphaTieNew, alphaTieOld, alphaEngagementMeeting]
@@ -1061,10 +1091,12 @@ describe("workspace integration: linked overview and restart", () => {
       // The edited meeting values survived and appear in the client-wide and
       // the engagement histories.
       assert.ok(
-        overview.body.includes(
-          `<time datetime="2026-01-20">Tue 20 Jan 2026</time> <a href="/meetings/${ids.meetings[0]}" class="ui-link">Alpha kickoff (edited)</a>`,
-        ),
-        "the client history keeps the edited meeting's date and title",
+        overview.body.includes(`href="/meetings/${ids.meetings[0]}" class="ui-link">Alpha kickoff (edited)</a>`),
+        "the client history keeps the edited meeting's title",
+      );
+      assert.ok(
+        overview.body.includes(`<time datetime="2026-01-20">Tue 20 Jan 2026</time>`),
+        "the client history keeps the edited meeting's date",
       );
       // The engagement page keeps the edited meeting in its history, and the
       // completed task in its own task list, the closed blocker and the closed
@@ -1137,7 +1169,7 @@ describe("workspace integration: linked overview and restart", () => {
         [...restartedDecisions.matchAll(/href="\/items\/([^"/]+)"/g)].map((match) => match[1]),
         [ids.items[0], ids.items[6], ids.items[7]],
       );
-      assert.match(restartedDecisions, /Decision <span class="badge badge-success" data-tone="success">Closed<\/span>/);
+      assert.match(restartedDecisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"><span class="badge badge-success" data-tone="success">Closed<\/span>/);
       // The completed and closed work is still reachable in the record lists.
       const restartedAlpha = await send(app.url, { path: `/engagements/${ids.engagements[0]}` });
       assert.match(restartedAlpha.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));

@@ -17,6 +17,7 @@ import {
   recordPresentation,
   secondaryAction,
   secondaryLink,
+  richLink,
   uiLink,
   type FieldSpec,
   type FormPresentation,
@@ -27,7 +28,9 @@ import {
 import { isEffectivelyArchived } from "./archive.ts";
 import { ENGAGEMENT_STATUSES, MissingRecordError, ValidationError } from "./model.ts";
 import { statusBadge } from "./ui-values.ts";
-import { initialsOf, localCalendarToday } from "./dashboard.ts";
+import { icon, type IconName } from "./ui-icons.ts";
+import { secondaryAddLink, pencilEditLink, primaryAddLink } from "./html.ts";
+import { initialsOf, localCalendarToday, contourSvg } from "./dashboard.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import { layoutContextFor } from "./layout.ts";
 import type {
@@ -351,6 +354,32 @@ function statusTally(rows: readonly { readonly label: string; readonly count: nu
     .join("")}</ul>`;
 }
 
+/** The readable label of each task status, in workflow order. */
+const STATUS_COUNT_LABELS: Readonly<Record<string, string>> = {
+  open: "Open",
+  in_progress: "In progress",
+  waiting: "Waiting",
+  done: "Done",
+};
+
+/**
+ * One scope's four labelled task counts: each count leads its status's own
+ * written label and colour, so a tally is read as words rather than inferred
+ * from a colour or a stored token. Zero counts are shown, exactly as the
+ * compact tally phrase shows them elsewhere.
+ */
+function labelledCounts(
+  rows: readonly { readonly label: string; readonly count: number }[],
+  scope: "project" | "engagement",
+): string {
+  return `<ul class="counts" data-count-scope="${scope}">${rows
+    .map(
+      (row) =>
+        `<li><strong>${row.count}</strong>${statusBadge((row.label ?? "").toLowerCase())}</li>`,
+    )
+    .join("")}</ul>`;
+}
+
 /** The open work-item tally of one scope, number-first. */
 function openItemPhrase(count: number): string {
   return `<p data-tally="open-items">${escapeHtml(tallyPhrase(count, "open work item", "open work items"))}</p>`;
@@ -382,7 +411,9 @@ function clientProfile(client: Client): string {
   const values = client as unknown as Readonly<Record<string, string | undefined>>;
   const filled = CLIENT_PROFILE_FIELDS.filter((field) => (values[field.name] ?? "").trim() !== "");
   if (filled.length === 0) return `<p>${escapeHtml("No profile details yet.")}</p>`;
-  return profileFields(filled, client);
+  // The client page divides its facts into label-over-value rows, so the pairs
+  // sit inside one marked profile block rather than a bare list.
+  return `<div class="profile" data-fact="profile">${profileFields(filled, client)}</div>`;
 }
 
 /** The prerequisite of a list whose scope is an archived client. */
@@ -538,42 +569,52 @@ function clientWorkPanels(
     { slug: "open-waiting-items", title: "Open waiting items", base: "/items", entries: itemEntries(openItems("waiting")) },
   ];
   const decisions = itemEntries(items.filter((item) => item.kind === "decision"));
-  // Both panels hand their guarded chooser URL, their own missing-content
+  // Both stacks hand their guarded chooser URL, their own missing-content
   // sentence and the client row presentation to the shared list renderers, so
   // the empty and the populated case take the same path: a chooser is offered
   // only when the caller passed one, and an empty list states the sentence the
   // panel names rather than a generic family default.
-  const workPanels = [
-    sectionPanel(
-      {
-        title: "Current tasks",
-        body: workList("/tasks", taskEntries(currentTasks), {
-          today,
-          editName: true,
-          newHref: choosers.task,
-          empty: "No current tasks.",
-        }),
-      },
-      { marker: 'data-work-group="current-tasks"', className: "client-work" },
-    ),
+  const currentTasksPanel = panelWith(
+    {
+      title: "Current tasks",
+      icon: "tasks",
+      action: choosers.task === "" ? "" : primaryAddLink(choosers.task, "Add task"),
+      body: workList("/tasks", taskEntries(currentTasks), {
+        today,
+        editName: true,
+        clientRow: true,
+        empty: "No current tasks.",
+      }),
+    },
+    { marker: 'data-work-group="current-tasks"', className: "client-work" },
+  );
+  // The left stack begins with Current tasks and continues with every
+  // populated work group in its existing relative order, so their Work
+  // grouping is unchanged; the right stack holds Meetings above Decisions.
+  const leftStack = [
+    currentTasksPanel,
     ...groups
       .filter((group) => group.entries.length > 0)
       .map((group) => workGroup(group, today)),
   ];
-  const meetingPanels = [
-    sectionPanel(
+  const rightStack = [
+    panelWith(
       {
         title: "Meetings",
-        body: meetingList(meetings, { newHref: meetingChooser, editName: true }),
+        icon: "meeting",
+        action: meetingChooser === "" ? "" : secondaryAddLink(meetingChooser, "Add meeting"),
+        body: meetingList(meetings, { editName: true, clientRow: true }),
       },
       { marker: 'data-panel="meetings"', className: "client-meetings" },
     ),
-    sectionPanel(
+    panelWith(
       {
         title: "Decisions",
+        icon: "decision",
+        action: choosers.item === "" ? "" : secondaryAddLink(choosers.item, "Add work item"),
         body: workList("/items", decisions, {
           editName: true,
-          newHref: choosers.item,
+          clientRow: true,
           empty: "No decisions recorded yet.",
         }),
       },
@@ -581,9 +622,36 @@ function clientWorkPanels(
     ),
   ];
   return [
-    `<div class="detail-grid hierarchy-detail client-pair client-work-area" id="work">${workPanels.join("\n")}</div>`,
-    `<div class="detail-grid hierarchy-detail client-pair client-meeting-area" id="meetings">${meetingPanels.join("\n")}</div>`,
+    `<div class="detail-grid hierarchy-detail client-pair client-grid lower client-work-area" id="work"><div class="client-stack">${leftStack.join(
+      "\n",
+    )}</div><div class="client-stack" id="meetings">${rightStack.join("\n")}</div></div>`,
   ].join("\n");
+}
+
+/**
+ * One client card: its icon-led heading with the optional action beside it, then
+ * the card's body. The card carries the panel marker the page's reader scopes by
+ * and the same `panel` surface every other card on the page uses, so the icons,
+ * headings and actions of Profile, Engagements, Current tasks, Meetings and
+ * Decisions are declared once here instead of at each render site.
+ */
+function panelWith(
+  card: {
+    readonly title: string;
+    readonly icon: IconName;
+    readonly action: string;
+    readonly body: string;
+  },
+  options: { readonly marker?: string; readonly className?: string } = {},
+): string {
+  const marker = options.marker === undefined || options.marker === "" ? "" : ` ${options.marker}`;
+  const className =
+    options.className === undefined || options.className === ""
+      ? "section panel"
+      : `section panel ${options.className}`;
+  return `<section${marker} class="${className}"><div class="panelhead"><span class="head-icon">${icon(
+    card.icon,
+  )}</span><h2>${escapeHtml(card.title)}</h2>${card.action}</div>${card.body}</section>`;
 }
 
 /**
@@ -598,34 +666,65 @@ function clientEngagementRow(
   engagement: Engagement,
   projects: readonly Project[],
   counts: readonly { readonly label: string; readonly count: number }[],
+  store: Store,
+  clientId: string,
+  visibleTasks: readonly Task[],
+  showEngagementTally: boolean,
 ): string {
   const href = `/engagements/${encodeURIComponent(engagement.id)}`;
-  const projectRows = projects.map((project) =>
-    statusRow(
-      project.id,
-      `/projects/${encodeURIComponent(project.id)}`,
-      project.name,
-      project.status,
-      'data-project-row=""',
-    ),
-  );
+  // One labelled project card per visible project: the folder glyph, the
+  // linked name and stored status, then that project's own four labelled task
+  // counts, computed from its own scope so a sibling's tasks never leak in.
+  const projectRows = projects.map((project) => {
+    const projectCounts = taskStatusCounts(store, clientId, {
+      engagementId: engagement.id,
+      projectId: project.id,
+    });
+    // The card opens on its `Project` label, states the folder-and-name heading
+    // opposite the stored status, then prints the project's own four labelled
+    // counts inside the card. The li keeps the original row hooks (`data-row`
+    // and the escaped `data-record-id`) so existing readers still tie the card
+    // to its stored project.
+    return [
+      `<li class="project" data-row="" data-project-row="" data-record-id="${escapeHtml(project.id)}">`,
+      `<p class="eyebrow">${escapeHtml("Project")}</p>`,
+      `<div class="eng-title project-head"><h4>${icon("folder")}${uiLink(
+        `/projects/${encodeURIComponent(project.id)}`,
+        project.name,
+      )}</h4>${statusBadge(project.status)}</div>`,
+      `<p class="caption" data-fact="project-counts-label">${escapeHtml("Task counts")}</p>`,
+      `<div data-fact="project-counts">${labelledCounts(projectCounts, "project")}</div>`,
+      "</li>",
+    ].join("\n");
+  });
+  // The engagement's own tally is rendered beside its projects only when its
+  // scope is genuinely wider than the project cards: zero or several visible
+  // projects, or a visible task that belongs to the engagement itself rather
+  // than to any project. A single project covering every visible task already
+  // states the four counts once, so the engagement never repeats them.
+  const tallyBlock = showEngagementTally
+    ? [
+        `<p class="caption" data-fact="tally-label">${escapeHtml("Engagement task counts")}</p>`,
+        `<div data-fact="tally">${labelledCounts(counts, "engagement")}</div>`,
+      ].join("")
+    : "";
   // Every part below is rendered unconditionally: the linked engagement, its
-  // projects (or its own missing-project sentence), the labelled tally and the
-  // scoped Add project. The row never decides whether a child-creation action
-  // belongs on the page — the owning client section does.
+  // projects (or its own missing-project sentence), its tally when its scope is
+  // wider than a single project, and the scoped Add project. The row never
+  // decides whether a child-creation action belongs on the page — the owning
+  // client section does.
   const content = [
-    `<p data-fact="name">${uiLink(href, engagement.name)} ${statusBadge(engagement.status)}</p>`,
-    rowsOr(projectRows, "No projects yet."),
-    `<p class="scope-counts" data-fact="tally-label">${escapeHtml("Task counts")}</p>`,
-    `<div data-fact="tally">${statusTally(counts)}</div>`,
-    `<div data-fact="add-project">${secondaryAction(newProjectHref(engagement.id), "Add project", true)}</div>`,
+    `<p class="eng-title" data-fact="name">${uiLink(href, engagement.name)} ${statusBadge(engagement.status)}</p>`,
+    projects.length === 0
+      ? `<p>${escapeHtml("No projects yet.")}</p>`
+      : `<ul class="projects">${projectRows.join("\n")}</ul>`,
+    tallyBlock,
+    `<div data-fact="add-project">${secondaryAddLink(newProjectHref(engagement.id), "Add project")}</div>`,
   ];
   // The row is marked with the engagement's own stored id where it is
   // rendered, so a reader (or a test) can tie every nested project, tally and
   // destination inside it to that id directly, instead of inferring the scope
   // from the row's position or from the name it happens to repeat.
-  // The row's content group is a flow-content wrapper: it holds paragraphs and
-  // the project list, so it is a `div` rather than a `span`.
   return `<li class="row"><div class="row-content engagement-content" data-engagement-id="${escapeHtml(
     engagement.id,
   )}">${content.join("\n")}</div></li>`;
@@ -648,7 +747,8 @@ function clientHeader(
 ): string {
   return [
     '<header class="client-header" data-client-header>',
-    `<span class="client-initials" aria-hidden="true">${escapeHtml(initials)}</span>`,
+    contourSvg("waves"),
+    `<span class="hero-initial" aria-hidden="true" data-fact="initials">${escapeHtml(initials)}</span>`,
     '<div class="client-head-text">',
     '<p class="client-type">Client profile</p>',
     heading,
@@ -656,9 +756,18 @@ function clientHeader(
       tallyPhrase(engagementCount, "visible engagement", "visible engagements"),
     )}</span></p>`,
     "</div>",
-    secondaryLink(editHref, "Edit client", true),
+    pencilEditLinkNamed(editHref, "Edit client"),
     "</header>",
   ].join("\n");
+}
+
+/**
+ * The hero's Edit control: one outlined secondary action carrying the pencil
+ * glyph and the readable `Edit client` label, so the action is named in words
+ * the page's own reader can look up and a screen reader hears it too.
+ */
+function pencilEditLinkNamed(href: string, label: string): string {
+  return richLink(href, "action-secondary ui-link", `${icon("edit")}<span>${escapeHtml(label)}</span>`);
 }
 
 /**
@@ -699,13 +808,28 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   // visible engagement renders no row at all, so an archived client's rows
   // never reach this renderer. Child creation is withheld where the client
   // sections own that decision, not inferred inside the row.
-  const engagementRows = engagements.map((engagement) =>
-    clientEngagementRow(
+  const engagementRows = engagements.map((engagement) => {
+    const engagementProjects = projects.filter((project) => project.engagementId === engagement.id);
+    const projectIds = new Set(engagementProjects.map((project) => project.id));
+    const engagementTasks = tasks.filter((task) => task.engagementId === engagement.id);
+    const directTasks = engagementTasks.filter(
+      (task) => task.projectId === undefined || !projectIds.has(task.projectId),
+    );
+    // The engagement's own tally is shown beside its project cards only when
+    // its scope is wider than the single project card that would otherwise
+    // state the same four counts: no visible project, several of them, or a
+    // visible task that belongs to the engagement itself.
+    const showEngagementTally = engagementProjects.length !== 1 || directTasks.length > 0;
+    return clientEngagementRow(
       engagement,
-      projects.filter((project) => project.engagementId === engagement.id),
+      engagementProjects,
       taskStatusCounts(store, clientId, { engagementId: engagement.id }),
-    ),
-  );
+      store,
+      clientId,
+      engagementTasks,
+      showEngagementTally,
+    );
+  });
 
   const profileSection: PageSection = { title: "Profile", body: clientProfile(client) };
 
@@ -720,13 +844,10 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   const engagementSection: PageSection = {
     title: "Engagements",
     body: [
-      archived ? "" : secondaryAction(newEngagementHref(clientId), "Add engagement", true),
-      // The empty case is decided here, so the list below is only ever rendered
-      // populated and carries no second, unreachable empty message.
-      engagements.length === 0 ? emptyEngagements : `<ul class="rows">${engagementRows.join("\n")}</ul>`,
-    ]
-      .filter((part) => part !== "")
-      .join("\n"),
+      engagements.length === 0
+        ? emptyEngagements
+        : `<ul class="rows engagements">${engagementRows.join("\n")}</ul>`,
+    ].join("\n"),
   };
 
   const meetings = clientMeetings(store, clientId);
@@ -735,7 +856,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
     title: "Record management",
     body: [
       archiveNotice(snapshot, client, { family: "clients" }),
-      archiveControl("clients", client.id, client.archived === true),
+      archiveControl("clients", client.id, client.archived === true, { label: "Archive client" }),
       archived ? restorePrerequisite() : "",
     ]
       .filter((part) => part !== "")
@@ -759,14 +880,23 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
     "</nav>",
   ].join("\n");
 
-  // The composed page body: the jump bar, then the panel pairs. Profile is
-  // paired with Engagements under `#profile`; the work panels carry `#work` and
-  // the meeting stack `#meetings`; Record management is last.
+  // The composed page body: the jump bar, then the card grids. Profile and
+  // Engagements are the upper pair under `#profile`; the work and meeting stacks
+  // carry `#work` and `#meetings`; Record management is last.
   const body = [
     jumpBar,
-    `<div class="detail-grid hierarchy-detail client-pair" id="profile">${sectionPanel(profileSection, {
-      marker: 'data-panel="profile"',
-    })}\n${sectionPanel(engagementSection, { marker: 'data-panel="engagements"' })}</div>`,
+    `<div class="detail-grid hierarchy-detail client-pair client-grid" id="profile">${panelWith(
+      { title: "Profile", icon: "clients", action: "", body: profileSection.body },
+      { marker: 'data-panel="profile"' },
+    )}\n${panelWith(
+      {
+        title: "Engagements",
+        icon: "items",
+        action: archived ? "" : secondaryAddLink(newEngagementHref(clientId), "Add engagement"),
+        body: engagementSection.body,
+      },
+      { marker: 'data-panel="engagements"' },
+    )}</div>`,
     clientWorkPanels(
       tasks,
       items,
@@ -778,7 +908,14 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
       meetings,
       meetingHref,
     ),
-    sectionPanel(managementSection, { marker: 'data-panel="record-management"', className: "client-management" }),
+    // Record management is the page's footer, not a sixth card: an ordinary
+    // section heading over the archive disclosure, whose own summary carries
+    // the archive glyph and the `Archive client` label beside it. The archived
+    // client's restore control stays in the same place, in the same section.
+    sectionPanel(managementSection, {
+      marker: 'data-panel="record-management"',
+      className: "records client-management",
+    }),
   ].join("\n");
 
   return renderPage(client.name, body, {

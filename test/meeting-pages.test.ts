@@ -1397,9 +1397,9 @@ describe("meeting pages: client overview", () => {
       // The work panels are located directly: the Work pair holds Current tasks
       // and the populated open next-step groups, and Decisions sits beside the
       // meeting history in the Meetings pair.
-      const workAt = page.body.indexOf('<div class="detail-grid hierarchy-detail client-pair client-work-area" id="work">');
+      const workAt = page.body.indexOf('id="work"');
       assert.ok(workAt >= 0, "the page renders the Work pair");
-      const workEnd = page.body.indexOf('<div class="detail-grid hierarchy-detail client-pair client-meeting-area" id="meetings">', workAt);
+      const workEnd = page.body.indexOf('<div class="client-stack" id="meetings">', workAt);
       assert.ok(workEnd > workAt, "the Work pair closes before the Meetings pair");
       const nextSteps = page.body.slice(workAt, workEnd);
       const decisionsAt = page.body.indexOf('data-work-group="decisions"');

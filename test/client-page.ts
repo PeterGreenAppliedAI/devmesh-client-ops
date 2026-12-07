@@ -53,6 +53,16 @@ function firstMarked(
   name: string,
   value: string,
 ): PageElement | undefined {
+  return firstMarkedIn(page, scope, name, value);
+}
+
+/** The one element inside `scope` carrying that attribute with that value. */
+function firstMarkedIn(
+  page: Page,
+  scope: PageElement | undefined,
+  name: string,
+  value: string,
+): PageElement | undefined {
   const found = page.within(scope, name).filter((element) => attrOf(element, name) === value);
   return found.length === 1 ? found[0] : undefined;
 }
@@ -140,22 +150,44 @@ export class ClientRow {
     return badgeText(this.page, this.content);
   }
 
-  /** The displayed priority, which the row prints ahead of the owner. */
+  /** The displayed priority, read from the row's own priority scope. */
   get priority(): string {
-    const [first] = ownText(this.content).split(" ");
-    return first !== undefined && PRIORITY_WORDS.includes(first) ? first : "";
+    return visibleText(firstMarkedIn(this.page, this.content, "data-fact", "priority"));
   }
 
-  /** The owner as printed in the row's plain run, after its priority. */
+  /** The owner as printed in the row's own owner scope. */
   get owner(): string {
-    const run = ownText(this.content);
-    const [first] = run.split(" ");
-    return first !== undefined && PRIORITY_WORDS.includes(first)
-      ? run.slice(first.length).trim()
-      : run;
+    return visibleText(firstMarkedIn(this.page, this.content, "data-fact", "owner"));
   }
 
-  /** The row's date element, which carries both the displayed and stored form. */
+  /** The applicable urgency the row prints, or "" when it has none. */
+  get urgency(): string {
+    return visibleText(firstMarkedIn(this.page, this.content, "data-fact", "urgency"));
+  }
+
+  /** The stored kind a decision row states, when its row is not a task. */
+  get kind(): string {
+    return visibleText(firstMarkedIn(this.page, this.content, "data-fact", "kind"));
+  }
+
+  /** The month-and-day tile the row shows, as its printed words. */
+  get tile(): string {
+    return visibleText(firstMarkedIn(this.page, this.content, "data-fact", "tile"));
+  }
+
+  /** The month word alone, from the row's decorative tile. */
+  get tileMonth(): string {
+    const tile = firstMarkedIn(this.page, this.content, "data-fact", "tile");
+    return visibleText(this.page.descendants(tile).find((element) => element.tag === "small"));
+  }
+
+  /** The day alone, from the row's decorative tile. */
+  get tileDay(): string {
+    const tile = firstMarkedIn(this.page, this.content, "data-fact", "tile");
+    return visibleText(this.page.descendants(tile).find((element) => element.tag === "b"));
+  }
+
+  /** The row's own date element, which carries both the displayed and stored form. */
   get time(): PageElement | undefined {
     return this.page.within(this.content, "datetime")[0];
   }
@@ -180,6 +212,11 @@ export class ClientRow {
   /** The row's own Edit destination. */
   get editHref(): string {
     return this.edit?.href ?? "";
+  }
+
+  /** The accessible name the row's Edit control carries, or "". */
+  get editName(): string {
+    return this.edit?.label ?? "";
   }
 }
 
@@ -224,7 +261,8 @@ export class ClientSection {
           attrOf(element, "data-fact") === "" &&
           this.page.links(element).length === 0 &&
           !this.page.inside(element, "data-record-id") &&
-          !this.page.inside(element, "data-engagement-id"),
+          !this.page.inside(element, "data-engagement-id") &&
+          !this.page.inside(element, "data-project-row"),
       )
       .map((element) => visibleText(element))
       .filter((text) => text !== "");
@@ -262,17 +300,36 @@ export class ClientSection {
   }
 }
 
-/** One project listed inside its own engagement row. */
+/** One project listed inside its own engagement row, with its own counts. */
 export class ClientProject {
   readonly href: string;
   readonly name: string;
   readonly status: string;
+  readonly id: string;
+  /** The project's own four labelled task counts, in workflow order. */
+  readonly counts: readonly CountPhrase[];
 
-  constructor(href: string, name: string, status: string) {
+  constructor(href: string, name: string, status: string, id: string, counts: readonly CountPhrase[]) {
     this.href = href;
     this.name = name;
     this.status = status;
+    this.id = id;
+    this.counts = counts;
   }
+}
+
+/** The labelled counts a scope prints, as its count plus the label beside it. */
+function labelledCountsIn(page: Page, scope: PageElement | undefined): readonly CountPhrase[] {
+  const phrases: CountPhrase[] = [];
+  for (const item of page.descendants(scope).filter((element) => element.tag === "li")) {
+    const strong = page.descendants(item).find((element) => element.tag === "strong");
+    if (strong === undefined) continue;
+    const count = Number(visibleText(strong));
+    if (Number.isNaN(count)) continue;
+    const wording = visibleText(page.descendants(item).find((element) => attrOf(element, "data-tone") !== ""));
+    phrases.push({ count, wording });
+  }
+  return phrases;
 }
 
 /** One engagement row: its name, its status, its projects, its tally and its Add. */
@@ -308,7 +365,7 @@ export class ClientEngagement {
 
   /** The labelled tally of this engagement alone, in workflow order. */
   get tally(): readonly CountPhrase[] {
-    return tallyPhrases(this.page, firstMarked(this.page, this.element, "data-fact", "tally"));
+    return labelledCountsIn(this.page, firstMarked(this.page, this.element, "data-fact", "tally"));
   }
 
   /** Every tally label this engagement's row prints, in document order. */
@@ -326,9 +383,16 @@ export class ClientEngagement {
         const name = visibleText(anchor);
         const status = this.page
           .within(row, "data-tone")
+          .filter((badge) => !this.page.inside(badge, "data-fact"))
           .map((badge) => visibleText(badge))
           .join(" ");
-        return new ClientProject(anchor.href ?? "", name, status);
+        return new ClientProject(
+          anchor.href ?? "",
+          name,
+          status,
+          (anchor.href ?? "").replace(/^\/projects\//, ""),
+          labelledCountsIn(this.page, firstMarkedIn(this.page, row, "data-fact", "project-counts")),
+        );
       });
   }
 
@@ -353,7 +417,9 @@ export class ClientEngagement {
         (element) =>
           element.tag === "p" &&
           attrOf(element, "data-fact") === "" &&
-          this.page.links(element).length === 0,
+          this.page.links(element).length === 0 &&
+          !this.page.inside(element, "data-project-row") &&
+          !this.page.inside(element, "data-project-id"),
       )
       .map((element) => visibleText(element))
       .filter((text) => text !== "");
@@ -389,6 +455,11 @@ export class ClientHeader {
   get engagementCount(): number {
     const phrase = visibleText(firstMarked(this.page, this.element, "data-fact", "engagement-count"));
     return leadingCount(phrase) ?? 0;
+  }
+
+  /** The decorative initials the hero spells from the stored name. */
+  get initials(): string {
+    return visibleText(firstMarked(this.page, this.element, "data-fact", "initials"));
   }
 
   /** The header's own Edit client action. */
@@ -478,5 +549,25 @@ export class ClientPage {
   /** The Record management panel's own controls. */
   get management(): ClientSection | undefined {
     return this.section("record-management");
+  }
+
+  /** The Current tasks rows, in document order. */
+  get tasks(): readonly ClientRow[] {
+    return this.section("current-tasks")?.rows ?? [];
+  }
+
+  /** The Decisions rows, in document order. */
+  get items(): readonly ClientRow[] {
+    return this.section("decisions")?.rows ?? [];
+  }
+
+  /** The meeting history's rows, in document order. */
+  get meetings(): readonly ClientRow[] {
+    return this.section("meetings")?.rows ?? [];
+  }
+
+  /** The one meeting row carrying that stored id, if the page shows it. */
+  meeting(id: string): ClientRow | undefined {
+    return this.section("meetings")?.row(id);
   }
 }

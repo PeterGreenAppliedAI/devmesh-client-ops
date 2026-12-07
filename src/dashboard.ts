@@ -1190,6 +1190,16 @@ const CONTOURS = [
 const CONTOUR_SVG = `<svg class="contour" viewBox="0 0 240 180" preserveAspectRatio="none" aria-hidden="true" focusable="false">${CONTOURS}</svg>`;
 
 /**
+ * The same decorative contour artwork as trusted markup, for another surface
+ * that wants the reference's fine line texture behind its own content: the
+ * client page's patterned hero. It is decorative and hidden from assistive
+ * technology; the caller places it and names it with its own class.
+ */
+export function contourSvg(className: string): string {
+  return `<svg class="${escapeHtml(className)}" viewBox="0 0 240 180" preserveAspectRatio="none" aria-hidden="true" focusable="false">${CONTOURS}</svg>`;
+}
+
+/**
  * One summary tile: a real fragment link when the count is nonzero and the
  * content it names exists, and otherwise ordinary readable content with no
  * destination, so a zero tile is readable and inert rather than a dead link. The

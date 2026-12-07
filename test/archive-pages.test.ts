@@ -973,9 +973,10 @@ describe("record pages stay usable when archived", () => {
       assert.equal(detail.status, 200);
       assert.ok(!detail.body.includes("This record is archived"), "active record has no notice");
       assert.match(detail.body, new RegExp(`action="/clients/${s.client.id}/archive"`), "archive control offered");
-      // The control is a closed native disclosure: `Archive…` first, then the
-      // exact sentence and the danger-styled confirmation in the POST form.
-      const disclosure = /<details class="archive-control">\s*<summary>Archive…<\/summary>([\s\S]*?)<\/details>/.exec(detail.body);
+      // The control is a closed native disclosure: the archive icon and the
+      // client's own `Archive client` label on the summary, then the exact
+      // sentence and the danger-styled confirmation in the POST form.
+      const disclosure = /<details class="archive-control">\s*<summary>(?:<svg[\s\S]*?<\/svg>)*<span>Archive client<\/span>(?:<svg[\s\S]*?<\/svg>)*<\/summary>([\s\S]*?)<\/details>/.exec(detail.body);
       assert.ok(disclosure !== null, "one closed archive disclosure");
       assert.ok(!/^<details class="archive-control" open/.test(detail.body), "it starts closed");
       assert.ok(
@@ -1240,7 +1241,8 @@ describe("overviews and rollups agree with the lists", () => {
       // The active engagement stays listed and the overview's tallies agree:
       // its own engagement-only work is empty and only visible records count.
       assert.ok(overview.body.includes(`href="/engagements/${s.engagement.id}"`));
-      assert.match(overview.body, /<li>0 open tasks<\/li>/);
+      // The client page's own tally states each status once, zero included.
+      assert.match(overview.body, /<li><strong>0<\/strong><span class="badge[^"]*"[^>]*>Open<\/span><\/li>/);
 
       // Archiving the client hides everything the overview would list, while
       // the detail page itself stays usable.
