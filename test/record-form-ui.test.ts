@@ -689,6 +689,12 @@ describe("record forms: translated refusals and their values", () => {
       assert.match(alert, /"notes"/);
       assert.doesNotMatch(reply.body, /id="field-notes"[^>]*aria-invalid/);
       assert.equal(inlineMessage(reply.body, "notes"), null);
+      // The Notes control carries no invalid mark and no inline correction of
+      // its own: the reason names the parent engagement, summary-only.
+      const notes = formPage(reply.body).control("notes")!;
+      assert.equal(notes.invalid, false, "Notes is not marked invalid");
+      assert.deepEqual(notes.describedBy, [], "Notes describes no message");
+      assert.deepEqual(notes.messages, [], "Notes shows no inline error");
       const form = formOf(reply.body);
       assert.match(form, new RegExp(`<input type="hidden" name="engagementId" value="${h.engagement.id}">`));
       assert.equal(values(form).engagementId, h.engagement.id);
@@ -730,8 +736,12 @@ describe("record forms: translated refusals and their values", () => {
     // The control names both of its own messages, each reachable and distinct.
     assert.deepEqual(title.describedBy, ["field-title-error", "field-title-error-2"]);
     assert.deepEqual(title.messages, ["Title is required", "Title is required"]);
-    assert.equal(read.messageWithId("field-title-error"), "Title is required");
-    assert.equal(read.messageWithId("field-title-error-2"), "Title is required");
+    // Each description id names exactly one element, so the message compared
+    // is the one the control's own association resolves to.
+    for (const errorId of ["field-title-error", "field-title-error-2"]) {
+      assert.equal(read.page.having("id", errorId).length, 1, `${errorId} names one element`);
+      assert.equal(read.messageWithId(errorId), "Title is required", errorId);
+    }
     // The form states its own method, action, encoding and principal wording.
     assert.equal(read.method, "post");
     assert.equal(read.action, "/tasks/task-1/edit");

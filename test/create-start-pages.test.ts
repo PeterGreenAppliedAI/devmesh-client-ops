@@ -151,7 +151,7 @@ function asParsedForm(form: ReturnType<typeof readForm>): ParsedForm {
     controls: new Map(
       form.controls.map((control) => [
         control.name,
-        { name: control.name, type: control.type, value: control.value, enabled: true },
+        { name: control.name, type: control.type, value: control.value, enabled: control.enabled },
       ]),
     ),
     options: new Map(form.controls.map((control) => [control.name, control.choices.map((choice) => choice.value)])),

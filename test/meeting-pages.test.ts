@@ -163,11 +163,15 @@ function invalidControls(
   document: string,
 ): readonly { readonly field: string; readonly describedBy: string }[] {
   const form = readForm(document);
+  const summary = form.alertItems;
   return form.controls
     .filter((control) => !control.hidden && control.invalid && control.describedBy.length > 0)
     .map((control) => {
       for (const message of control.messages) {
         assert.ok(message !== "", `${control.name} describes a message`);
+        // Every resolved inline message is also listed in the form's alert, so
+        // the person sees the problem above the form as well as beside it.
+        assert.ok(summary.includes(message), `${control.name}'s message "${message}" stays in the summary`);
       }
       return { field: control.name, describedBy: control.describedBy.join(" ") };
     });

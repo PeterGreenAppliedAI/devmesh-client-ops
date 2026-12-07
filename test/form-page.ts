@@ -122,6 +122,12 @@ export interface FormControl {
   readonly value: string;
   /** True when the control carries no submitted value of its own (a file control). */
   readonly noValue: boolean;
+  /**
+   * True when a browser submits the control: it carries no `disabled` mark of
+   * its own and sits in no disabled enclosing fieldset, which disables every
+   * control inside it just as the attribute does on the control itself.
+   */
+  readonly enabled: boolean;
   /** Every option the control offers, in document order; empty for a non-select. */
   readonly choices: readonly FormChoice[];
   /** True when the control is marked invalid. */
@@ -235,6 +241,9 @@ export class FormPage {
         : element.tag === "textarea"
           ? this.textareaValue(element)
           : attrOf(element, "value");
+      const disabled =
+        element.attrs.some((entry) => entry.name === "disabled") ||
+        element.ancestors.some((ancestor) => ancestor.attrs.some((entry) => entry.name === "disabled"));
       const label = visibleText(this.labelOf(element));
       const describedBy = (attrOf(element, "aria-describedby") || "").split(/\s+/).filter((token) => token !== "");
       return {
@@ -247,6 +256,7 @@ export class FormPage {
         optional: label.endsWith("(optional)"),
         value,
         noValue: type === "file",
+        enabled: !disabled,
         choices,
         invalid: attrOf(element, "aria-invalid") === "true",
         describedBy,
@@ -284,7 +294,7 @@ export class FormPage {
   get values(): Readonly<Record<string, string>> {
     const submitted: Record<string, string> = {};
     for (const control of this.controls) {
-      if (control.noValue) continue;
+      if (control.noValue || !control.enabled) continue;
       submitted[control.name] = control.value;
     }
     return submitted;
