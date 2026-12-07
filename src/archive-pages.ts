@@ -418,6 +418,8 @@ export function archiveNoticeFor(snapshot: Snapshot, record: ArchiveRecord & { r
 
 /** One archived record as the discovery page shows it. */
 export interface ArchivedEntry {
+  /** The record's own stored id, marked on the row that draws it. */
+  readonly id: string;
   /** The record's own family ("meetings" for a meeting, which carries no flag). */
   readonly family: ArchiveFamily | "meetings";
   /** Why it is hidden: "self", or `client:<id>`, `engagement:<id>`, `project:<id>`. */
@@ -615,6 +617,7 @@ export function archivedGroups(snapshot: Snapshot): readonly {
       ...(trailing === "" ? {} : { trailing }),
     };
     group.entries.push({
+      id: candidate.id,
       family: candidate.family,
       reason,
       inheritedOnly: !ownFlag,
@@ -691,11 +694,18 @@ function archiveRow(entry: ArchivedEntry): string {
   const date = entry.date === undefined
     ? ""
     : ` <time datetime="${escapeHtml(entry.date)}">${escapeHtml(readableDate(entry.date))}</time>`;
-  const rest = [entry.explanation, entry.restoration, entry.chain]
-    .filter((part) => part !== "")
-    .map((part) => ` · ${part}`)
+  // Each of the three explanations keeps its own marked scope: the same
+  // ancestor href occurs in all three, so a reader can tell the first archived
+  // ancestor from the restoration guidance from the complete stored chain.
+  const rest = [
+    ["explanation", entry.explanation],
+    ["restoration", entry.restoration],
+    ["chain", entry.chain],
+  ]
+    .filter(([, part]) => part !== "")
+    .map(([name, part]) => ` · <span data-archive-${name}>${part}</span>`)
     .join("");
-  return `<li class="row">${titleLink(entry.href, entry.label)} ${statusBadge("archived")}${date}${rest}</li>`;
+  return `<li class="row" data-row data-record-id="${escapeHtml(entry.id)}" data-archive-record="${escapeHtml(entry.family)}">${titleLink(entry.href, entry.label)} ${statusBadge("archived")}${date}${rest}</li>`;
 }
 
 /** The discovery page: archived records grouped by family, or an empty state. */
@@ -709,15 +719,19 @@ export function archivedPage(store: Store): Page {
   ];
   const sections = groups.map((group) => ({
     title: group.title,
-    body: [`<ul class="rows">`, ...group.entries.map((entry) => archiveRow(entry)), `</ul>`].join("\n"),
+    body: [
+      `<ul class="rows" data-archive-list="${escapeHtml(group.family)}">`,
+      ...group.entries.map((entry) => archiveRow(entry)),
+      `</ul>`,
+    ].join("\n"),
   }));
   if (sections.length === 0) {
     sections.push({
       title: "Archived records",
-      body: emptyState(
+      body: `<div data-archive-empty>` + emptyState(
         "No archived records yet. Archiving a client, engagement, project, task or work item hides it from normal lists, counts and histories; it appears here.",
         { href: "/clients", label: "Go to Clients" },
-      ),
+      ) + `</div>`,
     });
   }
   return pageWith("Archived", links, sections);

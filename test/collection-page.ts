@@ -507,3 +507,430 @@ export function readCollection(html: string, collection: string): CollectionPage
 export function readDue(html: string): DuePage {
   return new DuePage(html);
 }
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+/**
+ * One Search result row: the family that draws it, the stored id it states, the
+ * fields a person reads beside their labels and the anchors inside the row.
+ * A passage row names its meeting, transcript, source and passage separately,
+ * so a hit is identified by all four where one passage id is shared.
+ */
+export class SearchHit {
+  readonly page: Page;
+  readonly element: PageElement;
+  readonly row: CollectionRow;
+
+  constructor(page: Page, element: PageElement) {
+    this.page = page;
+    this.element = element;
+    this.row = new CollectionRow(page, element);
+  }
+
+  /** The stored id of the record or passage this row states. */
+  get id(): string {
+    return attrOf(this.element, "data-record-id");
+  }
+
+  /** The family key the row is marked with, such as `tasks` or `passages`. */
+  get family(): string {
+    return attrOf(this.element, "data-search-record");
+  }
+
+  /** The row's own stored meeting id, or "" for a record row. */
+  get meetingId(): string {
+    return attrOf(this.element, "data-meeting-id");
+  }
+
+  /** The row's own stored transcript id, or "" for a record row. */
+  get transcriptId(): string {
+    return attrOf(this.element, "data-transcript-id");
+  }
+
+  /** The row's own stored source id, or "" for a record row. */
+  get sourceId(): string {
+    return attrOf(this.element, "data-source-id");
+  }
+
+  /** The row's own stored passage id, or "" for a record row. */
+  get passageId(): string {
+    return attrOf(this.element, "data-passage-id");
+  }
+
+  /** The row's own raw markup, for the escaping checks that read the bytes emitted. */
+  get outer(): string {
+    return this.element.outer;
+  }
+
+  /** Every anchor inside this row alone, in document order. */
+  get links(): readonly CollectionLink[] {
+    return linksIn(this.page, this.element);
+  }
+
+  /** The one anchor labelled exactly `label` in this row, if it exists. */
+  link(label: string): CollectionLink | undefined {
+    const found = this.links.filter((entry) => entry.label === label);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The field a person reads beside that label, read inside this row alone. */
+  field(label: string): RowCell | undefined {
+    return this.row.field(label);
+  }
+
+  /** The record's title: its first anchor's words, or its first field's value. */
+  get title(): string {
+    return this.row.title;
+  }
+
+  /** The row's first anchor destination, which is the record's detail page. */
+  get href(): string {
+    return this.links[0]?.href ?? "";
+  }
+}
+
+/** One Search result group: its family key, heading, count caption, actions and rows. */
+export class SearchGroup {
+  readonly page: Page;
+  readonly element: PageElement;
+
+  constructor(page: Page, element: PageElement) {
+    this.page = page;
+    this.element = element;
+  }
+
+  /** The family key the section is marked with, such as `tasks` or `passages`. */
+  get key(): string {
+    return attrOf(this.element, "data-search-group");
+  }
+
+  /** The heading a person reads over the group. */
+  get title(): string {
+    return visibleText(this.page.descendants(this.element).find((element) => element.tag === "h2"));
+  }
+
+  /** The count caption beside the heading, such as `Showing 20 of 21`. */
+  get range(): string {
+    const captions = this.page
+      .within(this.element, "data-search-range")
+      .filter((element) => attrOf(element, "data-search-range") === this.key);
+    return visibleText(captions.length === 1 ? captions[0] : undefined);
+  }
+
+  /** The shown count the caption states, or -1 when it states none. */
+  get shown(): number {
+    return Number(/^Showing (\d+) of \d+$/.exec(this.range)?.[1] ?? NaN);
+  }
+
+  /** The total count the caption states, or -1 when it states none. */
+  get total(): number {
+    return Number(/^Showing \d+ of (\d+)$/.exec(this.range)?.[1] ?? NaN);
+  }
+
+  /** The creation and start actions this group offers above its rows, in order. */
+  get actions(): readonly CollectionLink[] {
+    const scopes = this.page
+      .within(this.element, "data-search-actions")
+      .filter((element) => attrOf(element, "data-search-actions") === this.key);
+    const scope = scopes.length === 1 ? scopes[0] : undefined;
+    if (scope === undefined) return [];
+    return linksIn(this.page, scope);
+  }
+
+  /** Every result row this group draws, in document order. */
+  get rows(): readonly SearchHit[] {
+    return this.page
+      .within(this.element, "data-row")
+      .map((element) => new SearchHit(this.page, element));
+  }
+
+  /** The one row carrying that stored id inside this group, if it exists. */
+  row(id: string): SearchHit | undefined {
+    const found = this.rows.filter((entry) => entry.id === id);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The one passage row a person finds under those four stored ids. */
+  passage(ids: { readonly meetingId: string; readonly transcriptId: string; readonly sourceId: string; readonly passageId: string }): SearchHit | undefined {
+    const found = this.rows.filter(
+      (entry) =>
+        entry.meetingId === ids.meetingId &&
+        entry.transcriptId === ids.transcriptId &&
+        entry.sourceId === ids.sourceId &&
+        entry.passageId === ids.passageId,
+    );
+    return found.length === 1 ? found[0] : undefined;
+  }
+}
+
+/** The Search page as a person reads it: the form, the guidance and the groups. */
+export class SearchPage {
+  readonly page: Page;
+
+  constructor(html: string) {
+    this.page = new Page(html);
+  }
+
+  /** The search form element, or undefined when the document carries none. */
+  private get form(): PageElement | undefined {
+    return this.page.withAttr("data-search-form")[0];
+  }
+
+  /** The form's own action, or "" when the document carries no form. */
+  get formAction(): string {
+    return attrOf(this.form, "action");
+  }
+
+  /** The form's own method, lowercased. */
+  get formMethod(): string {
+    return attrOf(this.form, "method").toLowerCase();
+  }
+
+  /** The query control's value: the submitted query a person sees. */
+  get query(): string {
+    return attrOf(this.page.withAttr("data-search-query")[0], "value");
+  }
+
+  /** The words of the label associated with the query control. */
+  get queryLabel(): string {
+    const control = this.page.withAttr("data-search-query")[0];
+    const id = attrOf(control, "id");
+    if (id === "") return "";
+    const labels = this.page.descendants(this.form).filter((element) => element.tag === "label");
+    return visibleText(labels.find((element) => attrOf(element, "for") === id));
+  }
+
+  /** The submit button's visible words, or "". */
+  get submitLabel(): string {
+    return visibleText(
+      this.page.descendants(this.form).find((element) => element.tag === "button" && attrOf(element, "type") === "submit"),
+    );
+  }
+
+  /** The guidance shown while the query is blank, or "" when it is not shown. */
+  get prompt(): string {
+    return visibleText(this.page.withAttr("data-search-prompt")[0]);
+  }
+
+  /** The no-results sentence, or "" when the query matched something. */
+  get noResults(): string {
+    return visibleText(this.page.withAttr("data-search-empty")[0]);
+  }
+
+  /** Every result group the document draws, in document order. */
+  get groups(): readonly SearchGroup[] {
+    return this.page.withAttr("data-search-group").map((element) => new SearchGroup(this.page, element));
+  }
+
+  /** The headings of the groups, in document order. */
+  get headings(): readonly string[] {
+    return this.groups.map((group) => group.title);
+  }
+
+  /** The one group a person finds under that heading, if it exists. */
+  group(title: string): SearchGroup | undefined {
+    const found = this.groups.filter((entry) => entry.title === title);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The one group marked with that family key, if it exists. */
+  groupByKey(key: string): SearchGroup | undefined {
+    const found = this.groups.filter((entry) => entry.key === key);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** Every anchor inside the result groups alone, in document order. */
+  get resultLinks(): readonly CollectionLink[] {
+    return this.groups.flatMap((group) => group.rows.flatMap((row) => row.links));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Archived
+// ---------------------------------------------------------------------------
+
+/**
+ * One Archived discovery row: the family it sits under, its stored id, its
+ * detail link and its three separate explanations. The explanation, the
+ * restoration guidance and the ancestry chain each keep their own scope, so a
+ * reader can tell why a record is hidden even when the same ancestor href
+ * occurs in all three.
+ */
+export class ArchivedRow {
+  readonly page: Page;
+  readonly element: PageElement;
+  readonly row: CollectionRow;
+
+  constructor(page: Page, element: PageElement) {
+    this.page = page;
+    this.element = element;
+    this.row = new CollectionRow(page, element);
+  }
+
+  /** The stored id of the archived record this row draws. */
+  get id(): string {
+    return attrOf(this.element, "data-record-id");
+  }
+
+  /** The family key the row is marked with, such as `tasks` or `meetings`. */
+  get family(): string {
+    return attrOf(this.element, "data-archive-record");
+  }
+
+  /** The row's own raw markup, for the escaping checks that read the bytes emitted. */
+  get outer(): string {
+    return this.element.outer;
+  }
+
+  /** The record's title, read from its own title anchor. */
+  get title(): string {
+    return this.row.title;
+  }
+
+  /** The record's own detail destination, read from its title anchor. */
+  get href(): string {
+    return this.row.href;
+  }
+
+  /** Every anchor inside this row alone, in document order. */
+  get links(): readonly CollectionLink[] {
+    return linksIn(this.page, this.element);
+  }
+
+  /** The one anchor labelled exactly `label` in this row, if it exists. */
+  link(label: string): CollectionLink | undefined {
+    const found = this.links.filter((entry) => entry.label === label);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The first archived ancestor's sentence, read from its own scope. */
+  get explanation(): string {
+    return visibleText(this.scope("data-archive-explanation"));
+  }
+
+  /** The restoration guidance, read from its own scope. */
+  get restoration(): string {
+    return visibleText(this.scope("data-archive-restoration"));
+  }
+
+  /** The complete ancestry chain, read from its own scope. */
+  get chain(): string {
+    return visibleText(this.scope("data-archive-chain"));
+  }
+
+  /** The one marked scope inside this row, or undefined when the row omits it. */
+  private scope(name: string): PageElement | undefined {
+    const found = this.page.within(this.element, name);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** Every anchor of one explanation scope, in document order. */
+  linksOf(name: "explanation" | "restoration" | "chain"): readonly CollectionLink[] {
+    return linksIn(this.page, this.scope(`data-archive-${name}`));
+  }
+
+  /** The date this row displays, read from the row's own `time` element. */
+  get date(): string {
+    return this.row.date;
+  }
+
+  /** The stored day this row's `time` element carries, or "". */
+  get datetime(): string {
+    return this.row.datetime;
+  }
+}
+
+/** One Archived family list: the heading over it and the rows it draws. */
+export class ArchivedGroup {
+  readonly page: Page;
+  readonly element: PageElement;
+
+  constructor(page: Page, element: PageElement) {
+    this.page = page;
+    this.element = element;
+  }
+
+  /** The family key the list is marked with. */
+  get key(): string {
+    return attrOf(this.element, "data-archive-list");
+  }
+
+  /** The heading a person reads over the list, from its enclosing section. */
+  get title(): string {
+    const section = [...this.element.ancestors].reverse().find((element) => element.tag === "section");
+    return visibleText(this.page.descendants(section).find((element) => element.tag === "h2"));
+  }
+
+  /** Every archived row this family draws, in document order. */
+  get rows(): readonly ArchivedRow[] {
+    return this.page
+      .within(this.element, "data-row")
+      .map((element) => new ArchivedRow(this.page, element));
+  }
+
+  /** The one row carrying that stored id inside this family, if it exists. */
+  row(id: string): ArchivedRow | undefined {
+    const found = this.rows.filter((entry) => entry.id === id);
+    return found.length === 1 ? found[0] : undefined;
+  }
+}
+
+/** The Archived page as a person reads it: the family lists, rows or empty state. */
+export class ArchivedPage {
+  readonly page: Page;
+
+  constructor(html: string) {
+    this.page = new Page(html);
+  }
+
+  /** Every family list the page draws, in document order. */
+  get groups(): readonly ArchivedGroup[] {
+    return this.page.withAttr("data-archive-list").map((element) => new ArchivedGroup(this.page, element));
+  }
+
+  /** The headings of the family lists, in document order. */
+  get headings(): readonly string[] {
+    return this.groups.map((group) => group.title);
+  }
+
+  /** The one family list a person finds under that heading, if it exists. */
+  group(title: string): ArchivedGroup | undefined {
+    const found = this.groups.filter((entry) => entry.title === title);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The one family list marked with that key, if it exists. */
+  groupByKey(key: string): ArchivedGroup | undefined {
+    const found = this.groups.filter((entry) => entry.key === key);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The one archived row with those stored ids, if the page draws it once. */
+  row(family: string, id: string): ArchivedRow | undefined {
+    return this.groupByKey(family)?.row(id);
+  }
+
+  /** The empty sentence the page shows instead of lists, or "". */
+  get empty(): string {
+    return visibleText(this.page.withAttr("data-archive-empty")[0]);
+  }
+
+  /** The empty state's own next-step anchor. */
+  get emptyAction(): CollectionLink | undefined {
+    const scope = this.page.withAttr("data-archive-empty")[0];
+    const found = linksIn(this.page, scope);
+    return found.length === 1 ? found[0] : undefined;
+  }
+}
+
+/** Read one Search page, `/search` or the standalone Passages section. */
+export function readSearch(html: string): SearchPage {
+  return new SearchPage(html);
+}
+
+/** Read one Archived page, `/archived`. */
+export function readArchived(html: string): ArchivedPage {
+  return new ArchivedPage(html);
+}

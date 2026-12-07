@@ -30,6 +30,7 @@ import {
   type Store,
 } from "../src/store.ts";
 import { homeGroup } from "./home-groups.ts";
+import { readArchived } from "./collection-page.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -562,6 +563,53 @@ describe("archive endpoints over HTTP", () => {
 // ---------------------------------------------------------------------------
 
 describe("archived discovery page", () => {
+  it("D2 reads Draft in Tasks with its detail and archived ancestor destinations", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Acme" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery" });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft",
+        owner: "Sam",
+        status: "open",
+        priority: "normal",
+      });
+      assert.equal(client.id, "client-1", "the first client is client-1");
+      assert.equal(task.id, "task-1", "the first task is task-1");
+      await server.store.setArchived("client", client.id, true);
+
+      const reply = await send(server.origin, { path: "/archived" });
+      assert.equal(reply.status, 200, reply.body);
+      const read = readArchived(reply.body);
+      const tasks = read.group("Tasks");
+      assert.notEqual(tasks, undefined, "Draft is identified in Tasks");
+      const row = tasks!.rows[0];
+      assert.deepEqual(
+        [row.family, row.id, row.title],
+        ["tasks", "task-1", "Draft"],
+        "the Tasks row names the stored task and shows its title",
+      );
+      assert.equal(row.href, "/tasks/task-1", "the row's own detail destination");
+      assert.deepEqual(
+        row.linksOf("restoration").map((entry) => [entry.label, entry.href]),
+        [["Acme", "/clients/client-1"]],
+        "the archived client is the ancestor destination that restores it",
+      );
+      assert.equal(
+        row.linksOf("explanation")[0]?.href,
+        "/clients/client-1",
+        "the explanation names the same archived ancestor",
+      );
+      // The task itself keeps no flag: it is hidden only through its client.
+      assert.equal(flagOf(server.store, "tasks", task.id), undefined);
+      assert.equal(read.row("tasks", "task-1")?.id, "task-1", "the row is found by its stored id");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("lists every archived record grouped by family with ancestry, reason and detail links", async () => {
     const server = await running();
     try {
@@ -1142,11 +1190,23 @@ describe("restoring ancestors preserves child flags", () => {
         !after.some((group) => group.family === "clients"),
         "the restored client is no longer an archived entry",
       );
-      assert.match(
-        page.body,
-        new RegExp(`<li class="row"><a href="/tasks/${s.task.id}"[^>]*>[\\s\\S]*?Client: <a href="/clients/${s.client.id}"[^>]*>`),
-        "the task's stored ancestry names the client it links to",
+      const taskRow = readArchived(page.body).row("tasks", s.task.id);
+      assert.notEqual(taskRow, undefined, "the archived task has its own row");
+      assert.deepEqual(
+        [taskRow!.title, taskRow!.href],
+        [s.task.title, `/tasks/${s.task.id}`],
+        "the task row leads with its own title and detail destination",
       );
+      assert.deepEqual(
+        taskRow!.linksOf("chain").map((entry) => [entry.label, entry.href]),
+        [
+          [s.client.name, `/clients/${s.client.id}`],
+          [s.engagement.name, `/engagements/${s.engagement.id}`],
+          [s.project.name, `/projects/${s.project.id}`],
+        ],
+        "the task's stored ancestry names and links the client it belongs to",
+      );
+      assert.match(taskRow!.chain, /^Client: /, "the chain starts at the client");
     } finally {
       await server.close();
     }

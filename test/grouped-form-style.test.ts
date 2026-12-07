@@ -18,6 +18,7 @@
  * fails one of them on its own.
  */
 import assert from "node:assert/strict";
+import { readArchived } from "./collection-page.ts";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -1357,8 +1358,15 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         assert.equal(decorationOf(pages.style, inState(archivedProse, ["link", "hover"]), options), "underline", `${theme} ${width}: an archived row's explanatory link keeps its underline on hover`);
         // The served archived page carries both: the record title and the links
         // of the sentence that follows it.
-        assert.match(pages.archived, /<li class="row"><a href="\/tasks\//, "an archived row leads with the record title");
-        assert.match(pages.archived, /<li class="row"><a href="\/tasks\/[^"]+"[^>]*>[^<]+<\/a> [\s\S]*<a href="\/clients\//, "an archived row carries an explanatory link after its title");
+        const archivedRows = readArchived(pages.archived).group("Tasks");
+        assert.notEqual(archivedRows, undefined, "the served archive carries a Tasks family");
+        assert.equal(archivedRows!.rows.length >= 1, true, "the served archive carries a task row");
+        assert.ok(archivedRows!.rows[0].href.startsWith("/tasks/"), "an archived row leads with the record title");
+        assert.ok(archivedRows!.rows[0].title !== "", "the title is the row's own visible words");
+        assert.ok(
+          archivedRows!.rows[0].linksOf("chain").some((entry) => entry.href.startsWith("/clients/")),
+          "an archived row carries an explanatory link after its title",
+        );
         // The inline Home/Cancel pairs on the create, edit and import pages are
         // plain anchors in a `nav` with no class, so they are structural too.
         const plainNav = element("nav", { parent: shell() });
