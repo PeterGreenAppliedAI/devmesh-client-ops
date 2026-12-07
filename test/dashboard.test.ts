@@ -63,7 +63,7 @@ function tilesOf(document: string): { classes: string; count: number; href: stri
     const end = index + 1 < starts.length ? starts[index + 1].index! : grid.length;
     const content = grid.slice(match.index! + open.length, end);
     const href = /\shref="([^"]*)"/.exec(open);
-    const count = /<strong>(\d+)<\/strong>/.exec(content);
+    const count = /<strong[^>]*>(\d+)<\/strong>/.exec(content);
     assert.notEqual(count, null, "each tile carries its count");
     return {
       classes: match[1],
@@ -1113,12 +1113,12 @@ describe("dashboard archives", () => {
 describe("dashboard composition: one panel page", () => {
   /** The `<li class="row">` bodies of one scope, in document order. */
   function rowsOf(scope: string): string[] {
-    return [...scope.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+    return [...scope.matchAll(/<li class="row"[^>]*>([\s\S]*?)<\/li>/g)].map((match) => match[1]);
   }
 
   /** The compact engagement tiles of one scope, in document order. */
   function tilesOf(scope: string): string[] {
-    return [...scope.matchAll(/<div class="mini-eng">([\s\S]*?)<\/div>/g)].map((match) => match[1]);
+    return [...scope.matchAll(/<div class="mini-eng"[^>]*>([\s\S]*?)<\/div>/g)].map((match) => match[1]);
   }
 
   /** The record ids a scope links, in order, for one family. */

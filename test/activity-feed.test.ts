@@ -135,7 +135,7 @@ function feedOf(document: string): Portions {
   const initialPart = at < 0 ? section : section.slice(0, at);
   const earlierPart = at < 0 ? "" : section.slice(at);
   const ids = (part: string): string[] =>
-    [...part.matchAll(/<span class="target"><a href="\/tasks\/([^"/]+)"/g)].map((match) =>
+    [...part.matchAll(/<span class="target"[^>]*><a href="\/tasks\/([^"/]+)"/g)].map((match) =>
       unescapeHtml(match[1]),
     );
   const summary = /<summary>([^<]*)/.exec(earlierPart);
@@ -277,7 +277,7 @@ describe("home feed: target ancestry", () => {
         ],
       };
       const html = renderDashboard(planted as never, new Date(2026, 10, 22, 12, 0, 0)).html;
-      const rows = [...html.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)]
+      const rows = [...html.matchAll(/<li class="row"[^>]*>([\s\S]*?)<\/li>/g)]
         .map((match) => match[1])
         .filter((row) => row.includes('class="activity-inline activity-body"'));
       assert.equal(rows.length, 2);

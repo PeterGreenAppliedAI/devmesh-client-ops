@@ -159,7 +159,7 @@ function assertOneAction(scope: string, label: string, href: string): void {
   assert.equal(matching[0].href, href, `${label} targets ${href}`);
   // The action sits after its own heading and before the first row or the
   // empty-state sentence: never inside a row, a count link or a form.
-  const rowAt = scope.search(/<li class="row(?:\s[^"]*)?">/);
+  const rowAt = scope.search(/<li class="row"/);
   const emptyAt = scope.indexOf("<p>No ");
   const bodyAt = [rowAt, emptyAt].filter((at) => at >= 0).sort((a, b) => a - b)[0] ?? scope.length;
   assert.ok(matching[0].at < bodyAt, `${label} is placed before the list body`);
@@ -200,7 +200,7 @@ function rowsOf(section: string): string[] {
 
 /** The compact engagement tiles of one section, in document order. */
 function tilesOf(section: string): string[] {
-  return [...section.matchAll(/<div class="mini-eng">([\s\S]*?)<\/div>/g)].map((match) => match[1]);
+  return [...section.matchAll(/<div class="mini-eng"[^>]*>([\s\S]*?)<\/div>/g)].map((match) => match[1]);
 }
 
 /**
@@ -790,7 +790,7 @@ describe("search: a rendered result group offers its own creation actions", () =
         assert.deepEqual([actions[0].label, actions[0].href], [label, href]);
         assert.match(scope, /<p class="range">Showing \d+ of \d+<\/p>/);
         assert.ok(
-          scope.indexOf('class="action-secondary"') < scope.indexOf('<li class="row">'),
+          scope.indexOf('class="action-secondary"') < scope.indexOf('<li class="row"'),
           `${heading}'s action precedes its rows`,
         );
       }
@@ -1095,7 +1095,7 @@ describe("every offered action is a native focusable anchor after its own headin
         assert.match(
           area,
           new RegExp(
-            `(?:<p>|<li class="row">|<div class="home-actions">\\n)<a href="${escapeHtml(anchor.href)}" class="(?:action-secondary|secondary-add) ui-link"[^>]*>`,
+            `(?:<p>|<li class="row"[^>]*>|<div class="home-actions">\\n)<a href="${escapeHtml(anchor.href)}" class="(?:action-secondary|secondary-add) ui-link"[^>]*>`,
           ),
         );
       }

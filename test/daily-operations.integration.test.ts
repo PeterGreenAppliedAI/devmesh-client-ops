@@ -812,7 +812,7 @@ describe("F2 daily operations integration", () => {
       }
       assert.ok(!home.body.includes("Nothing needs attention here."));
       assert.ok(!home.body.includes("Browse clients"));
-      assert.match(home.body, /<li class="row">/, "each drawn group holds its rows");
+      assert.match(home.body, /<li class="row"/, "each drawn group holds its rows");
       // Overdue: the high task due yesterday is there, the done and undated
       // tasks are not, and the range runs from the earliest due date through
       // yesterday.
@@ -890,7 +890,7 @@ describe("F2 daily operations integration", () => {
       // The completed engagement is never an unfinished engagement, though its
       // create is recent activity like any other.
       assert.ok(!engagementsSection.includes(`href="/engagements/${created.completedEngagement}"`));
-      const newestCreate = activity.slice(activity.indexOf('<li class="row">'), activity.indexOf("</li>"));
+      const newestCreate = activity.slice(activity.indexOf('<li class="row"'), activity.indexOf("</li>"));
 
       // -- Reads change nothing: read every scope, then compare the store. --
       // Every page of the workspace, including those linked from the pages
@@ -1164,7 +1164,7 @@ describe("F2 daily operations integration", () => {
       // Recent activity now shows the movement as its newest action, linking
       // the task's current record.
       const activityAfter = homeGroup(afterWaitingHome.body, "Recent activity");
-      const newest = activityAfter.slice(activityAfter.indexOf('<li class="row">'), activityAfter.indexOf("</li>"));
+      const newest = activityAfter.slice(activityAfter.indexOf('<li class="row"'), activityAfter.indexOf("</li>"));
       assert.ok(newest.includes('<span class="action">Edited</span>'));
       assert.ok(newest.includes(`href="/tasks/${ids.high}"`));
       assert.ok(newest.includes(`datetime="${escapeHtml(instant(journalOf(afterWaiting).length).toISOString())}"`));

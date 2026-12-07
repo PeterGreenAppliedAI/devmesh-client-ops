@@ -152,7 +152,7 @@ function countLinkOf(body: string): { href: string; text: string } {
   const main = mainContentOf(body);
   const at = main.indexOf('<div class="stats">');
   assert.ok(at >= 0, "the dashboard renders its three summary tiles");
-  const counts = [...main.slice(at).matchAll(/<strong>(\d+)<\/strong>/g)].map((m) => Number(m[1]));
+  const counts = [...main.slice(at).matchAll(/<strong[^>]*>(\d+)<\/strong>/g)].map((m) => Number(m[1]));
   assert.equal(counts.length >= 2, true, "the tiles carry their own counts");
   const nav = /<a href="\/due"[^>]*>/.exec(body);
   assert.ok(nav !== null, "the navigation carries the live Due destination");

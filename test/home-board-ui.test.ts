@@ -24,7 +24,19 @@ import { registerRoutes } from "../src/index.ts";
 import { renderBoard } from "../src/kanban-pages.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
-import { HOME_GROUP_IDS, homeGroup } from "./home-groups.ts";
+import {
+  HOME_GROUP_IDS,
+  homeGroup,
+  readHome,
+  homeCounts,
+  homeIdsOf,
+  homeRowsOf,
+  homeText,
+  homeTone,
+  homeDay,
+  homeCard,
+  cardLandsOn,
+} from "./home-groups.ts";
 
 // ---------------------------------------------------------------------------
 // The temporary workspaces and the fixed clock
@@ -163,12 +175,12 @@ function sectionOf(document: string, title: string): string {
 
 /** The `<li class="row">` rows of one section, in document order. */
 function rowsOf(section: string): string[] {
-  return [...section.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+  return [...section.matchAll(/<li class="row"[^>]*>([\s\S]*?)<\/li>/g)].map((match) => match[1]);
 }
 
 /** The compact engagement tiles of one section, in document order. */
 function engagementTilesOf(section: string): string[] {
-  return [...section.matchAll(/<div class="mini-eng">([\s\S]*?)<\/div>/g)].map((match) => match[1]);
+  return [...section.matchAll(/<div class="mini-eng"[^>]*>([\s\S]*?)<\/div>/g)].map((match) => match[1]);
 }
 
 /** The record ids one section links, in document order, for one family. */
@@ -190,7 +202,7 @@ function linkedIds(section: string, family: string): string[] {
  * the short display labels its bands carry.
  */
 function headingsOf(document: string): string[] {
-  const ids = [...document.matchAll(/<section class="(?:group agenda-group|panel [^"]*)" id="([^"]+)">/g)].map(
+  const ids = [...document.matchAll(/<section class="(?:group agenda-group|panel [^"]*)"[^>]*?\sid="([^"]+)"/g)].map(
     (match) => match[1],
   );
   return ids.map((id) => {
@@ -570,23 +582,18 @@ describe("home rows: the same task facts as one compact row", () => {
         "Recent activity",
         "Engagements in progress",
       ]);
+      const home = readHome(document);
       for (const title of ["Tasks due soon", "Open follow-ups", "Open waiting items"]) {
-        assert.ok(homeGroup(document, title).includes('<ul class="rows">'), `${title} is one ul.rows`);
+        assert.equal(homeRowsOf(home, title).length, 1, `${title} holds one record row`);
       }
       // The two secondary panels are named sections of their own, each with its
-      // own heading and its own list.
-      assert.ok(
-        homeGroup(document, "Recent activity").includes('<ol class="rows activity-list">'),
-        "Recent activity is one ul.rows",
-      );
-      assert.ok(
-        homeGroup(document, "Engagements in progress").includes('<div class="engagement-list">'),
-        "Engagements in progress is one ul.rows",
-      );
-      // Every populated row is a compact list row, never a card.
-      for (const row of rowsOf(homeGroup(document, "Tasks due soon"))) {
-        assert.doesNotMatch(row, /class="card"/, "a Home row is a compact list row");
-      }
+      // own heading and its own rows read from their own hooks.
+      const panels = home.panels.map((one) => one.panel);
+      assert.deepEqual(panels, ["activity", "engagements"], "two companion panels");
+      assert.equal(home.panels[0]!.heading, "Recent activity");
+      assert.ok(home.panels[0]!.rows.length > 0, "the journal lists its rows");
+      assert.equal(home.panels[1]!.heading, "Engagements in progress");
+      assert.ok(home.panels[1]!.rows.length > 0, "the engagements panel lists its rows");
       // The overdue review task leads, because it is the first group it qualifies for.
       assert.deepEqual(linkedIds(homeGroup(document, "Tasks due soon"), "tasks"), [seeded.soonId, seeded.endOfWindowId]);
       assert.deepEqual(linkedIds(homeGroup(document, "Open follow-ups"), "items"), [seeded.followUpId]);
@@ -1098,40 +1105,40 @@ describe("home composition: one row per qualifying record in its first attention
     try {
       const ids = await seedComposed(server.store);
       const document = (await send(server.origin, { path: "/" })).body;
+      const home = readHome(document);
       const attention = attentionOf(document);
       // The tiles carry the counts, each from the whole selection, and the
       // navigation keeps its live Due destination.
-      const tiles = tilesOf(document);
-      assert.deepEqual(tiles.map((one) => one.count), [1, 1, 1], "the counts come from the whole selection");
+      assert.deepEqual(homeCounts(home), [1, 1, 1], "the counts come from the whole selection");
       // The live Due destination stays in the navigation, outside main.
       assert.match(document, /<a href="\/due"[^>]*>[\s\S]*?Due<\/span>/);
       assert.equal(attention.split(`href="/tasks/${ids.renewId}"`).length - 1, 1, "Renew once");
       assert.equal(attention.split(`href="/tasks/${ids.replyId}"`).length - 1, 1, "Reply once");
       assert.equal(attention.split(`href="/items/${ids.accessId}"`).length - 1, 1, "Access once");
-      assert.deepEqual(linkedIds(homeGroup(document, "Overdue tasks"), "tasks"), [ids.renewId]);
-      assert.deepEqual(linkedIds(homeGroup(document, "Tasks due soon"), "tasks"), [ids.replyId]);
-      assert.deepEqual(linkedIds(homeGroup(document, "Open blockers"), "items"), [ids.accessId]);
+      assert.deepEqual(homeIdsOf(home, "Overdue tasks"), [ids.renewId]);
+      assert.deepEqual(homeIdsOf(home, "Tasks due soon"), [ids.replyId]);
+      assert.deepEqual(homeIdsOf(home, "Open blockers"), [ids.accessId]);
 
-      // Renew reads its priority glyph and word and its late date; Reply its
-      // waiting status and its own calendar date; Access its kind and state.
-      const renew = rowsOf(homeGroup(document, "Overdue tasks"))[0];
-      assert.match(renew, /<span class="priority high">[\s\S]*?High/);
-      assert.match(renew, /<span class="date late">/);
-      const reply = rowsOf(homeGroup(document, "Tasks due soon"))[0];
-      assert.match(reply, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
-      const access = rowsOf(homeGroup(document, "Open blockers"))[0];
-      assert.ok(access.includes("Blocker"), "the kind is plain text");
-      assert.match(access, /<span class="badge badge-info" data-tone="info">Open<\/span>/);
+      // Renew reads its priority word and its late date; Reply its waiting
+      // status and its own calendar date; Access its plain kind and state.
+      const renew = homeRowsOf(home, "Overdue tasks")[0];
+      assert.equal(homeText(renew, "priority"), "High priority");
+      assert.equal(homeDay(renew), "2026-12-03", "the row prints the stored day");
+      assert.equal(homeText(renew, "date"), "3 Dec");
+      const reply = homeRowsOf(home, "Tasks due soon")[0];
+      assert.equal(homeText(reply, "status"), "Waiting", "the row shows the stored status");
+      assert.equal(homeTone(reply, "status"), "warning", "a waiting task carries the warning tone");
+      const access = homeRowsOf(home, "Open blockers")[0];
+      assert.equal(homeText(access, "priority"), "Blocker", "the kind is plain text");
+      assert.equal(homeText(access, "status"), "Open");
 
       // The rows keep their ancestry and the tasks their owner and due date.
-      assert.ok(renew.includes(`<a href="/projects/${ids.projectId}">Rollout</a>`));
-      assert.ok(renew.includes(`<a href="/clients/${ids.clientId}">Northwind &amp; Sons</a>`));
-      assert.ok(renew.includes(`<a href="/engagements/${ids.engagementId}">Retainer &lt;2026&gt;</a>`));
-      assert.ok(renew.includes("Ada"), "the stored owner is shown");
-      assert.ok(renew.includes('<time datetime="2026-12-03" title="Thu 3 Dec 2026">3 Dec</time>'));
-      assert.match(renew, /<span class="badge badge-info" data-tone="info">Open<\/span>/);
-      assert.ok(reply.includes("Bo"));
-      assert.ok(reply.includes('<time datetime="2026-12-09" title="Wed 9 Dec 2026">9 Dec</time>'));
+      assert.ok(renew.links.some((one) => one.href === `/projects/${ids.projectId}` && one.text === "Rollout"));
+      assert.ok(renew.links.some((one) => one.href === `/clients/${ids.clientId}` && one.text === "Northwind & Sons"));
+      assert.ok(renew.links.some((one) => one.href === `/engagements/${ids.engagementId}` && one.text === "Retainer <2026>"));
+      assert.ok(homeText(renew, "owner").includes("Ada"), "the stored owner is shown");
+      assert.equal(homeDay(reply), "2026-12-09");
+      assert.equal(homeText(renew, "status"), "Open");
 
       // The duplicate groups are absent because their records already lead.
       assert.ok(!document.includes('id="high-priority"'), "no duplicate high-priority group");
@@ -1253,7 +1260,7 @@ function tilesOf(document: string): {
     const end = index + 1 < starts.length ? starts[index + 1].index! : grid.length;
     const content = grid.slice(match.index! + open.length, end);
     const href = /\shref="([^"]*)"/.exec(open);
-    const count = /<strong>(\d+)<\/strong>/.exec(content);
+    const count = /<strong[^>]*>(\d+)<\/strong>/.exec(content);
     assert.notEqual(count, null, "each tile carries its count");
     return {
       classes: unescapeHtml(match[2]),

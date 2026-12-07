@@ -870,7 +870,7 @@ function rowDomId(row: DashboardRow): string {
  */
 function renderTaskRow(row: DashboardRow, task: Task, context: RenderContext): string {
   return [
-    `<li class="row">`,
+    `<li class="row" data-row data-record-id="${escapeHtml(String(row.id))}">`,
     `<span class="rowtop"><span class="target" id="${rowDomId(row)}">${titleLink(
       row.href,
       row.title,
@@ -890,7 +890,7 @@ function renderTaskRow(row: DashboardRow, task: Task, context: RenderContext): s
  */
 function renderItemRow(row: DashboardRow, item: WorkItem): string {
   return [
-    `<li class="row">`,
+    `<li class="row" data-row data-record-id="${escapeHtml(String(row.id))}">`,
     `<span class="rowtop"><span class="target" id="${rowDomId(row)}">${titleLink(
       row.href,
       row.title,
@@ -945,7 +945,7 @@ function renderActivityRow(row: DashboardRow, event: ActivityEvent, context: Ren
   const at = event.at;
   const age = activityAge(at, context.now);
   return [
-    `<li class="row">`,
+    `<li class="row" data-row data-record-id="${escapeHtml(String(row.id))}">`,
     `<span class="event-icon ${kind}" aria-hidden="true">${icon(eventIcon(kind, event.targetId, context))}</span>`,
     `<span class="activity-inline activity-body">`,
     `<span class="target">${target}</span>`,
@@ -1006,11 +1006,11 @@ function renderActivityFeed(section: DashboardSection, context: RenderContext): 
   const disclosure =
     earlier.length === 0
       ? ""
-      : `<details class="activity-earlier"><summary>${earlier.length} earlier ${earlier.length === 1 ? "event" : "events"}${icon("down")}</summary><ol class="rows">${rowsOf(earlier)}</ol></details>`;
+      : `<details class="activity-earlier" data-disclosure="earlier"><summary>${earlier.length} earlier ${earlier.length === 1 ? "event" : "events"}${icon("down")}</summary><ol class="rows">${rowsOf(earlier)}</ol></details>`;
   return [
-    `<section class="panel panel-feed" id="${GROUP_IDS.recent_activity}">`,
+    `<section class="panel panel-feed" id="${GROUP_IDS.recent_activity}" data-panel="activity">`,
     `<div class="panelhead">${icon("activity")}<h2>${escapeHtml(section.title)}</h2></div>`,
-    `<ol class="rows activity-list">${rowsOf(fresh)}</ol>`,
+    `<ol class="rows activity-list" data-list="initial">${rowsOf(fresh)}</ol>`,
     disclosure,
     `</section>`,
   ].join("\n");
@@ -1029,7 +1029,7 @@ function renderEngagementPanel(section: DashboardSection): string {
       initials === "" ? "" : `<span class="client-tile" aria-hidden="true">${escapeHtml(initials)}</span>`;
     const client = link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName);
     return [
-      `<div class="mini-eng">`,
+      `<div class="mini-eng" data-row data-record-id="${escapeHtml(row.id)}">`,
       tile,
       `<span class="eng-body">`,
       `<h3 class="target">${titleLink(row.href, row.title)}</h3>`,
@@ -1040,7 +1040,7 @@ function renderEngagementPanel(section: DashboardSection): string {
     ].join("");
   });
   return [
-    `<section class="panel panel-engagements" id="${GROUP_IDS.engagement}">`,
+    `<section class="panel panel-engagements" id="${GROUP_IDS.engagement}" data-panel="engagements">`,
     `<div class="panelhead">${icon("items")}<h2>${escapeHtml(section.title)}</h2></div>`,
     `<div class="engagement-list">${rows.join("\n")}</div>`,
     `</section>`,
@@ -1094,7 +1094,7 @@ function renderGroup(section: DashboardSection, rows: readonly DashboardRow[], c
   const label = GROUP_LABELS[section.kind] ?? section.title;
   const range = rangeMarkup(section, context);
   const rendered = rows.map((row) => renderRow(row as RenderedRow, context)).join("");
-  return `<section class="group agenda-group" id="${GROUP_IDS[section.kind]}"><div class="grouphead"><h2><i aria-hidden="true"></i>${escapeHtml(label)}</h2>${range}</div><ul class="rows">${rendered}</ul></section>`;
+  return `<section class="group agenda-group" id="${GROUP_IDS[section.kind]}" data-group-id="${GROUP_IDS[section.kind]}"><div class="grouphead"><h2><i aria-hidden="true"></i>${escapeHtml(label)}</h2>${range}</div><ul class="rows">${rendered}</ul></section>`;
 }
 
 /** The rows each group actually displays, plus the fragments the tiles need. */
@@ -1198,7 +1198,7 @@ function tile(
   const body = [
     contours,
     `<span class="stat-label">${icon(iconName)}${escapeHtml(label)}</span>`,
-    `<strong>${count}</strong>`,
+    `<strong data-count="${escapeHtml(className.replace("stat-", ""))}">${count}</strong>`,
     `<span class="hint">${hint}</span>`,
   ].join("");
   if (fragment === null || count === 0) {

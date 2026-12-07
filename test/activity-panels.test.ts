@@ -162,7 +162,7 @@ describe("home panels: Recent activity and Engagements in progress are separate 
       assert.match(disclosure, /<time datetime="2026-11-22T11:01:00\.000Z">/);
       // Each event is one list row with a decorative kind tile, its linked
       // title, its ancestry and its past-tense action.
-      const rows = [...feed.matchAll(/<li class="row">[\s\S]*?<\/li>/g)].map((match) => match[0]);
+      const rows = [...feed.matchAll(/<li class="row"[^>]*>[\s\S]*?<\/li>/g)].map((match) => match[0]);
       assert.equal(rows.length, 6);
       for (const row of rows) {
         assert.match(row, /<span class="event-icon task" aria-hidden="true"><svg class="ico"/);
@@ -192,7 +192,7 @@ describe("home panels: Recent activity and Engagements in progress are separate 
     try {
       const document = (await get(server.origin, "/")).body;
       const panel = panelOf(document, "Engagements in progress");
-      const tiles = [...panel.matchAll(/<div class="mini-eng">[\s\S]*?<\/div>/g)].map((match) => match[0]);
+      const tiles = [...panel.matchAll(/<div class="mini-eng"[^>]*>[\s\S]*?<\/div>/g)].map((match) => match[0]);
       assert.equal(tiles.length, 1, "exactly one engagement tile");
       const row = tiles[0];
       assert.ok(row.includes('href="/engagements/engagement-1" class="ui-link">Delivery</a>'), "its Delivery link");
@@ -204,7 +204,7 @@ describe("home panels: Recent activity and Engagements in progress are separate 
       assert.match(row, /<span class="client-tile" aria-hidden="true">A<\/span>/);
       // The panel is not a generic group: no `ul.rows` and no `li.row` in it.
       assert.ok(!panel.includes('<ul class="rows engagement-list">'), "no generic group list");
-      assert.ok(!/<li class="row">/.test(panel), "an engagement tile is not a generic task row");
+      assert.ok(!/<li class="row"/.test(panel), "an engagement tile is not a generic task row");
       // Recent activity is a separate, independently populated section above it.
       const feed = panelOf(document, "Recent activity");
       assert.ok(
