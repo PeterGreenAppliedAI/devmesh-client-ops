@@ -16,6 +16,7 @@ import { escapeHtml, renderForm, renderFormError, FormError } from "../src/html.
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
+import { readForm, type FormPage } from "./form-page.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -98,18 +99,24 @@ function unescapeHtml(value: string): string {
     .replace(/&amp;/g, "&");
 }
 
-/** The one form of a page, as its own markup. */
+/** The page's one form, read through the relationships it carries. */
 function formOf(document: string): string {
   const forms = document.match(/<form[\s\S]*?<\/form>/g) ?? [];
   assert.equal(forms.length, 1, "the page carries exactly one form, never a nested one");
   return forms[0];
 }
 
-/** The ordered legends of a form, top to bottom. */
-function legends(form: string): string[] {
-  return [...form.matchAll(/<legend>([\s\S]*?)<\/legend>/g)].map((match) => unescapeHtml(match[1]));
+/** The page's one form, as the reader reads it. */
+function formPage(document: string): FormPage {
+  return readForm(document);
 }
 
+/** The ordered legends of a form, top to bottom. */
+function legends(form: string): string[] {
+  return [...readForm(`<main>${form}</main>`).legends];
+}
+
+/** A rendered control, in the shape the cases compare against. */
 interface Control {
   readonly name: string;
   readonly id: string;
@@ -119,72 +126,39 @@ interface Control {
   readonly value: string;
 }
 
-/** Every control of a form in document order, ids counted rather than mapped. */
+/** Every control of a form, in document order, read through its own label. */
 function controls(form: string): Control[] {
-  const found: Control[] = [];
-  const labels = new Map<string, string>();
-  for (const match of form.matchAll(/<label for="([^"]+)">([\s\S]*?)<\/label>/g)) {
-    labels.set(unescapeHtml(match[1]), unescapeHtml(match[2]));
-  }
-  for (const match of form.matchAll(/<(input|textarea|select)([^>]*)>/g)) {
-    const attributes = match[2];
-    const name = /\sname="([^"]*)"/.exec(attributes)?.[1];
-    if (name === undefined) continue;
-    const id = /\sid="([^"]*)"/.exec(attributes)?.[1] ?? "";
-    const type = /\stype="([^"]*)"/.exec(attributes)?.[1] ?? (match[1] === "input" ? "text" : match[1]);
-    const value = /\svalue="([^"]*)"/.exec(attributes)?.[1] ?? "";
-    found.push({
-      name: unescapeHtml(name),
-      id,
-      label: labels.get(id) ?? "",
-      required: /\srequired/.test(attributes),
-      hidden: type === "hidden",
-      value: unescapeHtml(value),
-    });
-  }
-  return found;
+  return readForm(`<main>${form}</main>`).controls.map((control) => ({
+    name: control.name,
+    id: control.id,
+    label: control.label,
+    required: control.required,
+    hidden: control.hidden,
+    value: control.value,
+  }));
 }
 
 /** The controls a browser would submit, as a plain map. */
 function values(form: string): Record<string, string> {
-  const submitted: Record<string, string> = {};
-  for (const control of controls(form)) {
-    if (control.hidden) submitted[control.name] = control.value;
-  }
-  for (const match of form.matchAll(/<textarea[^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) {
-    submitted[unescapeHtml(match[1])] = unescapeHtml(match[2]);
-  }
-  for (const match of form.matchAll(/<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"[^>]*>/g)) {
-    submitted[unescapeHtml(match[1])] = unescapeHtml(match[2]);
-  }
-  for (const match of form.matchAll(/<select[^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
-    const options = [...match[2].matchAll(/<option value="([^"]*)"([^>]*)>/g)];
-    const chosen = options.find((option) => option[2].includes("selected")) ?? options[0];
-    submitted[unescapeHtml(match[1])] = chosen === undefined ? "" : unescapeHtml(chosen[1]);
-  }
-  return submitted;
+  return { ...readForm(`<main>${form}</main>`).values };
 }
 
-/** The page's one alert, as text. */
+/** The page's one alert, as the words a person reads. */
 function alertText(document: string): string {
-  const match = /<div role="alert">([\s\S]*?)<\/div>/.exec(document);
-  assert.notEqual(match, null, "the refusal carries an alert");
-  return unescapeHtml(match![1].replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+  const alert = formPage(document).alert;
+  assert.notEqual(alert, "", "the refusal carries an alert");
+  return alert;
 }
 
-/** The inline message of one field. */
+/** The message the form associates with one field's control. */
 function inlineMessage(document: string, field: string): string | null {
-  const match = new RegExp(`<p id="field-${field}-error">([^<]*)<\\/p>`).exec(document);
-  return match === null ? null : unescapeHtml(match[1]);
+  const message = formPage(document).message(field);
+  return message === "" ? null : message;
 }
 
 /** The filled button that ends a form. */
 function submitButton(form: string): string {
-  const buttons = [...form.matchAll(/<button([^>]*)>([\s\S]*?)<\/button>/g)];
-  const last = buttons[buttons.length - 1];
-  assert.ok(last !== undefined, "the form has a submit button");
-  assert.equal(buttons.length, 1, "the form has exactly one button");
-  return unescapeHtml(last[2]);
+  return readForm(`<main>${form}</main>`).submitLabel;
 }
 
 /** A client, an engagement and a project to seed every family. */
@@ -494,6 +468,75 @@ describe("record forms: one presentation per family and mode", () => {
   });
 });
 
+describe("record forms: the reader's own acceptance cases", () => {
+  it("returns the Planning group's Status choice and Save task for a task edit (D2)", async () => {
+    const server = await running();
+    try {
+      const h = await seed(server.store);
+      await server.store.updateTask(h.task.id, { status: "in_progress" });
+      const reply = await send(server.origin, { path: `/tasks/${h.task.id}/edit` });
+      assert.equal(reply.status, 200, "the edit form is served");
+      const form = readForm(reply.body);
+      // The control belongs to the Planning group, shows the human wording and
+      // submits the exact stored token behind it.
+      assert.deepEqual(form.legends, ["Task details", "Planning"]);
+      const status = form.controlIn("Planning", "Status")!;
+      const chosen = status.choices.filter((choice) => choice.selected);
+      assert.equal(chosen.length, 1, "exactly one choice is marked chosen");
+      assert.deepEqual(chosen[0], { value: "in_progress", label: "In progress", selected: true });
+      assert.equal(status.value, "in_progress", "the select submits the stored token");
+      assert.equal(form.values.status, "in_progress");
+      // The principal submission is the form's own filled button.
+      assert.equal(form.submitLabel, "Save task");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads a blank client name beside its correction and resubmits it (D3)", async () => {
+    const server = await running();
+    try {
+      const before = JSON.stringify(server.store.snapshot());
+      const refused = await send(server.origin, {
+        method: "POST",
+        path: "/clients/new",
+        form: { name: "   ", contacts: "R&D" },
+      });
+      assert.equal(refused.status, 400, "a blank required name is refused");
+      assert.equal(JSON.stringify(server.store.snapshot()), before, "the refusal wrote nothing");
+      const correction = readForm(refused.body);
+      // The error is associated with Name's own control, read through the label
+      // and the control's `aria-describedby`, and stated once above it.
+      const name = correction.controlLabeled("Name")!;
+      assert.equal(name.name, "name");
+      assert.equal(name.invalid, true);
+      assert.deepEqual(name.messages, ["Name is required"]);
+      assert.equal(correction.message("name"), "Name is required");
+      assert.deepEqual(correction.alertItems, ["Name is required"]);
+      assert.equal(correction.alert, "Name is required");
+      // Contacts still reads the refused value, which needs no correction.
+      const contacts = correction.control("contacts")!;
+      assert.equal(contacts.value, "R&D");
+      assert.equal(contacts.invalid, false);
+      assert.equal(correction.value("contacts"), "R&D");
+      // And Create client posts to the client creation route.
+      assert.equal(correction.submitLabel, "Create client");
+      assert.equal(correction.action, "/clients/new");
+      // Correct Name and resubmit the returned values to the rendered action.
+      const saved = await send(server.origin, {
+        method: "POST",
+        path: correction.action,
+        form: { ...correction.values, name: "A & B Ltd" },
+      });
+      assert.equal(saved.status, 303, "the corrected submission redirects");
+      const client = server.store.snapshot().clients.find((candidate) => candidate.name === "A & B Ltd");
+      assert.equal(client?.contacts, "R&D", "the ampersand survives the round trip");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 describe("record forms: translated refusals and their values", () => {
   it("states a blank required name once and preserves contacts containing an ampersand", async () => {
     const server = await running();
@@ -676,22 +719,25 @@ describe("record forms: translated refusals and their values", () => {
       groups: [{ legend: "Task details", fields: ["title", "notes"] }],
       submitLabel: "Save task",
     });
-    const page = renderFormError(error);
-    const form = formOf(page.body!);
-    const alert = page.body!.slice(page.body!.indexOf('<div role="alert">'), page.body!.indexOf("</form>"));
-    const alertBlock = /<div role="alert">([\s\S]*?)<\/div>/.exec(page.body!)![1];
-    assert.equal((alertBlock.match(/<li>/g) ?? []).length, 3, "one alert lists all three problems");
-    assert.ok(alert.length > 0);
-    assert.equal((page.body!.match(/id="field-title-error"/g) ?? []).length, 1);
-    assert.equal((page.body!.match(/id="field-title-error-2"/g) ?? []).length, 1);
-    assert.match(form, /id="field-title"[^>]*aria-describedby="field-title-error field-title-error-2"/);
-    for (const errorId of ["field-title-error", "field-title-error-2"]) {
-      assert.equal((page.body!.match(new RegExp(`id="${errorId}"`, "g")) ?? []).length, 1, `${errorId} once`);
-      const message = new RegExp(`<p id="${errorId}">([^<]*)</p>`).exec(page.body!);
-      assert.ok(message !== null, `${errorId} is a reachable message`);
-    }
-    assert.match(form, /^<form method="post" action="\/tasks\/task-1\/edit" enctype="multipart\/form-data">/);
-    assert.match(form, /<button class="action-primary" type="submit">Save task<\/button>/);
+    const read = readForm(renderFormError(error));
+    // One alert lists all three problems, in the words the reader sees.
+    assert.deepEqual(read.alertItems, [
+      "Title is required",
+      "Title is required",
+      "The submitted task id does not match this URL",
+    ]);
+    const title = read.control("title")!;
+    // The control names both of its own messages, each reachable and distinct.
+    assert.deepEqual(title.describedBy, ["field-title-error", "field-title-error-2"]);
+    assert.deepEqual(title.messages, ["Title is required", "Title is required"]);
+    assert.equal(read.messageWithId("field-title-error"), "Title is required");
+    assert.equal(read.messageWithId("field-title-error-2"), "Title is required");
+    // The form states its own method, action, encoding and principal wording.
+    assert.equal(read.method, "post");
+    assert.equal(read.action, "/tasks/task-1/edit");
+    assert.equal(read.enctype, "multipart/form-data");
+    assert.equal(read.submitLabel, "Save task");
+    assert.equal(read.value("id"), "task-1");
     // The plain renderer without presentation metadata is unchanged.
     const plain = renderForm({ action: "/x", fields, values: {} });
     assert.match(plain, /<button type="submit">Save<\/button>/);
@@ -722,21 +768,23 @@ describe("record forms: translated refusals and their values", () => {
         submitLabel: "Save",
       },
     });
+    const read = readForm(page);
     const escapedId = escapeHtml(`field-odd"<name`);
+    // The control is read back under the literal name it was told to expect,
+    // marked once and pointed at its one message.
+    assert.deepEqual(read.legends, ["First"], "the second group repeats nothing and is left out");
+    assert.deepEqual(read.controls.map((control) => control.name), [`odd"<name`, "second"]);
+    const odd = read.control(`odd"<name`)!;
+    assert.equal(odd.id, `field-odd"<name`, "the id reads back literal");
+    assert.equal(odd.invalid, true);
+    assert.deepEqual(odd.describedBy, [`field-${`odd"<name`}-error`]);
+    assert.deepEqual(odd.messages, ["Odd must be nonblank"], "the message reads through its own description");
     assert.equal((page.match(/aria-invalid="true"/g) ?? []).length, 1, "one control is marked");
-    assert.equal((page.match(/id="field-odd&quot;&lt;name"/g) ?? []).length, 1, "one control id");
-    assert.equal((page.match(/aria-describedby="field-odd&quot;&lt;name-error"/g) ?? []).length, 1, "one description");
-    assert.ok(page.includes(`id="${escapedId}-error"`));
+    assert.ok(page.includes(`id="${escapedId}-error"`), "the message id is escaped exactly once");
     assert.ok(!page.includes("&amp;quot;"), "no id is escaped twice");
     for (const name of [`field-${`odd"<name`}`, "field-second"]) {
       assert.equal((page.match(new RegExp(`id="${escapeHtml(name)}"`, "g")) ?? []).length, 1, `${name} once`);
     }
-    // The first group shows both controls; the second group names only controls
-    // it has not shown, so it is left out entirely rather than repeated.
-    assert.deepEqual([...page.matchAll(/<legend>([^<]*)<\/legend>/g)].map((match) => match[1]), ["First"]);
-    assert.equal((page.match(/name="second"/g) ?? []).length, 1);
-    assert.equal((page.match(/<fieldset>/g) ?? []).length, 1);
-    assert.doesNotMatch(page, /<form[^>]*>[\s\S]*<form/);
   });
 
   it("recognises only the validator's complete messages and matches an enum's offered values", () => {

@@ -318,6 +318,33 @@ describe("create start: the three choosers", () => {
     }
   });
 
+  it("places Acme's Growth engagement first in the task chooser (D1)", async () => {
+    const app = await running();
+    try {
+      // A fresh store: Acme and Growth are the first client and the first
+      // engagement, so the chooser's own first row is the acceptance case.
+      const acme = await app.store.createClient({ name: "Acme" });
+      const growth = await app.store.createEngagement({ clientId: acme.id, name: "Growth" });
+      const reply = await get(app.origin, `/new/task?client=${encodeURIComponent(acme.id)}`);
+      assert.equal(reply.status, 200, "the filtered task chooser is served");
+      const chooser = readChooser(reply.body);
+      assert.equal(chooser.heading, CHOOSE_ENGAGEMENT, "the chooser asks the reader to choose");
+      assert.deepEqual(chooser.choices[0], {
+        label: "Acme — Growth",
+        href: `/engagements/${encodeURIComponent(growth.id)}/tasks/new`,
+      });
+      assert.equal(growth.id, "engagement-1", "Growth is the first stored engagement");
+      assert.equal(chooser.choice("Acme — Growth")?.href, "/engagements/engagement-1/tasks/new");
+      assert.equal(chooser.choiceTo("/engagements/engagement-1/tasks/new")?.label, "Acme — Growth");
+      // And the offered link opens that engagement's own creation form.
+      const form = readForm((await get(app.origin, chooser.choices[0].href)).body);
+      assert.equal(form.action, "/engagements/engagement-1/tasks/new");
+      assert.equal(form.value("engagementId"), growth.id);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("keeps stored engagement order inside one client", async () => {
     const app = await running();
     try {
@@ -350,7 +377,7 @@ describe("create start: the three choosers", () => {
         ]);
         const empty = await get(app.origin, `${path}?client=`);
         assert.equal(empty.status, 200);
-        assert.deepEqual(readChooser(empty.body), expectedChoices(seedIds, collection), "an empty value keeps every choice");
+        assert.deepEqual(readChooser(empty.body).choices, expectedChoices(seedIds, collection), "an empty value keeps every choice");
         assert.equal((await get(app.origin, `${path}?client=client-999`)).status, 404, "an unknown id is missing");
         assert.equal(
           (await get(app.origin, `${path}?client=${encodeURIComponent(seedIds.archivedClient)}`)).status,
@@ -372,7 +399,7 @@ describe("create start: the three choosers", () => {
       for (const { path, collection } of FAMILIES) {
         const reply = await get(app.origin, path);
         assert.equal(reply.status, 200, `${path} is a 200 with one choice`);
-        assert.deepEqual(readChooser(reply.body), [
+        assert.deepEqual(readChooser(reply.body).choices, [
           {
             href: `/engagements/${encodeURIComponent(engagement.id)}/${collection}/new`,
             label: "Only — Only engagement",
@@ -395,12 +422,15 @@ describe("create start: the three choosers", () => {
         const reply = await get(app.origin, path);
         assert.equal(reply.status, 200, reply.body);
         assert.ok(mainOf(reply.body).includes(NO_ENGAGEMENT_SENTENCE), "the exact prerequisite sentence is shown");
-        assert.deepEqual(readChooser(reply.body), [
+        const prerequisites = readChooser(reply.body);
+        assert.deepEqual(prerequisites.prerequisiteLinks, [
           { href: `/clients/${encodeURIComponent(a.id)}/engagements/new`, label: "Add an engagement for A client" },
           { href: `/clients/${encodeURIComponent(b.id)}/engagements/new`, label: "Add an engagement for B client" },
         ]);
-        assert.deepEqual(readChooser(reply.body), [], "no choice is invented");
-        for (const [index, link] of readChooser(reply.body).entries()) {
+        assert.deepEqual(prerequisites.choices, [], "no choice is invented");
+        // The sentence is stated once above the per-client next-step links.
+        assert.deepEqual(prerequisites.sentences, [NO_ENGAGEMENT_SENTENCE]);
+        for (const [index, link] of prerequisites.prerequisiteLinks.entries()) {
           const { path: target } = splitLink(app.origin, path, link.href);
           const page = await get(app.origin, target);
           assert.equal(page.status, 200, `${target} opens the engagement form`);
@@ -415,12 +445,12 @@ describe("create start: the three choosers", () => {
       assert.equal(filtered.status, 200);
       assert.ok(mainOf(filtered.body).includes(NO_ENGAGEMENT_SENTENCE));
       assert.deepEqual(readChooser(filtered.body).choices, [], "B still has no choice while A does");
-      assert.deepEqual(readChooser(filtered.body).choices, [
+      assert.deepEqual(readChooser(filtered.body).prerequisiteLinks, [
         { href: `/clients/${encodeURIComponent(b.id)}/engagements/new`, label: "Add an engagement for B client" },
       ], "only B's prerequisite link remains");
       const unfilteredAfterRestore = await get(app.origin, "/new/task");
       assert.equal(unfilteredAfterRestore.status, 200);
-      assert.deepEqual(readChooser(unfilteredAfterRestore.body), [
+      assert.deepEqual(readChooser(unfilteredAfterRestore.body).choices, [
         { href: `/engagements/${encodeURIComponent(onlyEngagement.id)}/tasks/new`, label: "A client — Archived only" },
       ], "A's restored engagement is the one choice");
     } finally {
@@ -437,8 +467,10 @@ describe("create start: the three choosers", () => {
         const reply = await get(empty.origin, path);
         assert.equal(reply.status, 200, reply.body);
         assert.ok(mainOf(reply.body).includes(NO_CLIENT_SENTENCE), "the exact client prerequisite sentence is shown");
-        assert.deepEqual(readChooser(reply.body), []);
-        assert.deepEqual(readChooser(reply.body), [{ href: "/clients/new", label: ADD_CLIENT_LABEL }]);
+        const chooser = readChooser(reply.body);
+        assert.deepEqual(chooser.choices, []);
+        assert.deepEqual(chooser.sentences, [NO_CLIENT_SENTENCE]);
+        assert.deepEqual(chooser.prerequisiteLinks, [{ href: "/clients/new", label: ADD_CLIENT_LABEL }]);
         assert.equal(existsSync(workspace), false, `the ${path} chooser wrote no workspace.json`);
         assert.equal((await get(empty.origin, "/clients/new")).status, 200, "the Add client link opens the client form");
         assert.equal(existsSync(workspace), false, "the Add client GET wrote no workspace.json");
@@ -457,7 +489,7 @@ describe("create start: the three choosers", () => {
         const reply = await get(archivedOnly.origin, path);
         assert.equal(reply.status, 200, reply.body);
         assert.ok(mainOf(reply.body).includes(NO_CLIENT_SENTENCE));
-        assert.deepEqual(readChooser(reply.body), []);
+        assert.deepEqual(readChooser(reply.body).choices, []);
         assert.equal(
           (await get(archivedOnly.origin, `${path}?client=${encodeURIComponent(client.id)}`)).status,
           404,
@@ -650,7 +682,7 @@ describe("create start: the chooser layout", () => {
         assert.ok(UI_STYLE.includes(".row>*{min-width:0;overflow-wrap:anywhere}"), "row content wraps");
         assert.match(
           reply.body,
-          /<ul class="rows">\s*<li class="row"><a href="\/engagements\/[^"]+" class="action-secondary ui-link">/,
+          /<ul class="rows" data-chooser-choices>\s*<li class="row" data-chooser-choice><a href="\/engagements\/[^"]+" class="action-secondary ui-link">/,
           "choices are list rows of focusable anchors",
         );
       }

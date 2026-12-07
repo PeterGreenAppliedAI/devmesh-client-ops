@@ -139,15 +139,15 @@ function chooserBody(
     // The prerequisite paragraph is marked once, so a test reader can tell this
     // next-step link from the shell's own navigation.
     return [
-      `<p data-chooser-prerequisite>${escapeHtml(NO_CLIENT_SENTENCE)}</p>`,
-      `<p>${titleLink("/clients/new", ADD_CLIENT_LABEL)}</p>`,
+      `<p class="chooser-prerequisite" data-chooser-prerequisite>${escapeHtml(NO_CLIENT_SENTENCE)}</p>`,
+      `<p class="chooser-prerequisite" data-chooser-prerequisite>${titleLink("/clients/new", ADD_CLIENT_LABEL)}</p>`,
     ].join("\n");
   }
   const choices = choicesFor(snapshot, clients);
   const rows = choices.flatMap((entry) =>
     entry.engagements.map(
       (engagement) =>
-        `<li data-chooser-choice class="row">${secondaryLink(
+        `<li class="row" data-chooser-choice>${secondaryLink(
           createStartHref(family, { kind: "engagement", id: engagement.id }),
           choiceLabel(entry.client, engagement),
           true,
@@ -156,9 +156,9 @@ function chooserBody(
   );
   if (rows.length === 0) {
     return [
-      `<p data-chooser-prerequisite>${escapeHtml(NO_ENGAGEMENT_SENTENCE)}</p>`,
+      `<p class="chooser-prerequisite" data-chooser-prerequisite>${escapeHtml(NO_ENGAGEMENT_SENTENCE)}</p>`,
       ...choices.map((entry) =>
-        `<p data-chooser-prerequisite>${titleLink(
+        `<p class="chooser-prerequisite" data-chooser-prerequisite>${titleLink(
           `/clients/${encodeURIComponent(entry.client.id)}/engagements/new`,
           `Add an engagement for ${entry.client.name}`,
         )}</p>`,
@@ -167,7 +167,7 @@ function chooserBody(
   }
   return [
     `<h2>${escapeHtml(CHOOSE_ENGAGEMENT)}</h2>`,
-    `<ul class="rows">`,
+    `<ul class="rows" data-chooser-choices>`,
     ...rows,
     `</ul>`,
   ].join("\n");

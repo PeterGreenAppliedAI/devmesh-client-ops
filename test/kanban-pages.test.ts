@@ -29,6 +29,7 @@ import {
   submittedValues,
 } from "./kanban-page.ts";
 import { escapeHtml } from "../src/html.ts";
+import { readForm } from "./form-page.ts";
 import { registerRoutes } from "../src/index.ts";
 import {
   BOARD_STYLE,
@@ -184,24 +185,12 @@ interface ParsedForm {
 }
 
 function parseForm(document: string): ParsedForm {
-  const controls = new Map<string, string>();
-  const form = /<form[^>]*>([\s\S]*?)<\/form>/.exec(document);
-  assert.ok(form !== null, "page has a form");
-  const action = /<form[^>]*\saction="([^"]*)"/.exec(form[0]);
-  assert.ok(action !== null, "the form has an action");
-  const inner = form[1];
-  for (const match of inner.matchAll(/<textarea[^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) {
-    controls.set(unescapeHtml(match[1]), unescapeHtml(match[2]));
-  }
-  for (const match of inner.matchAll(/<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"[^>]*>/g)) {
-    controls.set(unescapeHtml(match[1]), unescapeHtml(match[2]));
-  }
-  for (const match of inner.matchAll(/<select[^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
-    const options = [...match[2].matchAll(/<option value="([^"]*)"([^>]*)>([\s\S]*?)<\/option>/g)];
-    const selected = options.find((option) => option[2].includes("selected")) ?? options[0];
-    controls.set(unescapeHtml(match[1]), selected === undefined ? "" : unescapeHtml(selected[1]));
-  }
-  return { action: unescapeHtml(action[1]), controls };
+  const form = readForm(document);
+  assert.notEqual(form.action, "", "the form has an action");
+  return {
+    action: form.action,
+    controls: new Map(form.controls.map((control) => [control.name, control.value])),
+  };
 }
 
 /**

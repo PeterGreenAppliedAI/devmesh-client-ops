@@ -88,7 +88,9 @@ export class Chooser {
 
   /** The prerequisite sentences the page states, in document order. */
   get sentences(): readonly string[] {
-    return this.prerequisites.map((entry) => entry.sentence);
+    return this.prerequisites
+      .map((entry) => entry.sentence)
+      .filter((sentence) => sentence !== "");
   }
 
   /** Every next-step link a prerequisite paragraph offers, in document order. */
@@ -361,14 +363,22 @@ export class FormPage {
   }
 }
 
-/** Read one workspace Add chooser: its offered engagement choices and prerequisites. */
-export function readChooser(page: Page | string): Chooser {
-  return new Chooser(typeof page === "string" ? page : page.html);
+/** A rendered document: its markup as a string, or an object carrying it. */
+export type RenderedPage = string | Page | { readonly html: string };
+
+/** One document's markup, whether it was handed over as text or as a page. */
+function markupOf(page: RenderedPage): string {
+  return typeof page === "string" ? page : page.html;
 }
 
-/** Read the one form of a page, or undefined when the page renders no form. */
-export function readForm(page: Page | string): FormPage {
-  const parsed = typeof page === "string" ? new Page(page) : page;
+/** Read one workspace Add chooser: its offered engagement choices and prerequisites. */
+export function readChooser(page: RenderedPage): Chooser {
+  return new Chooser(markupOf(page));
+}
+
+/** Read the one form of a page, which must carry exactly one form element. */
+export function readForm(page: RenderedPage): FormPage {
+  const parsed = page instanceof Page ? page : new Page(markupOf(page));
   const forms = parsed.withAttr("data-form");
   if (forms.length === 0) {
     throw new Error("the page carries no form");
