@@ -299,15 +299,28 @@ describe("search: the destination, its form and its guidance", () => {
 });
 
 describe("search: the destination read through the collection reader", () => {
-  it("D1 reads Pricing from the query control and the task under Tasks", async () => {
+  it("D1 reads Pricing from the query control and shows 20 of 21 tasks in selector order", async () => {
     const app = await running();
     try {
-      const client = await app.store.createClient({ name: "Acme" });
+      const client = await app.store.createClient({ name: "Pricing" });
       const engagement = await app.store.createEngagement({ clientId: client.id, name: "Delivery" });
+      for (let index = 1; index <= 20; index += 1) {
+        await app.store.createTask({
+          clientId: client.id,
+          engagementId: engagement.id,
+          title: `Pricing task ${index}`,
+          owner: "Sam",
+          status: "open",
+          priority: "normal",
+        });
+      }
+      // A late-created exact match: its insertion order differs from the
+      // selector's ranking order, so the rendered rows prove the selector is
+      // the source of both order and membership.
       await app.store.createTask({
         clientId: client.id,
         engagementId: engagement.id,
-        title: "Pricing review",
+        title: "Pricing",
         owner: "Sam",
         status: "open",
         priority: "normal",
@@ -316,16 +329,33 @@ describe("search: the destination read through the collection reader", () => {
       assert.equal(reply.status, 200, reply.body);
       const page = readSearch(reply.body);
       assert.equal(page.query, "Pricing", "the query control shows the submitted query");
+      assert.equal(page.formAction, "/search", "the form still targets the fixed Search route");
+      assert.equal(page.formMethod, "get", "the form is a plain GET");
       const tasks = page.group("Tasks");
       assert.notEqual(tasks, undefined, "the match lands in Tasks");
-      assert.equal(tasks!.range, "Showing 1 of 1");
-      assert.equal(tasks!.rows.length, 1);
+      assert.equal(tasks!.range, "Showing 20 of 21");
+      assert.equal(tasks!.shown, 20);
+      assert.equal(tasks!.total, 21);
+      assert.equal(tasks!.rows.length, 20, "exactly the bounded 20 rows are drawn");
+      const selected = selectWorkspaceSearch(app.store.snapshot(), "Pricing");
       assert.deepEqual(
-        [tasks!.rows[0].id, tasks!.rows[0].title, tasks!.rows[0].href],
-        ["task-1", "Pricing review", "/tasks/task-1"],
-        "the one hit is task-1 with its title and detail destination",
+        tasks!.rows.map((row) => [row.title, row.href]),
+        selected.tasks.hits.map((hit) => [hit.title, `/tasks/${encodeURIComponent(hit.id)}`]),
+        "the drawn rows are the selector's first 20 hits, in its order",
       );
-      assert.deepEqual(page.headings, ["Tasks"], "only the matching family is drawn");
+      assert.deepEqual(
+        [tasks!.rows[0].title, tasks!.rows[0].href],
+        ["Pricing", "/tasks/task-21"],
+        "the late exact match ranks first",
+      );
+      assert.deepEqual(
+        tasks!.actions.map((entry) => [entry.label, entry.href]),
+        [["Add task", "/new/task"]],
+        "the Tasks header offers Add task at its fixed creation URL",
+      );
+      // The Clients family also matches the word Pricing, and is drawn first.
+      assert.deepEqual(page.headings, ["Clients", "Tasks"], "only the matching families are drawn, in order");
+      assert.equal(page.group("Clients")!.range, "Showing 1 of 1");
     } finally {
       await app.close();
     }

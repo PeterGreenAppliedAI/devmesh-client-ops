@@ -485,6 +485,40 @@ export const UI_STYLE = [
   ".collection-table>.table-scroll{max-width:100%;min-width:0;overflow-x:auto;padding:var(--space-2)}",
   ".collection-table>p{margin:var(--space-3) var(--space-4)}",
   ".tasks-table .phone-label{display:none}",
+  // Search and Archived reuse the Clients directory's collection panels: one
+  // panel per result or archived family, its header bar carrying the family
+  // icon, its name and, on Search, the Showing count and the family's own Add
+  // action. The header wraps, so a long count or a per-parent Add wraps under
+  // the heading instead of widening the page. Filenames, excerpts and ancestry
+  // text take the remaining track and shrink and wrap inside the card.
+  ".search-group>.panelhead,.archived-family>.panelhead{align-items:baseline;gap:var(--space-1) var(--space-3)}",
+  ".search-group>.panelhead>h2,.archived-family>.panelhead>h2{font-size:var(--size-md);flex:0 1 auto;gap:var(--space-2)}",
+  ".search-group>.panelhead>.range{flex:0 1 auto;min-width:0;overflow-wrap:anywhere;margin:var(--space-0);font-size:var(--size-xs);color:var(--muted);font-weight:var(--weight-semibold)}",
+  ".search-group>.panelhead>.collection-action{margin-left:auto;margin-top:var(--space-0);flex:0 1 auto;justify-content:flex-end;gap:var(--space-1) var(--space-3);display:flex;flex-wrap:wrap;min-width:0}",
+  ".search-group>.rows>li.row{padding:var(--space-3) var(--space-4)}",
+  ".search-group>.rows>li.row>.field{flex:1 1 12rem}",
+  ".search-group>.rows>li.row>.field>.field-label{flex:0 0 auto}",
+  ".search-group>.rows>li.row>.field:first-child{flex:1 1 100%}",
+  // The labelled GET search form takes the shared panel surface, so its field,
+  // caption and submit control line up with the result cards beneath it.
+  ".search-filter{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--space-1) var(--space-3);max-width:100%;margin:var(--space-0) 0 var(--space-4);padding:var(--space-3) var(--space-4);min-width:0}",
+  ".search-filter>label{margin:var(--space-0);flex:1 1 100%}",
+  ".search-filter>input{flex:1 1 14rem;min-width:0;margin:var(--space-0)}",
+  ".search-filter>button{flex:0 1 auto;width:fit-content;margin:var(--space-0) var(--space-0) var(--space-0) var(--space-3)}",
+  "[data-search-prompt],[data-search-empty]{margin:var(--space-3) var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  // One compact archived row: the record's own linked title beside its shared
+  // Archived badge and, for a meeting, its readable date, then the explanation,
+  // the restoration guidance and the ancestry chain on their own lines inside
+  // the card, so all three scopes stay readable and wrap rather than widening
+  // the panel.
+  ".archived-family>.rows>li.row{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);padding:var(--space-3) var(--space-4);min-width:0}",
+  ".archived-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0;max-width:100%}",
+  ".archived-head>.archived-title{font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
+  ".archived-head>.archived-title>a{min-width:0;max-width:100%;overflow-wrap:anywhere}",
+  ".archived-head>.archived-date{font-size:var(--size-xs);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".archived-row>.archived-note{font-size:var(--size-sm);color:var(--muted);min-width:0;max-width:100%;overflow-wrap:anywhere}",
+  ".archived-row>.archived-note>a{min-width:0;max-width:100%;overflow-wrap:anywhere}",
+  ".archived-empty-panel>.panel-body{padding:var(--space-3) var(--space-4)}",
   "@media (min-width:901px){.home-grid{grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:var(--space-6)}.home-grid.home-single{grid-template-columns:minmax(0,1fr)}}",
   // At a phone width the featured tile takes the whole first row and the two
   // quieter tiles share the second; from 561 px each tile keeps one track of

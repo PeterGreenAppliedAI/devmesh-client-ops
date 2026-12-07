@@ -18,7 +18,8 @@
  */
 import { isEffectivelyArchived } from "./archive.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
+import { escapeHtml, renderPage, secondaryAddLink, type Page } from "./html.ts";
+import { icon, type IconName } from "./ui-icons.ts";
 import { layoutContextFor } from "./layout.ts";
 import type { Snapshot } from "./store.ts";
 import { passageSearchLinks } from "./transcript-source-pages.ts";
@@ -45,16 +46,17 @@ interface RecordFamily {
   readonly group: "clients" | "engagements" | "projects" | "tasks" | "items" | "meetings";
   readonly heading: string;
   readonly prefix: string;
+  readonly iconName: IconName;
 }
 
 /** The six record families, in the required rendering order. */
 const RECORD_FAMILIES: readonly RecordFamily[] = Object.freeze([
-  { group: "clients", heading: "Clients", prefix: "/clients" },
-  { group: "engagements", heading: "Engagements", prefix: "/engagements" },
-  { group: "projects", heading: "Projects", prefix: "/projects" },
-  { group: "tasks", heading: "Tasks", prefix: "/tasks" },
-  { group: "items", heading: "Work items", prefix: "/items" },
-  { group: "meetings", heading: "Meetings", prefix: "/meetings" },
+  { group: "clients", heading: "Clients", prefix: "/clients", iconName: "clients" },
+  { group: "engagements", heading: "Engagements", prefix: "/engagements", iconName: "scope" },
+  { group: "projects", heading: "Projects", prefix: "/projects", iconName: "folder" },
+  { group: "tasks", heading: "Tasks", prefix: "/tasks", iconName: "tasks" },
+  { group: "items", heading: "Work items", prefix: "/items", iconName: "items" },
+  { group: "meetings", heading: "Meetings", prefix: "/meetings", iconName: "meeting" },
 ]);
 
 /**
@@ -114,12 +116,19 @@ function renderGroup(
   total: number,
   rows: readonly string[],
   actions: readonly string[] = [],
+  iconName: IconName = "search",
 ): string {
+  const actionsMarkup = actions.length === 0
+    ? ""
+    : `<div class="collection-action" data-search-actions="${escapeHtml(key)}">${actions.join("\n")}</div>`;
   return [
-    `<section class="section search-group" data-search-group="${escapeHtml(key)}">`,
+    `<section class="section collection-panel search-group" data-search-group="${escapeHtml(key)}">`,
+    `<div class="panelhead">`,
+    `<span class="head-icon">${icon(iconName)}</span>`,
     `<h2>${escapeHtml(heading)}</h2>`,
     `<p class="range" data-search-range="${escapeHtml(key)}">Showing ${shown} of ${total}</p>`,
-    `<div data-search-actions="${escapeHtml(key)}">${actions.join("\n")}</div>`,
+    actionsMarkup,
+    `</div>`,
     `<ul class="rows">`,
     ...rows,
     `</ul></section>`,
@@ -141,31 +150,29 @@ function groupActions(
 ): readonly string[] {
   switch (family.group) {
     case "clients":
-      return [secondaryAction("/clients/new", "Add client", true)];
+      return [secondaryAddLink("/clients/new", "Add client")];
     case "tasks":
-      return [secondaryAction(createStartHref("task"), "Add task", true)];
+      return [secondaryAddLink(createStartHref("task"), "Add task")];
     case "items":
-      return [secondaryAction(createStartHref("work-item"), "Add work item", true)];
+      return [secondaryAddLink(createStartHref("work-item"), "Add work item")];
     case "meetings":
-      return [secondaryAction(createStartHref("meeting"), "Add meeting", true)];
+      return [secondaryAddLink(createStartHref("meeting"), "Add meeting")];
     case "engagements":
       return snapshot.clients
         .filter((client) => !isEffectivelyArchived(snapshot, client))
         .map((client) =>
-          secondaryAction(
+          secondaryAddLink(
             `/clients/${encodeURIComponent(client.id)}/engagements/new`,
             `Add engagement for ${client.name}`,
-            true,
           ),
         );
     case "projects":
       return snapshot.engagements
         .filter((engagement) => !isEffectivelyArchived(snapshot, engagement))
         .map((engagement) =>
-          secondaryAction(
+          secondaryAddLink(
             `/engagements/${encodeURIComponent(engagement.id)}/projects/new`,
             `Add project to ${engagement.name}`,
-            true,
           ),
         );
   }
@@ -209,10 +216,10 @@ function renderPassageRow(hit: WorkspaceSearchPassageHit, href: string | undefin
 function searchBody(snapshot: Snapshot, query: URLSearchParams | undefined): string {
   const q = query?.get("q") ?? "";
   const form = [
-    `<form method="get" action="/search" class="search-form" data-search-form>`,
+    `<form method="get" action="/search" class="panel search-filter" data-search-form>`,
     `<label for="search-q">Search the workspace</label>`,
     `<input type="text" id="search-q" name="q" value="${escapeHtml(q)}" data-search-query>`,
-    `<button type="submit">Search</button>`,
+    `<button type="submit" class="action-primary">Search</button>`,
     `</form>`,
   ].join("\n");
   if (q.trim() === "") {
@@ -231,6 +238,7 @@ function searchBody(snapshot: Snapshot, query: URLSearchParams | undefined): str
         group.total,
         group.hits.map((hit) => renderRecordRow(hit, family.prefix, family.group)),
         groupActions(family, snapshot),
+        family.iconName,
       ),
     );
   }
@@ -265,7 +273,7 @@ export function renderSearchPassages(
     for (const [id, href] of resolved) links.set(`${key}\u0000${id}`, href);
   }
   const rows = group.hits.map((hit) => renderPassageRow(hit, links.get(`${tupleKey(hit)}\u0000${hit.id}`)));
-  return renderGroup("passages", "Passages", group.hits.length, group.total, rows);
+  return renderGroup("passages", "Passages", group.hits.length, group.total, rows, [], "file");
 }
 
 /**
