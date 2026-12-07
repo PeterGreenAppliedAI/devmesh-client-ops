@@ -37,6 +37,8 @@ export interface MoveForm {
   readonly selected: string;
   /** The submit button's visible text, or "". */
   readonly submit: string;
+  /** The id the form's `aria-labelledby` points at, decoded, or "". */
+  readonly labelledby: string;
 }
 
 /** One card: its face, its disclosed facts and its own move form. */
@@ -47,6 +49,8 @@ export interface BoardCard {
   readonly title: string;
   /** The destination the title links to. */
   readonly href: string;
+  /** The id the card's own title element carries, decoded, or "". */
+  readonly titleId: string;
   /** The plain priority words on the face. */
   readonly priority: string;
   /** The stored owner on the face, or "" when the face shows none. */
@@ -61,6 +65,12 @@ export interface BoardCard {
   readonly options: Disclosure | undefined;
   /** The disclosed ancestry and missing facts, by their marked names. */
   readonly facts: ReadonlyMap<string, string>;
+  /**
+   * The destination each disclosed fact links to, by its marked name, or ""
+   * when that fact is plain text or a missing record. The ancestry sits in the
+   * disclosure, so its three links are read there and never on the face.
+   */
+  readonly factLinks: ReadonlyMap<string, string>;
   /** The move form in this card's own disclosure, or undefined. */
   readonly move: MoveForm | undefined;
   /** The card's own raw markup, for the escaping checks that read the bytes emitted. */
@@ -89,10 +99,22 @@ export interface KanbanPage {
   readonly picker: string;
   /** True when the picker is open on arrival. */
   readonly pickerOpen: boolean;
-  /** The grouped scope links the picker offers: their words, destinations and current mark. */
+  /** The navigation's own accessible name, such as `Board scopes`, or "". */
+  readonly navigationLabel: string;
+  /**
+   * The navigation's groups, in document order: each heading a person reads and
+   * the scope links under it, with their words, destinations and current mark.
+   */
+  readonly groups: readonly {
+    readonly heading: string;
+    readonly links: readonly { readonly label: string; readonly href: string; readonly current: boolean }[];
+  }[];
+  /** Every scope link in navigation order, flattened out of its groups. */
   readonly scopes: readonly { readonly label: string; readonly href: string; readonly current: boolean }[];
   /** The scope-wide `Add task` destination from the toolbar, or "". */
   readonly addTask: string;
+  /** The `Add task` link's own visible words, or "". */
+  readonly addTaskLabel: string;
   /** The lanes, in document order. */
   readonly lanes: readonly BoardLane[];
 }
@@ -151,6 +173,7 @@ function moveFormOf(page: Page, form: PageElement): MoveForm {
     options,
     selected,
     submit,
+    labelledby: attrOf(form, "aria-labelledby"),
   };
 }
 
@@ -160,15 +183,23 @@ function cardOf(page: Page, element: PageElement): BoardCard {
   const title = fieldElement(page, face, "title");
   const anchor = page.links(title)[0];
   const options = optionsElement(page, element);
-  const form = options === undefined ? undefined : page.within(options, "data-form")[0];
+  // Only this card's own movement form counts: another card's form in another
+  // disclosure is not this card's, so a missing one stays missing.
+  const form =
+    options === undefined
+      ? undefined
+      : page.within(options, "data-form").find((one) => attrOf(one, "data-form") === "move");
   const facts = new Map<string, string>();
+  const factLinks = new Map<string, string>();
   for (const field of page.within(options, "data-field")) {
     facts.set(attrOf(field, "data-field"), visibleText(field));
+    factLinks.set(attrOf(field, "data-field"), page.links(field)[0]?.href ?? "");
   }
   return {
     id: attrOf(element, "data-record-id"),
     title: visibleText(title),
     href: anchor?.href ?? "",
+    titleId: attrOf(title, "id"),
     priority: visibleText(fieldElement(page, face, "priority")),
     owner: visibleText(fieldElement(page, face, "owner")),
     date: visibleText(fieldElement(page, face, "date")),
@@ -176,6 +207,7 @@ function cardOf(page: Page, element: PageElement): BoardCard {
     attention: visibleText(page.within(fieldElement(page, face, "date"), "data-tone")[0]),
     options: readDisclosure(page, options),
     facts,
+    factLinks,
     move: form === undefined ? undefined : moveFormOf(page, form),
     outer: element.outer,
     faceOuter: face.outer,
@@ -205,24 +237,61 @@ export function readKanban(html: string): KanbanPage {
   const pickerElement =
     toolbar === undefined ? undefined : page.within(toolbar, "data-disclosure")[0];
   const picker = readDisclosure(page, pickerElement);
-  const addTask =
-    toolbar === undefined
-      ? ""
-      : page.links(toolbar).find((anchor) => visibleText(anchor) === "Add task")?.href ?? "";
+  const navigation =
+    pickerElement === undefined
+      ? undefined
+      : page.descendants(pickerElement).find((element) => element.tag === "nav");
+  const addTaskLink =
+    toolbar === undefined ? undefined : page.links(toolbar).find((anchor) => visibleText(anchor) === "Add task");
+  const groups = navigation === undefined ? [] : groupsOf(page, navigation);
   return {
     page,
     picker: picker?.summary ?? "",
     pickerOpen: picker?.open ?? false,
-    scopes: page
-      .within(pickerElement, "data-action")
-      .map((anchor) => ({
-        label: visibleText(anchor),
-        href: anchor.href ?? "",
-        current: attrOf(anchor, "aria-current") === "page",
-      })),
-    addTask,
+    navigationLabel: attrOf(navigation, "aria-label"),
+    groups,
+    scopes: groups.flatMap((group) => group.links),
+    addTask: addTaskLink?.href ?? "",
+    addTaskLabel: visibleText(addTaskLink),
     lanes: page.withAttr("data-lane").map((element) => laneOf(page, element)),
   };
+}
+
+/**
+ * The groups of the named scope navigation, in document order: each heading's
+ * words with the scope links drawn under it. A navigation with no headings
+ * reads as no groups, so a board that loses its headings fails here rather
+ * than answering with a flat run of links.
+ */
+function groupsOf(
+  page: Page,
+  navigation: PageElement,
+): { heading: string; links: { label: string; href: string; current: boolean }[] }[] {
+  const groups: { heading: string; links: { label: string; href: string; current: boolean }[] }[] = [];
+  let heading: string | undefined;
+  let links: { label: string; href: string; current: boolean }[] = [];
+  const close = () => {
+    if (heading !== undefined) groups.push({ heading, links });
+    heading = undefined;
+    links = [];
+  };
+  for (const element of page.descendants(navigation)) {
+    if (element.tag === "h3" || element.tag === "h2" || element.tag === "h4") {
+      close();
+      heading = visibleText(element);
+      continue;
+    }
+    if (element.tag === "a") {
+      if (heading === undefined) continue;
+      links.push({
+        label: visibleText(element),
+        href: element.href ?? "",
+        current: attrOf(element, "aria-current") === "page",
+      });
+    }
+  }
+  close();
+  return groups;
 }
 
 /**

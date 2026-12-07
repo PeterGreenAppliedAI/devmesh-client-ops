@@ -39,8 +39,20 @@ export function onlyCardOf(fragment: string): string {
   return cards[0];
 }
 
+/**
+ * The fragment is one complete card: never a lane or a page, which hold a card
+ * plus the markup around it. The card pattern matches the list item the
+ * renderer draws, so a complete card reads as exactly itself and a lane is
+ * refused by both single-card helpers below.
+ */
+function assertOneCompleteCard(card: string): void {
+  const cards = cardsOf(card);
+  assert.ok(cards.length === 1 && cards[0] === card, "the fragment is one card, not a lane");
+}
+
 /** One card's visible face: the marked `div.card-face`, and nothing after it. */
 export function faceOf(card: string): string {
+  assertOneCompleteCard(card);
   const match = /<div class="card-face"[^>]*>([\s\S]*?)<\/div>/.exec(card);
   assert.notEqual(match, null, "the card marks its visible face");
   return match![1];
@@ -48,16 +60,13 @@ export function faceOf(card: string): string {
 
 /** One card's `Task options` disclosure, with its summary and its form. */
 export function optionsOf(card: string): string {
+  assertOneCompleteCard(card);
   const match = /<details class="card-options"[^>]*>([\s\S]*?)<\/details>/.exec(card);
   assert.notEqual(match, null, "the card offers one Task options disclosure");
   return match![0];
 }
 
-/**
- * Every card's face and every card's options in a fragment: one pair per card,
- * so a lane or a board with several cards is read card by card rather than as
- * one run of markup.
- */
+/** One card's face and one card's options in a fragment: one pair per card. */
 export function cardPartsOf(fragment: string): { readonly face: string; readonly options: string }[] {
   return cardsOf(fragment).map((card) => ({ face: faceOf(card), options: optionsOf(card) }));
 }

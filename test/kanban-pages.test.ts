@@ -531,12 +531,36 @@ describe("board pages over HTTP", () => {
       const twinB = await server.store.createEngagement({ clientId: h.otherClient.id, name: "Same name" });
       await server.store.setArchived("engagement", h.sibling.id, true);
       const body = (await send(server.origin, { path: "/kanban" })).body;
-      const main = body.slice(body.indexOf('<main id="main">'));
       const board = readKanban(body);
       // Exactly one closed picker, and no choice list on initial display.
       assert.equal(board.picker, "Scope: All work");
       assert.equal(board.pickerOpen, false);
-      // One named navigation, records in stored order, the archived one absent.
+      // One named navigation, grouped by kind in order, records in stored order,
+      // the archived one absent. The groups are read inside the named navigation.
+      assert.equal(board.navigationLabel, "Board scopes");
+      assert.deepEqual(
+        board.groups.map((group) => group.heading),
+        ["All work", "Clients", "Engagements", "Projects"],
+      );
+      assert.deepEqual(
+        board.groups.map((group) => group.links.map((link) => [link.label, link.href])),
+        [
+          [["All work", "/kanban"]],
+          [
+            ["Acme <client>", `/clients/${h.client.id}/kanban`],
+            ["Other", `/clients/${h.otherClient.id}/kanban`],
+          ],
+          [
+            ["Delivery", `/engagements/${h.engagement.id}/kanban`],
+            ["Same name", `/engagements/${twinA.id}/kanban`],
+            ["Same name", `/engagements/${twinB.id}/kanban`],
+          ],
+          [
+            ["Project <one> (Delivery)", `/projects/${h.project.id}/kanban`],
+            ["Second (Delivery)", `/projects/${h.secondProject.id}/kanban`],
+          ],
+        ],
+      );
       assert.deepEqual(
         board.scopes.map((scope) => [scope.label, scope.href]),
         [

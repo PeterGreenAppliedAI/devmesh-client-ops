@@ -83,18 +83,26 @@ async function seed(store: Store): Promise<Seeded> {
   };
 }
 
-/** One card's face carries only decisions: no table, no form, no ancestry link. */
-function assertFaceIsDecisions(card: BoardCard, label: string): void {
+/**
+ * One card's face carries only decisions: no table, no form, no ancestry link.
+ * The three ancestry destinations are resolved inside the disclosure, and each
+ * one is the record's own link rather than a repeat of the face.
+ */
+function assertFaceIsDecisions(card: BoardCard, label: string, expected: Seeded): void {
   assert.ok(card.title !== "", `${label}: the face shows its title`);
   assert.equal(card.href, `/tasks/${card.id}`, `${label}: the title links to the task`);
   assert.ok(card.outer.includes(`data-record-id="${card.id}"`), `${label}: the card names its stored id`);
-  assert.ok(!card.faceOuter.includes(`href="/clients/`), `${label}: no client link on the face`);
+  // Not one of the three ancestry link types appears on the face: the client,
+  // the engagement and the project each wait inside the disclosure.
+  for (const kind of ["clients", "engagements", "projects"]) {
+    assert.ok(!card.faceOuter.includes(`href="/${kind}/`), `${label}: no ${kind} link on the face`);
+  }
   assert.ok(!card.faceOuter.includes("<select"), `${label}: no select on the face`);
   assert.ok(!card.faceOuter.includes("<form"), `${label}: no form on the face`);
   assert.ok(!card.faceOuter.includes("<dl"), `${label}: no fact table on the face`);
-  assert.ok(card.outer.includes(`href="/clients/`), `${label}: the disclosure links the client`);
-  // The ancestry sits in the disclosure, never on the face: the disclosed value
-  // is the record's own link rather than a repeat of the face.
+  // The ancestry sits in the disclosure, never on the face: each fact's own
+  // destination is resolved inside the disclosure, and it is the record's own
+  // link rather than a repeat of the face.
   assert.ok(card.options !== undefined, `${label}: the card offers one Task options disclosure`);
   assert.ok(!card.options!.open, `${label}: the disclosure is closed`);
   assert.deepEqual(
@@ -102,6 +110,16 @@ function assertFaceIsDecisions(card: BoardCard, label: string): void {
     ["client", "engagement", "project", "owner", "due-date"],
     `${label}: the disclosure names its facts`,
   );
+  assert.match(card.factLinks.get("client") ?? "", /^\/clients\/[^/]+$/, `${label}: the disclosure links the client`);
+  assert.equal(card.factLinks.get("client"), `/clients/${expected.clientId}`, `${label}: the client destination is the record's own`);
+  assert.equal(card.factLinks.get("engagement"), `/engagements/${expected.engagementId}`, `${label}: the engagement destination is the record's own`);
+  assert.equal(card.factLinks.get("project"), `/projects/${expected.projectId}`, `${label}: the project destination is the record's own`);
+  for (const kind of ["clients", "engagements", "projects"]) {
+    const href = [...card.factLinks.values()].find((one) => one.startsWith(`/${kind}/`));
+    assert.ok(href !== undefined, `${label}: the disclosure holds the ${kind} link`);
+    assert.ok(card.outer.includes(`href="${href}"`), `${label}: the disclosure's own markup carries the ${kind} link`);
+  }
+  assert.ok(card.factLinks.get("owner") === "", `${label}: the owner fact is plain text, not a link`);
   assert.ok(card.move !== undefined, `${label}: the card discloses its own move form`);
   assert.equal(card.move!.action, `/tasks/${card.id}/move`, `${label}: the form posts to its own task`);
 }
@@ -130,19 +148,34 @@ describe("a board card shows its decisions and discloses the rest", () => {
         for (const lane of board.lanes) {
           for (const card of lane.cards) {
             seen += 1;
-            assertFaceIsDecisions(card, `${label} / ${lane.name}`);
+            assertFaceIsDecisions(card, `${label} / ${lane.name}`, seeded);
           }
         }
       }
       // Every lane of the active project board holds its own cards, and the
-      // Open lane holds more than one, so a lane is read card by card.
-      const projectBoard = readKanban(renderBoard(snapshot, { kind: "project", id: seeded.projectId }).html);
+      // Open lane holds more than one, so a lane is read card by card. A lane
+      // is never answered as one card, even when it holds only one: both
+      // single-card helpers refuse it and accept one of its cards, so a caller
+      // cannot pick up a lane's card by accident.
+      const projectMarkup = renderBoard(snapshot, { kind: "project", id: seeded.projectId }).html;
+      const projectBoard = readKanban(projectMarkup);
       for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
         const lane = laneNamed(projectBoard, heading);
         assert.ok(lane !== undefined, `the project board shows ${heading}`);
         assert.ok(lane!.cards.length > 0, `the ${heading} lane holds a card`);
         assert.equal(lane!.count, lane!.cards.length, `the ${heading} heading counts its cards`);
         if (heading === "Open") manyInOneLane = lane!.cards.length;
+        const section = lane!.outer;
+        for (const reader of [faceOf, optionsOf]) {
+          assert.throws(() => reader(section), /not a lane/, `the ${heading} lane is not one card`);
+          assert.doesNotThrow(() => reader(lane!.cards[0].outer), `the ${heading} lane's card is one card`);
+        }
+        const parts = cardPartsOf(section);
+        assert.equal(parts.length, lane!.cards.length, `the ${heading} lane reads one pair per card`);
+        for (const part of parts) {
+          assert.match(part.face, /card-title/, `a card in ${heading} marks its face`);
+          assert.match(part.options, /move-form/, `a card in ${heading} discloses its form`);
+        }
       }
       assert.ok(manyInOneLane >= 2, "the Open lane holds more than one card");
       assert.ok(seen > 8, "the boards rendered many cards");
@@ -168,6 +201,15 @@ describe("a board card shows its decisions and discloses the rest", () => {
             const parts = cardPartsOf(card.outer);
             assert.equal(parts.length, 1, "a card is never read as a lane");
             assert.deepEqual(Object.keys(parts[0]), ["face", "options"], "a card reads as one face and one disclosure");
+            // One face and one Task options in that order, read through the
+            // card-scoped hooks rather than by counting class names.
+            const faceAt = card.outer.indexOf('<div class="card-face"');
+            const optionsAt = card.outer.indexOf('<details class="card-options"');
+            assert.ok(faceAt >= 0 && optionsAt >= 0, "the card marks its face and its Task options");
+            assert.ok(faceAt < optionsAt, "the face is emitted before the disclosed options");
+            assert.equal(card.outer.split('data-field="face"').length - 1, 1, "the card marks exactly one face");
+            assert.equal(card.outer.split('data-disclosure="options"').length - 1, 1, "the card marks exactly one Task options");
+            assert.equal(card.options?.summary, "Task options", "the disclosure is named Task options");
             readCards += 1;
           }
         }

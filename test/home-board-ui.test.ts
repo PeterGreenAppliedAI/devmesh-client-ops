@@ -867,14 +867,23 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       assert.ok(openLane.cards.length >= 2, "both identical titles are on the open column");
       assert.equal(new Set(openLane.cards.map((card) => card.id)).size, openLane.cards.length, "each card names its own task");
       for (const card of openLane.cards) {
-        // Every card's own form names its own title element and its own select.
-        const titleId = /id="(card-[^"]+)"/.exec(card.outer)?.[1];
-        assert.ok(titleId !== undefined, "the card's title element has its own id");
-        assert.doesNotMatch(titleId, /\s/, "an id never carries whitespace");
-        assert.ok(card.outer.includes(`id="${titleId}"`), "the title element exists once");
-        assert.equal(card.outer.split(`id="${titleId}"`).length - 1, 1, "no second element repeats the title id");
-        const move = card.move!;
+        // The form's accessible name resolves through `aria-labelledby` to this
+        // card's own title element: the target exists inside this card exactly
+        // once, and another card's title can never be the target.
         assert.ok(card.options?.summary === "Task options");
+        assert.equal(card.options?.open, false);
+        assert.equal(card.outer.split('data-disclosure="options"').length - 1, 1, "one Task options per card");
+        assert.equal(card.outer.split('data-field="title"').length - 1, 1, "one title element per card");
+        const titleId = card.titleId;
+        assert.ok(titleId !== undefined && titleId !== "", "the card's title element has its own id");
+        assert.doesNotMatch(titleId, /\s/, "an id never carries whitespace");
+        assert.equal(card.outer.split(`id="${titleId}"`).length - 1, 1, "no second element repeats the title id");
+        const page$ = allWork.page;
+        assert.equal(page$.byId(titleId)?.outer.includes('data-field="title"'), true, "the labelled target is a title element");
+        assert.equal(page$.withAttr("data-field").filter((one) => attrOf(one, "id") === titleId).length, 1, "the title id names one element on the page");
+        const move = card.move!;
+        assert.equal(move.labelledby, titleId, "the form names its own card's title");
+        assert.ok(card.outer.includes(`aria-labelledby="${titleId}"`), "the form's own card carries the reference");
         // Exactly the four options, in board order, raw values and human labels.
         assert.deepEqual(
           move.options.map((option) => `${option.value}=${option.label}`),
