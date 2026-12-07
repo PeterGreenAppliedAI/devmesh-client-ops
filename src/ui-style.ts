@@ -246,6 +246,27 @@ export const UI_STYLE = [
   "th{font-weight:var(--weight-semibold);background:var(--surface-muted);color:var(--muted)}",
   "time,small,dd,.field-value{font-variant-numeric:tabular-nums}",
   ".due-filter{max-width:32rem}",
+  // The Due filter is a panel holding a labelled GET form; its controls take
+  // the shared surface, text, control-border and focus tokens, so both themes
+  // keep usable selects.
+  ".due-filter{max-width:32rem;margin:var(--space-4) 0;min-width:0;flex-wrap:wrap;display:flex;flex-direction:column;gap:var(--space-1)}",
+  ".due-filter>h2{margin:var(--space-0) 0 var(--space-1)}",
+  ".due-filter>label{margin-top:var(--space-2)}",
+  ".due-filter>button{width:fit-content}",
+  // Both Due groups are the reference's Home-style bands: the tinted heading
+  // rule carries the group name, its range and its own Add task, and the rows
+  // take the shared three-line task treatment.
+  ".agenda .due-group,.due-group{border-top:1px solid var(--divider);min-width:0;margin-bottom:var(--space-4)}",
+  // The band's own content keeps the panel's inline padding, so the group
+  // heading, its range, its Add action and its empty sentence line up with the
+  // filter above them instead of sitting flush at the page edge.
+  ".due-group{min-width:0}",
+  ".due-group>.grouphead{justify-content:flex-start;padding:var(--space-2) var(--space-3);gap:var(--space-1) var(--space-3)}",
+  ".due-group>.grouphead>h2{flex:1 1 auto}",
+  ".due-group>.grouphead>.range{flex:0 1 auto;min-width:0;overflow-wrap:anywhere}",
+  ".due-group>.grouphead>.secondary-add{margin-left:auto;margin-top:var(--space-0);flex:0 0 auto}",
+  ".due-group>p[data-group-empty]{margin:var(--space-3) var(--space-3);color:var(--muted);font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
+  ".due-group>.rows>li.row{padding-left:var(--space-3);padding-right:var(--space-3)}",
   ".due-list{list-style:none;margin:var(--space-0);padding:var(--space-0)}",
   ".due-row{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);min-width:0;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}",
   ".due-row>*{min-width:0;overflow-wrap:anywhere}",
@@ -443,6 +464,26 @@ export const UI_STYLE = [
   ".home-empty{font-weight:var(--weight-semibold)}",
   ".agenda .home-actions{margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid var(--divider)}",
   ".table-scroll:focus-visible{scroll-margin:var(--space-2)}",
+  // The three workspace collections and the Clients directory: one panel that
+  // shrinks inside the content column, a heading paired with the page's filled
+  // Add action, and a table whose overflow stays inside its own focusable
+  // region. Long titles and the header action wrap rather than widening the
+  // page, and the panel never forces the table's minimum width on the document.
+  ".collection-action{margin:var(--space-0);min-width:0;flex:0 1 auto;display:flex;flex-wrap:wrap;justify-content:flex-end}",
+  ".collection-action>.primary-add{margin:var(--space-0)}",
+  ".collection-intro,.home-intro{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:var(--space-3) var(--space-4);min-width:0;margin-bottom:var(--space-4)}",
+  ".collection-intro-text{min-width:0;flex:1 1 20rem}",
+  ".collection-intro h1{margin-bottom:var(--space-0)}",
+  ".collection-panel,.collection-table{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-0);min-width:0;max-width:100%;margin:var(--space-0) 0 var(--space-4)}",
+  ".collection-panel>.panelhead{padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--divider);margin:var(--space-0);min-width:0}",
+  ".collection-panel>.panelhead>h2{font-size:var(--size-md);gap:var(--space-2)}",
+  ".collection-panel>.panelhead>.head-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);flex:0 0 auto}",
+  ".collection-panel>.panelhead>.head-icon .ico{width:16px;height:16px}",
+  ".collection-panel>.panelhead>.action-primary{margin-left:auto;margin-top:var(--space-0);flex:0 1 auto}",
+  ".collection-panel>.rows>li.row{padding:var(--space-3) var(--space-4)}",
+  ".collection-panel>p{margin:var(--space-3) var(--space-4);min-width:0;overflow-wrap:anywhere}",
+  ".collection-table>.table-scroll{max-width:100%;min-width:0;overflow-x:auto;padding:var(--space-2)}",
+  ".collection-table>p{margin:var(--space-3) var(--space-4)}",
   ".tasks-table .phone-label{display:none}",
   "@media (min-width:901px){.home-grid{grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:var(--space-6)}.home-grid.home-single{grid-template-columns:minmax(0,1fr)}}",
   // At a phone width the featured tile takes the whole first row and the two

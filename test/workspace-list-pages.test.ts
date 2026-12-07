@@ -526,6 +526,20 @@ describe("workspace lists: the acceptance read", () => {
       assert.equal(collection.row("task-2")!.field("Client")!.text, "Acme");
       assert.equal(collection.row("task-1")!.field("Client")!.text, "Zed");
       assert.deepEqual(collection.add, { label: "Add task", href: "/new/task" });
+      // The page pairs its one heading with that filled Add action above the
+      // table, and the rows sit in the one named, keyboard-focusable region.
+      const main = mainOf(reply.body);
+      assert.deepEqual(headingsOf(reply.body), ["Tasks"], "one page heading");
+      const intro = /<div class="collection-intro">([\s\S]*?)<div class="collection-table">/.exec(main);
+      assert.ok(intro !== null, "the heading and its action open the collection");
+      assert.match(intro[1], /<h1>Tasks<\/h1>/);
+      assert.match(intro[1], /<a href="\/new\/task" class="action-primary primary-add ui-link"/);
+      assert.equal(main.match(/role="region"/g)?.length, 1, "one named region");
+      assert.match(main, /<div[^>]*class="table-scroll"[^>]*role="region"[^>]*aria-label="Tasks"[^>]*tabindex="0"/,
+        "the region is named and keyboard-focusable");
+      assert.ok(collection.scope !== undefined && collection.scope.outer.includes("table-scroll"),
+        "the collection's own scope is that region");
+      assert.equal(collection.table !== undefined, true, "the collection keeps one semantic table");
     } finally {
       await app.close();
     }
@@ -625,7 +639,7 @@ describe("workspace lists: ids and free text", () => {
       assert.ok(!hrefs[0].includes("<") && !hrefs[0].includes('"'), "the encoded segment carries no raw markup");
       // Only the renderer's own elements appear: nothing stored became a tag.
       assert.ok(
-        !/<(?!\/?(?:main|a|span|time|div|table|thead|tbody|tr|th|td|h1|p)\b)[^>]*>/.test(main),
+        !/<(?!\/?(?:main|a|span|time|div|table|thead|tbody|tr|th|td|h1|p|svg|path)\b)[^>]*>/.test(main),
         "stored text never becomes an element",
       );
       assert.ok(!/<[^>]*\son\w+=/.test(main), "stored text never becomes an event-handler attribute");

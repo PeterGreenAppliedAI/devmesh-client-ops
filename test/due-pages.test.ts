@@ -454,14 +454,33 @@ describe("due: the acceptance read", () => {
       assert.equal(soon.row("task-2")!.datetime, "2026-12-05");
       assert.deepEqual(soon.rows.map((row) => row.date), ["Sat 5 Dec 2026"]);
       assert.deepEqual(overdue.rows.map((row) => row.date), ["Fri 4 Dec 2026"]);
+      // Both groups draw the shared band: the group name and its range caption
+      // in the tinted heading rule, with the group's own Add task beside them.
+      const main = mainContentOf(reply.body);
+      assert.ok((main.match(/class="grouphead"/g) ?? []).length >= 2, "each group draws a heading rule");
+      assert.match(main, /<section class="group due-group" id="overdue" data-group="Overdue">\n<div class="grouphead">/)
+      assert.match(main, /<section class="group due-group" id="due-soon" data-group="Due this week">\n<div class="grouphead">/)
+      assert.ok(overdue.add !== undefined && soon.add !== undefined, "both bands carry Add task");
       // An owner-only filter keeps the workspace-wide Add task action; the same
       // action is offered by a populated group and an empty one alike.
       assert.deepEqual(overdue.add, { label: "Add task", href: "/new/task" });
       assert.deepEqual(soon.add, { label: "Add task", href: "/new/task" });
-      const scoped = await send(app.origin, { path: `/due?client=${sam.id}&owner=Sam` });
+      const scoped = await send(app.origin, { path: `/due?client=${encodeURIComponent(sam.id)}&owner=Sam` });
       const scopedDue = readDue(scoped.body);
       assert.deepEqual(scopedDue.group("Overdue")!.add, { label: "Add task", href: "/new/task?client=client-1" },
         "a submitted client scopes both groups' Add task action");
+      // The combined Sam/client filter narrows to both of Sam's tasks and keeps
+      // both selections visible, and each group's Add task opens the creation
+      // form scoped to this client.
+      assert.equal(scopedDue.filter("Owner")?.selected, "Sam");
+      assert.equal(scopedDue.filter("Client")?.selected, sam.id);
+      assert.deepEqual(scopedDue.idsOf("Overdue"), ["task-1"]);
+      assert.deepEqual(scopedDue.idsOf("Due this week"), ["task-2"]);
+      assert.equal(scopedDue.group("Overdue")!.range, "Before Sat 5 Dec 2026");
+      assert.equal(scopedDue.group("Due this week")!.range, "Sat 5 Dec 2026 to Sat 12 Dec 2026");
+      const groupAction = scopedDue.group("Overdue")!.add!;
+      const followedGroupAction = await send(app.origin, { path: groupAction.href });
+      assert.equal(followedGroupAction.status, 200, "the group action opens the creation form");
       const none = await send(app.origin, { path: `/due?client=${sam.id}&owner=Nobody` });
       const emptyDue = readDue(none.body);
       assert.equal(emptyDue.group("Overdue")!.empty, true);

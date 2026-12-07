@@ -16,7 +16,7 @@
  * value is escaped and each raw id is encoded once as one URL segment.
  */
 import { createStartHref, type CreateStartFamily } from "./create-start-pages.ts";
-import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
+import { escapeHtml, primaryAddLink, renderPage, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import { localCalendarToday } from "./dashboard.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
@@ -271,6 +271,7 @@ function tableBody(
     }
   }
   return [
+    '<div class="collection-table">',
     `<div class="table-scroll" role="region" aria-label="${escapeHtml(spec.title)}" tabindex="0" data-collection="${escapeHtml(family)}">`,
     phone ? '<table class="tasks-table" role="table">' : "<table>",
     `<thead${roleOf("rowgroup")}><tr${roleOf("row")}>`,
@@ -285,6 +286,22 @@ function tableBody(
     "</tbody>",
     "</table>",
     "</div>",
+    "</div>",
+  ].join("\n");
+}
+
+/**
+ * The page introduction: the shell's one heading beside the family's principal
+ * creation action. The action is composed once here and placed in the
+ * introduction rather than inside a table's scroll region, so it stays visible
+ * for an empty collection and is never scrolled away with the last column.
+ */
+function collectionIntro(h1Html: string, action: string): string {
+  return [
+    '<div class="collection-intro">',
+    `<div class="collection-intro-text">${h1Html}</div>`,
+    action,
+    "</div>",
   ].join("\n");
 }
 
@@ -294,8 +311,9 @@ function tableBody(
  * once and handed to the selector, so a repeated parameter reads like a browser
  * form; an absent, empty or unsupported value leaves the family's own default
  * ordering in place. The layout is built from the same snapshot at the list's
- * own path, so the shell supplies the single h1 and this body starts with the
- * one primary action.
+ * own path, and the shell's one heading is paired with the family's filled Add
+ * action through the layout's heading hook, so the page opens on its title and
+ * its principal creation control.
  */
 export function renderWorkspaceListPage(
   family: WorkspaceListFamily,
@@ -309,11 +327,17 @@ export function renderWorkspaceListPage(
   const today = localCalendarToday(now);
   const records = selectWorkspaceRecords(snapshot, family, requested);
   const addHref = createStartHref(spec.add);
+  const action = `<div class="collection-action" data-collection-action="${escapeHtml(family)}">${primaryAddLink(
+    addHref,
+    spec.addLabel,
+  )}</div>`;
   const body = [
-    `<div data-collection-action="${escapeHtml(family)}">${secondaryAction(addHref, spec.addLabel, true)}</div>`,
     records.length === 0
       ? `<p data-collection-empty="${escapeHtml(family)}">${escapeHtml(spec.empty)}</p>`
       : tableBody(family, records, today, snapshot, active),
   ].join("\n");
-  return renderPage(spec.title, body, layoutContextFor(spec.path, snapshot));
+  return renderPage(spec.title, body, {
+    ...layoutContextFor(spec.path, snapshot),
+    renderHeading: (h1Html: string) => collectionIntro(h1Html, action),
+  });
 }
