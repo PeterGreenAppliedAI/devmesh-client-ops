@@ -18,6 +18,7 @@
  * fails one of them on its own.
  */
 import assert from "node:assert/strict";
+import { readForm, type FormPage } from "./form-page.ts";
 import { readArchived } from "./collection-page.ts";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -163,17 +164,9 @@ async function seed(store: Store): Promise<Seed> {
   return { clientId: client.id, engagementId: engagement.id, projectId: project.id, taskId: task.id, meetingId: meeting.id };
 }
 
-/** The submitted form values of one served form: every named control's value. */
-function formValues(form: string): Record<string, string> {
-  const values: Record<string, string> = {};
-  for (const match of form.matchAll(/<(?:input|textarea|select)([^>]*)>/g)) {
-    const attrs = match[1];
-    const name = /name="([^"]+)"/.exec(attrs)?.[1];
-    if (name === undefined) continue;
-    const value = /value="([^"]*)"/.exec(attrs)?.[1] ?? "";
-    values[unescapeHtml(name)] = unescapeHtml(value);
-  }
-  return values;
+/** The submitted values of one served form, read from its own controls. */
+function formValues(document: string): Record<string, string> {
+  return { ...readForm(document).values };
 }
 
 function unescapeHtml(value: string): string {
@@ -185,11 +178,9 @@ function unescapeHtml(value: string): string {
     .replace(/&amp;/g, "&");
 }
 
-/** The one form of a page, as its own markup. */
-function formOf(document: string): string {
-  const forms = document.match(/<form[\s\S]*?<\/form>/g) ?? [];
-  assert.equal(forms.length, 1, "the page carries exactly one form");
-  return forms[0] ?? "";
+/** The page's one form, as the reader reads it. */
+function formOf(document: string): FormPage {
+  return readForm(document);
 }
 
 // ---------------------------------------------------------------------------
@@ -770,7 +761,7 @@ async function served(): Promise<Served> {
       return reply.body;
     };
     const taskEdit = await page(`/tasks/${ids.taskId}/edit`);
-    const submitted = formValues(formOf(taskEdit));
+    const submitted = formValues(taskEdit);
     submitted.title = "   ";
     const refused = await send(server.origin, {
       method: "POST",
@@ -984,10 +975,10 @@ describe("grouped-form-style: grouped record forms shrink and stay bounded", () 
   it("gives every rendered fieldset a zero minimum inline size and a token boundary", async () => {
     const pages = await served();
     const forms: [string, string][] = [
-      ["GET /clients/new", formOf(pages.clientCreate)],
-      ["the task edit form", formOf(pages.taskEdit)],
-      ["the refused task form", formOf(pages.taskCorrection)],
-      ["the transcript import form", formOf(pages.transcriptImport)],
+      ["GET /clients/new", formOf(pages.clientCreate).outer],
+      ["the task edit form", formOf(pages.taskEdit).outer],
+      ["the refused task form", formOf(pages.taskCorrection).outer],
+      ["the transcript import form", formOf(pages.transcriptImport).outer],
     ];
     for (const [name, form] of forms) {
       const fieldsets = fieldsetsOf(form);
@@ -1042,15 +1033,17 @@ describe("grouped-form-style: grouped record forms shrink and stay bounded", () 
     const firstFieldset = pages.taskCorrection.indexOf("<fieldset>");
     assert.ok(alert >= 0, "the correction page carries one alert");
     assert.ok(alert < firstFieldset, "the alert precedes the grouped controls");
-    // Every invalid control's `aria-describedby` resolves to its own visible text.
-    const invalid = [...form.matchAll(/<(?:input|textarea|select)[^>]*aria-describedby="([^"]*)"[^>]*>/g)];
+    assert.notEqual(form.alert, "", "the reader finds the alert's own words");
+    // Every invalid control's `aria-describedby` resolves to its own message,
+    // and that same message stands in the form's summary.
+    const invalid = form.controls.filter((control) => control.invalid && control.describedBy.length > 0);
     assert.ok(invalid.length >= 1, "at least one control is marked invalid and linked to its message");
-    for (const match of invalid) {
-      for (const id of unescapeHtml(match[1] ?? "").split(/\s+/).filter(Boolean)) {
-        const message = new RegExp(`id="${id}"[^>]*>([\\s\\S]*?)<`).exec(form);
-        assert.ok(message !== null, `the described-by id ${id} resolves inside the form`);
-        assert.ok((message![1] ?? "").trim().length > 0, `the message ${id} has visible text`);
+    for (const control of invalid) {
+      assert.equal(control.describedBy.length, control.messages.length, `${control.name} names each message once`);
+      for (const message of control.messages) {
+        assert.ok(message.trim().length > 0, `the message of ${control.name} has visible text`);
       }
+      assert.ok(form.alertItems.includes(control.messages[0] ?? ""), `${control.name}'s message is in the summary`);
     }
     for (const theme of THEMES) {
       const background = paintedBackground(pages.style, element("main", { parent: element("body") }), {

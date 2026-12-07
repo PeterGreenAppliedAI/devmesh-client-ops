@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
+import { readForm } from "./form-page.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import {
@@ -152,24 +153,12 @@ function unescapeHtml(value: string): string {
 }
 
 function parseForm(document: string): ParsedForm {
-  const controls = new Map<string, string>();
-  const form = /<form[^>]*>([\s\S]*?)<\/form>/.exec(document);
-  assert.ok(form !== null, "page has a form");
-  const action = /<form[^>]*\saction="([^"]*)"/.exec(form[0]);
-  assert.ok(action !== null, "the form has an action");
-  const inner = form[1];
-  for (const match of inner.matchAll(/<textarea[^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) {
-    controls.set(unescapeHtml(match[1]), unescapeHtml(match[2]));
-  }
-  for (const match of inner.matchAll(/<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"[^>]*>/g)) {
-    controls.set(unescapeHtml(match[1]), unescapeHtml(match[2]));
-  }
-  for (const match of inner.matchAll(/<select[^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
-    const options = [...match[2].matchAll(/<option value="([^"]*)"([^>]*)>([\s\S]*?)<\/option>/g)];
-    const selected = options.find((option) => option[2].includes("selected")) ?? options[0];
-    controls.set(unescapeHtml(match[1]), selected === undefined ? "" : unescapeHtml(selected[1]));
-  }
-  return { action: unescapeHtml(action[1]), controls };
+  const form = readForm(document);
+  assert.notEqual(form.action, "", "the form has an action");
+  return {
+    action: form.action,
+    controls: new Map(form.controls.map((control) => [control.name, control.value])),
+  };
 }
 
 /**
@@ -180,15 +169,15 @@ function parseForm(document: string): ParsedForm {
 function invalidControls(
   document: string,
 ): readonly { readonly field: string; readonly describedBy: string }[] {
-  const found: { field: string; describedBy: string }[] = [];
-  for (const match of document.matchAll(
-    /<(?:input|textarea|select)[^>]*\sid="field-(?<field>[^"]+)"[^>]*\saria-invalid="true"[^>]*\saria-describedby="(?<described>[^"]+)"/g,
-  )) {
-    if (match.groups === undefined) continue;
-    assert.ok(document.includes(`id="${match.groups.described}"`), `${match.groups.field} describes a message`);
-    found.push({ field: match.groups.field, describedBy: match.groups.described });
-  }
-  return found;
+  const form = readForm(document);
+  return form.controls
+    .filter((control) => !control.hidden && control.invalid && control.describedBy.length > 0)
+    .map((control) => {
+      for (const message of control.messages) {
+        assert.ok(message !== "", `${control.name} describes a message`);
+      }
+      return { field: control.name, describedBy: control.describedBy.join(" ") };
+    });
 }
 
 /** A client with an engagement, a sibling engagement and one project each. */

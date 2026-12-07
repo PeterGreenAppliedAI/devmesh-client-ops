@@ -14,6 +14,7 @@ import {
   projectMeetings,
   routeForMeetingPattern,
 } from "../src/meeting-pages.ts";
+import { readForm } from "./form-page.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readRecord } from "./record-page.ts";
@@ -144,24 +145,12 @@ interface ParsedForm {
 }
 
 function parseForm(document: string): ParsedForm {
-  const controls = new Map<string, string>();
-  const form = /<form[^>]*>([\s\S]*?)<\/form>/.exec(document);
-  assert.ok(form !== null, "page has a form");
-  const action = /<form[^>]*\saction="([^"]*)"/.exec(form[0]);
-  assert.ok(action !== null, "the form has an action");
-  const inner = form[1];
-  for (const match of inner.matchAll(/<textarea[^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) {
-    controls.set(unescapeHtml(match[1]), unescapeHtml(match[2]));
-  }
-  for (const match of inner.matchAll(/<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"[^>]*>/g)) {
-    controls.set(unescapeHtml(match[1]), unescapeHtml(match[2]));
-  }
-  for (const match of inner.matchAll(/<select[^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
-    const options = [...match[2].matchAll(/<option value="([^"]*)"([^>]*)>([\s\S]*?)<\/option>/g)];
-    const selected = options.find((option) => option[2].includes("selected")) ?? options[0];
-    controls.set(unescapeHtml(match[1]), selected === undefined ? "" : unescapeHtml(selected[1]));
-  }
-  return { action: unescapeHtml(action[1]), controls };
+  const form = readForm(document);
+  assert.notEqual(form.action, "", "the form has an action");
+  return {
+    action: form.action,
+    controls: new Map(form.controls.map((control) => [control.name, control.value])),
+  };
 }
 
 
@@ -173,17 +162,19 @@ function parseForm(document: string): ParsedForm {
 function invalidControls(
   document: string,
 ): readonly { readonly field: string; readonly describedBy: string }[] {
-  const found: { field: string; describedBy: string }[] = [];
-  for (const match of document.matchAll(
-    /<(?:input|textarea|select)[^>]*\sid="field-(?<field>[^"]+)"[^>]*\saria-invalid="true"[^>]*\saria-describedby="(?<described>[^"]+)"/g,
-  )) {
-    if (match.groups === undefined) continue;
-    const message = new RegExp(`<p id="${match.groups.described}">([^<]*)<\\/p>`).exec(document);
-    assert.ok(message !== null, `${match.groups.field} has a message`);
-    assert.ok(document.includes(`<li>${message[1]}</li>`), `${match.groups.field} stays in the summary`);
-    found.push({ field: match.groups.field, describedBy: match.groups.described });
-  }
-  return found;
+  const form = readForm(document);
+  const summary = form.alertItems;
+  return form.controls
+    .filter((control) => !control.hidden && control.invalid && control.describedBy.length > 0)
+    .map((control) => {
+      for (const message of control.messages) {
+        assert.ok(message !== "", `${control.name} describes a message`);
+        // Every resolved inline message is also listed in the form's alert, so
+        // the person sees the problem above the form as well as beside it.
+        assert.ok(summary.includes(message), `${control.name}'s message "${message}" stays in the summary`);
+      }
+      return { field: control.name, describedBy: control.describedBy.join(" ") };
+    });
 }
 
 /**
