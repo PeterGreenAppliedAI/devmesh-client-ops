@@ -689,12 +689,35 @@ describe("record forms: translated refusals and their values", () => {
       assert.match(alert, /"notes"/);
       assert.doesNotMatch(reply.body, /id="field-notes"[^>]*aria-invalid/);
       assert.equal(inlineMessage(reply.body, "notes"), null);
-      // The Notes control carries no invalid mark and no inline correction of
-      // its own: the reason names the parent engagement, summary-only.
+      // The base check, restored independently of the control's own
+      // description: the rendered Notes correction element and its block are
+      // absent from the page outright, so a visible copy that named no
+      // control, or that the control never referred to, would still fail here.
+      assert.doesNotMatch(reply.body, /id="field-notes-error"/);
+      assert.doesNotMatch(reply.body, /data-field-errors="notes"/);
+      // The Notes control carries no invalid mark, names no message and shows
+      // no inline correction of its own: the reason names the parent
+      // engagement, summary-only. The correction is found by the mark the
+      // renderer puts on the block beside the control, never by following the
+      // control's own `aria-describedby`, so a visible, unreferenced copy of
+      // the parent error beside Notes would still fail this check.
       const notes = formPage(reply.body).control("notes")!;
       assert.equal(notes.invalid, false, "Notes is not marked invalid");
       assert.deepEqual(notes.describedBy, [], "Notes describes no message");
-      assert.deepEqual(notes.messages, [], "Notes shows no inline error");
+      assert.deepEqual(notes.messages, [], "Notes shows no described error");
+      assert.deepEqual(notes.inlineErrors, [], "Notes shows no inline error beside it");
+      const read = formPage(reply.body);
+      assert.ok(!read.inlineErrorFields.includes("notes"), "no correction block names Notes");
+      assert.equal(read.inlineErrors("notes").length, 0, "no correction text sits beside Notes");
+      // Every correction block the page shows belongs to a control it marks
+      // invalid, so the parent-conflict reason stayed in the summary alone on
+      // this form and on every other form the renderer emits.
+      const marked = read.controls.filter((control) => control.invalid).map((control) => control.name);
+      assert.deepEqual(
+        [...read.inlineErrorFields].sort(),
+        [...new Set(marked)].sort(),
+        "each correction block names a control the page marks invalid",
+      );
       const form = formOf(reply.body);
       assert.match(form, new RegExp(`<input type="hidden" name="engagementId" value="${h.engagement.id}">`));
       assert.equal(values(form).engagementId, h.engagement.id);

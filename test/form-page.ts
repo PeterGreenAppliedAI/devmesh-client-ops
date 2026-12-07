@@ -136,6 +136,14 @@ export interface FormControl {
   readonly describedBy: readonly string[];
   /** The message each `aria-describedby` token resolves to, in order. */
   readonly messages: readonly string[];
+  /**
+   * Every inline correction the page shows for this control, in document
+   * order. Each error paragraph is marked with the field it names where it is
+   * rendered, so this list finds a correction whether or not the control
+   * refers to it: a visible copy that no control describes is still read, and
+   * so is a control that lost its `aria-describedby`.
+   */
+  readonly inlineErrors: readonly string[];
   /** The legend of the fieldset the control sits in, or "" outside one. */
   readonly legend: string;
   readonly element: PageElement;
@@ -156,6 +164,40 @@ export class FormPage {
   constructor(page: Page, element: PageElement) {
     this.page = page;
     this.element = element;
+    // Every correction the page shows beside a control is marked with the field
+    // it names where the renderer emits it, and every marked control carries
+    // one. Read once here, so any suite that reads a refusal through this
+    // reader checks the invariant on the page it is looking at: a visible copy
+    // of a summary-only reason beside a control, or a correction left beside a
+    // control the page does not mark, fails the read itself.
+    this.checkCorrections();
+  }
+
+  /**
+   * True when the page's inline corrections and its invalid marks agree: every
+   * correction names a control the page marks invalid, and every visible
+   * control the page marks invalid shows its correction beside it.
+   */
+  private checkCorrections(): void {
+    const blocks = this.page
+      .withAttr("data-field-errors")
+      .map((block) => attrOf(block, "data-field-errors"));
+    for (const name of new Set(blocks)) {
+      if (name === "") continue;
+      const controls = this.controls.filter((control) => control.name === name && !control.hidden);
+      if (controls.length === 0) {
+        throw new Error(`the page shows a correction for ${name}, which is no visible control of this form`);
+      }
+      if (!controls.some((control) => control.invalid)) {
+        throw new Error(`the page shows a correction beside ${name} without marking it invalid`);
+      }
+    }
+    for (const control of this.controls) {
+      if (!control.invalid || control.hidden) continue;
+      if (control.inlineErrors.length === 0) {
+        throw new Error(`the page marks ${control.name} invalid but shows no correction beside it`);
+      }
+    }
   }
 
   /** The destination the form posts to. */
@@ -197,8 +239,7 @@ export class FormPage {
   }
 
   /** The legend of the fieldset enclosing a control, or "". */
-  private legendOf(control: PageElement): string {
-    const fieldset = [...control.ancestors]
+  private legendOf(control: PageElement): string {    const fieldset = [...control.ancestors]
       .reverse()
       .find((ancestor) => ancestor.tag === "fieldset" && this.page.descendants(this.element).includes(ancestor));
     const legend = fieldset === undefined
@@ -261,6 +302,7 @@ export class FormPage {
         invalid: attrOf(element, "aria-invalid") === "true",
         describedBy,
         messages: describedBy.map((token) => visibleText(this.page.byId(token))),
+        inlineErrors: this.inlineErrorsFor(attrOf(element, "name")),
         legend: this.legendOf(element),
         element,
       };
@@ -365,6 +407,37 @@ export class FormPage {
   /** The message element carrying that id, as a person reads it, or "". */
   messageWithId(id: string): string {
     return visibleText(this.page.byId(id));
+  }
+
+  /**
+   * The inline corrections the page shows for one submitted name, in document
+   * order. Each correction is found by the mark the renderer puts on the
+   * element that carries it, so a correction no control refers to is still
+   * read here: this is the check that a summary-only problem leaves no visible
+   * copy beside a control.
+   */
+  inlineErrorsFor(name: string): readonly string[] {
+    if (name === "") return [];
+    return this.page
+      .having("data-field-errors", name)
+      .map((element) => visibleText(element))
+      .filter((text) => text !== "");
+  }
+
+  /** The inline corrections a control's own name carries on the page. */
+  inlineErrors(name: string): readonly string[] {
+    return this.inlineErrorsFor(name);
+  }
+
+  /**
+   * Every submitted name the page shows an inline correction for, once each, in
+   * document order. Comparing this with the names of the controls marked
+   * invalid is the invariant that no correction is shown beside a control the
+   * page does not mark, and no marked control is left without its correction.
+   */
+  get inlineErrorFields(): readonly string[] {
+    const names = this.page.withAttr("data-field-errors").map((block) => attrOf(block, "data-field-errors"));
+    return names.filter((name, index) => name !== "" && names.indexOf(name) === index);
   }
 
   /** The form's own raw markup, for the escaping checks that read the bytes emitted. */

@@ -1320,8 +1320,21 @@ function renderControl(
       `<input type="${inputType(field, value)}" id="${escapedId}" name="${escapeHtml(field.name)}" value="${escapeHtml(value)}"${required}${invalid}>`,
     );
   }
+  // Every inline correction of this control sits inside one container marked
+  // with the field it corrects, and the paragraph inside it keeps the markup it
+  // has always had. A reader finds the corrections the page shows beside a
+  // control through that mark rather than through any link from the control or
+  // any guess about where the paragraph sits, and every form emits its
+  // corrections here: a grouped record form, a flat correction and a board
+  // movement alike.
+  if (fieldErrors.length > 0) {
+    parts.push(`<div data-field-errors="${escapeHtml(field.name)}">`);
+  }
   for (let index = 0; index < fieldErrors.length; index += 1) {
     parts.push(`<p id="${escapeHtml(errorIds[index])}">${escapeHtml(fieldErrors[index].display ?? shown(fieldErrors[index].message, field))}</p>`);
+  }
+  if (fieldErrors.length > 0) {
+    parts.push(`</div>`);
   }
   parts.push(`</div>`);
   return parts.join("\n");
