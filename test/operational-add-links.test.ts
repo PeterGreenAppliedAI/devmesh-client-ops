@@ -35,6 +35,7 @@ import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { homeGroup, readHome } from "./home-groups.ts";
 import { cardsOf } from "./fixtures/board-card.ts";
 import { ClientPage } from "./client-page.ts";
+import { readDue } from "./collection-page.ts";
 
 // The two guidance sentences the operational pages show when a creation flow is
 // not open yet, written out here so the suite reads them as a user would and
@@ -593,9 +594,13 @@ describe("due: both groups offer Add task, scoped only by an active client filte
       ]) {
         const page = await get(server.origin, path);
         assert.equal(page.status, 200, path);
+        const due = readDue(page.body);
         for (const title of ["Overdue", "Due this week"]) {
-          assertOneAction(sectionOf(page.body, title), "Add task", "/new/task");
+          assert.deepEqual(due.group(title)?.add, { label: "Add task", href: "/new/task" },
+            `${path} offers the workspace Add task in ${title}`);
         }
+        // The action is offered once per group and nowhere else in main: no
+        // other link on the page names a client scope.
         assert.equal(
           addActionsOf(page.body).filter((anchor) => anchor.href.startsWith("/new/task?")).length,
           0,
@@ -614,21 +619,27 @@ describe("due: both groups offer Add task, scoped only by an active client filte
       const before = stored(server.store);
       const scoped = await get(server.origin, `/due?client=${seeded.alphaId}&owner=Sam`);
       assert.equal(scoped.status, 200);
+      const scopedDue = readDue(scoped.body);
       for (const title of ["Overdue", "Due this week"]) {
-        assertOneAction(sectionOf(scoped.body, title), "Add task", `/new/task?client=${seeded.alphaId}`);
+        assert.deepEqual(scopedDue.group(title)?.add,
+          { label: "Add task", href: `/new/task?client=${seeded.alphaId}` },
+          `the ${title} group scopes its Add task to the filtered client`);
       }
-      assert.ok(
-        sectionOf(scoped.body, "Due this week").includes("No tasks are due in this range for this filter."),
-        "the empty group keeps its guidance",
-      );
+      assert.equal(scopedDue.group("Due this week")?.empty, true, "the group states its own emptiness");
+      assert.equal(scopedDue.group("Due this week")?.guidance,
+        "No tasks are due in this range for this filter.", "the empty group keeps its guidance");
+      assert.deepEqual(scopedDue.group("Due this week")?.rows, []);
 
       // No row matches: the action is still there and still scoped.
       const empty = await get(server.origin, `/due?client=${seeded.betaId}&owner=Sam`);
       assert.equal(empty.status, 200);
+      const emptyDue = readDue(empty.body);
       for (const title of ["Overdue", "Due this week"]) {
-        assertOneAction(sectionOf(empty.body, title), "Add task", `/new/task?client=${seeded.betaId}`);
+        assert.deepEqual(emptyDue.group(title)?.add,
+          { label: "Add task", href: `/new/task?client=${seeded.betaId}` },
+          `the empty ${title} group still offers its scoped action`);
       }
-      assert.ok(sectionOf(empty.body, "Overdue").includes("No tasks are overdue for this filter."));
+      assert.equal(emptyDue.group("Overdue")?.guidance, "No tasks are overdue for this filter.");
 
       // The page carries one GET filter form and no POST form at all.
       const form = parseForm(scoped.body);
@@ -649,19 +660,17 @@ describe("due: both groups offer Add task, scoped only by an active client filte
       }).toString();
       const submitted = await get(server.origin, `/due?${query}`);
       assert.equal(submitted.status, 200);
+      const submittedDue = readDue(submitted.body);
       for (const title of ["Overdue", "Due this week"]) {
-        assertOneAction(sectionOf(submitted.body, title), "Add task", `/new/task?client=${seeded.alphaId}`);
+        assert.deepEqual(submittedDue.group(title)?.add,
+          { label: "Add task", href: `/new/task?client=${seeded.alphaId}` },
+          `the submitted ${title} group offers its scoped action`);
       }
-      assert.equal(parseForm(submitted.body).controls.get("client")?.value, seeded.alphaId);
+      assert.equal(submittedDue.filter("Client")?.selected, seeded.alphaId);
 
-      // The range captions and the ordered row links are untouched.
-      const overdue = sectionOf(submitted.body, "Overdue");
-      assert.ok(overdue.includes('datetime="2028-03-01"'), "the range keeps its semantic dates");
-      assert.deepEqual(
-        [...overdue.matchAll(/href="\/tasks\/([^"]+)"/g)].map((match) => unescapeHtml(match[1])),
-        [seeded.reviewTaskId],
-        "the rows keep their order",
-      );
+      // The range caption and the ordered rows are untouched.
+      assert.equal(submittedDue.group("Overdue")?.range, "Before Wed 1 Mar 2028");
+      assert.deepEqual(submittedDue.idsOf("Overdue"), [seeded.reviewTaskId], "the rows keep their order");
       assert.equal(stored(server.store), before, "reading Due writes nothing");
     } finally {
       await server.close();

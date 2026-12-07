@@ -28,6 +28,8 @@ import {
 import { startServer, canonicalOrigin } from "../src/server.ts";
 import { openStore, MissingRecordError, type Store } from "../src/store.ts";
 import { ClientPage } from "./client-page.ts";
+import { readCollection } from "./collection-page.ts";
+import { readShell } from "./shell-page.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -805,10 +807,49 @@ describe("hierarchy pages", () => {
       const empty = await send(server.origin, { path: "/clients" });
       assert.equal(empty.status, 200);
       assert.match(empty.headers["content-type"] as string, /^text\/html/);
-      assert.match(empty.body, /href="\/clients\/new"/);
-      assert.match(empty.body, /No clients in this workspace yet\./);
+      const collection = readCollection(empty.body, "clients");
+      assert.deepEqual(collection.add, { label: "Add client", href: "/clients/new" });
+      assert.equal(collection.empty, true, "the list states its empty sentence");
+      assert.equal(collection.guidance, "No clients in this workspace yet.");
+      assert.deepEqual(collection.rows, [], "an empty list draws no row");
       // A GET never mutates.
       assert.equal(server.store.snapshot().clients.length, 0);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("identifies Northwind's list row by id and reads its detail link apart from the rail shortcut", async () => {
+    const server = await running();
+    try {
+      const northwind = await server.store.createClient({ name: "Northwind" });
+      assert.equal(northwind.id, "client-1");
+      const list = await send(server.origin, { path: "/clients" });
+      assert.equal(list.status, 200);
+      // The active client is in the rail's shortcuts too, so the list row must
+      // be read from the collection and the shortcut from the shell copy.
+      const collection = readCollection(list.body, "clients");
+      assert.deepEqual(collection.ids, ["client-1"]);
+      const row = collection.row("client-1")!;
+      assert.equal(row.title, "Northwind");
+      assert.deepEqual(row.links, [{ label: "Northwind", href: "/clients/client-1" }]);
+      assert.equal(row.field("Title"), undefined, "a client list row is a name, not a table row");
+      // The rail carries the same destination as a shortcut; it is read from
+      // the shell copy, so the collection row and the shortcut stay separate.
+      const shell = readShell(list.body);
+      assert.deepEqual(shell.copy("rail").shortcuts.map((link) => [link.label, link.href]),
+        [["Northwind", "/clients/client-1"]]);
+      assert.deepEqual(shell.copy("phone-menu").shortcuts.map((link) => [link.label, link.href]),
+        [["Northwind", "/clients/client-1"]]);
+      assert.equal(collection.rows.length, 1, "the collection draws exactly one row");
+      const detail = await send(server.origin, { path: row.href });
+      assert.equal(detail.status, 200, "following the row opens the client's own page");
+      const detailShell = readShell(detail.body);
+      assert.deepEqual(
+        detailShell.copy("rail").shortcuts.filter((link) => link.current !== "").map((link) => link.href),
+        ["/clients/client-1"],
+        "the rail marks the client current on its detail page, not on the collection",
+      );
     } finally {
       await server.close();
     }
@@ -836,9 +877,13 @@ describe("hierarchy pages", () => {
       // Breadcrumbs/navigation link back to the list.
       assert.match(detail.body, /href="\/clients"/);
 
-      // The list now links the client.
+      // The list now links the client, read by its stored id on its own row.
       const list = await send(server.origin, { path: "/clients" });
-      assert.ok(containsEscaped(list.body, "Acme <Ltd>"));
+      const rows = readCollection(list.body, "clients").rows;
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].title, fullProfile().name, "the row reads the stored name, decoded");
+      assert.equal(rows[0].href, target, "the row links the client's own detail page");
+      assert.equal(list.body.includes("Acme &lt;Ltd&gt;"), true, "the stored name is escaped in the markup");
     } finally {
       await server.close();
     }

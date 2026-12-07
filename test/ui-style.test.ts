@@ -11,6 +11,7 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readMain, readShell } from "./shell-page.ts";
+import { readCollection } from "./collection-page.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1592,9 +1593,18 @@ describe("ui-style: the Tasks phone row reflow", () => {
       assert.match(main, /<table class="tasks-table" role="table">/);
       assert.match(main, /<td role="cell" class="cell cell-title">/);
       assert.match(main, /<td role="cell" class="cell cell-status">/);
-      assert.match(main, /<td role="cell" class="cell cell-owner"><span class="phone-label" aria-hidden="true">Owner<\/span>/);
-      assert.match(main, /<td role="cell" class="cell cell-due"><span class="phone-label" aria-hidden="true">Due date<\/span>/);
-      assert.match(main, /<td role="cell" class="cell cell-client"><span class="phone-label" aria-hidden="true">Client<\/span>/);
+      // The three phone labels are read from the cells that draw them, and
+      // each is hidden from assistive technology because the column header
+      // already names the field.
+      const list = readCollection(reply.body, "tasks");
+      const row = list.row(list.ids[0])!;
+      const cells = list.cellsOf(row);
+      for (const label of ["Owner", "Due date", "Client"]) {
+        const cell = cells.find((one) => one.column === label);
+        assert.ok(cell !== undefined, `the row draws its ${label} cell`);
+        assert.deepEqual(cell.labels, [{ label, hidden: true }],
+          `the ${label} phone label reads "${label}" and is aria-hidden`);
+      }
       assert.match(main, /<th scope="col" role="columnheader" class="col col-status">Status<\/th>/);
       assert.match(main, /<th scope="col" role="columnheader" class="col col-owner">Owner<\/th>/);
       // At desktop width neither header is hidden: the markup carries no hiding
@@ -1912,7 +1922,10 @@ describe("ui-style: the approved mockup's palette and typography", () => {
       assert.equal(reply.status, 200);
       const style = styleBlocks(reply.body)[0] ?? "";
       assert.match(style, /\.table-scroll\{max-width:100%;overflow-x:auto/);
-      assert.match(reply.body, /<div class="table-scroll" role="region" aria-label="Meetings" tabindex="0">/);
+      const meetings = readCollection(reply.body, "meetings");
+      assert.match(reply.body, /<div[^>]*class="table-scroll"[^>]*role="region"[^>]*aria-label="Meetings"[^>]*tabindex="0"/);
+      assert.equal(meetings.columns.length, 5, "the wide table keeps its five labelled columns");
+      assert.deepEqual(meetings.rows.map((row) => row.title), ["Kickoff"]);
       assert.equal(declaration(rule(style, "table"), "min-width"), "32rem");
       assert.ok(!/overflow-x:hidden/.test(style), "no horizontal overflow is hidden");
     } finally {

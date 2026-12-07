@@ -28,6 +28,7 @@ import {
 import { renderWorkspaceListPage } from "../src/workspace-list-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { escapeHtml } from "../src/html.ts";
+import { readCollection } from "./collection-page.ts";
 import { unescapeHtml } from "./fixtures/transcript-http.ts";
 
 const roots: string[] = [];
@@ -231,66 +232,19 @@ function textOf(fragment: string): string {
   return unescapeHtml(fragment.replace(/<[^>]*>/g, ""));
 }
 
-/** The table scroll region, which must be one focusable, labelled region. */
-function regionOf(main: string): string {
-  const match = /<div class="table-scroll" role="region" aria-label="([^"]*)" tabindex="0">([\s\S]*?)<\/div>/.exec(
-    main,
-  );
-  assert.ok(match !== null, "the rows sit in one named, focusable table region");
-  assert.ok(match[1] !== "", "the region is labelled");
-  return match[2];
-}
-
-/** The column headings of the table, with the raw header tags kept. */
-function headersOf(main: string): { text: string; tag: string }[] {
-  const table = regionOf(main);
-  return [...table.matchAll(/<th scope="col"[^>]*>([\s\S]*?)<\/th>/g)].map((m) => ({
-    text: textOf(m[1]),
-    tag: m[0],
-  }));
-}
-
-/** The body rows of the table, each as its list of cells. */
-function rowsOf(main: string): string[][] {
-  const table = regionOf(main);
-  const body = /<tbody[^>]*>([\s\S]*?)<\/tbody>/.exec(table);
-  assert.ok(body !== null, "the table has a body");
-  const rows = [...body[1].matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map((m) =>
-    [...m[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((cell) => cell[1]),
-  );
-  assert.ok(rows.length > 0, "the table has rows");
-  return rows;
-}
-
-/** One cell's text without its hidden-at-desktop phone label. */
-function valueOf(cell: string): string {
-  return textOf(cell.replace(/<span class="phone-label" aria-hidden="true">[^<]*<\/span>/g, ""));
-}
-
-/** One row's five visible cells, tags stripped and phone labels removed. */
-function textsOf(row: string[]): string[] {
-  return row.map((cell) => valueOf(cell));
-}
-
-/** The phone labels of one row, in cell order, as their visible words. */
-function labelsOf(row: string[]): string[] {
-  return [...row.join("").matchAll(/<span class="phone-label" aria-hidden="true">([^<]*)<\/span>/g)].map(
-    (m) => textOf(m[1]),
-  );
-}
-
-/** The detail ids a table links, in document order. */
+/**
+ * The detail destinations one table's rows link, in document order: every
+ * anchor inside a row whose destination names that family's detail route.
+ * A row must link exactly one such record, so a missing or extra detail link
+ * fails here rather than being hidden behind the row's first anchor.
+ */
 function rowHrefs(main: string, family: "tasks" | "items" | "meetings"): string[] {
-  return [...regionOf(main).matchAll(/<a href="([^"]*)"[^>]*>/g)]
-    .map((m) => unescapeHtml(m[1]))
-    .filter((href) => href.startsWith(`/${family}/`));
-}
-
-/** The visible text and target of the first anchor in a cell. */
-function linkOf(cell: string): { href: string; text: string } {
-  const match = /<a href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/.exec(cell);
-  assert.ok(match !== null, "the cell links a record");
-  return { href: unescapeHtml(match[1]), text: textOf(match[2]) };
+  const collection = readCollection(main, family);
+  return collection.rows.map((row) => {
+    const details = row.links.filter((link) => link.href.startsWith(`/${family}/`));
+    assert.equal(details.length, 1, `${family} row ${row.id} links exactly one record of its own family`);
+    return details[0].href;
+  });
 }
 
 /** The badges in a fragment: visible label and semantic tone. */
@@ -322,9 +276,9 @@ async function seedClient(store: Store, name: string): Promise<{ clientId: strin
 // ---------------------------------------------------------------------------
 
 const INDICES = [
-  { path: "/tasks", title: "Tasks", add: "Add task", href: "/new/task", empty: "No tasks in this workspace yet." },
-  { path: "/items", title: "Work items", add: "Add work item", href: "/new/work-item", empty: "No work items in this workspace yet." },
-  { path: "/meetings", title: "Meetings", add: "Add meeting", href: "/new/meeting", empty: "No meetings in this workspace yet." },
+  { family: "tasks", path: "/tasks", title: "Tasks", add: "Add task", href: "/new/task", empty: "No tasks in this workspace yet." },
+  { family: "items", path: "/items", title: "Work items", add: "Add work item", href: "/new/work-item", empty: "No work items in this workspace yet." },
+  { family: "meetings", path: "/meetings", title: "Meetings", add: "Add meeting", href: "/new/meeting", empty: "No meetings in this workspace yet." },
 ] as const;
 
 describe("workspace lists: the empty production indices", () => {
@@ -337,14 +291,15 @@ describe("workspace lists: the empty production indices", () => {
         assert.match(String(reply.headers["content-type"]), /^text\/html; charset=utf-8/);
         assert.match(String(reply.headers["content-security-policy"]), /default-src 'none'/);
         assert.deepEqual(headingsOf(reply.body), [index.title], `${index.path} has exactly one h1`);
-        const after = afterTitle(mainOf(reply.body));
-        assert.ok(
-          after.startsWith(`<p><a href="${index.href}" class="action-secondary ui-link">${index.add}</a></p>`),
-          `${index.path} puts the one secondary Add link immediately below the title: ${after.slice(0, 160)}`,
-        );
-        assert.equal(after.match(/<a /g)?.length, 1, `${index.path} offers one Add action in main`);
-        assert.ok(after.includes(index.empty), `${index.path} says ${index.empty}`);
-        assert.ok(!/<table/.test(after), `${index.path} renders no empty table`);
+        const collection = readCollection(reply.body, index.family);
+        assert.deepEqual(collection.add, { label: index.add, href: index.href },
+          `${index.path} offers its one Add action in main`);
+        assert.equal(collection.empty, true, `${index.path} states its empty sentence`);
+        assert.equal(collection.guidance, index.empty, `${index.path} says ${index.empty}`);
+        assert.deepEqual(collection.rows, [], `${index.path} renders no empty row`);
+        assert.equal(collection.table, undefined, `${index.path} renders no empty table`);
+        assert.equal(afterTitle(mainOf(reply.body)).match(/<a /g)?.length, 1,
+          `${index.path} offers one Add action in main`);
         assert.ok(!/<script/i.test(reply.body), "the page carries no client script");
         const followed = await send(app.origin, { path: index.href });
         assert.equal(followed.status, 200, `${index.href} serves the chooser`);
@@ -398,32 +353,36 @@ describe("workspace lists: the table, its rows and their links", () => {
       assert.equal(tasks.status, 200);
       const taskMain = mainOf(tasks.body);
       assert.deepEqual(headingsOf(tasks.body), ["Tasks"]);
+      const taskList = readCollection(tasks.body, "tasks");
+      assert.deepEqual(taskList.columns.map((column) => column.label),
+        ["Title", "Status", "Owner", "Due date", "Client"]);
+      assert.deepEqual(taskList.ids, [task.id, second.id], "rows are in selector order, earliest due first");
+      const draft = taskList.row(task.id)!;
+      assert.equal(taskList.cellsOf(draft).length, 5, "every task row has five cells");
       assert.deepEqual(
-        headersOf(taskMain).map((h) => h.text),
-        ["Title", "Status", "Owner", "Due date", "Client"],
+        taskList.cellsOf(draft).map((cell) => [cell.column, cell.text]),
+        [
+          ["Title", "Draft <v2>"],
+          ["Status", "In progress"],
+          ["Owner", "Sam"],
+          ["Due date", "Tue 29 Feb 2028 Due soon"],
+          ["Client", "A & B"],
+        ],
+        "each cell reads its own words under its own header",
       );
-      const taskRows = rowsOf(taskMain);
-      assert.equal(taskRows.length, 2);
-      for (const row of taskRows) assert.equal(row.length, 5, "every task row has five cells");
-      // Default ordering is earliest due date first.
-      assert.deepEqual(
-        taskRows.map((row) => linkOf(row[0]).text),
-        ["Draft <v2>", "Later"],
-      );
-      const draft = taskRows[0];
-      assert.deepEqual(textsOf(draft), ["Draft <v2>", "In progress", "Sam", "Tue 29 Feb 2028 Due soon", "A & B"]);
-      assert.match(draft[3], /<time datetime="2028-02-29">Tue 29 Feb 2028<\/time>/);
-      assert.deepEqual(badgesOf(draft[1]), [{ label: "In progress", tone: "info" }]);
-      assert.deepEqual(badgesOf(draft[3]), [{ label: "Due soon", tone: "warning" }]);
+      assert.equal(draft.date, "Tue 29 Feb 2028");
+      assert.equal(draft.datetime, "2028-02-29", "the date's stored day is the row's own");
+      assert.match(taskMain, /<time datetime="2028-02-29">Tue 29 Feb 2028<\/time>/);
       assert.ok(!taskMain.includes("Draft <v2>"), "the title's markup characters are escaped");
       assert.ok(taskMain.includes("Draft &lt;v2&gt;"));
-      assert.deepEqual(linkOf(draft[0]), { href: `/tasks/${task.id}`, text: "Draft <v2>" });
-      assert.deepEqual(linkOf(draft[4]), { href: `/clients/${a.clientId}`, text: "A & B" });
+      assert.deepEqual({ label: draft.title, href: draft.href }, { label: "Draft <v2>", href: `/tasks/${task.id}` });
+      assert.deepEqual(taskList.cellsOf(draft)[4].links, [{ label: "A & B", href: `/clients/${a.clientId}` }]);
+      assert.deepEqual(draft.field("Status")!.text, "In progress", "the status badge reads as its wording");
 
-      const detail = await send(app.origin, { path: linkOf(draft[0]).href });
+      const detail = await send(app.origin, { path: draft.href });
       assert.equal(detail.status, 200, "the task title opens its record");
       assert.match(detail.body, /Draft &lt;v2&gt;/);
-      const clientPage = await send(app.origin, { path: linkOf(draft[4]).href });
+      const clientPage = await send(app.origin, { path: taskList.cellsOf(draft)[4].links[0].href });
       assert.equal(clientPage.status, 200, "the client name opens the client");
       assert.match(clientPage.body, /A &amp; B/);
 
@@ -431,46 +390,55 @@ describe("workspace lists: the table, its rows and their links", () => {
       assert.equal(items.status, 200);
       const itemMain = mainOf(items.body);
       assert.deepEqual(headingsOf(items.body), ["Work items"]);
-      assert.deepEqual(
-        headersOf(itemMain).map((h) => h.text),
-        ["Title", "Status", "Owner", "Due date", "Client"],
-      );
-      const itemRow = rowsOf(itemMain)[0];
-      assert.equal(itemRow.length, 5, "every item row has five cells");
-      assert.equal(linkOf(itemRow[0]).text, "Chase <it>");
-      assert.ok(itemRow[0].includes("Follow-up"), "the kind is plain escaped text beside the title");
-      assert.ok(!itemRow[0].includes("<em>"), "the kind is not a badge");
-      assert.deepEqual(badgesOf(itemRow[1]), [{ label: "Closed", tone: "success" }]);
-      assert.deepEqual(marksOf(itemRow[2]), ["Not applicable:\u2014"]);
-      assert.deepEqual(marksOf(itemRow[3]), ["Not applicable:\u2014"]);
-      assert.deepEqual(linkOf(itemRow[4]), { href: `/clients/${a.clientId}`, text: "A & B" });
+      const itemList = readCollection(items.body, "items");
+      assert.deepEqual(itemList.columns.map((column) => column.label),
+        ["Title", "Status", "Owner", "Due date", "Client"]);
+      const itemRow = itemList.row(item.id)!;
+      const itemCells = itemList.cellsOf(itemRow);
+      assert.equal(itemCells.length, 5, "every item row has five cells");
+      assert.equal(itemCells[0].column, "Title");
+      assert.equal(itemCells[0].text, "Chase <it> Follow-up", "the kind reads beside the title");
+      assert.equal(itemRow.title, "Chase <it>");
+      assert.equal(itemRow.href, `/items/${item.id}`);
+      assert.equal(itemCells[1].text, "Closed");
+      // A work item's Owner and Due date are unavailable: each shows the em dash
+      // and names why for assistive technology.
+      for (const index of [2, 3]) {
+        assert.ok(itemCells[index].text.startsWith("\u2014"), `the ${itemCells[index].column} cell shows the dash`);
+        assert.deepEqual(itemCells[index].marks, [{ name: "Not applicable", text: "\u2014" }],
+          `the ${itemCells[index].column} cell names the dash Not applicable`);
+      }
+      assert.deepEqual(itemCells[4].links, [{ label: "A & B", href: `/clients/${a.clientId}` }]);
       assert.ok(!itemMain.includes("Chase <it>"), "the item title is escaped");
-      const itemDetail = await send(app.origin, { path: linkOf(itemRow[0]).href });
+      const itemDetail = await send(app.origin, { path: itemRow.href });
       assert.equal(itemDetail.status, 200, "the item title opens its record");
-      const itemClient = await send(app.origin, { path: linkOf(itemRow[4]).href });
+      const itemClient = await send(app.origin, { path: itemCells[4].links[0].href });
       assert.equal(itemClient.status, 200, "the item's client opens the client");
 
       const meetings = await send(app.origin, { path: "/meetings" });
       assert.equal(meetings.status, 200);
       const meetingMain = mainOf(meetings.body);
       assert.deepEqual(headingsOf(meetings.body), ["Meetings"]);
-      assert.deepEqual(
-        headersOf(meetingMain).map((h) => h.text),
-        ["Title", "Status", "Owner", "Meeting date", "Client"],
-      );
-      const meetingRow = rowsOf(meetingMain)[0];
-      assert.equal(meetingRow.length, 5, "every meeting row has five cells");
-      assert.deepEqual(textsOf(meetingRow), ["Kick <off>", "\u2014", "\u2014", "Tue 29 Feb 2028", "A & B"]);
-      assert.match(meetingRow[3], /<time datetime="2028-02-29">Tue 29 Feb 2028<\/time>/);
-      assert.deepEqual(marksOf(meetingRow[1]), ["Not applicable:\u2014"]);
-      assert.deepEqual(marksOf(meetingRow[2]), ["Not applicable:\u2014"]);
-      assert.deepEqual(badgesOf(meetingRow.join("")), [], "a meeting carries no attention badge");
-      const meetingDetail = await send(app.origin, { path: linkOf(meetingRow[0]).href });
+      const meetingList = readCollection(meetings.body, "meetings");
+      assert.deepEqual(meetingList.columns.map((column) => column.label),
+        ["Title", "Status", "Owner", "Meeting date", "Client"]);
+      const meetingRow = meetingList.row(meeting.id)!;
+      const meetingCells = meetingList.cellsOf(meetingRow);
+      assert.equal(meetingCells.length, 5, "every meeting row has five cells");
+      assert.deepEqual(meetingCells.map((cell) => cell.text),
+        ["Kick <off>", "\u2014", "\u2014", "Tue 29 Feb 2028", "A & B"]);
+      // A meeting's Status and Owner are unavailable, named as such beside the dash.
+      for (const index of [1, 2]) {
+        assert.deepEqual(meetingCells[index].marks, [{ name: "Not applicable", text: "\u2014" }],
+          `the ${meetingCells[index].column} cell names the dash Not applicable`);
+      }
+      assert.equal(meetingRow.datetime, "2028-02-29");
+      assert.match(meetingMain, /<time datetime="2028-02-29">Tue 29 Feb 2028<\/time>/);
+      assert.deepEqual(badgesOf(meetingRow.outer), [], "a meeting carries no attention badge");
+      const meetingDetail = await send(app.origin, { path: meetingRow.href });
       assert.equal(meetingDetail.status, 200, "the meeting title opens its record");
-      const meetingClient = await send(app.origin, { path: linkOf(meetingRow[4]).href });
+      const meetingClient = await send(app.origin, { path: meetingCells[4].links[0].href });
       assert.equal(meetingClient.status, 200, "the meeting's client opens the client");
-
-      assert.ok(second.id !== undefined);
     } finally {
       await app.close();
     }
@@ -495,18 +463,69 @@ describe("workspace lists: the table, its rows and their links", () => {
       await make("Finished", "2028-02-20", "Sam", "done");
       await make("Undated", undefined, "", "open");
       const reply = await send(app.origin, { path: "/tasks" });
-      const rows = rowsOf(mainOf(reply.body));
-      const byTitle = new Map(rows.map((row) => [linkOf(row[0]).text, row]));
-      assert.deepEqual(badgesOf(byTitle.get("Overdue now")![3]), [{ label: "Overdue", tone: "danger" }]);
-      assert.deepEqual(badgesOf(byTitle.get("Seven days")![3]), [{ label: "Due soon", tone: "warning" }]);
-      assert.deepEqual(badgesOf(byTitle.get("Eight days")![3]), []);
-      assert.deepEqual(badgesOf(byTitle.get("Finished")![3]), [], "a done task has no attention badge");
-      assert.deepEqual(badgesOf(byTitle.get("Finished")![1]), [{ label: "Done", tone: "success" }]);
+      const collection = readCollection(reply.body, "tasks");
+      const byTitle = new Map(collection.rows.map((row) => [row.title, row]));
+      assert.deepEqual(badgesOf(byTitle.get("Overdue now")!.field("Due date")!.markup), [{ label: "Overdue", tone: "danger" }]);
+      assert.deepEqual(badgesOf(byTitle.get("Seven days")!.field("Due date")!.markup), [{ label: "Due soon", tone: "warning" }]);
+      assert.deepEqual(badgesOf(byTitle.get("Eight days")!.field("Due date")!.markup), []);
+      assert.deepEqual(badgesOf(byTitle.get("Finished")!.field("Due date")!.markup), [], "a done task has no attention badge");
+      assert.deepEqual(badgesOf(byTitle.get("Finished")!.field("Status")!.markup), [{ label: "Done", tone: "success" }]);
       const undated = byTitle.get("Undated")!;
-      assert.deepEqual(badgesOf(undated[3]), [], "an undated task has no attention badge");
-      assert.deepEqual(marksOf(undated[2]), ["Not set:\u2014"]);
-      assert.deepEqual(marksOf(undated[3]), ["Not set:\u2014"]);
-      assert.deepEqual(textsOf(undated), ["Undated", "Open", "\u2014", "\u2014", "Acme"]);
+      assert.deepEqual(badgesOf(undated.field("Due date")!.markup), [], "an undated task has no attention badge");
+      assert.deepEqual(marksOf(undated.field("Owner")!.markup), ["Not set:\u2014"]);
+      assert.deepEqual(marksOf(undated.field("Due date")!.markup), ["Not set:\u2014"]);
+      assert.deepEqual(
+        collection.cellsOf(undated).map((cell) => cell.text),
+        ["Undated", "Open", "\u2014", "\u2014", "Acme"],
+        "an undated, unowned task reads its own words in its own cells",
+      );
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The acceptance: two clients, one sorted table
+// ---------------------------------------------------------------------------
+
+describe("workspace lists: the acceptance read", () => {
+  it("orders two clients' tasks by client and offers the Add task action beside them", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      // Zed's task is created first and titled so a title sort would put it
+      // first; Acme's second, titled so a title sort would put it last. Only a
+      // client sort can yield Acme's task before Zed's.
+      const zed = await seedClient(app.store, "Zed");
+      const acme = await seedClient(app.store, "Acme");
+      const task1 = await app.store.createTask({
+        clientId: zed.clientId,
+        engagementId: zed.engagementId,
+        title: "Alpha",
+        dueDate: "2028-03-01",
+      });
+      const task2 = await app.store.createTask({
+        clientId: acme.clientId,
+        engagementId: acme.engagementId,
+        title: "Omega",
+        dueDate: "2028-03-02",
+      });
+      assert.equal(task1.id, "task-1");
+      assert.equal(task2.id, "task-2");
+
+      const reply = await send(app.origin, { path: "/tasks?sort=client" });
+      assert.equal(reply.status, 200, reply.body);
+      const collection = readCollection(reply.body, "tasks");
+      assert.deepEqual(collection.ids, ["task-2", "task-1"], "Acme's task precedes Zed's");
+      const client = collection.columns[4];
+      assert.equal(client.label, "Client");
+      assert.equal(client.href, "?sort=client", "the Client header links the sort the page is using");
+      assert.equal(client.sort, "ascending", "the Client header is the effective, ascending one");
+      assert.deepEqual(collection.columns.map((column) => column.sort || "-"),
+        ["-", "-", "-", "-", "ascending"], "no other header claims the sort");
+      assert.equal(collection.row("task-2")!.field("Client")!.text, "Acme");
+      assert.equal(collection.row("task-1")!.field("Client")!.text, "Zed");
+      assert.deepEqual(collection.add, { label: "Add task", href: "/new/task" });
     } finally {
       await app.close();
     }
@@ -587,15 +606,19 @@ describe("workspace lists: ids and free text", () => {
       const page = renderWorkspaceListPage(one.family, snapshot, NOW);
       assert.deepEqual(headingsOf(page.html), [one.title]);
       const main = mainOf(page.html);
-      const rows = rowsOf(main);
-      assert.equal(rows.length, 1);
-      assert.equal(rows[0].length, 5, "the injected markup never adds a cell");
-      assert.deepEqual(linkOf(rows[0][0]), { href: `/${one.family}/${encodeURIComponent(one.id)}`, text: one.titleText });
-      assert.ok(rows[0][0].includes("&lt;") || !one.titleText.includes("<"), "the title is escaped");
-      assert.deepEqual(linkOf(rows[0][4]), {
-        href: `/clients/${encodeURIComponent(clientId)}`,
-        text: 'Client "A" <b> & Co',
+      const collection = readCollection(page.html, one.family);
+      assert.deepEqual(collection.ids, [one.id], "the stored id is stated on its own row, once");
+      const row = collection.rows[0];
+      const cells = collection.cellsOf(row);
+      assert.equal(cells.length, 5, "the injected markup never adds a cell");
+      assert.deepEqual({ label: row.title, href: row.href }, {
+        href: `/${one.family}/${encodeURIComponent(one.id)}`,
+        label: one.titleText,
       });
+      assert.equal(cells[4].column, "Client");
+      assert.deepEqual(cells[4].links, [
+        { href: `/clients/${encodeURIComponent(clientId)}`, label: 'Client "A" <b> & Co' },
+      ]);
       const hrefs = rowHrefs(main, one.family);
       assert.equal(hrefs.length, 1, "exactly one detail link per record");
       assert.equal(hrefs[0], `/${one.family}/${encodeURIComponent(one.id)}`, "each raw id is one encoded segment");
@@ -606,13 +629,16 @@ describe("workspace lists: ids and free text", () => {
         "stored text never becomes an element",
       );
       assert.ok(!/<[^>]*\son\w+=/.test(main), "stored text never becomes an event-handler attribute");
-      assert.ok(rows[0][0].includes(escapeHtml(one.titleText)), "the title appears as literal escaped text");
+      assert.ok(row.field("Title")!.markup.includes(escapeHtml(one.titleText)),
+        "the title appears as literal escaped text in its own cell");
+      assert.ok(!row.field("Title")!.markup.includes(one.titleText.replace(/</g, "<")),
+        "the title never reaches the document as markup");
     }
     // The owner is stored text, never an enum: it is escaped verbatim.
     const tasks = renderWorkspaceListPage("tasks", snapshot, NOW);
-    const owner = rowsOf(mainOf(tasks.html))[0][2];
-    assert.equal(valueOf(owner), "<i>Sam</i>");
-    assert.ok(owner.includes("&lt;i&gt;Sam&lt;/i&gt;"));
+    const ownerRow = readCollection(tasks.html, "tasks").rows[0];
+    assert.equal(ownerRow.field("Owner")!.text, "<i>Sam</i>", "the owner reads literally");
+    assert.ok(ownerRow.field("Owner")!.markup.includes("&lt;i&gt;Sam&lt;/i&gt;"), "the owner is escaped in the markup");
   });
 });
 
@@ -651,56 +677,38 @@ describe("workspace lists: ordering and headers", () => {
         title: "An item",
       });
       const titles = async (path: string): Promise<string[]> =>
-        rowsOf(mainOf((await send(app.origin, { path })).body)).map((row) => linkOf(row[0]).text);
+        readCollection((await send(app.origin, { path })).body, "tasks").rows.map((row) => row.title);
+      const sorts = (body: string, collection: string): string[] =>
+        readCollection(body, collection).columns.map((column) => column.sort || "-");
 
       const bare = await send(app.origin, { path: "/tasks" });
       assert.deepEqual(await titles("/tasks"), ["Alpha", "Beta"], "the bare list is earliest due date first");
-      assert.deepEqual(
-        headersOf(mainOf(bare.body)).map((h) => (/aria-sort="([^"]*)"/.exec(h.tag)?.[1] ?? "-")),
-        ["-", "-", "-", "ascending", "-"],
-        "only the effective header carries aria-sort",
-      );
+      assert.deepEqual(sorts(bare.body, "tasks"), ["-", "-", "-", "ascending", "-"],
+        "only the effective header carries aria-sort");
 
-      const titleSort = headersOf(mainOf(bare.body))[0].text;
-      assert.equal(titleSort, "Title");
-      const titleHref = /<a href="([^"]*)"[^>]*>Title<\/a>/.exec(regionOf(mainOf(bare.body)))![1];
+      const titleHref = readCollection(bare.body, "tasks").columns[0].href;
+      assert.equal(readCollection(bare.body, "tasks").columns[0].label, "Title");
       assert.equal(titleHref, "?sort=title", "the Title header links its sort");
       const byTitle = await send(app.origin, { path: `/tasks${titleHref}` });
-      assert.deepEqual(
-        rowsOf(mainOf(byTitle.body)).map((row) => linkOf(row[0]).text),
-        ["Alpha", "Beta"],
-        "Title orders Alpha then Beta",
-      );
-      assert.deepEqual(
-        headersOf(mainOf(byTitle.body)).map((h) => (/aria-sort="([^"]*)"/.exec(h.tag)?.[1] ?? "-")),
-        ["ascending", "-", "-", "-", "-"],
-        "the Title header is the only marked one",
-      );
+      assert.deepEqual(readCollection(byTitle.body, "tasks").rows.map((row) => row.title),
+        ["Alpha", "Beta"], "Title orders Alpha then Beta");
+      assert.deepEqual(sorts(byTitle.body, "tasks"), ["ascending", "-", "-", "-", "-"],
+        "the Title header is the only marked one");
 
-      const clientHref = /<a href="([^"]*)"[^>]*>Client<\/a>/.exec(regionOf(mainOf(bare.body)))![1];
+      const clientColumn = readCollection(bare.body, "tasks").columns[4];
+      assert.equal(clientColumn.label, "Client");
+      const clientHref = clientColumn.href;
       assert.equal(clientHref, "?sort=client", "the Client header links its sort");
       const byClient = await send(app.origin, { path: `/tasks${clientHref}` });
-      assert.deepEqual(
-        rowsOf(mainOf(byClient.body)).map((row) => linkOf(row[0]).text),
-        ["Beta", "Alpha"],
-        "Client orders Beta's client first",
-      );
-      assert.deepEqual(
-        headersOf(mainOf(byClient.body)).map((h) => (/aria-sort="([^"]*)"/.exec(h.tag)?.[1] ?? "-")),
-        ["-", "-", "-", "-", "ascending"],
-      );
+      assert.deepEqual(readCollection(byClient.body, "tasks").rows.map((row) => row.title),
+        ["Beta", "Alpha"], "Client orders Beta's client first");
+      assert.deepEqual(sorts(byClient.body, "tasks"), ["-", "-", "-", "-", "ascending"]);
 
       // A repeated parameter reads its first value, exactly as a browser form does.
       const first = await send(app.origin, { path: "/tasks?sort=client&sort=title" });
-      assert.deepEqual(
-        rowsOf(mainOf(first.body)).map((row) => linkOf(row[0]).text),
-        ["Beta", "Alpha"],
-        "the first sort value wins",
-      );
-      assert.deepEqual(
-        headersOf(mainOf(first.body)).map((h) => (/aria-sort="([^"]*)"/.exec(h.tag)?.[1] ?? "-")),
-        ["-", "-", "-", "-", "ascending"],
-      );
+      assert.deepEqual(readCollection(first.body, "tasks").rows.map((row) => row.title),
+        ["Beta", "Alpha"], "the first sort value wins");
+      assert.deepEqual(sorts(first.body, "tasks"), ["-", "-", "-", "-", "ascending"]);
 
       // Bare, empty and unsupported sorts all use the family default.
       for (const path of ["/tasks", "/tasks?sort=", "/tasks?sort=unknown"]) {
@@ -718,36 +726,26 @@ describe("workspace lists: ordering and headers", () => {
       assert.equal(undatedLast[2], "Undated", "an undated task sorts last");
 
       const meetings = await send(app.origin, { path: "/meetings" });
-      assert.deepEqual(
-        headersOf(mainOf(meetings.body)).map((h) => (/aria-sort="([^"]*)"/.exec(h.tag)?.[1] ?? "-")),
-        ["-", "-", "-", "descending", "-"],
-        "the meeting date header is descending on the default",
-      );
+      assert.deepEqual(sorts(meetings.body, "meetings"), ["-", "-", "-", "descending", "-"],
+        "the meeting date header is descending on the default");
 
       const items = await send(app.origin, { path: "/items" });
-      const itemHeaders = headersOf(mainOf(items.body));
-      assert.deepEqual(itemHeaders.map((h) => h.text), ["Title", "Status", "Owner", "Due date", "Client"]);
-      assert.ok(!/<a /.test(itemHeaders[3].tag), "work items have no date sort link");
-      assert.deepEqual(
-        itemHeaders.map((h) => (/aria-sort="([^"]*)"/.exec(h.tag)?.[1] ?? "-")),
-        ["ascending", "-", "-", "-", "-"],
-        "items default to an ascending Title",
-      );
+      const itemColumns = readCollection(items.body, "items").columns;
+      assert.deepEqual(itemColumns.map((column) => column.label),
+        ["Title", "Status", "Owner", "Due date", "Client"]);
+      assert.equal(itemColumns[3].href, "", "work items offer no date sort link");
+      assert.deepEqual(itemColumns.map((column) => column.sort || "-"),
+        ["ascending", "-", "-", "-", "-"], "items default to an ascending Title");
       const itemFallback = await send(app.origin, { path: "/items?sort=date" });
-      assert.deepEqual(
-        headersOf(mainOf(itemFallback.body)).map((h) => (/aria-sort="([^"]*)"/.exec(h.tag)?.[1] ?? "-")),
-        ["ascending", "-", "-", "-", "-"],
-        "an unsupported date sort falls back to Title",
-      );
-      assert.ok(alpha.id !== undefined && beta.id !== undefined);
+      assert.deepEqual(sorts(itemFallback.body, "items"), ["ascending", "-", "-", "-", "-"],
+        "an unsupported date sort falls back to Title");
+      assert.equal(alpha.id, "task-2");
+      assert.equal(beta.id, "task-1");
 
       // A later bare GET restores the default ordering.
       const restored = await send(app.origin, { path: "/tasks" });
-      assert.deepEqual(
-        headersOf(mainOf(restored.body)).map((h) => (/aria-sort="([^"]*)"/.exec(h.tag)?.[1] ?? "-")),
-        ["-", "-", "-", "ascending", "-"],
-        "a bare GET restores the default",
-      );
+      assert.deepEqual(sorts(restored.body, "tasks"), ["-", "-", "-", "ascending", "-"],
+        "a bare GET restores the default");
     } finally {
       await app.close();
     }
@@ -791,11 +789,16 @@ describe("workspace lists: ordering and headers", () => {
         // creation order (each due the day of its index) and items are
         // title-ascending in creation order.
         const expected = family === "meetings" ? created.slice().reverse() : created.slice();
-        const hrefs = rowHrefs(mainOf(reply.body), family);
+        const list = readCollection(reply.body, family);
+        const ids = list.ids;
+        assert.deepEqual(ids, expected, `${family} renders all 25 ids exactly once, in selector order`);
+        assert.equal(new Set(ids).size, 25, `${family} repeats no record`);
+        // Each row's one family-detail link names its own record URL, in the
+        // row order the table draws.
         assert.deepEqual(
-          hrefs,
+          rowHrefs(reply.body, family),
           expected.map((id) => `/${family}/${encodeURIComponent(id)}`),
-          `${family} renders all 25 ids exactly once, in selector order`,
+          `${family} links each row to its own record, in the same order`,
         );
       }
     } finally {
@@ -860,13 +863,9 @@ describe("workspace lists: archive visibility", () => {
       const familyOf = { tasks: "task", items: "item", meetings: "meeting" } as const;
       for (const family of ["tasks", "items", "meetings"] as const) {
         const reply = await send(app.origin, { path: `/${family}` });
-        const hrefs = rowHrefs(mainOf(reply.body), family);
         assert.deepEqual(
-          new Set(hrefs),
-          new Set([
-            `/${family}/${linked[familyOf[family]].id}`,
-            `/${family}/${siblings[familyOf[family]].id}`,
-          ]),
+          new Set(readCollection(reply.body, family).ids),
+          new Set([linked[familyOf[family]].id, siblings[familyOf[family]].id]),
           `${family} shows both rows before the archive`,
         );
       }
@@ -879,11 +878,8 @@ describe("workspace lists: archive visibility", () => {
       for (const family of ["tasks", "items", "meetings"] as const) {
         const reply = await send(app.origin, { path: `/${family}` });
         assert.equal(reply.status, 200);
-        assert.deepEqual(
-          rowHrefs(mainOf(reply.body), family),
-          [`/${family}/${siblings[familyOf[family]].id}`],
-          `${family} keeps only the projectless sibling`,
-        );
+        assert.deepEqual(readCollection(reply.body, family).ids, [siblings[familyOf[family]].id],
+          `${family} keeps only the projectless sibling`);
       }
     } finally {
       await app.close();
@@ -1008,7 +1004,7 @@ describe("workspace lists: the scroll region", () => {
       const main = mainOf(reply.body);
       assert.equal(main.match(/role="region"/g)?.length, 1, "exactly one named region");
       assert.equal(main.match(/<table[ >]/g)?.length, 1, "exactly one semantic table");
-      assert.match(main, /<div class="table-scroll" role="region" aria-label="Tasks" tabindex="0">/);
+      assert.match(main, /<div[^>]*class="table-scroll"[^>]*role="region"[^>]*aria-label="Tasks"[^>]*tabindex="0"/);
       assert.ok(reply.body.includes(".table-scroll{max-width:100%;overflow-x:auto"), "the region scrolls itself");
       assert.ok(reply.body.includes(".table-scroll:focus-visible"), "the region shows visible focus");
       assert.ok(!reply.body.includes("body{overflow-x"), "the page itself never scrolls sideways");
@@ -1041,18 +1037,26 @@ describe("workspace lists: the phone reflow hooks", () => {
       // One table, one header row, one body row, one copy of each stored field.
       assert.equal(main.match(/<table/g)?.length, 1, "one table");
       assert.equal(main.match(/<thead role="rowgroup">/g)?.length, 1, "one header row group");
-      assert.equal(main.match(/<tr role="row">/g)?.length, 2, "one header and one body row");
+      assert.equal(main.match(/<tr role="row"[^>]*>/g)?.length, 2, "one header and one body row");
       assert.match(main, /<table class="tasks-table" role="table">/);
       assert.match(main, /<tbody role="rowgroup">/);
       assert.equal(main.match(/role="columnheader"/g)?.length, 5, "five columnheader roles");
       assert.equal(main.match(/role="cell"/g)?.length, 5, "five cell roles");
-      const row = rowsOf(main)[0];
-      assert.deepEqual(textsOf(row), ["Renew", "Open", "Sam", "Tue 29 Feb 2028 Overdue", "A"]);
-      assert.deepEqual(labelsOf(row), ["Owner", "Due date", "Client"]);
-      assert.match(row[3], /<time datetime="2028-02-29">Tue 29 Feb 2028<\/time>/);
-      assert.deepEqual(badgesOf(row[3]), [{ label: "Overdue", tone: "danger" }]);
-      assert.deepEqual(linkOf(row[0]), { href: `/tasks/${task.id}`, text: "Renew" });
-      assert.deepEqual(linkOf(row[4]), { href: `/clients/${a.clientId}`, text: "A" });
+      const list = readCollection(reply.body, "tasks");
+      const row = list.row(task.id)!;
+      assert.deepEqual(
+        list.cellsOf(row).map((cell) => cell.text),
+        ["Renew", "Open", "Sam", "Tue 29 Feb 2028 Overdue", "A"],
+      );
+      assert.equal(row.datetime, "2028-02-29");
+      assert.deepEqual(badgesOf(row.field("Due date")!.markup), [{ label: "Overdue", tone: "danger" }]);
+      assert.deepEqual({ label: row.title, href: row.href }, { label: "Renew", href: `/tasks/${task.id}` });
+      assert.deepEqual(list.cellsOf(row)[4].links, [{ label: "A", href: `/clients/${a.clientId}` }]);
+      // The phone labels a person reads at 390 px sit beside their own values.
+      assert.deepEqual(
+        ["Owner", "Due date", "Client"].map((label) => row.field(label)?.text),
+        ["Sam", "Tue 29 Feb 2028 Overdue", "A"],
+      );
       for (const hook of ["cell-title", "cell-status", "cell-owner", "cell-due", "cell-client"]) {
         assert.equal(main.match(new RegExp(`class="cell ${hook}"`, "g"))?.length, 1, `${hook} appears once`);
       }
@@ -1063,10 +1067,11 @@ describe("workspace lists: the phone reflow hooks", () => {
         title: "Blank",
         status: "open",
       });
-      const second = rowsOf(mainOf((await send(app.origin, { path: "/tasks?sort=title" })).body));
-      const missing = second.find((one) => linkOf(one[0]).text === "Blank")!;
-      assert.deepEqual(marksOf(missing[2]), ["Not set:\u2014"]);
-      assert.deepEqual(marksOf(missing[3]), ["Not set:\u2014"]);
+      const second = readCollection((await send(app.origin, { path: "/tasks?sort=title" })).body, "tasks");
+      const missing = second.rows.find((one) => one.title === "Blank")!;
+      assert.deepEqual(marksOf(missing.field("Owner")!.markup), ["Not set:\u2014"]);
+      assert.deepEqual(marksOf(missing.field("Due date")!.markup), ["Not set:\u2014"]);
+      assert.equal(missing.datetime, "", "a blank task carries no time element");
       assert.ok(blank.id !== "");
       // The other two families keep their untouched native table markup.
       await app.store.createItem({
