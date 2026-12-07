@@ -507,7 +507,8 @@ export const UI_STYLE = [
   ".client-grid .section>p:last-child,.client-grid .section>ul:last-child,.client-grid .section>div:last-child{padding-bottom:var(--space-4)}",
   ".client-grid .section>p{margin:var(--space-3) var(--space-4)}",
   // The profile facts: a two-column label/value table, each pair one divided row.
-  ".client-grid .profile{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);column-gap:var(--space-4);margin:var(--space-0);padding:var(--space-0) var(--space-4) var(--space-2)}",
+  ".client-grid .profile{margin:var(--space-0);padding:var(--space-0) var(--space-4) var(--space-2)}",
+  ".client-grid .profile>dl{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);column-gap:var(--space-4);margin:var(--space-0)}",
   ".client-grid .profile dt{border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-2);min-width:0}",
   ".client-grid .profile dt:first-of-type,.client-grid .profile dd:first-of-type{border-top:var(--space-0) solid var(--divider)}",
   ".client-grid .profile dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted);text-transform:uppercase;letter-spacing:.08em;min-width:0;overflow-wrap:anywhere}",
