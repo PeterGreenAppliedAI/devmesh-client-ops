@@ -288,9 +288,20 @@ async function summaryMatchesRow(base: string, href: string, card: HistoryCard):
   assert.ok(summary.includes(`<time datetime="${card.date}">${card.shown}</time>`), "the summary repeats the row's date");
   // The record's own title is the shell's single h1 now; the summary carries
   // no Title fact, and the linked ancestry is the Location breadcrumb.
+  const record = readRecord(detail.body);
   assert.equal(profileTitle(detail.body), card.title, "the meeting page's h1 names the row's title");
+  assert.equal(record.title(), card.title, "the record reader reads the row's title as the page's title");
   // The header carries the shell's one h1 and the labelled facts; the title is
-  // stated once, by that h1, so no fact repeats it.
+  // stated once, by that h1, so nothing else inside the header repeats it.
+  const carriers = record.titleCarriers();
+  assert.equal(carriers.length, 1, "the row's title occurs exactly once inside the record header");
+  assert.ok(record.inSummary(carriers[0]), "the one title carrier is a heading inside the record header");
+  assert.equal(carriers[0].tag, "h1", "the record header's title carrier is the shell's h1");
+  assert.equal(
+    record.heading().outer,
+    carriers[0].outer,
+    "the h1 inside the record header is the shell's one visible page title",
+  );
   assert.ok(!/<dt>Title<\/dt>/.test(summary), "the summary repeats no title fact");
   // The page's Project fact or its Location breadcrumb must agree with the
   // record: a project link names the actual project, otherwise `No project`.

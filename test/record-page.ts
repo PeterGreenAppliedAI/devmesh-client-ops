@@ -214,6 +214,28 @@ export class RecordPage {
     return visibleText(this.shell.soleHeading().heading);
   }
 
+  /** The element of the page's one `h1`, the shell's served record title. */
+  heading(): PageElement {
+    return this.shell.soleHeading().heading;
+  }
+
+  /**
+   * Every innermost element inside the marked summary whose visible text is the
+   * record's title, in document order. A header that states its title once
+   * returns exactly one carrier; a title repeated beside the heading — by a
+   * second heading or by a Title fact — returns more than one.
+   */
+  titleCarriers(): PageElement[] {
+    const title = this.title();
+    return this.page
+      .descendants(this.summary())
+      .filter(
+        (element) =>
+          visibleText(element) === title &&
+          !this.page.descendants(element).some((child) => visibleText(child) === title),
+      );
+  }
+
   /** The main landmark the record page renders into. */
   main(): PageElement {
     return this.shell.main();
@@ -281,6 +303,11 @@ export class RecordPage {
   /** True when the summary carries that labelled fact. */
   hasFact(label: string): boolean {
     return this.facts().some((fact) => fact.label === label);
+  }
+
+  /** True when this element is the marked summary surface or sits inside it. */
+  inSummary(element: PageElement): boolean {
+    return [element, ...element.ancestors].includes(this.summary());
   }
 
   /**
