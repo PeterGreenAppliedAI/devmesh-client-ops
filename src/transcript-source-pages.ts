@@ -309,11 +309,14 @@ function sourceListItem(meetingId: string, transcriptId: string, source: Transcr
   // One compact inner row inside the source list-item hook the shared
   // transcript HTTP fixture reads, so the stored filename, its format and the
   // three read-only destinations stay reachable exactly as before.
+  // The row carries its stored source id, so a reader can find one source by
+  // id and read its filename, format and three destinations inside that row
+  // only; a neighbouring source can never satisfy the check.
   return (
-    `<li class="card"><span class="row">` +
-    `<span class="source-filename">${escapeHtml(source.filename)}</span> ` +
-    `<span class="source-format-label">${escapeHtml(formatDescription(source.format))} (` +
-    `<span class="source-format">${escapeHtml(source.format)}</span>)</span> ${views}</span></li>`
+    `<li class="card" data-source-id="${escapeHtml(source.id)}"><span class="row">` +
+    `<span class="source-filename" data-source-filename>${escapeHtml(source.filename)}</span> ` +
+    `<span class="source-format-label" data-source-format-label>${escapeHtml(formatDescription(source.format))} (` +
+    `<span class="source-format" data-source-format>${escapeHtml(source.format)}</span>)</span> ${views}</span></li>`
   );
 }
 
@@ -489,18 +492,18 @@ function passageRowHtml(
 ): string {
   const location = passageLocationText(passage, format);
   const meta = [
-    `<span class="passage-id">passage ${escapeHtml(passage.id)}</span>`,
-    `<span class="offsets">offsets ${passage.range.start}–${passage.range.end} (UTF-16, start inclusive, end exclusive)</span>`,
-    `<span class="citation">citation range ${passage.range.start}–${passage.range.end}</span>`,
-    `<span class="displayed-range">displayed range ${start}–${end} (UTF-16, start inclusive, end exclusive)</span>`,
-    `<span class="position">line ${passage.location.line}, column ${passage.location.column}</span>`,
-    ...(location === "" ? [] : [`<span class="location">${escapeHtml(location)}</span>`]),
-    ...(partIndex === 1 ? [] : [`<span class="continuation">continuation ${partIndex}</span>`]),
+    `<span class="passage-id" data-passage-id>passage ${escapeHtml(passage.id)}</span>`,
+    `<span class="offsets" data-passage-offsets>offsets ${passage.range.start}–${passage.range.end} (UTF-16, start inclusive, end exclusive)</span>`,
+    `<span class="citation" data-passage-citation>citation range ${passage.range.start}–${passage.range.end}</span>`,
+    `<span class="displayed-range" data-passage-displayed-range>displayed range ${start}–${end} (UTF-16, start inclusive, end exclusive)</span>`,
+    `<span class="position" data-passage-position>line ${passage.location.line}, column ${passage.location.column}</span>`,
+    ...(location === "" ? [] : [`<span class="location" data-passage-location>${escapeHtml(location)}</span>`]),
+    ...(partIndex === 1 ? [] : [`<span class="continuation" data-passage-continuation>continuation ${partIndex}</span>`]),
     link(`${linkHref}#${encodeURIComponent(anchor)}`, "link to this passage", "passage-link ui-link"),
   ].join(" ");
   return (
-    `<li class="passage" id="${escapeHtml(anchor)}">` +
-    `<p class="passage-text">${escapeHtml(text)}</p>` +
+    `<li class="passage" data-passage-row id="${escapeHtml(anchor)}">` +
+    `<p class="passage-text" data-passage-text>${escapeHtml(text)}</p>` +
     `<p class="passage-meta">${meta}</p></li>`
   );
 }
@@ -623,8 +626,10 @@ function passagesHeader(source: PassageSourceMetadata, meetingId: string): strin
   const textHref = sourceHref(meetingId, source.transcriptId, source.sourceId, "text");
   const originalHref = sourceHref(meetingId, source.transcriptId, source.sourceId, "original");
   return [
-    `<p>Source: ${escapeHtml(source.filename)} ${escapeHtml(formatDescription(source.format))} (${escapeHtml(source.format)})</p>`,
-    `<p>${uiLink(textHref, "Extracted text")} · ${uiLink(originalHref, "Download original")}</p>`,
+    `<p data-passages-source>Source: <span data-source-filename>${escapeHtml(source.filename)}</span> ` +
+      `<span data-source-format-label>${escapeHtml(formatDescription(source.format))}</span> (` +
+      `<span data-source-format>${escapeHtml(source.format)}</span>)</p>`,
+    `<p data-passages-views>${uiLink(textHref, "Extracted text")} · ${uiLink(originalHref, "Download original")}</p>`,
   ].join("\n");
 }
 
@@ -647,9 +652,9 @@ function passagesPager(
       ? `<a rel="next" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page + 1))}" class="ui-link">Next</a>`
       : "";
   return (
-    `<nav class="pager" aria-label="Passages pages">${previous}` +
-    `<span class="page-number">Page ${page} of ${finalPage}</span>` +
-    `<span class="page-range">Rows ${firstRow}–${lastRow} of ${totalRows}</span>${next}</nav>`
+    `<nav class="pager" data-passages-pager aria-label="Passages pages">${previous}` +
+    `<span class="page-number" data-page-number>Page ${page} of ${finalPage}</span>` +
+    `<span class="page-range" data-page-range>Rows ${firstRow}–${lastRow} of ${totalRows}</span>${next}</nav>`
   );
 }
 
@@ -663,10 +668,10 @@ function placeholderPager(source: PassageSourceMetadata, meetingId: string): str
   );
   const longest = PAGE_NUMBER_PLACEHOLDER;
   return (
-    `<nav class="pager" aria-label="Passages pages">` +
+    `<nav class="pager" data-passages-pager aria-label="Passages pages">` +
     `<a rel="prev" href="${escapeHtml(href)}" class="ui-link">Previous</a>` +
-    `<span class="page-number">Page ${longest} of ${longest}</span>` +
-    `<span class="page-range">Rows ${longest}–${longest} of ${longest}</span>` +
+    `<span class="page-number" data-page-number>Page ${longest} of ${longest}</span>` +
+    `<span class="page-range" data-page-range>Rows ${longest}–${longest} of ${longest}</span>` +
     `<a rel="next" href="${escapeHtml(href)}" class="ui-link">Next</a></nav>`
   );
 }
@@ -682,6 +687,7 @@ function passagesBody(
 ): string {
   const linkHref = sourcePageHref(meetingId, source.transcriptId, source.sourceId, page);
   const listStart = firstRow === 1 ? "" : ` start="${firstRow}"`;
+  const listMark = `<ol class="passage-list" data-passage-list${listStart}>`;
   const items = rows
     .map((row) => {
       const text = row.passage.text.slice(
@@ -702,7 +708,7 @@ function passagesBody(
     .join("");
   return [
     passagesHeader(source, meetingId),
-    `<ol class="passage-list"${listStart}>${items}</ol>`,
+    `${listMark}${items}</ol>`,
     passagesPager(source, meetingId, page, finalPage, firstRow, firstRow + rows.length - 1, totalRows),
   ]
     .filter((part) => part !== "")
@@ -755,7 +761,7 @@ function planPassagePages(
   // the actual page-one base URL for every bookmark. An exactly fitting source
   // therefore keeps its single, unlinked page.
   const onePageLink = sourcePageHref(source.meetingId, source.transcriptId, source.sourceId, 1);
-  const onePageBody = [passagesHeader(source, meetingId), `<ol class="passage-list"></ol>`].join("\n");
+  const onePageBody = [passagesHeader(source, meetingId), `<ol class="passage-list" data-passage-list></ol>`].join("\n");
   const onePageBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, onePageBody, layout);
   if (onePageBudget > 0) {
     const rows = buildPassageRows(source, onePageLink, onePageBudget);
@@ -777,7 +783,7 @@ function planPassagePages(
   );
   const pagedBaseBody = [
     passagesHeader(source, meetingId),
-    `<ol class="passage-list" start="${PAGE_NUMBER_PLACEHOLDER}"></ol>`,
+    `<ol class="passage-list" data-passage-list start="${PAGE_NUMBER_PLACEHOLDER}"></ol>`,
     placeholderPager(source, meetingId),
   ].join("\n");
   const rowBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, pagedBaseBody, layout);

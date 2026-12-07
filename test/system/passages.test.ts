@@ -33,6 +33,7 @@ import type { Passage } from "../../src/transcript.ts";
 import { layoutContextFor } from "../../src/layout.ts";
 import { renderPage } from "../../src/html.ts";
 import { get, sourceRows, splitLink, unescapeHtml } from "../fixtures/transcript-http.ts";
+import { readTranscript } from "../transcript-page.ts";
 import { startChildServer, startDocxServer, type ChildServer, type DocxTestServer } from "./harness.ts";
 
 const PAGE_BYTE_LIMIT = 256 * 1024;
@@ -244,46 +245,43 @@ interface RenderedRow {
   readonly link: string;
 }
 
-/** The quotation rows a passages document renders, read from its own markup. */
+/** The quotation rows a passages document renders, read from its own markers. */
 function renderedRows(document: string): RenderedRow[] {
-  const rows: RenderedRow[] = [];
-  for (const match of document.matchAll(/<li class="passage" id="([^"]+)">([\s\S]*?)<\/li>/g)) {
-    const inner = match[2];
-    const text = /<p class="passage-text">([\s\S]*?)<\/p>/.exec(inner);
-    assert.notEqual(text, null, "a row shows its quote");
-    const passageId = /<span class="passage-id">passage ([\s\S]*?)<\/span>/.exec(inner);
-    assert.notEqual(passageId, null, "a row identifies its stored passage");
-    const citation = /<span class="citation">citation range (\d+)–(\d+)<\/span>/.exec(inner);
-    assert.notEqual(citation, null, "a row shows its stored citation range");
-    const display = /<span class="displayed-range">displayed range (\d+)–(\d+) \(UTF-16/.exec(inner);
-    assert.notEqual(display, null, "a row shows its displayed range");
-    const position = /<span class="position">([\s\S]*?)<\/span>/.exec(inner);
-    assert.notEqual(position, null, "a row shows its stored position");
-    const location = /<span class="location">([\s\S]*?)<\/span>/.exec(inner);
-    const continuation = /<span class="continuation">([\s\S]*?)<\/span>/.exec(inner);
-    const link = /<a href="([^"]+)" class="[^"]*passage-link[^"]*"[^>]*>/.exec(inner);
-    assert.notEqual(link, null, "a row renders its bookmark link");
-    rows.push({
-      anchor: unescapeHtml(match[1]),
-      text: unescapeHtml(text![1]),
-      passageId: unescapeHtml(passageId![1]),
-      citationStart: Number(citation![1]),
-      citationEnd: Number(citation![2]),
-      displayStart: Number(display![1]),
-      displayEnd: Number(display![2]),
-      position: unescapeHtml(position![1]),
-      location: location === null ? "" : unescapeHtml(location[1]),
-      continuation: continuation === null ? "" : unescapeHtml(continuation[1]),
-      link: unescapeHtml(link![1]),
-    });
-  }
-  return rows;
+  return readTranscript(document).rows().map((row) => ({
+    anchor: row.anchor,
+    text: row.quote,
+    passageId: row.passageId,
+    citationStart: rangeStart(row.citation),
+    citationEnd: rangeEnd(row.citation),
+    displayStart: rangeStart(row.displayedRange),
+    displayEnd: rangeEnd(row.displayedRange),
+    position: row.position,
+    location: row.location,
+    continuation: row.continuation,
+    link: row.bookmark,
+  }));
+}
+
+/** The first offset a displayed range sentence names (`... range 3–9 ...`). */
+function rangeStart(text: string): number {
+  const match = /(\d+)–(\d+)/.exec(text);
+  assert.notEqual(match, null, `the range sentence ${text} names its bounds`);
+  return Number(match![1]);
+}
+
+/** The second offset a displayed range sentence names. */
+function rangeEnd(text: string): number {
+  const match = /(\d+)–(\d+)/.exec(text);
+  assert.notEqual(match, null, `the range sentence ${text} names its bounds`);
+  return Number(match![2]);
 }
 
 /** The href of a rendered pager link, or null when that direction is absent. */
 function pagerHref(document: string, rel: "prev" | "next"): string | null {
-  const match = new RegExp(`<a rel="${rel}" href="([^"]+)"[^>]*>`).exec(document);
-  return match === null ? null : unescapeHtml(match[1]);
+  const pager = readTranscript(document).pager();
+  if (pager === undefined) return null;
+  const link = rel === "prev" ? pager.previous : pager.next;
+  return link === undefined ? null : link.href;
 }
 
 interface PagerRange {
@@ -294,7 +292,8 @@ interface PagerRange {
 
 /** The visible row range a paged document names beside its pager links. */
 function pagerRange(document: string): PagerRange | null {
-  const match = /<span class="page-range">Rows (\d+)–(\d+) of (\d+)<\/span>/.exec(document);
+  const range = readTranscript(document).rowRange();
+  const match = /Rows (\d+)–(\d+) of (\d+)/.exec(range);
   return match === null
     ? null
     : { first: Number(match[1]), last: Number(match[2]), total: Number(match[3]) };
@@ -302,9 +301,7 @@ function pagerRange(document: string): PagerRange | null {
 
 /** The first ordinal a rendered passage list numbers from. */
 function listStart(document: string): number {
-  const match = /<ol class="passage-list"(?: start="(\d+)")?>/.exec(document);
-  assert.notEqual(match, null, "the document renders its passage list");
-  return match![1] === undefined ? 1 : Number(match![1]);
+  return readTranscript(document).listStart();
 }
 
 interface RenderedPage {
@@ -562,11 +559,12 @@ describe("system passages pages: one bounded range at a time", () => {
     assert.deepEqual(page.rows.map((candidate) => candidate.text), main.small.passages.map((p) => p.text));
     assert.equal(page.rows[0].citationStart, main.small.passages[0].range.start);
     assert.equal(page.rows[0].citationEnd, main.small.passages[0].range.end);
-    assert.ok(page.document.includes(row.filename), "the source filename is shown");
-    assert.ok(page.document.includes(`(${main.small.format})`), "the stored format is shown");
+    const source = readTranscript(page.document).source();
+    assert.equal(source.filename, row.filename, "the source filename is shown");
+    assert.equal(source.format, main.small.format, "the stored format is shown");
     assert.equal(page.previous, null, "page one has no Previous link");
     assert.equal(page.next, null, "a one-page source has no Next link");
-    assert.equal(page.document.includes('class="pager"'), false, "no paging navigation at all");
+    assert.equal(readTranscript(page.document).pager(), undefined, "no paging navigation at all");
   });
 
   it("row 1 (exactly fitting): a source whose complete page is exactly the byte limit stays on one unlinked page", async () => {
@@ -578,7 +576,7 @@ describe("system passages pages: one bounded range at a time", () => {
     assert.deepEqual(page.rows.map((candidate) => candidate.text), main.fit.passages.map((passage) => passage.text));
     assert.equal(page.previous, null, "the exactly fitting source has no Previous link");
     assert.equal(page.next, null, "the exactly fitting source has no Next link");
-    assert.equal(page.document.includes('class="pager"'), false, "no paging navigation at all");
+    assert.equal(readTranscript(page.document).pager(), undefined, "no paging navigation at all");
   });
 
   it("row 2: a multi-page source serves page one at the base URL and /page/1 with a Next link to page two", async () => {
@@ -714,7 +712,7 @@ describe("system passages pages: one bounded range at a time", () => {
     );
     assert.ok(
       continuationPage.document.includes(
-        `<span class="page-range">Rows ${expectedRange.first}–${expectedRange.last} of ${expectedRange.total}</span>`,
+        `Rows ${expectedRange.first}–${expectedRange.last} of ${expectedRange.total}`,
       ),
       "the continuation page labels those ordinals as rows",
     );

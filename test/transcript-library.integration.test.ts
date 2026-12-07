@@ -43,6 +43,9 @@ import {
   unescapeHtml,
 } from "./fixtures/transcript-http.ts";
 import { readableDate } from "../src/ui-values.ts";
+import { readTranscript } from "./transcript-page.ts";
+import { readImportForm } from "./form-page.ts";
+import { readRecord } from "./record-page.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
 import { corruptBytes, pdfBytes } from "./fixtures/transcript-pdf.ts";
 
@@ -174,12 +177,9 @@ async function importThrough(
 
 /** The meeting link a result page renders, followed to its path. */
 function resultMeetingLink(resultPage: string): string {
-  const section = sectionOf(resultPage, "Result");
-  const link = /<p>Meeting: <a href="([^"]+)"[^>]*>/.exec(section);
-  assert.ok(link !== null, "the result page links the meeting it committed to");
-  const href = unescapeHtml(link![1]);
-  assert.match(href, /^\/meetings\//, "the result page links a meeting path");
-  return href;
+  const meeting = readTranscript(resultPage).meeting();
+  assert.match(meeting.href, /^\/meetings\//, "the result page links a meeting path");
+  return meeting.href;
 }
 
 /** One history card as rendered: the label a meeting shows and the link it carries. */
@@ -374,8 +374,8 @@ function profileValue(meetingPage: string, label: string): string | null {
 
 /** The explanation a result page shows, or null when it shows none. */
 function resultExplanation(resultPage: string): string | null {
-  const match = /<p role="status">([\s\S]*?)<\/p>/.exec(sectionOf(resultPage, "Result"));
-  return match === null ? null : unescapeHtml(match[1]);
+  const explanation = readTranscript(resultPage).explanation();
+  return explanation === "" ? null : explanation;
 }
 
 /** One reported conflict as the result page renders it. */
@@ -390,43 +390,26 @@ interface ConflictEntry {
 }
 
 /**
- * The preserved-metadata conflicts a result page reports, read before any text
- * entity is decoded: each item's visible supplied and kept text, the exact
- * machine value of each dated value and the href of each linked project are
- * captured from the markup, so a readable label and a machine value are checked
- * independently.
+ * The preserved-metadata conflicts a result page reports, read through the
+ * transcript reader: each entry's field, its visible supplied and kept text,
+ * the exact machine value of each dated value and the href of each linked
+ * project, so a readable label and a machine value are checked independently.
  */
 function resultConflicts(resultPage: string): ConflictEntry[] {
-  const section = sectionOf(resultPage, "Result");
-  return [...section.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((match) => {
-    const raw = match[1];
-    const split = /^([^:<]+): submitted ([\s\S]*?), kept ([\s\S]*)$/.exec(raw);
-    assert.notEqual(split, null, `a conflict item reads as labelled supplied and kept values: ${raw}`);
-    const times = [...raw.matchAll(/<time datetime="([^"]+)">([\s\S]*?)<\/time>/g)].map((time) => ({
-      datetime: unescapeHtml(time[1]),
-      text: unescapeHtml(time[2]),
-    }));
-    const links = [...raw.matchAll(/<a href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)].map((anchor) => ({
-      href: unescapeHtml(anchor[1]),
-      text: unescapeHtml(anchor[2]),
-    }));
-    const plain = (value: string): string => unescapeHtml(value.replace(/<[^>]+>/g, ""));
-    return {
-      field: split![1],
-      supplied: plain(split![2]),
-      kept: plain(split![3]),
-      suppliedDatetime: times[0]?.datetime ?? "",
-      keptDatetime: times[1]?.datetime ?? "",
-      suppliedProject: links[0]?.href ?? "",
-      keptProject: links[1]?.href ?? "",
-    };
-  });
+  return readTranscript(resultPage).conflicts().map((entry) => ({
+    field: entry.field,
+    supplied: entry.submitted,
+    kept: entry.kept,
+    suppliedDatetime: entry.datetimes[0] ?? "",
+    keptDatetime: entry.datetimes[1] ?? "",
+    suppliedProject: entry.links[0]?.href ?? "",
+    keptProject: entry.links[1]?.href ?? "",
+  }));
 }
 
 /** The project a result page names, as a path, or "". */
 function resultPageProject(resultPage: string): string {
-  const match = /<p>Project: <a href="([^"]+)"[^>]*>/.exec(sectionOf(resultPage, "Result"));
-  return match === null ? "" : unescapeHtml(match[1]);
+  return readTranscript(resultPage).projectLink()?.href ?? "";
 }
 
 /** One source's three views read over HTTP, plus what they show. */
@@ -689,6 +672,34 @@ describe("transcript library over loopback HTTP", () => {
       const firstRows = await meetingSources(base, pasteMeeting);
       assert.deepEqual(firstRows.map((row) => row.filename), ["Pasted text", "notes.txt"], "the distinct original added a readable source");
       assert.deepEqual(firstRows.map((row) => row.format), ["paste", "txt"]);
+      // D2: the attached notes.txt is identifiable by its own source row on the
+      // meeting record, and that row -- not a neighbour -- carries the filename,
+      // the txt format and the three destinations for that source.
+      const recordPage = readRecord(distinctMeetingPage.body);
+      const txtSource = recordPage.sourceNamed("notes.txt");
+      assert.equal(txtSource.format, "txt", "the row shows the stored txt format");
+      assert.equal(txtSource.formatLabel, "Plain text", "the row reads the format in words");
+      assert.deepEqual(
+        [txtSource.original, txtSource.text, txtSource.passages],
+        [firstRows[1].original, firstRows[1].text, firstRows[1].passages],
+        "the row's three destinations are that source's own",
+      );
+      for (const [label, destination] of [
+        ["Download original", txtSource.original],
+        ["Extracted text", txtSource.text],
+        ["Passages", txtSource.passages],
+      ] as const) {
+        const resolved = splitLink(base, pasteMeeting, destination);
+        const reply = await get(base, resolved.path);
+        assert.equal(reply.status, 200, `${label} for notes.txt is readable`);
+        if (label === "Download original") assert.deepEqual(reply.bytes, Buffer.from(encoder.encode(TEXT_FILE)));
+        if (label === "Extracted text") assert.equal(reply.bytes.toString("utf8"), TEXT_FILE, "the text body is read directly as UTF-8");
+        if (label === "Passages") {
+          const reader = readTranscript(reply.body);
+          assert.equal(reader.source().filename, "notes.txt", "the passages page names that source");
+          assert.equal(reader.source().format, "txt");
+        }
+      }
       // The distinct original's readable source is the exact TXT bytes and
       // their text and passages, checked before it becomes a restart baseline.
       const txtRow = firstRows.find((row) => row.filename === "notes.txt");
@@ -749,11 +760,30 @@ describe("transcript library over loopback HTTP", () => {
       // receives its first attachment.
       const ATTACHED = 'Dana: "The attachment is a new transcript," she said.\n\nEli: It keeps the notes.';
       const manualPage = await get(base, manualMeetingPath);
-      const attachAction = importActionOf(manualPage.body, manualMeetingPath);
-      assert.equal(attachAction, `${manualMeetingPath}/transcripts/import`, "the meeting page links its attach form");
-      const attachForm = parseForm((await get(base, attachAction)).body);
-      assert.deepEqual([...attachForm.controls.keys()].sort(), ["file", "paste"], "the attach form takes only the source");
-      const attachResult = await importThrough(base, attachAction, attachAction, {
+      const attachHref = importActionOf(manualPage.body, manualMeetingPath);
+      assert.equal(attachHref, `${manualMeetingPath}/transcripts/import`, "the meeting page links its attach form");
+      // D1: the reader for the meeting's own import page finds the one source
+      // group, its shared guidance, the Attach transcript control and the
+      // multipart POST to that same URL -- read from the page's own controls.
+      const attachPage = readImportForm((await get(base, attachHref)).body);
+      assert.deepEqual(attachPage.legends, ["Transcript source"], "the attach page offers one source group");
+      const sourceGroup = attachPage.groups[0];
+      assert.equal(sourceGroup.guidance, "Paste text or choose one file.", "the group states how to supply a source");
+      assert.deepEqual(
+        sourceGroup.controls.map((control) => control.name),
+        ["paste", "file"],
+        "the group holds the paste and the file picker in order",
+      );
+      assert.equal(attachPage.submitLabel, "Attach transcript", "the attach form names its own submit");
+      assert.equal(attachPage.enctype, "multipart/form-data", "the attach form submits multipart bytes");
+      assert.equal(attachPage.method, "post");
+      assert.equal(
+        splitLink(base, attachHref, attachPage.action).path,
+        attachHref,
+        "the attach form posts back to the same URL",
+      );
+      assert.deepEqual([...parseForm((await get(base, attachHref)).body).controls.keys()].sort(), ["file", "paste"], "the attach form takes only the source");
+      const attachResult = await importThrough(base, attachHref, attachHref, {
         paste: ATTACHED,
         file: { filename: "", body: "" },
       });
@@ -772,7 +802,7 @@ describe("transcript library over loopback HTTP", () => {
 
       // An attachment is never replaced: a different content aimed at it is
       // refused, and the refusal keeps the attach form's own guidance.
-      const refusedAttach = await submit(base, attachAction, parseForm((await get(base, attachAction)).body), {
+      const refusedAttach = await submit(base, attachHref, parseForm((await get(base, attachHref)).body), {
         paste: "Carol: A different transcript.",
         file: { filename: "", body: "" },
       });

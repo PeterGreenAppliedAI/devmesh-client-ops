@@ -30,7 +30,10 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { Page } from "./page-reader.ts";
+import { readRecord } from "./record-page.ts";
 import { readMain, readShell } from "./shell-page.ts";
+import { readTranscript } from "./transcript-page.ts";
+import { transcriptService } from "../src/transcript-store.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -748,7 +751,18 @@ interface Served {
   readonly kanban: string;
   readonly archived: string;
   readonly createChooser: string;
+  /** The seeded meeting's page once it lists an imported source row. */
+  readonly meetingSources: string;
+  /** The second page of that source's passages, a served middle-page pager. */
+  readonly passagesSecond: string;
 }
+
+/**
+ * The short paragraphs an imported source is split into, one per passage: 41
+ * rows fill two 20-row pages and leave one, so the reader serves a middle page
+ * carrying both relations and both counts.
+ */
+const LINES = Array.from({ length: 41 }, (_, index) => `Line ${String(index + 1).padStart(2, "0")}`).join("\n\n");
 
 /** Every page this suite reads, fetched once from one seeded workspace. */
 async function served(): Promise<Served> {
@@ -795,10 +809,41 @@ async function served(): Promise<Served> {
       kanban: await page("/kanban"),
       archived: archivedPage,
       createChooser: await page("/new/task"),
+      ...(await importedPager(server.origin, server.store, ids.meetingId)),
     };
   } finally {
     await server.close();
   }
+}
+
+/**
+ * Import one source of 21 short paragraphs into the seeded meeting and read the
+ * reader's own second passages page, the middle page its pager serves. The
+ * meeting page is fetched again afterwards, so its Sources panel names the row
+ * that leads to that reader.
+ */
+async function importedPager(
+  origin: string,
+  store: Store,
+  meetingId: string,
+): Promise<{ readonly meetingSources: string; readonly passagesSecond: string }> {
+  await transcriptService(store).importTranscript({ kind: "paste", text: LINES }, { meetingId });
+  const fetch = async (path: string): Promise<string> => {
+    const reply = await send(origin, { path });
+    assert.equal(reply.status, 200, path);
+    return reply.body;
+  };
+  const meetingSources = await fetch(`/meetings/${meetingId}`);
+  // The meeting record's own Sources row leads to that source's reader; the
+  // reader's second page is the middle page of its two-page pager.
+  const base = readRecord(meetingSources).sourceNamed("Pasted text").passages;
+  const first = await fetch(base);
+  const next = readTranscript(first).pager()?.next;
+  assert.notEqual(next, undefined, "the imported source is paged, so a middle page is served");
+  const target = new URL(next!.href, new URL(base, origin));
+  assert.equal(target.pathname, `${base}/page/2`, "the middle page is the reader's second page");
+  const passagesSecond = await fetch(`${target.pathname}${target.search}`);
+  return { meetingSources, passagesSecond };
 }
 
 /** The one anchor of a document with this class, in document order. */
@@ -2027,12 +2072,30 @@ describe("grouped-form-style: the served design resolves at both widths and them
     assert.equal(declaration(pager, "display"), "flex");
     assert.equal(declaration(pager, "flex-wrap"), "wrap");
     assert.equal(declaration(pager, "gap"), "var(--space-2)");
-    // The measured pager and the real pager keep the same markup: only the
-    // layout rule places their children.
-    const source = readFileSync(new URL("../src/transcript-source-pages.ts", import.meta.url), "utf8");
-    const real = /aria-label="Passages pages">\$\{previous\}` \+\s*`<span class="page-number">/;
-    assert.match(source, real, "the real pager keeps its children in order");
-    assert.match(source, /`<span class="page-range">Rows \$\{longest\}/, "the measured pager keeps the same children");
+    // The measured pager and the real pager keep the same children: the
+    // renderer states the two relations and the two visible counts once, and
+    // the measured copy only substitutes the longest placeholder. Both are
+    // checked through the served page's own reader instead of its markup.
+    // A served middle page's pager, read through the transcript reader: its
+    // Previous link, its two counts and its Next link, in that order.
+    // A served middle page's pager, read through the transcript reader: its
+    // Previous link, its two counts and its Next link, in that order.
+    const middle = readTranscript(pages.passagesSecond);
+    const servedPager = middle.pager();
+    assert.notEqual(servedPager, undefined, "the middle page states its pager");
+    const parts = middle.pagerParts();
+    assert.equal(parts.length, 4, "the pager shows exactly its Previous, two counts and Next");
+    assert.equal(parts[0], "Previous", "the pager opens with Previous");
+    assert.match(parts[1] ?? "", /^Page \d+ of \d+$/, "the pager then states its page count");
+    assert.match(parts[2] ?? "", /^Rows \d+–\d+ of \d+$/, "the pager then states its row range");
+    assert.equal(parts[3], "Next", "the pager closes with Next");
+    assert.equal(servedPager!.previous!.label, "Previous", "Previous is a link, not plain words");
+    assert.equal(servedPager!.next!.label, "Next", "Next is a link, not plain words");
+    // Both relations reach the same source's own pages on the served origin.
+    const base = readRecord(pages.meetingSources).sourceNamed("Pasted text").passages;
+    const origin = "http://synthetic.test";
+    assert.equal(new URL(servedPager!.previous!.href, new URL(base, origin)).pathname, base, "Previous names the base passages URL");
+    assert.equal(new URL(servedPager!.next!.href, new URL(base, origin)).pathname, `${base}/page/3`, "Next names the following page");
   });
 
   it("keeps structural links unlined and prose links underlined", async () => {

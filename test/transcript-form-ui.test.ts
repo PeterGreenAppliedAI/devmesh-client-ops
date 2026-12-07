@@ -19,6 +19,8 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { escapeHtml, FormError } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
+import { attrOf, Page, visibleText } from "./page-reader.ts";
+import { readForm, readImportForm } from "./form-page.ts";
 import {
   engagementImportHref,
   meetingImportHref,
@@ -103,13 +105,12 @@ async function running(): Promise<Fixture> {
 
 /** The one multipart import form on a page, ignoring an archive Restore form. */
 function importFormOf(document: string): string {
-  const forms = [...document.matchAll(/<form[^>]*>[\s\S]*?<\/form>/g)].map((match) => match[0]);
-  const imports = forms.filter((form) => /enctype="multipart\/form-data"/.test(form));
-  assert.equal(imports.length, 1, "the page carries exactly one multipart import form");
-  return imports[0];
+  // The page's import form is the multipart form carrying a file control, so
+  // the reader picks it out of a page that may also offer a Restore form.
+  return readImportForm(document).outer;
 }
 
-/** The multipart import form of a page, parsed. */
+/** The multipart import form of a page, parsed for submission. */
 function importForm(document: string): ParsedForm {
   return parseForm(importFormOf(document));
 }
@@ -121,51 +122,56 @@ interface Group {
   readonly inner: string;
 }
 
+/** Every fieldset of a rendered form, read through the form reader. */
 function groupsOf(form: string): Group[] {
-  return [...form.matchAll(/<fieldset>[\s\S]*?<\/fieldset>/g)].map((match) => {
-    const inner = match[0];
-    const legend = /<legend>([^<]*)<\/legend>/.exec(inner)?.[1] ?? "";
-    const guidance = /<p class="group-guidance">([^<]*)<\/p>/.exec(inner)?.[1] ?? "";
-    return { legend: unescape(legend), guidance: unescape(guidance), inner };
-  });
+  const parsed = new Page(form);
+  return parsed.elements
+    .filter((element) => element.tag === "fieldset")
+    .map((fieldset) => ({
+      legend: visibleText(parsed.descendants(fieldset).find((child) => child.tag === "legend")),
+      guidance: visibleText(
+        parsed
+          .descendants(fieldset)
+          .find((child) => child.attrs.some((entry) => entry.name === "data-group-guidance")),
+      ),
+      inner: fieldset.outer,
+    }));
 }
 
 /** The control names of a fieldset, in the order they are rendered. */
 function namesIn(group: Group): string[] {
-  return [...group.inner.matchAll(/<(?:input|textarea|select)[^>]*\sname="([^"]+)"/g)].map((match) =>
-    unescape(match[1]),
-  );
+  const parsed = new Page(group.inner);
+  return parsed.elements
+    .filter(
+      (element) =>
+        ["input", "textarea", "select"].includes(element.tag) &&
+        element.attrs.some((entry) => entry.name === "name"),
+    )
+    .map((element) => attrOf(element, "name"));
 }
 
-/** True when the control's label precedes it and points at its id. */
+/** True when the control carries a label that names it, as a browser reads it. */
 function labelledBefore(group: Group, name: string): boolean {
-  const label = group.inner.indexOf(`<label for="field-${name}">`);
-  const control = group.inner.indexOf(`name="${name}"`);
-  return label >= 0 && control >= 0 && label < control;
+  const control = readForm(`<form>${group.inner}</form>`).control(name);
+  return control !== undefined && control.label !== "";
 }
 
 /** The alert's visible text on a page. */
 function alertOf(document: string): string {
-  const alert = /<div role="alert">([\s\S]*?)<\/div>/.exec(document);
-  assert.ok(alert !== null, "the page carries an alert");
-  return unescape(alert[1].replace(/<[^>]+>/g, " ")).trim();
+  return readImportForm(document).alert;
 }
 
 /** The message the control for `field` points at, or null when it is unmarked. */
 function inlineOf(document: string, field: string): string | null {
-  const control = new RegExp(
-    `<(?<tag>input|textarea|select)[^>]*\\sid="field-${field}"[^>]*\\saria-invalid="true"\\saria-describedby="(?<described>[^"]+)"`,
-  ).exec(document);
-  if (control === null || control.groups === undefined) return null;
-  const message = new RegExp(`<p id="${control.groups.described}">([^<]*)</p>`).exec(document);
-  return message === null ? null : unescape(message[1]);
+  const messages = readImportForm(document).inlineErrorsFor(field);
+  return messages.length === 0 ? null : messages[0];
 }
 
 /** The controls the page marks invalid, in rendered order. */
 function invalidFields(document: string): string[] {
-  return [...document.matchAll(/<(?:input|textarea|select)[^>]*\sname="([^"]+)"[^>]*\saria-invalid="true"/g)].map(
-    (match) => unescape(match[1]),
-  );
+  return readImportForm(document)
+    .controls.filter((control) => control.invalid && !control.hidden)
+    .map((control) => control.name);
 }
 
 /** One hand-built multipart part. */

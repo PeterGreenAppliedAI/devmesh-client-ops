@@ -354,12 +354,11 @@ export class FormPage {
       .filter((child) => child.tag === "fieldset");
     return fieldsets.map((fieldset) => {
       const legendElement = this.page.descendants(fieldset).find((child) => child.tag === "legend");
-      const guidance = this.page
-        .descendants(fieldset)
-        .find((child) =>
-          (child.attrs.find((entry) => entry.name === "class")?.value ?? "")
-            .split(/\s+/)
-            .includes("group-guidance"));
+      // The group's guidance paragraph is marked in the shared renderer, so the
+      // reader finds it inside its own fieldset without reading a class name.
+      const guidance = this.page.descendants(fieldset).find((child) =>
+        child.attrs.some((entry) => entry.name === "data-group-guidance"),
+      );
       return {
         legend: visibleText(legendElement),
         guidance: visibleText(guidance),
@@ -470,4 +469,30 @@ export function readForm(page: RenderedPage): FormPage {
     throw new Error(`the page carries ${forms.length} forms, never a nested one`);
   }
   return new FormPage(parsed, forms[0]);
+}
+
+/**
+ * Read the multipart import form of a page that may serve more than one form:
+ * an archived correction page can carry a Restore form beside it. The import
+ * form is the one that states `multipart/form-data` and carries a file control,
+ * which is exactly the shape `renderForm` gives the transcript source form; a
+ * page with none fails here, and a page with two is ambiguous.
+ */
+export function readImportForm(page: RenderedPage): FormPage {
+  const parsed = page instanceof Page ? page : new Page(markupOf(page));
+  const forms = parsed.elements.filter((element) => element.tag === "form");
+  const importForms = forms.filter((element) => {
+    const enctype = attrOf(element, "enctype").toLowerCase();
+    if (!enctype.includes("multipart/form-data")) return false;
+    return parsed
+      .descendants(element)
+      .some((child) => child.tag === "input" && attrOf(child, "type").toLowerCase() === "file");
+  });
+  if (importForms.length === 0) {
+    throw new Error("the page carries no multipart import form");
+  }
+  if (importForms.length > 1) {
+    throw new Error(`the page carries ${importForms.length} multipart import forms, never more than one`);
+  }
+  return new FormPage(parsed, importForms[0]);
 }
