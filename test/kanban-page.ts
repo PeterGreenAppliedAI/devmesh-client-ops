@@ -53,6 +53,10 @@ export interface BoardCard {
   readonly titleId: string;
   /** The plain priority words on the face. */
   readonly priority: string;
+  /** The linked client's own words on the closed face, or "" when none. */
+  readonly client: string;
+  /** The client link's destination on the closed face, or "". */
+  readonly clientHref: string;
   /** The stored owner on the face, or "" when the face shows none. */
   readonly owner: string;
   /** The readable date on the face, or "" when the task is not dated. */
@@ -95,6 +99,14 @@ export interface BoardLane {
 /** One read board page. */
 export interface KanbanPage {
   readonly page: Page;
+  /** The supplied page heading's own words, such as `Kanban`. */
+  readonly heading: string;
+  /** The counted summary beside it, such as `6 tasks across 2 clients`. */
+  readonly summary: string;
+  /** The board header's own title, such as `Task board`. */
+  readonly boardHeading: string;
+  /** The archived scope's restore sentence, or "" on an active board. */
+  readonly restore: string;
   /** The picker's summary text, such as `Scope: Project · Pricing`. */
   readonly picker: string;
   /** True when the picker is open on arrival. */
@@ -200,8 +212,10 @@ function cardOf(page: Page, element: PageElement): BoardCard {
     title: visibleText(title),
     href: anchor?.href ?? "",
     titleId: attrOf(title, "id"),
-    priority: visibleText(fieldElement(page, face, "priority")),
-    owner: visibleText(fieldElement(page, face, "owner")),
+    priority: visibleText(fieldElement(page, element, "priority")),
+    client: visibleText(fieldElement(page, face, "client")),
+    clientHref: page.links(fieldElement(page, face, "client"))[0]?.href ?? "",
+    owner: visibleText(fieldElement(page, face, "owner-name")),
     date: visibleText(fieldElement(page, face, "date")),
     day: attrOf(page.descendants(fieldElement(page, face, "date")).find((one) => one.tag === "time"), "datetime"),
     attention: visibleText(page.within(fieldElement(page, face, "date"), "data-tone")[0]),
@@ -214,17 +228,18 @@ function cardOf(page: Page, element: PageElement): BoardCard {
   };
 }
 
-/** Read one lane: its counted heading, its kind and its own cards. */
+/**
+ * Read one lane: its separately marked name and count, its kind and its own
+ * cards. The name is the status in words and the count its own numeric box, so
+ * a lane that prints its number twice, or not at all, fails here.
+ */
 function laneOf(page: Page, element: PageElement): BoardLane {
-  const heading = fieldElement(page, element, "lane-heading");
-  const text = visibleText(heading);
-  const at = text.lastIndexOf(" ");
-  const name = at < 0 ? text : text.slice(0, at);
-  const displayed = at < 0 ? "" : text.slice(at + 1);
+  const name = visibleText(fieldElement(page, element, "lane-name"));
+  const count = visibleText(fieldElement(page, element, "lane-count"));
   return {
     kind: attrOf(element, "data-lane"),
     name,
-    count: /^\d+$/.test(displayed) ? Number(displayed) : Number.NaN,
+    count: /^\d+$/.test(count) ? Number(count) : Number.NaN,
     cards: page.within(element, "data-row").map((card) => cardOf(page, card)),
     outer: element.outer,
   };
@@ -233,19 +248,27 @@ function laneOf(page: Page, element: PageElement): BoardLane {
 /** Read one rendered board page. */
 export function readKanban(html: string): KanbanPage {
   const page = new Page(html);
-  const toolbar = page.withAttr("data-board-toolbar")[0];
+  // The heading, its counted summary and the scope's one creation control are
+  // the introduction; the Task board title and the closed picker are its own
+  // header. Each part is found where its own region renders it.
+  const intro = page.withAttr("data-board-intro")[0];
+  const header = page.withAttr("data-board-header")[0];
   const pickerElement =
-    toolbar === undefined ? undefined : page.within(toolbar, "data-disclosure")[0];
+    header === undefined ? undefined : page.within(header, "data-disclosure")[0];
   const picker = readDisclosure(page, pickerElement);
   const navigation =
     pickerElement === undefined
       ? undefined
       : page.descendants(pickerElement).find((element) => element.tag === "nav");
   const addTaskLink =
-    toolbar === undefined ? undefined : page.links(toolbar).find((anchor) => visibleText(anchor) === "Add task");
+    intro === undefined ? undefined : page.links(intro).find((anchor) => visibleText(anchor) === "Add task");
   const groups = navigation === undefined ? [] : groupsOf(page, navigation);
   return {
     page,
+    heading: visibleText(page.descendants(intro).find((one) => one.tag === "h1")),
+    summary: visibleText(fieldElement(page, intro, "summary")),
+    boardHeading: visibleText(fieldElement(page, header, "board-heading")),
+    restore: visibleText(page.withAttr("data-field").find((one) => attrOf(one, "data-field") === "restore")),
     picker: picker?.summary ?? "",
     pickerOpen: picker?.open ?? false,
     navigationLabel: attrOf(navigation, "aria-label"),

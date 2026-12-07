@@ -345,9 +345,16 @@ function boardCards(board: string): ReadonlyMap<string, string> {
   return cards;
 }
 
-/** The board column of one group, from its heading to its closing tag. */
+/**
+ * The board column of one group, from its header to its closing tag, found by
+ * the name the lane prints rather than by its count.
+ */
 function columnOf(board: string, title: string): string {
-  return sectionOf(board, title);
+  const at = board.indexOf(`<span data-field="lane-name">${escapeHtml(title)}</span>`);
+  if (at < 0) return "";
+  const start = board.lastIndexOf("<section", at);
+  const end = board.indexOf("</section>", at);
+  return board.slice(start, end < 0 ? undefined : end);
 }
 
 /**
@@ -1008,17 +1015,21 @@ describe("F2 daily operations integration", () => {
         assert.equal(board.status, 200, path);
         assert.ok(board.body.includes('aria-current="page"'), `${path} marks itself current`);
         // The one closed picker holds the grouped navigation offering every
-        // scope plus all work, and the toolbar precedes the counted lanes.
+        // scope plus all work, and the board header precedes the counted lanes.
         const scopeNav = mainContentOf(board.body);
         for (const href of Object.keys(expectedTasks)) {
           assert.ok(scopeNav.includes(`href="${href}"`), `${path} links ${href}`);
         }
-        assert.match(scopeNav, /<details class="board-scope"[^>]*><summary>Scope: /, `${path} opens with its closed picker`);
+        assert.match(
+          scopeNav,
+          /<details class="board-scope[^>]*><summary>.*<span data-field="scope-summary">Scope: /,
+          `${path} opens with its closed picker`,
+        );
         assert.doesNotMatch(scopeNav, /<section class="board-scopes"/, `${path} keeps no expanded Scopes section`);
         assert.match(
           scopeNav,
-          /<div class="board-toolbar"[^>]*>[\s\S]*?<\/div>\s*<div class="board" role="group" aria-label="Kanban board">/,
-          `${path} puts its toolbar immediately before the board`,
+          /<div class="boardbar" data-board-header>[\s\S]*?<\/div>\n<div class="board" role="group" aria-label="Kanban board">/,
+          `${path} puts its board header immediately before the lanes`,
         );
         return board.body;
       };

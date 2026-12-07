@@ -712,7 +712,7 @@ describe("ui-style: component and board values resolve through the shared tokens
           assert.ok([13, 14, 16, 20, 24, 32].includes(pxOf(value)), `board type scale in ${theme}: ${value}`);
         }
         if (property === "font-weight") assert.match(value, /^(400|600|700)$/, `board weights in ${theme}`);
-        if (/^(padding|margin|gap)/.test(property)) {
+        if (/^(padding|margin|gap)/.test(property) && !/\bauto\b/.test(value)) {
           for (const part of value.split(/\s+/)) {
             assert.ok([0, 4, 8, 12, 16, 24, 32, 48].includes(pxOf(part)), `board spacing in ${theme}: ${part}`);
           }

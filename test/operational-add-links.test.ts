@@ -218,11 +218,12 @@ function tilesOf(section: string): string[] {
 
 /**
  * One board column, from its own `<section class="board-column">` to its close,
- * read inside `main` so a shell region can never satisfy the expectation.
+ * read inside `main` so a shell region can never satisfy the expectation. The
+ * lane is found by the name its header prints, never by a count.
  */
 function columnOf(document: string, heading: string): string {
   const main = mainOf(document);
-  const at = main.search(new RegExp(`<h2[^>]*>${escapeHtml(heading)} \\d+<\\/h2>`));
+  const at = main.indexOf(`<span data-field="lane-name">${escapeHtml(heading)}</span>`);
   assert.ok(at >= 0, `the board shows the ${heading} lane in main`);
   const start = main.lastIndexOf('<section class="board-column', at);
   assert.ok(start >= 0, `the ${heading} heading sits inside its lane`);
@@ -233,10 +234,11 @@ function columnOf(document: string, heading: string): string {
 /** The board toolbar of a page's `main`: the picker and the one Add action. */
 function toolbarOf(document: string): string {
   const main = mainOf(document);
-  const at = main.indexOf('<div class="board-toolbar');
-  assert.ok(at >= 0, "the board shows its toolbar in main");
-  const end = main.indexOf("</div>", at);
-  return main.slice(at, end < 0 ? undefined : end + "</div>".length);
+  const at = main.toLowerCase().indexOf('data-board-intro');
+  assert.ok(at >= 0, "the board shows its introduction in main");
+  const start = main.lastIndexOf("<div", at);
+  const end = main.indexOf('<div class="boardbar', at);
+  return main.slice(start, end < 0 ? undefined : end);
 }
 
 /** The `<h2>` heading texts of one page's `main`, in order. */
@@ -714,7 +716,11 @@ describe("kanban: every column of an active board offers the scope's Add task", 
         assert.equal(toolbarActions[0].href, href, `Add task targets ${href}`);
         for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
           const column = columnOf(board.body, heading);
-          assert.ok(column.includes(`<h2 data-field="lane-heading">${heading} `), `${heading} is a counted lane`);
+          assert.ok(
+            column.includes(`<span data-field="lane-name">${heading}</span>`),
+            `${heading} is a named lane`,
+          );
+          assert.match(column, /<span class="lane-count" data-field="lane-count">\d+<\/span>/, `${heading} is counted`);
           assert.equal(addActionsOf(column).length, 0, `${heading} offers no per-lane Add`);
           assert.doesNotMatch(column, /[?&]status=/, `${heading} names no status`);
         }
@@ -766,7 +772,10 @@ describe("kanban: every column of an active board offers the scope's Add task", 
         1,
         "the instruction appears exactly once",
       );
-      assert.ok(direct.body.includes("<summary>Scope: Project \u00b7 Closed phase</summary>"), "the picker names the archived scope");
+      assert.ok(
+        direct.body.includes('<span data-field="scope-summary">Scope: Project \u00b7 Closed phase</span>'),
+        "the picker names the archived scope",
+      );
       assert.match(direct.body, /<form method="post" action="\/projects\/[^"]+\/unarchive">/);
 
       const inherited = await get(server.origin, `/projects/${seeded.inheritedProjectId}/kanban`);
@@ -1178,7 +1187,11 @@ describe("the outlined secondary action is declared once and reused", () => {
         /<a class="action-secondary"/,
         `${page} hand-assembles no outline markup of its own`,
       );
-      assert.match(source, /secondary(?:Action|Link)\(/, `${page} names its own destination and calls the renderer`);
+      assert.match(
+        source,
+        /secondary(?:Action|Link)\(|primaryAddLink\(/,
+        `${page} names its own destination and calls a shared action renderer`,
+      );
     }
   });
 

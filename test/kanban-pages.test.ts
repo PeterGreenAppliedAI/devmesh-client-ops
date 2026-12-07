@@ -432,6 +432,7 @@ describe("board pages over HTTP", () => {
       // lane heading, so the face repeats none of it.
       const openCard = cardOfId(board, open.id)!;
       assert.equal(openCard.title, "Open <task>");
+      assert.equal(openCard.client, "Acme <client>", "the closed face names the client");
       assert.equal(openCard.href, `/tasks/${open.id}`);
       assert.equal(openCard.priority, "High");
       assert.equal(openCard.owner, "Ada");
@@ -503,7 +504,13 @@ describe("board pages over HTTP", () => {
       assert.equal(board.addTask, "/new/task");
       // The toolbar holds one closed picker and one scope-wide Add task, and
       // the lanes follow it.
-      assert.match(reply.body, /<p><a href="\/new\/task" class="action-secondary ui-link">Add task<\/a><\/p><\/div>\n<div class="board"/);
+      assert.ok(
+        reply.body.includes(
+          '<div class="board-start"><p class="board-add"><a href="/new/task" class="action-primary primary-add ui-link" data-action="add-task">',
+        ),
+        "the introduction holds the one filled Add task",
+      );
+      assert.match(reply.body, /<div class="boardbar" data-board-header>[\s\S]*?<\/div>\n<div class="board" role="group"/);
     } finally {
       await server.close();
       restore();
@@ -586,10 +593,10 @@ describe("board pages over HTTP", () => {
       assert.ok(odd.id !== "");
       const body = (await send(server.origin, { path: `/engagements/${encodeURIComponent(odd.id)}/kanban` })).body;
       assert.ok(body.includes("<h1>Kanban</h1>"));
-      assert.ok(body.includes("<summary>Scope: Engagement \u00b7 Odd &amp; co</summary>"));
+      assert.ok(body.includes('<span data-field="scope-summary">Scope: Engagement \u00b7 Odd &amp; co</span>'));
       assert.match(
         body,
-        new RegExp(`<p><a href="/engagements/${encodeURIComponent(odd.id)}/tasks/new" class="action-secondary ui-link">Add task</a></p>`),
+        new RegExp(`<a href="/engagements/${encodeURIComponent(odd.id)}/tasks/new"[^>]*class="action-primary primary-add ui-link"[^>]*>`),
       );
       void project;
     } finally {
@@ -619,11 +626,11 @@ describe("board pages over HTTP", () => {
       assert.equal(clientBoard.status, 200);
       // The shell's one heading is Kanban; the picker names the board's scope.
       assert.ok(clientBoard.body.includes("<h1>Kanban</h1>"));
-      assert.ok(clientBoard.body.includes("<summary>Scope: Client \u00b7 Acme &lt;client&gt;</summary>"));
+      assert.ok(clientBoard.body.includes('<span data-field="scope-summary">Scope: Client \u00b7 Acme &lt;client&gt;</span>'));
       // The single Add task destination is the client's own creation form.
       assert.match(
         clientBoard.body,
-        new RegExp(`<p><a href="/new/task\\?client=${h.client.id}" class="action-secondary ui-link">Add task</a></p>`),
+        new RegExp(`<a href="/new/task\\?client=${h.client.id}"[^>]*class="action-primary primary-add ui-link"`),
       );
       // A client board includes all its engagements' work.
       assert.deepEqual(
@@ -638,10 +645,10 @@ describe("board pages over HTTP", () => {
       const engagementBoard = await send(server.origin, { path: engagementHref });
       assert.equal(engagementBoard.status, 200);
       assert.ok(engagementBoard.body.includes("<h1>Kanban</h1>"));
-      assert.ok(engagementBoard.body.includes("<summary>Scope: Engagement \u00b7 Delivery</summary>"));
+      assert.ok(engagementBoard.body.includes('<span data-field="scope-summary">Scope: Engagement \u00b7 Delivery</span>'));
       assert.match(
         engagementBoard.body,
-        new RegExp(`<p><a href="/engagements/${h.engagement.id}/tasks/new" class="action-secondary ui-link">Add task</a></p>`),
+        new RegExp(`<a href="/engagements/${h.engagement.id}/tasks/new"[^>]*class="action-primary primary-add ui-link"`),
       );
       // An engagement board includes engagement-only and project work, but no
       // sibling engagement's work.
@@ -658,10 +665,12 @@ describe("board pages over HTTP", () => {
       const projectBoard = await send(server.origin, { path: projectHref });
       assert.equal(projectBoard.status, 200);
       assert.ok(projectBoard.body.includes("<h1>Kanban</h1>"));
-      assert.ok(projectBoard.body.includes("<summary>Scope: Project \u00b7 Project &lt;one&gt;</summary>"));
+      assert.ok(
+        projectBoard.body.includes('<span data-field="scope-summary">Scope: Project \u00b7 Project &lt;one&gt;</span>'),
+      );
       assert.match(
         projectBoard.body,
-        new RegExp(`<p><a href="/projects/${h.project.id}/tasks/new" class="action-secondary ui-link">Add task</a></p>`),
+        new RegExp(`<a href="/projects/${h.project.id}/tasks/new"[^>]*class="action-primary primary-add ui-link"`),
       );
       // A project board includes only the project's own tasks.
       assert.deepEqual(
