@@ -88,6 +88,15 @@ function tallyPhrases(page: Page, scope: PageElement | undefined): readonly Coun
   return phrases;
 }
 
+/** The tally-label phrases printed inside a scope, in document order. */
+function tallyLabels(page: Page, scope: PageElement | undefined): readonly string[] {
+  return page
+    .within(scope, "data-fact")
+    .filter((element) => attrOf(element, "data-fact") === "tally-label")
+    .map((element) => visibleText(element))
+    .filter((text) => text !== "");
+}
+
 /** The badge a scope shows, as its readable text, or "". */
 function badgeText(page: Page, scope: PageElement | undefined): string {
   const badge = page.within(scope, "data-tone")[0];
@@ -297,9 +306,14 @@ export class ClientEngagement {
     return badgeText(this.page, firstMarked(this.page, this.element, "data-fact", "name"));
   }
 
-  /** The labelled task tally of this engagement alone, in workflow order. */
+  /** The labelled tally of this engagement alone, in workflow order. */
   get tally(): readonly CountPhrase[] {
     return tallyPhrases(this.page, firstMarked(this.page, this.element, "data-fact", "tally"));
+  }
+
+  /** Every tally label this engagement's row prints, in document order. */
+  get tallyLabels(): readonly string[] {
+    return tallyLabels(this.page, this.element);
   }
 
   /** The project rows this engagement lists, in document order. */

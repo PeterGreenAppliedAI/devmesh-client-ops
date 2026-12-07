@@ -746,6 +746,9 @@ describe("hierarchy: one readable detail per record", () => {
       assert.ok(firstRow !== undefined && secondRow !== undefined);
       assert.equal(firstRow.name, "Identical");
       assert.equal(secondRow.name, "Identical");
+      // Each row's own title link points at that row's own detail page.
+      assert.equal(firstRow.href, `/engagements/${first.id}`);
+      assert.equal(secondRow.href, `/engagements/${second.id}`);
       // Each row's project belongs to that id only.
       assert.deepEqual(firstRow.projects.map((project) => project.name), ["First project"]);
       assert.deepEqual(secondRow.projects.map((project) => project.name), ["Second project"]);
@@ -769,8 +772,8 @@ describe("hierarchy: one readable detail per record", () => {
       assert.equal(firstRow.status, "Active");
       assert.equal(secondRow.status, "Planned");
       // The labelled tally is printed once per row, at the row's own site.
-      const engagements = sectionOf(reply.body, "Engagements");
-      assert.equal(engagements.split("Task counts").length - 1, 2, "one labelled tally per row");
+      assert.deepEqual(firstRow.tallyLabels, ["Task counts"]);
+      assert.deepEqual(secondRow.tallyLabels, ["Task counts"]);
     } finally {
       await server.close();
     }
