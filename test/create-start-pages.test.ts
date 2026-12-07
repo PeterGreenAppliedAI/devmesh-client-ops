@@ -38,6 +38,7 @@ import {
   type ParsedForm,
 } from "./fixtures/transcript-http.ts";
 import { readChooser, readForm } from "./form-page.ts";
+import { attrOf } from "./page-reader.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -306,7 +307,7 @@ describe("create start: the three choosers", () => {
         assert.equal(reply.status, 200, `${path} is served`);
         assert.match(reply.body, new RegExp(`<h1>${title}</h1>`), `${path} carries its exact h1`);
         const main = mainOf(reply.body);
-        assert.ok(main.includes(`<h2>${CHOOSE_ENGAGEMENT}</h2>`), `${path} asks the reader to choose`);
+        assert.equal(readChooser(reply.body).heading, CHOOSE_ENGAGEMENT, `${path} asks the reader to choose`);
         assert.deepEqual(readChooser(reply.body).choices, expectedChoices(seedIds, collection), `${path} offers A/E1 then B/E2 only`);
         assert.ok(!reply.body.includes(seedIds.archivedSibling), "the archived sibling engagement is absent");
         assert.ok(!reply.body.includes(seedIds.archivedEngagement), "the archived client's engagement is absent");
@@ -340,6 +341,41 @@ describe("create start: the three choosers", () => {
       const form = readForm((await get(app.origin, chooser.choices[0].href)).body);
       assert.equal(form.action, "/engagements/engagement-1/tasks/new");
       assert.equal(form.value("engagementId"), growth.id);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("follows Acme — Growth from the filtered work-item chooser to the item form (D1)", async () => {
+    const app = await running();
+    try {
+      // A fresh store: Acme is the first client and Growth its first engagement,
+      // so the filtered chooser's own row is the acceptance case.
+      const acme = await app.store.createClient({ name: "Acme" });
+      const growth = await app.store.createEngagement({ clientId: acme.id, name: "Growth" });
+      const chooserReply = await get(app.origin, `/new/work-item?client=${encodeURIComponent(acme.id)}`);
+      assert.equal(chooserReply.status, 200, "the filtered work-item chooser is served");
+      const chooser = readChooser(chooserReply.body);
+      assert.equal(chooser.heading, CHOOSE_ENGAGEMENT, "the chooser asks the reader to choose an engagement");
+      assert.deepEqual(chooser.choices, [
+        { label: "Acme — Growth", href: "/engagements/engagement-1/items/new" },
+      ], "the one row names the client and engagement and links its creation form");
+      assert.equal(growth.id, "engagement-1", "Growth is the first stored engagement");
+      const { path: opened } = splitLink(app.origin, "/new/work-item", chooser.choices[0].href);
+      assert.equal(opened, "/engagements/engagement-1/items/new");
+      const form = await get(app.origin, opened);
+      assert.equal(form.status, 200, "the followed link opens the work-item creation form");
+      const read = readForm(form.body);
+      assert.deepEqual([...read.legends], ["Work item details", "Placement"], "the groups appear in this order");
+      assert.equal(read.submitLabel, "Create work item", "the one submit control reads Create work item");
+      assert.equal(read.value("engagementId"), growth.id, "the form names the engagement it came from");
+      // The principal action is the last element of the form, after both groups.
+      const descendants = read.page.descendants(read.element);
+      const submits = descendants.filter(
+        (element) => element.tag === "button" && attrOf(element, "type") === "submit",
+      );
+      assert.equal(submits.length, 1, "the form renders exactly one submit control");
+      assert.equal(descendants[descendants.length - 1], submits[0], "Create work item is the form's last element");
     } finally {
       await app.close();
     }
@@ -680,10 +716,33 @@ describe("create start: the chooser layout", () => {
         assert.match(UI_STYLE, /\.row\{display:flex;flex-wrap:wrap/, "ordinary rows reflow");
         assert.ok(!/main\{[^}]*max-width:\s*(\d+ch|\d+rem)/.test(UI_STYLE), "main has no ch or rem maximum");
         assert.ok(UI_STYLE.includes(".row>*{min-width:0;overflow-wrap:anywhere}"), "row content wraps");
-        assert.match(
-          reply.body,
-          /<ul class="rows" data-chooser-choices>\s*<li class="row" data-chooser-choice><a href="\/engagements\/[^"]+" class="action-secondary ui-link">/,
-          "choices are list rows of focusable anchors",
+        // Each choice is one full-row selection link under the panel header:
+        // the reader finds it as the single anchor of its own marked row, and
+        // the row rule gives the whole row a 44 px keyboard-reachable target.
+        // The parsed chooser says where that anchor sits: in a list item, and
+        // that list item inside the list of choices, so every engagement is a
+        // row of one list rather than an anchor run into the panel's words.
+        const chooser = readChooser(reply.body);
+        assert.equal(chooser.choices.length, 1, "the chooser offers its one engagement as one row");
+        const [row] = chooser.choiceRows;
+        assert.deepEqual(row!.choice, chooser.choices[0], "the row reader and the choice reader agree");
+        assert.equal(row!.item?.tag, "li", "the offered link belongs to a list item");
+        assert.ok(row!.list, "and that list item sits inside a list");
+        assert.ok(
+          (row!.list?.tag === "ul" || row!.list?.tag === "ol") && (row!.list?.text ?? "") !== "",
+          "the list renders the choice's words",
+        );
+        assert.deepEqual(
+          chooser.page.links(row!.item).map((anchor) => anchor.href),
+          [chooser.choices[0].href],
+          "the list item offers the one choice link as its own",
+        );
+        assert.match(chooser.choices[0].href, /^\/engagements\/[^"]+\/tasks\/new$/, "the row links to the creation form");
+        assert.ok(
+          UI_STYLE.includes(
+            ".chooser-choices>li.row>a{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-0);padding:var(--space-3) var(--space-4);min-height:44px",
+          ),
+          "a choice row is a full-width, 44 px selection control",
         );
       }
     } finally {

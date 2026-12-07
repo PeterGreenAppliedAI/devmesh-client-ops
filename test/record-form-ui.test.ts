@@ -17,6 +17,7 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readForm, type FormPage } from "./form-page.ts";
+import { attrOf } from "./page-reader.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -531,6 +532,14 @@ describe("record forms: the reader's own acceptance cases", () => {
       assert.equal(saved.status, 303, "the corrected submission redirects");
       const client = server.store.snapshot().clients.find((candidate) => candidate.name === "A & B Ltd");
       assert.equal(client?.contacts, "R&D", "the ampersand survives the round trip");
+      // The redirect the corrected submission returns leads to the client's own
+      // detail page, which shows the stored name and contacts.
+      const location = String(saved.headers.location ?? "");
+      assert.notEqual(location, "", "the 303 names its destination");
+      const detail = await send(server.origin, { path: location });
+      assert.equal(detail.status, 200, `${location} shows the new client`);
+      assert.ok(detail.body.includes("A &amp; B Ltd"), "the detail page names the client");
+      assert.ok(detail.body.includes("R&amp;D"), "the detail page shows the retained contacts");
     } finally {
       await server.close();
     }
@@ -624,6 +633,21 @@ describe("record forms: translated refusals and their values", () => {
         assert.equal(correction.clientId, h.client.id);
         assert.equal(correction.engagementId, h.engagement.id);
         assert.equal(submitButton(formOf(reply.body)), "Save task", badDate);
+        // The rejected date stays editable text, its own correction is associated
+        // with it, and Save task is the correction form's last control.
+        const refused = readForm(reply.body);
+        const date = refused.control("dueDate")!;
+        assert.equal(date.type, "text", `${badDate} stays editable as text`);
+        assert.equal(date.value, badDate, `${badDate} reads back literal`);
+        assert.equal(date.invalid, true, `${badDate} is marked invalid`);
+        assert.deepEqual(date.messages, ["Enter a valid date for due date"], `${badDate} names its own date error`);
+        assert.deepEqual(date.inlineErrors, ["Enter a valid date for due date"], `${badDate} shows it beside the control`);
+        const submit = refused.page
+          .descendants(refused.element)
+          .filter((element) => element.tag === "button" && attrOf(element, "type") === "submit");
+        assert.equal(submit.length, 1, `${badDate} renders one submit control`);
+        const all = refused.page.descendants(refused.element);
+        assert.equal(all[all.length - 1], submit[0], `${badDate} keeps Save task at the end of the form`);
         assert.equal(JSON.stringify(server.store.snapshot()), before, badDate);
       }
       // A valid date and a blank optional one stay date controls.

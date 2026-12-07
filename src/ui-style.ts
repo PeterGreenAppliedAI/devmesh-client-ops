@@ -571,6 +571,51 @@ export const UI_STYLE = [
   // landed section's heading is not hidden by the sticky top bar.
   "#profile,#work,#meetings{scroll-margin-top:var(--space-4)}",
 
+  // The workspace Add choosers and the shared record form: one panel with a
+  // header bar for the chooser, one full-row selection control per engagement,
+  // and a form surface whose groups are banded sections and whose inputs keep
+  // the mockup's surface fill, control border and 8 px corners. Every rule here
+  // is scoped to the chooser's own classes or to `form[data-form]`, so no other
+  // surface inherits the composition.
+  ".chooser-panel{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-0);margin:var(--space-0) 0 var(--space-4);min-width:0;max-width:100%}",
+  ".chooser-panel>.panelhead{padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--divider);margin:var(--space-0);min-width:0}",
+  ".chooser-panel>.panelhead>h2{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-0);font-size:var(--size-md);font-weight:var(--weight-semibold);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
+  ".chooser-panel>.panelhead .ico{width:19px;height:19px;color:var(--muted)}",
+  ".chooser-choices{list-style:none;margin:var(--space-0);padding:var(--space-0);min-width:0}",
+  // One whole-row selection control: the client and engagement names on the
+  // left, a decorative chevron at the far end, and the full 44 px row as the
+  // one tab stop. The row wraps a long pair rather than widening the panel.
+  ".chooser-choices>li.row{display:block;border-bottom:1px solid var(--divider);border-top:var(--space-0) solid var(--divider);padding:var(--space-0);margin:var(--space-0);min-width:0}",
+  ".chooser-choices>li.row:last-child{border-bottom:var(--space-0) solid var(--divider)}",
+  ".chooser-choices>li.row>a{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-0);padding:var(--space-3) var(--space-4);min-height:44px;border:var(--space-0) solid var(--divider);border-radius:var(--space-0);background:var(--surface);color:var(--text);font-size:var(--size-base);font-weight:var(--weight-semibold);text-decoration:none;min-width:0;width:100%;overflow-wrap:anywhere}",
+  ".chooser-choices>li.row>a:link,.chooser-choices>li.row>a:visited{color:var(--text)}",
+  ".chooser-choices>li.row>a:hover,.chooser-choices>li.row>a:focus-visible{background:var(--surface-muted);color:var(--accent)}",
+  ".chooser-choices>li.row>a::after{content:'';flex:0 0 auto;width:8px;height:8px;margin-left:auto;border-top:2px solid var(--muted);border-right:2px solid var(--muted);transform:rotate(45deg)}",
+  ".chooser-prerequisite{margin:var(--space-0) 0 var(--space-2);padding:var(--space-3) var(--space-4);background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);min-width:0;overflow-wrap:anywhere}",
+  ".chooser-prerequisite+.chooser-prerequisite{margin-top:var(--space-2)}",
+  ".chooser-prerequisite:has(>a){margin:var(--space-2) 0 var(--space-4);padding:var(--space-2) var(--space-4)}",
+  // The one form surface: a panel that holds the alert, the groups and the
+  // principal action, so a create, edit or corrected form reads as one card.
+  "form[data-form]{max-width:32rem;min-width:0;background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-4)}",
+  "form[data-form]>[role=alert]{background:var(--danger-bg);border:1px solid var(--danger-line);border-left-width:var(--space-1);border-radius:var(--radius-control);color:var(--danger-text);padding:var(--space-2) var(--space-3);margin:var(--space-0) 0 var(--space-4);min-width:0;overflow-wrap:anywhere}",
+  "form[data-form]>[role=alert] p,form[data-form]>[role=alert] li{max-width:none;margin:var(--space-1) var(--space-0);overflow-wrap:anywhere}",
+  "form[data-form]>[role=alert] ul{margin:var(--space-0);padding-left:var(--space-6)}",
+  // A group is the mockup's banded section: the legend sits on the inset surface
+  // with one line above and below it, and the controls follow inside the panel.
+  "form[data-form]>fieldset{margin:var(--space-0) 0 var(--space-6);padding:var(--space-0);border:var(--space-0) solid var(--divider);min-inline-size:0;max-inline-size:100%}",
+  "form[data-form]>fieldset>legend{font-size:var(--size-md);font-weight:var(--weight-semibold);color:var(--text);border-bottom:1px solid var(--divider);padding:var(--space-0) var(--space-0) var(--space-2);margin:var(--space-0) 0 var(--space-2);max-inline-size:100%;overflow-wrap:anywhere}",
+  "form[data-form]>fieldset>legend+*{margin-top:var(--space-0)}",
+  "form[data-form] .group-guidance{margin:var(--space-2) var(--space-0) var(--space-1);font-size:var(--size-sm);color:var(--muted);max-width:none;overflow-wrap:anywhere}",
+  "form[data-form] label{display:block;margin-top:var(--space-3);font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted);overflow-wrap:anywhere}",
+  "form[data-form] input,form[data-form] textarea,form[data-form] select{width:100%;max-width:100%;padding:var(--space-2) var(--space-3);font-family:var(--font-sans);font-size:var(--size-base);line-height:var(--line-height);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);color:var(--text)}",
+  "form[data-form] textarea{min-height:5rem}",
+  "form[data-form] input[aria-invalid=true],form[data-form] textarea[aria-invalid=true],form[data-form] select[aria-invalid=true]{border-color:var(--danger-line)}",
+  "form[data-form] [data-field-errors] p{margin:var(--space-1) var(--space-0) var(--space-0);font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--danger-text);max-width:none;overflow-wrap:anywhere}",
+  "form[data-form] button[type=submit]{margin-top:var(--space-4);padding:var(--space-2) var(--space-4);font-family:var(--font-sans);font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height);border-radius:var(--radius-control);max-width:100%;overflow-wrap:anywhere;cursor:pointer;min-height:44px;min-width:44px}",
+  "form[data-form] button[type=submit]:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)){border:1px solid var(--control-border);background:var(--surface);color:var(--text)}",
+  "form[data-form] button[type=submit]:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)):hover{background:var(--surface-muted)}",
+  ".chooser-panel>.panelhead>h2{overflow-wrap:anywhere}",
+
   // The client page's own composition: a patterned hero with its initials, a
   // two-card upper grid and a lower grid whose left stack leads with Current
   // tasks and whose right stack holds Meetings above Decisions. Every grid

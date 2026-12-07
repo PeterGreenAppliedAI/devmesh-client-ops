@@ -27,6 +27,20 @@ export interface ChooserLink {
   readonly href: string;
 }
 
+/**
+ * One offered choice with the list it sits in: the list item that holds the
+ * link a person clicks, and the list around that item. A chooser that offers
+ * its engagements as list rows reports both; a chooser that offers an anchor
+ * loose in a paragraph reports neither, so a test can tell the two apart.
+ */
+export interface ChooserRow {
+  readonly choice: ChooserLink;
+  /** The nearest list item around the link, or undefined when it sits outside one. */
+  readonly item: PageElement | undefined;
+  /** The nearest list around that item, or undefined when the item sits outside one. */
+  readonly list: PageElement | undefined;
+}
+
 /** One prerequisite paragraph: its sentence and the next-step link it offers. */
 export interface ChooserPrerequisite {
   readonly sentence: string;
@@ -54,6 +68,27 @@ export class Chooser {
   get choices(): readonly ChooserLink[] {
     return this.page.withAttr("data-chooser-choice").flatMap((row) =>
       this.page.links(row).map((anchor) => ({ label: visibleText(anchor), href: anchor.href ?? "" })),
+    );
+  }
+
+  /**
+   * Every offered choice with the list item and the list that hold it, in
+   * document order, read from the marked row around each link and the
+   * parentage the parsed document already carries.
+   */
+  get choiceRows(): readonly ChooserRow[] {
+    return this.page.withAttr("data-chooser-choice").flatMap((row) =>
+      this.page.links(row).map((anchor) => {
+        const item = [...anchor.ancestors].reverse().find((element) => element.tag === "li");
+        const list = item === undefined
+          ? undefined
+          : [...item.ancestors].reverse().find((element) => element.tag === "ul" || element.tag === "ol");
+        return {
+          choice: { label: visibleText(anchor), href: anchor.href ?? "" },
+          item,
+          list,
+        };
+      }),
     );
   }
 
