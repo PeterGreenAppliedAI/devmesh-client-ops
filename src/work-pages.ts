@@ -397,36 +397,45 @@ export function recordPage(options: RecordPageOptions): Page {
   const facts = options.facts
     .map((fact) => `<dt>${escapeHtml(fact.label)}</dt><dd>${fact.value}</dd>`)
     .join("");
+  // The summary is one marked surface: the labelled facts list carries its own
+  // marker and the record's one Edit action sits beside it in the summary, so a
+  // reader states the facts and the edit destination from that surface alone.
   const summary = [
-    '<div class="summary">',
-    `<dl>${facts}</dl>`,
+    '<div class="summary" data-record="summary">',
+    `<dl data-record="facts">${facts}</dl>`,
     secondaryLink(options.editHref, options.editLabel, true),
     "</div>",
   ].join("\n");
   const quiet = options.sections
     .filter((section) => section.title === "" && section.body.trim() !== "")
-    .map((section) => `<p class="record-empty">${escapeHtml(section.body)}</p>`)
+    .map((section) => `<p class="record-empty" data-record="empty">${escapeHtml(section.body)}</p>`)
     .join("\n");
   // The populated panels stay one array of their own, so the count that picks
   // `detail-single` and the markup that is joined are the same length. Each
   // panel is rendered by the one shared section renderer, so every page family
   // that composes panels — a record page or a composed client page — shows the
   // same `.section` markup with the same escaped heading.
-  const panels = options.sections
-    .filter((section) => section.title !== "" && section.body.trim() !== "")
-    .map((section) => sectionPanel(section));
+  const sections = options.sections.filter(
+    (section) => section.title !== "" && section.body.trim() !== "",
+  );
   // A page whose last panel is its record management puts that panel on its own
-  // full-width row below the sections above it.
-  const spanning =
-    options.spanLast === true && panels.length > 1
-      ? panels.pop()!.replace('<section class="section">', '<section class="section grid-span-last">')
-      : "";
+  // full-width row below the sections above it: the spanning class is chosen
+  // here, where the panel is rendered, and every panel is marked with its place
+  // so a reader picks a section by its marker rather than by its heading text.
+  const spanningIndex =
+    options.spanLast === true && sections.length > 1 ? sections.length - 1 : -1;
+  const panels = sections.map((section, index) =>
+    sectionPanel(section, {
+      marker: `data-record-panel="${escapeHtml(section.title)}"`,
+      ...(index === spanningIndex ? { className: "grid-span-last" } : {}),
+    }),
+  );
   const grid =
-    panels.length === 0 && spanning === ""
+    panels.length === 0
       ? ""
-      : `<div class="detail-grid${panels.length === 1 && spanning === "" ? " detail-single" : ""}${
+      : `<div class="detail-grid${panels.length === 1 && spanningIndex < 0 ? " detail-single" : ""}${
           options.gridClass === undefined ? "" : escapeHtml(options.gridClass)
-        }">${[...panels, spanning].filter((panel) => panel !== "").join("\n")}</div>`;
+        }">${panels.join("\n")}</div>`;
   const details = [quiet, grid].filter((part) => part !== "").join("\n");
   return renderPage(options.title, [summary, details].join("\n"), options.layout);
 }
@@ -677,7 +686,10 @@ export function workList(
       // The row's content is one shrinkable track and its Edit action the
       // auto-width track beside it, so a long value wraps inside the content
       // before it can force the action onto a line of its own.
-      const content = `<span class="row-content" data-row-content${options.editName === true ? ` data-record-id="${escapeHtml(entry.id)}"` : ""}>${pieces.filter((piece) => piece !== "").join(" ")}</span>`;
+      // The row's content names the record it shows, whatever label its Edit
+      // control carries: the stored id and the accessible edit name are two
+      // separate decisions, so a reader ties a row to its record from the id.
+      const content = `<span class="row-content" data-row-content data-record-id="${escapeHtml(entry.id)}">${pieces.filter((piece) => piece !== "").join(" ")}</span>`;
       const edit = rowEdit(`${href}/edit`, options.editName === true ? entry.title : undefined);
       // The client page's row presentation selects a row by its stored id, so a
       // test reads that row's own title, fields and Edit control without

@@ -2507,7 +2507,7 @@ describe("work pages: lists and rollups", () => {
       assert.ok(!siblingPage.body.includes("Eng A item"));
       assert.match(siblingPage.body, /<li>0 open tasks<\/li>/);
       assert.match(siblingPage.body, /<li>0 done tasks<\/li>/);
-      assert.match(siblingPage.body, /<ul><li>0 open tasks<\/li><li>0 tasks in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li><\/ul>/);
+      assert.match(siblingPage.body, /<ul[^>]*><li>0 open tasks<\/li><li>0 tasks in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li><\/ul>/);
       assert.match(siblingPage.body, /0 open work items/);
 
       // An engagement without projects shows its engagement-only rollup: the
@@ -2516,7 +2516,7 @@ describe("work pages: lists and rollups", () => {
       assert.equal(barePage.status, 200);
       assert.ok(containsEscaped(barePage.body, "Bare task"));
       assert.ok(containsEscaped(barePage.body, "Bare item"));
-      assert.match(barePage.body, /<h2>Task counts<\/h2><ul><li>0 open tasks<\/li><li>1 task in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li><\/ul>/);
+      assert.match(barePage.body, /<h2>Task counts<\/h2><ul[^>]*><li>0 open tasks<\/li><li>1 task in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li><\/ul>/);
       assert.match(barePage.body, /1 open work item/);
       // The sibling's work stays off the bare engagement's page too.
       assert.ok(!barePage.body.includes("Eng A task"));

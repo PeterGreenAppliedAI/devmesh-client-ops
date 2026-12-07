@@ -309,8 +309,11 @@ export function meetingList(
       // The row's content is one shrinkable track and its Edit action the
       // auto-width track beside it, so a long title wraps inside its own row
       // instead of forcing the action onto a line of its own.
+      // The row's content names the record it shows, whatever label its Edit
+      // control carries: the stored id and the accessible edit name are two
+      // separate decisions, so a reader ties a row to its record from the id.
       const content = [
-        `<span class="row-content" data-row-content${options.editName === true ? ` data-record-id="${escapeHtml(meeting.id)}"` : ""}>`,
+        `<span class="row-content" data-row-content data-record-id="${escapeHtml(meeting.id)}">`,
         `<time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time>`,
         titleLink(href, meeting.title),
         "</span>",

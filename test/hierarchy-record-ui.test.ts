@@ -22,6 +22,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { statusBadge } from "../src/ui-values.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { ClientPage } from "./client-page.ts";
+import { readRecord } from "./record-page.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -158,7 +159,7 @@ function sectionIn(fragment: string, title: string): string {
  * that happens to run to the next `</div>`.
  */
 function summaryOf(fragment: string): string {
-  const start = fragment.indexOf('<div class="summary">');
+  const start = fragment.indexOf('<div class="summary"');
   assert.ok(start >= 0, "the page renders a summary");
   const end = fragment.indexOf("</div>", start);
   assert.ok(end > start, "the summary element is closed");
@@ -446,8 +447,8 @@ describe("hierarchy: summaries and direct sections", () => {
         [engagement, "Edit engagement"],
         [project, "Edit project"],
       ] as const) {
-        assert.match(mainBody(page.body).trimStart(), /^<h1>[\s\S]*?<\/h1>\s*<div class="summary">/);
-        assert.ok(mainBody(page.body).indexOf('<div class="summary">') < mainBody(page.body).indexOf('<section class="section">'));
+        assert.match(mainBody(page.body).trimStart(), /^<h1>[\s\S]*?<\/h1>\s*<div class="summary"/);
+        assert.ok(mainBody(page.body).indexOf('<div class="summary"') < mainBody(page.body).indexOf('<section'));
         assert.equal((page.body.match(/<h1>/g) ?? []).length, 1);
         assert.equal(anchorsOf(mainBody(page.body)).filter((a) => a.label === edit).length, 1);
       }
@@ -558,7 +559,9 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       // task once in P's own list. Each scope's task and work-item actions sit
       // together above its histories, which are drawn only when they have rows.
       const work = sectionOf(page.body, "Work");
-      const projectHeading = `<section><h2>Project ${escapeHtml(s.project.name)}</h2>`;
+      // The project's own scope is the section marked with its stored id, so a
+      // reader picks the scope rather than slicing between two headings.
+      const projectHeading = `<h2>Project ${escapeHtml(s.project.name)}</h2>`;
       const engagementScope = work.slice(0, work.indexOf(projectHeading));
       const projectScope = work.slice(work.indexOf(projectHeading));
       const unassigned = sectionOf(page.body, "Tasks without a project");
@@ -1367,6 +1370,126 @@ describe("hierarchy: an archived client read through its own panels", () => {
       }
       assert.deepEqual(page.section("engagements")?.guidance, ["No engagements yet."]);
       assert.equal(page.guidance.filter((text) => text.startsWith("Use the Restore control")).length, 1);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("record reader: engagement and project details", () => {
+  it("reads an engagement's facts, scoped tallies and child rows from the panels that own them", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const item = await server.store.createItem({
+        clientId: s.client.id,
+        engagementId: s.e1.id,
+        kind: "blocker",
+        title: "Blocked on access",
+        state: "open",
+      });
+      const page = await send(server.origin, `/engagements/${s.e1.id}`);
+      assert.equal(page.status, 200);
+      const record = readRecord(page.body);
+      assert.equal(record.title(), "Discovery");
+      assert.deepEqual(record.edit(), { label: "Edit engagement", href: `/engagements/${s.e1.id}/edit` });
+      assert.equal(record.fact("Status").text, "Active");
+      assert.equal(record.fact("Projects").text, "1 visible project", "a singular tally reads once");
+      assert.deepEqual(
+        record.ancestry().map((entry) => entry.label),
+        ["Acme", "Discovery"],
+        "the engagement links its own client and itself as the current place",
+      );
+      // The project list is its own panel, read by its own rows.
+      const projects = record.section("Projects");
+      assert.deepEqual(
+        projects.rows.map((row) => [row.id, row.title, row.detailHref]),
+        [[s.project.id, "Prototype", `/projects/${s.project.id}`]],
+        "the project row names its own record and destination",
+      );
+      // The scope's counts are read from the tally markers, zero included.
+      assert.deepEqual(record.section("Details").counts.slice(0, 4), [
+        "2 open tasks",
+        "0 tasks in progress",
+        "0 waiting tasks",
+        "0 done tasks",
+      ], "the engagement's tally counts both the unassigned and project work");
+      // The engagement-only work is in its own nested group; the project's task is not.
+      const work = record.section("Work");
+      const tasks = record.group(work.element, "Tasks without a project");
+      assert.deepEqual(
+        tasks.rows.map((row) => [row.title, row.detailHref, row.editHref]),
+        [["Engagement-only task", `/tasks/${s.onlyTask.id}`, `/tasks/${s.onlyTask.id}/edit`]],
+        "the unassigned list holds exactly the engagement-only task",
+      );
+      const items = record.group(work.element, "Work items without a project");
+      assert.equal(items.rows[0].title, "Blocked on access", "the item's row keeps its own title");
+      assert.equal(items.rows[0].datetime, "", "a work-item row carries no date");
+      // The project scope's own group holds only the project's work.
+      const scope = record.group(work.element, `Project ${s.project.name}`);
+      assert.deepEqual(scope.rows.map((row) => row.title), ["P task"]);
+      assert.deepEqual(scope.counts.slice(0, 4), [
+        "1 open task",
+        "0 tasks in progress",
+        "0 waiting tasks",
+        "0 done tasks",
+      ], "the project's own tally counts only its own work");
+      assert.match(scope.text, /0 open work items/, "and its own open work-item phrase");
+      // Record management is the last panel and offers the archive control.
+      assert.equal(record.sectionTitles().at(-1), "Record management");
+      assert.equal(record.management().archive?.action, `/engagements/${s.e1.id}/archive`);
+      assert.equal(record.management().noticePresent, false);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads a project's work, meetings and inherited archive guidance, excluding its sibling", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const sibling = await server.store.createProject({ engagementId: s.e2.id, name: "Prototype" });
+      await server.store.createTask({
+        clientId: s.client.id,
+        engagementId: s.e2.id,
+        projectId: sibling.id,
+        title: "Other project task",
+        status: "open",
+      });
+      const page = await send(server.origin, `/projects/${s.project.id}`);
+      assert.equal(page.status, 200);
+      const record = readRecord(page.body);
+      assert.equal(record.title(), "Prototype");
+      assert.deepEqual(record.edit(), { label: "Edit project", href: `/projects/${s.project.id}/edit` });
+      assert.equal(record.fact("Status").text, "Planned");
+      // Only this project's own work appears, and its sibling's does not.
+      assert.deepEqual(
+        record.rows().map((row) => row.title),
+        ["P task"],
+        "the sibling project's task never appears",
+      );
+      assert.deepEqual(record.section("Details").counts.slice(0, 4), [
+        "1 open task",
+        "0 tasks in progress",
+        "0 waiting tasks",
+        "0 done tasks",
+      ], "the project's own tally counts only its own work");
+      // The inherited archive names its engagement ancestor and offers no form.
+      await server.store.setArchived("engagement", s.e1.id, true);
+      const archived = readRecord((await send(server.origin, `/projects/${s.project.id}`)).body);
+      const management = archived.management();
+      assert.equal(management.noticePresent, true, "the project shows the inherited notice");
+      assert.deepEqual(management.ancestors, [{ label: "Discovery", href: `/engagements/${s.e1.id}` }]);
+      assert.equal(management.restore, undefined, "an inherited archive offers no restore");
+      // The project is hidden through its engagement, not by its own flag, so
+      // it keeps its own archive control and never borrows a restore.
+      assert.equal(management.archive?.action, `/projects/${s.project.id}/archive`);
+      assert.equal(management.disclosure?.summary, "Archive…");
+      assert.deepEqual(
+        record.ancestry().map((entry) => entry.label),
+        ["Acme", "Discovery", "Prototype"],
+        "the project links its own ancestry",
+      );
     } finally {
       await server.close();
     }

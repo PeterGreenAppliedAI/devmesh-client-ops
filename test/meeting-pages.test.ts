@@ -16,6 +16,7 @@ import {
 } from "../src/meeting-pages.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
+import { readRecord } from "./record-page.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1461,6 +1462,63 @@ describe("meeting pages: client overview", () => {
       assert.ok(!emptyPage.body.includes("/engagements//"));
       assert.match(emptyPage.body, /No meetings recorded yet\./);
       assert.ok(!emptyPage.body.includes("/engagements//"));
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("record reader: a project's meeting history", () => {
+  it("D2: returns Review then Kickoff from project-1's Meetings, each with its own detail and edit destinations", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Northwind" });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Retainer",
+        status: "active",
+      });
+      const project = await server.store.createProject({
+        engagementId: engagement.id,
+        name: "Rollout",
+        status: "active",
+      });
+      assert.equal(project.id, "project-1", "the first project is project-1");
+      // Kickoff is created first and dated earlier, so the history's order is
+      // the date's order rather than creation order.
+      const kickoff = await server.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        projectId: "project-1",
+        title: "Kickoff",
+        date: "2026-12-03",
+      });
+      const review = await server.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        projectId: "project-1",
+        title: "Review",
+        date: "2026-12-04",
+      });
+      const page = await send(server.origin, { path: "/projects/project-1" });
+      assert.equal(page.status, 200);
+      const record = readRecord(page.body);
+      assert.equal(record.title(), "Rollout");
+      const meetings = record.section("Meetings");
+      assert.deepEqual(
+        meetings.rows.map((row) => [row.title, row.detailHref, row.editHref]),
+        [
+          ["Review", `/meetings/${review.id}`, `/meetings/${review.id}/edit`],
+          ["Kickoff", `/meetings/${kickoff.id}`, `/meetings/${kickoff.id}/edit`],
+        ],
+        "the history is newest first and every row keeps its own destinations",
+      );
+      assert.deepEqual(
+        meetings.rows.map((row) => row.datetime),
+        ["2026-12-04", "2026-12-03"],
+        "each row's displayed date carries its own machine value",
+      );
+      assert.deepEqual(record.rowTuples(meetings.element), record.rowTuples(record.section("Meetings").element));
     } finally {
       await server.close();
     }

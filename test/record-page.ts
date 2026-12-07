@@ -1,0 +1,440 @@
+/**
+ * Reading one record detail page — an engagement, a project, a task, a work
+ * item or a meeting — the way a person does: the served heading, the linked
+ * ancestry, the labelled facts and their one Edit action, then the ordered
+ * detail sections with their tallies, child and history rows, sources and
+ * actions, and finally the Record management panel with its archive notice,
+ * ancestor link, disclosure and forms.
+ *
+ * Every lookup goes through the page's own markers, which the renderers carry
+ * where they compose each part: `data-record="summary"` around the summary,
+ * `data-record="facts"` on its definition list, `data-record="edit"` on its one
+ * Edit action, `data-record-panel="<heading>"` on every populated panel,
+ * `data-record-id` on a row's content (or on a compact row itself) and
+ * `data-tally` on a scope's number-first counts. Nothing here reads a class
+ * name, an inline style or an exact markup string.
+ *
+ * One `Page` is built per document, so every lookup reads the same tree, and a
+ * lookup that needs a scope fails rather than searching the whole document when
+ * that scope is missing.
+ */
+import assert from "node:assert/strict";
+import {
+  Page,
+  attrOf,
+  readDisclosure,
+  visibleText,
+  type Disclosure,
+  type PageElement,
+} from "./page-reader.ts";
+import { readShell, type LocationEntry, type ShellPage } from "./shell-page.ts";
+
+/** One labelled summary fact: its label, its text and the date it may carry. */
+export interface RecordFact {
+  readonly label: string;
+  /** The fact's visible text, tags stripped. */
+  readonly text: string;
+  /** The fact's own markup, for an escaping check on the raw HTML. */
+  readonly value: string;
+  /** The `datetime` of the fact's `time` element, or "" when it has none. */
+  readonly datetime: string;
+}
+
+/** One anchor as the page shows it: its visible label and its destination. */
+export interface RecordAction {
+  readonly label: string;
+  readonly href: string;
+}
+
+/** One row of a list: the record it draws, its title and its two destinations. */
+export interface RecordRow {
+  /** The row's stored record id, read from the marker that draws it. */
+  readonly id: string;
+  /** The row's detail link label. */
+  readonly title: string;
+  /** The row's own detail destination. */
+  readonly detailHref: string;
+  /** The row's own Edit destination. */
+  readonly editHref: string;
+  /** Every word the row shows, in document order. */
+  readonly text: string;
+  /** The row's `time` element's `datetime`, or "" when the row has no date. */
+  readonly datetime: string;
+}
+
+/** One form as the page serves it: its destination, method and submit label. */
+export interface RecordForm {
+  readonly action: string;
+  readonly method: string;
+  /** The form's own submit control's visible label. */
+  readonly submitLabel: string;
+}
+
+/** One detail panel: its heading, its words, its rows, tallies and actions. */
+export interface RecordSection {
+  readonly title: string;
+  readonly element: PageElement;
+  /** Every word inside the panel, heading included. */
+  readonly text: string;
+  /** The record rows the panel shows, in document order. */
+  readonly rows: readonly RecordRow[];
+  /** The panel's anchors, in document order. */
+  readonly actions: readonly RecordAction[];
+  /** The panel's number-first tally phrases, in document order. */
+  readonly counts: readonly string[];
+  /** The panel's quiet sentences, in document order. */
+  readonly empty: readonly string[];
+  /** The panel's forms, in document order. */
+  readonly forms: readonly RecordForm[];
+}
+
+/**
+ * The Record management panel: the archive notice with the responsible
+ * ancestor, the closed disclosure of an active record's archive control, and
+ * the forms that perform restoration or archiving. Direct restoration is the
+ * one fieldless POST to the record's own `/unarchive` endpoint whose submit
+ * control reads `Restore`; inherited archive guidance names an ancestor link
+ * and carries no form at all.
+ */
+export interface RecordManagement {
+  readonly title: string;
+  readonly element: PageElement;
+  /** The notice's text, or "" when the record is not archived. */
+  readonly notice: string;
+  /** True when the notice is present as a live `status` region. */
+  readonly noticePresent: boolean;
+  /** The archived ancestor the notice links, when the archive is inherited. */
+  readonly ancestors: readonly RecordAction[];
+  /** The archive control's native disclosure, when the record is active. */
+  readonly disclosure: Disclosure | undefined;
+  /** Every form in the panel, in document order. */
+  readonly forms: readonly RecordForm[];
+  /** The direct restoration form, when the record is archived by its own flag. */
+  readonly restore: RecordForm | undefined;
+  /** The archive form, when the record is active. */
+  readonly archive: RecordForm | undefined;
+  /** The panel's quiet sentences, such as the restore prerequisite. */
+  readonly empty: readonly string[];
+}
+
+/** The first element inside the scope carrying that attribute. */
+function marked(page: Page, scope: PageElement, name: string): PageElement | undefined {
+  return page.within(scope, name)[0];
+}
+
+/** The enclosing list item of a row holder, or the holder itself. */
+function rowLiOf(holder: PageElement): PageElement {
+  if (holder.tag === "li") return holder;
+  const ancestors = [...holder.ancestors].reverse();
+  return ancestors.find((ancestor) => ancestor.tag === "li") ?? holder;
+}
+
+/** Read one row from the marker that draws it. */
+function readRow(page: Page, holder: PageElement): RecordRow {
+  const li = rowLiOf(holder);
+  // A row's content is its own shrinkable track; a compact hierarchy row is a
+  // single list item that carries the marker itself.
+  const content = marked(page, li, "data-row-content") ?? li;
+  const links = page.links(content);
+  assert.ok(links.length >= 1, "a row links to the record it draws");
+  const title = links[0];
+  // The Edit action lives beside the row's content in the same list item, so it
+  // is the first anchor of the item that the content does not hold.
+  const edit = page.links(li).find((anchor) => !page.inside(anchor, "data-row-content"));
+  const time = page.descendants(content).find((element) => element.tag === "time");
+  return {
+    id: attrOf(holder, "data-record-id"),
+    title: visibleText(title),
+    detailHref: title.href ?? "",
+    editHref: edit?.href ?? "",
+    text: visibleText(content),
+    datetime: attrOf(time, "datetime"),
+  };
+}
+
+/** Every record row inside the scope, in document order. */
+function readRows(page: Page, scope: PageElement | undefined): RecordRow[] {
+  if (scope === undefined) return [];
+  return page
+    .within(scope, "data-record-id")
+    .filter((holder) => holder.tag === "li" || holder.tag === "span" || holder.tag === "div")
+    .map((holder) => readRow(page, holder));
+}
+
+/** Every tally phrase inside the scope, in document order. */
+function readCounts(page: Page, scope: PageElement | undefined): string[] {
+  if (scope === undefined) return [];
+  const phrases: string[] = [];
+  for (const tally of page.within(scope, "data-tally")) {
+    const items = page.descendants(tally).filter((element) => element.tag === "li");
+    if (items.length === 0) {
+      phrases.push(visibleText(tally));
+      continue;
+    }
+    for (const item of items) phrases.push(visibleText(item));
+  }
+  return phrases;
+}
+
+/** Every form inside the scope, read from its own control and submit label. */
+function readForms(page: Page, scope: PageElement | undefined): RecordForm[] {
+  if (scope === undefined) return [];
+  return page
+    .descendants(scope)
+    .filter((element) => element.tag === "form")
+    .map((form) => {
+      const submit = page
+        .descendants(form)
+        .find((element) => element.tag === "button" || element.tag === "input");
+      return {
+        action: attrOf(form, "action"),
+        method: attrOf(form, "method").toLowerCase(),
+        submitLabel: visibleText(submit),
+      };
+    });
+}
+
+/** One rendered record detail page, read through its own markers. */
+export class RecordPage {
+  readonly shell: ShellPage;
+  readonly page: Page;
+
+  constructor(html: string) {
+    this.shell = readShell(html);
+    this.page = this.shell.page;
+  }
+
+  /** The page's one `h1`: the record's served title. */
+  title(): string {
+    return visibleText(this.shell.soleHeading().heading);
+  }
+
+  /** The main landmark the record page renders into. */
+  main(): PageElement {
+    return this.shell.main();
+  }
+
+  /** The Location landmark's real entries, linked ancestors included. */
+  location(): readonly LocationEntry[] {
+    return this.shell.location();
+  }
+
+  /** The Location landmark's linked ancestors, in order. */
+  ancestry(): readonly RecordAction[] {
+    return this.shell.ancestry();
+  }
+
+  /** The marked summary surface; a page without one fails here. */
+  summary(): PageElement {
+    const scopes = this.page.having("data-record", "summary");
+    assert.equal(scopes.length, 1, "the record page carries one marked summary");
+    return scopes[0];
+  }
+
+  /** The marked facts list of the summary; a page without one fails here. */
+  factsScope(): PageElement {
+    const list = marked(this.page, this.summary(), "data-record");
+    assert.ok(list !== undefined, "the summary carries its marked facts list");
+    return list;
+  }
+
+  /**
+   * Every visible `dt` paired with the `dd` beside it inside the marked facts
+   * list, in document order; each fact's own `time` element supplies the
+   * machine date it displays.
+   */
+  facts(): RecordFact[] {
+    const list = this.factsScope();
+    const children = [...list.children];
+    const facts: RecordFact[] = [];
+    for (let index = 0; index < children.length; index += 1) {
+      const term = children[index];
+      if (term.tag !== "dt") continue;
+      const value = children[index + 1];
+      assert.ok(
+        value !== undefined && value.tag === "dd",
+        `the ${visibleText(term)} fact has the value beside it`,
+      );
+      const time = this.page.descendants(value).find((element) => element.tag === "time");
+      facts.push({
+        label: visibleText(term),
+        text: visibleText(value),
+        value: value.outer,
+        datetime: attrOf(time, "datetime"),
+      });
+    }
+    return facts;
+  }
+
+  /** One labelled fact from the summary; a missing label fails here. */
+  fact(label: string): RecordFact {
+    const facts = this.facts().filter((fact) => fact.label === label);
+    assert.equal(facts.length, 1, `the summary carries one ${label} fact`);
+    return facts[0];
+  }
+
+  /** True when the summary carries that labelled fact. */
+  hasFact(label: string): boolean {
+    return this.facts().some((fact) => fact.label === label);
+  }
+
+  /**
+   * The summary's one Edit action: the existing anchor beside the facts list in
+   * the summary surface, as the page already renders it. A link inside the
+   * facts list (a board destination) is a fact, not the record's action.
+   */
+  edit(): RecordAction {
+    const summary = this.summary();
+    const anchors = summary.children.filter((child) => child.tag === "a");
+    assert.equal(anchors.length, 1, "the summary carries one Edit anchor beside its facts");
+    return { label: visibleText(anchors[0]), href: anchors[0].href ?? "" };
+  }
+
+  /** Every populated panel, in document order, each read from its own marker. */
+  sections(): RecordSection[] {
+    return this.page
+      .withAttr("data-record-panel")
+      .filter((element) => element.tag === "section")
+      .map((element) => ({
+        title: visibleText(this.page.descendants(element).find((child) => child.tag === "h2")),
+        element,
+        text: visibleText(element),
+        rows: readRows(this.page, element),
+        actions: this.page.links(element).map((anchor) => ({
+          label: visibleText(anchor),
+          href: anchor.href ?? "",
+        })),
+        counts: readCounts(this.page, element),
+        empty: this.page
+          .within(element, "data-record")
+          .filter((child) => attrOf(child, "data-record") === "empty")
+          .map((child) => visibleText(child)),
+        forms: readForms(this.page, element),
+      }));
+  }
+
+  /** The populated panels' headings, in document order. */
+  sectionTitles(): string[] {
+    return this.sections().map((section) => section.title);
+  }
+
+  /**
+   * The nested groups of one panel: each inner `section` and its own heading,
+   * its rows, counts, actions and quiet sentences. A panel that scopes its work
+   * by project or by family keeps those scopes as nested groups, so a reader
+   * names the scope it means instead of slicing the panel between two headings.
+   */
+  groups(scope: PageElement): RecordSection[] {
+    return this.page
+      .descendants(scope)
+      .filter((element) => element.tag === "section")
+      .map((element) => ({
+        title: visibleText(this.page.descendants(element).find((child) => child.tag === "h2")),
+        element,
+        text: visibleText(element),
+        rows: readRows(this.page, element),
+        actions: this.page.links(element).map((anchor) => ({
+          label: visibleText(anchor),
+          href: anchor.href ?? "",
+        })),
+        counts: readCounts(this.page, element),
+        empty: this.page
+          .within(element, "data-record")
+          .filter((child) => attrOf(child, "data-record") === "empty")
+          .map((child) => visibleText(child)),
+        forms: readForms(this.page, element),
+      }));
+  }
+
+  /** One nested group of a panel by its heading; a missing heading fails here. */
+  group(scope: PageElement, title: string): RecordSection {
+    const found = this.groups(scope).filter((group) => group.title === title);
+    assert.equal(found.length, 1, `the panel renders one ${title} group`);
+    return found[0];
+  }
+
+  /** One populated panel by its heading; a missing heading fails here. */
+  section(title: string): RecordSection {
+    const found = this.sections().filter((section) => section.title === title);
+    assert.equal(found.length, 1, `the record page renders one ${title} section`);
+    return found[0];
+  }
+
+  /** True when the page renders a panel with that heading. */
+  hasSection(title: string): boolean {
+    return this.sections().some((section) => section.title === title);
+  }
+
+  /** The quiet sentences the page shows before its panels, in document order. */
+  empties(): string[] {
+    return this.page.having("data-record", "empty").map((element) => visibleText(element));
+  }
+
+  /** Every record row of the whole page, in document order. */
+  rows(): RecordRow[] {
+    return readRows(this.page, this.main());
+  }
+
+  /** One row by its stored id; a missing row fails here. */
+  row(id: string): RecordRow {
+    const found = this.rows().filter((row) => row.id === id);
+    assert.equal(found.length, 1, `the page draws one row for ${id}`);
+    return found[0];
+  }
+
+  /** Every tally phrase the page shows, in document order. */
+  counts(): string[] {
+    return readCounts(this.page, this.main());
+  }
+
+  /** The ordered tuples of title, detail href and edit href a scope's rows carry. */
+  rowTuples(scope?: PageElement): [string, string, string][] {
+    return readRows(this.page, scope ?? this.main()).map((row) => [
+      row.title,
+      row.detailHref,
+      row.editHref,
+    ]);
+  }
+
+  /**
+   * The Record management panel, read from the notice's own `status` role, the
+   * ancestor link inside it, the native disclosure and the real forms, so a
+   * direct restoration (a form posting to the record's `/unarchive`) is told
+   * apart from inherited archive guidance (an ancestor link and no form).
+   */
+  management(): RecordManagement {
+    const section = this.section("Record management");
+    const notice = this.page
+      .within(section.element, "role")
+      .find((element) => attrOf(element, "role") === "status" && element.tag === "div");
+    const ancestors =
+      notice === undefined
+        ? []
+        : this.page.links(notice).map((anchor) => ({
+            label: visibleText(anchor),
+            href: anchor.href ?? "",
+          }));
+    const disclosureElement = this.page
+      .descendants(section.element)
+      .find((element) => element.tag === "details");
+    const disclosure = readDisclosure(this.page, disclosureElement);
+    const forms = readForms(this.page, section.element);
+    return {
+      title: section.title,
+      element: section.element,
+      notice: notice === undefined ? "" : visibleText(notice),
+      noticePresent: notice !== undefined,
+      ancestors,
+      disclosure,
+      forms,
+      restore: forms.find((form) => form.submitLabel === "Restore"),
+      archive: forms.find((form) => form.submitLabel === "Confirm archive"),
+      empty: section.empty,
+    };
+  }
+}
+
+/** Read one rendered record detail page. */
+export function readRecord(html: string): RecordPage {
+  return new RecordPage(html);
+}

@@ -343,7 +343,7 @@ function statusTally(rows: readonly { readonly label: string; readonly count: nu
     waiting: ["waiting task", "waiting tasks"],
     done: ["done task", "done tasks"],
   };
-  return `<ul>${rows
+  return `<ul data-tally="tasks">${rows
     .map((row) => {
       const [singular, plural] = words[row.label] ?? [row.label, row.label];
       return `<li>${escapeHtml(tallyPhrase(row.count, singular, plural))}</li>`;
@@ -353,7 +353,7 @@ function statusTally(rows: readonly { readonly label: string; readonly count: nu
 
 /** The open work-item tally of one scope, number-first. */
 function openItemPhrase(count: number): string {
-  return `<p>${escapeHtml(tallyPhrase(count, "open work item", "open work items"))}</p>`;
+  return `<p data-tally="open-items">${escapeHtml(tallyPhrase(count, "open work item", "open work items"))}</p>`;
 }
 
 /**
@@ -391,13 +391,26 @@ function restorePrerequisite(): string {
 }
 
 /** One nested section of a page section: a heading and its body, as its own `<section>`. */
-function nested(title: string, body: string): string {
-  return `<section><h2>${escapeHtml(title)}</h2>${body}</section>`;
+function nested(title: string, body: string, marker = ""): string {
+  const extra = marker === "" ? "" : ` ${marker}`;
+  return `<section${extra}><h2>${escapeHtml(title)}</h2>${body}</section>`;
 }
 
-/** One compact hierarchy row: a linked record and its status badge. */
-function statusRow(href: string, name: string, status: string): string {
-  return `<li class="row">${uiLink(href, name)} ${statusBadge(status)}</li>`;
+/**
+ * One compact hierarchy row: a linked record's own name and its status badge.
+ * The row is marked with the record's stored id where it is rendered, so two
+ * records that share a name stay distinguishable and a reader ties every row
+ * to the record it draws.
+ */
+function statusRow(
+  id: string,
+  href: string,
+  name: string,
+  status: string,
+  marker = "",
+): string {
+  const extra = marker === "" ? "" : ` ${marker}`;
+  return `<li class="row" data-row data-record-id="${escapeHtml(id)}"${extra}>${uiLink(href, name)} ${statusBadge(status)}</li>`;
 }
 
 /** A compact linked list, or the scope's own sentence when it has none. */
@@ -588,7 +601,13 @@ function clientEngagementRow(
 ): string {
   const href = `/engagements/${encodeURIComponent(engagement.id)}`;
   const projectRows = projects.map((project) =>
-    statusRow(`/projects/${encodeURIComponent(project.id)}`, project.name, project.status),
+    statusRow(
+      project.id,
+      `/projects/${encodeURIComponent(project.id)}`,
+      project.name,
+      project.status,
+      'data-project-row=""',
+    ),
   );
   // Every part below is rendered unconditionally: the linked engagement, its
   // projects (or its own missing-project sentence), the labelled tally and the
@@ -813,7 +832,13 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   };
 
   const projectRows = projects.map((project) =>
-    statusRow(`/projects/${encodeURIComponent(project.id)}`, project.name, project.status),
+    statusRow(
+      project.id,
+      `/projects/${encodeURIComponent(project.id)}`,
+      project.name,
+      project.status,
+      'data-project-row=""',
+    ),
   );
   const projectSection: PageSection = {
     title: "Projects",
@@ -844,7 +869,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
         ].join("\n"),
       ),
     ].join("\n");
-    return nested(`Project ${project.name}`, body);
+    return nested(`Project ${project.name}`, body, `data-project-scope="${escapeHtml(project.id)}"`);
   });
 
   const workSection: PageSection = {
