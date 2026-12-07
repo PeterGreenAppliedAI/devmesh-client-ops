@@ -211,9 +211,19 @@ describe("ui-values: Due renders the shared vocabulary", () => {
       const page = readDue(due.body);
       assert.equal(page.day, TODAY, "the introduction states the injected local day");
       assert.equal(page.introduction, "Tasks needing attention as of Mon 28 Feb 2028.");
-      assert.equal(page.group("Overdue")?.range, "Before Mon 28 Feb 2028");
-      assert.equal(page.group("Due this week")?.range,
-        "Mon 28 Feb 2028 to Mon 6 Mar 2028", "the seven-day window's caption");
+      const overdue = page.group("Overdue")!;
+      assert.equal(overdue.range, "Before Mon 28 Feb 2028");
+      assert.deepEqual(overdue.days, [TODAY], "the caption stores the one day it reads");
+      const week = page.group("Due this week")!;
+      assert.equal(week.range, "Mon 28 Feb 2028 to Mon 6 Mar 2028", "the seven-day window's caption");
+      assert.deepEqual(week.days, [TODAY, "2028-03-06"],
+        "the caption stores its window's first and last days, in the order it reads them");
+      // A Due field is resolved through its own visible label, so asking for a
+      // label the row does not show finds nothing rather than a near match.
+      assert.equal(row.field("Due date"), undefined, "the Due row shows no Due date field");
+      assert.equal(row.field("Due")!.text, "Tue 29 Feb 2028", "the Due field reads the day beside its own label");
+      assert.ok(row.field("Due")!.markup.includes(`<time datetime="${LEAP_DAY}">Tue 29 Feb 2028</time>`),
+        "the Due field's value is that same labelled element");
     } finally {
       await app.close();
     }

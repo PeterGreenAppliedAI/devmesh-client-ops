@@ -233,11 +233,18 @@ function textOf(fragment: string): string {
 }
 
 /**
- * The detail destinations one table's rows link, in document order: read from
- * the collection's own rows, never by scanning the region for anchors.
+ * The detail destinations one table's rows link, in document order: every
+ * anchor inside a row whose destination names that family's detail route.
+ * A row must link exactly one such record, so a missing or extra detail link
+ * fails here rather than being hidden behind the row's first anchor.
  */
 function rowHrefs(main: string, family: "tasks" | "items" | "meetings"): string[] {
-  return readCollection(main, family).rows.map((row) => row.href);
+  const collection = readCollection(main, family);
+  return collection.rows.map((row) => {
+    const details = row.links.filter((link) => link.href.startsWith(`/${family}/`));
+    assert.equal(details.length, 1, `${family} row ${row.id} links exactly one record of its own family`);
+    return details[0].href;
+  });
 }
 
 /** The badges in a fragment: visible label and semantic tone. */
@@ -394,7 +401,13 @@ describe("workspace lists: the table, its rows and their links", () => {
       assert.equal(itemRow.title, "Chase <it>");
       assert.equal(itemRow.href, `/items/${item.id}`);
       assert.equal(itemCells[1].text, "Closed");
-      assert.ok(itemCells[2].text.startsWith("\u2014") && itemCells[3].text.startsWith("\u2014"));
+      // A work item's Owner and Due date are unavailable: each shows the em dash
+      // and names why for assistive technology.
+      for (const index of [2, 3]) {
+        assert.ok(itemCells[index].text.startsWith("\u2014"), `the ${itemCells[index].column} cell shows the dash`);
+        assert.deepEqual(itemCells[index].marks, [{ name: "Not applicable", text: "\u2014" }],
+          `the ${itemCells[index].column} cell names the dash Not applicable`);
+      }
       assert.deepEqual(itemCells[4].links, [{ label: "A & B", href: `/clients/${a.clientId}` }]);
       assert.ok(!itemMain.includes("Chase <it>"), "the item title is escaped");
       const itemDetail = await send(app.origin, { path: itemRow.href });
@@ -414,6 +427,11 @@ describe("workspace lists: the table, its rows and their links", () => {
       assert.equal(meetingCells.length, 5, "every meeting row has five cells");
       assert.deepEqual(meetingCells.map((cell) => cell.text),
         ["Kick <off>", "\u2014", "\u2014", "Tue 29 Feb 2028", "A & B"]);
+      // A meeting's Status and Owner are unavailable, named as such beside the dash.
+      for (const index of [1, 2]) {
+        assert.deepEqual(meetingCells[index].marks, [{ name: "Not applicable", text: "\u2014" }],
+          `the ${meetingCells[index].column} cell names the dash Not applicable`);
+      }
       assert.equal(meetingRow.datetime, "2028-02-29");
       assert.match(meetingMain, /<time datetime="2028-02-29">Tue 29 Feb 2028<\/time>/);
       assert.deepEqual(badgesOf(meetingRow.outer), [], "a meeting carries no attention badge");
@@ -771,9 +789,17 @@ describe("workspace lists: ordering and headers", () => {
         // creation order (each due the day of its index) and items are
         // title-ascending in creation order.
         const expected = family === "meetings" ? created.slice().reverse() : created.slice();
-        const ids = readCollection(reply.body, family).ids;
+        const list = readCollection(reply.body, family);
+        const ids = list.ids;
         assert.deepEqual(ids, expected, `${family} renders all 25 ids exactly once, in selector order`);
         assert.equal(new Set(ids).size, 25, `${family} repeats no record`);
+        // Each row's one family-detail link names its own record URL, in the
+        // row order the table draws.
+        assert.deepEqual(
+          rowHrefs(reply.body, family),
+          expected.map((id) => `/${family}/${encodeURIComponent(id)}`),
+          `${family} links each row to its own record, in the same order`,
+        );
       }
     } finally {
       await app.close();

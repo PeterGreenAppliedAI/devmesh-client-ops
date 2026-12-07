@@ -1593,9 +1593,18 @@ describe("ui-style: the Tasks phone row reflow", () => {
       assert.match(main, /<table class="tasks-table" role="table">/);
       assert.match(main, /<td role="cell" class="cell cell-title">/);
       assert.match(main, /<td role="cell" class="cell cell-status">/);
-      assert.match(main, /<td role="cell" class="cell cell-owner"><span class="phone-label"[^>]*>Owner<\/span>/);
-      assert.match(main, /<td role="cell" class="cell cell-due"><span class="phone-label"[^>]*>Due date<\/span>/);
-      assert.match(main, /<td role="cell" class="cell cell-client"><span class="phone-label"[^>]*>Client<\/span>/);
+      // The three phone labels are read from the cells that draw them, and
+      // each is hidden from assistive technology because the column header
+      // already names the field.
+      const list = readCollection(reply.body, "tasks");
+      const row = list.row(list.ids[0])!;
+      const cells = list.cellsOf(row);
+      for (const label of ["Owner", "Due date", "Client"]) {
+        const cell = cells.find((one) => one.column === label);
+        assert.ok(cell !== undefined, `the row draws its ${label} cell`);
+        assert.deepEqual(cell.labels, [{ label, hidden: true }],
+          `the ${label} phone label reads "${label}" and is aria-hidden`);
+      }
       assert.match(main, /<th scope="col" role="columnheader" class="col col-status">Status<\/th>/);
       assert.match(main, /<th scope="col" role="columnheader" class="col col-owner">Owner<\/th>/);
       // At desktop width neither header is hidden: the markup carries no hiding

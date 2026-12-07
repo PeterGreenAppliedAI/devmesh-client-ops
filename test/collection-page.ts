@@ -37,11 +37,27 @@ export interface ColumnHeader {
   readonly sort: string;
 }
 
+/** One visible label rendered inside a cell, and whether assistive technology ignores it. */
+export interface CellLabel {
+  readonly label: string;
+  readonly hidden: boolean;
+}
+
+/** One missing-value mark inside a cell: the name assistive technology reads and the visible mark. */
+export interface CellMark {
+  readonly name: string;
+  readonly text: string;
+}
+
 /** One row's cell: the header it sits under, its words and its own links. */
 export interface RowCell {
   readonly column: string;
   readonly text: string;
   readonly links: readonly CollectionLink[];
+  /** The visible labels the cell draws above its value, with their `aria-hidden` state. */
+  readonly labels: readonly CellLabel[];
+  /** The cells' accessible marks, such as the visible dash and the reason it stands for. */
+  readonly marks: readonly CellMark[];
   /** The cell's own raw markup, for the escaping and badge checks on the bytes emitted. */
   readonly markup: string;
 }
@@ -52,6 +68,22 @@ function linksIn(page: Page, scope: PageElement | undefined): readonly Collectio
     label: visibleText(anchor),
     href: anchor.href ?? "",
   }));
+}
+
+/** Every labelled element drawn inside a scope, with its `aria-hidden` state. */
+function labelsIn(page: Page, scope: PageElement | undefined): readonly CellLabel[] {
+  return page.within(scope, "data-field").map((element) => ({
+    label: visibleText(element),
+    hidden: attrOf(element, "aria-hidden") === "true",
+  }));
+}
+
+/** Every accessible mark inside a scope: the name a screen reader announces and the visible words. */
+function marksIn(page: Page, scope: PageElement | undefined): readonly CellMark[] {
+  return page
+    .descendants(scope)
+    .filter((element) => attrOf(element, "aria-label") !== "")
+    .map((element) => ({ name: attrOf(element, "aria-label"), text: visibleText(element) }));
 }
 
 /** The one marked element carrying `name` with that exact value, inside a scope. */
@@ -96,16 +128,50 @@ export class CollectionRow {
     return found.length === 1 ? found[0] : undefined;
   }
 
-  /** The row's marked field value, by the label a person reads beside it. */
+  /**
+   * The field a person reads beside that label. A Due row states each field
+   * inside its own container, whose visible label is read here before the
+   * value inside that same container is taken; a table cell marks its own
+   * value, so the value carries the label instead. A container whose label
+   * words do not match the wanted label yields nothing rather than the
+   * nearest value of the same name elsewhere.
+   */
   field(label: string): RowCell | undefined {
-    const element = marked(this.page, this.element, "data-field-value", label);
-    if (element === undefined) return undefined;
+    const containers = this.page
+      .within(this.element, "data-field-label")
+      .filter((element) => this.page.within(element, "data-field-value").length > 0);
+    const value = containers.length === 0
+      ? marked(this.page, this.element, "data-field-value", label)
+      : this.fieldContainer(containers, label) === undefined
+        ? undefined
+        : this.page.first(this.fieldContainer(containers, label), "data-field-value");
+    if (value === undefined) return undefined;
     return {
       column: label,
-      text: visibleText(element),
-      links: linksIn(this.page, element),
-      markup: element.outer,
+      text: visibleText(value),
+      links: linksIn(this.page, value),
+      labels: labelsIn(this.page, value),
+      marks: marksIn(this.page, value),
+      markup: value.outer,
     };
+  }
+
+  /**
+   * The one field container whose visible label words -- everything it shows
+   * before the value it holds -- read exactly as the wanted label.
+   */
+  private fieldContainer(
+    containers: readonly PageElement[],
+    label: string,
+  ): PageElement | undefined {
+    const matching = containers.filter((container) => {
+      const value = this.page.first(container, "data-field-value");
+      const shown = visibleText(container);
+      const words = visibleText(value);
+      const before = shown.endsWith(words) ? shown.slice(0, shown.length - words.length) : shown;
+      return before.trim() === label;
+    });
+    return matching.length === 1 ? matching[0] : undefined;
   }
 
   /** The linked record title: the row's title field's anchor, or its first anchor. */
@@ -160,6 +226,14 @@ export class DueGroup {
   /** The range caption beside the heading. */
   get range(): string {
     return visibleText(marked(this.page, this.element, "data-range", this.key));
+  }
+
+  /** The stored days the range caption states, in the order the caption reads them. */
+  get days(): readonly string[] {
+    return this.page
+      .descendants(marked(this.page, this.element, "data-range", this.key))
+      .filter((element) => element.tag === "time")
+      .map((element) => attrOf(element, "datetime"));
   }
 
   /** The group's own missing-task sentence, or "" when it shows rows. */
@@ -416,6 +490,8 @@ export class CollectionPage {
           column: columns[index]?.label ?? "",
           text: visibleText(value),
           links: linksIn(this.page, cell),
+          labels: labelsIn(this.page, cell),
+          marks: marksIn(this.page, cell),
           markup: cell.outer,
         };
       });
