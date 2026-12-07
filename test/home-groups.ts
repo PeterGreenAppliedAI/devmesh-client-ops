@@ -35,6 +35,12 @@ export const HOME_GROUP_IDS: Readonly<Record<string, string>> = Object.freeze({
   "Engagements in progress": "engagements",
 });
 
+/** The selector title a group fragment id stands for. */
+export function homeGroupTitle(id: string): string {
+  const title = Object.keys(HOME_GROUP_IDS).find((name) => HOME_GROUP_IDS[name] === id);
+  return title ?? id;
+}
+
 /** The fragment id for a selector section title. */
 export function homeGroupId(title: string): string {
   const id = HOME_GROUP_IDS[title];
@@ -166,15 +172,17 @@ function displaysContent(page: Page, element: PageElement): boolean {
   return page.links(element).some((anchor) => visibleText(anchor) !== "");
 }
 
-/** One element's own fact, read from the hook it carries. */
+/**
+ * One element's own fact, read from the hook the renderer wrote on it. The
+ * renderer marks every fact it prints with `data-field`, where the element is
+ * rendered, so a restyle that reorders classes or attributes cannot change
+ * which fact a test reads. Nothing here infers a fact from a class name or a
+ * page position.
+ */
 function fieldOf(element: PageElement): HomeField {
   const time = element.children.find((child) => child.tag === "time");
-  const marked = attrOf(element, "data-field");
-  const cls = attrOf(element, "class").split(/\s+/).filter((one) => one !== "");
-  const inferred =
-    marked !== "" ? marked : cls.includes("target") ? "title" : cls.includes("ancestry") ? "ancestry" : cls.includes("owner") ? "owner" : cls.includes("priority") ? "priority" : cls.includes("date") ? "date" : cls.includes("facts") ? "facts" : cls.includes("badge") ? "status" : cls.includes("action") ? "action" : cls.includes("activity-meta") ? "meta" : "";
   return {
-    name: inferred,
+    name: attrOf(element, "data-field"),
     text: textOf(element),
     datetime: attrOf(time, "datetime"),
     href: element.tag === "a" ? element.href ?? "" : element.children.find((child) => child.tag === "a")?.href ?? "",
@@ -188,29 +196,13 @@ function fieldOf(element: PageElement): HomeField {
  */
 function recordIdOf(page: Page, element: PageElement): string {
   if (!displaysContent(page, element)) return "";
-  const marked = attrOf(element, "data-record-id");
-  if (marked !== "") return marked;
-  const own = page.byId(attrOf(element, "id"));
-  if (own !== undefined) return (own.id ?? "").replace(/^home-row-/, "");
-  const title = page.descendants(element).find((child) => attrOf(child, "data-field") === "title" || /\btarget\b/.test(attrOf(child, "class")));
-  const id = attrOf(title, "id").replace(/^home-row-/, "");
-  if (id !== "") return id;
-  const anchor = page.links(element)[0];
-  return anchor === undefined ? "" : (anchor.href ?? "").split("/").filter((one) => one !== "").pop() ?? "";
+  return attrOf(element, "data-record-id");
 }
 
 /** The named facts inside one row, marked where the renderer marks them. */
+/** The named facts inside one row, in document order, each read by its hook. */
 function fieldsIn(page: Page, element: PageElement): HomeField[] {
-  const marked = page.within(element, "data-field");
-  if (marked.length > 0) return marked.map(fieldOf);
-  const FIELD_CLASSES = new Set(["target", "ancestry", "owner", "priority", "date", "facts", "action"]);
-  return page
-    .descendants(element)
-    .filter((child) => {
-      const tokens = attrOf(child, "class").split(/\s+/);
-      return tokens.some((token) => FIELD_CLASSES.has(token)) || child.attrs.some((entry) => entry.name === "data-tone");
-    })
-    .map(fieldOf);
+  return page.within(element, "data-field").map(fieldOf);
 }
 
 /** One element as a row: its stored id, its named facts and its anchors. */
@@ -257,6 +249,16 @@ export function homeTone(row: HomeRow, name: string): string {
   return attrOf(homeField(row, name).element, "data-tone");
 }
 
+/** The event kind a feed row's own tile names, or "" when it carries none. */
+export function homeKind(row: HomeRow): string {
+  return attrOf(homeField(row, "icon").element, "data-kind");
+}
+
+/** The glyph an event's own tile draws, or "" when it draws none. */
+export function homeIcon(row: HomeRow): string {
+  return attrOf(homeField(row, "icon").element, "data-icon");
+}
+
 /** The day a row prints in its date field, or "" when it prints none. */
 export function homeDay(row: HomeRow, name = "date"): string {
   return homeField(row, name).datetime;
@@ -269,129 +271,69 @@ export function homeDay(row: HomeRow, name = "date"): string {
  */
 export function readHome(html: string): Home {
   const page = new Page(html);
-  const cardElements = page.withAttr("data-card");
-  const statElements = page.elements.filter((element) =>
-    attrOf(element, "class").split(/\s+/).some((token) => token === "stat"),
-  );
-  const cards: HomeCard[] = (cardElements.length > 0 ? cardElements : statElements).map((element) => {
-    const key = attrOf(element, "data-card") !== ""
-      ? attrOf(element, "data-card")
-      : (attrOf(element, "class").split(/\s+/).find((one) => one.startsWith("stat-")) ?? "").slice("stat-".length);
-    const countElement = page.first(element, "data-field");
-    const countChildren = page
-      .descendants(element)
-      .filter((child) => attrOf(child, "data-field") === "count" || child.tag === "strong");
-    const printed = countChildren.length === 0 ? 0 : Number(visibleText(countChildren[0]));
-    const labelText = page
-      .descendants(element)
-      .filter(
-        (child) =>
-          attrOf(child, "data-field") === "label" ||
-          attrOf(child, "class").split(/\s+/).includes("stat-label"),
-      )
-      .map((child) => visibleText(child))[0];
-    const hintText = page
-      .descendants(element)
-      .filter(
-        (child) =>
-          attrOf(child, "data-field") === "hint" ||
-          attrOf(child, "class").split(/\s+/).includes("hint"),
-      )
-      .map((child) => visibleText(child))[0];
-    void countElement;
+  const cards: HomeCard[] = page.withAttr("data-card").map((element) => {
+    const printed = Number(visibleText(page.first(element, "data-count")));
     return {
-      card: key,
+      card: attrOf(element, "data-card"),
       count: Number.isFinite(printed) ? printed : 0,
       href: element.tag === "a" ? element.href ?? "" : "",
       target: element.tag === "a" ? fragmentOf(element.href) : "",
-      label: labelText ?? "",
-      hint: hintText ?? "",
+      label: visibleText(page.first(element, "data-field")),
+      hint: visibleText(
+        page.descendants(element).find((child) => attrOf(child, "data-field") === "hint"),
+      ),
       outer: element.outer,
     };
   });
 
-  const groupElements = page.withAttr("data-group-id");
-  const groupFallback = page.elements.filter((element) =>
-    attrOf(element, "class").split(/\s+/).includes("agenda-group"),
-  );
-  const groups: HomeGroup[] = (groupElements.length > 0 ? groupElements : groupFallback).map((element) => ({
-    id: attrOf(element, "data-group-id") !== "" ? attrOf(element, "data-group-id") : element.id ?? "",
+  const groups: HomeGroup[] = page.withAttr("data-group-id").map((element) => ({
+    id: attrOf(element, "data-group-id"),
     heading: visibleText(page.descendants(element).find((child) => child.tag === "h2")),
     rows: rowsIn(page, element),
-    range: (() => {
-      const rangeElement =
-        page.within(element, "data-range")[0] ??
-        page.descendants(element).find((child) => attrOf(child, "class").split(/\s+/).includes("range"));
-      const marked = rangeElement === undefined ? [] : page.descendants(rangeElement).filter((child) => child.tag === "time");
-      const times =
-        marked.length > 0
-          ? marked
-          : page
-              .descendants(element)
-              .filter((child) => child.tag === "time" && !page.within(element, "data-row").includes(child));
-      return times.map((child) => attrOf(child, "datetime"));
-    })(),
+    range: [
+      ...page.descendants(
+        page.descendants(element).find((child) => attrOf(child, "data-field") === "range"),
+      ),
+    ]
+      .filter((child) => child.tag === "time")
+      .map((child) => attrOf(child, "datetime")),
     outer: element.outer,
   }));
 
-  const panelElements = page.withAttr("data-panel");
-  const panelFallback = page.elements.filter((element) =>
-    attrOf(element, "class").split(/\s+/).some((token) => token === "panel-feed" || token === "panel-engagements"),
-  );
-  const panels: HomePanel[] = (panelElements.length > 0 ? panelElements : panelFallback).map((element) => {
-    const scope = element;
-    return {
-      panel:
-        attrOf(element, "data-panel") !== ""
-          ? attrOf(element, "data-panel")
-          : attrOf(element, "class").split(/\s+/).includes("panel-feed")
-            ? "activity"
-            : "engagements",
-      heading: visibleText(page.descendants(scope).find((child) => child.tag === "h2")),
-      rows: rowsIn(page, scope),
-      disclosures: page
-        .within(scope, "data-disclosure")
-        .map((detail) => readDisclosure(page, detail))
-        .filter((one) => one !== undefined)
-        .map((one) => ({
-          summary: one.summary,
-          open: one.open,
-          rows: one.rows.map((row) => rowOf(page, row)),
-        })),
-      outer: scope.outer,
-    };
-  });
+  const panels: HomePanel[] = page.withAttr("data-panel").map((element) => ({
+    panel: attrOf(element, "data-panel"),
+    heading: visibleText(page.descendants(element).find((child) => child.tag === "h2")),
+    rows: rowsIn(page, element),
+    disclosures: page
+      .within(element, "data-disclosure")
+      .map((detail) => readDisclosure(page, detail))
+      .filter((one) => one !== undefined)
+      .map((one) => ({
+        summary: one.summary,
+        open: one.open,
+        rows: one.rows.map((row) => rowOf(page, row)),
+      })),
+    outer: element.outer,
+  }));
 
-  const feed = panels.find((panel) => panel.panel === "activity");
   const engagements = panels.find((panel) => panel.panel === "engagements");
-  const feedElement =
-    page.having("data-panel", "activity")[0] ??
-    page.elements.find((element) => attrOf(element, "class").split(/\s+/).includes("panel-feed"));
-  const initialList =
-    page.having("data-list", "initial")[0] ??
-    (feedElement === undefined
-      ? undefined
-      : page.descendants(feedElement).find(
-          (child) => child.tag === "ol" && attrOf(child, "class").split(/\s+/).includes("activity-list"),
-        ));
-  const activityRows = feedElement === undefined ? [] : rowsIn(page, initialList);
-  const disclosureElement =
-    page.having("data-disclosure", "earlier")[0] ??
-    (feedElement === undefined ? undefined : page.descendants(feedElement).find((child) => child.tag === "details"));
+  const feedElement = page.having("data-panel", "activity")[0];
+  const activityRows = rowsIn(page, page.having("data-list", "initial")[0]);
+  const disclosureElement = page.having("data-disclosure", "earlier")[0];
   const disclosure = readDisclosure(page, disclosureElement);
-  const earlierActivityRows =
-    disclosureElement === undefined ? [] : rowsIn(page, disclosureElement);
-  void feed;
+  void feedElement;
 
   return {
     page,
     cards,
     groups,
-    groupOrder: groups.map((group) => group.id),
+    groupOrder: page.elements
+      .filter((element) => attrOf(element, "data-group-id") !== "" || attrOf(element, "data-panel") !== "")
+      .map((element) => attrOf(element, "data-group-id") !== "" ? attrOf(element, "data-group-id") : element.id ?? ""),
     agendaRows: groups.flatMap((group) => group.rows),
     panels,
     activityRows,
-    earlierActivityRows,
+    earlierActivityRows: disclosureElement === undefined ? [] : rowsIn(page, disclosureElement),
     earlierSummary: disclosure?.summary ?? "",
     earlierOpen: disclosure?.open ?? false,
     engagementRows: engagements?.rows ?? [],
@@ -412,6 +354,34 @@ export function homeRowsOf(home: Home, title: string): readonly HomeRow[] {
 /** The stored ids one group shows, in order. */
 export function homeIdsOf(home: Home, title: string): readonly string[] {
   return homeRowsOf(home, title).map((row) => row.id);
+}
+
+/** A group's printed day range: its endpoints' days and the words it shows. */
+export function homeRange(
+  home: Home,
+  title: string,
+): { readonly days: readonly string[]; readonly text: string } {
+  const group = homeGroupOf(home, title);
+  const element =
+    group === undefined
+      ? undefined
+      : home.page
+          .descendants(home.page.withAttr("data-group-id").find((one) => attrOf(one, "data-group-id") === group.id))
+          .find((child) => attrOf(child, "data-field") === "range");
+  return {
+    days: group?.range ?? [],
+    text: visibleText(element),
+  };
+}
+
+/** Every fact name a row carries, in document order. */
+export function homeFieldNames(row: HomeRow): readonly string[] {
+  return row.fields.map((field) => field.name);
+}
+
+/** The facts a row prints under one name, in document order. */
+export function homeFields(row: HomeRow, name: string): readonly HomeField[] {
+  return row.fields.filter((field) => field.name === name);
 }
 
 /**
@@ -440,10 +410,8 @@ export function cardLandsOn(home: Home, card: HomeCard, recordId: string): boole
 }
 
 /** True when an element is one of the page's own record rows. */
-function isRow(page: Page, element: PageElement): boolean {
-  if (element.attrs.some((entry) => entry.name === "data-row")) return true;
-  const tokens = attrOf(element, "class").split(/\s+/);
-  return element.tag === "li" ? tokens.includes("row") : tokens.includes("mini-eng");
+function isRow(_page: Page, element: PageElement): boolean {
+  return element.attrs.some((entry) => entry.name === "data-row");
 }
 
 /** One Home card by its own key, or `undefined` when the page draws none. */

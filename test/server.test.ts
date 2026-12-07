@@ -28,7 +28,14 @@ import {
 import { health as healthOf } from "../src/index.ts";
 import { selectKanban } from "../src/kanban.ts";
 import { MissingRecordError, openStore, ValidationError, type Store } from "../src/store.ts";
-import { homeGroup } from "./home-groups.ts";
+import {
+  homeGroup,
+  readHome,
+  homeText,
+  homeTone,
+  homeIdsOf,
+  homeRowsOf,
+} from "./home-groups.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -811,8 +818,11 @@ describe("canonical origin and Host checks", () => {
       // first attention group it qualifies for, so both are in the overdue
       // group rather than repeated under a high-priority or waiting heading.
       assert.equal(sectionOf("Overdue tasks").split(`href="/tasks/${high.id}"`).length - 1, 1, "the high task leads");
-      assert.match(sectionOf("Overdue tasks"), /<span class="priority high">[\s\S]*?High/);
-      assert.doesNotMatch(sectionOf("Overdue tasks"), /badge[^>]*>High</, "priority is never a status badge");
+      const homeRead = readHome(home.body);
+      const highRow = homeRowsOf(homeRead, "Overdue tasks")[0]!;
+      assert.equal(highRow.id, high.id, "the high task leads the overdue group");
+      assert.equal(homeText(highRow, "priority"), "High priority", "the priority is its glyph and word");
+      assert.equal(homeText(highRow, "status"), "Open");
       const attentionArea = home.body.slice(0, home.body.indexOf('id="recent-activity"'));
       assert.equal(attentionArea.split(`href="/tasks/${waiting.id}"`).length - 1, 1, "the waiting task is shown once");
       // The waiting task is due inside the window, so it leads the due-soon
@@ -831,31 +841,40 @@ describe("canonical origin and Host checks", () => {
       assert.match(sectionOf("Overdue tasks"), new RegExp(`<a href="/clients/${client.id}"[^>]*>Acme</a>`));
       assert.match(sectionOf("Overdue tasks"), new RegExp(`<a href="/engagements/${engagement.id}"[^>]*>Delivery</a>`));
       // The waiting task keeps its waiting badge inside its own display row.
-      assert.match(
-        sectionOf("Tasks due soon"),
-        /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/,
-      );
+      assert.deepEqual(homeIdsOf(homeRead, "Tasks due soon"), [waiting.id], "the due-soon group holds the waiting task");
+      assert.equal(homeText(homeRowsOf(homeRead, "Tasks due soon")[0]!, "status"), "Waiting");
+      assert.equal(homeTone(homeRowsOf(homeRead, "Tasks due soon")[0]!, "status"), "warning");
       // Recent activity lists the current records, newest first, and the
       // engagement's project create resolves its client through the
       // engagement, so every family links its current target.
-      const activity = sectionOf("Recent activity");
-      assert.match(activity, new RegExp(`href="/items/${followUp.id}"`));
-      assert.match(activity, new RegExp(`href="/tasks/${high.id}"`));
-      assert.match(activity, new RegExp(`href="/projects/${project.id}"`));
-      assert.match(activity, /<span class="action">Created<\/span>/);
+      const feed = homeRead.activityRows;
+      for (const href of [
+        `/items/${followUp.id}`,
+        `/tasks/${high.id}`,
+        `/projects/${project.id}`,
+      ]) {
+        assert.ok(feed.some((one) => one.links.some((link) => link.href === href)), `${href} names its current target`);
+      }
+      assert.ok(feed.every((one) => homeText(one, "action") === "Created"), "each create reads Created");
       // The engagement's own create event targets the engagement record, so
       // its detail link and label are the engagement's, with its client link.
-      const engagementAt = activity.indexOf(`href="/engagements/${engagement.id}"`);
-      assert.ok(engagementAt >= 0, "the engagement's create event links its record");
-      const engagementCard = activity.slice(
-        activity.lastIndexOf("<li", engagementAt),
-        activity.indexOf("</li>", engagementAt),
+      // The engagement's own event carries the engagement as its title, not
+      // merely as an ancestry reference from a task or project row.
+      const engagementRow = feed.find(
+        (one) =>
+          homeText(one, "title") === "Delivery" &&
+          one.links.some((link) => link.href === `/engagements/${engagement.id}`),
       );
-      assert.match(engagementCard, new RegExp(`href="/clients/${client.id}"`));
-      assert.match(engagementCard, /<span class="action">Created<\/span>/);
+      assert.notEqual(engagementRow, undefined, "the engagement's create event links its record");
+      assert.ok(engagementRow!.links.some((one) => one.href === `/clients/${client.id}`), "the engagement event links its client");
+      assert.deepEqual(
+        feed.map((one) => homeText(one, "title")),
+        ["Follow-up", "Waiting", "High", "Phase", "Delivery"],
+        "the feed reads newest first",
+      );
       assert.ok(
-        activity.indexOf(`href="/items/${followUp.id}"`) < activity.indexOf(`href="/tasks/${high.id}"`),
-        "the follow-up create is newer than the task create",
+        homeRead.earlierActivityRows.every((one) => homeText(one, "title") === "Acme"),
+        "the sixth, oldest event is the client's own create, inside the closed disclosure",
       );
       // Serving the dashboard is a read: no mutation ran.
       assert.equal(calls.mutations, writesBeforeRender);

@@ -68,14 +68,24 @@ export function link(path: string, label: string, fixedClass = ""): string {
 }
 
 /**
+ * One extra attribute a caller wants on an anchor it renders, escaped once
+ * here. It is how a page marks an anchor with the action it performs, so a
+ * test can name the action rather than the anchor's markup: the name is the
+ * caller's own and the value is escaped by this one helper.
+ */
+export function dataAttr(name: string, value: string): string {
+  return ` ${escapeHtml(name)}="${escapeHtml(value)}"`;
+}
+
+/**
  * The one anchor constructor: the escaped destination, the caller's class
  * attribute and the closing tag are written here, and nowhere else, so every
  * anchor in the application shares them. The class is the caller's own
  * decision and is escaped here; the content is already-final markup.
  */
-function anchor(path: string, fixedClass: string, content: string): string {
+function anchor(path: string, fixedClass: string, content: string, extra = ""): string {
   const cls = fixedClass === "" ? "" : ` class="${escapeHtml(fixedClass)}"`;
-  return `<a href="${escapeHtml(path)}"${cls}>${content}</a>`;
+  return `<a href="${escapeHtml(path)}"${cls}${extra}>${content}</a>`;
 }
 
 /**
@@ -85,10 +95,12 @@ function anchor(path: string, fixedClass: string, content: string): string {
  * this renderer; the content is the caller's already-escaped markup, exactly as
  * the page bodies are.
  */
-export function richLink(path: string, fixedClass: string, content: string): string {
+export function richLink(path: string, fixedClass: string, content: string, extra = ""): string {
   // The plain renderer above escapes a label and delegates; this variant
   // supplies its own composed markup to the same anchor constructor instead.
-  return anchor(path, fixedClass, content);
+  // `extra` is the caller's already-escaped attribute text, built with
+  // `dataAttr`, so no render site writes an attribute by hand.
+  return anchor(path, fixedClass, content, extra);
 }
 
 /**
@@ -125,8 +137,14 @@ export function rowEdit(href: string, title?: string): string {
  * helper, so no render site inherits a primary treatment from its position or
  * from words the user stored.
  */
-export function primaryAddLink(href: string, label: string): string {
-  return richLink(href, "action-primary primary-add ui-link", `${icon("plus")}<span>${escapeHtml(label)}</span>`);
+export function primaryAddLink(href: string, label: string, action = ""): string {
+  const extra = action === "" ? "" : dataAttr("data-action", action);
+  return richLink(
+    href,
+    "action-primary primary-add ui-link",
+    `${icon("plus")}<span>${escapeHtml(label)}</span>`,
+    extra,
+  );
 }
 
 /**

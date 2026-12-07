@@ -1993,14 +1993,22 @@ describe("grouped-form-style: the served design resolves at both widths and them
     // The plain entry point escapes its own label and delegates to the one
     // anchor constructor, which writes the destination, class and closing tag.
     assert.match(html, /return anchor\(path, fixedClass, escapeHtml\(label\)\);/, "the plain form delegates to the one constructor");
-    assert.match(html, /function anchor\(path: string, fixedClass: string, content: string\): string \{/, "one anchor constructor exists");
-    assert.match(html, /return `<a href="\$\{escapeHtml\(path\)\}"\$\{cls\}>\$\{content\}<\/a>`/, "the constructor builds the one anchor");
+    assert.match(
+      html,
+      /function anchor\(path: string, fixedClass: string, content: string, extra = ""\): string \{/,
+      "one anchor constructor exists, taking the caller's one extra escaped attribute",
+    );
+    assert.match(
+      html,
+      /return `<a href="\$\{escapeHtml\(path\)\}"\$\{cls\}\$\{extra\}>\$\{content\}<\/a>`/,
+      "the constructor builds the one anchor",
+    );
     assert.match(html, /export function uiLink\(path: string, label: string\): string \{\s*return link\(path, label, "ui-link"\);/, "uiLink is that renderer with the one class");
     assert.ok(!/`<a href="\$\{escapeHtml\(path\)\}">\$\{escapeHtml\(label\)\}<\/a>`/.test(work), "no second anchor construction in work-pages");
     assert.match(work, /export \{ link \};/, "work-pages re-exports the one renderer");
     assert.equal(uiLink("/x", "Y"), '<a href="/x" class="ui-link">Y</a>', "the structural form emits the one class");
     // A two-argument call stays the classless prose link.
-    const proseLink = (/function anchor\(path: string, fixedClass: string, content: string\): string \{\s*const cls = fixedClass === "" \? ""/.test(html));
+    const proseLink = /function anchor\(path: string, fixedClass: string, content: string, extra = ""\): string \{\s*const cls = fixedClass === "" \? ""/.test(html);
     assert.ok(proseLink, "a two-argument call emits no class");
   });
 

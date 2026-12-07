@@ -13,7 +13,14 @@ import {
 } from "../src/dashboard.ts";
 import { escapeHtml } from "../src/html.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
-import { homeGroup } from "./home-groups.ts";
+import {
+  homeGroup,
+  readHome,
+  homeText,
+  homeField,
+  homeIdsOf,
+  homeRowsOf,
+} from "./home-groups.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -620,10 +627,11 @@ describe("dashboard rendering", () => {
       assert.ok(document.includes('<details class="add-engagement dropdown"><summary>Add engagement'), "one closed disclosure");
       assert.ok(!document.includes('<details class="add-engagement" open'), "it starts closed");
       // Recent activity comes first in the secondary panel, then engagements.
-      const activity = document.indexOf('<h2>Recent activity</h2>');
-      const engagements = document.indexOf('<h2>Engagements in progress</h2>');
-      assert.ok(activity >= 0 && engagements > activity, "activity precedes engagements");
-      assert.ok(document.includes('href="/tasks/'));
+      assert.deepEqual(
+        readHome(document).panels.map((one) => one.panel),
+        ["activity", "engagements"],
+        "activity precedes engagements",
+      );
     } finally {
       await store.close();
     }
@@ -729,11 +737,16 @@ describe("dashboard rendering", () => {
       const engagement = await store.createEngagement({ clientId: client.id, name: "Discovery & design" });
       await store.createEngagement({ clientId: client.id, name: "Completed one", status: "completed" });
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
-      const section = homeGroup(document, "Engagements in progress");
-      assert.match(section, new RegExp(`<a href="/engagements/${engagement.id}"[^>]*>Discovery &amp; design</a>`));
-      assert.match(section, new RegExp(`<a href="/clients/${client.id}">Acme &lt;Ltd&gt;</a>`));
-      assert.match(section, /<span class="badge badge-info" data-tone="info">Planned<\/span>/);
-      assert.ok(!section.includes("Completed one"));
+      const home = readHome(document);
+      const engagements = home.engagementRows;
+      assert.deepEqual(engagements.map((one) => one.id), [engagement.id], "only the unfinished engagement is listed");
+      const row = engagements[0]!;
+      // The engagement reads its own stored name and its client, both escaped.
+      assert.equal(homeText(row, "title"), "Discovery & design");
+      assert.equal(homeText(row, "ancestry"), "Acme <Ltd>");
+      assert.equal(homeText(row, "status"), "Planned");
+      assert.ok(row.outer.includes("Discovery &amp; design"), "the stored ampersand stays escaped");
+      assert.ok(row.outer.includes("Acme &lt;Ltd&gt;"), "the stored angle brackets stay escaped");
     } finally {
       await store.close();
     }
@@ -751,22 +764,38 @@ describe("dashboard rendering", () => {
       });
       await store.updateTask(task.id, { title: "Current <task>" });
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
-      const section = homeGroup(document, "Recent activity");
+      const home = readHome(document);
+      const rows = home.panels.find((one) => one.panel === "activity")!.rows;
       // The label is the record as it is now, never the stored title.
-      assert.match(section, new RegExp(`<a href="/tasks/${task.id}"[^>]*>Current &lt;task&gt;</a>`));
-      assert.match(section, new RegExp(`href="/clients/${client.id}">Acme &lt;Ltd&gt;</a>`));
-      assert.match(section, new RegExp(`href="/engagements/${engagement.id}">Discovery &amp; design</a>`));
-      assert.ok(section.includes('<span class="action">Edited</span>'));
-      assert.ok(section.includes('<span class="action">Created</span>'));
-      assert.ok(!section.includes("Renamed task"));
-      // Every recorded event carries its full instant as a machine-readable time
-      // and reads as a relative age against the request clock, never a clock.
-      const times = [...section.matchAll(/<time datetime="([^"]+)">([^<]+)<\/time>/g)];
-      assert.ok(times.length >= 2, "each event carries one time element");
-      for (const [, datetime, text] of times) {
-        assert.match(datetime, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-        assert.match(text, /^(just now|in \d+ (min|hr|days?)|\d+ (min|hr|days?) ago)$/);
-        assert.doesNotMatch(text, /UTC/);
+      assert.deepEqual(
+        rows.map((one) => homeText(one, "title")).slice(0, 2),
+        ["Current <task>", "Current <task>"],
+        "the task's two events name it as it is now",
+      );
+      assert.deepEqual(
+        rows.map((one) => homeText(one, "action")).slice(0, 2),
+        ["Edited", "Created"],
+        "each task event reads its own past-tense action",
+      );
+      assert.ok(!rows.some((one) => homeText(one, "title") === "Renamed task"), "the stored old title is never shown");
+      // Every event that names an ancestry names its client, and a task or
+      // project event also names its engagement; the stored names are escaped
+      // on the page and read back decoded. A client's own create names no
+      // ancestry at all, so it is the one row without the line.
+      for (const row of rows) {
+        const ancestry = homeText(row, "ancestry");
+        assert.ok(ancestry === "" || ancestry.startsWith("client Acme <Ltd>"), "the stored client name is read back decoded");
+        if (ancestry.includes("engagement")) assert.ok(ancestry.endsWith("engagement Discovery & design"));
+        assert.ok(!ancestry.includes("&amp;") && !ancestry.includes("&lt;"), "the stored name is escaped on the page");
+      }
+      // The two task events carry their full instant and a relative age.
+      const taskRows = rows.filter((one) => homeText(one, "title") === "Current <task>");
+      assert.equal(taskRows.length, 2, "each event carries one time");
+      for (const row of taskRows) {
+        assert.match(homeField(row, "meta").datetime, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+        const age = homeText(row, "meta").split("\u00b7").pop()!.trim();
+        assert.match(age, /^(just now|in \d+ (min|hr|days?)|\d+ (min|hr|days?) ago)$/);
+        assert.doesNotMatch(age, /UTC/);
       }
     } finally {
       await store.close();
@@ -785,32 +814,29 @@ describe("dashboard rendering", () => {
       const meeting = await store.createMeeting({
         clientId: client.id, engagementId: engagement.id, title: "Kickoff", date: "2026-01-05",
       });
-      const section = sectionOf(
-        renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html,
-        "Recent activity",
-      );
+      const home = readHome(renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html);
+      const rows = home.panels.find((one) => one.panel === "activity")!.rows;
       // A project names only its engagement; its client is resolved through
       // that engagement's stored link, so every family's target is shown.
-      const projectAt = section.indexOf(`href="/projects/${project.id}"`);
-      assert.ok(projectAt >= 0, "a project's create links its detail page");
-      const card = section.slice(section.lastIndexOf("<li", projectAt), section.indexOf("</li>", projectAt));
-      assert.match(card, new RegExp(`client <a href="/clients/${client.id}"[^>]*>Acme</a>`));
-      assert.match(card, new RegExp(`engagement <a href="/engagements/${engagement.id}"[^>]*>Delivery</a>`));
+      const projectRow = rows.find((one) => one.links.some((link) => link.href === `/projects/${project.id}`));
+      assert.notEqual(projectRow, undefined, "a project's create links its detail page");
+      assert.equal(homeText(projectRow!, "ancestry"), "client Acme \u00b7 engagement Delivery", "the project's ancestry reads both links");
       for (const href of [
         `/clients/${client.id}`,
         `/engagements/${engagement.id}`,
+        `/projects/${project.id}`,
         `/items/${item.id}`,
         `/meetings/${meeting.id}`,
       ]) {
-        assert.ok(section.includes(`href="${href}"`), href);
+        assert.ok(rows.some((one) => one.links.some((link) => link.href === href)), href);
       }
       // The engagement event targets the engagement itself: its label and
       // detail link name the engagement id, resolved from the record, not a
       // link field it does not carry.
-      const rows = selectDashboard(store.snapshot(), "2026-11-22").sections.find(
+      const selectedRows = selectDashboard(store.snapshot(), "2026-11-22").sections.find(
         (candidate) => candidate.kind === "recent_activity",
       )!.rows;
-      const engagementEvent = rows.find(
+      const engagementEvent = selectedRows.find(
         (row) => row.targetKind === "engagement" && row.href === `/engagements/${engagement.id}`,
       );
       assert.ok(engagementEvent !== undefined, "the engagement's create event is shown");

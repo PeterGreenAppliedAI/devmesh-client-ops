@@ -9,7 +9,7 @@ import { startApplication, type Application } from "../src/index.ts";
 import { BusyStoreError, openStore, PersistenceError } from "../src/store.ts";
 import { openTranscriptStore } from "../src/transcript-store.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
-import { HOME_GROUP_IDS, homeGroup, homeGroupId, readHome } from "./home-groups.ts";
+import { HOME_GROUP_IDS, homeGroup, homeGroupId, readHome, homeText } from "./home-groups.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1002,10 +1002,15 @@ describe("workspace integration: linked overview and restart", () => {
       assert.match(homeEngagements, new RegExp(`<a href="/clients/${ids.client}"[^>]*>`));
       assert.match(homeEngagements, new RegExp(`<a href="/engagements/${ids.otherEngagement}"[^>]*>`));
       // Serving the pages recorded events, so the recent-activity section links
-      // the current records it names.
-      const homeActivity = homeGroup(home.body, "Recent activity");
-      assert.match(homeActivity, new RegExp(`href="/engagements/${alpha}"`));
-      assert.match(homeActivity, /<span class="action">(Created|Edited|Archived|Restored)<\/span>/);
+      // the current records it names and reads one past-tense action per row.
+      const homeFeed = readHome(home.body);
+      assert.ok(
+        homeFeed.activityRows.some((one) => one.links.some((link) => link.href === `/engagements/${alpha}`)),
+        "the feed links the engagement it names",
+      );
+      for (const row of [...homeFeed.activityRows, ...homeFeed.earlierActivityRows]) {
+        assert.match(homeText(row, "action"), /^(Created|Edited|Archived|Restored)$/);
+      }
       // The page offers each workspace creation destination once, in its one
       // compact action area rather than under any group heading.
       for (const href of ["/new/task", "/new/work-item"]) {
