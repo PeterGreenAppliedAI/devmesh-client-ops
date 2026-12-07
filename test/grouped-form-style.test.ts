@@ -728,7 +728,7 @@ const REPO = new URL("..", import.meta.url);
  * either routed through a helper or listed with its reason.
  */
 const EXPECTED_DIRECT_ANCHORS = [
-  { file: "src/kanban-pages.ts", markup: '<a href="${escapeHtml(href)}"${now} class="ui-link">' },
+  { file: "src/kanban-pages.ts", markup: '<a href="${escapeHtml(href)}"${now} class="ui-link" data-action="scope">' },
   { file: "src/layout.ts", markup: '<a href="${escapeHtml(item.href)}"${current ? \' aria-current="page"\' : ""} class="ui-link">' },
   { file: "src/layout.ts", markup: '<a href="/clients/${encodeURIComponent(client.id)}"${current} class="ui-link">' },
   { file: "src/layout.ts", markup: '<a class="${cls}" href="/">' },
@@ -1406,7 +1406,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         }
         assert.match(
           pages.kanban,
-          /<details class="board-scope"><summary>Scope: All work<\/summary><nav class="scope-nav" aria-label="Board scopes"><h3>All work<\/h3><ul><li><a href="\/kanban" aria-current="page" class="ui-link">All work<\/a><\/li><\/ul>/,
+          /<details class="board-scope"[^>]*><summary>Scope: All work<\/summary><nav class="scope-nav" aria-label="Board scopes"><h3>All work<\/h3><ul><li><a href="\/kanban" aria-current="page" class="ui-link"[^>]*>All work<\/a><\/li><\/ul>/,
           "the served board states its scopes in one named navigation inside the closed picker in main",
         );
         // A record link stated inside a sentence in a paragraph is prose, not

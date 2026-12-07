@@ -15,6 +15,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
+import { readKanban, submittedValues } from "./kanban-page.ts";
 import { fileURLToPath } from "node:url";
 import { PAGE_HEADERS, escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
@@ -552,17 +553,13 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       const board = await send(server.origin, { path: `/clients/${s.clients[1].id}/kanban` });
       assert.equal(board.status, 200);
       assertHtmlResponse(board, "the move form's board");
-      const rendered =
-        /<form class="move-form" method="post" aria-labelledby="[^"]+" action="([^"]*)">([\s\S]*?)<\/form>/.exec(board.body);
-      assert.ok(rendered !== null, "the board renders a move form");
-      const moveForm: Record<string, string> = {};
-      for (const [, name, value] of rendered[2].matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)">/g)) {
-        moveForm[unescapeHtml(name)] = unescapeHtml(value);
-      }
-      moveForm.status = "not_a_status";
+      const card = readKanban(board.body).lanes.flatMap((lane) => lane.cards)[0];
+      assert.ok(card?.move !== undefined, "the board renders a move form");
+      const moveForm: Record<string, string> = { ...submittedValues(card!.move!) };
+      moveForm["status"] = "not_a_status";
       const refused = await send(server.origin, {
         method: "POST",
-        path: unescapeHtml(rendered[1]),
+        path: card!.move!.action,
         form: moveForm,
       });
       assert.equal(refused.status, 400);

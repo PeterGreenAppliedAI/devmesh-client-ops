@@ -33,6 +33,7 @@ import { meetingList } from "../src/meeting-pages.ts";
 import { workList } from "../src/work-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { homeGroup, readHome } from "./home-groups.ts";
+import { cardsOf } from "./fixtures/board-card.ts";
 import { ClientPage } from "./client-page.ts";
 
 // The two guidance sentences the operational pages show when a creation flow is
@@ -189,14 +190,14 @@ function sectionOf(document: string, title: string): string {
   return main.slice(at, end < 0 ? undefined : end);
 }
 
-/** How many cards one board lane holds. */
+/** How many cards one board lane holds, read by the shared board-card reader. */
 function cardsOfLane(document: string, heading: string): number {
-  return [...columnOf(document, heading).matchAll(/<li class="row board-card">/g)].length;
+  return cardsOf(columnOf(document, heading)).length;
 }
 
-/** The `<li class="row">` rows of one section, in document order. */
+/** The board cards of one section, in document order, read by the shared reader. */
 function rowsOf(section: string): string[] {
-  return [...section.matchAll(/<li class="row(?:\s[^"]*)?">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+  return cardsOf(section);
 }
 
 /** The compact engagement tiles of one section, in document order. */
@@ -210,7 +211,7 @@ function tilesOf(section: string): string[] {
  */
 function columnOf(document: string, heading: string): string {
   const main = mainOf(document);
-  const at = main.search(new RegExp(`<h2>${escapeHtml(heading)} \\d+<\\/h2>`));
+  const at = main.search(new RegExp(`<h2[^>]*>${escapeHtml(heading)} \\d+<\\/h2>`));
   assert.ok(at >= 0, `the board shows the ${heading} lane in main`);
   const start = main.lastIndexOf('<section class="board-column', at);
   assert.ok(start >= 0, `the ${heading} heading sits inside its lane`);
@@ -221,7 +222,7 @@ function columnOf(document: string, heading: string): string {
 /** The board toolbar of a page's `main`: the picker and the one Add action. */
 function toolbarOf(document: string): string {
   const main = mainOf(document);
-  const at = main.indexOf('<div class="board-toolbar">');
+  const at = main.indexOf('<div class="board-toolbar');
   assert.ok(at >= 0, "the board shows its toolbar in main");
   const end = main.indexOf("</div>", at);
   return main.slice(at, end < 0 ? undefined : end + "</div>".length);
@@ -694,7 +695,7 @@ describe("kanban: every column of an active board offers the scope's Add task", 
         assert.equal(toolbarActions[0].href, href, `Add task targets ${href}`);
         for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
           const column = columnOf(board.body, heading);
-          assert.ok(column.includes(`<h2>${heading} `), `${heading} is a counted lane`);
+          assert.ok(column.includes(`<h2 data-field="lane-heading">${heading} `), `${heading} is a counted lane`);
           assert.equal(addActionsOf(column).length, 0, `${heading} offers no per-lane Add`);
           assert.doesNotMatch(column, /[?&]status=/, `${heading} names no status`);
         }

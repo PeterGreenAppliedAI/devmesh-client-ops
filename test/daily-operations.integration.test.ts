@@ -43,6 +43,8 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { readKanban } from "./kanban-page.ts";
+import { cardsOf, idOf as cardIdOf } from "./fixtures/board-card.ts";
 import { appRoutes, startServer, type StartedServer } from "../src/server.ts";
 import { registerRoutes } from "../src/index.ts";
 import { escapeHtml } from "../src/html.ts";
@@ -270,7 +272,7 @@ function mainContentOf(body: string): string {
  * recognized.
  */
 function sectionOf(body: string, title: string): string {
-  const start = body.search(new RegExp(`<h2>${escapeHtml(title)}( \\d+)?<\\/h2>`));
+  const start = body.search(new RegExp(`<h2[^>]*>${escapeHtml(title)}( \\d+)?<\\/h2>`));
   if (start < 0) return "";
   const end = body.indexOf("</section>", start);
   return body.slice(start, end < 0 ? undefined : end);
@@ -329,15 +331,16 @@ function idsLinked(body: string, prefix: string): readonly string[] {
 }
 
 /**
- * The board cards of one column, keyed by the task id each card links. A card's
- * slice runs from its list item to the closing tag, so its movement form can be
- * parsed on its own.
+ * The board cards of one column, keyed by the task id each card names on its
+ * opening tag. The cards are found by the shared reader in
+ * `test/fixtures/board-card.ts`, so a card is one slice from its list item to
+ * its closing tag whatever attributes the renderer writes in between, and its
+ * movement form can be parsed on its own.
  */
 function boardCards(board: string): ReadonlyMap<string, string> {
   const cards = new Map<string, string>();
-  for (const match of board.matchAll(/<li class="row board-card">([\s\S]*?)<\/li>/g)) {
-    const id = /<a href="\/tasks\/([^"/]+)"/.exec(match[1])?.[1];
-    if (id !== undefined) cards.set(unescapeHtml(id), match[0]);
+  for (const card of cardsOf(board)) {
+    cards.set(unescapeHtml(cardIdOf(card)), card);
   }
   return cards;
 }
@@ -1010,11 +1013,11 @@ describe("F2 daily operations integration", () => {
         for (const href of Object.keys(expectedTasks)) {
           assert.ok(scopeNav.includes(`href="${href}"`), `${path} links ${href}`);
         }
-        assert.match(scopeNav, /<details class="board-scope"><summary>Scope: /, `${path} opens with its closed picker`);
+        assert.match(scopeNav, /<details class="board-scope"[^>]*><summary>Scope: /, `${path} opens with its closed picker`);
         assert.doesNotMatch(scopeNav, /<section class="board-scopes"/, `${path} keeps no expanded Scopes section`);
         assert.match(
           scopeNav,
-          /<div class="board-toolbar">[\s\S]*?<\/div>\s*<div class="board" role="group" aria-label="Kanban board">/,
+          /<div class="board-toolbar"[^>]*>[\s\S]*?<\/div>\s*<div class="board" role="group" aria-label="Kanban board">/,
           `${path} puts its toolbar immediately before the board`,
         );
         return board.body;
@@ -1078,7 +1081,7 @@ describe("F2 daily operations integration", () => {
       const backHref = linksOf(mainContentOf(projectBoard)).find((href) => href === "/kanban");
       assert.ok(backHref !== undefined, "the project board links back to all work");
       const backBoard = await readBoard(backHref);
-      assert.ok(backBoard.includes('<a href="/kanban" aria-current="page" class="ui-link">All work</a>'));
+      assert.ok(readKanban(backBoard).scopes.some((scope) => scope.href === "/kanban" && scope.current));
       // The board navigation is a read too: the state is unchanged.
       assert.equal(snapshotOf(await observe(base, app.store, ids, readLinks)), beforeRefusal);
       assert.deepEqual(await readStore(app.store), beforeFirstRead, "board reads leave the store untouched");

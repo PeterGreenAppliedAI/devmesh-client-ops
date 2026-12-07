@@ -174,7 +174,7 @@ function scopeSummary(snapshot: Snapshot, board: KanbanBoard): string {
  * of every real board link.
  */
 function scopePicker(snapshot: Snapshot, board: KanbanBoard): string {
-  return `<details class="board-scope"><summary>${escapeHtml(scopeSummary(snapshot, board))}</summary>${scopeNavigation(snapshot, board)}</details>`;
+  return `<details class="board-scope" data-disclosure="scope"><summary>${escapeHtml(scopeSummary(snapshot, board))}</summary>${scopeNavigation(snapshot, board)}</details>`;
 }
 
 /**
@@ -207,7 +207,7 @@ function scopeNavigation(snapshot: Snapshot, board: KanbanBoard): string {
   const current = board.scope.kind === "all" ? "/kanban" : boardPath(board.scope);
   const link_ = (href: string, label: string): string => {
     const now = href === current ? ' aria-current="page"' : "";
-    return `<li><a href="${escapeHtml(href)}"${now} class="ui-link">${escapeHtml(label)}</a></li>`;
+    return `<li><a href="${escapeHtml(href)}"${now} class="ui-link" data-action="scope">${escapeHtml(label)}</a></li>`;
   };
   const groups: string[] = [];
   groups.push(
@@ -283,30 +283,25 @@ function card(
     project === undefined
       ? "<em>(no project)</em>"
       : uiLink(`/projects/${encodeURIComponent(project.id)}`, project.name);
-  const owner = task.owner === "" ? "" : `<span class="card-owner">${escapeHtml(task.owner)}</span>`;
+  const owner = task.owner === "" ? "" : `<span class="card-owner" data-field="owner">${escapeHtml(task.owner)}</span>`;
   const dated = task.dueDate !== undefined && task.dueDate !== "";
-  const date = dated ? `<span class="card-date">${taskDate(task, today)}</span>` : "";
-  const facts = [
-    `<span class="card-priority">${escapeHtml(enumLabel(task.priority))}</span>`,
-    owner,
-    date,
-  ].filter((fact) => fact !== "").join("");
+  const date = dated ? `<span class="card-date" data-field="date">${taskDate(task, today)}</span>` : "";
   // The face is its own element so a reader never has to infer where it ends
   // from the position of the disclosure that follows it: the markup names both
   // regions, and every board that renders a card renders them here.
   return [
-    `<li class="row board-card">`,
-    `<div class="card-face">`,
-    `<p class="card-title" id="${escapeHtml(titleId)}">${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,
-    `<p class="card-facts">${facts}</p>`,
+    `<li class="row board-card" data-row data-record-id="${escapeHtml(task.id)}">`,
+    `<div class="card-face" data-field="face">`,
+    `<p class="card-title" data-field="title" id="${escapeHtml(titleId)}">${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,
+    `<p class="card-facts"><span class="card-priority" data-field="priority">${escapeHtml(enumLabel(task.priority))}</span>${owner}${date}</p>`,
     `</div>`,
-    `<details class="card-options"><summary>${TASK_OPTIONS}</summary>`,
+    `<details class="card-options" data-disclosure="options"><summary>${TASK_OPTIONS}</summary>`,
     `<dl class="card-options-fields">`,
-    `<dt>Client</dt><dd>${clientLink}</dd>`,
-    `<dt>Engagement</dt><dd>${engagementLink}</dd>`,
-    `<dt>Project</dt><dd>${projectLink}</dd>`,
-    `<dt>Owner</dt><dd>${fieldValue(task.owner)}</dd>`,
-    `<dt>Due date</dt><dd>${taskDate(task, today)}</dd>`,
+    `<dt>Client</dt><dd data-field="client">${clientLink}</dd>`,
+    `<dt>Engagement</dt><dd data-field="engagement">${engagementLink}</dd>`,
+    `<dt>Project</dt><dd data-field="project">${projectLink}</dd>`,
+    `<dt>Owner</dt><dd data-field="owner">${fieldValue(task.owner)}</dd>`,
+    `<dt>Due date</dt><dd data-field="due-date">${taskDate(task, today)}</dd>`,
     `</dl>`,
     move,
     `</details>`,
@@ -356,7 +351,7 @@ function moveForm(
       return `<option value="${escapeHtml(option.value)}"${selected}>${escapeHtml(option.label)}</option>`;
     })
     .join("");
-  return `<form class="move-form" method="post" aria-labelledby="${escapeHtml(titleId)}" action="${escapeHtml(`/tasks/${encodeURIComponent(task.id)}/move`)}">${
+  return `<form class="move-form" data-form="move" method="post" aria-labelledby="${escapeHtml(titleId)}" action="${escapeHtml(`/tasks/${encodeURIComponent(task.id)}/move`)}">${
     hidden("scopeKind", scope.kind) +
     hidden("scopeId", scope.kind === "all" ? "" : scope.id) +
     hidden("id", task.id) +
@@ -409,9 +404,10 @@ function column(
   },
   today: string,
 ): string {
-  const heading = `<h2>${escapeHtml(enumLabel(group.kind))} ${group.tasks.length}</h2>`;
+  const heading = `<h2 data-field="lane-heading">${escapeHtml(enumLabel(group.kind))} ${group.tasks.length}</h2>`;
+  const lane = `data-lane="${escapeHtml(group.kind)}"`;
   if (group.tasks.length === 0) {
-    return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}</section>`;
+    return `<section class="board-column column-${escapeHtml(group.kind)}" ${lane}>${heading}</section>`;
   }
   const cards = group.tasks
     .map((task, index) => {
@@ -427,7 +423,7 @@ function column(
       );
     })
     .join("");
-  return `<section class="board-column column-${escapeHtml(group.kind)}">${heading}<ul class="rows">${cards}</ul></section>`;
+  return `<section class="board-column column-${escapeHtml(group.kind)}" ${lane}>${heading}<ul class="rows">${cards}</ul></section>`;
 }
 
 /** The archive route family of each record scope kind. */
@@ -460,7 +456,7 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
   const body = [
     `<style>${BOARD_STYLE}</style>`,
     notice,
-    `<div class="board-toolbar">${scopePicker(snapshot, board)}${creation}</div>`,
+    `<div class="board-toolbar" data-board-toolbar>${scopePicker(snapshot, board)}${creation}</div>`,
     `<div class="board" role="group" aria-label="Kanban board">${columns}</div>`,
   ]
     .filter((part) => part !== "")
