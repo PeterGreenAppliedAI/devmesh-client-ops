@@ -749,12 +749,12 @@ export const UI_STYLE = [
   "[data-passages-source]>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
   "[data-passages-views]{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);margin:var(--space-2) var(--space-0) var(--space-0);min-width:0}",
   ".passage-list{list-style:none;margin:var(--space-0);padding:var(--space-0)}",
-  ".passage{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);min-width:0;display:flex;flex-direction:column;gap:var(--space-2);scroll-margin-top:var(--space-4)}",
-  ".passage-text{margin:var(--space-0);max-width:var(--prose-measure);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;color:var(--text);font-size:var(--size-base);min-width:0}",
-  ".passage-meta{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-0) var(--space-4);margin:var(--space-0);font-size:var(--size-xs);color:var(--muted);min-width:0}",
-  ".passage-meta>dt{font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
-  ".passage-meta>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
-  ".passage-permalink{margin:var(--space-0);font-size:var(--size-xs);min-width:0}",
+  "[data-passage-row]{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);min-width:0;display:flex;flex-direction:column;gap:var(--space-2);scroll-margin-top:var(--space-4)}",
+  "[data-passage-text]{margin:var(--space-0);max-width:var(--prose-measure);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;color:var(--text);font-size:var(--size-base);min-width:0}",
+  "[data-passage-facts]{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-0) var(--space-4);margin:var(--space-0);font-size:var(--size-xs);color:var(--muted);min-width:0}",
+  "[data-passage-facts]>dt{font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
+  "[data-passage-facts]>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  "[data-passage-row]>.passage-link{align-self:flex-start;font-size:var(--size-xs);min-width:0;overflow-wrap:anywhere}",
   ".pager{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);margin:var(--space-4) var(--space-0) var(--space-0);min-width:0}",
   ".pager>.page-number,.pager>.page-range{font-size:var(--size-sm);color:var(--muted);font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
   ".pager>a{display:inline-flex;align-items:center;min-height:44px;min-width:44px;font-weight:var(--weight-semibold);font-size:var(--size-sm);padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);justify-content:center;overflow-wrap:anywhere}",
@@ -773,5 +773,5 @@ export const UI_STYLE = [
   // The transcript rows stack their label over their value at a phone width, so
   // a long filename, a quotation range or a conflict value keeps its own line
   // instead of squeezing a two-column grid.
-  "@media (max-width:560px){.source-facts,.passage-meta,.conflict-row{grid-template-columns:minmax(0,1fr)}}",
+  "@media (max-width:560px){.source-facts,[data-passage-facts],.conflict-row{grid-template-columns:minmax(0,1fr)}}",
 ].join("");

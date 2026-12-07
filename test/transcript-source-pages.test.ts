@@ -790,11 +790,21 @@ describe("transcript source views: escaped text and quotes", () => {
     assert.equal(section.body.includes("line 2, column 1"), false, "no row is given its row number as a line");
     const secondRow = readTranscript(section.body).rows().find((row) => row.quote === "Second");
     assert.notEqual(secondRow, undefined, "the second row is rendered");
-    assert.equal(secondRow!.offsets.includes("7–13"), true, "the second row owns its offsets");
+    // The row's own `offsets` value states the full stored range and the
+    // UTF-16 half-open convention, so a shortened or re-worded range fails.
+    assert.equal(
+      secondRow!.offsets,
+      "7–13 (UTF-16, start inclusive, end exclusive)",
+      "the second row owns its full half-open offsets",
+    );
     assert.equal(secondRow!.position.includes("line 3, column 1"), true, "the second row owns its position");
     const firstRow = readTranscript(section.body).rows().find((row) => row.quote === "First");
     assert.notEqual(firstRow, undefined, "the first row is rendered");
-    assert.equal(firstRow!.offsets.includes("0–5"), true, "the first row owns its offsets");
+    assert.equal(
+      firstRow!.offsets,
+      "0–5 (UTF-16, start inclusive, end exclusive)",
+      "the first row owns its full half-open offsets",
+    );
     assert.equal(firstRow!.position.includes("line 1, column 1"), true, "the first row owns its position");
     // A passage starting mid-line shows its exact 1-based column: its text
     // starts at offset 2 of `  Second`, after two leading spaces, so its stored
