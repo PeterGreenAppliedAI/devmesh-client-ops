@@ -107,19 +107,33 @@ function fieldElement(page: Page, scope: PageElement, name: string): PageElement
   return page.within(scope, "data-field").find((one) => attrOf(one, "data-field") === name);
 }
 
+/**
+ * The label the status select is associated with: the one whose `for` names the
+ * select's own id, or the one wrapping it when no `for` points at it. Another
+ * label in the form is not the select's, so it is never read as its label.
+ */
+function labelOfSelect(page: Page, form: PageElement, select: PageElement | undefined): string {
+  if (select === undefined) return "";
+  const wanted = attrOf(select, "id");
+  const labels = page.descendants(form).filter((element) => element.tag === "label");
+  const named = wanted === "" ? undefined : labels.find((element) => attrOf(element, "for") === wanted);
+  const wrapping = labels.find((element) => page.descendants(element).includes(select));
+  return visibleText(named ?? wrapping);
+}
+
 /** Read one card's move form: its method, action, hidden controls, label and select. */
 function moveFormOf(page: Page, form: PageElement): MoveForm {
   const hidden = new Map<string, string>();
-  let label = "";
   const options: { value: string; label: string }[] = [];
   let selected = "";
   let submit = "";
+  let select: PageElement | undefined;
   for (const element of page.descendants(form)) {
     if (element.tag === "input" && attrOf(element, "type") === "hidden") {
       hidden.set(attrOf(element, "name"), attrOf(element, "value"));
     }
-    if (element.tag === "label") label = visibleText(element);
     if (element.tag === "select") {
+      select = element;
       for (const option of page.descendants(element).filter((child) => child.tag === "option")) {
         options.push({ value: attrOf(option, "value"), label: visibleText(option) });
         if (option.attrs.some((entry) => entry.name === "selected")) selected = attrOf(option, "value");
@@ -133,7 +147,7 @@ function moveFormOf(page: Page, form: PageElement): MoveForm {
     method: attrOf(form, "method").toLowerCase(),
     action: attrOf(form, "action"),
     hidden,
-    label,
+    label: labelOfSelect(page, form, select),
     options,
     selected,
     submit,
