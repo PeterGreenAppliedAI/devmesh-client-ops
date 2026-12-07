@@ -33,7 +33,7 @@ import { meetingList } from "../src/meeting-pages.ts";
 import { workList } from "../src/work-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { homeGroup, readHome } from "./home-groups.ts";
-import { cardsOf } from "./fixtures/board-card.ts";
+import { laneNamed, readKanban } from "./kanban-page.ts";
 import { ClientPage } from "./client-page.ts";
 import { readDue, readSearch } from "./collection-page.ts";
 
@@ -201,14 +201,14 @@ function sectionOf(document: string, title: string): string {
   return main.slice(at, end < 0 ? undefined : end);
 }
 
-/** How many cards one board lane holds, read by the shared board-card reader. */
+/** How many cards one board lane holds, read by the shared board reader. */
 function cardsOfLane(document: string, heading: string): number {
-  return cardsOf(columnOf(document, heading)).length;
+  return laneNamed(readKanban(document), heading)?.cards.length ?? 0;
 }
 
-/** The board cards of one section, in document order, read by the shared reader. */
-function rowsOf(section: string): string[] {
-  return cardsOf(section);
+/** The board cards of one lane, in document order, read by the shared reader. */
+function rowsOf(document: string, heading: string): readonly string[] {
+  return (laneNamed(readKanban(document), heading)?.cards ?? []).map((card) => card.outer);
 }
 
 /** The compact engagement tiles of one section, in document order. */
@@ -732,7 +732,7 @@ describe("kanban: every column of an active board offers the scope's Add task", 
       // A populated lane holds its cards and no action of its own.
       const allWork = await get(server.origin, "/kanban");
       const open = columnOf(allWork.body, "Open");
-      assert.ok(rowsOf(open).length > 0, "the open lane holds a card");
+      assert.ok(rowsOf(allWork.body, "Open").length > 0, "the open lane holds a card");
       assert.equal(addActionsOf(open).length, 0, "the open lane offers no per-lane Add");
 
       // Following the toolbar's own href opens the form for that project.

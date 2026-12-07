@@ -5,14 +5,18 @@
  * A board is server-rendered HTML built from the store's own read-only
  * selector (`selectKanban`), so it shows exactly the visible tasks of one
  * scope in the four fixed counted lanes open, in_progress, waiting and done.
- * The page carries one closed `Scope: …` picker naming the board's own scope
- * and offering every real board link, grouped by kind, and the one scope-wide
- * `Add task` action sits beside it in the toolbar that precedes the lanes.
- * Every card links to its task detail page and keeps the decision facts on its
- * face (title, plain priority, nonempty owner and, when dated, the readable
- * date with its attention badge); the actual client, engagement and optional
- * project links, the missing facts and the native movement form sit inside the
- * card's one closed `Task options` disclosure.
+ * The page opens on one introduction holding the shell's own `Kanban` heading,
+ * a summary derived from the very groups the lanes show (`6 tasks across 2
+ * clients`) and the scope's one filled `Add task` action. Below it one board
+ * header pairs a `Task board` title with the board's one closed `Scope: …`
+ * picker, which offers every real board link grouped by kind. The four lanes
+ * follow, each with a tinted header carrying a status dot, the status in words
+ * and its own numeric count. Every card links to its task detail page and keeps
+ * the decisions on its closed face: an icon-labelled priority beside one
+ * ellipsis `Task options` disclosure, the linked title, the linked client with
+ * its coloured dot, the owner with initials and, when dated, the readable date
+ * with its attention badge. The engagement and optional project links, the
+ * missing facts and the native movement form sit inside that disclosure.
  *
  * Movement is a small, no-script form post: the URL names the task and the
  * submission carries `status`, `scopeKind` and `scopeId` plus the optional

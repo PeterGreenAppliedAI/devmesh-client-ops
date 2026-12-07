@@ -44,7 +44,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { readKanban } from "./kanban-page.ts";
-import { cardsOf, idOf as cardIdOf } from "./fixtures/board-card.ts";
 import { appRoutes, startServer, type StartedServer } from "../src/server.ts";
 import { registerRoutes } from "../src/index.ts";
 import { escapeHtml } from "../src/html.ts";
@@ -332,15 +331,15 @@ function idsLinked(body: string, prefix: string): readonly string[] {
 
 /**
  * The board cards of one column, keyed by the task id each card names on its
- * opening tag. The cards are found by the shared reader in
- * `test/fixtures/board-card.ts`, so a card is one slice from its list item to
- * its closing tag whatever attributes the renderer writes in between, and its
- * movement form can be parsed on its own.
+ * opening tag. The cards are read by the board reader in `test/kanban-page.ts`,
+ * so a card is one slice from its list item to its closing tag whatever
+ * attributes the renderer writes in between, and its movement form can be
+ * parsed on its own.
  */
 function boardCards(board: string): ReadonlyMap<string, string> {
   const cards = new Map<string, string>();
-  for (const card of cardsOf(board)) {
-    cards.set(unescapeHtml(cardIdOf(card)), card);
+  for (const lane of readKanban(board).lanes) {
+    for (const card of lane.cards) cards.set(card.id, card.outer);
   }
   return cards;
 }
