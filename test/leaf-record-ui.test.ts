@@ -24,6 +24,7 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { ClientPage } from "./client-page.ts";
+import { readRecord } from "./record-page.ts";
 
 // ---------------------------------------------------------------------------
 // The temporary workspaces and HTTP helpers
@@ -198,10 +199,10 @@ function mainBody(document: string): string {
 function summaryOf(document: string): string {
   const body = mainBody(document);
   assert.ok(
-    body.trimStart().startsWith('<div class="summary">'),
+    body.trimStart().startsWith('<div class="summary"'),
     `main opens on the summary surface, not ${body.trimStart().slice(0, 60)}`,
   );
-  const end = body.indexOf("</div>", body.indexOf('<div class="summary">'));
+  const end = body.indexOf("</div>", body.indexOf('<div class="summary"'));
   assert.ok(end > 0, "the summary surface is closed");
   return body.slice(0, end + "</div>".length);
 }
@@ -452,7 +453,7 @@ describe("leaf record pages: one summary before every detail section", () => {
         assert.equal(page.status, 200, `${leaf.path} answers`);
         assert.equal(headingText(page.body), unescapeHtml(leaf.title), `${leaf.path} has one h1 naming the record`);
         // The shell, not the summary, owns the single h1: main opens on the summary.
-        assert.ok(mainBody(page.body).trimStart().startsWith('<div class="summary">'), `${leaf.path} opens main with its summary`);
+        assert.ok(mainBody(page.body).trimStart().startsWith('<div class="summary"'), `${leaf.path} opens main with its summary`);
         // The title is stated once, by the shell's h1; the summary carries no
         // Title fact and the linked ancestry supplies the parents once.
         assert.equal(factOf(page.body, "Title"), null, `${leaf.path} has no Title fact`);
@@ -1318,6 +1319,125 @@ describe("leaf record pages: a client's task row read through its own fields", (
       // The id lookup is scoped: a task id from another panel finds nothing.
       assert.equal(page.section("decisions")?.row(task.id), undefined);
       assert.equal(page.section("meetings")?.row(task.id), undefined);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The record reader: the same pages read through their own markers
+// ---------------------------------------------------------------------------
+
+describe("record reader: the leaf pages read through test/record-page.ts", () => {
+  it("D1: reads Draft, Waiting, High, Sam and the machine date 2026-12-02 with Edit task from the task summary", async () => {
+    const server = await running({ now: () => new Date(2026, 11, 5, 12, 0, 0) });
+    try {
+      const client = await server.store.createClient({ name: "Northwind" });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Retainer",
+        status: "active",
+      });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft",
+        status: "waiting",
+        priority: "high",
+        owner: "Sam",
+        dueDate: "2026-12-02",
+      });
+      assert.equal(task.id, "task-1", "the first task is task-1");
+      const page = await send(server.origin, { path: "/tasks/task-1" });
+      assert.equal(page.status, 200);
+      const record = readRecord(page.body);
+      assert.equal(record.title(), "Draft", "the served heading is the record's title");
+      const facts = record.facts();
+      assert.deepEqual(
+        facts.map((fact) => [fact.label, fact.text]),
+        [
+          ["Status", "Waiting"],
+          ["Priority", "High"],
+          ["Owner", "Sam"],
+          ["Due date", "Wed 2 Dec 2026"],
+          ["Project", "No project"],
+          ["Attention", "Overdue"],
+        ],
+        "the summary states every fact with its own label",
+      );
+      assert.equal(record.fact("Due date").datetime, "2026-12-02", "the displayed date carries its machine value");
+      assert.deepEqual(record.edit(), { label: "Edit task", href: "/tasks/task-1/edit" });
+      assert.deepEqual(record.sectionTitles(), ["Record management"], "the quiet context line is no panel");
+      assert.deepEqual(record.empties(), ["No context recorded."], "the blank context is one quiet sentence");
+      const management = record.management();
+      assert.equal(management.noticePresent, false, "an active task shows no notice");
+      assert.equal(management.archive?.action, "/tasks/task-1/archive", "the archive control targets its own record");
+      assert.equal(management.archive?.method, "post");
+      assert.equal(management.disclosure?.summary, "Archive…", "the archive control is a native disclosure");
+      assert.deepEqual(record.ancestry(), [
+        { label: "Northwind", href: `/clients/${client.id}` },
+        { label: "Retainer", href: `/engagements/${engagement.id}` },
+      ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("D3: reads the archive notice and the Restore form posting to /items/item-1/unarchive", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      assert.equal(seeded.itemId, "item-1", "the first work item is item-1");
+      await server.store.setArchived("item", "item-1", true);
+      const page = await send(server.origin, { path: "/items/item-1" });
+      assert.equal(page.status, 200);
+      const record = readRecord(page.body);
+      assert.equal(record.title(), "Chase the brief");
+      const management = record.management();
+      assert.equal(management.noticePresent, true, "the archived item carries a live notice");
+      assert.match(management.notice, /This record is archived\./, "the notice says the record is archived");
+      assert.match(management.notice, /carries its own archive flag/, "the notice says why");
+      assert.ok(management.restore !== undefined, "the notice offers one Restore form");
+      assert.equal(management.restore?.action, "/items/item-1/unarchive");
+      assert.equal(management.restore?.method, "post");
+      assert.equal(management.restore?.submitLabel, "Restore");
+      assert.equal(management.forms.length, 1, "the panel carries the restore form alone");
+      assert.equal(management.archive, undefined, "a directly archived item offers no archive disclosure");
+      assert.deepEqual(management.ancestors, [], "a direct archive needs no ancestor link");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads a meeting's sources, history rows and inherited archive guidance through the same reader", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const page = await send(server.origin, { path: `/meetings/${seeded.meetingId}` });
+      const record = readRecord(page.body);
+      assert.equal(record.title(), "Kickoff");
+      assert.deepEqual(record.fact("Date").text, "Tue 29 Feb 2028");
+      assert.deepEqual(record.sectionTitles(), ["Notes", "Sources"]);
+      const sources = record.section("Sources");
+      assert.deepEqual(
+        sources.actions.map((action) => [action.label, action.href]),
+        [["Import transcript", `/meetings/${seeded.meetingId}/transcripts/import`]],
+        "the one import action leads the sources",
+      );
+      assert.match(sources.text, /No transcript sources recorded yet\./);
+      assert.equal(record.hasSection("Record management"), false, "an active meeting has none");
+
+      // An inherited archive names its ancestor and offers no form.
+      await server.store.setArchived("client", seeded.clientId, true);
+      const archived = readRecord((await send(server.origin, { path: `/meetings/${seeded.meetingId}` })).body);
+      assert.deepEqual(archived.sectionTitles(), ["Notes", "Record management", "Sources"]);
+      const management = archived.management();
+      assert.equal(management.noticePresent, true);
+      assert.deepEqual(management.ancestors, [{ label: "Northwind", href: `/clients/${seeded.clientId}` }]);
+      assert.deepEqual(management.forms, [], "inherited guidance carries no direct archive form");
+      assert.equal(management.restore, undefined);
+      assert.equal(management.disclosure, undefined);
     } finally {
       await server.close();
     }

@@ -263,7 +263,7 @@ function mainOf(document: string): string {
  */
 function summaryOf(document: string): string {
   const body = mainOf(document);
-  const start = body.indexOf('<div class="summary">');
+  const start = body.indexOf('<div class="summary"');
   assert.ok(start >= 0, "main opens on the summary surface");
   const end = body.indexOf("</div>", start);
   assert.ok(end > 0, "the summary surface is closed");

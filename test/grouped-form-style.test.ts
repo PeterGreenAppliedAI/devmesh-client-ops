@@ -1858,7 +1858,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
     assert.match(pages.taskDetail, /<a href="\/tasks\/[^"]+\/edit" class="action-secondary ui-link">Edit task<\/a>/, "the summary Edit action is the shared secondary action");
     // A hierarchy row's record anchor is byte-identical to the shared renderer:
     // no second copy of the anchor markup beside the badge.
-    const projectAnchor = /<li class="row"><a href="(\/projects\/[^"]+)" class="ui-link">([^<]+)<\/a>/.exec(pages.clientDetail);
+    const projectAnchor = /<li class="row"[^>]*><a href="(\/projects\/[^"]+)" class="ui-link">([^<]+)<\/a>/.exec(pages.clientDetail);
     assert.notEqual(projectAnchor, null, "a hierarchy row carries its record title");
     assert.ok(
       pages.clientDetail.includes(uiLink(projectAnchor![1], projectAnchor![2])),
