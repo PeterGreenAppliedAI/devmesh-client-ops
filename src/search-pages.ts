@@ -70,9 +70,13 @@ export type PassageLinkLookup = (
   passageIds: readonly string[],
 ) => ReadonlyMap<string, string>;
 
-/** One labelled value inside a compact row. */
+/**
+ * One labelled value inside a compact row. The label container and the value
+ * it holds are marked, so a test reads the value beside its own visible label
+ * rather than from a position in the row.
+ */
 function field(labelText: string, value: string): string {
-  return `<div class="field"><span class="field-label">${escapeHtml(labelText)}</span> <span class="field-value">${value}</span></div>`;
+  return `<div class="field" data-field-label="${escapeHtml(labelText)}"><span class="field-label">${escapeHtml(labelText)}</span> <span class="field-value" data-field-value="${escapeHtml(labelText)}">${value}</span></div>`;
 }
 
 /** The names of the ancestors a hit carries, each escaped, in hierarchy order. */
@@ -84,18 +88,27 @@ function ancestorFields(hit: WorkspaceSearchRecordHit): string[] {
   return parts;
 }
 
-/** One record row: its title link to the family detail page, then its ancestors. */
-function renderRecordRow(hit: WorkspaceSearchRecordHit, prefix: string): string {
+/**
+ * One record row: its title link to the family detail page, then its ancestors.
+ * The row states its stored id and its family key where it is drawn, so a
+ * reader finds the hit inside the family that renders it.
+ */
+function renderRecordRow(hit: WorkspaceSearchRecordHit, prefix: string, family: string): string {
   return [
-    `<li class="row">`,
+    `<li class="row" data-row data-record-id="${escapeHtml(hit.id)}" data-search-record="${escapeHtml(family)}">`,
     field("Title", titleLink(`${prefix}/${encodeURIComponent(hit.id)}`, hit.title)),
     ...ancestorFields(hit),
     `</li>`,
   ].join("");
 }
 
-/** One group section: its heading, its count line and its compact rows. */
+/**
+ * One group section: its heading, its count line and its compact rows. The
+ * section carries its family key, which its count caption and its creation
+ * actions repeat, so each part is read inside the group that draws it.
+ */
 function renderGroup(
+  key: string,
   heading: string,
   shown: number,
   total: number,
@@ -103,10 +116,10 @@ function renderGroup(
   actions: readonly string[] = [],
 ): string {
   return [
-    `<section class="section search-group">`,
+    `<section class="section search-group" data-search-group="${escapeHtml(key)}">`,
     `<h2>${escapeHtml(heading)}</h2>`,
-    `<p class="range">Showing ${shown} of ${total}</p>`,
-    ...actions,
+    `<p class="range" data-search-range="${escapeHtml(key)}">Showing ${shown} of ${total}</p>`,
+    `<div data-search-actions="${escapeHtml(key)}">${actions.join("\n")}</div>`,
     `<ul class="rows">`,
     ...rows,
     `</ul></section>`,
@@ -166,17 +179,24 @@ function tupleKey(hit: WorkspaceSearchPassageHit): string {
 /**
  * One passage row: the source filename (linked to the reader's bookmark when the
  * lookup resolved it), the meeting it belongs to, the ancestors it carries and
- * the exact excerpt the matcher selected. A missing link renders the same
- * content as plain text, so a hit is never dropped or turned into a dead link.
+ * the exact excerpt the matcher selected. A resolved lookup renders the
+ * labelled Source field; a passage the lookup cannot place renders the same
+ * filename as plain text carrying only the Source value mark, so a reader
+ * retrieves it as the source without the row growing a visible label, and a
+ * hit is never dropped or turned into a dead link.
  */
 function renderPassageRow(hit: WorkspaceSearchPassageHit, href: string | undefined): string {
   const filename = hit.title;
-  const label =
-    href === undefined
-      ? `<span class="field-value">${escapeHtml(filename)}</span>`
-      : field("Source", titleLink(href, filename));
+  // A resolved lookup links the filename to the reader's bookmark; a passage
+  // the lookup cannot place shows the same filename as plain text in the same
+  // marked field, so the row never drops its source.
+  const label = href === undefined
+    ? `<span class="field-value" data-field-value="Source">${escapeHtml(filename)}</span>`
+    : field("Source", titleLink(href, filename));
   return [
-    `<li class="row">`,
+    `<li class="row" data-row data-record-id="${escapeHtml(hit.id)}" data-search-record="passages"` +
+      ` data-meeting-id="${escapeHtml(hit.meetingId)}" data-transcript-id="${escapeHtml(hit.transcriptId)}"` +
+      ` data-source-id="${escapeHtml(hit.sourceId)}" data-passage-id="${escapeHtml(hit.id)}">`,
     label,
     field("Meeting", escapeHtml(hit.meetingTitle)),
     ...ancestorFields(hit),
@@ -189,14 +209,14 @@ function renderPassageRow(hit: WorkspaceSearchPassageHit, href: string | undefin
 function searchBody(snapshot: Snapshot, query: URLSearchParams | undefined): string {
   const q = query?.get("q") ?? "";
   const form = [
-    `<form method="get" action="/search" class="search-form">`,
+    `<form method="get" action="/search" class="search-form" data-search-form>`,
     `<label for="search-q">Search the workspace</label>`,
-    `<input type="text" id="search-q" name="q" value="${escapeHtml(q)}">`,
+    `<input type="text" id="search-q" name="q" value="${escapeHtml(q)}" data-search-query>`,
     `<button type="submit">Search</button>`,
     `</form>`,
   ].join("\n");
   if (q.trim() === "") {
-    return [form, `<p>${escapeHtml(SEARCH_PROMPT)}</p>`].join("\n");
+    return [form, `<p data-search-prompt>${escapeHtml(SEARCH_PROMPT)}</p>`].join("\n");
   }
   const results: WorkspaceSearchResults = selectWorkspaceSearch(snapshot, q);
   const sections: string[] = [];
@@ -205,17 +225,18 @@ function searchBody(snapshot: Snapshot, query: URLSearchParams | undefined): str
     if (group.total === 0) continue;
     sections.push(
       renderGroup(
+        family.group,
         family.heading,
         group.hits.length,
         group.total,
-        group.hits.map((hit) => renderRecordRow(hit, family.prefix)),
+        group.hits.map((hit) => renderRecordRow(hit, family.prefix, family.group)),
         groupActions(family, snapshot),
       ),
     );
   }
   const passages = results.passages;
   if (passages.total > 0) sections.push(renderSearchPassages(snapshot, passages));
-  if (sections.length === 0) return [form, `<p>${escapeHtml(SEARCH_NO_RESULTS)}</p>`].join("\n");
+  if (sections.length === 0) return [form, `<p data-search-empty>${escapeHtml(SEARCH_NO_RESULTS)}</p>`].join("\n");
   return [form, ...sections].join("\n");
 }
 
@@ -244,7 +265,7 @@ export function renderSearchPassages(
     for (const [id, href] of resolved) links.set(`${key}\u0000${id}`, href);
   }
   const rows = group.hits.map((hit) => renderPassageRow(hit, links.get(`${tupleKey(hit)}\u0000${hit.id}`)));
-  return renderGroup("Passages", group.hits.length, group.total, rows);
+  return renderGroup("passages", "Passages", group.hits.length, group.total, rows);
 }
 
 /**

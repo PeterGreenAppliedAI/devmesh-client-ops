@@ -27,6 +27,7 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import type { ArchiveKind } from "../src/archive.ts";
 import { openStore, type Store } from "../src/store.ts";
+import { readArchived } from "./collection-page.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -170,16 +171,6 @@ function storeBytes(directory: string): string {
   return readFileSync(join(directory, "workspace.json"), "utf8");
 }
 
-/** The one section of a discovery page belonging to a family. */
-function sectionOf(body: string, title: string): string {
-  const at = body.indexOf(`<h2>${escapeHtml(title)}</h2>`);
-  if (at < 0) return "";
-  return body.slice(at, body.indexOf("</section>", at));
-}
-
-function rowsOf(body: string, title: string): string[] {
-  return [...sectionOf(body, title).matchAll(/<li class="row">[\s\S]*?<\/li>/g)].map((row) => row[0]);
-}
 
 function unarchiveForms(body: string, action: string): string[] {
   return [...body.matchAll(/<form[\s\S]*?<\/form>/g)].flatMap((form) =>
@@ -286,9 +277,15 @@ describe("Confirm archive and the single Restore", () => {
       assert.ok(!taskSection.includes(`href="/tasks/${s.task.id}"`), "the archived task leaves the active list");
 
       const archivedPageReply = await send(server.origin, { path: "/archived" });
-      const rows = rowsOf(archivedPageReply.body, "Tasks");
-      assert.equal(rows.length, 1, "the Tasks section holds exactly one row");
-      assert.ok(rows[0].includes(`href="/tasks/${s.task.id}"`));
+      const taskFamily = readArchived(archivedPageReply.body).group("Tasks");
+      assert.notEqual(taskFamily, undefined, "the Tasks family is drawn");
+      assert.equal(taskFamily!.key, "tasks", "the Tasks list carries its family key");
+      assert.equal(taskFamily!.rows.length, 1, "the Tasks section holds exactly one row");
+      assert.deepEqual(
+        [taskFamily!.rows[0].family, taskFamily!.rows[0].id, taskFamily!.rows[0].href],
+        ["tasks", s.task.id, `/tasks/${s.task.id}`],
+        "the row names the task and links its own detail",
+      );
     } finally {
       await server.close();
     }
@@ -407,32 +404,51 @@ describe("archived discovery rows are compact and readable", () => {
 
       const reply = await send(server.origin, { path: "/archived" });
       assert.equal(reply.status, 200);
-      const rows = rowsOf(reply.body, "Meetings");
-      assert.equal(rows.length, 1, "exactly one meeting row");
-      const row = rows[0];
-      assert.ok(row.includes(`href="/meetings/${s.meeting.id}"`), "the row links the meeting's own detail");
+      const read = readArchived(reply.body);
+      const meetings = read.group("Meetings");
+      assert.notEqual(meetings, undefined, "the Meetings family is drawn");
+      assert.equal(meetings!.key, "meetings");
+      assert.equal(meetings!.rows.length, 1, "exactly one meeting row");
+      const row = meetings!.rows[0];
+      assert.deepEqual([row.family, row.id, row.href], ["meetings", s.meeting.id, `/meetings/${s.meeting.id}`]);
       assert.ok(
-        row.includes('<span class="badge badge-warning" data-tone="warning">Archived</span>'),
+        row.outer.includes('<span class="badge badge-warning" data-tone="warning">Archived</span>'),
         "the shared Archived warning badge",
       );
-      assert.ok(
-        row.includes('<time datetime="2028-02-29">Tue 29 Feb 2028</time>'),
-        "the stored date is readable, inside a semantic time",
-      );
-      const projectLink = `<a href="/projects/${s.project.id}">${escapeHtml(s.project.name)}</a>`;
-      assert.ok(
-        row.includes(`It is hidden through an archived ancestor: ${projectLink}.`),
+      assert.equal(row.datetime, "2028-02-29", "the stored day is carried on the row's time");
+      assert.equal(row.date, "Tue 29 Feb 2028", "the stored date is readable, inside a semantic time");
+      const projectName = s.project.name;
+      assert.deepEqual(
+        row.linksOf("explanation").map((entry) => [entry.label, entry.href]),
+        [[projectName, `/projects/${s.project.id}`]],
         "the explanation names and links the archived project",
       );
-      assert.ok(
-        row.includes(`Restoring that archived ancestor reveals it here: ${projectLink}.`),
+      assert.match(row.explanation, /^It is hidden through an archived ancestor: .*\.$/, "the explanation is one sentence");
+      assert.ok(!row.explanation.includes("must be restored"), "the explanation holds no guidance");
+      assert.deepEqual(
+        row.linksOf("restoration").map((entry) => [entry.label, entry.href]),
+        [[projectName, `/projects/${s.project.id}`]],
         "one flag hides the record, so the singular restoration instruction is used",
       );
-      assert.ok(!/must be restored/.test(row), "the plural instruction is not used for a single flag");
-      assert.ok(row.includes(`Project: ${projectLink}`), "the stored ancestry chain is kept beside the explanation");
-      const badges = [...row.matchAll(/<span class="badge[^"]*"[^>]*>([\s\S]*?)<\/span>/g)].map((badge) => badge[1]);
+      assert.match(row.restoration, /^Restoring that archived ancestor reveals it here: /);
+      assert.ok(!/must be restored/.test(row.restoration), "the plural instruction is not used for a single flag");
+      assert.match(
+        row.chain,
+        /^Client: .* · Engagement: .* · Project: /,
+        "the complete stored ancestry chain is kept beside the explanation",
+      );
+      assert.deepEqual(
+        row.linksOf("chain").map((entry) => [entry.label, entry.href]),
+        [
+          [s.client.name, `/clients/${s.client.id}`],
+          [s.engagement.name, `/engagements/${s.engagement.id}`],
+          [projectName, `/projects/${s.project.id}`],
+        ],
+        "the chain names and links the stored ancestry",
+      );
+      const badges = [...row.outer.matchAll(/<span class="badge[^"]*"[^>]*>([\s\S]*?)<\/span>/g)].map((badge) => badge[1]);
       assert.deepEqual(badges, ["Archived"], "the row carries one badge, and it is the shared Archived badge");
-      assert.ok(!row.includes("meeting 2028-02-29"), "the stored date is not a raw badge");
+      assert.ok(!row.outer.includes("meeting 2028-02-29"), "the stored date is not a raw badge");
 
       const detail = await send(server.origin, { path: `/meetings/${s.meeting.id}` });
       assert.equal(detail.status, 200);
@@ -511,27 +527,33 @@ describe("archived discovery rows are compact and readable", () => {
 
       const reply = await send(server.origin, { path: "/archived" });
       assert.equal(reply.status, 200);
+      const read = readArchived(reply.body);
+      assert.deepEqual(read.headings, groups.map((group) => group.title), "the family headings, in stored order");
       for (const group of groups) {
-        assert.equal(rowsOf(reply.body, group.title).length, group.entries.length, `${group.title} rows`);
+        const family = read.group(group.title);
+        assert.notEqual(family, undefined, `${group.title} is drawn`);
+        assert.equal(family!.key, group.family, `${group.title} carries its family key`);
+        assert.equal(family!.rows.length, group.entries.length, `${group.title} rows`);
+        assert.deepEqual(family!.rows.map((row) => row.id), group.entries.map((entry) => entry.id), `${group.title} stored order`);
       }
 
-      const itemRows = rowsOf(reply.body, "Work items");
-      assert.equal(itemRows.length, 1);
-      const itemRow = itemRows[0];
-      assert.ok(itemRow.includes(`href="/items/${s.item.id}"`), "the item keeps its own detail link");
-      assert.ok(
-        itemRow.includes(
-          `It is hidden through an archived ancestor: <a href="/clients/${s.client.id}">${escapeHtml(s.client.name)}</a>.`,
-        ),
+      const items = read.group("Work items");
+      assert.equal(items!.rows.length, 1);
+      const itemRow = items!.rows[0];
+      assert.deepEqual([itemRow.family, itemRow.id, itemRow.href], ["items", s.item.id, `/items/${s.item.id}`]);
+      assert.deepEqual(
+        itemRow.linksOf("explanation").map((entry) => [entry.label, entry.href]),
+        [[s.client.name, `/clients/${s.client.id}`]],
         "the explanation names the first archived ancestor in client–engagement–project order",
       );
-      assert.ok(
-        itemRow.includes(
-          `All 2 linked archived ancestors must be restored to reveal this record: <a href="/clients/${s.client.id}">${escapeHtml(s.client.name)}</a>, <a href="/projects/${s.project.id}">${escapeHtml(s.project.name)}</a>.`,
-        ),
+      assert.match(itemRow.explanation, /^It is hidden through an archived ancestor: /);
+      assert.deepEqual(
+        itemRow.linksOf("restoration").map((entry) => [entry.label, entry.href]),
+        [[s.client.name, `/clients/${s.client.id}`], [s.project.name, `/projects/${s.project.id}`]],
         "two flags hide the record, so every linked archived ancestor is named as a restoration target",
       );
-      assert.ok(!/Restoring that archived ancestor reveals it here/.test(itemRow), "the singular form is not used");
+      assert.match(itemRow.restoration, /^All 2 linked archived ancestors must be restored to reveal this record: /);
+      assert.ok(!/Restoring that archived ancestor reveals it here/.test(itemRow.restoration), "the singular form is not used");
       const itemEntry = groups.find((group) => group.family === "items")!.entries[0];
       assert.deepEqual(
         itemEntry.restorationTargets.map((target) => target.href),
@@ -540,29 +562,26 @@ describe("archived discovery rows are compact and readable", () => {
       );
       assert.equal(itemEntry.explanation.endsWith("."), true);
       assert.ok(!itemEntry.chain.includes("must be restored"), "the chain carries no guidance");
-      for (const [path, name] of [
-        [`/clients/${s.client.id}`, s.client.name],
-        [`/engagements/${s.engagement.id}`, s.engagement.name],
-        [`/projects/${s.project.id}`, s.project.name],
-      ] as const) {
-        assert.ok(itemRow.includes(`href="${path}"`), `the complete ancestry chain links ${path}`);
-        assert.ok(itemRow.includes(escapeHtml(name)), `the complete ancestry chain names ${path}`);
-      }
-      assert.ok(
-        itemRow.includes(`Client: <a href="/clients/${s.client.id}">`)
-          && itemRow.includes(`Engagement: <a href="/engagements/${s.engagement.id}">`)
-          && itemRow.includes(`Project: <a href="/projects/${s.project.id}">`),
+      assert.deepEqual(
+        itemRow.linksOf("chain").map((entry) => [entry.label, entry.href]),
+        [
+          [s.client.name, `/clients/${s.client.id}`],
+          [s.engagement.name, `/engagements/${s.engagement.id}`],
+          [s.project.name, `/projects/${s.project.id}`],
+        ],
         "inherited rows carry the same complete, ordered ancestry chain direct rows render",
       );
+      assert.match(itemRow.chain, /^Client: .* · Engagement: .* · Project: /, "the chain keeps the stored ancestry order");
       assert.ok(
-        itemRow.indexOf(`href="/clients/${s.client.id}"`) < itemRow.indexOf(`href="/projects/${s.project.id}"`),
+        itemRow.outer.indexOf(`href="/clients/${s.client.id}"`) < itemRow.outer.indexOf(`href="/projects/${s.project.id}"`),
         "the stored ancestry order is kept",
       );
 
-      const taskRows = rowsOf(reply.body, "Tasks");
-      assert.equal(taskRows.length, 1);
-      assert.ok(taskRows[0].includes("This record carries its own archive flag."), "the own-flag sentence");
-      const badgeText = [...taskRows[0].matchAll(/<span class="badge[^"]*"[^>]*>([\s\S]*?)<\/span>/g)].map((b) => b[1]);
+      const tasks = read.group("Tasks");
+      assert.equal(tasks!.rows.length, 1);
+      assert.equal(tasks!.rows[0].explanation, "This record carries its own archive flag.", "the own-flag sentence");
+      assert.equal(tasks!.rows[0].restoration, "", "an own-flag row offers no ancestor guidance");
+      const badgeText = [...tasks!.rows[0].outer.matchAll(/<span class="badge[^"]*"[^>]*>([\s\S]*?)<\/span>/g)].map((b) => b[1]);
       assert.deepEqual(badgeText, ["Archived"], "the reason text is not a second badge");
     } finally {
       await server.close();
@@ -572,12 +591,13 @@ describe("archived discovery rows are compact and readable", () => {
   it("keeps the empty sentence and the Clients destination together", async () => {
     const store = await openStore(tempDir());
     try {
-      const page = archivedPage(store);
-      assert.match(page.html, /No archived records yet\./);
-      assert.match(page.html, /<a href="\/clients" class="ui-link">Go to Clients<\/a>/);
-      assert.ok(
-        page.html.indexOf("No archived records yet.") < page.html.indexOf('href="/clients" class="ui-link">Go to Clients'),
-        "the sentence and its destination sit together",
+      const read = readArchived(archivedPage(store).html);
+      assert.deepEqual(read.headings, [], "no family list is drawn");
+      assert.match(read.empty, /^No archived records yet\./, "the empty sentence is shown");
+      assert.deepEqual(
+        [read.emptyAction?.label, read.emptyAction?.href],
+        ["Go to Clients", "/clients"],
+        "the empty state offers its own next step",
       );
     } finally {
       await store.close();
@@ -592,9 +612,10 @@ describe("archived discovery rows are compact and readable", () => {
       await server.store.setArchived("client", longClient.id, true);
       const reply = await send(server.origin, { path: "/archived" });
       assert.equal(reply.status, 200);
-      const rows = rowsOf(reply.body, "Clients");
-      assert.equal(rows.length, 1);
-      assert.ok(rows[0].startsWith('<li class="row">'), "one compact row");
+      const clients = readArchived(reply.body).group("Clients");
+      assert.notEqual(clients, undefined, "the Clients family is drawn");
+      assert.equal(clients!.rows.length, 1, "one compact row");
+      assert.equal(clients!.rows[0].title, longClient.name, "the row shows the whole stored name");
       assert.ok(reply.body.includes(".row{display:flex;flex-wrap:wrap"), "rows wrap");
       assert.ok(reply.body.includes(".row>*{min-width:0;overflow-wrap:anywhere}"), "row children break anywhere");
       assert.ok(

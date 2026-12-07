@@ -35,7 +35,7 @@ import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { homeGroup, readHome } from "./home-groups.ts";
 import { cardsOf } from "./fixtures/board-card.ts";
 import { ClientPage } from "./client-page.ts";
-import { readDue } from "./collection-page.ts";
+import { readDue, readSearch } from "./collection-page.ts";
 
 // The two guidance sentences the operational pages show when a creation flow is
 // not open yet, written out here so the suite reads them as a user would and
@@ -137,6 +137,16 @@ function anchorsOf(scope: string): Anchor[] {
       at: match.index ?? 0,
     };
   });
+}
+
+/**
+ * The anchors inside the Search page's own main content, in document order: the
+ * result groups' creation actions and rows and the empty state's own action,
+ * never the shell's global navigation and New… disclosure.
+ */
+function searchMainLinks(body: string): Anchor[] {
+  const main = /<main\b[^>]*>([\s\S]*?)<\/main>/.exec(body)?.[1] ?? "";
+  return anchorsOf(main);
 }
 
 /**
@@ -789,54 +799,57 @@ describe("search: a rendered result group offers its own creation actions", () =
       const page = await get(server.origin, "/search?q=review");
       assert.equal(page.status, 200);
       const document = page.body;
+      const read = readSearch(document);
 
       const fixed = [
-        ["Clients", "Add client", "/clients/new"],
-        ["Tasks", "Add task", "/new/task"],
-        ["Work items", "Add work item", "/new/work-item"],
-        ["Meetings", "Add meeting", "/new/meeting"],
+        ["Clients", "clients", "Add client", "/clients/new"],
+        ["Tasks", "tasks", "Add task", "/new/task"],
+        ["Work items", "items", "Add work item", "/new/work-item"],
+        ["Meetings", "meetings", "Add meeting", "/new/meeting"],
       ] as const;
-      for (const [heading, label, href] of fixed) {
-        const scope = sectionOf(document, heading);
-        assert.ok(scope.length > 0, `${heading} matched`);
-        const actions = addActionsOf(scope);
-        assert.equal(actions.length, 1, `${heading} offers exactly one action`);
-        assert.deepEqual([actions[0].label, actions[0].href], [label, href]);
-        assert.match(scope, /<p class="range">Showing \d+ of \d+<\/p>/);
+      for (const [heading, key, label, href] of fixed) {
+        const group = read.group(heading);
+        assert.notEqual(group, undefined, `${heading} matched`);
+        assert.equal(group!.key, key, `${heading} carries its family key`);
+        assert.equal(group!.actions.length, 1, `${heading} offers exactly one action`);
+        assert.deepEqual([group!.actions[0].label, group!.actions[0].href], [label, href]);
+        assert.match(group!.range, /^Showing \d+ of \d+$/, `${heading} states its count`);
+        // The action sits in the group's own action scope, outside the rows.
         assert.ok(
-          scope.indexOf('class="action-secondary"') < scope.indexOf('<li class="row"'),
-          `${heading}'s action precedes its rows`,
+          !group!.rows.some((row) => row.links.some((entry) => entry.href === href)),
+          `${heading}'s action is outside its rows`,
         );
       }
 
       // Engagements: every eligible client, in stored order, including a parent
       // whose engagement does not match the query, and never the archived one.
-      const engagements = sectionOf(document, "Engagements");
+      const engagements = read.group("Engagements");
+      assert.notEqual(engagements, undefined, "Engagements matched");
       assert.deepEqual(
-        addActionsOf(engagements).map((anchor) => anchor.href),
+        engagements!.actions.map((anchor) => anchor.href),
         [`/clients/${seeded.alphaId}/engagements/new`, `/clients/${seeded.betaId}/engagements/new`],
       );
 
       // Projects: every effectively visible engagement, in stored order.
-      const projects = sectionOf(document, "Projects");
+      const projects = read.group("Projects");
+      assert.notEqual(projects, undefined, "Projects matched");
       assert.deepEqual(
-        addActionsOf(projects).map((anchor) => [anchor.label, anchor.href]),
+        projects!.actions.map((anchor) => [anchor.label, anchor.href]),
         [
           ["Add project to Alpha retainer", `/engagements/${seeded.alphaEngagementId}/projects/new`],
           ["Add project to Beta review", `/engagements/${seeded.betaEngagementId}/projects/new`],
         ],
       );
       assert.ok(
-        !document.includes(`/engagements/${seeded.archivedEngagementId}/projects/new`),
+        projects!.actions.every((anchor) => !anchor.href.includes(seeded.archivedEngagementId)),
         "an archived parent is not offered",
       );
-
       // The existing counts and record hrefs are unchanged.
       assert.ok(document.includes(`/tasks/${seeded.reviewTaskId}`));
       assert.ok(document.includes(`/items/${seeded.reviewItemId}`));
       assert.ok(document.includes(`/meetings/${seeded.reviewMeetingId}`));
       assert.ok(!document.includes(`/tasks/${seeded.archivedTaskId}`), "an archived task is not a hit");
-      assert.deepEqual(headingsOf(document), [
+      assert.deepEqual(read.headings, [
         "Clients",
         "Engagements",
         "Projects",
@@ -848,9 +861,10 @@ describe("search: a rendered result group offers its own creation actions", () =
       // A subset of matching groups renders only those groups.
       const subset = await get(server.origin, "/search?q=deck");
       assert.equal(subset.status, 200);
-      assert.deepEqual(headingsOf(subset.body), ["Tasks"]);
-      assert.ok(sectionOf(subset.body, "Tasks").includes('class="action-secondary ui-link"'));
-      assert.ok(!subset.body.includes("No results."));
+      const subsetRead = readSearch(subset.body);
+      assert.deepEqual(subsetRead.headings, ["Tasks"]);
+      assert.equal(subsetRead.group("Tasks")!.actions.length, 1, "the matching group keeps its action");
+      assert.equal(subsetRead.noResults, "", "a matching query shows no no-results sentence");
 
       assert.equal(stored(server.store), before, "reading Search writes nothing");
     } finally {
@@ -881,9 +895,16 @@ describe("search: a rendered result group offers its own creation actions", () =
           },
         ],
       });
-      assert.match(rendered, /<h2>Passages<\/h2>/);
-      assert.equal(addActionsOf(rendered).length, 0, "Passages offers no creation action");
-      assert.ok(rendered.includes("Beta review"), "the reader row keeps its ancestors");
+      const read = readSearch(rendered);
+      assert.deepEqual(read.headings, ["Passages"]);
+      const passages = read.group("Passages")!;
+      assert.deepEqual(passages.actions, [], "Passages offers no creation action");
+      assert.equal(passages.rows.length, 1);
+      assert.equal(
+        passages.rows[0].field("Client")?.text,
+        "Beta review",
+        "the reader row keeps its ancestors",
+      );
     } finally {
       await server.close();
     }
@@ -901,11 +922,23 @@ describe("search: a rendered result group offers its own creation actions", () =
       ] as const) {
         const page = await get(server.origin, path);
         assert.equal(page.status, 200, path);
-        assert.ok(page.body.includes(escapeHtml(sentence)), `${path} shows its sentence`);
-        assert.equal(addActionsOf(page.body).length, 0, `${path} offers no result-group action`);
+        const read = readSearch(page.body);
+        assert.equal(read.prompt === sentence || read.noResults === sentence, true, `${path} shows its sentence`);
+        assert.deepEqual(read.groups, [], `${path} offers no result group`);
+        assert.equal(read.formAction, "/search");
+        assert.equal(read.formMethod, "get");
+        const offered = searchMainLinks(page.body);
+        assert.deepEqual(
+          offered.map((anchor) => [anchor.label, anchor.href]),
+          [],
+          `${path} offers no creation destination in the Search page's own content`,
+        );
+        assert.deepEqual(
+          offered.filter((anchor) => /\/new\//.test(anchor.href)),
+          [],
+          `${path} never offers a creation flow`,
+        );
         const form = parseForm(page.body);
-        assert.equal(form.action, "/search");
-        assert.equal(form.method, "get");
         assert.equal(form.controls.get("q")?.type, "text");
         assert.equal(form.controls.get("q")?.enabled, true);
       }

@@ -31,6 +31,7 @@ import {
   unescapeHtml,
 } from "./fixtures/transcript-http.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
+import { readSearch } from "./collection-page.ts";
 import { pdfBytes } from "./fixtures/transcript-pdf.ts";
 
 const roots: string[] = [];
@@ -538,9 +539,9 @@ describe("transcript output: readable source formats", () => {
       assert.equal(rows.length, 1);
       const search = await get(base, `/search?q=${encodeURIComponent("budget")}`);
       assert.equal(search.status, 200);
-      const bookmark = /<span class="field-label">Source<\/span> <span class="field-value"><a href="([^"]+)"[^>]*>/.exec(search.body);
-      assert.notEqual(bookmark, null, "the search page links the passage's own reader");
-      const href = unescapeHtml(bookmark![1]);
+      const hit = readSearch(search.body).group("Passages")?.rows[0];
+      assert.notEqual(hit, undefined, "the search page shows the passage hit");
+      const href = hit!.field("Source")?.links[0]?.href ?? "";
       assert.ok(href.includes("#"), "the search link carries a passage bookmark");
       const resolved = splitLink(base, "/search", href);
       assert.equal(

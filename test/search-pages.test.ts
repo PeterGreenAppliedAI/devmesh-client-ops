@@ -3,12 +3,14 @@
  * the production route table, its form, its seven ranked groups and its passage
  * links, exercised over real loopback HTTP against a temporary on-disk store.
  *
- * Every assertion reads the served document: the shared shell, the labelled
- * native GET form, each group's heading, count line and rows in the selector's
- * own order. Passage rows are followed to the transcript reader, so a Search
- * link is only accepted when the reader serves the anchor it names. The
- * read-only boundary is checked by comparing `workspace.json` bytes and the
- * activity journal before and after the search requests.
+ * Every assertion reads the served document through the shared collection
+ * reader: the query control's own value, the guidance and no-results sentence,
+ * each group's heading, count caption, actions and rows in the selector's own
+ * order. A passage row is identified by its meeting, transcript, source and
+ * passage ids together and followed to the transcript reader, so a Search link
+ * is only accepted when the reader serves the anchor it names. The read-only
+ * boundary is checked by comparing `workspace.json` bytes and the activity
+ * journal before and after the search requests.
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -33,6 +35,7 @@ import {
   SEARCH_PROMPT,
 } from "../src/search-pages.ts";
 import { get, renderedPassages, splitLink, unescapeHtml } from "./fixtures/transcript-http.ts";
+import { readSearch, type SearchHit } from "./collection-page.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -134,91 +137,6 @@ function mainOf(body: string): string {
   return body.slice(start, end);
 }
 
-/** One rendered group: its heading, its count line and its row markup. */
-interface Group {
-  readonly heading: string;
-  readonly range: string;
-  readonly rows: readonly string[];
-}
-
-/** Every result section of the page, in document order. */
-function groupsOf(body: string): Group[] {
-  const main = mainOf(body);
-  const groups: Group[] = [];
-  for (const match of main.matchAll(/<section class="section search-group">([\s\S]*?)<\/section>/g)) {
-    const inner = match[1];
-    const heading = /<h2>([\s\S]*?)<\/h2>/.exec(inner);
-    const range = /<p class="range">([\s\S]*?)<\/p>/.exec(inner);
-    assert.notEqual(heading, null, "a group has a heading");
-    assert.notEqual(range, null, "a group has a count line");
-    const rows = [...inner.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((row) => row[1]);
-    groups.push({ heading: unescapeHtml(heading![1]), range: unescapeHtml(range![1]), rows });
-  }
-  return groups;
-}
-
-/** Every `href` inside the result sections, in document order. */
-function resultHrefs(body: string): string[] {
-  return groupsOf(body).flatMap((group) =>
-    group.rows.flatMap((row) => [...row.matchAll(/href="([^"]*)"/g)].map((match) => unescapeHtml(match[1]))),
-  );
-}
-
-/** One row's links, as `{href, text}` pairs. */
-function rowLinks(row: string): { href: string; text: string }[] {
-  return [...row.matchAll(/<a href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({
-    href: unescapeHtml(match[1]),
-    text: unescapeHtml(match[2].replace(/<[^>]*>/g, "")),
-  }));
-}
-
-/** The visible text of one labelled field inside a row. */
-function fieldOf(row: string, label: string): string {
-  const at = row.indexOf(`<span class="field-label">${escapeHtml(label)}</span>`);
-  assert.ok(at >= 0, `the row has the ${label} field`);
-  const value = /<span class="field-value">([\s\S]*?)<\/span>/.exec(row.slice(at));
-  assert.ok(value !== null, `the ${label} field has a value`);
-  return unescapeHtml(value![1].replace(/<[^>]*>/g, ""));
-}
-
-/** The page's one form: its action, method, input value, label and submit button. */
-function formOf(document: string): {
-  action: string;
-  method: string;
-  value: string;
-  button: string;
-  label: string;
-  labelFor: string;
-} {
-  const form = /<form([^>]*)>([\s\S]*?)<\/form>/.exec(document);
-  assert.notEqual(form, null, "the page has a form");
-  const method = /\smethod="([^"]*)"/.exec(form![1]);
-  const action = /\saction="([^"]*)"/.exec(form![1]);
-  const input = /<input([^>]*)>/.exec(form![2]);
-  const value = input === null ? null : /\svalue="([^"]*)"/.exec(input[1]);
-  const label = /<label for="([^"]*)">([\s\S]*?)<\/label>/.exec(form![2]);
-  const button = /<button type="submit">([\s\S]*?)<\/button>/.exec(form![2]);
-  assert.notEqual(label, null, "the form's label is rendered");
-  assert.notEqual(button, null, "the form has a submit button");
-  return {
-    action: unescapeHtml(action![1]),
-    method: method![1].toLowerCase(),
-    value: value === null ? "" : unescapeHtml(value[1]),
-    button: unescapeHtml(button![1]),
-    label: unescapeHtml(label![2]),
-    labelFor: unescapeHtml(label![1]),
-  };
-}
-
-/** The title links of one rendered group's rows, in order. */
-function groupLinks(group: Group): { href: string; text: string }[] {
-  return group.rows.map((row) => {
-    const links = rowLinks(row);
-    assert.ok(links.length >= 1, "the row links its own record");
-    return links[0];
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Seeding
 // ---------------------------------------------------------------------------
@@ -298,15 +216,15 @@ describe("search: the destination, its form and its guidance", () => {
       assert.match(reply.body, /<h1>Search<\/h1>/);
       assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
       assert.match(String(reply.headers["content-security-policy"]), /default-src 'none'/);
-      const form = formOf(reply.body);
-      assert.equal(form.action, "/search", "the form targets /search");
-      assert.equal(form.method, "get", "the form is a native GET");
-      assert.equal(form.label, "Search the workspace");
-      assert.equal(form.labelFor, "search-q");
-      assert.match(reply.body, /<input type="text" id="search-q" name="q" value="">/);
-      assert.equal(form.button, "Search");
-      assert.ok(mainOf(reply.body).includes(SEARCH_PROMPT), "the initial guidance is shown");
-      assert.deepEqual(groupsOf(reply.body), [], "no result section is rendered");
+      const page = readSearch(reply.body);
+      assert.equal(page.formAction, "/search", "the form targets /search");
+      assert.equal(page.formMethod, "get", "the form is a native GET");
+      assert.equal(page.queryLabel, "Search the workspace");
+      assert.equal(page.query, "", "the query control is empty");
+      assert.equal(page.submitLabel, "Search");
+      assert.equal(page.prompt, SEARCH_PROMPT, "the initial guidance is shown");
+      assert.equal(page.noResults, "");
+      assert.deepEqual(page.headings, [], "no result group is rendered");
     } finally {
       await app.close();
     }
@@ -318,10 +236,10 @@ describe("search: the destination, its form and its guidance", () => {
       await seedAmpersand(app.store);
       const reply = await send(app.origin, { path: "/search?q=%20%20&q=A%26B" });
       assert.equal(reply.status, 200, reply.body);
-      const form = formOf(reply.body);
-      assert.equal(form.value, "  ", "the first value is retained verbatim");
-      assert.ok(mainOf(reply.body).includes(SEARCH_PROMPT), "blank input shows the guidance");
-      assert.deepEqual(groupsOf(reply.body), [], "no result section is rendered");
+      const page = readSearch(reply.body);
+      assert.equal(page.query, "  ", "the first value is retained verbatim");
+      assert.equal(page.prompt, SEARCH_PROMPT, "blank input shows the guidance");
+      assert.deepEqual(page.headings, [], "no result group is rendered");
     } finally {
       await app.close();
     }
@@ -333,20 +251,26 @@ describe("search: the destination, its form and its guidance", () => {
       const seeded = await seedAmpersand(app.store);
       const reply = await send(app.origin, { path: "/search?q=A%26B&q=missing" });
       assert.equal(reply.status, 200, reply.body);
-      assert.equal(formOf(reply.body).value, "A&B", "the decoded first value fills the input");
-      const groups = groupsOf(reply.body);
-      assert.deepEqual(groups.map((group) => group.heading), ["Clients", "Tasks"], "only matching families show");
-      assert.equal(groups[0].range, "Showing 1 of 1");
-      assert.equal(groups[1].range, "Showing 1 of 1");
-      assert.deepEqual(rowLinks(groups[0].rows[0]), [{ href: `/clients/${seeded.clientId}`, text: "A&B <West>" }]);
-      assert.deepEqual(rowLinks(groups[1].rows[0]), [{ href: `/tasks/${seeded.taskId}`, text: "A&B" }]);
-      assert.equal(fieldOf(groups[1].rows[0], "Client"), "A&B <West>");
-      assert.equal(fieldOf(groups[1].rows[0], "Engagement"), "Delivery");
+      const page = readSearch(reply.body);
+      assert.equal(page.query, "A&B", "the decoded first value fills the input");
+      assert.deepEqual(page.headings, ["Clients", "Tasks"], "only matching families show");
+      const clients = page.group("Clients")!;
+      const tasks = page.group("Tasks")!;
+      assert.equal(clients.key, "clients", "the Clients section carries its family key");
+      assert.equal(tasks.key, "tasks", "the Tasks section carries its family key");
+      assert.equal(clients.range, "Showing 1 of 1");
+      assert.equal(tasks.range, "Showing 1 of 1");
+      assert.deepEqual(clients.rows.map((row) => [row.family, row.id]), [["clients", seeded.clientId]]);
+      assert.deepEqual(clients.rows.map((row) => [row.title, row.href]), [["A&B <West>", `/clients/${seeded.clientId}`]]);
+      assert.deepEqual(tasks.rows.map((row) => [row.family, row.id]), [["tasks", seeded.taskId]]);
+      assert.deepEqual(tasks.rows.map((row) => [row.title, row.href]), [["A&B", `/tasks/${seeded.taskId}`]]);
+      assert.equal(tasks.rows[0].field("Client")?.text, "A&B <West>");
+      assert.equal(tasks.rows[0].field("Engagement")?.text, "Delivery");
       assert.ok(mainOf(reply.body).includes("A&amp;B &lt;West&gt;"), "names are escaped literally");
       assert.ok(!mainOf(reply.body).includes("A&B <West>"), "raw markup never reaches the document");
       assert.ok(!mainOf(reply.body).includes(seeded.archivedTaskId), "the archived task is absent");
       assert.deepEqual(
-        resultHrefs(reply.body).sort(),
+        page.resultLinks.map((entry) => entry.href).sort(),
         [`/clients/${seeded.clientId}`, `/tasks/${seeded.taskId}`].sort(),
         "the sidebar's links do not add results",
       );
@@ -361,13 +285,47 @@ describe("search: the destination, its form and its guidance", () => {
       await seedAmpersand(app.store);
       const reply = await send(app.origin, { path: "/search?q=A%2526B" });
       assert.equal(reply.status, 200, reply.body);
-      const form = formOf(reply.body);
-      assert.equal(form.value, "A%26B", "the once-decoded value is retained and escaped");
-      assert.equal(form.method, "get");
-      assert.equal(form.button, "Search");
-      assert.ok(mainOf(reply.body).includes(SEARCH_NO_RESULTS), "the exact no-results sentence is shown");
-      assert.ok(!mainOf(reply.body).includes(SEARCH_PROMPT), "the initial guidance is not shown");
-      assert.deepEqual(groupsOf(reply.body), [], "zero total matches renders no section");
+      const page = readSearch(reply.body);
+      assert.equal(page.query, "A%26B", "the once-decoded value is retained and escaped");
+      assert.equal(page.formMethod, "get");
+      assert.equal(page.submitLabel, "Search");
+      assert.equal(page.noResults, SEARCH_NO_RESULTS, "the exact no-results sentence is shown");
+      assert.equal(page.prompt, "", "the initial guidance is not shown");
+      assert.deepEqual(page.headings, [], "zero total matches renders no group");
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("search: the destination read through the collection reader", () => {
+  it("D1 reads Pricing from the query control and the task under Tasks", async () => {
+    const app = await running();
+    try {
+      const client = await app.store.createClient({ name: "Acme" });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Delivery" });
+      await app.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Pricing review",
+        owner: "Sam",
+        status: "open",
+        priority: "normal",
+      });
+      const reply = await send(app.origin, { path: "/search?q=Pricing" });
+      assert.equal(reply.status, 200, reply.body);
+      const page = readSearch(reply.body);
+      assert.equal(page.query, "Pricing", "the query control shows the submitted query");
+      const tasks = page.group("Tasks");
+      assert.notEqual(tasks, undefined, "the match lands in Tasks");
+      assert.equal(tasks!.range, "Showing 1 of 1");
+      assert.equal(tasks!.rows.length, 1);
+      assert.deepEqual(
+        [tasks!.rows[0].id, tasks!.rows[0].title, tasks!.rows[0].href],
+        ["task-1", "Pricing review", "/tasks/task-1"],
+        "the one hit is task-1 with its title and detail destination",
+      );
+      assert.deepEqual(page.headings, ["Tasks"], "only the matching family is drawn");
     } finally {
       await app.close();
     }
@@ -383,9 +341,10 @@ describe("search: the seven groups", () => {
       assert.equal(reply.status, 200, reply.body);
       const snapshot = app.store.snapshot();
       const selected: WorkspaceSearchResults = selectWorkspaceSearch(snapshot, "Zephyr");
-      const groups = groupsOf(reply.body);
+      const page = readSearch(reply.body);
+      const groups = page.groups;
       assert.deepEqual(
-        groups.map((group) => group.heading),
+        groups.map((group) => group.title),
         ["Clients", "Engagements", "Projects", "Tasks", "Work items", "Meetings", "Passages"],
       );
       const expected = [
@@ -399,26 +358,35 @@ describe("search: the seven groups", () => {
       ];
       for (const [index, group] of groups.entries()) {
         const source = expected[index];
-        assert.equal(group.range, `Showing ${source.hits.length} of ${source.total}`, `${group.heading} count`);
-        assert.equal(group.rows.length, source.hits.length, `${group.heading} rows`);
+        assert.equal(group.shown, source.hits.length, `${group.title} shown count`);
+        assert.equal(group.total, source.total, `${group.title} total count`);
+        assert.equal(group.range, `Showing ${source.hits.length} of ${source.total}`, `${group.title} count`);
+        assert.equal(group.rows.length, source.hits.length, `${group.title} rows`);
       }
       const prefixes = ["/clients/", "/engagements/", "/projects/", "/tasks/", "/items/", "/meetings/"];
       for (const [index, prefix] of prefixes.entries()) {
         const source = expected[index];
-        const links = groupLinks(groups[index]);
-        assert.equal(links.length, source.hits.length, `${groups[index].heading} has one title link per hit`);
+        const rows = groups[index].rows;
+        assert.equal(rows.length, source.hits.length, `${groups[index].title} has one row per hit`);
         for (const [hitIndex, hit] of source.hits.entries()) {
-          assert.equal(links[hitIndex].href, `${prefix}${encodeURIComponent(hit.id)}`);
-          assert.equal(links[hitIndex].text, hit.title);
+          assert.equal(rows[hitIndex].href, `${prefix}${encodeURIComponent(hit.id)}`);
+          assert.equal(rows[hitIndex].title, hit.title);
+          assert.equal(rows[hitIndex].id, hit.id, "the row states its stored id");
         }
       }
-      assert.ok(groupLinks(groups[4])[0].href.startsWith("/items/"), "work items link their own family");
+      assert.ok(groups[4].rows[0].href.startsWith("/items/"), "work items link their own family");
       const passage = selected.passages.hits[0];
       assert.notEqual(passage, undefined);
       const passageRow = groups[6].rows[0];
-      assert.equal(fieldOf(passageRow, "Meeting"), passage!.meetingTitle);
-      assert.ok(passageRow.includes(escapeHtml(passage!.excerpt)), "the exact excerpt is escaped into the row");
-      assert.equal(rowLinks(passageRow)[0].text, passage!.title);
+      assert.deepEqual(
+        [passageRow.meetingId, passageRow.transcriptId, passageRow.sourceId, passageRow.passageId],
+        [passage!.meetingId, passage!.transcriptId, passage!.sourceId, passage!.id],
+        "the passage row states all four stored ids",
+      );
+      assert.equal(passageRow.field("Meeting")?.text, passage!.meetingTitle);
+      assert.equal(passageRow.field("Excerpt")?.text, passage!.excerpt, "the exact excerpt is displayed");
+      assert.ok(passageRow.outer.includes(escapeHtml(passage!.excerpt)), "the excerpt is escaped into the row");
+      assert.equal(passageRow.field("Source")?.links[0]?.label, passage!.title, "the source filename is displayed");
     } finally {
       await app.close();
     }
@@ -450,13 +418,15 @@ describe("search: the seven groups", () => {
       });
       const reply = await send(app.origin, { path: "/search?q=Bulk" });
       assert.equal(reply.status, 200, reply.body);
-      const tasks = groupsOf(reply.body).find((group) => group.heading === "Tasks");
+      const tasks = readSearch(reply.body).group("Tasks");
       assert.notEqual(tasks, undefined, "the Tasks group is rendered");
       assert.equal(tasks!.range, "Showing 20 of 21");
+      assert.equal(tasks!.shown, 20);
+      assert.equal(tasks!.total, 21);
       const selected = selectWorkspaceSearch(app.store.snapshot(), "Bulk");
       assert.equal(selected.tasks.total, 21, "the selector counts every eligible match");
       assert.deepEqual(
-        groupLinks(tasks!).map((entry) => entry.href),
+        tasks!.rows.map((row) => row.href),
         selected.tasks.hits.map((hit) => `/tasks/${encodeURIComponent(hit.id)}`),
         "the rendered hrefs are the selector's first 20 ids in order",
       );
@@ -493,10 +463,20 @@ describe("search: passages through the reader", () => {
 
       const reply = await send(app.origin, { path: "/search?q=quokka" });
       assert.equal(reply.status, 200, reply.body);
-      const passagesGroup = groupsOf(reply.body).find((group) => group.heading === "Passages");
+      const page = readSearch(reply.body);
+      const passagesGroup = page.group("Passages");
       assert.notEqual(passagesGroup, undefined, "the Passages group is rendered");
       assert.equal(passagesGroup!.range, "Showing 1 of 1");
-      const linked = rowLinks(passagesGroup!.rows[0]);
+      const hit = passagesGroup!.rows[0];
+      const source = transcript!.sources[0];
+      assert.deepEqual(
+        [hit.meetingId, hit.transcriptId, hit.sourceId, hit.passageId],
+        [meeting.id, imported.transcript.id, source.id, source.passages[20].id],
+        "the row states the meeting, transcript, source and passage it shows",
+      );
+      assert.equal(hit.field("Source")?.text, source.filename, "the source filename is displayed");
+      assert.equal(hit.field("Excerpt")?.text, source.passages[20].text, "the displayed excerpt is the passage text");
+      const linked = hit.field("Source")?.links ?? [];
       assert.equal(linked.length, 1, "the matching passage row links the reader");
       const href = linked[0].href;
       const { path, fragment } = splitLink(app.origin, "/search", href);
@@ -611,33 +591,56 @@ describe("search: passages through the reader", () => {
     );
     assert.equal(calls.find((call) => call.sourceId === "source-1")!.ids.length, 2, "the repeated source is one batch");
     assert.equal(calls.find((call) => call.sourceId === "source-3")!.ids.length, 1);
-    const rows = [...section.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((row) => row[1]);
+    const read = readSearch(section);
+    const passages = read.group("Passages");
+    assert.notEqual(passages, undefined, "the standalone section is read as its own document");
+    const rows = passages!.rows;
     assert.equal(rows.length, 4, "every ranked hit is a row");
-    assert.deepEqual(rows.map((row) => fieldOf(row, "Meeting")), ["M1 <one>", "M2 & two", "M1 <one>", "M1 <one>"]);
-    assert.deepEqual(rows.map((row) => fieldOf(row, "Excerpt")), [
+    assert.deepEqual(rows.map((row) => row.field("Meeting")?.text), ["M1 <one>", "M2 & two", "M1 <one>", "M1 <one>"]);
+    assert.deepEqual(rows.map((row) => row.field("Excerpt")?.text), [
       "…one…",
       "…three…",
       "…two <b>&amp; 'quoted'…",
       "…one again…",
     ]);
-    assert.equal(rowLinks(rows[0])[0].href, "/reader/source-1#passage-source-1");
-    assert.equal(rowLinks(rows[1])[0].href, "/reader/source-3#passage-source-3");
-    assert.equal(rowLinks(rows[2]).length, 0, "the unlinked row is plain text");
-    assert.ok(rows[2].includes("b &amp; second.txt"), "the unlinked filename is still escaped text");
-    assert.equal(fieldOf(rows[2], "Client"), "C & <co>", "the unlinked row's client is escaped text");
-    assert.equal(fieldOf(rows[2], "Engagement"), "E <eng> & eng");
-    assert.equal(fieldOf(rows[2], "Project"), "P <proj> & proj");
-    assert.equal(fieldOf(rows[2], "Excerpt"), "…two <b>&amp; 'quoted'…", "the exact excerpt survives escaping");
+    assert.deepEqual(
+      rows.map((row) => [row.meetingId, row.transcriptId, row.sourceId, row.passageId]),
+      [
+        ["meeting-1", "transcript-1", "source-1", "p.1"],
+        ["meeting-2", "transcript-2", "source-3", "p.1"],
+        ["meeting-1", "transcript-1", "source-2", "p.1"],
+        ["meeting-1", "transcript-1", "source-1", "p.1"],
+      ],
+      "each row is identified by all four stored ids",
+    );
+    assert.equal(rows[0].field("Source")?.links[0]?.href, "/reader/source-1#passage-source-1");
+    assert.equal(rows[1].field("Source")?.links[0]?.href, "/reader/source-3#passage-source-3");
+    assert.equal(rows[2].links.length, 0, "the unresolved row offers no destination");
+    assert.equal(rows[2].field("Source")?.text, "b & second.txt", "the unlinked filename is still displayed");
+    assert.ok(rows[2].outer.includes("b &amp; second.txt"), "the unlinked filename is still escaped text");
+    assert.ok(rows[2].outer.includes('data-field-value="Source"'), "the filename is still marked as the source value");
+    assert.ok(!rows[2].field("Source")!.markup.includes("field-label"), "the unresolved row shows no visible label");
+    assert.ok(
+      rows[2].element.text.startsWith("b & second.txt"),
+      "the unresolved row shows the filename first, with no Source label before it",
+    );
+    assert.ok(
+      rows[0].element.text.startsWith("Source a <first>.txt"),
+      "the resolved row keeps its visible Source label before the filename",
+    );
+    assert.equal(rows[2].field("Client")?.text, "C & <co>", "the unlinked row's client is escaped text");
+    assert.equal(rows[2].field("Engagement")?.text, "E <eng> & eng");
+    assert.equal(rows[2].field("Project")?.text, "P <proj> & proj");
+    assert.equal(rows[2].field("Excerpt")?.text, "…two <b>&amp; 'quoted'…", "the exact excerpt survives escaping");
     for (const markup of ["C &amp; &lt;co&gt;", "E &lt;eng&gt; &amp; eng", "P &lt;proj&gt; &amp; proj"]) {
-      assert.ok(rows[2].includes(markup), `the unlinked row carries ${markup}`);
+      assert.ok(rows[2].outer.includes(markup), `the unlinked row carries ${markup}`);
     }
-    assert.ok(rows[2].includes(escapeHtml("…two <b>&amp; 'quoted'…")), "the excerpt is escaped into the row");
-    assert.ok(!rows[2].includes("<b>"), "raw excerpt markup never reaches the row");
-    assert.ok(!rows[2].includes("<co>"), "raw ancestor markup never reaches the row");
-    assert.equal(rowLinks(rows[3])[0].href, "/reader/source-1#passage-source-1", "the shared id keeps its own link");
-    assert.ok(rows[0].includes("a &lt;first&gt;.txt"), "the filename is escaped");
-    assert.ok(section.includes("<h2>Passages</h2>"));
-    assert.ok(section.includes('<p class="range">Showing 4 of 4</p>'));
+    assert.ok(rows[2].outer.includes(escapeHtml("…two <b>&amp; 'quoted'…")), "the excerpt is escaped into the row");
+    assert.ok(!rows[2].outer.includes("<b>"), "raw excerpt markup never reaches the row");
+    assert.ok(!rows[2].outer.includes("<co>"), "raw ancestor markup never reaches the row");
+    assert.equal(rows[3].field("Source")?.links[0]?.href, "/reader/source-1#passage-source-1", "the shared id keeps its own link");
+    assert.ok(rows[0].outer.includes("a &lt;first&gt;.txt"), "the filename is escaped");
+    assert.equal(passages!.range, "Showing 4 of 4");
   });
 
   it("never reads an original file and takes exactly one snapshot", async () => {
@@ -679,7 +682,7 @@ describe("search: passages through the reader", () => {
       );
       const reply = await send(app.origin, { path: "/search?q=hushed" });
       assert.equal(reply.status, 200, reply.body);
-      const passages = groupsOf(reply.body).find((group) => group.heading === "Passages");
+      const passages = readSearch(reply.body).group("Passages");
       assert.notEqual(passages, undefined, "the passage result is rendered");
       assert.equal(passages!.rows.length, 1);
       assert.equal(snapshotCalls, 1, "the route reads one snapshot");
@@ -847,19 +850,19 @@ describe("search: the production guards", () => {
       assert.equal(matching.status, 200);
       const missing = await send(app.origin, { path: "/search?q=nothingmatcheshere" });
       assert.equal(missing.status, 200);
-      assert.ok(mainOf(missing.body).includes(SEARCH_NO_RESULTS));
+      assert.equal(readSearch(missing.body).noResults, SEARCH_NO_RESULTS);
       const passage = await send(app.origin, { path: "/search?q=hushed" });
       assert.equal(passage.status, 200);
-      const passages = groupsOf(passage.body).find((group) => group.heading === "Passages");
+      const passages = readSearch(passage.body).group("Passages");
       assert.notEqual(passages, undefined, "the followed search has a passage result");
-      const passageLink = rowLinks(passages!.rows[0])[0];
+      const passageLink = passages!.rows[0].field("Source")?.links[0];
       assert.notEqual(passageLink, undefined, "the passage row links its source");
-      const reader = await get(app.origin, passageLink.href);
-      assert.equal(reader.status, 200, `${passageLink.href} is served`);
-      const anchor = decodeURIComponent(splitLink(app.origin, "/search", passageLink.href).fragment);
+      const reader = await get(app.origin, passageLink!.href);
+      assert.equal(reader.status, 200, `${passageLink!.href} is served`);
+      const anchor = decodeURIComponent(splitLink(app.origin, "/search", passageLink!.href).fragment);
       assert.equal(renderedPassages(reader.body).filter((row) => row.anchor === anchor).length, 1);
 
-      const links = resultHrefs(matching.body);
+      const links = readSearch(matching.body).resultLinks.map((entry) => entry.href);
       assert.deepEqual(links.sort(), [`/clients/${seeded.clientId}`, `/tasks/${seeded.taskId}`].sort());
       for (const href of links) {
         const reply = await get(app.origin, href);
@@ -879,10 +882,10 @@ describe("search: the page renderer", () => {
     const store = await openStore(tempDir());
     try {
       const page = renderSearchPage(store.snapshot());
-      assert.ok(page.body!.includes(SEARCH_PROMPT));
-      assert.deepEqual(groupsOf(page.html), []);
+      assert.equal(readSearch(page.html).prompt, SEARCH_PROMPT);
+      assert.deepEqual(readSearch(page.html).headings, []);
       const missing = renderSearchPage(store.snapshot(), new URLSearchParams("q=nothing"));
-      assert.ok(missing.body!.includes(SEARCH_NO_RESULTS));
+      assert.equal(readSearch(missing.html).noResults, SEARCH_NO_RESULTS);
     } finally {
       await store.close();
     }
