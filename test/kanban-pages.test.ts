@@ -502,6 +502,14 @@ describe("board pages over HTTP", () => {
       assert.deepEqual(board.scopes.filter((scope) => scope.current).map((scope) => scope.label), ["All work"]);
       // The board toolbar holds one picker and one scope-wide Add task.
       assert.equal(board.addTask, "/new/task");
+      // Four visible tasks all belong to one client, so the heading summary
+      // counts four tasks and one distinct client, never four clients.
+      assert.equal(board.summary, "4 tasks across 1 client");
+      assert.equal(
+        board.lanes.reduce((total, lane) => total + lane.cards.length, 0),
+        4,
+        "the summary counts exactly the tasks the lanes show",
+      );
       // The toolbar holds one closed picker and one scope-wide Add task, and
       // the lanes follow it.
       assert.ok(
