@@ -517,7 +517,7 @@ export function recordPage(options: RecordPageOptions): Page {
   }
   const layout = {
     ...options.layout,
-    renderHeading: (heading: string) => summary.replace("__HEADING__", heading),
+    renderHeading: (heading: string) => summary.replace("__HEADING__", () => heading),
   };
   return renderPage(options.title, details, layout);
 }
