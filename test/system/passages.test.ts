@@ -94,6 +94,15 @@ function paddedPassage(header: string, byteLength: number): string {
   return header + "x".repeat(byteLength - headerBytes);
 }
 
+/** A deterministic text of 21 short single-row passages, one per paragraph. */
+function twentyOneText(): string {
+  const passages: string[] = [];
+  for (let index = 1; index <= 21; index += 1) {
+    passages.push(`Point ${index}: a short agreed note.`);
+  }
+  return passages.join("\n\n");
+}
+
 /** A deterministic many-passage text of exactly two MiB. */
 function manyText(): string {
   const separator = "\n\n";
@@ -493,6 +502,7 @@ interface MainSeed {
   readonly many: SeededSource;
   readonly long: SeededSource;
   readonly fit: SeededSource;
+  readonly twentyOne: SeededSource;
 }
 
 let mainServer: DocxTestServer | null = null;
@@ -509,6 +519,7 @@ before(async () => {
       const manyMeeting = await createMeeting(store, parents, "Many passages", "2026-03-02");
       const longMeeting = await createMeeting(store, parents, "Long source", "2026-03-03");
       const fitMeeting = await createMeeting(store, parents, "Exactly fitting source", "2026-03-04");
+      const twentyOneMeeting = await createMeeting(store, parents, "Twenty-one short passages", "2026-03-05");
       const small = await pasteSource(
         store,
         engagement.id,
@@ -518,7 +529,8 @@ before(async () => {
       const many = await pasteSource(store, engagement.id, manyMeeting, manyText());
       const long = await pasteSource(store, engagement.id, longMeeting, longText());
       const fit = await pasteSource(store, engagement.id, fitMeeting, exactlyFittingText(store, fitMeeting));
-      main = { small, many, long, fit };
+      const twentyOne = await pasteSource(store, engagement.id, twentyOneMeeting, twentyOneText());
+      main = { small, many, long, fit, twentyOne };
     } finally {
       await store.close();
     }
@@ -548,6 +560,7 @@ describe("system passages pages: one bounded range at a time", () => {
     assert.equal(main.many.passages.length, MANY_PASSAGE_COUNT, "the many-passage source keeps its 405 stored passages");
     assert.equal(main.long.passages.length, 1, "the long source is one stored passage");
     assert.equal(main.fit.passages.length, 1, "the exactly fitting source is one stored passage");
+    assert.equal(main.twentyOne.passages.length, 21, "the short source keeps its 21 stored passages");
     assert.equal(Buffer.byteLength(main.fit.text, "utf8") > 0, true);
   });
 
@@ -577,6 +590,34 @@ describe("system passages pages: one bounded range at a time", () => {
     assert.equal(page.previous, null, "the exactly fitting source has no Previous link");
     assert.equal(page.next, null, "the exactly fitting source has no Next link");
     assert.equal(readTranscript(page.document).pager(), undefined, "no paging navigation at all");
+  });
+
+  it("row 2 (21 short passages): page one presents 20 rows and Next, and page two the last passage and Previous to the base URL", async () => {
+    const base = origin();
+    const row = await onlySourceRow(base, main.twentyOne.meetingId);
+    const first = await passagesPage(base, row.passages);
+    // Both served documents stay within the complete response limit.
+    assert.ok(first.bytes <= PAGE_BYTE_LIMIT, `page one is ${first.bytes} bytes, at most ${PAGE_BYTE_LIMIT}`);
+    assert.equal(first.path, row.passages, "page one is served at the base URL");
+    assert.equal(first.rows.length, PAGE_ROW_LIMIT, "page one presents 20 rows");
+    assert.deepEqual(
+      first.rows.map((candidate) => candidate.text),
+      main.twentyOne.passages.slice(0, PAGE_ROW_LIMIT).map((passage) => passage.text),
+      "page one shows the first twenty passages in stored order",
+    );
+    assert.equal(first.previous, null, "page one has no Previous link");
+    assert.equal(first.next, `${row.passages}/page/2`, "Next names the second page canonically");
+    const last = await passagesPage(base, first.next!);
+    assert.ok(last.bytes <= PAGE_BYTE_LIMIT, `page two is ${last.bytes} bytes, at most ${PAGE_BYTE_LIMIT}`);
+    assert.equal(last.rows.length, 1, "page two presents the last passage alone");
+    assert.equal(last.rows[0].text, main.twentyOne.passages[20].text, "page two shows the stored last passage");
+    assert.equal(last.previous, row.passages, "Previous returns to the base URL");
+    assert.equal(last.next, null, "the last page has no Next link");
+    assert.deepEqual(
+      pagerRange(last.document),
+      { first: 21, last: 21, total: 21 },
+      "page two names its own visible row range",
+    );
   });
 
   it("row 2: a multi-page source serves page one at the base URL and /page/1 with a Next link to page two", async () => {

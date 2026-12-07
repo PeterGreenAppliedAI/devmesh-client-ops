@@ -276,7 +276,7 @@ export function meetingSourceSection(snapshot: Snapshot, meetingId: string): str
       `<p>${escapeHtml("A source appears here once a transcript is imported for this meeting.")}</p>`,
     ].join("\n");
   }
-  return `<ul class="card-list">${items.join("")}</ul>`;
+  return `<ul class="source-list rows">${items.join("")}</ul>`;
 }
 
 /** The human-readable name of each stored source format. */
@@ -306,17 +306,22 @@ function sourceListItem(meetingId: string, transcriptId: string, source: Transcr
       return uiLink(href, label);
     })
     .join(" ");
-  // One compact inner row inside the source list-item hook the shared
-  // transcript HTTP fixture reads, so the stored filename, its format and the
-  // three read-only destinations stay reachable exactly as before.
-  // The row carries its stored source id, so a reader can find one source by
-  // id and read its filename, format and three destinations inside that row
-  // only; a neighbouring source can never satisfy the check.
+  // One labelled row inside the source list-item hook the shared transcript
+  // HTTP fixture reads, so the stored filename, its readable format and the
+  // three read-only destinations stay reachable exactly as before. The row
+  // carries its stored source id, so a reader can find one source by id and
+  // read its filename, format and three destinations inside that row only; a
+  // neighbouring source can never satisfy the check. The filename and the
+  // format are their own labelled entries, and the three destinations follow
+  // on a line of their own, so a row reads as labelled facts rather than one
+  // run of text.
   return (
-    `<li class="card" data-source-id="${escapeHtml(source.id)}"><span class="row">` +
-    `<span class="source-filename" data-source-filename>${escapeHtml(source.filename)}</span> ` +
-    `<span class="source-format-label" data-source-format-label>${escapeHtml(formatDescription(source.format))} (` +
-    `<span class="source-format" data-source-format>${escapeHtml(source.format)}</span>)</span> ${views}</span></li>`
+    `<li class="source-row row" data-source-id="${escapeHtml(source.id)}">` +
+    `<dl class="source-facts">` +
+    `<dt>Filename</dt><dd><span class="source-filename" data-source-filename>${escapeHtml(source.filename)}</span></dd>` +
+    `<dt>Format</dt><dd><span class="source-format-label" data-source-format-label>${escapeHtml(formatDescription(source.format))}</span> ` +
+    `(<span class="source-format" data-source-format>${escapeHtml(source.format)}</span>)</dd>` +
+    `</dl><p class="source-views" data-source-views>${views}</p></li>`
   );
 }
 
@@ -491,20 +496,26 @@ function passageRowHtml(
   linkHref: string,
 ): string {
   const location = passageLocationText(passage, format);
-  const meta = [
-    `<span class="passage-id" data-passage-id>passage ${escapeHtml(passage.id)}</span>`,
-    `<span class="offsets" data-passage-offsets>offsets ${passage.range.start}–${passage.range.end} (UTF-16, start inclusive, end exclusive)</span>`,
-    `<span class="citation" data-passage-citation>citation range ${passage.range.start}–${passage.range.end}</span>`,
-    `<span class="displayed-range" data-passage-displayed-range>displayed range ${start}–${end} (UTF-16, start inclusive, end exclusive)</span>`,
-    `<span class="position" data-passage-position>line ${passage.location.line}, column ${passage.location.column}</span>`,
-    ...(location === "" ? [] : [`<span class="location" data-passage-location>${escapeHtml(location)}</span>`]),
-    ...(partIndex === 1 ? [] : [`<span class="continuation" data-passage-continuation>continuation ${partIndex}</span>`]),
-    link(`${linkHref}#${encodeURIComponent(anchor)}`, "link to this passage", "passage-link ui-link"),
-  ].join(" ");
+  // Every fact of the row is one labelled entry in the same order it has
+  // always been read in: the stored passage id, its citation range and source
+  // offsets, the displayed range, the stored line and column, the
+  // format-specific location and — for a split passage — which continuation
+  // this row is. A reader therefore finds each fact under its own label
+  // instead of inside one run of text, and each still carries its own marker.
+  const facts = [
+    `<dt>Passage</dt><dd><span class="passage-id" data-passage-id>${escapeHtml(passage.id)}</span></dd>`,
+    `<dt>Source offsets</dt><dd><span class="offsets" data-passage-offsets>${passage.range.start}–${passage.range.end} (UTF-16, start inclusive, end exclusive)</span></dd>`,
+    `<dt>Citation</dt><dd><span class="citation" data-passage-citation>${passage.range.start}–${passage.range.end}</span></dd>`,
+    `<dt>Displayed</dt><dd><span class="displayed-range" data-passage-displayed-range>${start}–${end} (UTF-16, start inclusive, end exclusive)</span></dd>`,
+    `<dt>Position</dt><dd><span class="position" data-passage-position>line ${passage.location.line}, column ${passage.location.column}</span></dd>`,
+    ...(location === "" ? [] : [`<dt>Location</dt><dd><span class="location" data-passage-location>${escapeHtml(location)}</span></dd>`]),
+    ...(partIndex === 1 ? [] : [`<dt>Part</dt><dd><span class="continuation" data-passage-continuation>continuation ${partIndex}</span></dd>`]),
+  ].join("");
   return (
     `<li class="passage" data-passage-row id="${escapeHtml(anchor)}">` +
     `<p class="passage-text" data-passage-text>${escapeHtml(text)}</p>` +
-    `<p class="passage-meta">${meta}</p></li>`
+    `<dl class="passage-meta">${facts}</dl>` +
+    `<p class="passage-permalink">${link(`${linkHref}#${encodeURIComponent(anchor)}`, "link to this passage", "passage-link ui-link")}</p></li>`
   );
 }
 
@@ -625,10 +636,13 @@ function paginateRows(
 function passagesHeader(source: PassageSourceMetadata, meetingId: string): string {
   const textHref = sourceHref(meetingId, source.transcriptId, source.sourceId, "text");
   const originalHref = sourceHref(meetingId, source.transcriptId, source.sourceId, "original");
+  // Every fact of the header is one labelled entry, so the stored filename
+  // and its readable format are never read as one repeated run of text.
   return [
-    `<p data-passages-source>Source: <span data-source-filename>${escapeHtml(source.filename)}</span> ` +
-      `<span data-source-format-label>${escapeHtml(formatDescription(source.format))}</span> (` +
-      `<span data-source-format>${escapeHtml(source.format)}</span>)</p>`,
+    `<dl data-passages-source>` +
+      `<dt>Source</dt><dd><span data-source-filename>${escapeHtml(source.filename)}</span></dd>` +
+      `<dt>Format</dt><dd><span data-source-format-label>${escapeHtml(formatDescription(source.format))}</span> ` +
+      `(<span data-source-format>${escapeHtml(source.format)}</span>)</dd></dl>`,
     `<p data-passages-views>${uiLink(textHref, "Extracted text")} · ${uiLink(originalHref, "Download original")}</p>`,
   ].join("\n");
 }

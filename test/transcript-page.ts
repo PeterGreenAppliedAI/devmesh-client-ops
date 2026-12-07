@@ -159,24 +159,28 @@ export class TranscriptPage {
       : undefined;
   }
 
-  /** Every conflict entry, in the order the result reports them. */
+  /**
+   * Every conflict entry, in the order the result reports them. Each entry is
+   * one labelled row: the field's own label beside the two separately marked
+   * values, so the submitted and the kept value are read from their own
+   * elements rather than from one sentence.
+   */
   conflicts(): ResultConflict[] {
     return this.page.withAttr("data-result-conflict").map((entry) => {
-      const text = visibleText(entry);
-      const colon = text.indexOf(":");
-      const field = colon < 0 ? "" : text.slice(0, colon).trim();
-      const rest = text.slice(colon + 1).trim();
-      // The entry reads `<Field>: submitted <value>, kept <value>`. The values
-      // are read from that sentence, so an entry that lost one half fails here.
-      const marker = rest.indexOf(", kept ");
-      assert.ok(marker >= 0, `the ${field} conflict states the submitted and kept values`);
-      const submitted = rest.slice("submitted ".length, marker).trim();
-      const kept = rest.slice(marker + ", kept ".length).trim();
+      const field = visibleText(this.page.descendants(entry).find((child) => child.tag === "dt"));
+      const submittedElement = this.page.first(entry, "data-conflict-submitted");
+      const keptElement = this.page.first(entry, "data-conflict-kept");
+      assert.notEqual(submittedElement, undefined, `the ${field} conflict marks its submitted value`);
+      assert.notEqual(keptElement, undefined, `the ${field} conflict marks its kept value`);
+      const submitted = visibleText(submittedElement);
+      const kept = visibleText(keptElement);
+      assert.ok(submitted.startsWith("submitted "), `the ${field} conflict labels its submitted value`);
+      assert.ok(kept.startsWith("kept "), `the ${field} conflict labels its kept value`);
       return {
         field,
-        text,
-        submitted,
-        kept,
+        text: visibleText(entry),
+        submitted: submitted.slice("submitted ".length).trim(),
+        kept: kept.slice("kept ".length).trim(),
         datetimes: this.page
           .descendants(entry)
           .filter((element) => element.tag === "time")
@@ -225,7 +229,9 @@ export class TranscriptPage {
   rows(): PassageRowRead[] {
     return this.page.withAttr("data-passage-row").map((row) => ({
       anchor: row.id ?? "",
-      passageId: exactText(this.page.first(row, "data-passage-id")).replace(/^passage /, ""),
+      // The stored passage id and each displayed fact are read from their own
+      // labelled entry, so a lost label fails here whatever the markup.
+      passageId: exactText(this.page.first(row, "data-passage-id")),
       quote: exactText(this.page.first(row, "data-passage-text")),
       offsets: visibleText(this.page.first(row, "data-passage-offsets")),
       citation: visibleText(this.page.first(row, "data-passage-citation")),
