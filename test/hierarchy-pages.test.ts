@@ -27,6 +27,7 @@ import {
 } from "../src/index.ts";
 import { startServer, canonicalOrigin } from "../src/server.ts";
 import { openStore, MissingRecordError, type Store } from "../src/store.ts";
+import { ClientPage } from "./client-page.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1331,17 +1332,15 @@ describe("hierarchy pages", () => {
         /<h2>Engagements<\/h2><p><a href="[^"]+" class="action-secondary ui-link">Add engagement<\/a><\/p>/,
       );
       // The engagement row carries the linked engagement and its status, then
-      // its own project with that project's status badge inside the same row.
-      const engagements = sectionOf(overview.body, "Engagements");
-      assert.match(
-        engagements,
-        new RegExp(`<p><a href="/engagements/${engagement.id}" class="ui-link">Discovery</a> <span class="badge badge-info" data-tone="info">Active</span></p>`),
-      );
-      assert.match(
-        engagements,
-        new RegExp(`<li class="row"><a href="/projects/[^"]+" class="ui-link">Prototype</a> <span class="badge badge-success" data-tone="success">Completed</span></li>`),
-      );
-      assert.doesNotMatch(engagements, /No projects yet\./);
+      // its own project with that project's status inside the same row.
+      const clientPage = new ClientPage(overview.body);
+      const row = clientPage.engagement(engagement.id);
+      assert.ok(row !== undefined, "the engagement's own row is read by its id");
+      assert.equal(row.name, "Discovery");
+      assert.equal(row.href, `/engagements/${engagement.id}`);
+      assert.equal(row.status, "Active");
+      assert.deepEqual(row.projects.map((project) => [project.name, project.status]), [["Prototype", "Completed"]]);
+      assert.deepEqual(row.guidance, [], "a populated engagement prints no missing-project sentence");
     } finally {
       await server.close();
     }
@@ -1446,16 +1445,13 @@ describe("hierarchy pages", () => {
       // badge beside their link, and the project's engagement is named as a
       // link after the badge.
       const overview = await send(server.origin, { path: `/clients/${client.id}` });
-      const engagements = sectionOf(overview.body, "Engagements");
-      assert.match(
-        engagements,
-        new RegExp(`<p><a href="/engagements/[^"]+" class="ui-link">Discovery</a> <span class="badge badge-warning" data-tone="warning">On hold</span></p>`),
-      );
-      assert.match(
-        engagements,
-        new RegExp(
-          `<li class="row"><a href="\\/projects\\/[^"]+" class="ui-link">Prototype</a> <span class="badge badge-info" data-tone="info">Planned</span></li>`,
-        ),
+      const overviewEngagement = new ClientPage(overview.body).engagement(engagement.id);
+      assert.ok(overviewEngagement !== undefined);
+      assert.equal(overviewEngagement.name, "Discovery");
+      assert.equal(overviewEngagement.status, "On hold");
+      assert.deepEqual(
+        overviewEngagement.projects.map((project) => [project.name, project.status]),
+        [["Prototype", "Planned"]],
       );
       // readable label a person can read.
       assert.ok(!overview.body.includes("on_hold"), "the stored value stays behind the badge label");

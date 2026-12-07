@@ -33,6 +33,7 @@ import { meetingList } from "../src/meeting-pages.ts";
 import { workList } from "../src/work-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { homeGroup, readHome } from "./home-groups.ts";
+import { ClientPage } from "./client-page.ts";
 
 // The two guidance sentences the operational pages show when a creation flow is
 // not open yet, written out here so the suite reads them as a user would and
@@ -1225,5 +1226,35 @@ describe("the opt-in action roles a page renderer can choose explicitly", () => 
     // `Edit` word: choosing the pencil role is an explicit opt-in.
     const shared = readFileSync(join(REPO, "src/html.ts"), "utf8");
     assert.match(shared, /const fixedClass = "action-secondary row-edit ui-link";/, "rowEdit keeps its class");
+  });
+});
+
+describe("operational: a client detail page's own section creation links", () => {
+  it("exposes Add meeting and Add work item inside their own sections", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const client = await server.store.createClient({ name: "Acme" });
+      await server.store.createEngagement({ clientId: client.id, name: "Delivery", status: "active" });
+      const reply = await get(server.origin, `/clients/${client.id}`);
+      assert.equal(reply.status, 200);
+      const page = new ClientPage(reply.body);
+
+      const meetings = page.section("meetings");
+      assert.ok(meetings !== undefined, "the Meetings panel is marked");
+      assert.equal(meetings.title, "Meetings");
+      assert.equal(meetings.link("Add meeting")?.href, `/new/meeting?client=${client.id}`);
+
+      const decisions = page.section("decisions");
+      assert.ok(decisions !== undefined, "the Decisions panel is marked");
+      assert.equal(decisions.title, "Decisions");
+      assert.equal(decisions.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+
+      // Each creation link lives in its own panel, not elsewhere on the page.
+      assert.equal(meetings.link("Add work item"), undefined);
+      assert.equal(decisions.link("Add meeting"), undefined);
+      assert.equal(page.section("current-tasks")?.link("Add task")?.href, `/new/task?client=${client.id}`);
+    } finally {
+      await server.close();
+    }
   });
 });

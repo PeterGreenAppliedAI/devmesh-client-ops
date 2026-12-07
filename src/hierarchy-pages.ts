@@ -593,11 +593,11 @@ function clientEngagementRow(
   // scoped Add project. The row never decides whether a child-creation action
   // belongs on the page — the owning client section does.
   const content = [
-    `<p>${uiLink(href, engagement.name)} ${statusBadge(engagement.status)}</p>`,
+    `<p data-fact="name">${uiLink(href, engagement.name)} ${statusBadge(engagement.status)}</p>`,
     rowsOr(projectRows, "No projects yet."),
-    `<p class="scope-counts">${escapeHtml("Task counts")}</p>`,
-    statusTally(counts),
-    secondaryAction(newProjectHref(engagement.id), "Add project", true),
+    `<p class="scope-counts" data-fact="tally-label">${escapeHtml("Task counts")}</p>`,
+    `<div data-fact="tally">${statusTally(counts)}</div>`,
+    `<div data-fact="add-project">${secondaryAction(newProjectHref(engagement.id), "Add project", true)}</div>`,
   ];
   // The row is marked with the engagement's own stored id where it is
   // rendered, so a reader (or a test) can tie every nested project, tally and
@@ -626,12 +626,12 @@ function clientHeader(
   heading: string,
 ): string {
   return [
-    '<header class="client-header">',
+    '<header class="client-header" data-client-header>',
     `<span class="client-initials" aria-hidden="true">${escapeHtml(initials)}</span>`,
     '<div class="client-head-text">',
     '<p class="client-type">Client profile</p>',
     heading,
-    `<p class="client-meta">${statusBadge(status)}<span>${escapeHtml(
+    `<p class="client-meta" data-client-meta><span data-fact="status">${statusBadge(status)}</span><span data-fact="engagement-count">${escapeHtml(
       tallyPhrase(engagementCount, "visible engagement", "visible engagements"),
     )}</span></p>`,
     "</div>",
@@ -743,7 +743,9 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   // the meeting stack `#meetings`; Record management is last.
   const body = [
     jumpBar,
-    `<div class="detail-grid hierarchy-detail client-pair" id="profile">${sectionPanel(profileSection)}\n${sectionPanel(engagementSection)}</div>`,
+    `<div class="detail-grid hierarchy-detail client-pair" id="profile">${sectionPanel(profileSection, {
+      marker: 'data-panel="profile"',
+    })}\n${sectionPanel(engagementSection, { marker: 'data-panel="engagements"' })}</div>`,
     clientWorkPanels(
       tasks,
       items,
@@ -755,7 +757,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
       meetings,
       meetingHref,
     ),
-    sectionPanel(managementSection, { className: "client-management" }),
+    sectionPanel(managementSection, { marker: 'data-panel="record-management"', className: "client-management" }),
   ].join("\n");
 
   return renderPage(client.name, body, {

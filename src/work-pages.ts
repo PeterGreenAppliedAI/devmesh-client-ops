@@ -677,8 +677,11 @@ export function workList(
       // The row's content is one shrinkable track and its Edit action the
       // auto-width track beside it, so a long value wraps inside the content
       // before it can force the action onto a line of its own.
-      const content = `<span class="row-content">${pieces.filter((piece) => piece !== "").join(" ")}</span>`;
+      const content = `<span class="row-content" data-row-content${options.editName === true ? ` data-record-id="${escapeHtml(entry.id)}"` : ""}>${pieces.filter((piece) => piece !== "").join(" ")}</span>`;
       const edit = rowEdit(`${href}/edit`, options.editName === true ? entry.title : undefined);
+      // The client page's row presentation selects a row by its stored id, so a
+      // test reads that row's own title, fields and Edit control without
+      // inferring the record from a repeated name or from the row's position.
       return `<li class="row">${content}${edit}</li>`;
     })
     .join("\n");
