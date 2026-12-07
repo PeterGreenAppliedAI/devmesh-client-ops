@@ -131,6 +131,41 @@ export interface Home {
   readonly engagementRows: readonly HomeRow[];
 }
 
+/**
+ * An element's visible words with any `aria-hidden` decoration left out, so an
+ * owner field reads the full stored name rather than the avatar's initials.
+ */
+function textOf(element: PageElement): string {
+  const hidden: string[] = [];
+  const collect = (scope: PageElement) => {
+    for (const child of scope.children) {
+      if (attrOf(child, "aria-hidden") !== "true") {
+        collect(child);
+        continue;
+      }
+      const piece = visibleText(child);
+      if (piece !== "") hidden.push(piece);
+    }
+  };
+  collect(element);
+  let text = visibleText(element);
+  for (const piece of hidden) {
+    const at = text.indexOf(piece);
+    if (at >= 0) text = text.slice(0, at) + text.slice(at + piece.length);
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Whether an element actually shows the record: words a person can read, or a
+ * link they can follow. A row that keeps its hook but has lost its content
+ * shows nothing, so it must not read as a record.
+ */
+function displaysContent(page: Page, element: PageElement): boolean {
+  if (visibleText(element) !== "") return true;
+  return page.links(element).some((anchor) => visibleText(anchor) !== "");
+}
+
 /** One element's own fact, read from the hook it carries. */
 function fieldOf(element: PageElement): HomeField {
   const time = element.children.find((child) => child.tag === "time");
@@ -140,7 +175,7 @@ function fieldOf(element: PageElement): HomeField {
     marked !== "" ? marked : cls.includes("target") ? "title" : cls.includes("ancestry") ? "ancestry" : cls.includes("owner") ? "owner" : cls.includes("priority") ? "priority" : cls.includes("date") ? "date" : cls.includes("facts") ? "facts" : cls.includes("badge") ? "status" : cls.includes("action") ? "action" : cls.includes("activity-meta") ? "meta" : "";
   return {
     name: inferred,
-    text: visibleText(element),
+    text: textOf(element),
     datetime: attrOf(time, "datetime"),
     href: element.tag === "a" ? element.href ?? "" : element.children.find((child) => child.tag === "a")?.href ?? "",
     element,
@@ -152,6 +187,7 @@ function fieldOf(element: PageElement): HomeField {
  * otherwise the id its title element carries, or the record its title links to.
  */
 function recordIdOf(page: Page, element: PageElement): string {
+  if (!displaysContent(page, element)) return "";
   const marked = attrOf(element, "data-record-id");
   if (marked !== "") return marked;
   const own = page.byId(attrOf(element, "id"));
@@ -282,10 +318,19 @@ export function readHome(html: string): Home {
     id: attrOf(element, "data-group-id") !== "" ? attrOf(element, "data-group-id") : element.id ?? "",
     heading: visibleText(page.descendants(element).find((child) => child.tag === "h2")),
     rows: rowsIn(page, element),
-    range: page
-      .descendants(element)
-      .filter((child) => child.tag === "time" && !page.within(element, "data-row").includes(child))
-      .map((child) => attrOf(child, "datetime")),
+    range: (() => {
+      const rangeElement =
+        page.within(element, "data-range")[0] ??
+        page.descendants(element).find((child) => attrOf(child, "class").split(/\s+/).includes("range"));
+      const marked = rangeElement === undefined ? [] : page.descendants(rangeElement).filter((child) => child.tag === "time");
+      const times =
+        marked.length > 0
+          ? marked
+          : page
+              .descendants(element)
+              .filter((child) => child.tag === "time" && !page.within(element, "data-row").includes(child));
+      return times.map((child) => attrOf(child, "datetime"));
+    })(),
     outer: element.outer,
   }));
 
@@ -385,6 +430,7 @@ export function cardTargetElement(home: Home, card: HomeCard): PageElement | und
 export function cardLandsOn(home: Home, card: HomeCard, recordId: string): boolean {
   const target = cardTargetElement(home, card);
   if (target === undefined) return false;
+  if (!displaysContent(home.page, target)) return false;
   if (target.id === `home-row-${recordId}` || target.id === `row-${recordId}`) return true;
   const scope = [target, ...home.page.descendants(target)];
   const inside = scope.filter((element) => isRow(home.page, element));
