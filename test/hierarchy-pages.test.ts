@@ -1490,8 +1490,9 @@ describe("hierarchy pages", () => {
       const engagementProjects = sectionOf(engagementPage.body, "Projects");
       assert.match(
         engagementProjects,
-        new RegExp(`<li class="row"[^>]*><a href="/projects/[^"]+" class="ui-link">Prototype</a> <span class="badge badge-info" data-tone="info">Planned</span>`),
+        new RegExp(`<li class="row"[^>]*><a href="/projects/[^"]+" class="ui-link">Prototype</a> <span class="badge badge-info" data-tone="info">Planned</span></li>`),
       );
+      assert.equal((engagementProjects.match(/<span class="badge/g) ?? []).length, 1);
       // Reading the page stores nothing: the snapshot is unchanged.
       assert.equal(JSON.stringify(server.store.snapshot()), before);
     } finally {

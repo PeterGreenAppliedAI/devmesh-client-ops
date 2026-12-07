@@ -506,12 +506,12 @@ export const UI_STYLE = [
   ".client-grid .section>.panelhead+p,.client-grid .section>.panelhead+ul,.client-grid .section>.panelhead+div,.client-grid .section>p,.client-grid .section>ul{margin-top:var(--space-0)}",
   ".client-grid .section>p:last-child,.client-grid .section>ul:last-child,.client-grid .section>div:last-child{padding-bottom:var(--space-4)}",
   ".client-grid .section>p{margin:var(--space-3) var(--space-4)}",
-  // The profile facts: divided label-over-value rows, each pair its own block.
-  ".client-grid .profile{margin:var(--space-0);padding:var(--space-0) var(--space-4) var(--space-2)}",
-  ".client-grid .profile dt{border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-0);min-width:0}",
-  ".client-grid .profile dt:first-of-type{border-top:var(--space-0) solid var(--divider)}",
+  // The profile facts: a two-column label/value table, each pair one divided row.
+  ".client-grid .profile{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);column-gap:var(--space-4);margin:var(--space-0);padding:var(--space-0) var(--space-4) var(--space-2)}",
+  ".client-grid .profile dt{border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-2);min-width:0}",
+  ".client-grid .profile dt:first-of-type,.client-grid .profile dd:first-of-type{border-top:var(--space-0) solid var(--divider)}",
   ".client-grid .profile dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted);text-transform:uppercase;letter-spacing:.08em;min-width:0;overflow-wrap:anywhere}",
-  ".client-grid .profile dd{margin:var(--space-1) var(--space-0) var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .profile dd{margin:var(--space-0);border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-2);min-width:0;overflow-wrap:anywhere}",
   // One engagement row: its linked name and status, then each project card.
   ".client-grid ul.engagements,.client-grid ul.projects,.client-grid ul.counts,.client-grid ul.rows{margin:var(--space-0);padding:var(--space-0);list-style:none}",
   ".client-grid .engagement-content{padding:var(--space-3) var(--space-4);min-width:0}",
@@ -543,9 +543,9 @@ export const UI_STYLE = [
   ".client-grid .facts .priority{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
   ".client-grid .facts .priority .ico{width:14px;height:14px}",
   ".client-grid .facts .priority.high{color:var(--danger-text)}",
-  ".client-grid .facts .date{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .facts .date{display:inline-flex;align-items:center;gap:var(--space-1);margin-left:auto;padding-left:var(--space-2);min-width:0;overflow-wrap:anywhere}",
   ".client-grid .facts .date .ico{width:14px;height:14px}",
-  ".client-grid .urgency{margin:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);min-width:0}",
+  ".client-grid .urgency{margin:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);text-align:right;min-width:0}",
   ".client-grid .urgency.late{color:var(--danger-text)}",
   ".client-grid .urgency.soon{color:var(--warning-text)}",
   // One meeting row: the month-and-day tile beside the linked title over its
