@@ -615,9 +615,19 @@ describe("search: passages through the reader", () => {
     );
     assert.equal(rows[0].field("Source")?.links[0]?.href, "/reader/source-1#passage-source-1");
     assert.equal(rows[1].field("Source")?.links[0]?.href, "/reader/source-3#passage-source-3");
-    assert.equal(rows[2].field("Source")?.links.length, 0, "the unlinked row is plain text");
+    assert.equal(rows[2].links.length, 0, "the unresolved row offers no destination");
     assert.equal(rows[2].field("Source")?.text, "b & second.txt", "the unlinked filename is still displayed");
     assert.ok(rows[2].outer.includes("b &amp; second.txt"), "the unlinked filename is still escaped text");
+    assert.ok(rows[2].outer.includes('data-field-value="Source"'), "the filename is still marked as the source value");
+    assert.ok(!rows[2].field("Source")!.markup.includes("field-label"), "the unresolved row shows no visible label");
+    assert.ok(
+      rows[2].element.text.startsWith("b & second.txt"),
+      "the unresolved row shows the filename first, with no Source label before it",
+    );
+    assert.ok(
+      rows[0].element.text.startsWith("Source a <first>.txt"),
+      "the resolved row keeps its visible Source label before the filename",
+    );
     assert.equal(rows[2].field("Client")?.text, "C & <co>", "the unlinked row's client is escaped text");
     assert.equal(rows[2].field("Engagement")?.text, "E <eng> & eng");
     assert.equal(rows[2].field("Project")?.text, "P <proj> & proj");

@@ -577,7 +577,24 @@ export class SearchHit {
 
   /** The field a person reads beside that label, read inside this row alone. */
   field(label: string): RowCell | undefined {
-    return this.row.field(label);
+    const found = this.row.field(label);
+    if (found !== undefined) return found;
+    // A row may carry a value marked with its field name but no visible label
+    // (an unresolved passage's plain filename). The label is the mark's value,
+    // and the row it sits in is the scope, so no other row's value answers.
+    const values = this.page
+      .within(this.element, "data-field-value")
+      .filter((element) => attrOf(element, "data-field-value") === label);
+    if (values.length !== 1) return undefined;
+    const value = values[0];
+    return {
+      column: label,
+      text: visibleText(value),
+      links: linksIn(this.page, value),
+      labels: labelsIn(this.page, value),
+      marks: marksIn(this.page, value),
+      markup: value.outer,
+    };
   }
 
   /** The record's title: its first anchor's words, or its first field's value. */

@@ -179,15 +179,20 @@ function tupleKey(hit: WorkspaceSearchPassageHit): string {
 /**
  * One passage row: the source filename (linked to the reader's bookmark when the
  * lookup resolved it), the meeting it belongs to, the ancestors it carries and
- * the exact excerpt the matcher selected. A missing link renders the same
- * content as plain text, so a hit is never dropped or turned into a dead link.
+ * the exact excerpt the matcher selected. A resolved lookup renders the
+ * labelled Source field; a passage the lookup cannot place renders the same
+ * filename as plain text carrying only the Source value mark, so a reader
+ * retrieves it as the source without the row growing a visible label, and a
+ * hit is never dropped or turned into a dead link.
  */
 function renderPassageRow(hit: WorkspaceSearchPassageHit, href: string | undefined): string {
   const filename = hit.title;
   // A resolved lookup links the filename to the reader's bookmark; a passage
   // the lookup cannot place shows the same filename as plain text in the same
   // marked field, so the row never drops its source.
-  const label = field("Source", href === undefined ? escapeHtml(filename) : titleLink(href, filename));
+  const label = href === undefined
+    ? `<span class="field-value" data-field-value="Source">${escapeHtml(filename)}</span>`
+    : field("Source", titleLink(href, filename));
   return [
     `<li class="row" data-row data-record-id="${escapeHtml(hit.id)}" data-search-record="passages"` +
       ` data-meeting-id="${escapeHtml(hit.meetingId)}" data-transcript-id="${escapeHtml(hit.transcriptId)}"` +

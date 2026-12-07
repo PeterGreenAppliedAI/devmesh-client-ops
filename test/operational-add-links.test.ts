@@ -140,6 +140,16 @@ function anchorsOf(scope: string): Anchor[] {
 }
 
 /**
+ * The anchors inside the Search page's own main content, in document order: the
+ * result groups' creation actions and rows and the empty state's own action,
+ * never the shell's global navigation and New… disclosure.
+ */
+function searchMainLinks(body: string): Anchor[] {
+  const main = /<main\b[^>]*>([\s\S]*?)<\/main>/.exec(body)?.[1] ?? "";
+  return anchorsOf(main);
+}
+
+/**
  * The creation actions of one scope: the anchors carrying one of the three
  * authored creation roles — the filled `primary-add`, the outlined
  * `action-secondary` start and the borderless `secondary-add` text action.
@@ -917,6 +927,17 @@ describe("search: a rendered result group offers its own creation actions", () =
         assert.deepEqual(read.groups, [], `${path} offers no result group`);
         assert.equal(read.formAction, "/search");
         assert.equal(read.formMethod, "get");
+        const offered = searchMainLinks(page.body);
+        assert.deepEqual(
+          offered.map((anchor) => [anchor.label, anchor.href]),
+          [],
+          `${path} offers no creation destination in the Search page's own content`,
+        );
+        assert.deepEqual(
+          offered.filter((anchor) => /\/new\//.test(anchor.href)),
+          [],
+          `${path} never offers a creation flow`,
+        );
         const form = parseForm(page.body);
         assert.equal(form.controls.get("q")?.type, "text");
         assert.equal(form.controls.get("q")?.enabled, true);
