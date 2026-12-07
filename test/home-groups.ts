@@ -1,13 +1,24 @@
 /**
- * Reading a rendered Home page by its stable group fragments.
+ * Reading a rendered Home page the way a person reads it: by the records it
+ * shows, in the order it shows them, with the words, dates and destinations
+ * each of them actually carries.
  *
- * Home's agenda groups carry the reference's short display names (Overdue, Due
- * soon, Waiting, High-priority tasks, …), so a test that wants one group must
- * name it the way the page itself does: by the stable fragment id the group's
- * own `<section>` carries. This module is the one place that mapping lives, so
- * every Home test reads the same ids the tiles and rows link to.
+ * Every Home element a test needs to name carries its own stable hook, written
+ * where the element is rendered: a row carries `data-row` and the escaped
+ * stored id of the record it shows, a field carries the name of the fact it
+ * prints, a summary card carries its own key and the number it prints, a group
+ * carries its fragment id and an actionable anchor carries the action it
+ * performs. The reader below reads those hooks and nothing else, so no
+ * assertion has to know a class name, a page position or an exact markup
+ * string; a page restyled tomorrow still reads the same. Escaping and injection
+ * checks stay on the raw HTML, which each element keeps in `outer`.
+ *
+ * The Home page's agenda groups carry the reference's short display labels
+ * (Overdue, Due soon, Waiting, High-priority tasks, …) while their fragments
+ * keep the selector's stable names, so a test that wants one group names it by
+ * the fragment id the page itself links to.
  */
-import { escapeHtml } from "../src/html.ts";
+import { Page, attrOf, fragmentOf, readDisclosure, visibleText, type PageElement } from "./page-reader.ts";
 
 /** The selector's section title as the stable fragment id Home renders. */
 export const HOME_GROUP_IDS: Readonly<Record<string, string>> = Object.freeze({
@@ -24,6 +35,12 @@ export const HOME_GROUP_IDS: Readonly<Record<string, string>> = Object.freeze({
   "Engagements in progress": "engagements",
 });
 
+/** The selector title a group fragment id stands for. */
+export function homeGroupTitle(id: string): string {
+  const title = Object.keys(HOME_GROUP_IDS).find((name) => HOME_GROUP_IDS[name] === id);
+  return title ?? id;
+}
+
 /** The fragment id for a selector section title. */
 export function homeGroupId(title: string): string {
   const id = HOME_GROUP_IDS[title];
@@ -31,22 +48,397 @@ export function homeGroupId(title: string): string {
   return id;
 }
 
+/** One fact a row prints: the words it shows and, when it has one, its day. */
+export interface HomeField {
+  /** The field's name, as the renderer marked it (`title`, `owner`, `date`, …). */
+  readonly name: string;
+  /** The field's visible text, decoded and whitespace-collapsed. */
+  readonly text: string;
+  /** The machine-readable `datetime` inside the field, or "". */
+  readonly datetime: string;
+  /** The field's first anchor destination, or "". */
+  readonly href: string;
+  /** The element itself, for a test that wants its raw markup or its tone. */
+  readonly element: PageElement;
+}
+
+/** One record Home shows: its stored id and every fact its own row carries. */
+export interface HomeRow {
+  /** The stored record id, decoded; an activity row carries its event id. */
+  readonly id: string;
+  /** Every fact inside this row, in document order, each one named. */
+  readonly fields: readonly HomeField[];
+  /** Every anchor inside this row, in document order. */
+  readonly links: readonly { readonly text: string; readonly href: string; readonly action: string }[];
+  /** The raw markup of this row, for escaping and injection checks. */
+  readonly outer: string;
+}
+
+/** One summary card: its key, the number it prints and where it goes. */
+export interface HomeCard {
+  readonly card: string;
+  readonly count: number;
+  /** The card's destination, or "" for an inert zero card. */
+  readonly href: string;
+  /** The fragment the destination names, resolved inside this document, or "". */
+  readonly target: string;
+  /** The card's visible text with its number left out, such as `Overdue task`. */
+  readonly label: string;
+  readonly hint: string;
+  readonly outer: string;
+}
+
+/** One agenda group: the fragment id it carries, its rows and its day range. */
+export interface HomeGroup {
+  readonly id: string;
+  /** The group's own heading text, such as `Overdue`. */
+  readonly heading: string;
+  readonly rows: readonly HomeRow[];
+  /** The `datetime` values of the group's range endpoints, in order. */
+  readonly range: readonly string[];
+  readonly outer: string;
+}
+
+/** One companion panel: Recent activity or the unfinished engagements. */
+export interface HomePanel {
+  readonly panel: string;
+  readonly heading: string;
+  readonly rows: readonly HomeRow[];
+  /** The panel's disclosures, each with its own summary and open state. */
+  readonly disclosures: readonly {
+    readonly summary: string;
+    readonly open: boolean;
+    readonly rows: readonly HomeRow[];
+  }[];
+  readonly outer: string;
+}
+
+/** One read Home page: every part a test asserts, in the page's own order. */
+export interface Home {
+  readonly page: Page;
+  readonly cards: readonly HomeCard[];
+  /** Every agenda group, in the order the page draws them. */
+  readonly groups: readonly HomeGroup[];
+  /** The fragment ids the agenda draws, in order. */
+  readonly groupOrder: readonly string[];
+  /** The agenda panel's rows across every group, in document order. */
+  readonly agendaRows: readonly HomeRow[];
+  /** The companion panels, Recent activity first when both are drawn. */
+  readonly panels: readonly HomePanel[];
+  /** The activity feed's rows shown before its disclosure, in order. */
+  readonly activityRows: readonly HomeRow[];
+  /** The activity rows inside the closed earlier-events disclosure, in order. */
+  readonly earlierActivityRows: readonly HomeRow[];
+  /** The disclosure's summary text, such as `1 earlier event`, or "". */
+  readonly earlierSummary: string;
+  /** True when the disclosure carrying the earlier events is open. */
+  readonly earlierOpen: boolean;
+  /** The engagements panel's rows, in order. */
+  readonly engagementRows: readonly HomeRow[];
+}
+
 /**
- * One Home group's markup, from its own `<section>` carrying the group's
- * stable fragment id through that section's closing tag. A group the page
- * leaves out returns the empty string rather than failing.
+ * An element's visible words with any `aria-hidden` decoration left out, so an
+ * owner field reads the full stored name rather than the avatar's initials.
+ */
+function textOf(element: PageElement): string {
+  const hidden: string[] = [];
+  const collect = (scope: PageElement) => {
+    for (const child of scope.children) {
+      if (attrOf(child, "aria-hidden") !== "true") {
+        collect(child);
+        continue;
+      }
+      const piece = visibleText(child);
+      if (piece !== "") hidden.push(piece);
+    }
+  };
+  collect(element);
+  let text = visibleText(element);
+  for (const piece of hidden) {
+    const at = text.indexOf(piece);
+    if (at >= 0) text = text.slice(0, at) + text.slice(at + piece.length);
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Whether an element actually shows the record: words a person can read, or a
+ * link they can follow. A row that keeps its hook but has lost its content
+ * shows nothing, so it must not read as a record.
+ */
+function displaysContent(page: Page, element: PageElement): boolean {
+  if (visibleText(element) !== "") return true;
+  return page.links(element).some((anchor) => visibleText(anchor) !== "");
+}
+
+/**
+ * One element's own fact, read from the hook the renderer wrote on it. The
+ * renderer marks every fact it prints with `data-field`, where the element is
+ * rendered, so a restyle that reorders classes or attributes cannot change
+ * which fact a test reads. Nothing here infers a fact from a class name or a
+ * page position.
+ */
+function fieldOf(element: PageElement): HomeField {
+  const time = element.children.find((child) => child.tag === "time");
+  return {
+    name: attrOf(element, "data-field"),
+    text: textOf(element),
+    datetime: attrOf(time, "datetime"),
+    href: element.tag === "a" ? element.href ?? "" : element.children.find((child) => child.tag === "a")?.href ?? "",
+    element,
+  };
+}
+
+/**
+ * The stored id a row shows: its own hook when the renderer marks one, and
+ * otherwise the id its title element carries, or the record its title links to.
+ */
+function recordIdOf(page: Page, element: PageElement): string {
+  if (!displaysContent(page, element)) return "";
+  return attrOf(element, "data-record-id");
+}
+
+/** The named facts inside one row, marked where the renderer marks them. */
+/** The named facts inside one row, in document order, each read by its hook. */
+function fieldsIn(page: Page, element: PageElement): HomeField[] {
+  return page.within(element, "data-field").map(fieldOf);
+}
+
+/** One element as a row: its stored id, its named facts and its anchors. */
+function rowOf(page: Page, element: PageElement): HomeRow {
+  return {
+    id: recordIdOf(page, element),
+    fields: fieldsIn(page, element),
+    links: page.links(element).map((anchor) => ({
+      text: visibleText(anchor),
+      href: anchor.href ?? "",
+      action: attrOf(anchor, "data-action"),
+    })),
+    outer: element.outer,
+  };
+}
+
+/** The rows of one scope, in document order, each read by its own hooks. */
+function rowsIn(page: Page, scope: PageElement | undefined): HomeRow[] {
+  const scopePool = scope === undefined ? page.elements : page.descendants(scope);
+  return scopePool.filter((element) => isRow(page, element)).map((element) => rowOf(page, element));
+}
+
+/** One field of a row by name, or a field with empty values when absent. */
+export function homeField(row: HomeRow, name: string): HomeField {
+  const found = row.fields.find((field) => field.name === name);
+  return (
+    found ?? {
+      name,
+      text: "",
+      datetime: "",
+      href: "",
+      element: undefined as unknown as PageElement,
+    }
+  );
+}
+
+/** The words one named field prints, or "" when the row does not carry it. */
+export function homeText(row: HomeRow, name: string): string {
+  return homeField(row, name).text;
+}
+
+/** The `data-tone` of the badge a named field shows, or "" when it has none. */
+export function homeTone(row: HomeRow, name: string): string {
+  return attrOf(homeField(row, name).element, "data-tone");
+}
+
+/** The event kind a feed row's own tile names, or "" when it carries none. */
+export function homeKind(row: HomeRow): string {
+  return attrOf(homeField(row, "icon").element, "data-kind");
+}
+
+/** The glyph an event's own tile draws, or "" when it draws none. */
+export function homeIcon(row: HomeRow): string {
+  return attrOf(homeField(row, "icon").element, "data-icon");
+}
+
+/** The day a row prints in its date field, or "" when it prints none. */
+export function homeDay(row: HomeRow, name = "date"): string {
+  return homeField(row, name).datetime;
+}
+
+/**
+ * Read one rendered Home page: its summary cards, its agenda groups and their
+ * rows, its companion panels, the activity feed's initial rows and disclosed
+ * rows kept apart, and each record's own facts.
+ */
+export function readHome(html: string): Home {
+  const page = new Page(html);
+  const cards: HomeCard[] = page.withAttr("data-card").map((element) => {
+    const printed = Number(visibleText(page.first(element, "data-count")));
+    return {
+      card: attrOf(element, "data-card"),
+      count: Number.isFinite(printed) ? printed : 0,
+      href: element.tag === "a" ? element.href ?? "" : "",
+      target: element.tag === "a" ? fragmentOf(element.href) : "",
+      label: visibleText(page.first(element, "data-field")),
+      hint: visibleText(
+        page.descendants(element).find((child) => attrOf(child, "data-field") === "hint"),
+      ),
+      outer: element.outer,
+    };
+  });
+
+  const groups: HomeGroup[] = page.withAttr("data-group-id").map((element) => ({
+    id: attrOf(element, "data-group-id"),
+    heading: visibleText(page.descendants(element).find((child) => child.tag === "h2")),
+    rows: rowsIn(page, element),
+    range: [
+      ...page.descendants(
+        page.descendants(element).find((child) => attrOf(child, "data-field") === "range"),
+      ),
+    ]
+      .filter((child) => child.tag === "time")
+      .map((child) => attrOf(child, "datetime")),
+    outer: element.outer,
+  }));
+
+  const panels: HomePanel[] = page.withAttr("data-panel").map((element) => ({
+    panel: attrOf(element, "data-panel"),
+    heading: visibleText(page.descendants(element).find((child) => child.tag === "h2")),
+    rows: rowsIn(page, element),
+    disclosures: page
+      .within(element, "data-disclosure")
+      .map((detail) => readDisclosure(page, detail))
+      .filter((one) => one !== undefined)
+      .map((one) => ({
+        summary: one.summary,
+        open: one.open,
+        rows: one.rows.map((row) => rowOf(page, row)),
+      })),
+    outer: element.outer,
+  }));
+
+  const engagements = panels.find((panel) => panel.panel === "engagements");
+  const feedElement = page.having("data-panel", "activity")[0];
+  const activityRows = rowsIn(page, page.having("data-list", "initial")[0]);
+  const disclosureElement = page.having("data-disclosure", "earlier")[0];
+  const disclosure = readDisclosure(page, disclosureElement);
+  void feedElement;
+
+  return {
+    page,
+    cards,
+    groups,
+    groupOrder: page.elements
+      .filter((element) => attrOf(element, "data-group-id") !== "" || attrOf(element, "data-panel") !== "")
+      .map((element) => attrOf(element, "data-group-id") !== "" ? attrOf(element, "data-group-id") : element.id ?? ""),
+    agendaRows: groups.flatMap((group) => group.rows),
+    panels,
+    activityRows,
+    earlierActivityRows: disclosureElement === undefined ? [] : rowsIn(page, disclosureElement),
+    earlierSummary: disclosure?.summary ?? "",
+    earlierOpen: disclosure?.open ?? false,
+    engagementRows: engagements?.rows ?? [],
+  };
+}
+
+/** One agenda group by its selector title, or `undefined` when not drawn. */
+export function homeGroupOf(home: Home, title: string): HomeGroup | undefined {
+  const id = homeGroupId(title);
+  return home.groups.find((group) => group.id === id);
+}
+
+/** One agenda group's rows by selector title; no group draws no rows. */
+export function homeRowsOf(home: Home, title: string): readonly HomeRow[] {
+  return homeGroupOf(home, title)?.rows ?? [];
+}
+
+/** The stored ids one group shows, in order. */
+export function homeIdsOf(home: Home, title: string): readonly string[] {
+  return homeRowsOf(home, title).map((row) => row.id);
+}
+
+/** A group's printed day range: its endpoints' days and the words it shows. */
+export function homeRange(
+  home: Home,
+  title: string,
+): { readonly days: readonly string[]; readonly text: string } {
+  const group = homeGroupOf(home, title);
+  const element =
+    group === undefined
+      ? undefined
+      : home.page
+          .descendants(home.page.withAttr("data-group-id").find((one) => attrOf(one, "data-group-id") === group.id))
+          .find((child) => attrOf(child, "data-field") === "range");
+  return {
+    days: group?.range ?? [],
+    text: visibleText(element),
+  };
+}
+
+/** Every fact name a row carries, in document order. */
+export function homeFieldNames(row: HomeRow): readonly string[] {
+  return row.fields.map((field) => field.name);
+}
+
+/** The facts a row prints under one name, in document order. */
+export function homeFields(row: HomeRow, name: string): readonly HomeField[] {
+  return row.fields.filter((field) => field.name === name);
+}
+
+/**
+ * Follow a card's own destination inside the same document: the element the
+ * fragment names, so a test can check that a nonzero tile lands on displayed
+ * content rather than merely on a plausible-looking href.
+ */
+export function cardTargetElement(home: Home, card: HomeCard): PageElement | undefined {
+  return card.target === "" ? undefined : home.page.byId(card.target);
+}
+
+/**
+ * Whether the element a card lands on is, or contains, the displayed row of
+ * that record: a tile may name the group it leads or one row inside a group.
+ */
+export function cardLandsOn(home: Home, card: HomeCard, recordId: string): boolean {
+  const target = cardTargetElement(home, card);
+  if (target === undefined) return false;
+  if (!displaysContent(home.page, target)) return false;
+  if (target.id === `home-row-${recordId}` || target.id === `row-${recordId}`) return true;
+  const scope = [target, ...home.page.descendants(target)];
+  const inside = scope.filter((element) => isRow(home.page, element));
+  if (inside.some((element) => recordIdOf(home.page, element) === recordId)) return true;
+  const row = [target, ...target.ancestors].find((element) => isRow(home.page, element));
+  return row !== undefined && recordIdOf(home.page, row) === recordId;
+}
+
+/** True when an element is one of the page's own record rows. */
+function isRow(_page: Page, element: PageElement): boolean {
+  return element.attrs.some((entry) => entry.name === "data-row");
+}
+
+/** One Home card by its own key, or `undefined` when the page draws none. */
+export function homeCard(home: Home, card: string): HomeCard | undefined {
+  return home.cards.find((one) => one.card === card);
+}
+
+/** The printed counts of the three summary cards, in Overdue, Due, Waiting order. */
+export function homeCounts(home: Home): number[] {
+  return home.cards.map((card) => card.count);
+}
+
+/**
+ * One Home section's raw markup, by selector title: its own element start tag
+ * through its end tag, or the empty string when the page leaves it out. It is
+ * kept for the escaping and injection checks that must read the bytes the page
+ * actually emitted; every behavioural assertion reads `readHome` instead.
  */
 export function homeGroup(document: string, title: string): string {
-  const at = document.indexOf(`<section class="group agenda-group" id="${escapeHtml(homeGroupId(title))}">`);
-  const panelAt =
-    at < 0 ? document.indexOf(`id="${escapeHtml(homeGroupId(title))}"`) : at;
-  if (panelAt < 0) return "";
-  const start = at < 0 ? document.lastIndexOf("<section", panelAt) : at;
-  const end = document.indexOf("</section>", start);
-  return document.slice(start, end < 0 ? undefined : end);
+  const page = new Page(document);
+  const id = homeGroupId(title);
+  const element =
+    page.withAttr("data-group-id").find((one) => attrOf(one, "data-group-id") === id) ?? page.byId(id);
+  return element?.outer ?? "";
 }
 
 /** Every agenda group's fragment id, in the order the page draws them. */
-export function homeGroupOrder(document: string): string[] {
-  return [...document.matchAll(/<section class="group agenda-group" id="([^"]+)">/g)].map((m) => m[1]);
+export function homeGroupOrder(document: string): readonly string[] {
+  return readHome(document).groupOrder;
 }

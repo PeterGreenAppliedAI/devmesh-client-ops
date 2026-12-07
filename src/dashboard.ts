@@ -24,6 +24,7 @@ import { isEffectivelyArchived, type ArchiveState } from "./archive.ts";
 import { selectRecentActivity, type ActivityEvent, type ActivityTargetKind } from "./activity.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import {
+  dataAttr,
   escapeHtml,
   primaryAddLink,
   renderPage,
@@ -749,7 +750,7 @@ function rangeMarkup(section: DashboardSection, context: RenderContext): string 
     from = start;
     to = addCalendarDays(context.today, -1);
   }
-  return `<span class="range">${compactDay(from, context.today)}–${compactDay(to, context.today)}</span>`;
+  return `<span class="range" data-field="range">${compactDay(from, context.today)}–${compactDay(to, context.today)}</span>`;
 }
 
 /**
@@ -768,7 +769,7 @@ function ancestry(row: DashboardRow): string {
     parts.push(link(`/projects/${encodeURIComponent(row.projectId)}`, row.projectName ?? ""));
   }
   const separator = '<span aria-hidden="true">/</span>';
-  return `<span class="ancestry">${parts.join(separator)}</span>`;
+  return `<span class="ancestry" data-field="ancestry">${parts.join(separator)}</span>`;
 }
 
 /**
@@ -796,12 +797,12 @@ export function taskDate(task: Task, today: string): string {
 function homeTaskDate(task: Task, today: string): string {
   const dueDate = task.dueDate ?? "";
   if (dueDate === "") {
-    return `<span class="date"><span class="detail">No due date</span></span>`;
+    return `<span class="date" data-field="date"><span class="detail">No due date</span></span>`;
   }
   const label = dueLabel(task.status, dueDate, today);
   const ink = label === "Overdue" ? " late" : dueDate === today ? " today" : "";
   const prefix = dueDate === today ? "Today \u00b7 " : "";
-  return `<span class="date${ink}">${icon("calendar")}${prefix}${compactDay(dueDate, today)}</span>`;
+  return `<span class="date${ink}" data-field="date">${icon("calendar")}${prefix}${compactDay(dueDate, today)}</span>`;
 }
 
 /**
@@ -821,6 +822,16 @@ export function initialsOf(name: string): string {
 }
 
 /**
+ * One status badge inside a Home row, carrying the hook that names the fact it
+ * prints. The badge's own construction stays `statusBadge`'s; this only adds
+ * the mark the element is rendered with, so a test reads the status by name
+ * rather than by its classes or its attribute order.
+ */
+function homeStatusBadge(value: string): string {
+  return statusBadge(value).replace(/^(<span [^>]*)>/, '$1 data-field="status">');
+}
+
+/**
  * One task's owner facts: the initials in a decorative tile and the whole stored
  * name as escaped text. A task with no stored owner renders nothing here.
  */
@@ -828,8 +839,8 @@ function ownerMarkup(task: Task): string {
   if (task.owner === "") return "";
   const initials = initialsOf(task.owner);
   const tile =
-    initials === "" ? "" : `<span class="avatar" aria-hidden="true">${escapeHtml(initials)}</span>`;
-  return `<span class="owner">${tile}${escapeHtml(task.owner)}</span>`;
+    initials === "" ? "" : `<span class="avatar" aria-hidden="true" data-field="initials">${escapeHtml(initials)}</span>`;
+  return `<span class="owner" data-field="owner">${tile}${escapeHtml(task.owner)}</span>`;
 }
 
 /** The decorative glyph each stored priority earns in a Home row. */
@@ -847,7 +858,7 @@ const PRIORITY_ICONS: ReadonlyMap<string, IconName> = new Map([
 function priorityMarkup(task: Task): string {
   const glyph = PRIORITY_ICONS.get(task.priority);
   const drawn = glyph === undefined ? "" : icon(glyph);
-  return `<span class="priority ${escapeHtml(task.priority)}">${drawn}${escapeHtml(
+  return `<span class="priority ${escapeHtml(task.priority)}" data-field="priority">${drawn}${escapeHtml(
     enumLabel(task.priority),
   )}<span class="visually-hidden"> priority</span></span>`;
 }
@@ -870,13 +881,13 @@ function rowDomId(row: DashboardRow): string {
  */
 function renderTaskRow(row: DashboardRow, task: Task, context: RenderContext): string {
   return [
-    `<li class="row">`,
-    `<span class="rowtop"><span class="target" id="${rowDomId(row)}">${titleLink(
+    `<li class="row" data-row data-record-id="${escapeHtml(String(row.id))}">`,
+    `<span class="rowtop"><span class="target" id="${rowDomId(row)}" data-field="title">${titleLink(
       row.href,
       row.title,
-    )}</span> ${statusBadge(task.status)}</span>`,
+    )}</span> ${homeStatusBadge(task.status)}</span>`,
     ` ${ancestry(row)}`,
-    `<span class="facts">${ownerMarkup(task)} ${priorityMarkup(task)} ${homeTaskDate(
+    `<span class="facts" data-field="facts">${ownerMarkup(task)} ${priorityMarkup(task)} ${homeTaskDate(
       task,
       context.today,
     )}</span>`,
@@ -890,13 +901,13 @@ function renderTaskRow(row: DashboardRow, task: Task, context: RenderContext): s
  */
 function renderItemRow(row: DashboardRow, item: WorkItem): string {
   return [
-    `<li class="row">`,
-    `<span class="rowtop"><span class="target" id="${rowDomId(row)}">${titleLink(
+    `<li class="row" data-row data-record-id="${escapeHtml(String(row.id))}">`,
+    `<span class="rowtop"><span class="target" id="${rowDomId(row)}" data-field="title">${titleLink(
       row.href,
       row.title,
-    )}</span> ${statusBadge(item.state)}</span>`,
+    )}</span> ${homeStatusBadge(item.state)}</span>`,
     ` ${ancestry(row)}`,
-    `<span class="facts"><span class="priority">${escapeHtml(enumLabel(item.kind))}</span></span>`,
+    `<span class="facts" data-field="facts"><span class="priority" data-field="priority">${escapeHtml(enumLabel(item.kind))}</span></span>`,
     `</li>`,
   ].join("");
 }
@@ -945,13 +956,13 @@ function renderActivityRow(row: DashboardRow, event: ActivityEvent, context: Ren
   const at = event.at;
   const age = activityAge(at, context.now);
   return [
-    `<li class="row">`,
-    `<span class="event-icon ${kind}" aria-hidden="true">${icon(eventIcon(kind, event.targetId, context))}</span>`,
+    `<li class="row" data-row data-record-id="${escapeHtml(String(row.id))}">`,
+    `<span class="event-icon ${kind}" aria-hidden="true" data-field="icon" data-kind="${escapeHtml(kind)}" data-icon="${escapeHtml(eventIcon(kind, event.targetId, context))}">${icon(eventIcon(kind, event.targetId, context))}</span>`,
     `<span class="activity-inline activity-body">`,
-    `<span class="target">${target}</span>`,
-    ancestry === "" ? "" : `<span class="ancestry">${ancestry}</span>`,
-    `<small class="activity-meta">`,
-    `<span class="action">${escapeHtml(ACTION_LABELS[event.action] ?? event.action)}</span> \u00b7 `,
+    `<span class="target" data-field="title">${target}</span>`,
+    ancestry === "" ? "" : `<span class="ancestry" data-field="ancestry">${ancestry}</span>`,
+    `<small class="activity-meta" data-field="meta">`,
+    `<span class="action" data-field="action">${escapeHtml(ACTION_LABELS[event.action] ?? event.action)}</span> \u00b7 `,
     `<time datetime="${escapeHtml(at)}">${escapeHtml(age)}</time>`,
     `</small>`,
     `</span>`,
@@ -1006,11 +1017,11 @@ function renderActivityFeed(section: DashboardSection, context: RenderContext): 
   const disclosure =
     earlier.length === 0
       ? ""
-      : `<details class="activity-earlier"><summary>${earlier.length} earlier ${earlier.length === 1 ? "event" : "events"}${icon("down")}</summary><ol class="rows">${rowsOf(earlier)}</ol></details>`;
+      : `<details class="activity-earlier" data-disclosure="earlier"><summary>${earlier.length} earlier ${earlier.length === 1 ? "event" : "events"}${icon("down")}</summary><ol class="rows">${rowsOf(earlier)}</ol></details>`;
   return [
-    `<section class="panel panel-feed" id="${GROUP_IDS.recent_activity}">`,
+    `<section class="panel panel-feed" id="${GROUP_IDS.recent_activity}" data-panel="activity">`,
     `<div class="panelhead">${icon("activity")}<h2>${escapeHtml(section.title)}</h2></div>`,
-    `<ol class="rows activity-list">${rowsOf(fresh)}</ol>`,
+    `<ol class="rows activity-list" data-list="initial">${rowsOf(fresh)}</ol>`,
     disclosure,
     `</section>`,
   ].join("\n");
@@ -1026,21 +1037,21 @@ function renderEngagementPanel(section: DashboardSection): string {
   const rows = section.rows.map((row) => {
     const initials = initialsOf(row.clientName);
     const tile =
-      initials === "" ? "" : `<span class="client-tile" aria-hidden="true">${escapeHtml(initials)}</span>`;
+      initials === "" ? "" : `<span class="client-tile" aria-hidden="true" data-field="initials">${escapeHtml(initials)}</span>`;
     const client = link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName);
     return [
-      `<div class="mini-eng">`,
+      `<div class="mini-eng" data-row data-record-id="${escapeHtml(row.id)}">`,
       tile,
       `<span class="eng-body">`,
-      `<h3 class="target">${titleLink(row.href, row.title)}</h3>`,
-      `<p class="ancestry">${client}</p>`,
+      `<h3 class="target" data-field="title">${titleLink(row.href, row.title)}</h3>`,
+      `<p class="ancestry" data-field="ancestry">${client}</p>`,
       `</span>`,
-      statusBadge(row.badges[0] ?? ""),
+      homeStatusBadge(row.badges[0] ?? ""),
       `</div>`,
     ].join("");
   });
   return [
-    `<section class="panel panel-engagements" id="${GROUP_IDS.engagement}">`,
+    `<section class="panel panel-engagements" id="${GROUP_IDS.engagement}" data-panel="engagements">`,
     `<div class="panelhead">${icon("items")}<h2>${escapeHtml(section.title)}</h2></div>`,
     `<div class="engagement-list">${rows.join("\n")}</div>`,
     `</section>`,
@@ -1094,7 +1105,7 @@ function renderGroup(section: DashboardSection, rows: readonly DashboardRow[], c
   const label = GROUP_LABELS[section.kind] ?? section.title;
   const range = rangeMarkup(section, context);
   const rendered = rows.map((row) => renderRow(row as RenderedRow, context)).join("");
-  return `<section class="group agenda-group" id="${GROUP_IDS[section.kind]}"><div class="grouphead"><h2><i aria-hidden="true"></i>${escapeHtml(label)}</h2>${range}</div><ul class="rows">${rendered}</ul></section>`;
+  return `<section class="group agenda-group" id="${GROUP_IDS[section.kind]}" data-group-id="${GROUP_IDS[section.kind]}"><div class="grouphead"><h2><i aria-hidden="true"></i>${escapeHtml(label)}</h2>${range}</div><ul class="rows">${rendered}</ul></section>`;
 }
 
 /** The rows each group actually displays, plus the fragments the tiles need. */
@@ -1195,16 +1206,17 @@ function tile(
   hint: string,
 ): string {
   const contours = className.includes("stat-overdue") ? CONTOUR_SVG : "";
+  const key = className.replace(/^stat-/, "");
   const body = [
     contours,
-    `<span class="stat-label">${icon(iconName)}${escapeHtml(label)}</span>`,
-    `<strong>${count}</strong>`,
-    `<span class="hint">${hint}</span>`,
+    `<span class="stat-label" data-field="label">${icon(iconName)}${escapeHtml(label)}</span>`,
+    `<strong data-count="${escapeHtml(className.replace("stat-", ""))}">${count}</strong>`,
+    `<span class="hint" data-field="hint">${hint}</span>`,
   ].join("");
   if (fragment === null || count === 0) {
-    return `<span class="stat ${className} is-zero">${body}</span>`;
+    return `<span class="stat ${className} is-zero" data-card="${escapeHtml(key)}">${body}</span>`;
   }
-  return richLink(fragment, `stat ${className} ui-link`, body);
+  return richLink(fragment, `stat ${className} ui-link`, body, dataAttr("data-card", key));
 }
 
 /**

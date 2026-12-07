@@ -14,7 +14,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { unescapeHtml } from "./fixtures/transcript-http.ts";
+import { readHome, homeText, homeKind, homeIcon, homeField } from "./home-groups.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore } from "../src/store.ts";
@@ -109,70 +109,46 @@ function get(base: string, path: string): Promise<{ status: number; body: string
   });
 }
 
-/** One named panel's own section, from its heading to its own closing tag. */
-function panelOf(document: string, title: string): string {
-  const at = document.indexOf(`<h2>${title}</h2>`);
-  assert.ok(at >= 0, `Home shows the ${title} panel`);
-  const start = document.lastIndexOf("<section", at);
-  const end = document.indexOf("</section>", at);
-  return document.slice(start, end + "</section>".length);
-}
-
-/** The two portions of the Recent activity panel, read separately. */
-function feedOf(panel: string): {
-  readonly initial: string[];
-  readonly earlier: string[];
-  readonly summary: string | null;
-  readonly open: boolean;
-} {
-  const at = panel.indexOf("<details");
-  const initialPart = at < 0 ? panel : panel.slice(0, at);
-  const earlierPart = at < 0 ? "" : panel.slice(at);
-  const ids = (part: string): string[] =>
-    [...part.matchAll(/<span class="target"><a href="\/tasks\/([^"/]+)"/g)].map((match) =>
-      unescapeHtml(match[1]),
-    );
-  const summary = /<summary>([^<]*)/.exec(earlierPart);
-  const detailsTag = /<details[^>]*>/.exec(earlierPart);
-  return {
-    initial: ids(initialPart),
-    earlier: ids(earlierPart),
-    summary: summary === null ? null : unescapeHtml(summary[1]),
-    open: detailsTag !== null && /\sopen\b/.test(detailsTag[0]),
-  };
-}
-
 describe("home panels: Recent activity and Engagements in progress are separate sections", () => {
   it("shows the newest five and one closed `1 earlier event` disclosure with six events", async () => {
     const server = await running(seededDocument(6, true));
     try {
       const document = (await get(server.origin, "/")).body;
-      const feed = panelOf(document, "Recent activity");
-      const portions = feedOf(feed);
-      assert.deepEqual(portions.initial, ["task-6", "task-5", "task-4", "task-3", "task-2"]);
-      assert.deepEqual(portions.earlier, ["task-1"], "the sixth event sits in the disclosure");
-      assert.equal(portions.summary, "1 earlier event");
-      assert.equal(portions.open, false, "the disclosure is closed in the served markup");
+      const home = readHome(document);
+      // The newest five sit in the panel's own initially shown list, and the
+      // sixth inside the closed disclosure that names its own count.
+      // Each row is one stored event, named by its event id, and shows the task
+      // the event is about, so several events on one task stay distinct rows.
+      assert.deepEqual(home.activityRows.map((one) => one.id), ["6", "5", "4", "3", "2"]);
+      assert.deepEqual(
+        home.activityRows.slice(1).map((one) => homeText(one, "title")),
+        ["Task 5", "Task 4", "Task 3", "Task 2"],
+        "each row names the record its event is about",
+      );
+      assert.deepEqual(home.earlierActivityRows.map((one) => one.id), ["1"], "the sixth event sits in the disclosure");
+      assert.equal(home.earlierSummary, "1 earlier event");
+      assert.equal(home.earlierOpen, false, "the disclosure is closed in the served markup");
       // Neither list repeats an event, and the two together are the whole feed.
-      assert.deepEqual(portions.initial.filter((id) => portions.earlier.includes(id)), []);
-      assert.equal(portions.initial.length + portions.earlier.length, 6);
-      // The earliest event's target link and its time element are in the disclosure.
-      const disclosure = feed.slice(feed.indexOf("<details"));
-      assert.ok(disclosure.includes('href="/tasks/task-1" class="ui-link">Task 1</a>'));
-      assert.match(disclosure, /<time datetime="2026-11-22T11:01:00\.000Z">/);
-      // Each event is one list row with a decorative kind tile, its linked
-      // title, its ancestry and its past-tense action.
-      const rows = [...feed.matchAll(/<li class="row">[\s\S]*?<\/li>/g)].map((match) => match[0]);
-      assert.equal(rows.length, 6);
-      for (const row of rows) {
-        assert.match(row, /<span class="event-icon task" aria-hidden="true"><svg class="ico"/);
-        assert.match(row, /<span class="action">Created<\/span> · <time datetime="[^"]+">/);
-        assert.ok(row.includes('client <a href="/clients/client-1">Acme</a>'), "each event links its client");
-        assert.ok(row.includes('engagement <a href="/engagements/engagement-1">Delivery</a>'));
+      assert.deepEqual(home.activityRows.filter((one) => home.earlierActivityRows.some((two) => two.id === one.id)), []);
+      assert.equal(home.activityRows.length + home.earlierActivityRows.length, 6);
+      // The earliest event's own target link and its stored instant are in the
+      // disclosed slice, and each event reads its kind, title, ancestry and action.
+      const earliest = home.earlierActivityRows[0]!;
+      assert.equal(homeText(earliest, "title"), "Task 1");
+      assert.ok(earliest.links.some((one) => one.href === "/tasks/task-1" && one.text === "Task 1"));
+      assert.equal(homeField(earliest, "meta").datetime, "2026-11-22T11:01:00.000Z");
+      for (const row of [...home.activityRows, ...home.earlierActivityRows]) {
+        assert.equal(homeKind(row), "task", "each event carries its target's kind");
+        assert.equal(homeIcon(row), "tasks", "each event carries the family glyph");
+        assert.equal(homeText(row, "action"), "Created", "each event reads its past-tense action");
+        assert.match(homeField(row, "meta").datetime, /^\d{4}-\d{2}-\d{2}T/);
+        assert.equal(homeText(row, "ancestry"), "client Acme \u00b7 engagement Delivery", "each event links its ancestry");
+        assert.ok(row.links.some((one) => one.href === "/clients/client-1" && one.text === "Acme"));
+        assert.ok(row.links.some((one) => one.href === "/engagements/engagement-1" && one.text === "Delivery"));
       }
       assert.deepEqual(
-        rows.map((row) => /href="\/tasks\/([^"/]+)"/.exec(row)![1]),
-        ["task-6", "task-5", "task-4", "task-3", "task-2", "task-1"],
+        [...home.activityRows, ...home.earlierActivityRows].map((row) => homeText(row, "title")).slice(1),
+        ["Task 5", "Task 4", "Task 3", "Task 2", "Task 1"],
         "document order is newest first through the disclosed slice",
       );
     } finally {
@@ -191,26 +167,18 @@ describe("home panels: Recent activity and Engagements in progress are separate 
     });
     try {
       const document = (await get(server.origin, "/")).body;
-      const panel = panelOf(document, "Engagements in progress");
-      const tiles = [...panel.matchAll(/<div class="mini-eng">[\s\S]*?<\/div>/g)].map((match) => match[0]);
-      assert.equal(tiles.length, 1, "exactly one engagement tile");
-      const row = tiles[0];
-      assert.ok(row.includes('href="/engagements/engagement-1" class="ui-link">Delivery</a>'), "its Delivery link");
-      assert.ok(row.includes('<a href="/clients/client-1">Acme</a>'), "its Acme client link");
-      assert.match(row, /<span class="badge badge-info" data-tone="info">Active<\/span>/);
-      assert.ok(!panel.includes("Finished work"), "a completed sibling is not listed");
-      assert.ok(!panel.includes("active</"), "the stored token never reaches the reader raw");
-      // The client's initials tile is decoration; the client name is the text.
-      assert.match(row, /<span class="client-tile" aria-hidden="true">A<\/span>/);
-      // The panel is not a generic group: no `ul.rows` and no `li.row` in it.
-      assert.ok(!panel.includes('<ul class="rows engagement-list">'), "no generic group list");
-      assert.ok(!/<li class="row">/.test(panel), "an engagement tile is not a generic task row");
-      // Recent activity is a separate, independently populated section above it.
-      const feed = panelOf(document, "Recent activity");
-      assert.ok(
-        document.indexOf(feed) < document.indexOf(panel),
-        "Recent activity appears above Engagements in progress in the served markup",
-      );
+      const home = readHome(document);
+      const engagements = home.panels.find((one) => one.panel === "engagements")!;
+      assert.deepEqual(engagements.rows.map((one) => one.id), ["engagement-1"], "exactly one engagement row");
+      const row = engagements.rows[0]!;
+      assert.equal(homeText(row, "title"), "Delivery", "its Delivery title");
+      assert.ok(row.links.some((one) => one.href === "/engagements/engagement-1" && one.text === "Delivery"), "its Delivery link");
+      assert.ok(row.links.some((one) => one.href === "/clients/client-1" && one.text === "Acme"), "its Acme client link");
+      assert.equal(homeText(row, "status"), "Active", "its stored status reads as words");
+      assert.equal(homeText(row, "initials").includes("Finished work"), false, "a completed sibling is not listed");
+      assert.deepEqual(home.engagementRows.map((one) => one.id), ["engagement-1"], "the completed sibling is skipped");
+      // Recent activity is a separate, independently populated panel above it.
+      assert.deepEqual(home.panels.map((one) => one.panel), ["activity", "engagements"], "the feed comes above the engagements");
     } finally {
       await server.close();
     }

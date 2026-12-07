@@ -15,7 +15,14 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { unescapeHtml } from "./fixtures/transcript-http.ts";
+import {
+  readHome,
+  homeText,
+  homeKind,
+  homeIcon,
+  homeField,
+  type HomeRow,
+} from "./home-groups.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore } from "../src/store.ts";
@@ -123,64 +130,63 @@ interface Portions {
   readonly timeText: string[];
 }
 
-/** The two portions of the Recent activity feed, each read on its own. */
-function feedOf(document: string): Portions {
-  const start = document.indexOf("<h2>Recent activity</h2>");
-  if (start < 0) {
-    return { present: false, initial: [], earlier: [], summary: null, open: false, timeText: [] };
-  }
-  const end = document.indexOf("</section>", start);
-  const section = document.slice(start, end < 0 ? undefined : end);
-  const at = section.indexOf("<details");
-  const initialPart = at < 0 ? section : section.slice(0, at);
-  const earlierPart = at < 0 ? "" : section.slice(at);
-  const ids = (part: string): string[] =>
-    [...part.matchAll(/<span class="target"><a href="\/tasks\/([^"/]+)"/g)].map((match) =>
-      unescapeHtml(match[1]),
-    );
-  const summary = /<summary>([^<]*)/.exec(earlierPart);
-  const summaryTag = /<details[^>]*>/.exec(earlierPart);
+/**
+ * Read Home's Recent activity panel through the Home reader: its initially
+ * shown rows, the rows inside its disclosure, that disclosure's own summary and
+ * open state. An absent panel reads as undefined, so an empty feed is
+ * distinguishable from a feed with no rows.
+ */
+function readFeed(document: string): {
+  readonly initial: readonly HomeRow[];
+  readonly earlier: readonly HomeRow[];
+  readonly summary: string;
+  readonly open: boolean;
+} | undefined {
+  const home = readHome(document);
+  const feed = home.panels.find((one) => one.panel === "activity");
+  if (feed === undefined) return undefined;
   return {
-    present: true,
-    initial: ids(initialPart),
-    earlier: ids(earlierPart),
-    summary: summary === null ? null : unescapeHtml(summary[1]),
-    open: summaryTag !== null && new RegExp("\\sopen\\b").test(summaryTag[0]),
-    timeText: [...section.matchAll(/<time datetime="[^"]+">([^<]+)<\/time>/g)].map((match) =>
-      unescapeHtml(match[1]),
-    ),
+    initial: home.activityRows,
+    earlier: home.earlierActivityRows,
+    summary: home.earlierSummary,
+    open: home.earlierOpen,
   };
 }
 
-/** The task ids of the newest `count` events, newest first. */
+/** The task titles of the newest `count` events, newest first. */
 function newestFirst(count: number): string[] {
-  const ids: string[] = [];
-  for (let index = count; index >= 1; index -= 1) ids.push(`task-${index}`);
-  return ids;
+  const titles: string[] = [];
+  for (let index = count; index >= 1; index -= 1) titles.push(`Task ${index}`);
+  return titles;
+}
+
+/** The titles the feed's rows link, in order. */
+function titlesOf(rows: readonly HomeRow[]): string[] {
+  return rows.map((row) => homeText(row, "title"));
 }
 
 describe("home feed: five visible rows and one closed disclosure", () => {
   it("shows rows 21 through 17 and hides 16 through 2, with event 1 absent", async () => {
     const server = await running(21);
     try {
-      const feed = feedOf((await get(server.origin, "/")).body);
-      assert.ok(feed.present, "a populated feed renders its section");
-      assert.deepEqual(feed.initial, ["task-21", "task-20", "task-19", "task-18", "task-17"]);
+      const feed = readFeed((await get(server.origin, "/")).body);
+      assert.ok(feed !== undefined, "a populated feed renders its section");
+      assert.deepEqual(titlesOf(feed.initial), ["Task 21", "Task 20", "Task 19", "Task 18", "Task 17"]);
       assert.equal(feed.summary, "15 earlier events");
       assert.equal(feed.open, false, "the only disclosure is closed in the served markup");
       const expectedEarlier: string[] = [];
-      for (let index = 16; index >= 2; index -= 1) expectedEarlier.push(`task-${index}`);
-      assert.deepEqual(feed.earlier, expectedEarlier, "the disclosure holds 16 through 2");
-      assert.ok(!feed.initial.includes("task-1"), "event 1 is absent");
-      assert.ok(!feed.earlier.includes("task-1"), "event 1 is absent from both portions");
+      for (let index = 16; index >= 2; index -= 1) expectedEarlier.push(`Task ${index}`);
+      assert.deepEqual(titlesOf(feed.earlier), expectedEarlier, "the disclosure holds 16 through 2");
+      assert.ok(!titlesOf(feed.initial).includes("Task 1"), "event 1 is absent");
+      assert.ok(!titlesOf(feed.earlier).includes("Task 1"), "event 1 is absent from both portions");
       assert.deepEqual(
-        feed.initial.filter((id) => feed.earlier.includes(id)),
+        feed.initial.filter((row) => feed.earlier.some((two) => two.id === row.id)),
         [],
         "the lists do not overlap",
       );
       assert.equal(feed.initial.length + feed.earlier.length, 20, "exactly the 20-event window");
-      for (const text of feed.timeText) {
-        assert.doesNotMatch(text, /UTC/, "no visible timestamp is an absolute UTC clock");
+      for (const row of [...feed.initial, ...feed.earlier]) {
+        assert.doesNotMatch(homeText(row, "meta"), /UTC/, "no visible timestamp is an absolute UTC clock");
       }
     } finally {
       await server.close();
@@ -190,9 +196,9 @@ describe("home feed: five visible rows and one closed disclosure", () => {
   it("shows five rows and one row under `1 earlier event` with six events", async () => {
     const server = await running(6);
     try {
-      const feed = feedOf((await get(server.origin, "/")).body);
-      assert.deepEqual(feed.initial, newestFirst(6).slice(0, 5));
-      assert.deepEqual(feed.earlier, ["task-1"]);
+      const feed = readFeed((await get(server.origin, "/")).body)!;
+      assert.deepEqual(titlesOf(feed.initial), newestFirst(6).slice(0, 5));
+      assert.deepEqual(titlesOf(feed.earlier), ["Task 1"]);
       assert.equal(feed.summary, "1 earlier event");
       assert.equal(feed.open, false);
     } finally {
@@ -204,11 +210,11 @@ describe("home feed: five visible rows and one closed disclosure", () => {
     for (const count of [1, 2, 3, 4, 5]) {
       const server = await running(count);
       try {
-        const feed = feedOf((await get(server.origin, "/")).body);
-        assert.ok(feed.present, `${count} events render the section`);
-        assert.deepEqual(feed.initial, newestFirst(count), `${count} events all appear`);
+        const feed = readFeed((await get(server.origin, "/")).body);
+        assert.ok(feed !== undefined, `${count} events render the section`);
+        assert.deepEqual(titlesOf(feed.initial), newestFirst(count), `${count} events all appear`);
         assert.deepEqual(feed.earlier, [], `${count} events leave no disclosure`);
-        assert.equal(feed.summary, null, `${count} events carry no summary`);
+        assert.equal(feed.summary, "", `${count} events carry no summary`);
       } finally {
         await server.close();
       }
@@ -216,7 +222,7 @@ describe("home feed: five visible rows and one closed disclosure", () => {
     const server = await running(0);
     try {
       const document = (await get(server.origin, "/")).body;
-      assert.equal(feedOf(document).present, false, "an empty feed emits no section");
+      assert.equal(readFeed(document), undefined, "an empty feed emits no section");
       assert.ok(!document.includes("No recorded activity yet."), "and no empty-state sentence");
     } finally {
       await server.close();
@@ -247,10 +253,12 @@ describe("home feed: eligibility, ties and current links", () => {
         ],
       };
       const html = renderDashboard(planted as never, new Date(2026, 10, 22, 12, 0, 0)).html;
-      const actions = [...html.matchAll(/<span class="action">([^<]+)<\/span> \u00b7 <time /g)].map(
-        (match) => match[1],
+      const feed = readFeed(html)!;
+      assert.deepEqual(
+        titlesOf(feed.initial).map((title, at) => `${title} ${homeText(feed.initial[at]!, "action")}`),
+        ["Task 1 Edited", "Task 1 Created"],
+        "the tie breaks by descending id",
       );
-      assert.deepEqual(actions, ["Edited", "Created"], "the tie breaks by descending id");
       assert.ok(!html.includes("task-missing"), "a missing target is never rendered");
       assert.ok(!html.includes('href="/tasks/task-4"'), "an archived target is never rendered");
     } finally {
@@ -277,21 +285,21 @@ describe("home feed: target ancestry", () => {
         ],
       };
       const html = renderDashboard(planted as never, new Date(2026, 10, 22, 12, 0, 0)).html;
-      const rows = [...html.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)]
-        .map((match) => match[1])
-        .filter((row) => row.includes('class="activity-inline activity-body"'));
-      assert.equal(rows.length, 2);
-      const clientRow = rows.find((row) => !row.includes("/engagements/"))!;
-      const engagementRow = rows.find((row) => row.includes(`href="/engagements/${engagement.id}"`))!;
-      assert.equal(clientRow.split(`href="/clients/${client.id}"`).length - 1, 1, "a client target is linked once");
-      assert.ok(!clientRow.includes("/engagements/"), "a client target has no engagement link");
-      assert.equal(engagementRow.split(`href="/engagements/${engagement.id}"`).length - 1, 1, "an engagement target is linked once");
-      assert.ok(engagementRow.includes(`client <a href="/clients/${client.id}">North &amp; Co</a>`));
-      // The kind tile is decoration; the linked title leads the connected body
-      // and the action-with-age line sits under it.
-      assert.match(clientRow, /<span class="event-icon client" aria-hidden="true"><svg class="ico"[^>]*>/);
-      assert.match(clientRow, /<span class="activity-inline activity-body"><span class="target"><a href="\/clients\//);
-      assert.match(clientRow, /<small class="activity-meta"><span class="action">Created<\/span> \u00b7 <time datetime="[^"]+">/);
+      const feed = readFeed(html)!;
+      assert.deepEqual(feed.initial.map((row) => homeText(row, "title")), ["Retainer", "North & Co"], "one row per event, newest first");
+      const [engagementRow, clientRow] = feed.initial;
+      assert.equal(clientRow!.links.filter((one) => one.href === `/clients/${client.id}`).length, 1, "a client target is linked once");
+      assert.ok(!clientRow!.links.some((one) => one.href.includes("/engagements/")), "a client target has no engagement link");
+      assert.ok(!clientRow!.fields.some((one) => one.name === "ancestry"), "a client target has no ancestry line");
+      assert.equal(engagementRow!.links.filter((one) => one.href === `/engagements/${engagement.id}`).length, 1, "an engagement target is linked once");
+      assert.equal(homeText(engagementRow!, "ancestry"), "client North & Co", "an engagement target links its client only");
+      assert.ok(engagementRow!.links.some((one) => one.href === `/clients/${client.id}` && one.text === "North & Co"));
+      // The kind tile names the target's family; the linked title leads the body
+      // and the action-with-age line sits beside it.
+      assert.equal(homeKind(clientRow!), "client");
+      assert.equal(homeIcon(clientRow!), "clients");
+      assert.equal(homeText(clientRow!, "action"), "Created");
+      assert.match(homeField(clientRow!, "meta").datetime, /^2026-11-22T/);
     } finally {
       await store.close();
     }

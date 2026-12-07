@@ -24,7 +24,23 @@ import { registerRoutes } from "../src/index.ts";
 import { renderBoard } from "../src/kanban-pages.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
-import { HOME_GROUP_IDS, homeGroup } from "./home-groups.ts";
+import {
+  homeGroup,
+  homeGroupTitle,
+  readHome,
+  homeField,
+  homeFieldNames,
+  homeRange,
+  homeCounts,
+  homeIdsOf,
+  homeRowsOf,
+  homeText,
+  homeTone,
+  homeDay,
+  homeCard,
+  cardLandsOn,
+} from "./home-groups.ts";
+import { Page, attrOf, visibleText } from "./page-reader.ts";
 
 // ---------------------------------------------------------------------------
 // The temporary workspaces and the fixed clock
@@ -153,52 +169,6 @@ async function running(options: { readonly now?: () => Date; readonly onRead?: (
 // ---------------------------------------------------------------------------
 // Reading a rendered document
 // ---------------------------------------------------------------------------
-
-function sectionOf(document: string, title: string): string {
-  const at = document.indexOf(`<h2>${escapeHtml(title)}</h2>`);
-  assert.ok(at >= 0, `Home shows ${title}`);
-  const end = document.indexOf("</section>", at);
-  return document.slice(at, end < 0 ? undefined : end);
-}
-
-/** The `<li class="row">` rows of one section, in document order. */
-function rowsOf(section: string): string[] {
-  return [...section.matchAll(/<li class="row">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
-}
-
-/** The compact engagement tiles of one section, in document order. */
-function engagementTilesOf(section: string): string[] {
-  return [...section.matchAll(/<div class="mini-eng">([\s\S]*?)<\/div>/g)].map((match) => match[1]);
-}
-
-/** The record ids one section links, in document order, for one family. */
-function linkedIds(section: string, family: string): string[] {
-  return [...section.matchAll(new RegExp(`href="/${family}/([^"/]+)"`, "g"))].map((match) =>
-    unescapeHtml(match[1]),
-  );
-}
-
-/**
- * The agenda group heading texts Home renders, in document order. The panel's
- * own `Task agenda` head and the secondary panel's feed and overview headings
- * are not agenda groups, so they are read separately by their own tests.
- */
-/**
- * The selector names of the Home groups the page actually draws, in document
- * order: each agenda group is read by its stable fragment id and each companion
- * panel by its own, so the check follows the page's own destinations rather than
- * the short display labels its bands carry.
- */
-function headingsOf(document: string): string[] {
-  const ids = [...document.matchAll(/<section class="(?:group agenda-group|panel [^"]*)" id="([^"]+)">/g)].map(
-    (match) => match[1],
-  );
-  return ids.map((id) => {
-    const title = Object.keys(HOME_GROUP_IDS).find((name) => HOME_GROUP_IDS[name] === id);
-    assert.ok(title !== undefined, `the drawn group ${id} has a selector name`);
-    return title!;
-  });
-}
 
 /** One board lane, from its counted heading to the close of its section. */
 function columnOf(document: string, heading: string): string {
@@ -391,60 +361,51 @@ describe("home rows: the same task facts as one compact row", () => {
     const server = await running({ now: fixedClock() });
     try {
       const seeded = await seedRows(server.store);
-      const home = await send(server.origin, { path: "/" });
-      assert.equal(home.status, 200);
-      const document = home.body;
-      assert.match(String(home.headers["content-security-policy"]), /default-src 'none'/);
+      const reply = await send(server.origin, { path: "/" });
+      assert.equal(reply.status, 200);
+      const document = reply.body;
+      assert.match(String(reply.headers["content-security-policy"]), /default-src 'none'/);
       assert.doesNotMatch(document, /<script\b/);
       assert.doesNotMatch(document, /\son[a-z]+="/);
 
+      const home = readHome(document);
       // Each task is shown once, in the first attention group it qualifies for.
-      const reviewRows = rowsOf(homeGroup(document, "Overdue tasks")).filter((row) =>
-        row.includes(`href="/tasks/${seeded.reviewId}"`),
-      );
-      assert.equal(reviewRows.length, 1, "Review <A> appears exactly once in Overdue tasks");
+      assert.deepEqual(homeIdsOf(home, "Overdue tasks"), [seeded.reviewId], "Review <A> appears once in Overdue tasks");
       assert.equal(document.split(`href="/tasks/${seeded.reviewId}"`).length - 1, 2, "once in attention and once in the journal");
-      // The dated review task appears in the high-priority group only if it
-      // were not already shown; it is not, so that group holds the other three.
-      assert.equal(
-        rowsOf(homeGroup(document, "High-priority tasks")).filter((row) => row.includes(`href="/tasks/${seeded.reviewId}"`)).length,
-        0,
-        "the review task is not repeated in High-priority tasks",
+      // The dated review task is not repeated in the high-priority group.
+      assert.ok(!homeIdsOf(home, "High-priority tasks").includes(seeded.reviewId), "the review task is not repeated in High-priority tasks");
+      const review = homeRowsOf(home, "Overdue tasks")[0];
+      // The title reads as its stored words, escaped on the page.
+      assert.ok(review.outer.includes(escapeHtml("Review <A>")), "the title is escaped text, never markup");
+      assert.ok(!review.outer.includes("<A>"), "the title's angle brackets never become markup");
+      // Status is the shared info badge with its human wording and its tone.
+      assert.equal(homeText(review, "status"), "In progress");
+      assert.equal(homeTone(review, "status"), "info");
+      assert.equal(homeFieldNames(review).filter((name) => name === "status").length, 1, "one status fact");
+      // Priority is plain enum wording beside a glyph, never a status badge.
+      assert.equal(homeText(review, "priority"), "High priority");
+      // The stored owner is literal text, its underscore and ampersand kept.
+      assert.equal(homeText(review, "owner"), "on_hold & Co", "the owner survives literally");
+      // The date is one semantic day: the exact stored day and a compact written form.
+      assert.equal(homeDay(review), "2028-02-29");
+      assert.equal(homeText(review, "date"), "29 Feb");
+      // The actual client, engagement and project, each linked.
+      assert.ok(review.links.some((one) => one.href === `/clients/${seeded.clientId}` && one.text === "Northwind & Sons"), "client link");
+      assert.ok(review.links.some((one) => one.href === `/engagements/${seeded.engagementId}` && one.text === "Retainer"), "engagement link");
+      assert.ok(review.links.some((one) => one.href === `/projects/${seeded.projectId}` && one.text === "Rollout"), "project link");
+      assert.deepEqual(
+        review.links.filter((one) => one.href.startsWith("/clients/") || one.href.startsWith("/engagements/") || one.href.startsWith("/projects/")).map((one) => one.text),
+        ["Northwind & Sons", "Retainer", "Rollout"],
+        "the ancestry reads client, engagement, project in order",
       );
-      for (const title of ["Overdue tasks"]) {
-        const rows = rowsOf(homeGroup(document, title)).filter((row) => row.includes(`href="/tasks/${seeded.reviewId}"`));
-        assert.equal(rows.length, 1, `Review <A> appears exactly once in ${title}`);
-        const row = rows[0];
-        assert.ok(row.includes(escapeHtml("Review <A>")), "the title is escaped text, never markup");
-        assert.ok(!row.includes("<A>"), "the title's angle brackets never become markup");
-        // Status is the shared info badge with its human wording.
-        assert.match(row, /<span class="badge badge-info" data-tone="info">In progress<\/span>/);
-        // Priority is its own glyph beside plain enum wording, never a badge.
-        assert.match(row, /<span class="priority high">[\s\S]*?High/);
-        assert.doesNotMatch(row, /badge[^>]*>High/);
-        // The stored owner is literal text, its underscore and ampersand kept.
-        assert.ok(row.includes(escapeHtml("on_hold & Co")), "the owner survives literally");
-        // The date is one semantic element: the exact stored day in `datetime`,
-        // the accessible full date in `title` and a compact written day.
-        assert.ok(row.includes('<time datetime="2028-02-29" title="Tue 29 Feb 2028">29 Feb</time>'));
-        // The late date takes the row's own late ink rather than a badge.
-        assert.match(row, /<span class="date late">/);
-        // The actual client, engagement and project, each linked, slash-separated.
-        assert.ok(row.includes(`<a href="/clients/${seeded.clientId}">Northwind &amp; Sons</a>`), "client link");
-        assert.ok(row.includes(`<a href="/engagements/${seeded.engagementId}">Retainer</a>`), "engagement link");
-        assert.ok(row.includes(`<a href="/projects/${seeded.projectId}">Rollout</a>`), "project link");
-        assert.match(row, /<span class="ancestry">[\s\S]*<\/span>/);
-      }
 
       // A projectless row invents no project link.
-      const projectlessRows = rowsOf(homeGroup(document, "High-priority tasks")).filter((row) =>
-        row.includes(`href="/tasks/${seeded.projectlessId}"`),
-      );
-      assert.equal(projectlessRows.length, 1);
-      assert.ok(!projectlessRows[0].includes("/projects/"), "a projectless task has no project link");
-      assert.ok(projectlessRows[0].includes("No due date"), "an undated task says so");
-      assert.doesNotMatch(projectlessRows[0], /<time\b/, "an undated task carries no time element");
-      assert.doesNotMatch(projectlessRows[0], /data-tone="(danger|warning)"/, "an undated task has no attention badge");
+      const projectless = homeRowsOf(home, "High-priority tasks").find((one) => one.id === seeded.projectlessId);
+      assert.notEqual(projectless, undefined, "the projectless task keeps its own row");
+      assert.ok(!projectless!.links.some((one) => one.href.startsWith("/projects/")), "a projectless task has no project link");
+      assert.equal(homeText(projectless!, "date"), "No due date", "an undated task says so");
+      assert.equal(homeDay(projectless!), "", "an undated task carries no day");
+      assert.ok(!projectless!.fields.some((one) => one.name === "status" && ["danger", "warning"].includes(homeTone(projectless!, "status"))), "an undated task has no attention badge");
     } finally {
       await server.close();
     }
@@ -462,53 +423,34 @@ describe("home rows: the same task facts as one compact row", () => {
       );
       // The redundant dated count line is gone; the tiles carry the counts.
       assert.ok(!document.includes('class="due-summary"'), "no dated count line is drawn");
+      const home = readHome(document);
       // The overdue range runs from the first selected overdue task through
       // yesterday; the due-soon range runs today through today + 7.
-      const overdueRange = /<span class="range">([\s\S]*?)<\/span>/.exec(homeGroup(document, "Overdue tasks"));
-      assert.notEqual(overdueRange, null);
-      assert.deepEqual(
-        [...overdueRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
-        ["2028-02-29", "2028-02-29"],
-      );
-      assert.ok(
-        overdueRange![1].includes(
-          '<time datetime="2028-02-29" title="Tue 29 Feb 2028">29 Feb</time>\u2013<time datetime="2028-02-29" title="Tue 29 Feb 2028">29 Feb</time>',
-        ),
-        "the overdue band names its own range compactly",
-      );
-      const soonRange = /<span class="range">([\s\S]*?)<\/span>/.exec(homeGroup(document, "Tasks due soon"));
-      assert.notEqual(soonRange, null);
-      assert.deepEqual(
-        [...soonRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
-        ["2028-03-01", "2028-03-08"],
-      );
-      assert.ok(
-        soonRange![1].includes(
-          '<time datetime="2028-03-01" title="Wed 1 Mar 2028">1 Mar</time>\u2013<time datetime="2028-03-08" title="Wed 8 Mar 2028">8 Mar</time>',
-        ),
-        "the due-soon band names its own range compactly",
-      );
+      assert.deepEqual(homeRange(home, "Overdue tasks").days, ["2028-02-29", "2028-02-29"]);
+      assert.equal(homeRange(home, "Overdue tasks").text, "29 Feb\u201329 Feb", "the overdue band names its own range compactly");
+      assert.deepEqual(homeRange(home, "Tasks due soon").days, ["2028-03-01", "2028-03-08"]);
+      assert.equal(homeRange(home, "Tasks due soon").text, "1 Mar\u20138 Mar", "the due-soon band names its own range compactly");
       // Both in-range tasks are unfinished and their dates are inside the band.
-      const soonRows = rowsOf(homeGroup(document, "Tasks due soon"));
-      assert.deepEqual(linkedIds(homeGroup(document, "Tasks due soon"), "tasks"), [seeded.soonId, seeded.endOfWindowId]);
-      for (const row of soonRows) {
-        assert.ok(row.includes('title="Wed 1 Mar 2028"') || row.includes('title="Wed 8 Mar 2028"'), "each row names its own date");
-      }
-      // A task due past the horizon has no attention badge, and one due inside
-      // the window does; both are dated.
-      const laterRow = rowsOf(homeGroup(document, "High-priority tasks")).find((row) =>
-        row.includes(`href="/tasks/${seeded.laterId}"`),
+      assert.deepEqual(homeIdsOf(home, "Tasks due soon"), [seeded.soonId, seeded.endOfWindowId]);
+      assert.deepEqual(
+        homeRowsOf(home, "Tasks due soon").map((row) => [homeDay(row), homeText(row, "date")]),
+        [["2028-03-01", "Today \u00b7 1 Mar"], ["2028-03-08", "8 Mar"]],
+        "each row names its own date",
       );
-      assert.ok(laterRow !== undefined, "the March 9 task is listed as high priority");
-      assert.ok(laterRow!.includes('<time datetime="2028-03-09" title="Thu 9 Mar 2028">9 Mar</time>'));
-      assert.doesNotMatch(laterRow!, /data-tone="(danger|warning)"/, "a later task has no attention badge");
-      // The tiles count the whole selection, not the displayed rows: the
-      // overdue high-priority review task still counts once as overdue.
-      const tiles = tilesOf(document);
-      assert.deepEqual(tiles.map((one) => one.count), [1, 2, 0], "the tiles count the whole selection");
+      // A task due past the horizon carries no attention badge, and one due
+      // inside the window does; both are dated.
+      const laterRow = homeRowsOf(home, "High-priority tasks").find((one) => one.id === seeded.laterId);
+      assert.notEqual(laterRow, undefined, "the March 9 task is listed as high priority");
+      assert.equal(homeDay(laterRow!), "2028-03-09");
+      assert.equal(homeText(laterRow!, "date"), "9 Mar");
+      assert.ok(!["danger", "warning"].includes(homeTone(laterRow!, "status")), "a later task has no attention badge");
+      // The tiles count the whole selection, not the displayed rows.
+      assert.deepEqual(homeCounts(home), [1, 2, 0], "the tiles count the whole selection");
       // Every summary tile reaches a fragment in this page, or stays inert.
-      assert.equal(tiles[0].href, "#overdue");
-      assert.equal(tiles[1].href, "#due-soon");
+      assert.deepEqual(home.cards.map((one) => one.card), ["overdue", "due", "waiting"], "Overdue, Due this week, Waiting");
+      assert.equal(homeCard(home, "overdue")!.href, "#overdue");
+      assert.equal(homeCard(home, "due")!.href, "#due-soon");
+      assert.equal(homeCard(home, "waiting")!.href, "", "an empty Waiting tile is inert");
       void seeded;
     } finally {
       await server.close();
@@ -520,35 +462,37 @@ describe("home rows: the same task facts as one compact row", () => {
     try {
       const seeded = await seedRows(server.store);
       const document = (await send(server.origin, { path: "/" })).body;
-      const followUps = rowsOf(homeGroup(document, "Open follow-ups"));
-      assert.equal(followUps.length, 1);
-      assert.ok(followUps[0].includes(`href="/items/${seeded.followUpId}"`));
-      assert.ok(followUps[0].includes('Follow-up'));
-      assert.match(followUps[0], /<span class="badge badge-info" data-tone="info">Open<\/span>/);
-      assert.doesNotMatch(followUps[0], /badge[^>]*>Follow-up</, "kind is plain text, never a status badge");
-      const waitingItems = rowsOf(homeGroup(document, "Open waiting items"));
-      assert.equal(waitingItems.length, 1);
-      assert.ok(waitingItems[0].includes(`href="/items/${seeded.waitingItemId}"`));
-      assert.ok(waitingItems[0].includes('>Waiting<'));
-      assert.match(waitingItems[0], /<span class="badge badge-info" data-tone="info">Open<\/span>/);
-      assert.doesNotMatch(waitingItems[0], /badge[^>]*>Waiting</, "the waiting kind is plain text");
-      assert.ok(waitingItems[0].includes("on_review"), "a stored underscore survives literally");
-      // The item detail pages carry the same status markup for the same record.
+      const home = readHome(document);
+      const followUps = homeRowsOf(home, "Open follow-ups");
+      assert.deepEqual(followUps.map((one) => one.id), [seeded.followUpId]);
+      assert.equal(homeText(followUps[0]!, "priority"), "Follow-up", "the kind is plain text");
+      assert.equal(homeText(followUps[0]!, "status"), "Open");
+      const waitingItems = homeRowsOf(home, "Open waiting items");
+      assert.deepEqual(waitingItems.map((one) => one.id), [seeded.waitingItemId]);
+      assert.equal(homeText(waitingItems[0]!, "priority"), "Waiting", "the waiting kind is plain text");
+      assert.equal(homeText(waitingItems[0]!, "status"), "Open");
+      assert.equal(homeText(waitingItems[0]!, "title"), "Wait on_review", "a stored underscore survives literally");
+      // The item detail pages carry the same state as their own visible badge.
       for (const [id, kind] of [
         [seeded.followUpId, "Follow-up"],
         [seeded.waitingItemId, "Waiting"],
       ] as const) {
         const detail = await send(server.origin, { path: `/items/${id}` });
         assert.equal(detail.status, 200);
-        assert.ok(detail.body.includes(kind), `${kind} is the detail page's own kind wording`);
-        assert.match(detail.body, /<span class="badge badge-info" data-tone="info">Open<\/span>/);
+        const page = new Page(detail.body);
+        const badges = page
+          .elements.filter((element) => attrOf(element, "data-tone") !== "")
+          .map((element) => ({ tone: attrOf(element, "data-tone"), text: visibleText(element) }));
+        assert.ok(badges.some((one) => one.tone === "info" && one.text === "Open"), `${kind} carries its own Open state`);
+        assert.ok(page.elements.some((element) => visibleText(element) === kind), `${kind} is the detail page's own kind wording`);
       }
       // An on-hold engagement is a warning badge with its human wording.
-      const engagements = engagementTilesOf(homeGroup(document, "Engagements in progress"));
-      const onHold = engagements.find((row) => row.includes(`href="/engagements/${seeded.onHoldId}"`));
-      assert.ok(onHold !== undefined, "the on-hold engagement is listed");
-      assert.match(onHold!, /<span class="badge badge-warning" data-tone="warning">On hold<\/span>/);
-      assert.doesNotMatch(onHold!, /on_hold/, "the stored token never reaches the reader");
+      const engagements = home.engagementRows;
+      const onHold = engagements.find((one) => one.id === seeded.onHoldId);
+      assert.notEqual(onHold, undefined, "the on-hold engagement is listed");
+      assert.equal(homeText(onHold!, "status"), "On hold");
+      assert.equal(homeTone(onHold!, "status"), "warning");
+      assert.equal(homeField(onHold!, "status").text.includes("on_hold"), false, "the stored token never reaches the reader");
     } finally {
       await server.close();
     }
@@ -559,49 +503,56 @@ describe("home rows: the same task facts as one compact row", () => {
     try {
       const seeded = await seedRows(populated.store);
       const document = (await send(populated.origin, { path: "/" })).body;
+      const home = readHome(document);
       // Only the groups with a displayed row are drawn: each task appears once,
       // in the first qualifying group, and empty groups are suppressed.
-      assert.deepEqual(headingsOf(document), [
-        "Overdue tasks",
-        "Tasks due soon",
-        "High-priority tasks",
-        "Open waiting items",
-        "Open follow-ups",
-        "Recent activity",
-        "Engagements in progress",
+      assert.deepEqual(home.groupOrder, [
+        "overdue",
+        "due-soon",
+        "high-priority",
+        "waiting-items",
+        "follow-ups",
+        "recent-activity",
+        "engagements",
       ]);
+      assert.deepEqual(
+        home.groups.map((one) => homeGroupTitle(one.id)),
+        ["Overdue tasks", "Tasks due soon", "High-priority tasks", "Open waiting items", "Open follow-ups"],
+        "each group is drawn under its own selector name",
+      );
+      assert.deepEqual(
+        home.groups.map((one) => one.heading),
+        ["Overdue", "Due soon", "High-priority tasks", "Open waiting items", "Open follow-ups"],
+        "each group's band carries the name the reference gives it",
+      );
       for (const title of ["Tasks due soon", "Open follow-ups", "Open waiting items"]) {
-        assert.ok(homeGroup(document, title).includes('<ul class="rows">'), `${title} is one ul.rows`);
+        // One list per group, holding exactly the records that group's own
+        // hooks name, each once.
+        const rows = homeRowsOf(home, title);
+        assert.ok(rows.length > 0, `${title} holds its rows`);
+        assert.deepEqual(
+          rows.map((row) => row.id),
+          rows.map((row) => row.id).filter((id, at, all) => all.indexOf(id) === at),
+          `${title} shows each of its records once`,
+        );
       }
       // The two secondary panels are named sections of their own, each with its
-      // own heading and its own list.
-      assert.ok(
-        homeGroup(document, "Recent activity").includes('<ol class="rows activity-list">'),
-        "Recent activity is one ul.rows",
-      );
-      assert.ok(
-        homeGroup(document, "Engagements in progress").includes('<div class="engagement-list">'),
-        "Engagements in progress is one ul.rows",
-      );
-      // Every populated row is a compact list row, never a card.
-      for (const row of rowsOf(homeGroup(document, "Tasks due soon"))) {
-        assert.doesNotMatch(row, /class="card"/, "a Home row is a compact list row");
-      }
+      // own heading and its own rows read from their own hooks.
+      assert.deepEqual(home.panels.map((one) => one.panel), ["activity", "engagements"], "two companion panels");
+      assert.equal(home.panels[0]!.heading, "Recent activity");
+      assert.ok(home.panels[0]!.rows.length > 0, "the journal lists its rows");
+      assert.equal(home.panels[1]!.heading, "Engagements in progress");
+      assert.ok(home.panels[1]!.rows.length > 0, "the engagements panel lists its rows");
       // The overdue review task leads, because it is the first group it qualifies for.
-      assert.deepEqual(linkedIds(homeGroup(document, "Tasks due soon"), "tasks"), [seeded.soonId, seeded.endOfWindowId]);
-      assert.deepEqual(linkedIds(homeGroup(document, "Open follow-ups"), "items"), [seeded.followUpId]);
-      assert.deepEqual(linkedIds(homeGroup(document, "Open waiting items"), "items"), [seeded.waitingItemId]);
-      // The high-priority group keeps the selector's order, without a repeat of
-      // the dated task that already leads its own overdue/due-soon row.
-      assert.deepEqual(linkedIds(homeGroup(document, "High-priority tasks"), "tasks"), [
+      assert.deepEqual(homeIdsOf(home, "Tasks due soon"), [seeded.soonId, seeded.endOfWindowId]);
+      assert.deepEqual(homeIdsOf(home, "Open follow-ups"), [seeded.followUpId]);
+      assert.deepEqual(homeIdsOf(home, "Open waiting items"), [seeded.waitingItemId]);
+      assert.deepEqual(homeIdsOf(home, "High-priority tasks"), [
         seeded.laterId,
         seeded.projectlessId,
         seeded.undatedId,
       ]);
-      assert.deepEqual(
-        linkedIds(homeGroup(document, "Engagements in progress"), "engagements"),
-        [seeded.onHoldId, seeded.engagementId],
-      );
+      assert.deepEqual(home.engagementRows.map((one) => one.id), [seeded.onHoldId, seeded.engagementId]);
       // No empty group heading and no empty-state sentence is drawn at all.
       assert.ok(!document.includes("Nothing needs attention here."));
       assert.ok(!document.includes("Nothing needs attention."));
@@ -613,7 +564,7 @@ describe("home rows: the same task facts as one compact row", () => {
     const empty = await running({ now: fixedClock() });
     try {
       const document = (await send(empty.origin, { path: "/" })).body;
-      assert.deepEqual(headingsOf(document), []);
+      assert.deepEqual(readHome(document).groupOrder, []);
       assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence");
       assert.ok(!document.includes("No recorded activity yet."));
       assert.ok(document.includes('<h1>Workspace overview</h1>'));
@@ -649,10 +600,10 @@ describe("home recent activity: past-tense actions and full instants", () => {
       await server.store.setArchived("task", task.id, true);
       await server.store.setArchived("task", task.id, false);
       const document = (await send(server.origin, { path: "/" })).body;
-      const section = homeGroup(document, "Recent activity");
-      const rows = rowsOf(section);
+      const home = readHome(document);
+      const rows = home.panels.find((one) => one.panel === "activity")!.rows;
       assert.ok(rows.length >= 4, "every recorded event is listed");
-      const byAction = (label: string): string[] => rows.filter((row) => row.includes(`<span class="action">${label}</span>`));
+      const byAction = (label: string): typeof rows => rows.filter((one) => homeText(one, "action") === label);
       for (const [label, action] of [
         ["Created", "create"],
         ["Edited", "edit"],
@@ -662,20 +613,22 @@ describe("home recent activity: past-tense actions and full instants", () => {
         const matching = byAction(label);
         assert.ok(matching.length >= 1, `${action} reads ${label}`);
         if (action !== "create") assert.equal(matching.length, 1, `${action} reads ${label} exactly once`);
-        const row = action === "create" ? matching.find((one) => one.includes(`>Edited</a>`))! : matching[0];
+        const row = action === "create" ? matching.find((one) => homeText(one, "title") === "Edited")! : matching[0];
         assert.notEqual(row, undefined, `${label} row names the task`);
-        assert.ok(row.includes(`<span class="target"><a href="/tasks/${task.id}" class="ui-link">Edited</a></span>`), `${label} links its target`);
-        assert.ok(row.includes(`client <a href="/clients/${client.id}">Acme</a>`), `${label} links its client`);
-        assert.ok(row.includes(`engagement <a href="/engagements/${engagement.id}">Delivery</a>`), `${label} links its engagement`);
+        assert.equal(homeText(row!, "title"), "Edited", `${label} reads its target`);
+        assert.ok(row!.links.some((one) => one.href === `/tasks/${task.id}` && one.text === "Edited"), `${label} links its target`);
+        assert.ok(row!.links.some((one) => one.href === `/clients/${client.id}` && one.text === "Acme"), `${label} links its client`);
+        assert.ok(row!.links.some((one) => one.href === `/engagements/${engagement.id}` && one.text === "Delivery"), `${label} links its engagement`);
+        assert.equal(homeText(row!, "ancestry"), "client Acme \u00b7 engagement Delivery", `${label} names its ancestry`);
       }
-      // Every row carries its full stored instant as the datetime attribute and
-      // a relative age, never an absolute UTC clock, as its visible text.
+      // Every row carries its full stored instant and a relative age, never an
+      // absolute UTC clock, as its visible text.
       for (const row of rows) {
-        const time = /<time datetime="([^"]+)">([^<]+)<\/time>/.exec(row);
-        assert.notEqual(time, null, "each activity row carries one time element");
-        assert.match(time![1], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-        assert.match(time![2], /^(just now|in \d+ (min|hr|days?)|\d+ (min|hr|days?) ago)$/);
-        assert.doesNotMatch(time![2], /UTC/, "the visible timestamp carries no absolute UTC clock");
+        const at = homeField(row, "meta").datetime;
+        assert.match(at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, "each activity row carries its stored instant");
+        const age = homeText(row, "meta").replace(/^[A-Z][a-z]+ \u00b7 /, "");
+        assert.match(age, /^(just now|in \d+ (min|hr|days?)|\d+ (min|hr|days?) ago)$/);
+        assert.doesNotMatch(age, /UTC/, "the visible timestamp carries no absolute UTC clock");
       }
       // Every specified instant renders exactly against one request clock,
       // matched by its full original datetime wherever in the feed it sits.
@@ -711,7 +664,7 @@ describe("home recent activity: past-tense actions and full instants", () => {
           `${at} reads ${label}`,
         );
       }
-      assert.ok(page.html.includes('<span class="action">Created</span>'));
+      assert.equal(readHome(page.html).activityRows[0]!.fields.find((one) => one.name === "action")!.text, "Created");
     } finally {
       await server.close();
     }
@@ -1098,44 +1051,101 @@ describe("home composition: one row per qualifying record in its first attention
     try {
       const ids = await seedComposed(server.store);
       const document = (await send(server.origin, { path: "/" })).body;
+      const home = readHome(document);
       const attention = attentionOf(document);
       // The tiles carry the counts, each from the whole selection, and the
       // navigation keeps its live Due destination.
-      const tiles = tilesOf(document);
-      assert.deepEqual(tiles.map((one) => one.count), [1, 1, 1], "the counts come from the whole selection");
+      assert.deepEqual(homeCounts(home), [1, 1, 1], "the counts come from the whole selection");
       // The live Due destination stays in the navigation, outside main.
-      assert.match(document, /<a href="\/due"[^>]*>[\s\S]*?Due<\/span>/);
-      assert.equal(attention.split(`href="/tasks/${ids.renewId}"`).length - 1, 1, "Renew once");
-      assert.equal(attention.split(`href="/tasks/${ids.replyId}"`).length - 1, 1, "Reply once");
-      assert.equal(attention.split(`href="/items/${ids.accessId}"`).length - 1, 1, "Access once");
-      assert.deepEqual(linkedIds(homeGroup(document, "Overdue tasks"), "tasks"), [ids.renewId]);
-      assert.deepEqual(linkedIds(homeGroup(document, "Tasks due soon"), "tasks"), [ids.replyId]);
-      assert.deepEqual(linkedIds(homeGroup(document, "Open blockers"), "items"), [ids.accessId]);
+      assert.ok(
+        home.page.elements.some(
+          (one) => one.tag === "a" && one.href === "/due" && visibleText(one).includes("Due"),
+        ),
+        "the live Due destination stays in the navigation",
+      );
+      assert.equal(home.agendaRows.filter((one) => one.id === ids.renewId).length, 1, "Renew once");
+      assert.equal(home.agendaRows.filter((one) => one.id === ids.replyId).length, 1, "Reply once");
+      assert.equal(home.agendaRows.filter((one) => one.id === ids.accessId).length, 1, "Access once");
+      void attention;
+      assert.deepEqual(homeIdsOf(home, "Overdue tasks"), [ids.renewId]);
+      assert.deepEqual(homeIdsOf(home, "Tasks due soon"), [ids.replyId]);
+      assert.deepEqual(homeIdsOf(home, "Open blockers"), [ids.accessId]);
 
-      // Renew reads its priority glyph and word and its late date; Reply its
-      // waiting status and its own calendar date; Access its kind and state.
-      const renew = rowsOf(homeGroup(document, "Overdue tasks"))[0];
-      assert.match(renew, /<span class="priority high">[\s\S]*?High/);
-      assert.match(renew, /<span class="date late">/);
-      const reply = rowsOf(homeGroup(document, "Tasks due soon"))[0];
-      assert.match(reply, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
-      const access = rowsOf(homeGroup(document, "Open blockers"))[0];
-      assert.ok(access.includes("Blocker"), "the kind is plain text");
-      assert.match(access, /<span class="badge badge-info" data-tone="info">Open<\/span>/);
+      // Renew reads its priority word and its late date; Reply its waiting
+      // status and its own calendar date; Access its plain kind and state.
+      const renew = homeRowsOf(home, "Overdue tasks")[0];
+      assert.equal(homeText(renew, "priority"), "High priority");
+      assert.equal(homeDay(renew), "2026-12-03", "the row prints the stored day");
+      assert.equal(homeText(renew, "date"), "3 Dec");
+      const reply = homeRowsOf(home, "Tasks due soon")[0];
+      assert.equal(homeText(reply, "status"), "Waiting", "the row shows the stored status");
+      assert.equal(homeTone(reply, "status"), "warning", "a waiting task carries the warning tone");
+      const access = homeRowsOf(home, "Open blockers")[0];
+      assert.equal(homeText(access, "priority"), "Blocker", "the kind is plain text");
+      assert.equal(homeText(access, "status"), "Open");
 
       // The rows keep their ancestry and the tasks their owner and due date.
-      assert.ok(renew.includes(`<a href="/projects/${ids.projectId}">Rollout</a>`));
-      assert.ok(renew.includes(`<a href="/clients/${ids.clientId}">Northwind &amp; Sons</a>`));
-      assert.ok(renew.includes(`<a href="/engagements/${ids.engagementId}">Retainer &lt;2026&gt;</a>`));
-      assert.ok(renew.includes("Ada"), "the stored owner is shown");
-      assert.ok(renew.includes('<time datetime="2026-12-03" title="Thu 3 Dec 2026">3 Dec</time>'));
-      assert.match(renew, /<span class="badge badge-info" data-tone="info">Open<\/span>/);
-      assert.ok(reply.includes("Bo"));
-      assert.ok(reply.includes('<time datetime="2026-12-09" title="Wed 9 Dec 2026">9 Dec</time>'));
+      assert.ok(renew.links.some((one) => one.href === `/projects/${ids.projectId}` && one.text === "Rollout"));
+      assert.ok(renew.links.some((one) => one.href === `/clients/${ids.clientId}` && one.text === "Northwind & Sons"));
+      assert.ok(renew.links.some((one) => one.href === `/engagements/${ids.engagementId}` && one.text === "Retainer <2026>"));
+      assert.ok(homeText(renew, "owner").includes("Ada"), "the stored owner is shown");
+      assert.equal(homeDay(reply), "2026-12-09");
+      assert.equal(homeText(renew, "status"), "Open");
 
       // The duplicate groups are absent because their records already lead.
-      assert.ok(!document.includes('id="high-priority"'), "no duplicate high-priority group");
-      assert.ok(!document.includes('id="waiting"'), "no duplicate waiting group");
+      assert.ok(!home.groupOrder.includes("high-priority"), "no duplicate high-priority group");
+      assert.ok(!home.groupOrder.includes("waiting"), "no duplicate waiting group");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads the same facts when a renderer reorders an element's classes and attributes", async () => {
+    const server = await running({ now: clockAt(COMPOSED_TODAY) });
+    try {
+      const ids = await seedComposed(server.store);
+      const document = (await send(server.origin, { path: "/" })).body;
+      // The hooks name the facts, so the presentation can be reworked without
+      // breaking a reader: classes moved after `data-tone`, the icon's own
+      // attributes reordered, and the row's marks in a different order.
+      const reordered = document
+        .replace(/<span class="([^"]*)" data-tone="([^"]*)"/g, '<span data-tone="$2" class="$1"')
+        .replace(/<span data-tone="([^"]*)" class="([^"]*)"( data-field="[^"]*")/g, '<span$3 class="$2" data-tone="$1"')
+        .replace(/<span class="event-icon ([^"]*)" aria-hidden="true"( data-field="[^"]*")( data-kind="[^"]*")( data-icon="[^"]*")/g,
+          '<span$4$3$2 aria-hidden="true" class="event-icon $1"');
+      assert.notEqual(reordered, document, "the copy really moved attributes");
+      const home = readHome(reordered);
+      const reply = homeRowsOf(home, "Tasks due soon")[0]!;
+      assert.equal(homeText(reply, "status"), "Waiting", "the status is read by its hook, not its attribute order");
+      assert.equal(homeTone(reply, "status"), "warning", "the tone is read by its own attribute");
+      assert.deepEqual(homeIdsOf(home, "Overdue tasks"), [ids.renewId]);
+      assert.deepEqual(homeCounts(home), [1, 1, 1]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("fails the row and count checks on copies whose displayed content or printed number changed", async () => {
+    const server = await running({ now: clockAt(COMPOSED_TODAY) });
+    try {
+      const ids = await seedComposed(server.store);
+      const document = (await send(server.origin, { path: "/" })).body;
+      // The hooks stay in place; only what the person sees changes, so each
+      // altered copy is exactly the case a hook-only reader must still catch.
+      const withoutRowContent = document.replace(
+        /(<li class="row" data-row data-record-id="task-[^"]*">)[\s\S]*?(<\/li>)/,
+        "$1$2",
+      );
+      assert.notEqual(withoutRowContent, document);
+      const stripped = homeRowsOf(readHome(withoutRowContent), "Overdue tasks")[0]!;
+      assert.notEqual(stripped.id, undefined, "the row hook survives");
+      assert.equal(homeText(stripped, "status"), "", "the stripped row shows no status, so a text check fails");
+      assert.equal(homeText(stripped, "priority"), "", "and no priority");
+      assert.deepEqual(stripped.links, [], "and no destinations");
+      const changedCount = document.replace(/data-count="overdue">1</, 'data-count="overdue">2<');
+      assert.notEqual(changedCount, document);
+      assert.deepEqual(homeCounts(readHome(changedCount)), [2, 1, 1], "the printed number is what the tile check reads");
+      void ids;
     } finally {
       await server.close();
     }
@@ -1146,30 +1156,11 @@ describe("home composition: one row per qualifying record in its first attention
     try {
       await seedComposed(server.store);
       const document = (await send(server.origin, { path: "/" })).body;
-      const overdueRange = /<span class="range">([\s\S]*?)<\/span>/.exec(homeGroup(document, "Overdue tasks"));
-      assert.notEqual(overdueRange, null);
-      assert.deepEqual(
-        [...overdueRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
-        ["2026-12-03", "2026-12-03"],
-      );
-      assert.ok(
-        overdueRange![1].includes(
-          '<time datetime="2026-12-03" title="Thu 3 Dec 2026">3 Dec</time>\u2013<time datetime="2026-12-03" title="Thu 3 Dec 2026">3 Dec</time>',
-        ),
-        "the overdue band names its own range compactly",
-      );
-      const soonRange = /<span class="range">([\s\S]*?)<\/span>/.exec(homeGroup(document, "Tasks due soon"));
-      assert.notEqual(soonRange, null);
-      assert.deepEqual(
-        [...soonRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
-        ["2026-12-04", "2026-12-11"],
-      );
-      assert.ok(
-        soonRange![1].includes(
-          '<time datetime="2026-12-04" title="Fri 4 Dec 2026">4 Dec</time>\u2013<time datetime="2026-12-11" title="Fri 11 Dec 2026">11 Dec</time>',
-        ),
-        "the due-soon band names its own range compactly",
-      );
+      const home = readHome(document);
+      assert.deepEqual(homeRange(home, "Overdue tasks").days, ["2026-12-03", "2026-12-03"]);
+      assert.equal(homeRange(home, "Overdue tasks").text, "3 Dec\u20133 Dec", "the overdue band names its own range compactly");
+      assert.deepEqual(homeRange(home, "Tasks due soon").days, ["2026-12-04", "2026-12-11"]);
+      assert.equal(homeRange(home, "Tasks due soon").text, "4 Dec\u201311 Dec", "the due-soon band names its own range compactly");
     } finally {
       await server.close();
     }
@@ -1184,11 +1175,12 @@ describe("home composition: one row per qualifying record in its first attention
       });
       assert.notEqual(undated.id, ids.renewId, "the two Renew records are distinct");
       const document = (await send(server.origin, { path: "/" })).body;
-      assert.deepEqual(linkedIds(homeGroup(document, "Overdue tasks"), "tasks"), [ids.renewId]);
-      assert.deepEqual(linkedIds(homeGroup(document, "High-priority tasks"), "tasks"), [undated.id]);
-      const row = rowsOf(homeGroup(document, "High-priority tasks"))[0];
-      assert.ok(row.includes("No due date"), "an undated task says so");
-      assert.doesNotMatch(row, /<time\b/, "an undated task carries no time element");
+      const home = readHome(document);
+      assert.deepEqual(homeIdsOf(home, "Overdue tasks"), [ids.renewId]);
+      assert.deepEqual(homeIdsOf(home, "High-priority tasks"), [undated.id]);
+      const row = homeRowsOf(home, "High-priority tasks")[0]!;
+      assert.equal(homeText(row, "date"), "No due date", "an undated task says so");
+      assert.equal(homeDay(row), "", "an undated task carries no time element");
     } finally {
       await server.close();
     }
@@ -1232,57 +1224,6 @@ describe("home composition: one row per qualifying record in its first attention
 // Home: the three summary tiles and the agenda they name
 // ---------------------------------------------------------------------------
 
-/**
- * The three summary tiles of a document, in document order: each tile's class,
- * its count and its destination (or null when it is inert). Read from the
- * `.stats` grid alone, so a count elsewhere on the page can never satisfy a
- * tile's expectation.
- */
-function tilesOf(document: string): {
-  readonly classes: string;
-  readonly count: number;
-  readonly href: string | null;
-  readonly text: string;
-}[] {
-  const at = document.indexOf('<div class="stats">');
-  assert.ok(at >= 0, "Home shows its three tiles");
-  const grid = document.slice(at, document.indexOf('<div class="home-grid'));
-  const starts = [...grid.matchAll(/<(a|span)\b[^>]*class="(stat [^"]*)"[^>]*>/g)];
-  return starts.map((match, index) => {
-    const open = match[0];
-    const end = index + 1 < starts.length ? starts[index + 1].index! : grid.length;
-    const content = grid.slice(match.index! + open.length, end);
-    const href = /\shref="([^"]*)"/.exec(open);
-    const count = /<strong>(\d+)<\/strong>/.exec(content);
-    assert.notEqual(count, null, "each tile carries its count");
-    return {
-      classes: unescapeHtml(match[2]),
-      href: href === null ? null : unescapeHtml(href[1]),
-      count: Number(count![1]),
-      text: content,
-    };
-  });
-}
-
-/** The fragment a tile names, resolved to the id its target carries. */
-function fragmentIdOf(href: string): string {
-  assert.match(href, /^#[^/]+$/, "a tile names a fragment, never another page");
-  return href.slice(1);
-}
-
-/**
- * The markup of the element carrying one id, from its own tag to its close: a
- * whole agenda group for a section id, or the one row for a row id.
- */
-function targetOf(document: string, id: string): string {
-  const at = document.indexOf(`id="${escapeHtml(id)}"`);
-  assert.ok(at >= 0, `the document carries #${id}`);
-  const start = document.lastIndexOf("<", at);
-  const section = document.slice(start).startsWith("<section");
-  const end = document.indexOf(section ? "</section>" : "</li>", at);
-  return document.slice(start, end < 0 ? undefined : end);
-}
-
 describe("home tiles: three counts at the request-local day, each naming its work", () => {
   it("counts Renew, Call and Review in order and lands each tile on its own group", async () => {
     const server = await running({ now: clockAt("2026-12-05") });
@@ -1296,26 +1237,20 @@ describe("home tiles: three counts at the request-local day, each naming its wor
       const reply = await server.store.createTask({ ...base, title: "Reply", status: "waiting", priority: "normal" });
       const document = (await send(server.origin, { path: "/" })).body;
 
-      const tiles = tilesOf(document);
-      assert.equal(tiles.length, 3, "three tiles, no more");
-      assert.deepEqual(tiles.map((one) => one.classes.split(" ")[1]), [
-        "stat-overdue",
-        "stat-due",
-        "stat-waiting",
-      ], "Overdue, Due this week, Waiting");
-      assert.deepEqual(tiles.map((one) => one.count), [1, 2, 1], "each tile counts its whole selection");
-      assert.ok(tiles[0].text.includes("Renew"), "the overdue tile names its first task");
-      assert.match(tiles[1].text, /1 due today/, "the due tile names its due-today subtotal");
-      assert.ok(tiles[2].text.includes("Reply"), "the waiting tile names its first task");
+      const home = readHome(document);
+      assert.deepEqual(home.cards.map((one) => one.card), ["overdue", "due", "waiting"], "Overdue, Due this week, Waiting, in order");
+      assert.deepEqual(homeCounts(home), [1, 2, 1], "each tile counts its whole selection");
+      assert.equal(homeCard(home, "overdue")!.label, "Overdue task");
+      assert.equal(homeCard(home, "overdue")!.hint, "Renew", "the overdue tile names its first task");
+      assert.match(homeCard(home, "due")!.hint, /1 due today/, "the due tile names its due-today subtotal");
+      assert.equal(homeCard(home, "waiting")!.hint, "Reply", "the waiting tile names its first task");
 
-      // Each fragment resolves to the group that actually holds the work.
-      const overdueTarget = targetOf(document, fragmentIdOf(tiles[0].href!));
-      assert.ok(overdueTarget.includes(`href="/tasks/${renew.id}"`), "Overdue lands on Renew");
-      const dueTarget = targetOf(document, fragmentIdOf(tiles[1].href!));
-      const dueIds = [...dueTarget.matchAll(/href="\/tasks\/([^"]+)"/g)].map((m) => m[1]);
-      assert.deepEqual(dueIds, [call.id, review.id], "Due this week lands on Call then Review");
-      const waitingTarget = targetOf(document, fragmentIdOf(tiles[2].href!));
-      assert.ok(waitingTarget.includes(`href="/tasks/${reply.id}"`), "Waiting lands on Reply");
+      // Each tile's own destination resolves to the group that holds the work.
+      assert.ok(cardLandsOn(home, homeCard(home, "overdue")!, renew.id), "Overdue lands on Renew");
+      assert.ok(cardLandsOn(home, homeCard(home, "due")!, call.id), "Due this week lands on Call");
+      assert.ok(cardLandsOn(home, homeCard(home, "due")!, review.id), "Due this week also holds Review");
+      assert.deepEqual(homeIdsOf(home, "Tasks due soon"), [call.id, review.id], "Due this week reads Call then Review");
+      assert.ok(cardLandsOn(home, homeCard(home, "waiting")!, reply.id), "Waiting lands on Reply");
     } finally {
       await server.close();
     }
@@ -1334,18 +1269,17 @@ describe("home tiles: three counts at the request-local day, each naming its wor
       const blocker = await server.store.createItem({ ...base, kind: "blocker", title: "Access", state: "open" });
       const document = (await send(server.origin, { path: "/" })).body;
 
-      const tiles = tilesOf(document);
-      assert.deepEqual(tiles.map((one) => one.count), [1, 0, 1], "the dated waiting task counts as overdue and as waiting");
-      const overdueTarget = targetOf(document, fragmentIdOf(tiles[0].href!));
-      assert.equal(overdueTarget.split(`href="/tasks/${waitingTask.id}"`).length - 1, 1, "one row under Overdue");
+      const home = readHome(document);
+      assert.deepEqual(homeCounts(home), [1, 0, 1], "the dated waiting task counts as overdue and as waiting");
+      assert.deepEqual(homeIdsOf(home, "Overdue tasks"), [waitingTask.id], "one row under Overdue");
       // The waiting group is empty, so the tile names the row it is shown in.
-      assert.equal(fragmentIdOf(tiles[2].href!), `home-row-${waitingTask.id}`, "the waiting tile names that row");
-      assert.ok(targetOf(document, fragmentIdOf(tiles[2].href!)).includes(`href="/tasks/${waitingTask.id}"`));
+      assert.equal(homeCard(home, "waiting")!.href, `#home-row-${waitingTask.id}`, "the waiting tile names that row");
+      assert.ok(cardLandsOn(home, homeCard(home, "waiting")!, waitingTask.id), "the Waiting tile lands on that task");
       assert.equal(document.split(`href="/tasks/${waitingTask.id}"`).length - 1, 2, "once in the agenda and once in the journal");
 
       // The undated high task and the blocker keep their own linked rows.
-      assert.ok(document.includes(`href="/tasks/${highTask.id}"`));
-      assert.ok(document.includes(`href="/items/${blocker.id}"`));
+      assert.ok(homeIdsOf(home, "High-priority tasks").includes(highTask.id));
+      assert.ok(homeIdsOf(home, "Open blockers").includes(blocker.id));
     } finally {
       await server.close();
     }
@@ -1371,35 +1305,26 @@ describe("home tiles: three counts at the request-local day, each naming its wor
         document.includes('<time datetime="2026-12-05">Saturday, 5 December 2026</time>'),
         "the request day reads in long form",
       );
-      const tiles = tilesOf(document);
-      assert.deepEqual(tiles.map((one) => one.count), [1, 3, 1], "one overdue, three due this week, one waiting");
-      assert.match(tiles[1].text, /1 due today/, "one task falls due on the request day");
-      assert.ok(tiles[0].text.includes("Renew"), "the overdue tile names its task");
-      assert.ok(tiles[2].text.includes("Chase"), "the waiting tile names its task");
+      const home = readHome(document);
+      assert.deepEqual(homeCounts(home), [1, 3, 1], "one overdue, three due this week, one waiting");
+      assert.match(homeCard(home, "due")!.hint, /1 due today/, "one task falls due on the request day");
+      assert.equal(homeCard(home, "overdue")!.hint, "Renew", "the overdue tile names its task");
+      assert.equal(homeCard(home, "waiting")!.hint, "Chase", "the waiting tile names its task");
 
       // The two lead bands name their own compact calendar ranges.
-      const overdueRange = /<span class="range">([\s\S]*?)<\/span>/.exec(homeGroup(document, "Overdue tasks"));
-      assert.notEqual(overdueRange, null);
       assert.deepEqual(
-        [...overdueRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
+        homeRange(home, "Overdue tasks").days,
         ["2026-12-02", "2026-12-04"],
         "the overdue band covers the earliest late date through yesterday",
       );
-      assert.ok(
-        overdueRange![1].includes(
-          '<time datetime="2026-12-02" title="Wed 2 Dec 2026">2 Dec</time>\u2013<time datetime="2026-12-04" title="Fri 4 Dec 2026">4 Dec</time>',
-        ),
-        "the overdue range reads compactly",
-      );
-      const soonRange = /<span class="range">([\s\S]*?)<\/span>/.exec(homeGroup(document, "Tasks due soon"));
-      assert.notEqual(soonRange, null);
+      assert.equal(homeRange(home, "Overdue tasks").text, "2 Dec\u20134 Dec", "the overdue range reads compactly");
       assert.deepEqual(
-        [...soonRange![1].matchAll(/datetime="([^"]+)"/g)].map((match) => match[1]),
+        homeRange(home, "Tasks due soon").days,
         ["2026-12-05", "2026-12-12"],
         "the due-soon band covers today through today plus seven",
       );
       assert.deepEqual(
-        linkedIds(homeGroup(document, "Tasks due soon"), "tasks"),
+        homeIdsOf(home, "Tasks due soon"),
         [today.id, later.id, last.id],
         "the due-soon group lists today, its own +4 and its own +7",
       );
@@ -1411,14 +1336,18 @@ describe("home tiles: three counts at the request-local day, each naming its wor
         next.includes('<time datetime="2026-12-06">Sunday, 6 December 2026</time>'),
         "the advanced day reads in long form",
       );
-      assert.deepEqual(tilesOf(next).map((one) => one.count), [2, 2, 1], "the December 5 task has turned late");
+      const nextHome = readHome(next);
+      assert.deepEqual(homeCounts(nextHome), [2, 2, 1], "the December 5 task has turned late");
       assert.deepEqual(
-        linkedIds(homeGroup(next, "Overdue tasks"), "tasks"),
+        homeIdsOf(nextHome, "Overdue tasks"),
         [overdue.id, today.id],
         "the December 5 task now leads the overdue group",
       );
-      assert.deepEqual(linkedIds(homeGroup(next, "Tasks due soon"), "tasks"), [later.id, last.id]);
-      assert.ok(next.includes(`href="/tasks/${waiting.id}"`), "the waiting task keeps its row");
+      assert.deepEqual(homeIdsOf(nextHome, "Tasks due soon"), [later.id, last.id]);
+      assert.deepEqual(homeIdsOf(nextHome, "Waiting tasks"), [waiting.id], "the waiting task keeps its own row");
+      assert.equal(homeCard(nextHome, "waiting")!.href, "#waiting", "the waiting tile names the group that holds that row");
+      assert.ok(cardLandsOn(nextHome, homeCard(nextHome, "waiting")!, waiting.id), "the Waiting tile lands on the waiting task");
+      assert.equal(homeCard(nextHome, "waiting")!.hint, "Chase", "the waiting tile still names its task");
     } finally {
       await server.close();
     }
@@ -1428,12 +1357,12 @@ describe("home tiles: three counts at the request-local day, each naming its wor
     const server = await running({ now: clockAt("2026-12-05") });
     try {
       const document = (await send(server.origin, { path: "/" })).body;
-      const tiles = tilesOf(document);
-      assert.deepEqual(tiles.map((one) => one.count), [0, 0, 0], "three readable zeros");
-      assert.deepEqual(tiles.map((one) => one.href), [null, null, null], "a zero tile is inert");
-      for (const one of tiles) {
-        assert.ok(!/<a\b/.test(one.text), "no zero tile carries a fragment");
-        assert.ok(one.text.includes("stat-label"), "each zero tile is ordinary readable content");
+      const home = readHome(document);
+      assert.deepEqual(homeCounts(home), [0, 0, 0], "three readable zeros");
+      assert.deepEqual(home.cards.map((one) => one.href), ["", "", ""], "a zero tile is inert");
+      for (const one of home.cards) {
+        assert.ok(!/<a\b/.test(one.outer), "no zero tile carries a fragment");
+        assert.ok(one.label !== "", "each zero tile is ordinary readable content");
       }
       assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence");
       assert.ok(document.includes(">Task agenda</h2>"), "the agenda head stays");

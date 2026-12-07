@@ -51,7 +51,17 @@ import { readableDate } from "../src/ui-values.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { acquireWorkspaceLock } from "../src/workspace-lock.ts";
 import type { ActivityEvent } from "../src/activity.ts";
-import { HOME_GROUP_IDS, homeGroup, homeGroupId } from "./home-groups.ts";
+import {
+  HOME_GROUP_IDS,
+  homeGroup,
+  homeGroupId,
+  homeField,
+  readHome,
+  homeText,
+  homeTone,
+  homeIdsOf,
+  homeRowsOf,
+} from "./home-groups.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -795,9 +805,17 @@ describe("F2 daily operations integration", () => {
         "Open blockers", "Open questions", "Open commitments", "Open waiting items",
         "Open follow-ups", "Recent activity", "Engagements in progress",
       ];
-      const drawn = [...home.body.matchAll(/<section class="(?:group agenda-group|panel [^"]*)" id="([^"]+)">/g)].map(
-        (match) => match[1],
-      );
+      // The order is read from the page's own hooks, not from its markup: the
+      // agenda's group ids in document order, then the secondary panels by the
+      // section title each heading names.
+      const overview = readHome(home.body);
+      const drawn = [
+        ...overview.groups.map((group) => group.id),
+        ...overview.panels
+          .map((panel) => Object.keys(HOME_GROUP_IDS).find((name) => name === panel.heading))
+          .filter((name): name is string => name !== undefined)
+          .map((name) => HOME_GROUP_IDS[name]),
+      ];
       assert.ok(drawn.length > 0, "the populated groups are drawn");
       let index = 0;
       for (const id of drawn) {
@@ -812,7 +830,7 @@ describe("F2 daily operations integration", () => {
       }
       assert.ok(!home.body.includes("Nothing needs attention here."));
       assert.ok(!home.body.includes("Browse clients"));
-      assert.match(home.body, /<li class="row">/, "each drawn group holds its rows");
+      assert.match(home.body, /<li class="row"/, "each drawn group holds its rows");
       // Overdue: the high task due yesterday is there, the done and undated
       // tasks are not, and the range runs from the earliest due date through
       // yesterday.
@@ -860,11 +878,16 @@ describe("F2 daily operations integration", () => {
       );
       assert.equal(displayedTasks.length, new Set(displayedTasks).size, "no task is shown twice");
       assert.ok(!displayedTasks.includes(ids.done), "a done task is never due");
-      // The high task leads the overdue group with its priority glyph and word.
-      assert.match(overdue, /<span class="priority high">[\s\S]*?High/, "the priority is its glyph and word");
-      assert.doesNotMatch(overdue, /badge[^>]*>High</, "priority is never a status badge");
+      // The high task leads the overdue group with its priority glyph and word,
+      // and its priority is plain text rather than a status badge.
+      const overdueRow = homeRowsOf(overview, "Overdue tasks")[0]!;
+      assert.equal(overdueRow.id, ids.high, "the high task leads the overdue group");
+      assert.equal(homeText(overdueRow, "priority"), "High priority", "the priority is its glyph and word");
+      assert.equal(homeText(overdueRow, "status"), "Open", "the status is its own fact, never the priority");
       // The waiting task keeps its waiting badge in its own display row.
-      assert.match(attentionArea, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
+      const waitingRow = homeRowsOf(overview, "Tasks due soon").find((one) => homeTone(one, "status") === "warning");
+      assert.notEqual(waitingRow, undefined, "the dated waiting task keeps a warning tone in its own row");
+      assert.equal(homeText(waitingRow!, "status"), "Waiting");
 
       // Unfinished engagements: active and planned, ordered by client name,
       // engagement name then id: Contoso before Northwind.
@@ -873,14 +896,20 @@ describe("F2 daily operations integration", () => {
       assert.ok(engagementsSection.includes(`href="/clients/${ids.betaClient}"`));
       // Recent activity lists current records, newest first: the last creates.
       const activity = homeGroup(home.body, "Recent activity");
-      assert.ok(activity.includes('<span class="action">Created</span>'));
+      const feedRows = overview.activityRows;
+      assert.ok(feedRows.length > 0, "the journal lists its rows");
+      assert.ok(feedRows.every((one) => homeText(one, "action") === "Created"), "each event reads its past-tense action");
       // The newest row is the last create, stamped by the journal clock, and
       // reads its relative age against the same request clock.
-      const latest = /<time datetime="([^"]+)">([^<]+)<\/time>/.exec(activity);
-      assert.notEqual(latest, null, "the newest row carries one time element");
-      assert.equal(latest![1], escapeHtml(instant(journalOf(app.store.snapshot()).length).toISOString()));
-      assert.match(latest![2], /^(just now|in \d+ (min|hr|days?)|\d+ (min|hr|days?) ago)$/);
-      assert.doesNotMatch(latest![2], /UTC/, "no absolute UTC clock is shown");
+      const latest = feedRows[0]!;
+      assert.equal(
+        homeField(latest, "meta").datetime,
+        escapeHtml(instant(journalOf(app.store.snapshot()).length).toISOString()),
+        "the newest row carries its stored instant",
+      );
+      const age = homeText(latest, "meta").split("\u00b7").pop()!.trim();
+      assert.match(age, /^(just now|in \d+ (min|hr|days?)|\d+ (min|hr|days?) ago)$/);
+      assert.doesNotMatch(age, /UTC/, "no absolute UTC clock is shown");
       // Every dated due-soon task, high or not, is listed; the priority section
       // holds exactly the high ones, so a non-high task is never there.
       assert.deepEqual(
@@ -890,7 +919,7 @@ describe("F2 daily operations integration", () => {
       // The completed engagement is never an unfinished engagement, though its
       // create is recent activity like any other.
       assert.ok(!engagementsSection.includes(`href="/engagements/${created.completedEngagement}"`));
-      const newestCreate = activity.slice(activity.indexOf('<li class="row">'), activity.indexOf("</li>"));
+      const newestCreate = latest.outer;
 
       // -- Reads change nothing: read every scope, then compare the store. --
       // Every page of the workspace, including those linked from the pages
@@ -916,8 +945,8 @@ describe("F2 daily operations integration", () => {
         }
       }
       // A project-scoped task's row links its actual project as well.
-      const overdueRow = overdue.slice(overdue.indexOf(`href="/tasks/${ids.high}"`));
-      assert.match(overdueRow, new RegExp(`<a href="/projects/${ids.alphaProject}"[^>]*>`));
+      const projectTaskRow = overdue.slice(overdue.indexOf(`href="/tasks/${ids.high}"`));
+      assert.match(projectTaskRow, new RegExp(`<a href="/projects/${ids.alphaProject}"[^>]*>`));
       // Every item section row links a reachable item page.
       for (const title of ["Open blockers", "Open questions", "Open commitments", "Open waiting items", "Open follow-ups"]) {
         for (const itemId of idsLinked(homeGroup(home.body, title), "/items")) {
@@ -1096,7 +1125,10 @@ describe("F2 daily operations integration", () => {
       const onHoldHome = await readPage(base, app.store, "/");
       const onHoldSection = sectionOf(onHoldHome.body, "Engagements in progress");
       assert.deepEqual(idsLinked(onHoldSection, "/engagements"), [ids.betaEngagement, ids.alphaEngagement]);
-      assert.match(onHoldSection, /<span class="badge badge-warning" data-tone="warning">On hold<\/span>/);
+      const onHoldOverview = readHome(onHoldHome.body);
+      const onHoldEngagement = onHoldOverview.engagementRows.find((one) => one.id === ids.alphaEngagement)!;
+      assert.equal(homeText(onHoldEngagement, "status"), "On hold", "the stored status reads as words");
+      assert.equal(homeTone(onHoldEngagement, "status"), "warning");
       assert.ok(!onHoldSection.includes(`href="/engagements/${ids.completedEngagement}"`));
       const onHoldEvent = journalOf(onHoldState)[journalOf(onHoldState).length - 1];
       assert.deepEqual(
@@ -1157,17 +1189,22 @@ describe("F2 daily operations integration", () => {
         1,
         "the moved task is shown exactly once",
       );
-      const movedOverdue = homeGroup(afterWaitingHome.body, "Overdue tasks");
-      assert.match(movedOverdue, new RegExp(`href="/tasks/${ids.high}"`));
-      assert.match(movedOverdue, /<span class="priority high">[\s\S]*?High/, "the moved task keeps its priority glyph and word");
-      assert.doesNotMatch(movedOverdue, /badge[^>]*>High</, "priority is never a status badge");
+      const afterHome = readHome(afterWaitingHome.body);
+      assert.deepEqual(homeIdsOf(afterHome, "Overdue tasks"), [ids.high], "the moved task leads the overdue group");
+      const movedOverdueRow = homeRowsOf(afterHome, "Overdue tasks")[0]!;
+      assert.equal(homeText(movedOverdueRow, "priority"), "High priority", "the moved task keeps its priority glyph and word");
+      assert.equal(homeText(movedOverdueRow, "status"), "Waiting", "the moved task shows its new status");
+      assert.equal(homeTone(movedOverdueRow, "status"), "warning");
       // Recent activity now shows the movement as its newest action, linking
       // the task's current record.
-      const activityAfter = homeGroup(afterWaitingHome.body, "Recent activity");
-      const newest = activityAfter.slice(activityAfter.indexOf('<li class="row">'), activityAfter.indexOf("</li>"));
-      assert.ok(newest.includes('<span class="action">Edited</span>'));
-      assert.ok(newest.includes(`href="/tasks/${ids.high}"`));
-      assert.ok(newest.includes(`datetime="${escapeHtml(instant(journalOf(afterWaiting).length).toISOString())}"`));
+      const newest = afterHome.activityRows[0]!;
+      assert.equal(homeText(newest, "action"), "Edited", "the movement is the newest action");
+      assert.ok(newest.links.some((one) => one.href === `/tasks/${ids.high}`), "it links the task's current record");
+      assert.equal(
+        homeField(newest, "meta").datetime,
+        escapeHtml(instant(journalOf(afterWaiting).length).toISOString()),
+        "it carries the journal clock's instant",
+      );
       // The board shows it in the waiting column.
       const waitingBoard = await readPage(base, app.store, "/kanban");
       assert.ok(boardCards(columnOf(waitingBoard.body, "Waiting")).has(ids.high));
