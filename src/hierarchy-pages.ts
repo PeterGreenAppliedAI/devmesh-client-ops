@@ -908,15 +908,14 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
       meetings,
       meetingHref,
     ),
-    panelWith(
-      {
-        title: managementSection.title,
-        icon: "archive",
-        action: "",
-        body: managementSection.body,
-      },
-      { marker: 'data-panel="record-management"', className: "client-management" },
-    ),
+    // Record management is the page's footer, not a sixth card: an ordinary
+    // section heading over the archive disclosure, whose own summary carries
+    // the archive glyph and the `Archive client` label beside it. The archived
+    // client's restore control stays in the same place, in the same section.
+    sectionPanel(managementSection, {
+      marker: 'data-panel="record-management"',
+      className: "records client-management",
+    }),
   ].join("\n");
 
   return renderPage(client.name, body, {

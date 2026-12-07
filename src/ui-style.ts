@@ -482,7 +482,16 @@ export const UI_STYLE = [
   ".client-pair{min-width:0}",
   ".client-pair .section:first-child{border-top:var(--space-0) solid var(--divider);padding-top:var(--space-0);margin-top:var(--space-0)}",
   ".client-pair .section>h2{overflow-wrap:anywhere}",
-  ".client-management{min-width:0}",
+  // The page's footer: a divided, quiet Record management section whose archive
+  // icon and label ride the disclosure itself, with the confirmation form below
+  // it. It is a footer rule, never a card of its own.
+  ".client-management{min-width:0;margin-top:var(--space-6);padding:var(--space-4) var(--space-0);border-top:1px solid var(--divider);border-bottom:var(--space-0) solid var(--divider);color:var(--muted)}",
+  ".client-management>h2{font-size:var(--size-sm);margin:var(--space-0) 0 var(--space-2)}",
+  ".client-management .archive-control{min-width:0}",
+  ".client-management .archive-control>summary{display:inline-flex;align-items:center;gap:var(--space-2);width:fit-content;color:var(--muted);text-decoration:none;border-radius:var(--radius-control)}",
+  ".client-management .archive-control>summary .ico{width:15px;height:15px}",
+  ".client-management .archive-control p,.client-management .archive-control form{margin:var(--space-2) 0 var(--space-0);font-size:var(--size-sm)}",
+  ".client-management .archive-notice{margin:var(--space-0) 0 var(--space-2)}",
   // A jump destination sits below the masthead rather than under it, so the
   // landed section's heading is not hidden by the sticky top bar.
   "#profile,#work,#meetings{scroll-margin-top:var(--space-4)}",
@@ -520,14 +529,22 @@ export const UI_STYLE = [
   ".client-grid .eng-title{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);min-width:0}",
   ".client-grid .eng-title h3,.client-grid .eng-title h4{margin:var(--space-0);font-size:var(--size-base);min-width:0;overflow-wrap:anywhere}",
   ".client-grid .eng-title h4{display:flex;align-items:center;gap:var(--space-1);font-size:var(--size-sm)}",
-  ".client-grid .project{border-top:1px solid var(--divider);padding:var(--space-2) var(--space-0);min-width:0}",
+  // One nested project card: the `Project` label, the folder-and-name heading
+  // opposite the stored status, then the project's own tally as four columns of
+  // a number over its written status. The card encloses its content on its own
+  // soft surface inside the engagement's row.
+  ".client-grid .project{display:block;background:var(--surface-muted);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-3);margin:var(--space-3) 0 var(--space-2);min-width:0}",
+  ".client-grid .project .eng-title{justify-content:space-between;align-items:flex-start;gap:var(--space-2)}",
+  ".client-grid .project .eng-title>h4{flex:1 1 auto}",
+  ".client-grid .project .eng-title>.badge{flex:0 0 auto;margin-left:auto}",
   ".client-grid .eyebrow{font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}",
   ".client-grid .caption{margin:var(--space-2) var(--space-0) var(--space-1);font-size:var(--size-xs);color:var(--muted);min-width:0}",
   // The four labelled task counts: a count over its written status, each in its
   // own status colour, wrapping in the card rather than overflowing it.
-  ".client-grid ul.counts{display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-4)}",
-  ".client-grid ul.counts>li{display:flex;align-items:center;gap:var(--space-1);min-width:0}",
+  ".client-grid ul.counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(5.5rem,1fr));gap:var(--space-2) var(--space-2)}",
+  ".client-grid ul.counts>li{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);min-width:0}",
   ".client-grid ul.counts>li>strong{font-size:var(--size-md);font-weight:var(--weight-bold);line-height:var(--line-height-tight);font-variant-numeric:tabular-nums}",
+  ".client-grid ul.counts .badge{padding:var(--space-0);background-color:transparent;white-space:normal;overflow-wrap:anywhere;min-width:var(--space-0)}",
   ".client-grid .engagements+.caption,.client-grid .caption+.counts{margin-top:var(--space-1)}",
   ".client-grid [data-fact=add-project]{padding:var(--space-2) var(--space-0) var(--space-3)}",
   // One client work row: the linked title and its pencil above one line of

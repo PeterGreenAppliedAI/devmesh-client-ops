@@ -177,12 +177,22 @@ describe("client page: the approved mockup, component for component", () => {
       assert.ok(at('data-panel="meetings"') < at('data-work-group="decisions"'), "Meetings sits above Decisions");
       assert.ok(at('data-work-group="decisions"') < at('data-panel="record-management"'), "Record management is last");
 
-      // Each card states its own icon in the header.
-      for (const section of read.sections) {
+      // Each card states its own icon in the header. Record management is the
+      // page's footer rather than a card: the archive glyph rides its own
+      // disclosure below a plain section heading, so it is read there instead.
+      for (const section of read.sections.filter((one) => one.title !== "Record management")) {
         const head = /<div class="panelhead">([\s\S]*?)<\/h2>/.exec(section.element.outer)?.[1] ?? "";
         assert.notEqual(head, "", `${section.title} has a panel header`);
         assert.match(head, /<span class="head-icon"><svg class="ico"/, `${section.title} has an icon heading`);
       }
+      const footer = sectionMarked(main, 'data-panel="record-management"');
+      assert.match(footer, /<h2>Record management<\/h2>/, "the footer names itself once");
+      assert.doesNotMatch(footer, /class="panelhead"/, "the footer is not a sixth card");
+      assert.match(
+        footer,
+        /<summary><svg class="ico"[^>]*>[\s\S]*?<\/svg><span>Archive client<\/span>/,
+        "the archive icon and label ride the disclosure",
+      );
       assert.equal(
         anchorLabelled(sectionMarked(main, 'data-panel="engagements"'), "Add engagement"),
         `/clients/${client.id}/engagements/new`,
