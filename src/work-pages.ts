@@ -10,6 +10,7 @@
  * only link a form chooses is the optional project, and the choices offered are
  * exactly the projects of the engagement the record belongs to.
  */
+import { icon } from "./ui-icons.ts";
 import {
   escapeHtml,
   actionLink,
@@ -22,6 +23,7 @@ import {
   renderFormSummary,
   recordPresentation,
   rowEdit,
+  pencilEditLink,
   secondaryAction,
   secondaryLink,
   uiLink,
@@ -35,7 +37,7 @@ import {
 } from "./html.ts";
 import { isEffectivelyArchived, type ArchiveRecord } from "./archive.ts";
 import { layoutContextFor, type LayoutContext } from "./layout.ts";
-import { localCalendarToday } from "./dashboard.ts";
+import { initialsOf, localCalendarToday } from "./dashboard.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { archiveControl, archiveNotice, archiveNoticeFor, visibleRecords, type ArchiveFamily } from "./archive-pages.ts";
 import {
@@ -609,6 +611,13 @@ export function workList(
      * caller has always rendered.
      */
     readonly editName?: boolean;
+    /**
+     * Opt in to the client page's composed row: the linked title and its named
+     * pencil above a line of labelled facts (owner initials and name, priority
+     * glyph and word, status pill, calendar date and the applicable urgency),
+     * instead of the compact single-run row every other page keeps.
+     */
+    readonly clientRow?: boolean;
   } = {},
 ): string {
   const parts: string[] = [];
@@ -647,6 +656,56 @@ export function workList(
       const state = entry.state ?? carried.state;
       const known = status !== undefined && owner !== undefined;
       const itemKnown = kind !== undefined && state !== undefined;
+      if (options.clientRow === true && (known || itemKnown)) {
+        // The client page's composed row: the title and its pencil above one
+        // line of labelled facts. Each fact is marked with the field it
+        // states, so the page's own reader picks the owner, the priority, the
+        // status, the date and the urgency from their own scopes.
+        const priority = known ? entry.badges[1] ?? "" : "";
+        const facts: string[] = [];
+        if (known) {
+          if (owner !== "") {
+            facts.push(
+              `<span class="owner"><span class="avatar" aria-hidden="true">${escapeHtml(initialsOf(owner!))}</span><span data-fact="owner">${escapeHtml(owner!)}</span></span>`,
+            );
+          }
+          const priorityWord = enumLabel(priority);
+          const tone = priority === "high" ? "high" : priority === "low" ? "low" : "normal";
+          facts.push(
+            `<span class="priority ${tone}" data-fact="priority">${icon(tone === "high" ? "high" : "low")}<span>${escapeHtml(priorityWord)}</span></span>`,
+          );
+        }
+        if (known) {
+          facts.push(`<span data-fact="status">${statusBadge(status!)}</span>`);
+        } else {
+          facts.push(`<span data-fact="kind">${escapeHtml(enumLabel(kind!))}</span>`);
+          facts.push(`<span data-fact="state">${statusBadge(state!)}</span>`);
+        }
+        let urgency = "";
+        if (known && dueDate !== undefined && dueDate !== "") {
+          facts.push(
+            `<span class="date">${icon("calendar")}<time datetime="${escapeHtml(dueDate)}">${escapeHtml(readableDate(dueDate))}</time></span>`,
+          );
+          const reference = options.today ?? localCalendarToday();
+          urgency = dueLabel(status!, dueDate, reference);
+        }
+        const urgencyClass = urgency === "Overdue" ? "late" : urgency === "Due soon" ? "soon" : "";
+        const urgencyLine =
+          urgency === ""
+            ? ""
+            : `<p class="urgency ${urgencyClass}" data-fact="urgency">${escapeHtml(urgency)}</p>`;
+        const content = [
+          `<div class="row-content" data-row-content data-record-id="${escapeHtml(entry.id)}">`,
+          `<div class="rowtop"><span class="target">${titleLink(href, entry.title)}</span>${pencilEditLink(
+            `${href}/edit`,
+            entry.title,
+          )}</div>`,
+          `<div class="facts">${facts.join(" ")}</div>`,
+          urgencyLine,
+          "</div>",
+        ].join("");
+        return `<li class="row">${content}</li>`;
+      }
       if (known) {
         // Every status renders with the shared semantic badge and its human
         // wording, so a done row is as readable as an open one.

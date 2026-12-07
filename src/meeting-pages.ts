@@ -25,6 +25,7 @@ import {
   renderPage,
   recordPresentation,
   rowEdit,
+  pencilEditLink,
   secondaryAction,
   type FieldSpec,
   type FormPresentation,
@@ -278,6 +279,34 @@ export function projectMeetings(
 }
 
 /**
+ * The uppercase English month word of a stored calendar date, written from the
+ * date's own digits so no local-time conversion can move the stored day.
+ */
+const MONTH_WORDS = [
+  "JAN",
+  "FEB",
+  "MAR",
+  "APR",
+  "MAY",
+  "JUN",
+  "JUL",
+  "AUG",
+  "SEP",
+  "OCT",
+  "NOV",
+  "DEC",
+] as const;
+
+function meetingMonthWord(day: string): string {
+  return MONTH_WORDS[Number(day.slice(5, 7)) - 1] ?? day.slice(5, 7);
+}
+
+/** The two-digit day of a stored calendar date, read from its own digits. */
+function meetingDayNumber(day: string): string {
+  return day.slice(8, 10);
+}
+
+/**
  * Render a list of meetings as compact rows with a readable date, a detail
  * link and its own edit link, or the missing-content sentence. The date's
  * stored value stays in the `datetime` attribute while the visible text is the
@@ -293,6 +322,13 @@ export function meetingList(
      * Absent, the row keeps the plain `Edit` label every other caller renders.
      */
     readonly editName?: boolean;
+    /**
+     * Opt in to the client page's meeting tile: an uppercase English month and
+     * two-digit day beside the linked title and its readable date, with the
+     * separately named pencil edit. Absent, the row keeps the compact single
+     * line with a plain date first.
+     */
+    readonly clientRow?: boolean;
   } = {},
 ): string {
   const parts: string[] = [];
@@ -306,6 +342,24 @@ export function meetingList(
   const rows = meetings
     .map((meeting) => {
       const href = `/meetings/${encodeURIComponent(meeting.id)}`;
+      if (options.clientRow === true) {
+        // The client page's meeting row: a decorative month-and-day tile beside
+        // the linked title over its readable date, then the same meeting's own
+        // pencil. The month is written from the stored calendar date itself, so
+        // no local-time conversion can move a stored day; the tile repeats the
+        // month and day the row's own date line already words in full.
+        const content = [
+          `<div class="row-content" data-row-content data-record-id="${escapeHtml(meeting.id)}"><div class="client-meeting-row">`,
+          `<div class="daybox" aria-hidden="true" data-fact="tile"><small>${escapeHtml(
+            meetingMonthWord(meeting.date),
+          )}</small><b>${escapeHtml(meetingDayNumber(meeting.date))}</b></div>`,
+          `<div class="meeting-text"><span class="target">${titleLink(href, meeting.title)}</span>`,
+          `<small data-fact="meeting-date"><time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time></small></div>`,
+          pencilEditLink(`${href}/edit`, meeting.title),
+          "</div></div>",
+        ].join("");
+        return `<li class="row">${content}</li>`;
+      }
       // The row's content is one shrinkable track and its Edit action the
       // auto-width track beside it, so a long title wraps inside its own row
       // instead of forcing the action onto a line of its own.

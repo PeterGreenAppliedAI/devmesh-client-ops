@@ -169,8 +169,8 @@ function summaryOf(fragment: string): string {
 /** The direct `h2` headings of `main`, in order: one per top-level section. */
 function sectionHeadings(document: string): readonly string[] {
   return [
-    ...mainBody(document).matchAll(/<section\b[^>]*class="section(?: [^"]*)?"[^>]*><h2>([\s\S]*?)<\/h2>/g),
-  ].map((match) => unescapeHtml(match[1]));
+    ...mainBody(document).matchAll(/<section\b[^>]*class="section(?: [^"]*)?"[^>]*>\s*(?:<div class="panelhead">\s*(?:<span class="head-icon">[\s\S]*?<\/span>)?)?<h2>([\s\S]*?)<\/h2>/g),
+  ].map((match) => unescapeHtml(match[1].replace(/<[^>]*>/g, "")));
 }
 
 /**
@@ -530,7 +530,12 @@ describe("hierarchy: client-scoped work and creation paths", () => {
           .sort(),
         [`/engagements/${s.e1.id}/projects/new`, `/engagements/${s.e2.id}/projects/new`].sort(),
       );
-      assert.equal((engagements.match(/<a href="\/engagements\/[^"]*" class="action-secondary ui-link"/g) ?? []).length, 2);
+      assert.equal(
+        (engagements.match(/href="\/engagements\/[^"]*\/projects\/new" class="secondary-add ui-link"/g) ?? []).length,
+        2,
+        "each engagement's Add project is the quiet secondary action",
+      );
+      assert.equal((engagements.match(/class="secondary-add ui-link"/g) ?? []).length, 3, "the card's Add engagement and two Add projects");
       // The page's distinct creation destinations each occur once in main.
       const main = mainBody(page.body);
       for (const href of [
@@ -541,9 +546,8 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       ]) {
         assert.equal((main.match(new RegExp(`<a href="${href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`, "g")) ?? []).length, 1, href);
       }
-      // A record summary's Edit is the shared secondary action, so a detail
-      // page carries no filled primary slot of its own.
-      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 0);
+      // The client page's one filled action is its Add task.
+      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1);
     } finally {
       await server.close();
     }
@@ -613,21 +617,20 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       );
       assert.equal(anchorsOf(engagements)[0].label, "Add engagement");
       assert.ok(engagements.indexOf("Add engagement") < engagements.indexOf("Add an engagement before adding projects."));
-      assert.equal((engagements.match(/<a href="\/clients\/[^"]*" class="action-secondary ui-link"/g) ?? []).length, 1);
+      assert.equal((engagements.match(/class="secondary-add ui-link"/g) ?? []).length, 1, "one quiet Add engagement in the Engagements card");
       // The Work and Meetings pairs offer their own client-restricted choosers
       // beside their own quiet empty sentences.
       const emptyWork = clientWorkFragment(mainBody(page.body));
       assert.match(sectionIn(clientWorkFragment(mainBody(page.body)), "Current tasks"), /No current tasks\./);
       assert.match(sectionIn(clientMeetingFragment(mainBody(page.body)), "Decisions"), /No decisions recorded yet\./);
       assert.equal(
-        emptyWork.split('class="action-secondary ui-link"').length - 1,
+        emptyWork.split('class="action-primary primary-add ui-link"').length - 1,
         1,
         "one Add task in the Work pair",
       );
       assert.match(sectionIn(clientMeetingFragment(mainBody(page.body)), "Meetings"), /No meetings recorded yet\./);
-      // A record summary's Edit is the shared secondary action, so a detail
-      // page carries no filled primary slot of its own.
-      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 0);
+      // The client page's one filled action is its Add task.
+      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1);
 
       // The task, item and meeting choosers offer that same client prerequisite.
       for (const [path, label] of [
@@ -761,12 +764,7 @@ describe("hierarchy: one readable detail per record", () => {
       assert.equal(secondRow.project(firstProject.id), undefined);
       // Each row's own tally, in workflow order, zero counts included.
       assert.deepEqual(firstRow.tally.map((row) => row.count), [0, 0, 1, 0]);
-      assert.deepEqual(firstRow.tally.map((row) => row.wording), [
-        "open tasks",
-        "tasks in progress",
-        "waiting task",
-        "done tasks",
-      ]);
+      assert.deepEqual(firstRow.tally.map((row) => row.wording), ["Open", "In progress", "Waiting", "Done"]);
       assert.deepEqual(secondRow.tally.map((row) => row.count), [2, 0, 0, 0]);
       // Each row's only Add project is its own destination.
       assert.equal(firstRow.addProject?.href, `/engagements/${first.id}/projects/new`);
@@ -774,9 +772,18 @@ describe("hierarchy: one readable detail per record", () => {
       // And each engagement's stored status is its own.
       assert.equal(firstRow.status, "Active");
       assert.equal(secondRow.status, "Planned");
-      // The labelled tally is printed once per row, at the row's own site.
-      assert.deepEqual(firstRow.tallyLabels, ["Task counts"]);
-      assert.deepEqual(secondRow.tallyLabels, ["Task counts"]);
+      // The labelled tally is printed once per row, at the row's own site,
+      // beside that row's own project card counts.
+      assert.deepEqual(firstRow.tallyLabels, ["Engagement task counts"]);
+      assert.deepEqual(secondRow.tallyLabels, ["Engagement task counts"]);
+      // Each project card words its own four counts under its own label.
+      assert.deepEqual(firstRow.project(firstProject.id)?.counts.map((row) => row.count), [0, 0, 0, 0]);
+      assert.deepEqual(firstRow.project(firstProject.id)?.counts.map((row) => row.wording), [
+        "Open",
+        "In progress",
+        "Waiting",
+        "Done",
+      ]);
     } finally {
       await server.close();
     }
@@ -852,13 +859,14 @@ describe("hierarchy: one readable detail per record", () => {
         assert.ok(style !== null, "the hierarchy composition rule is present");
         assert.match(style[1], /overflow-wrap:anywhere/);
       }
-      // The long title still wraps inside a history row, whose trailing Edit
-      // keeps its own track.
+      // The long title still wraps inside a work row, whose trailing pencil
+      // keeps its own track and names the record it edits.
       const clientPage = await send(server.origin, `/clients/${client.id}`);
       const work = clientWorkFragment(mainBody(clientPage.body));
       const row = work.slice(work.indexOf('<li class="row">'));
       assert.match(row, /class="row-content"/);
-      assert.match(row, /class="action-secondary row-edit ui-link"/);
+      assert.match(row, /class="pencil-edit ui-link"/);
+      assert.match(row, /<span class="visually-hidden">Edit /);
     } finally {
       await server.close();
     }
@@ -911,10 +919,14 @@ describe("hierarchy: one readable detail per record", () => {
         const edit = anchorsOf(fragment).filter((a) => a.href === href);
         assert.equal(edit.length, 1, `one Edit anchor for ${href}`);
         assert.equal(edit[0].label, `Edit ${title}`, `${href} names its own record`);
+        // Each control carries its record's name in one visually hidden span,
+        // escaped once: the compact rows word it after a visible `Edit`, the
+        // meeting pencil puts the whole `Edit <name>` there beside its glyph.
         const row = fragment.slice(fragment.indexOf(`href="${href}"`) - 1);
-        assert.match(
-          row.slice(0, row.indexOf("</li>")),
-          new RegExp(`Edit<span class="visually-hidden"> ${escapeHtml(title).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<\\/span>`),
+        const markup = row.slice(0, row.indexOf("</li>"));
+        assert.ok(
+          markup.includes(`<span class="visually-hidden">Edit ${escapeHtml(title)}</span>`) ||
+            markup.includes(`Edit<span class="visually-hidden"> ${escapeHtml(title)}</span>`),
           `${href} carries its own visually hidden name`,
         );
       }
@@ -1217,10 +1229,10 @@ describe("hierarchy: the client detail page read by its own panels", () => {
 
       // The tally is the engagement's own, in workflow order, zero counts shown.
       assert.deepEqual(firstRow.tally, [
-        { count: 0, wording: "open tasks" },
-        { count: 0, wording: "tasks in progress" },
-        { count: 1, wording: "waiting task" },
-        { count: 0, wording: "done tasks" },
+        { count: 0, wording: "Open" },
+        { count: 0, wording: "In progress" },
+        { count: 1, wording: "Waiting" },
+        { count: 0, wording: "Done" },
       ]);
       assert.deepEqual(secondRow.tally.map((row) => row.count), [2, 0, 0, 0]);
 

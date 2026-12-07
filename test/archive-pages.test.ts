@@ -1240,7 +1240,8 @@ describe("overviews and rollups agree with the lists", () => {
       // The active engagement stays listed and the overview's tallies agree:
       // its own engagement-only work is empty and only visible records count.
       assert.ok(overview.body.includes(`href="/engagements/${s.engagement.id}"`));
-      assert.match(overview.body, /<li>0 open tasks<\/li>/);
+      // The client page's own tally states each status once, zero included.
+      assert.match(overview.body, /<li><strong>0<\/strong><span class="badge[^"]*"[^>]*>Open<\/span><\/li>/);
 
       // Archiving the client hides everything the overview would list, while
       // the detail page itself stays usable.
