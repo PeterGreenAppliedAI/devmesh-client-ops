@@ -31,12 +31,13 @@ import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import {
   get,
   keepAliveTransport,
-  parseForm,
   send,
   splitLink,
   submit,
   unescapeHtml,
+  type ParsedForm,
 } from "./fixtures/transcript-http.ts";
+import { readChooser, readForm } from "./form-page.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -137,32 +138,25 @@ function mainOf(body: string): string {
   return body.slice(start, end);
 }
 
-/** The chooser's `ul.rows` anchors, in rendered order. */
-function choiceLinks(body: string): { href: string; text: string }[] {
-  const rows = body.indexOf('<ul class="rows">');
-  if (rows < 0) return [];
-  const end = body.indexOf("</ul>", rows);
-  assert.ok(end > rows, "the rows list closes");
-  return [...body.slice(rows, end).matchAll(/<a [^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({
-    href: unescapeHtml(match[1]),
-    text: unescapeHtml(match[2].replace(/<[^>]*>/g, "")),
-  }));
-}
-
-/** Every `Add an engagement for ...` prerequisite anchor, in rendered order. */
-function prerequisiteLinks(body: string): { href: string; text: string }[] {
-  return [...body.matchAll(/<a href="([^"]*)"[^>]*>(Add an engagement for [\s\S]*?)<\/a>/g)].map((match) => ({
-    href: unescapeHtml(match[1]),
-    text: unescapeHtml(match[2]),
-  }));
-}
-
-/** The one `Add client` anchor of the empty state. */
-function addClientLinks(body: string): { href: string; text: string }[] {
-  return [...body.matchAll(/<a href="([^"]*)"[^>]*>(Add client)<\/a>/g)].map((match) => ({
-    href: unescapeHtml(match[1]),
-    text: unescapeHtml(match[2]),
-  }));
+/**
+ * A rendered form in the shape the fixture's `submit` helper takes, read from
+ * the reader's own controls: every control's rendered type, value and enabled
+ * state, the option values each select offers, and the form's own encoding.
+ */
+function asParsedForm(form: ReturnType<typeof readForm>): ParsedForm {
+  return {
+    action: form.action,
+    method: form.method,
+    enctype: form.enctype === "" ? null : form.enctype,
+    controls: new Map(
+      form.controls.map((control) => [
+        control.name,
+        { name: control.name, type: control.type, value: control.value, enabled: true },
+      ]),
+    ),
+    options: new Map(form.controls.map((control) => [control.name, control.choices.map((choice) => choice.value)])),
+    selects: new Set(form.controls.filter((control) => control.type === "select").map((control) => control.name)),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -227,15 +221,15 @@ async function seed(store: Store): Promise<Seed> {
 }
 
 /** One chooser's links for a seeded fixture, in rendered order. */
-function expectedChoices(seedIds: Seed, collection: FamilyCase["collection"]): { href: string; text: string }[] {
+function expectedChoices(seedIds: Seed, collection: FamilyCase["collection"]): { href: string; label: string }[] {
   return [
     {
       href: `/engagements/${encodeURIComponent(seedIds.engagementE1)}/${collection}/new`,
-      text: "Client A <A&B> — Engagement E1 & <co>",
+      label: "Client A <A&B> — Engagement E1 & <co>",
     },
     {
       href: `/engagements/${encodeURIComponent(seedIds.engagementE2)}/${collection}/new`,
-      text: "Client B — Engagement E2",
+      label: "Client B — Engagement E2",
     },
   ];
 }
@@ -282,10 +276,14 @@ describe("create start: the shared href helper", () => {
         const reply = await get(app.origin, href);
         assert.equal(reply.status, 200, `${href} is served`);
         assert.match(reply.body, new RegExp(`<title>${FORM_TITLES[collection]}</title>`), `${href} opens the ${title} form`);
-        const form = parseForm(reply.body);
-        assert.equal(form.controls.get("projectId")?.value, project.id, `${href} preselects the project`);
-        assert.deepEqual(form.options.get("projectId"), ["", project.id], "only the engagement's projects are offered");
-        assert.equal(form.controls.get("engagementId")?.value, engagement.id);
+        const form = readForm(reply.body);
+        assert.equal(form.value("projectId"), project.id, `${href} preselects the project`);
+        assert.deepEqual(
+          form.control("projectId")?.choices.map((choice) => choice.value),
+          ["", project.id],
+          "only the engagement's projects are offered",
+        );
+        assert.equal(form.value("engagementId"), engagement.id);
         assert.equal(form.action, `/engagements/${encodeURIComponent(engagement.id)}/${collection}/new`);
       }
     } finally {
@@ -309,7 +307,7 @@ describe("create start: the three choosers", () => {
         assert.match(reply.body, new RegExp(`<h1>${title}</h1>`), `${path} carries its exact h1`);
         const main = mainOf(reply.body);
         assert.ok(main.includes(`<h2>${CHOOSE_ENGAGEMENT}</h2>`), `${path} asks the reader to choose`);
-        assert.deepEqual(choiceLinks(reply.body), expectedChoices(seedIds, collection), `${path} offers A/E1 then B/E2 only`);
+        assert.deepEqual(readChooser(reply.body).choices, expectedChoices(seedIds, collection), `${path} offers A/E1 then B/E2 only`);
         assert.ok(!reply.body.includes(seedIds.archivedSibling), "the archived sibling engagement is absent");
         assert.ok(!reply.body.includes(seedIds.archivedEngagement), "the archived client's engagement is absent");
         assert.ok(main.includes("Client A &lt;A&amp;B&gt;"), "the client name is escaped literally");
@@ -328,9 +326,9 @@ describe("create start: the three choosers", () => {
       const second = await app.store.createEngagement({ clientId: client.id, name: "Second" });
       const reply = await get(app.origin, "/new/task");
       assert.equal(reply.status, 200, reply.body);
-      assert.deepEqual(choiceLinks(reply.body), [
-        { href: `/engagements/${encodeURIComponent(first.id)}/tasks/new`, text: "Solo — First" },
-        { href: `/engagements/${encodeURIComponent(second.id)}/tasks/new`, text: "Solo — Second" },
+      assert.deepEqual(readChooser(reply.body).choices, [
+        { href: `/engagements/${encodeURIComponent(first.id)}/tasks/new`, label: "Solo — First" },
+        { href: `/engagements/${encodeURIComponent(second.id)}/tasks/new`, label: "Solo — Second" },
       ]);
     } finally {
       await app.close();
@@ -344,15 +342,15 @@ describe("create start: the three choosers", () => {
       for (const { path, collection } of FAMILIES) {
         const filtered = await get(app.origin, `${path}?client=${encodeURIComponent(seedIds.clientB)}`);
         assert.equal(filtered.status, 200, filtered.body);
-        assert.deepEqual(choiceLinks(filtered.body), [
+        assert.deepEqual(readChooser(filtered.body).choices, [
           {
             href: `/engagements/${encodeURIComponent(seedIds.engagementE2)}/${collection}/new`,
-            text: "Client B — Engagement E2",
+            label: "Client B — Engagement E2",
           },
         ]);
         const empty = await get(app.origin, `${path}?client=`);
         assert.equal(empty.status, 200);
-        assert.deepEqual(choiceLinks(empty.body), expectedChoices(seedIds, collection), "an empty value keeps every choice");
+        assert.deepEqual(readChooser(empty.body), expectedChoices(seedIds, collection), "an empty value keeps every choice");
         assert.equal((await get(app.origin, `${path}?client=client-999`)).status, 404, "an unknown id is missing");
         assert.equal(
           (await get(app.origin, `${path}?client=${encodeURIComponent(seedIds.archivedClient)}`)).status,
@@ -374,10 +372,10 @@ describe("create start: the three choosers", () => {
       for (const { path, collection } of FAMILIES) {
         const reply = await get(app.origin, path);
         assert.equal(reply.status, 200, `${path} is a 200 with one choice`);
-        assert.deepEqual(choiceLinks(reply.body), [
+        assert.deepEqual(readChooser(reply.body), [
           {
             href: `/engagements/${encodeURIComponent(engagement.id)}/${collection}/new`,
-            text: "Only — Only engagement",
+            label: "Only — Only engagement",
           },
         ]);
       }
@@ -397,16 +395,16 @@ describe("create start: the three choosers", () => {
         const reply = await get(app.origin, path);
         assert.equal(reply.status, 200, reply.body);
         assert.ok(mainOf(reply.body).includes(NO_ENGAGEMENT_SENTENCE), "the exact prerequisite sentence is shown");
-        assert.deepEqual(prerequisiteLinks(reply.body), [
-          { href: `/clients/${encodeURIComponent(a.id)}/engagements/new`, text: "Add an engagement for A client" },
-          { href: `/clients/${encodeURIComponent(b.id)}/engagements/new`, text: "Add an engagement for B client" },
+        assert.deepEqual(readChooser(reply.body), [
+          { href: `/clients/${encodeURIComponent(a.id)}/engagements/new`, label: "Add an engagement for A client" },
+          { href: `/clients/${encodeURIComponent(b.id)}/engagements/new`, label: "Add an engagement for B client" },
         ]);
-        assert.deepEqual(choiceLinks(reply.body), [], "no choice is invented");
-        for (const [index, link] of prerequisiteLinks(reply.body).entries()) {
+        assert.deepEqual(readChooser(reply.body), [], "no choice is invented");
+        for (const [index, link] of readChooser(reply.body).entries()) {
           const { path: target } = splitLink(app.origin, path, link.href);
           const page = await get(app.origin, target);
           assert.equal(page.status, 200, `${target} opens the engagement form`);
-          assert.equal(parseForm(page.body).controls.get("clientId")?.value, [a.id, b.id][index], "the form names that client");
+          assert.equal(readForm(page.body).value("clientId"), [a.id, b.id][index], "the form names that client");
         }
       }
       // A gets its engagement back immediately before the filtered GET, so the
@@ -416,14 +414,14 @@ describe("create start: the three choosers", () => {
       const filtered = await get(app.origin, `/new/task?client=${encodeURIComponent(b.id)}`);
       assert.equal(filtered.status, 200);
       assert.ok(mainOf(filtered.body).includes(NO_ENGAGEMENT_SENTENCE));
-      assert.deepEqual(choiceLinks(filtered.body), [], "B still has no choice while A does");
-      assert.deepEqual(prerequisiteLinks(filtered.body), [
-        { href: `/clients/${encodeURIComponent(b.id)}/engagements/new`, text: "Add an engagement for B client" },
+      assert.deepEqual(readChooser(filtered.body).choices, [], "B still has no choice while A does");
+      assert.deepEqual(readChooser(filtered.body).choices, [
+        { href: `/clients/${encodeURIComponent(b.id)}/engagements/new`, label: "Add an engagement for B client" },
       ], "only B's prerequisite link remains");
       const unfilteredAfterRestore = await get(app.origin, "/new/task");
       assert.equal(unfilteredAfterRestore.status, 200);
-      assert.deepEqual(choiceLinks(unfilteredAfterRestore.body), [
-        { href: `/engagements/${encodeURIComponent(onlyEngagement.id)}/tasks/new`, text: "A client — Archived only" },
+      assert.deepEqual(readChooser(unfilteredAfterRestore.body), [
+        { href: `/engagements/${encodeURIComponent(onlyEngagement.id)}/tasks/new`, label: "A client — Archived only" },
       ], "A's restored engagement is the one choice");
     } finally {
       await app.close();
@@ -439,8 +437,8 @@ describe("create start: the three choosers", () => {
         const reply = await get(empty.origin, path);
         assert.equal(reply.status, 200, reply.body);
         assert.ok(mainOf(reply.body).includes(NO_CLIENT_SENTENCE), "the exact client prerequisite sentence is shown");
-        assert.deepEqual(choiceLinks(reply.body), []);
-        assert.deepEqual(addClientLinks(reply.body), [{ href: "/clients/new", text: ADD_CLIENT_LABEL }]);
+        assert.deepEqual(readChooser(reply.body), []);
+        assert.deepEqual(readChooser(reply.body), [{ href: "/clients/new", label: ADD_CLIENT_LABEL }]);
         assert.equal(existsSync(workspace), false, `the ${path} chooser wrote no workspace.json`);
         assert.equal((await get(empty.origin, "/clients/new")).status, 200, "the Add client link opens the client form");
         assert.equal(existsSync(workspace), false, "the Add client GET wrote no workspace.json");
@@ -459,7 +457,7 @@ describe("create start: the three choosers", () => {
         const reply = await get(archivedOnly.origin, path);
         assert.equal(reply.status, 200, reply.body);
         assert.ok(mainOf(reply.body).includes(NO_CLIENT_SENTENCE));
-        assert.deepEqual(choiceLinks(reply.body), []);
+        assert.deepEqual(readChooser(reply.body), []);
         assert.equal(
           (await get(archivedOnly.origin, `${path}?client=${encodeURIComponent(client.id)}`)).status,
           404,
@@ -481,16 +479,20 @@ describe("create start: the three choosers", () => {
       for (const { path, collection, title } of FAMILIES) {
         const chooser = await get(app.origin, `${path}?client=${encodeURIComponent(seedIds.clientB)}`);
         assert.equal(chooser.status, 200);
-        const [choice] = choiceLinks(chooser.body);
+        const [choice] = readChooser(chooser.body).choices;
         assert.notEqual(choice, undefined, "the filtered chooser offers one link");
         const { path: target } = splitLink(app.origin, path, choice!.href);
         assert.equal(target, `/engagements/${encodeURIComponent(seedIds.engagementE2)}/${collection}/new`);
         const form = await get(app.origin, target);
         assert.equal(form.status, 200, `${target} is served`);
-        const parsed = parseForm(form.body);
+        const parsed = readForm(form.body);
         assert.equal(parsed.action, target, "the form posts to its own scoped action");
-        assert.equal(parsed.controls.get("engagementId")?.value, seedIds.engagementE2, "the hidden engagement is E2");
-        assert.deepEqual(parsed.options.get("projectId"), ["", e2Project.id], "only E2 projects plus the empty choice");
+        assert.equal(parsed.value("engagementId"), seedIds.engagementE2, "the hidden engagement is E2");
+        assert.deepEqual(
+          parsed.control("projectId")?.choices.map((choice) => choice.value),
+          ["", e2Project.id],
+          "only E2 projects plus the empty choice",
+        );
         assert.ok(!form.body.includes(e1Project.id), "another engagement's project is never offered");
         const heading = form.body.match(/<h1>([\s\S]*?)<\/h1>/);
         assert.equal(unescapeHtml(heading![1]), FORM_TITLES[collection], `the ${title} link opens the ${FORM_TITLES[collection]} form`);
@@ -516,7 +518,7 @@ describe("create start: the three choosers", () => {
           assert.equal(app.counted.snapshots() - before, 1, `${target} reads exactly one snapshot`);
         }
         const filtered = await get(app.origin, `${path}?client=${encodeURIComponent(seedIds.clientB)}`);
-        const [choice] = choiceLinks(filtered.body);
+        const [choice] = readChooser(filtered.body).choices;
         const form = await get(app.origin, splitLink(app.origin, path, choice!.href).path);
         assert.equal(form.status, 200, "the followed form GET is served");
       }
@@ -548,13 +550,13 @@ describe("create start: the three choosers", () => {
         : snapshot.meetings.length;
       for (const { path, collection, values } of cases) {
         const chooser = await get(app.origin, `${path}?client=${encodeURIComponent(seedIds.clientB)}`);
-        const [choice] = choiceLinks(chooser.body);
+        const [choice] = readChooser(chooser.body).choices;
         const { path: target } = splitLink(app.origin, path, choice!.href);
         const page = await get(app.origin, target);
-        const form = parseForm(page.body);
+        const form = readForm(page.body);
         assert.equal(form.method, "post", "the followed form posts");
         const before = countOf(app.store.snapshot(), collection);
-        const reply = await submit(app.origin, target, form, values);
+        const reply = await submit(app.origin, target, asParsedForm(form), values);
         assert.equal(reply.status, 303, `${collection} create redirects`);
         const location = String(reply.headers["location"]);
         assert.match(location, new RegExp(`^/${collection}/[^/]+$`), "the Location names the new child");

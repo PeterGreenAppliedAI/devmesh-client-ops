@@ -1177,7 +1177,9 @@ export function renderForm(options: {
     parts.push(renderFormSummary(options.summary, errors, options.fields, presentation));
   }
   const enctype = options.enctype === undefined ? "" : ` enctype="${escapeHtml(options.enctype)}"`;
-  parts.push(`<form method="post" action="${escapeHtml(options.action)}"${enctype}>`);
+  // The form element is marked once, so a test reader finds the page's own
+  // submission controls natively -- grouped record form or flat correction.
+  parts.push(`<form method="post" action="${escapeHtml(options.action)}"${enctype} data-form>`);
   // The hidden identity and parent controls are rendered once, from the fixed
   // field and value data, before any visible control.
   for (const field of options.fields) {

@@ -136,8 +136,10 @@ function chooserBody(
 ): string {
   const clients = eligibleClients(snapshot, requestedId);
   if (clients.length === 0) {
+    // The prerequisite paragraph is marked once, so a test reader can tell this
+    // next-step link from the shell's own navigation.
     return [
-      `<p>${escapeHtml(NO_CLIENT_SENTENCE)}</p>`,
+      `<p data-chooser-prerequisite>${escapeHtml(NO_CLIENT_SENTENCE)}</p>`,
       `<p>${titleLink("/clients/new", ADD_CLIENT_LABEL)}</p>`,
     ].join("\n");
   }
@@ -145,7 +147,7 @@ function chooserBody(
   const rows = choices.flatMap((entry) =>
     entry.engagements.map(
       (engagement) =>
-        `<li class="row">${secondaryLink(
+        `<li data-chooser-choice class="row">${secondaryLink(
           createStartHref(family, { kind: "engagement", id: engagement.id }),
           choiceLabel(entry.client, engagement),
           true,
@@ -154,9 +156,9 @@ function chooserBody(
   );
   if (rows.length === 0) {
     return [
-      `<p>${escapeHtml(NO_ENGAGEMENT_SENTENCE)}</p>`,
+      `<p data-chooser-prerequisite>${escapeHtml(NO_ENGAGEMENT_SENTENCE)}</p>`,
       ...choices.map((entry) =>
-        `<p>${titleLink(
+        `<p data-chooser-prerequisite>${titleLink(
           `/clients/${encodeURIComponent(entry.client.id)}/engagements/new`,
           `Add an engagement for ${entry.client.name}`,
         )}</p>`,
