@@ -20,11 +20,13 @@ import {
   selectDueTasks,
 } from "./dashboard.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { escapeHtml, renderPage, secondaryAction, type Page } from "./html.ts";
+import { escapeHtml, renderPage, secondaryAddLink, type Page } from "./html.ts";
 import { statusBadge, enumLabel, readableDate } from "./ui-values.ts";
+import { initialsOf } from "./dashboard.ts";
 import { layoutContextFor, type LayoutClient } from "./layout.ts";
 import type { Snapshot, Task } from "./store.ts";
 import { link, showValue, titleLink } from "./work-pages.ts";
+import { icon } from "./ui-icons.ts";
 
 /** The board convention for a task without a project. */
 function showProject(name: string | undefined): string {
@@ -40,7 +42,8 @@ function nameOf(
 
 /** One labelled field inside a row, with its label and value marked. */
 function field(labelText: string, value: string): string {
-  return `<div class="field" data-field-label="${escapeHtml(labelText)}"><span class="field-label">${escapeHtml(labelText)}</span> <span class="field-value" data-field-value="${escapeHtml(labelText)}">${value}</span></div>`;
+  const shown = labelText === "Owner" ? "owner" : labelText === "Priority" ? "priority" : labelText;
+  return `<div class="field ${shown}" data-field-label="${escapeHtml(labelText)}"><span class="field-label">${escapeHtml(labelText)}</span> <span class="field-value" data-field-value="${escapeHtml(labelText)}">${value}</span></div>`;
 }
 
 /**
@@ -54,11 +57,14 @@ function time(day: string): string {
 }
 
 /**
- * One task row: its title link, then its due date, owner, priority, status and
- * the names of its actual client, engagement and (optional) project. The date
- * is a semantic `time` holding the stored calendar date, with readable text.
- * Every stored value is escaped and the title link points at the existing
- * detail page, with the task id encoded as one URL segment.
+ * One task row in the reference's three lines: the linked title with its status
+ * badge opposite, the slash-separated ancestry of its actual client, engagement
+ * and (optional) project as working links, then its owner with initials, its
+ * priority and its calendar-marked due date at the right. The date is a
+ * semantic `time` holding the stored calendar day with readable text, so a day
+ * reads the same here as in the introduction and both group captions. Every
+ * stored value is escaped and the title link points at the existing detail page,
+ * with the task id encoded as one URL segment.
  */
 function renderTaskRow(task: Task, snapshot: Snapshot): string {
   const dueDate = task.dueDate ?? "";
@@ -66,51 +72,79 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
   const engagementName = nameOf(snapshot.engagements, task.engagementId);
   const projectName =
     task.projectId === undefined ? undefined : nameOf(snapshot.projects, task.projectId);
+  // The ancestry line names the same three fields the row has always shown, as
+  // working links to the client's, engagement's and project's own pages, with
+  // the missing-value wording each field keeps when it points at nothing.
+  const ancestry = [
+    `<span class="field" data-field-label="Client"><span class="field-label">Client</span> <span class="field-value" data-field-value="Client">${clientName === "" ? showValue(clientName) : link(`/clients/${encodeURIComponent(task.clientId)}`, clientName)}</span></span>`,
+    `<span class="field" data-field-label="Engagement"><span class="field-label">Engagement</span> <span class="field-value" data-field-value="Engagement">${engagementName === "" ? showValue(engagementName) : link(`/engagements/${encodeURIComponent(task.engagementId)}`, engagementName)}</span></span>`,
+  ];
+  const projectId = task.projectId;
+  const storedProject = projectName ?? "";
+  const projectHref =
+    projectId === undefined || storedProject === ""
+      ? ""
+      : `/projects/${encodeURIComponent(projectId)}`;
+  ancestry.push(
+    field(
+      "Project",
+      projectHref === "" ? showProject(projectName) : link(projectHref, storedProject),
+    ),
+  );
+  const separator = '<span aria-hidden="true">/</span>';
+  const initials = initialsOf(task.owner);
+  // The decorative initials tile sits beside the labelled field, never inside
+  // its value, so the label still reads beside exactly the stored name.
+  const ownerTile =
+    task.owner === "" || initials === ""
+      ? ""
+      : `<span class="avatar" aria-hidden="true">${escapeHtml(initials)}</span>`;
+  const owner = `${ownerTile}${field("Owner", showValue(task.owner))}`;
   return [
-    `<li class="due-row" data-row data-record-id="${escapeHtml(task.id)}">`,
-    `<div class="field due-title" data-field-label="Task"><span class="field-label">Task</span> <span class="field-value" data-field-value="Task">${titleLink(
+    `<li class="row" data-row data-record-id="${escapeHtml(task.id)}">`,
+    `<span class="rowtop"><span class="target" data-field-label="Task"><span class="visually-hidden">Task</span><span data-field-value="Task">${titleLink(
       `/tasks/${encodeURIComponent(task.id)}`,
       task.title,
-    )}</span></div>`,
-    field("Due", time(dueDate)),
-    field("Owner", showValue(task.owner)),
-    field("Priority", escapeHtml(enumLabel(task.priority))),
-    field("Status", statusBadge(task.status)),
-    field("Client", escapeHtml(clientName)),
-    field("Engagement", escapeHtml(engagementName)),
-    field("Project", showProject(projectName)),
+    )}</span></span> ${field("Status", statusBadge(task.status))}</span>`,
+    `<span class="ancestry">${ancestry.join(separator)}</span>`,
+    `<span class="facts">${owner} ${field("Priority", escapeHtml(enumLabel(task.priority)))} ${field(
+      "Due",
+      `${icon("calendar")}${time(dueDate)}`,
+    )}</span>`,
     `</li>`,
   ].join("");
 }
 
 /**
- * One labelled group of rows, or its explanatory sentence when it is empty.
- * `caption` is already-composed markup (the shared `time` helper's output), so
- * it is placed as given and never escaped a second time; only the title and the
- * empty sentence are plain text and escaped here. `action` is the Add task
- * anchor's href, offered in both branches so an empty group still leads to its
- * own creation flow.
+ * One group band: its display name and applicable range at the left of the
+ * reference's tinted heading rule, its own Add task action beside them, then
+ * the rows -- or, for an empty group, the group's explanatory sentence. The
+ * band takes its own `id` so the shared group-heading tint rules reach it, and
+ * the action is offered in both branches, so an empty group still leads to its
+ * own creation flow. `caption` is already-composed markup (the shared `time`
+ * helper's output), so it is placed as given and never escaped a second time;
+ * only the title and the empty sentence are plain text, escaped here.
  */
 function renderGroup(
   title: string,
+  id: string,
   caption: string,
   action: string,
   tasks: readonly Task[],
   snapshot: Snapshot,
   empty: string,
 ): string {
-  const heading = `<div class="group-heading"><h2>${escapeHtml(title)}</h2><p class="range" data-range="${escapeHtml(title)}">${caption}</p></div>`;
-  const lead = `${heading}${secondaryAction(action, "Add task", true)}`;
+  const heading = `<div class="grouphead"><h2 data-group-heading="${escapeHtml(title)}"><i aria-hidden="true"></i>${escapeHtml(title)}</h2><p class="range" data-range="${escapeHtml(title)}">${caption}</p>${secondaryAddLink(action, "Add task")}</div>`;
   if (tasks.length === 0) {
-    return `<section class="due-group" data-group="${escapeHtml(title)}">${lead}<p data-group-empty="${escapeHtml(title)}">${escapeHtml(empty)}</p></section>`;
+    return `<section class="group due-group" id="${id}" data-group="${escapeHtml(title)}">${heading}<p data-group-empty="${escapeHtml(title)}">${escapeHtml(empty)}</p></section>`;
   }
   return [
-    `<section class="due-group" data-group="${escapeHtml(title)}">`,
-    lead,
-    `<ul class="due-list">`,
+    `<section class="group due-group" id="${id}" data-group="${escapeHtml(title)}">`,
+    heading,
+    `<ul class="rows due-list">`,
     ...tasks.map((task) => renderTaskRow(task, snapshot)),
     `</ul></section>`,
-  ].join("");
+  ].join("\n");
 }
 
 /** One `<option>` of a filter select, selected when it is the current value. */
@@ -130,7 +164,7 @@ function renderFilterForm(
   clientId: string,
 ): string {
   return [
-    `<form method="get" action="/due" class="due-filter" data-due-filter>`,
+    `<form method="get" action="/due" class="panel due-filter" data-due-filter>`,
     `<h2>Filter</h2>`,
     `<label for="owner">Owner</label>`,
     `<select id="owner" name="owner">`,
@@ -198,6 +232,7 @@ export function renderDuePage(
     renderFilterForm(layout.clients, ownerOptionsOf(unfiltered), owner, clientId),
     renderGroup(
       "Overdue",
+      "overdue",
       `Before ${time(today)}`,
       creationHref,
       selected.overdue,
@@ -206,6 +241,7 @@ export function renderDuePage(
     ),
     renderGroup(
       "Due this week",
+      "due-soon",
       `${time(today)} to ${time(lastDueSoon)}`,
       creationHref,
       selected.dueSoon,

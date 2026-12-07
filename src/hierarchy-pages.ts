@@ -451,7 +451,12 @@ function rowsOr(rows: readonly string[], empty: string): string {
     : `<ul class="rows">${rows.join("\n")}</ul>`;
 }
 
-/** The Clients collection: one leading secondary `Add client`, then visible clients in stored order. */
+/**
+ * The Clients collection: one icon-headed directory card whose header carries
+ * the principal `Add client` action, then the visible clients as compact linked
+ * rows in stored order -- or the existing empty sentence inside that same card,
+ * so the action is offered whether or not the workspace has a client yet.
+ */
 function clientsListPage(snapshot: Snapshot): Page {
   // Effectively archived clients are hidden from the normal list; an archived
   // client stays reachable through its own URL and the Archived page.
@@ -460,10 +465,20 @@ function clientsListPage(snapshot: Snapshot): Page {
       `<li class="row" data-row data-record-id="${escapeHtml(client.id)}">${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</li>`,
   );
   const body = [
-    `<div data-collection-action="clients">${secondaryAction("/clients/new", "Add client", true)}</div>`,
-    rows.length === 0
-      ? `<p data-collection-empty="clients">${escapeHtml(NO_CLIENTS_SENTENCE)}</p>`
-      : `<ul class="rows" data-collection="clients">${rows.join("\n")}</ul>`,
+    `<div data-collection-action="clients">${panelWith(
+      {
+        // The card names its own contents rather than repeating the page's one
+        // heading, so the directory reads as one section under `Clients`.
+        title: "Client directory",
+        icon: "clients",
+        action: primaryAddLink("/clients/new", "Add client"),
+        body:
+          rows.length === 0
+            ? `<p data-collection-empty="clients">${escapeHtml(NO_CLIENTS_SENTENCE)}</p>`
+            : `<ul class="rows" data-collection="clients">${rows.join("\n")}</ul>`,
+      },
+      { marker: 'data-client-directory', className: "collection-panel client-directory" },
+    )}</div>`,
   ].join("\n");
   return renderPage("Clients", body);
 }

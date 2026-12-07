@@ -1189,7 +1189,7 @@ describe("the outlined secondary action is declared once and reused", () => {
       );
       assert.match(
         source,
-        /secondary(?:Action|Link)\(|primaryAddLink\(/,
+        /secondary(?:Action|Link)\(|secondaryAddLink\(|primaryAddLink\(/,
         `${page} names its own destination and calls a shared action renderer`,
       );
     }

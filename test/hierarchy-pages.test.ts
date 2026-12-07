@@ -800,6 +800,19 @@ describe("hierarchy pages", () => {
       assert.equal(collection.empty, true, "the list states its empty sentence");
       assert.equal(collection.guidance, "No clients in this workspace yet.");
       assert.deepEqual(collection.rows, [], "an empty list draws no row");
+      // The directory is one icon-headed card whose header carries the filled
+      // Add client action, and the empty sentence sits inside that same card.
+      const main = empty.body.slice(empty.body.indexOf("<main"));
+      assert.equal(main.match(/class="[^"]*collection-panel client-directory/g)?.length, 1,
+        "one client directory card");
+      assert.match(main, /<span class="head-icon">/, "the card's heading carries its icon");
+      const head = /<div class="panelhead">([\s\S]*?)<\/div>/.exec(main);
+      assert.ok(head !== null, "the card opens with its header");
+      assert.match(head[1], /<h2>Client directory<\/h2>/, "the card names its contents once");
+      assert.match(head[1], /<a href="\/clients\/new" class="action-primary primary-add ui-link"/,
+        "Add client sits in the card header as the filled primary action");
+      assert.ok(main.indexOf("No clients in this workspace yet.") > main.indexOf("panelhead"),
+        "the empty sentence sits inside the card, below its header");
       // A GET never mutates.
       assert.equal(server.store.snapshot().clients.length, 0);
     } finally {

@@ -1912,10 +1912,13 @@ describe("ui-style: the approved mockup's palette and typography", () => {
     try {
       const client = await app.store.createClient({ name: "Acme" });
       const engagement = await app.store.createEngagement({ clientId: client.id, name: "Work" });
+      // A long unbroken title is the widest a cell ever gets, so the 390 px
+      // rules are checked against the region this row is actually drawn in.
+      const longTitle = `Kickoff${"x".repeat(120)}`;
       await app.store.createMeeting({
         clientId: client.id,
         engagementId: engagement.id,
-        title: "Kickoff",
+        title: longTitle,
         date: "2028-03-01",
       });
       const reply = await send(app.origin, "/meetings");
@@ -1925,9 +1928,25 @@ describe("ui-style: the approved mockup's palette and typography", () => {
       const meetings = readCollection(reply.body, "meetings");
       assert.match(reply.body, /<div[^>]*class="table-scroll"[^>]*role="region"[^>]*aria-label="Meetings"[^>]*tabindex="0"/);
       assert.equal(meetings.columns.length, 5, "the wide table keeps its five labelled columns");
-      assert.deepEqual(meetings.rows.map((row) => row.title), ["Kickoff"]);
+      assert.deepEqual(meetings.rows.map((row) => row.title), [longTitle], "the whole title is served");
       assert.equal(declaration(rule(style, "table"), "min-width"), "32rem");
       assert.ok(!/overflow-x:hidden/.test(style), "no horizontal overflow is hidden");
+      // A long unbroken title reflows inside the region: the region itself, the
+      // collection panel that holds it and every cell wrap anywhere, so the
+      // page never widens and the scroller keeps the table's overflow local.
+      assert.match(style, /\.table-scroll\{[^}]*max-width:100%/);
+      assert.match(style, /\.collection-table\{[^}]*min-width:0[^}]*max-width:100%/);
+      const panelRule = /\.collection-panel,\.collection-table\{([^}]*)\}/.exec(style)?.[1] ?? "";
+      assert.match(panelRule, /min-width:0/, "the collection panel shrinks inside the content column");
+      assert.match(panelRule, /max-width:100%/);
+      const cells = /\.table-scroll,[^}]*|th,td\{([^}]*)\}/.exec(style)?.[1] ?? "";
+      assert.match(rule(style, "th,td"), /overflow-wrap:anywhere/, "a cell's text wraps anywhere");
+      assert.match(rule(style, "main"), /overflow-wrap:anywhere/);
+      assert.ok(!/body\{[^}]*overflow-x/.test(style), "the document never scrolls sideways");
+      // Both destinations in the served document are reachable: the title link
+      // and the collection's own Add meeting action.
+      assert.match(meetings.rows[0].href, /^\/meetings\/meeting-\d+$/, "the row links its own meeting");
+      assert.deepEqual(meetings.add, { label: "Add meeting", href: "/new/meeting" });
     } finally {
       await app.close();
     }
