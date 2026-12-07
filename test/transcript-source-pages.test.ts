@@ -603,7 +603,7 @@ describe("transcript source views: original, text and passages", () => {
         assert.equal(decodeURIComponent(fragment), anchor, passage.id);
         assert.ok(replies.passages.body.includes(`id="${escapeHtml(anchor)}"`), passage.id);
         assert.ok(replies.passages.body.includes(escapeHtml(passage.text)), passage.text);
-        assert.ok(replies.passages.body.includes(`offsets ${passage.range.start}–${passage.range.end}`));
+        assert.ok(replies.passages.body.includes(`${passage.range.start}–${passage.range.end} (UTF-16`));
         assert.ok(replies.passages.body.includes(`line ${passage.location.line}, column ${passage.location.column}`));
       }
     } finally {
@@ -778,23 +778,33 @@ describe("transcript source views: escaped text and quotes", () => {
     // The same passage id in two sources of one transcript never collides.
     assert.notEqual(anchorIdForText(read, "First"), anchorIdForText(other, "First"));
     const section = passagesSection(read, read.meetingId);
-    assert.ok(section.body.includes("offsets 0–5 (UTF-16, start inclusive, end exclusive)"));
+    assert.ok(section.body.includes("0–5 (UTF-16, start inclusive, end exclusive)"), "the citation offsets are shown");
     assert.ok(section.body.includes("line 1, column 1"));
     // The second passage follows one blank line, so it is at line 3, column 1;
     // its half-open offsets index the very text it sits in, and its row shows
     // that stored position (never the row number). The metadata is checked
     // inside the row that carries `Second`, so swapped locations between the
     // rows would fail.
-    assert.ok(section.body.includes("offsets 7–13 (UTF-16, start inclusive, end exclusive)"));
+    assert.ok(section.body.includes("7–13 (UTF-16, start inclusive, end exclusive)"));
     assert.ok(section.body.includes("line 3, column 1"));
     assert.equal(section.body.includes("line 2, column 1"), false, "no row is given its row number as a line");
     const secondRow = readTranscript(section.body).rows().find((row) => row.quote === "Second");
     assert.notEqual(secondRow, undefined, "the second row is rendered");
-    assert.equal(secondRow!.offsets.includes("offsets 7–13"), true, "the second row owns its offsets");
+    // The row's own `offsets` value states the full stored range and the
+    // UTF-16 half-open convention, so a shortened or re-worded range fails.
+    assert.equal(
+      secondRow!.offsets,
+      "7–13 (UTF-16, start inclusive, end exclusive)",
+      "the second row owns its full half-open offsets",
+    );
     assert.equal(secondRow!.position.includes("line 3, column 1"), true, "the second row owns its position");
     const firstRow = readTranscript(section.body).rows().find((row) => row.quote === "First");
     assert.notEqual(firstRow, undefined, "the first row is rendered");
-    assert.equal(firstRow!.offsets.includes("offsets 0–5"), true, "the first row owns its offsets");
+    assert.equal(
+      firstRow!.offsets,
+      "0–5 (UTF-16, start inclusive, end exclusive)",
+      "the first row owns its full half-open offsets",
+    );
     assert.equal(firstRow!.position.includes("line 1, column 1"), true, "the first row owns its position");
     // A passage starting mid-line shows its exact 1-based column: its text
     // starts at offset 2 of `  Second`, after two leading spaces, so its stored
@@ -812,7 +822,7 @@ describe("transcript source views: escaped text and quotes", () => {
       ],
     };
     const inlineBody = passagesSection(inline, inline.meetingId).body;
-    assert.ok(inlineBody.includes("offsets 2–8 (UTF-16, start inclusive, end exclusive)"));
+    assert.ok(inlineBody.includes("2–8 (UTF-16, start inclusive, end exclusive)"));
     assert.ok(inlineBody.includes("line 1, column 3"), "a passage starting mid-line keeps its column");
     // In stored order, the second row follows the first.
     assert.ok(section.body.indexOf("First") < section.body.indexOf("Second"));
@@ -1035,7 +1045,7 @@ describe("transcript source views: resolved references", () => {
       // The listing built from that same state omits the unreferenced source.
       const section = meetingSourceSection(withoutSource, meetingId);
       assert.ok(section.includes("No transcript sources recorded yet."), "the empty source list says so");
-      assert.equal((section.match(/<li class="card">/g) ?? []).length, 0, "the unreferenced source is not listed");
+    assert.equal((section.match(/<li class="source-row row" data-source-id/g) ?? []).length, 0, "the unreferenced source is not listed");
       assert.equal(section.includes("orphan.txt"), false, "the unreferenced filename is not listed");
       const routes = registerRoutes(orphaned);
       // The meeting detail route reads a percent-encoded path id, so the

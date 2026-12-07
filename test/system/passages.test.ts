@@ -94,6 +94,15 @@ function paddedPassage(header: string, byteLength: number): string {
   return header + "x".repeat(byteLength - headerBytes);
 }
 
+/** A deterministic text of 21 short single-row passages, one per paragraph. */
+function twentyOneText(): string {
+  const passages: string[] = [];
+  for (let index = 1; index <= 21; index += 1) {
+    passages.push(`Point ${index}: a short agreed note.`);
+  }
+  return passages.join("\n\n");
+}
+
 /** A deterministic many-passage text of exactly two MiB. */
 function manyText(): string {
   const separator = "\n\n";
@@ -161,25 +170,59 @@ function seededFromRead(read: TranscriptSourceRead): SeededSource {
 }
 
 /**
- * A text whose complete page-one document is exactly the page byte limit. The
- * measurement uses a detached read with the same id lengths as a real stored
- * source, then the caller imports that exact text and checks the real reply's
- * size over HTTP.
+ * The calibration of the exact-fit fixture, and its paired overflow text.
+ *
+ * The fixture is measured with the fit meeting's own id and with synthetic
+ * transcript, source and passage ids whose spellings are exactly as long as
+ * the ones the store will assign (64 hex digits each), so the document the
+ * planner measures is byte-for-byte the document the server later serves. Two
+ * independent ASCII knobs size it: the whole source is two stored passages,
+ * each of which fits one page on its own, and the last passage is padded to the
+ * largest length the one-page plan still accepts. Whatever slack that leaves
+ * between the measured document and the page limit is then taken up on the
+ * first passage, one ASCII byte at a time, so the served document reaches the
+ * limit exactly instead of approximately: the plan's own row accounting sums to
+ * the one-page allowance, and equality is accepted.
  */
-function exactlyFittingText(
+interface FittingFixture {
+  /** The text whose complete one-page document is exactly the page byte limit. */
+  readonly fitText: string;
+  /** The same text with one more ASCII byte on the last passage. */
+  readonly overflowText: string;
+  /** The exact byte count the calibration predicts for the served fit document. */
+  readonly expectedBytes: number;
+}
+
+/** The first passage's own text before it is padded to take up the slack. */
+const FITTING_FIRST_PASSAGE = "Row one: a short agreed note.";
+
+/**
+ * Calibrate the exact-fit fixture against the actual one-page markup and shell
+ * of one meeting. Every measurement is the page the reader serves (its own
+ * header, rows and shell, with the real meeting id), so the prediction and the
+ * served response cannot drift apart; the lengths of the synthetic ids match
+ * the lengths the store assigns, so no id can silently resize the measurement.
+ */
+function fittingFixture(
   store: Awaited<ReturnType<typeof openStore>>,
   meetingId: string,
-): string {
+): FittingFixture {
   const fakeTranscriptId = `sha256:${"a".repeat(64)}`;
   const fakeSourceId = `${"b".repeat(64)}.paste.${"c".repeat(64)}`;
   // A stored passage id keeps the transcript identity, not the source identity.
   const fakePassageId = `${fakeTranscriptId}/p1`;
+  const fakeSecondPassageId = `${fakeTranscriptId}/p2`;
   const layout = layoutContextFor(
     sourcePageHref(meetingId, fakeTranscriptId, fakeSourceId, 1),
     store.snapshot(),
   );
-  const measure = (length: number) => {
-    const text = "A".repeat(length);
+  /** Measure the served page-one document for one pair of ASCII paddings. */
+  const measure = (firstPad: number, lastPad: number) => {
+    const first = FITTING_FIRST_PASSAGE + "x".repeat(firstPad);
+    const last = "A".repeat(lastPad);
+    const firstLength = first.length;
+    const lastStart = firstLength + 2;
+    const text = `${first}\n\n${last}`;
     const read: TranscriptSourceRead = {
       transcriptId: fakeTranscriptId,
       engagementId: "engagement",
@@ -194,27 +237,51 @@ function exactlyFittingText(
         {
           id: fakePassageId,
           sourceId: fakeSourceId,
-          range: { start: 0, end: length },
-          location: { start: 0, end: length, line: 1, column: 1 },
-          text,
+          range: { start: 0, end: firstLength },
+          location: { start: 0, end: firstLength, line: 1, column: 1 },
+          text: first,
+        },
+        {
+          id: fakeSecondPassageId,
+          sourceId: fakeSourceId,
+          range: { start: lastStart, end: lastStart + lastPad },
+          location: { start: lastStart, end: lastStart + lastPad, line: 3, column: 1 },
+          text: last,
         },
       ],
     };
-    return passagesSection(read, meetingId, { page: 1, layout });
+    const section = passagesSection(read, meetingId, { page: 1, layout });
+    const html = renderPage(section.title, section.body, layout).html;
+    return { bytes: Buffer.byteLength(html, "utf8"), finalPage: section.finalPage };
   };
-  let low = 1;
-  let high = CONTENT_BYTE_LIMIT + 100_000;
-  assert.ok(measure(high).finalPage > 1, "the upper search bound does not fit one page");
-  while (low < high) {
-    const middle = Math.floor((low + high + 1) / 2);
-    if (measure(middle).finalPage === 1) low = middle;
-    else high = middle - 1;
-  }
-  const section = measure(low);
-  assert.equal(section.finalPage, 1);
-  const html = renderPage(section.title, section.body, layout).html;
-  assert.equal(Buffer.byteLength(html, "utf8"), PAGE_BYTE_LIMIT, "the fixture is exactly the page limit");
-  return "A".repeat(low);
+
+  /**
+   * The largest ASCII padding for which the predicate still keeps the document
+   * on one page, found by a bounded search over a monotone predicate. Nothing
+   * here assumes the size the allowance has: the search measures the served
+   * page, so a planner whose allowance changed simply produces a different
+   * document, and the byte assertion in the test reports it.
+   */
+  const largestPad = (pad: (value: number) => boolean): number => {
+    let low = 0;
+    let high = CONTENT_BYTE_LIMIT + 100_000;
+    assert.equal(pad(high), false, "the upper search bound does not fit one page");
+    assert.equal(pad(0), true, "the unpadded rows fit one page");
+    while (low < high) {
+      const middle = Math.floor((low + high + 1) / 2);
+      if (pad(middle)) low = middle;
+      else high = middle - 1;
+    }
+    return low;
+  };
+  // Each passage fits one page on its own: pad the second one first, then take
+  // up whatever slack remains on the first, so both rows stay whole.
+  const lastPad = largestPad((value) => measure(0, value).finalPage === 1);
+  const firstPad = largestPad((value) => measure(value, lastPad).finalPage === 1);
+  const state = measure(firstPad, lastPad);
+  assert.equal(state.finalPage, 1, "the calibrated document is a single page");
+  const fitText = `${FITTING_FIRST_PASSAGE}${"x".repeat(firstPad)}\n\n${"A".repeat(lastPad)}`;
+  return { fitText, overflowText: `${fitText}A`, expectedBytes: state.bytes };
 }
 
 async function createMeeting(
@@ -493,6 +560,10 @@ interface MainSeed {
   readonly many: SeededSource;
   readonly long: SeededSource;
   readonly fit: SeededSource;
+  readonly overflow: SeededSource;
+  readonly twentyOne: SeededSource;
+  /** The exact byte count the calibration predicts for the fit document. */
+  readonly fitExpectedBytes: number;
 }
 
 let mainServer: DocxTestServer | null = null;
@@ -508,7 +579,12 @@ before(async () => {
       const smallMeeting = await createMeeting(store, parents, "Small source", "2026-03-01");
       const manyMeeting = await createMeeting(store, parents, "Many passages", "2026-03-02");
       const longMeeting = await createMeeting(store, parents, "Long source", "2026-03-03");
+      // The fit and overflow meetings are created consecutively, so their ids
+      // have the same length and the two calibrated texts differ by one byte
+      // only.
       const fitMeeting = await createMeeting(store, parents, "Exactly fitting source", "2026-03-04");
+      const overflowMeeting = await createMeeting(store, parents, "Just over the fitting size", "2026-03-05");
+      const twentyOneMeeting = await createMeeting(store, parents, "Twenty-one short passages", "2026-03-06");
       const small = await pasteSource(
         store,
         engagement.id,
@@ -517,8 +593,11 @@ before(async () => {
       );
       const many = await pasteSource(store, engagement.id, manyMeeting, manyText());
       const long = await pasteSource(store, engagement.id, longMeeting, longText());
-      const fit = await pasteSource(store, engagement.id, fitMeeting, exactlyFittingText(store, fitMeeting));
-      main = { small, many, long, fit };
+      const fixture = fittingFixture(store, fitMeeting);
+      const fit = await pasteSource(store, engagement.id, fitMeeting, fixture.fitText);
+      const overflow = await pasteSource(store, engagement.id, overflowMeeting, fixture.overflowText);
+      const twentyOne = await pasteSource(store, engagement.id, twentyOneMeeting, twentyOneText());
+      main = { small, many, long, fit, overflow, twentyOne, fitExpectedBytes: fixture.expectedBytes };
     } finally {
       await store.close();
     }
@@ -547,7 +626,19 @@ describe("system passages pages: one bounded range at a time", () => {
     assert.equal(Buffer.byteLength(main.long.text, "utf8"), CONTENT_BYTE_LIMIT, "the single-passage source is exactly 2 MiB");
     assert.equal(main.many.passages.length, MANY_PASSAGE_COUNT, "the many-passage source keeps its 405 stored passages");
     assert.equal(main.long.passages.length, 1, "the long source is one stored passage");
-    assert.equal(main.fit.passages.length, 1, "the exactly fitting source is one stored passage");
+    assert.equal(main.fit.passages.length, 2, "the exactly fitting source is two stored passages");
+    assert.equal(main.overflow.passages.length, 2, "the paired overflow source is two stored passages");
+    assert.equal(main.twentyOne.passages.length, 21, "the short source keeps its 21 stored passages");
+    assert.equal(
+      main.overflow.text.length,
+      main.fit.text.length + 1,
+      "the paired overflow text is the fitting text plus one ASCII byte",
+    );
+    assert.equal(
+      main.overflow.text.slice(0, main.fit.text.length),
+      main.fit.text,
+      "the paired overflow text starts with the whole fitting text",
+    );
     assert.equal(Buffer.byteLength(main.fit.text, "utf8") > 0, true);
   });
 
@@ -571,12 +662,68 @@ describe("system passages pages: one bounded range at a time", () => {
     const base = origin();
     const row = await onlySourceRow(base, main.fit.meetingId);
     const page = await passagesPage(base, row.passages);
-    assert.equal(page.bytes, PAGE_BYTE_LIMIT, "the complete document is exactly 256 KiB");
+    assert.equal(page.bytes, PAGE_BYTE_LIMIT, "the complete document is exactly 262,144 UTF-8 bytes");
+    assert.equal(page.bytes, main.fitExpectedBytes, "the served document is the size the calibration measured");
     assert.equal(page.rows.length, main.fit.passages.length, "every stored passage is shown once");
     assert.deepEqual(page.rows.map((candidate) => candidate.text), main.fit.passages.map((passage) => passage.text));
     assert.equal(page.previous, null, "the exactly fitting source has no Previous link");
     assert.equal(page.next, null, "the exactly fitting source has no Next link");
     assert.equal(readTranscript(page.document).pager(), undefined, "no paging navigation at all");
+  });
+
+  it("row 1 (one byte over): the paired overflow source moves its last row intact onto a second page", async () => {
+    const base = origin();
+    const row = await onlySourceRow(base, main.overflow.meetingId);
+    const first = await passagesPage(base, row.passages);
+    // One added ASCII byte takes the source over the limit, so it pages; page
+    // one keeps its first row alone and every served document stays within the
+    // limit.
+    assert.ok(first.bytes <= PAGE_BYTE_LIMIT, `page one is ${first.bytes} bytes, at most ${PAGE_BYTE_LIMIT}`);
+    assert.equal(first.previous, null, "page one has no Previous link");
+    assert.notEqual(first.next, null, "the overflow source offers a Next link");
+    const last = await passagesPage(base, first.next!);
+    assert.ok(last.bytes <= PAGE_BYTE_LIMIT, `page two is ${last.bytes} bytes, at most ${PAGE_BYTE_LIMIT}`);
+    assert.equal(last.previous, row.passages, "Previous returns to the base URL");
+    assert.equal(last.next, null, "the last page has no Next link");
+    // The whole last passage moved intact: same stored passage, same citation
+    // range, and the complete padded quotation with the one added byte.
+    const stored = main.overflow.passages[1];
+    const movedRow = last.rows[0];
+    assert.equal(movedRow.passageId, stored.id, "the moved row keeps the stored passage identity");
+    assert.equal(movedRow.citationStart, stored.range.start, "the moved row keeps the stored citation start");
+    assert.equal(movedRow.citationEnd, stored.range.end, "the moved row keeps the stored citation end");
+    assert.equal(movedRow.continuation, "", "the moved row is the whole passage, not a continuation");
+    assert.equal(movedRow.text, stored.text, "the moved row holds the complete quotation intact");
+    assert.equal(movedRow.text.length, main.fit.passages[1].text.length + 1, "the moved quotation carries the added byte");
+    assert.deepEqual(first.rows.map((candidate) => candidate.text), [main.overflow.passages[0].text], "page one keeps the first row");
+  });
+
+  it("row 2 (21 short passages): page one presents 20 rows and Next, and page two the last passage and Previous to the base URL", async () => {
+    const base = origin();
+    const row = await onlySourceRow(base, main.twentyOne.meetingId);
+    const first = await passagesPage(base, row.passages);
+    // Both served documents stay within the complete response limit.
+    assert.ok(first.bytes <= PAGE_BYTE_LIMIT, `page one is ${first.bytes} bytes, at most ${PAGE_BYTE_LIMIT}`);
+    assert.equal(first.path, row.passages, "page one is served at the base URL");
+    assert.equal(first.rows.length, PAGE_ROW_LIMIT, "page one presents 20 rows");
+    assert.deepEqual(
+      first.rows.map((candidate) => candidate.text),
+      main.twentyOne.passages.slice(0, PAGE_ROW_LIMIT).map((passage) => passage.text),
+      "page one shows the first twenty passages in stored order",
+    );
+    assert.equal(first.previous, null, "page one has no Previous link");
+    assert.equal(first.next, `${row.passages}/page/2`, "Next names the second page canonically");
+    const last = await passagesPage(base, first.next!);
+    assert.ok(last.bytes <= PAGE_BYTE_LIMIT, `page two is ${last.bytes} bytes, at most ${PAGE_BYTE_LIMIT}`);
+    assert.equal(last.rows.length, 1, "page two presents the last passage alone");
+    assert.equal(last.rows[0].text, main.twentyOne.passages[20].text, "page two shows the stored last passage");
+    assert.equal(last.previous, row.passages, "Previous returns to the base URL");
+    assert.equal(last.next, null, "the last page has no Next link");
+    assert.deepEqual(
+      pagerRange(last.document),
+      { first: 21, last: 21, total: 21 },
+      "page two names its own visible row range",
+    );
   });
 
   it("row 2: a multi-page source serves page one at the base URL and /page/1 with a Next link to page two", async () => {

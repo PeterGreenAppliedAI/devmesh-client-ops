@@ -53,7 +53,7 @@ import {
   PASTE_CONTROL,
   type MultipartFile,
 } from "./transcript-multipart.ts";
-import { link, pageWith, showValue, titleLink } from "./work-pages.ts";
+import { cardPanel, link, pageWith, titleLink } from "./work-pages.ts";
 import { readableDate } from "./ui-values.ts";
 
 /** What a transcript import route may read from an accepted request. */
@@ -525,21 +525,27 @@ function meetingLink(meetingId: string, day: string, title: string, structural: 
 function resultLines(result: TranscriptImportResult, snapshot: Snapshot): string[] {
   const meeting = result.meeting;
   const lines: string[] = [];
-  lines.push(`<p data-result-line="meeting">Meeting: ${meetingLink(meeting.id, meeting.date, meeting.title, true)}</p>`);
+  lines.push(
+    `<p data-result-line="meeting"><span class="field-label">Meeting</span> ${meetingLink(meeting.id, meeting.date, meeting.title, true)}</p>`,
+  );
   const project =
     meeting.projectId === undefined ? undefined : snapshot.projects.find((candidate) => candidate.id === meeting.projectId);
-  lines.push(`<p data-result-line="project">Project: ${project === undefined ? showValue("") : titleLink(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`);
+  lines.push(
+    `<p data-result-line="project"><span class="field-label">Project</span> ${project === undefined ? "(no project)" : titleLink(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`,
+  );
   if (result.explanation !== undefined) {
     lines.push(`<p role="status" data-result-line="explanation">${escapeHtml(result.explanation.message)}</p>`);
   }
   if (result.canonicalMeetingId !== undefined) {
     lines.push(
-      `<p data-result-line="canonical">Canonical meeting: ${titleLink(`/meetings/${encodeURIComponent(result.canonicalMeetingId)}`, "open the canonical meeting")}</p>`,
+      `<p data-result-line="canonical"><span class="field-label">Canonical meeting</span> ${titleLink(`/meetings/${encodeURIComponent(result.canonicalMeetingId)}`, "open the canonical meeting")}</p>`,
     );
   }
   if (result.conflicts.length > 0) {
     const items = result.conflicts.map((conflict) => conflictItem(conflict, snapshot)).join("");
-    lines.push(`<div data-result-conflicts role="status"><p>The stored meeting keeps these values; the submitted ones were not written.</p><ul>${items}</ul></div>`);
+    lines.push(
+      `<div data-result-conflicts role="status"><p>The stored meeting keeps these values; the submitted ones were not written.</p><dl class="conflict-list">${items}</dl></div>`,
+    );
   }
   return lines;
 }
@@ -566,10 +572,11 @@ function conflictProject(projectId: string, snapshot: Snapshot): string {
 }
 
 /**
- * One conflict entry: the field's readable name and the supplied and preserved
- * values, formatted independently by that field. Titles and notes are escaped
- * text, dates keep their exact machine value in a time element, and projects
- * are resolved against the post-commit snapshot.
+ * One conflict entry: the field's readable label in its own labelled row, then
+ * the supplied and preserved values, each separately marked and formatted
+ * independently by that field. Titles and notes are escaped text, dates keep
+ * their exact machine value in a time element, and projects are resolved
+ * against the post-commit snapshot.
  */
 function conflictItem(conflict: TranscriptConflict, snapshot: Snapshot): string {
   const value = (raw: string): string => {
@@ -578,8 +585,10 @@ function conflictItem(conflict: TranscriptConflict, snapshot: Snapshot): string 
     return escapeHtml(raw);
   };
   return (
-    `<li data-result-conflict>${CONFLICT_LABELS[conflict.field]}: submitted ${value(conflict.supplied)}, ` +
-    `kept ${value(conflict.preserved)}</li>`
+    `<div class="conflict-row" data-result-conflict>` +
+    `<dt>${escapeHtml(CONFLICT_LABELS[conflict.field])}</dt>\n` +
+    `<dd><span class="conflict-submitted" data-conflict-submitted>submitted ${value(conflict.supplied)}</span>\n` +
+    `<span class="conflict-kept" data-conflict-kept>kept ${value(conflict.preserved)}</span></dd></div>`
   );
 }
 
@@ -607,10 +616,20 @@ function resultPage(result: TranscriptImportResult, snapshot: Snapshot, scope: I
       ? []
       : [`<p>${titleLink(`/engagements/${encodeURIComponent(scope.engagement.id)}`, "Return to the engagement")}</p>`]),
   ].join("\n");
-  return pageWith(title, resultBreadcrumbs(scope), [
-    { title: "Result", body: lines.join("\n") },
-    { title: "Where to go next", body: back },
-  ]);
+  // The result and its onward actions are the shared icon-headed cards every
+  // other composed page draws, so the page opens on one quiet result card with
+  // a header bar rather than on a bare heading above loose paragraphs.
+  const nav = resultBreadcrumbs(scope)
+    .map((entry) => titleLink(entry.href, entry.label))
+    .join(" · ");
+  return renderPage(
+    title,
+    [
+      `<nav>${nav}</nav>`,
+      cardPanel({ title: "Result", icon: "check", action: "", body: lines.join("\n") }),
+      cardPanel({ title: "Where to go next", icon: "arrow", action: "", body: back }),
+    ].join("\n"),
+  );
 }
 
 // ---------------------------------------------------------------------------

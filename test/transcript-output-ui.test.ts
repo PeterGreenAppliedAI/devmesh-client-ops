@@ -221,9 +221,9 @@ describe("transcript output: readable meeting metadata", () => {
       const items = conflictItems(repeat);
       assert.equal(items.length, 3, "exactly three conflict entries are shown");
       assert.deepEqual(items.map(visibleText), [
-        "Title: submitted A different title, kept Paste meeting",
-        "Date: submitted Sun 1 Feb 2026, kept Sat 10 Jan 2026",
-        "Notes: submitted A different note, kept Imported notes",
+        "Title submitted A different title kept Paste meeting",
+        "Date submitted Sun 1 Feb 2026 kept Sat 10 Jan 2026",
+        "Notes submitted A different note kept Imported notes",
       ]);
       // Both dates keep their exact machine value beside the readable text.
       const dateEntry = readTranscript(repeat).conflict("Date");
@@ -387,7 +387,7 @@ describe("transcript output: readable meeting metadata", () => {
         assert.equal(reply.status, 200, `the repeat succeeds: ${reply.body.slice(0, 300)}`);
         const unresolvedEntry = readTranscript(reply.body).conflict("Project");
         assert.notEqual(unresolvedEntry, undefined, "the unresolvable project conflict is reported");
-        assert.equal(unresolvedEntry!.text, `Project: submitted (no project), kept ${omitted.id}`);
+        assert.equal(unresolvedEntry!.text, `Project submitted (no project) kept ${omitted.id}`);
         assert.equal(unresolvedEntry!.kept, omitted.id, "the unresolvable kept id is shown escaped, never under a name it does not have");
         assert.deepEqual(unresolvedEntry!.links, [], "the unresolvable id is never turned into a link");
         assert.equal(unresolvedEntry!.text.includes("Omitted <project>"), false, "no name is invented for an id that cannot be resolved");
