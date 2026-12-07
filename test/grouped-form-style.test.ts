@@ -27,6 +27,8 @@ import { escapeHtml, actionLink, link, secondaryLink, uiLink } from "../src/html
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
+import { Page } from "./page-reader.ts";
+import { readMain, readShell } from "./shell-page.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1149,8 +1151,12 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
     }
     // The Clients index's main carries its one Add client, and the three
     // details each carry their one Edit, whatever the width or theme.
-    const listMain = pages.clientsList.slice(pages.clientsList.indexOf('<main id="main">'));
-    assert.equal((listMain.match(/href="\/clients\/new"/g) ?? []).length, 1, "one Add client in main");
+    const listMain = readMain(pages.clientsList).main;
+    assert.equal(
+      new Page(pages.clientsList).links(listMain).filter((anchor) => anchor.href === "/clients/new").length,
+      1,
+      "one Add client in main",
+    );
     for (const html of [pages.clientDetail, pages.engagementDetail, pages.projectDetail]) {
       for (const theme of THEMES) {
         for (const width of WIDTHS) {
@@ -1976,8 +1982,10 @@ describe("grouped-form-style: the served design resolves at both widths and them
     // A task's linked parent ancestry, including its project, is the shell's
     // Location breadcrumb now, so the summary repeats no Project fact; the
     // breadcrumb's own project link is the marked navigation value.
-    const taskLocation = /<nav class="breadcrumb" aria-label="Location"><ol>([\s\S]*?)<\/ol>/.exec(pages.taskDetail)?.[1] ?? "";
-    assert.match(taskLocation, /<a href="\/projects\/[^"]+" class="ui-link">/, "the task's Location project link is marked");
+    assert.ok(
+      readShell(pages.taskDetail).ancestry().some((entry) => entry.href.startsWith("/projects/")),
+      "the task's Location project link is a real destination",
+    );
     assert.equal(/<dt>Project<\/dt>/.test(pages.taskDetail), false, "a placed task carries no Project fact");
     assert.match(board, /class="[^"]*ui-link[^"]*"/, "the client board link is marked");
     assert.equal(summaryField(pages.meetingDetail, "Project"), "No project", "an engagement-only meeting's Project fact states the missing project");

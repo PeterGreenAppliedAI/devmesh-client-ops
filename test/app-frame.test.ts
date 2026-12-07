@@ -24,6 +24,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { sourcePageHref } from "../src/transcript-source-pages.ts";
 import { transcriptService } from "../src/transcript-store.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
+import { readShell, type ShellLink } from "./shell-page.ts";
 
 const roots: string[] = [];
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -101,6 +102,8 @@ function send(base: string, options: RequestOptions = {}): Promise<Reply> {
   });
 }
 
+type Link = ShellLink;
+
 function unescapeHtml(text: string): string {
   return text
     .replace(/&lt;/g, "<")
@@ -110,51 +113,35 @@ function unescapeHtml(text: string): string {
     .replace(/&amp;/g, "&");
 }
 
-/** One link: its escaped-then-unescaped href, its label and its current attribute. */
-interface Link {
-  readonly href: string;
-  readonly label: string;
-  readonly current: string;
+/** One link, read the way a person sees it: label, destination and current marker. */
+function pairsOf(links: readonly { label: string; href: string }[]): string[][] {
+  return links.map((link) => [link.label, link.href]);
 }
 
-const LINK = /<a href="([^"]*)"([^>]*)>([\s\S]*?)<\/a>/g;
-/** Every decorative SVG a link or summary may carry before its visible text. */
-const DECORATION = /<svg[\s\S]*?<\/svg>/g;
-
-/** The visible text of one control: its markup with every decorative SVG removed. */
-function textOf(inner: string): string {
-  return inner.replace(DECORATION, "").replace(/<[^>]*>/g, "").trim();
-}
-
-function linksOf(navBody: string): Link[] {
-  return [...navBody.matchAll(LINK)].map((match) => ({
-    href: unescapeHtml(match[1]),
-    current: /aria-current="([^"]*)"/.exec(match[2])?.[1] ?? "",
-    label: unescapeHtml(textOf(match[3])),
-  }));
-}
-
-/** Every Primary landmark of one document, as its links in order. */
+/** The eight Workspace destinations of each navigation copy, in document order. */
 function primaryNavs(body: string): Link[][] {
-  // The rail and the phone Menu each carry the same eight Workspace links; the
-  // separate Archived destination is read by `archivedLinks`.
-  const navs = [...body.matchAll(/<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>/g)];
-  assert.equal(navs.length, 2, "both presentations carry the primary navigation");
-  return navs.map((nav) => linksOf(nav[1]));
+  return readShell(body)
+    .workspaceLinks()
+    .map((links) => links.map((link) => ({ href: link.href, label: link.label, current: link.current })));
 }
 
-/** Every separate Archived destination of one document, in presentation order. */
+/** The separate Archived destination of each navigation copy. */
 function archivedLinks(body: string): Link[][] {
-  const navs = [...body.matchAll(/<nav class="archived-nav" aria-label="Archived">([\s\S]*?)<\/nav>/g)];
-  assert.equal(navs.length, 2, "both presentations carry the separate Archived destination");
-  return navs.map((nav) => linksOf(nav[1]));
+  return readShell(body)
+    .archivedLinks()
+    .map((links) => links.map((link) => ({ href: link.href, label: link.label, current: link.current })));
 }
 
-/** Every Client shortcuts landmark of one document, as its links in order. */
+/** The Client shortcuts of each navigation copy, in stored order. */
 function shortcutNavs(body: string): Link[][] {
-  const navs = [...body.matchAll(/<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/g)];
-  assert.equal(navs.length, 2, "both presentations carry the client shortcuts");
-  return navs.map((nav) => linksOf(nav[1]));
+  return readShell(body)
+    .shortcutLinks()
+    .map((links) => links.map((link) => ({ href: link.href, label: link.label, current: link.current })));
+}
+
+/** The Client shortcuts landmarks of one document, read through their own copies. */
+function shortcutLandmarks(body: string): Link[][] {
+  return shortcutNavs(body);
 }
 
 const WORKSPACE_PAIRS: readonly (readonly [string, string])[] = [
@@ -175,9 +162,10 @@ const PRIMARY_PAIRS: readonly (readonly [string, string])[] = [
 
 /** Assert the nine exact ordered primary pairs, and which one is current. */
 function assertPrimary(body: string, current: string | null, where: string): void {
+  const shell = readShell(body);
   for (const nav of primaryNavs(body)) {
     assert.deepEqual(
-      nav.map((link) => [link.label, link.href]),
+      pairsOf(nav),
       WORKSPACE_PAIRS.map((pair) => [...pair]),
       `${where} carries the eight Workspace destinations in order`,
     );
@@ -188,17 +176,18 @@ function assertPrimary(body: string, current: string | null, where: string): voi
     );
   }
   for (const nav of archivedLinks(body)) {
-    assert.deepEqual(
-      nav.map((link) => [link.label, link.href]),
-      [["Archived", "/archived"]],
-      `${where} carries the separate Archived destination near the foot`,
-    );
+    assert.deepEqual(pairsOf(nav), [["Archived", "/archived"]], `${where} carries the separate Archived destination near the foot`);
     assert.deepEqual(
       nav.filter((link) => link.current === "page").map((link) => link.href),
       current === "/archived" ? ["/archived"] : [],
       `${where} marks Archived alone on the archived page`,
     );
   }
+  assert.deepEqual(
+    shell.currentWorkspaces(),
+    current === null || current === "/archived" ? ["", ""] : [current, current],
+    `${where} marks the same destination current in the rail and the phone menu`,
+  );
 }
 
 /** Assert the exact active-client shortcuts, and which one is a location. */
@@ -208,6 +197,7 @@ function assertShortcuts(
   current: string | null,
   where: string,
 ): void {
+  const shell = readShell(body);
   for (const nav of shortcutNavs(body)) {
     assert.deepEqual(
       nav.map((link) => link.href),
@@ -220,6 +210,11 @@ function assertShortcuts(
       `${where} marks exactly the current client shortcut`,
     );
   }
+  assert.deepEqual(
+    shell.currentShortcuts(),
+    current === null ? ["", ""] : [`/clients/${current}`, `/clients/${current}`],
+    `${where} marks the same shortcut current in both copies`,
+  );
 }
 
 /**
@@ -238,31 +233,29 @@ function assertHtmlResponse(reply: Reply, where: string): void {
   assert.ok(!reply.body.includes("<script"), `${where} loads no script`);
   assert.ok(!/<link[\s>]/.test(reply.body), `${where} loads no external asset`);
   assert.ok(!/\son[a-z]+\s*=/.test(reply.body), `${where} carries no inline event handler`);
-  assert.equal(reply.body.split('<main id="main">').length - 1, 1, `${where} has one main landmark`);
-  assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/, `${where} keeps the skip link`);
+  const shell = readShell(reply.body);
+  shell.main();
+  const skip = shell.skipLink();
+  assert.equal(skip.label, "Skip to main content", `${where} keeps the skip link`);
+  assert.equal(skip.target?.tag, "main", `${where} resolves the skip link's fragment to the main landmark`);
 }
 
-/** The one New… disclosure: its four ordinary links, in order. */
+/** The one New record disclosure and its four ordinary links, in order. */
 function newLinks(body: string): Link[] {
-  const disclosures = [...body.matchAll(/<details class="new-menu"><summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/g)];
-  assert.equal(disclosures.length, 1, "the top bar carries exactly one New record disclosure");
-  assert.equal(textOf(disclosures[0][1]), "New record", "the one creation disclosure is named in visible text");
-  return linksOf(disclosures[0][2]);
+  const disclosure = readShell(body).newRecord();
+  assert.equal(disclosure.disclosure.summary, "New record", "the one creation disclosure is named in visible text");
+  return disclosure.links.map((link) => ({ href: link.href, label: link.label, current: link.current }));
 }
 
 /** The one Location landmark of a document, as its entries in order. */
 function locationOf(body: string): { href?: string; label: string; current: boolean }[] {
-  const header = /<header class="location">([\s\S]*?)<\/header>/.exec(body);
-  assert.ok(header !== null, "the top bar carries one Location landmark");
-  return [...header[1].matchAll(/<li(?: class="([^"]*)")?>([\s\S]*?)<\/li>/g)].map((match) => {
-    const anchor = /<a href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/.exec(match[2]);
-    if (anchor !== null) {
-      return { href: unescapeHtml(anchor[1]), label: unescapeHtml(textOf(anchor[2])), current: false };
-    }
-    const span = /<span([^>]*)>([\s\S]*?)<\/span>/.exec(match[2]);
-    assert.ok(span !== null, "a Location entry is a link or a named place");
-    return { label: unescapeHtml(textOf(span[2])), current: span[1].includes('aria-current="page"') };
-  });
+  return readShell(body)
+    .location()
+    .map((entry) => ({
+      ...(entry.href === undefined ? {} : { href: entry.href }),
+      label: entry.label,
+      current: entry.current === "page",
+    }));
 }
 
 interface Seeds {
@@ -332,12 +325,13 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       assert.equal(home.status, 200);
       assertHtmlResponse(home, "home");
       assertPrimary(home.body, "/", "home");
-      assert.match(home.body, /<header class="masthead app-header">/);
-      // The two-line brand names the product in visible text beside the mark.
-      const railBrand = /<aside class="sidebar">([\s\S]*?)<\/aside>/.exec(home.body)?.[1] ?? "";
-      assert.match(railBrand, /^<a class="brand ui-link" href="\/"><svg class="mark"[^>]*aria-hidden="true" focusable="false">[\s\S]*?<\/svg><span>DevMesh<small>Client operations<\/small><\/span><\/a>/, "the rail opens on the two-line brand");
-      assert.match(home.body, /<header class="masthead app-header"><a class="brand mobile-brand ui-link" href="\/"><svg class="mark"[^>]*aria-hidden="true" focusable="false">[\s\S]*?<\/svg><span>DevMesh<small>Client operations<\/small><\/span><\/a>/, "the phone bar opens on the compact brand");
-      assert.ok(home.body.includes("DevMesh"));
+      // Both wordmarks name the product in visible text beside the drawn mark.
+      const brands = readShell(home.body).productLinks();
+      assert.equal(brands.length, 2, "the rail and the phone bar each open on a wordmark");
+      for (const wordmark of brands) {
+        assert.equal(wordmark.href, "/", "the wordmark is the one destination home");
+        assert.match(wordmark.label, /^DevMesh.*Client operations$/, "the two-line brand names the product in visible text");
+      }
       assert.deepEqual(
         locationOf(home.body),
         [
@@ -346,7 +340,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
         ],
         "a global page names Workspace and its own section",
       );
-      assert.equal((home.body.match(/<details class="new-menu">/g) ?? []).length, 1);
+      assert.equal(readShell(home.body).newRecord().disclosure.open, false, "New record arrives closed");
       assert.deepEqual(
         newLinks(home.body).map((link) => [link.label, link.href]),
         [
@@ -356,9 +350,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
           ["Meeting", "/new/meeting"],
         ],
       );
-      const disclosure = /<details class="new-menu">([\s\S]*?)<\/details>/.exec(home.body);
-      assert.ok(disclosure !== null);
-      assert.ok(!disclosure[1].includes("<form"), "opening New… submits nothing");
+      assert.ok(!readShell(home.body).newRecord().element.outer.includes("<form"), "opening New… submits nothing");
       const before = JSON.stringify(server.store.snapshot());
       for (const link of newLinks(home.body)) {
         const reply = await send(server.origin, { path: link.href });
@@ -565,9 +557,8 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       assertHtmlResponse(refused, "a refused move");
       assertPrimary(refused.body, "/kanban", "a refused move");
       // The breadcrumb is the stored task's own chain, in hierarchy order.
-      const location = /<header class="location">([\s\S]*?)<\/header>/.exec(refused.body)?.[1] ?? "";
       assert.deepEqual(
-        [...location.matchAll(/<li><a href="([^"]*)"[^>]*>/g)].map((match) => unescapeHtml(match[1])),
+        readShell(refused.body).ancestry().map((entry) => entry.href),
         [
           `/clients/${s.clients[1].id}`,
           `/engagements/${s.engagement.id}`,
@@ -610,10 +601,8 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
         .clients.filter((client) => client.id !== s.archived.id)
         .map((client) => client.id);
       assertShortcuts(refused.body, activeIds, s.clients[1].id, "a refused scoped item");
-      const location = /<header class="location">([\s\S]*?)<\/header>/.exec(refused.body)?.[1] ?? "";
-      const crumbs = [...location.matchAll(/<li><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/li>/g)].map((m) => m[1]);
       assert.deepEqual(
-        crumbs,
+        readShell(refused.body).ancestry().map((entry) => entry.href),
         [`/clients/${s.clients[1].id}`, `/engagements/${s.engagement.id}`],
         "the breadcrumb is the URL record's own chain",
       );
@@ -632,9 +621,8 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       assert.ok(engagementRefused.body.includes(s.clients[1].id), "the validated parent stays");
       // The collection-create refusal keeps Clients current beside its validated
       // parent breadcrumb, never a breadcrumb built from the submitted value.
-      const refusedLocation = /<header class="location">([\s\S]*?)<\/header>/.exec(engagementRefused.body)?.[1] ?? "";
       assert.deepEqual(
-        [...refusedLocation.matchAll(/<li><a href="([^"]*)"[^>]*>/g)].map((match) => unescapeHtml(match[1])),
+        readShell(engagementRefused.body).ancestry().map((entry) => entry.href),
         [`/clients/${s.clients[1].id}`],
         "the refused engagement create keeps its validated parent breadcrumb",
       );
@@ -646,9 +634,8 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       assert.equal(projectRefused.status, 400);
       assertHtmlResponse(projectRefused, "a refused project create");
       assertPrimary(projectRefused.body, "/clients", "a refused project create");
-      const projectLocation = /<header class="location">([\s\S]*?)<\/header>/.exec(projectRefused.body)?.[1] ?? "";
       assert.deepEqual(
-        [...projectLocation.matchAll(/<li><a href="([^"]*)"[^>]*>/g)].map((match) => unescapeHtml(match[1])),
+        readShell(projectRefused.body).ancestry().map((entry) => entry.href),
         [`/clients/${s.clients[1].id}`, `/engagements/${s.engagement.id}`],
         "the refused project create keeps its validated parent breadcrumbs in order",
       );
@@ -710,8 +697,11 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       // The archived client is absent from both presentations and is never the
       // current shortcut; the active clients keep their stored order.
       assertShortcuts(detail.body, s.clients.map((client) => client.id), null, "an archived client's detail page");
-      for (const nav of detail.body.matchAll(/<nav class="client-shortcuts"[\s\S]*?<\/nav>/g)) {
-        assert.ok(!nav[0].includes(`href="/clients/${s.archived.id}"`), "the archived client keeps no shortcut");
+      for (const links of readShell(detail.body).shortcutLinks()) {
+        assert.ok(
+          !links.some((link) => link.href === `/clients/${s.archived.id}`),
+          "the archived client keeps no shortcut",
+        );
       }
       assert.ok(detail.body.includes(escapeHtml("Gone")), "the page itself still names the client");
     } finally {
@@ -728,8 +718,9 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       assertHtmlResponse(reply, "a hostile workspace");
       assert.ok(reply.body.includes(escapeHtml(hostile.name)));
       assert.ok(!reply.body.includes(hostile.name), "the hostile name is escaped wherever it appears");
-      assert.equal(reply.body.split('<main id="main">').length - 1, 1);
-      assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
+      const shell = readShell(reply.body);
+      shell.main();
+      assert.equal(shell.skipLink().target?.tag, "main", "the skip link reaches the one main landmark");
     } finally {
       await server.close();
     }
@@ -789,7 +780,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
     const document = rest.join("\n");
     const expected = expectedLine.replace("EXPECTED:", "").split(",");
     assert.deepEqual(expected, ["/new/task", "/new/work-item", "/new/meeting"], "the chooser still builds its own hrefs");
-    assert.equal((document.match(/<details class="new-menu">/g) ?? []).length, 1, "exactly one New… disclosure");
+    assert.equal(readShell(document).newRecord().disclosure.open, false, "exactly one closed New… disclosure");
     assert.deepEqual(
       newLinks(document).map((link) => [link.label, link.href]),
       [
@@ -804,19 +795,6 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
   });
 });
 
-/**
- * Every Client shortcuts landmark of one document, as its links in order. The
- * shortcuts are visible on arrival: one named navigation landmark with its own
- * `Client shortcuts` heading, never a disclosure that has to be opened first.
- */
-function shortcutLandmarks(body: string): Link[][] {
-  const landmark = /<nav class="client-shortcuts" aria-label="Client shortcuts">(<div class="nav-title">Client shortcuts<\/div>)([\s\S]*?)<\/nav>/g;
-  return [...body.matchAll(landmark)].map((match) => {
-    assert.ok(match[1] !== undefined, "every landmark names its own heading");
-    return linksOf(match[2]);
-  });
-}
-
 describe("app frame: the full-width masthead and the visible shortcuts", () => {
   it("serves a viewport-wide masthead with the wordmark home link and a closed New…", async () => {
     const server = await running();
@@ -825,10 +803,15 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
       const reply = await send(server.origin, { path: "/tasks" });
       assert.equal(reply.status, 200);
       assertHtmlResponse(reply, "/tasks");
-      assert.match(reply.body, /<div class="nav-title">Workspace<\/div>/);
-      assert.equal((reply.body.match(/<details class="new-menu">/g) ?? []).length, 1);
-      assert.equal(textOf(/<details class="new-menu"><summary>([\s\S]*?)<\/summary>/.exec(reply.body)![1]), "New record");
-      assert.ok(!reply.body.includes('<details class="new-menu" open'), "New record arrives closed");
+      const shell = readShell(reply.body);
+      const creation = shell.newRecord();
+      assert.equal(creation.disclosure.summary, "New record");
+      assert.equal(creation.disclosure.open, false, "New record arrives closed");
+      assert.deepEqual(
+        creation.links.map((link) => link.href),
+        ["/clients/new", "/new/task", "/new/work-item", "/new/meeting"],
+        "the four creation links, in order",
+      );
       // One creation disclosure, at the trailing edge of the top bar beside
       // the Location landmark.
       const desktop = UI_STYLE.slice(UI_STYLE.indexOf("@media (min-width:901px){"));
@@ -836,13 +819,11 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
       // The nine ordered primary destinations are unchanged in both copies.
       assertPrimary(reply.body, "/tasks", "/tasks");
       // The skip link reaches the one main landmark with the one Tasks h1.
-      assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
-      const main = /<main id="main">([\s\S]*?)<\/main>/.exec(reply.body);
-      assert.ok(main !== null);
-      assert.equal(main[1].split("<h1>").length - 1, 1, "one page heading inside main");
-      assert.match(main[1], /<h1>Tasks<\/h1>/);
+      assert.deepEqual(shell.skipLink().label, "Skip to main content");
+      assert.equal(shell.skipLink().target?.tag, "main", "the skip target is the main landmark");
+      assert.deepEqual(shell.headings(), ["Tasks"], "one Tasks heading inside main");
       // The Location landmark is visible and names Workspace and the section.
-      assert.match(reply.body, /<nav class="breadcrumb" aria-label="Location">/);
+      assert.deepEqual(shell.locationLabels(), ["Workspace", "Tasks"]);
       assert.deepEqual(
         locationOf(reply.body),
         [
@@ -862,10 +843,9 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
       const s = await seed(server.store);
       const detail = await send(server.origin, { path: `/clients/${s.clients[1].id}` });
       assert.equal(detail.status, 200);
-      assert.equal((detail.body.match(/<details class="client-shortcuts-menu">/g) ?? []).length, 0, "no closed shortcut disclosure");
-      const landmarks = shortcutLandmarks(detail.body);
-      assert.equal(landmarks.length, 2, "one visible landmark per presentation");
-      for (const links of landmarks) {
+      const shell = readShell(detail.body);
+      assert.equal(shell.shortcutLandmarkCount(), 2, "one visible landmark per presentation");
+      for (const links of shell.shortcutLinks()) {
         assert.deepEqual(
           links.map((link) => [link.label, link.href]),
           s.clients.map((client) => [client.name, `/clients/${encodeURIComponent(client.id)}`]),
@@ -882,7 +862,7 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
       // A 200-character unbroken name is carried whole and wraps in the rail.
       const long = await server.store.createClient({ name: "N".repeat(200) });
       const withLong = await send(server.origin, { path: `/clients/${long.id}` });
-      for (const links of shortcutLandmarks(withLong.body)) {
+      for (const links of readShell(withLong.body).shortcutLinks()) {
         assert.ok(links.some((link) => link.label === "N".repeat(200)), "the whole long name is inside the landmark");
       }
       assert.match(UI_STYLE, /overflow-wrap:anywhere/);
@@ -907,7 +887,7 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
       "Home",
       "<p>body</p>",
     );
-    assert.equal(shortcutLandmarks(document).length, 2, "both presentations carry the long list");
+    assert.equal(readShell(document).shortcutLandmarkCount(), 2, "both presentations carry the long list");
     for (const nav of archivedLinks(document)) {
       assert.deepEqual(nav.map((link) => link.href), ["/archived"], "Archived stays at the foot");
     }
@@ -915,7 +895,7 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
 
   it("removes the shortcut landmark entirely when no client is active", () => {
     const document = renderLayoutDocument({ clients: [], ancestry: [] }, "Home", "<p>body</p>");
-    assert.ok(!document.includes('class="client-shortcuts"'), "no landmark with no clients");
+    assert.equal(readShell(document).shortcutLandmarkCount(), 0, "no landmark with no clients");
     assert.ok(!document.includes('aria-label="Client shortcuts"'), "and no empty shortcut landmark");
     assert.ok(!document.includes("Client shortcuts"), "and no empty heading");
     assertPrimary(document, null, "a context with no clients and no section");
@@ -928,7 +908,6 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
       const reply = await send(server.origin, { path: `/tasks/${s.task.id}` });
       assert.equal(reply.status, 200);
       assertHtmlResponse(reply, "a project task");
-      assert.equal((reply.body.match(/<nav class="breadcrumb/g) ?? []).length, 1, "one Location breadcrumb");
       assert.deepEqual(
         locationOf(reply.body),
         [
@@ -942,7 +921,7 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
       );
       assert.ok(reply.body.includes(escapeHtml(HOSTILE_CLIENT)), "a stored name with < and & reads back literally");
       assert.ok(!reply.body.includes(HOSTILE_CLIENT), "and never raw");
-      assert.match(reply.body, /<nav class="breadcrumb" aria-label="Location">/, "the linked chain stays visible");
+      assert.deepEqual(readShell(reply.body).locationLabels(), ["Workspace", "Tasks", HOSTILE_CLIENT, "Discovery", "Prototype"], "the linked chain stays visible");
     } finally {
       await server.close();
     }
@@ -970,10 +949,8 @@ describe("app frame: the four acceptance cases", () => {
       assert.equal(reply.status, 200);
       assertHtmlResponse(reply, "the task page");
       // The skip link reaches the one main landmark holding the one task h1.
-      const main = /<main id="main">([\s\S]*?)<\/main>/.exec(reply.body);
-      assert.ok(main !== null, "the skip target exists");
-      assert.equal(main[1].split("<h1>").length - 1, 1, "one task heading inside main");
-      assert.match(main[1], /<h1>Ship it<\/h1>/);
+      assert.equal(readShell(reply.body).skipLink().target?.tag, "main", "the skip target exists");
+      assert.deepEqual(readShell(reply.body).headings(), ["Ship it"], "one task heading inside main");
       // Location links the stored client, engagement and project in order.
       const location = locationOf(reply.body);
       assert.deepEqual(
@@ -1044,7 +1021,7 @@ describe("app frame: the four acceptance cases", () => {
       const reply = await send(server.origin, { path: "/clients" });
       assert.equal(reply.status, 200);
       assertHtmlResponse(reply, "/clients");
-      assert.equal((reply.body.match(/<details class="new-menu">/g) ?? []).length, 1, "one creation disclosure");
+      assert.equal(readShell(reply.body).newRecord().disclosure.summary, "New record", "one creation disclosure");
       assert.deepEqual(
         newLinks(reply.body).map((link) => [link.label, link.href]),
         [
@@ -1130,5 +1107,87 @@ describe("app frame: the icon vocabulary", () => {
     })();
     assert.ok(!reply.body.includes('<svg onload="x">'), "a stored name never becomes markup");
     assert.ok(reply.body.includes(escapeHtml('<svg onload="x">')), "it reads back as escaped text");
+  });
+});
+
+describe("app frame: the shell reader's three acceptance cases", () => {
+  it("D1: marks Clients current in both navigation copies of a client's page", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const due = s.clients[0];
+      assert.equal(due.name, "Due", "the first seeded client is named exactly Due");
+      const reply = await send(server.origin, { path: `/clients/${due.id}` });
+      assert.equal(reply.status, 200);
+      assertHtmlResponse(reply, "the client's own page");
+      const shell = readShell(reply.body);
+      // The rail and the phone Menu each name Clients as their current
+      // Workspace destination, read from that copy's own Primary landmark.
+      assert.deepEqual(shell.currentWorkspaces(), ["/clients", "/clients"], "Clients is current in the rail and the phone menu");
+      for (const copy of shell.copies()) {
+        assert.equal(
+          copy.workspace.find((link) => link.current === "page")?.label,
+          "Clients",
+          `the ${copy.name} copy names Clients as its current destination`,
+        );
+      }
+      // Due is the current client shortcut in both copies, at its own href.
+      assert.deepEqual(
+        shell.currentShortcuts(),
+        [`/clients/${due.id}`, `/clients/${due.id}`],
+        "Due is the current client shortcut in both copies",
+      );
+      for (const copy of shell.copies()) {
+        assert.equal(
+          copy.shortcuts.find((link) => link.current === "location")?.label,
+          "Due",
+          `the ${copy.name} copy marks Due as its current shortcut`,
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("D2: marks Due current and reads Workspace then Due from Location", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      const reply = await send(server.origin, { path: `/due?client=${s.clients[0].id}` });
+      assert.equal(reply.status, 200);
+      assertHtmlResponse(reply, "the Due filter in that workspace");
+      const shell = readShell(reply.body);
+      assert.deepEqual(shell.currentWorkspaces(), ["/due", "/due"], "Due is the current workspace destination in both copies");
+      assert.deepEqual(shell.locationLabels(), ["Workspace", "Due"], "the Location breadcrumb reads Workspace then Due");
+      assert.equal(shell.currentPlace(), "Due", "Due is the current place");
+      assert.deepEqual(shell.ancestry(), [], "a filtered list invents no ancestor links");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("D3: finds the closed New record disclosure and its four destinations in order", async () => {
+    const server = await running();
+    try {
+      await seed(server.store);
+      const reply = await send(server.origin, { path: "/tasks" });
+      assert.equal(reply.status, 200);
+      assertHtmlResponse(reply, "/tasks");
+      const creation = readShell(reply.body).newRecord();
+      assert.equal(creation.disclosure.summary, "New record", "the disclosure is named in its own summary");
+      assert.equal(creation.disclosure.open, false, "the New record disclosure arrives closed");
+      assert.deepEqual(
+        creation.links.map((link) => link.href),
+        ["/clients/new", "/new/task", "/new/work-item", "/new/meeting"],
+        "the four creation destinations, in order",
+      );
+      // Each destination the disclosure names answers a GET on this server.
+      for (const link of creation.links) {
+        const target = await send(server.origin, { path: link.href });
+        assert.equal(target.status, 200, `${link.href} answers a GET`);
+      }
+    } finally {
+      await server.close();
+    }
   });
 });
