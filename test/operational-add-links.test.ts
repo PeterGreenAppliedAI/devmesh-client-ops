@@ -33,6 +33,7 @@ import { meetingList } from "../src/meeting-pages.ts";
 import { workList } from "../src/work-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { homeGroup, readHome } from "./home-groups.ts";
+import { cardsOf } from "./fixtures/board-card.ts";
 import { ClientPage } from "./client-page.ts";
 
 // The two guidance sentences the operational pages show when a creation flow is
@@ -189,14 +190,14 @@ function sectionOf(document: string, title: string): string {
   return main.slice(at, end < 0 ? undefined : end);
 }
 
-/** How many cards one board lane holds. */
+/** How many cards one board lane holds, read by the shared board-card reader. */
 function cardsOfLane(document: string, heading: string): number {
-  return [...columnOf(document, heading).matchAll(/<li class="row board-card">/g)].length;
+  return cardsOf(columnOf(document, heading)).length;
 }
 
-/** The `<li class="row">` rows of one section, in document order. */
+/** The board cards of one section, in document order, read by the shared reader. */
 function rowsOf(section: string): string[] {
-  return [...section.matchAll(/<li class="row board-card"[^>]*>([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+  return cardsOf(section);
 }
 
 /** The compact engagement tiles of one section, in document order. */
