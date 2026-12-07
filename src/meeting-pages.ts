@@ -310,7 +310,7 @@ export function meetingList(
       // auto-width track beside it, so a long title wraps inside its own row
       // instead of forcing the action onto a line of its own.
       const content = [
-        '<span class="row-content">',
+        `<span class="row-content" data-row-content${options.editName === true ? ` data-record-id="${escapeHtml(meeting.id)}"` : ""}>`,
         `<time datetime="${escapeHtml(meeting.date)}">${escapeHtml(readableDate(meeting.date))}</time>`,
         titleLink(href, meeting.title),
         "</span>",

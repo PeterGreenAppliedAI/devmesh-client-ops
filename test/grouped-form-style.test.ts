@@ -1381,7 +1381,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         assert.equal(decorationOf(pages.style, countTitle, options), "none", `${theme} ${width}: a count-list title has no resting underline`);
         assert.equal(decorationOf(pages.style, inState(countTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: a count-list title underlines on hover`);
         assert.equal(decorationOf(pages.style, inState(countTitle, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: a count-list title underlines on focus`);
-        assert.match(pages.clientDetail, /<p><a href="\/engagements\/[^"]+" class="ui-link">/, "the served client page states an engagement title as a plain list anchor");
+        assert.match(pages.clientDetail, /<p[^>]*><a href="\/engagements\/[^"]+" class="ui-link">/, "the served client page states an engagement title as a plain list anchor");
         // A list item whose sentence starts with words, such as an import
         // conflict's `Field: …`, is prose and keeps an underlined link.
         const proseItem = element("a", {

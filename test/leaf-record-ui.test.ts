@@ -23,6 +23,7 @@ import { UI_STYLE } from "../src/ui-style.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
+import { ClientPage } from "./client-page.ts";
 
 // ---------------------------------------------------------------------------
 // The temporary workspaces and HTTP helpers
@@ -1159,7 +1160,7 @@ describe("leaf record pages: the record summary and detail grid at both widths",
       const seeded = await seedWorkspace(server.store);
       const engagement = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
       const taskRow = rowFor(engagement.body, `/tasks/${seeded.taskId}`);
-      assert.match(taskRow, /<span class="row-content">/, "the row groups its content");
+      assert.match(taskRow, /<span class="row-content"[^>]*>/, "the row groups its content");
       assert.ok(taskRow.indexOf("row-content") < taskRow.indexOf("row-edit"), "Edit follows the content group");
       assert.ok(
         /<a href="\/tasks\/[^"]+\/edit" class="action-secondary row-edit ui-link">Edit<\/a>/.test(taskRow),
@@ -1278,6 +1279,45 @@ describe("leaf record pages: a blank body keeps the one placeholder", () => {
           `${path} puts the quiet line before its panels`,
         );
       }
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("leaf record pages: a client's task row read through its own fields", () => {
+  it("finds Draft by its stored id inside Current tasks and reads its owner, date and edit", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Draft client" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Discovery", status: "active" });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft",
+        owner: "Sam",
+        dueDate: "2026-12-02",
+        priority: "high",
+        status: "open",
+      });
+      const reply = await send(server.origin, { path: `/clients/${client.id}` });
+      assert.equal(reply.status, 200);
+      const page = new ClientPage(reply.body);
+      const current = page.section("current-tasks");
+      assert.ok(current !== undefined, "Current tasks is a marked panel");
+      const row = current.row(task.id);
+      assert.ok(row !== undefined, "the task is found by its stored id inside Current tasks");
+      assert.equal(row.title, "Draft");
+      assert.equal(row.status, "Open");
+      assert.equal(row.priority, "High");
+      assert.equal(row.owner, "Sam");
+      assert.equal(row.date, "Wed 2 Dec 2026");
+      assert.equal(row.datetime, "2026-12-02");
+      assert.equal(row.editHref, `/tasks/${task.id}/edit`);
+      assert.equal(row.edit?.label, "Edit Draft");
+      // The id lookup is scoped: a task id from another panel finds nothing.
+      assert.equal(page.section("decisions")?.row(task.id), undefined);
+      assert.equal(page.section("meetings")?.row(task.id), undefined);
     } finally {
       await server.close();
     }

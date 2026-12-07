@@ -21,6 +21,7 @@ import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { statusBadge } from "../src/ui-values.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
+import { ClientPage } from "./client-page.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -177,7 +178,7 @@ function sectionHeadings(document: string): readonly string[] {
  * rather than by slicing the page.
  */
 function clientHeaderOf(document: string): string {
-  const start = document.indexOf('<header class="client-header">');
+  const start = document.search(/<header class="client-header"[^>]*>/u);
   assert.ok(start >= 0, "the page renders its composed client header");
   const end = document.indexOf("</header>", start);
   assert.ok(end > start, "the client header is closed");
@@ -736,31 +737,43 @@ describe("hierarchy: one readable detail per record", () => {
       await server.store.createTask({ clientId: client.id, engagementId: second.id, title: "Second task", status: "open" });
       await server.store.createTask({ clientId: client.id, engagementId: second.id, title: "Third task", status: "open" });
 
-      const page = await send(server.origin, `/clients/${client.id}`);
-      const engagements = sectionOf(page.body, "Engagements");
-      // Locate each engagement by its own record href, never by its name.
-      const firstRow = rowFor(engagements, `/engagements/${first.id}`);
-      const secondRow = rowFor(engagements, `/engagements/${second.id}`);
-      // Each row states its own engagement id where it is rendered.
-      assert.ok(firstRow.includes(`data-engagement-id="${first.id}"`));
-      assert.ok(secondRow.includes(`data-engagement-id="${second.id}"`));
+      const reply = await send(server.origin, `/clients/${client.id}`);
+      const read = new ClientPage(reply.body);
+      // Locate each engagement by its own stored id, never by its name.
+      assert.deepEqual(read.engagements.map((row) => row.id), [first.id, second.id]);
+      const firstRow = read.engagement(first.id);
+      const secondRow = read.engagement(second.id);
+      assert.ok(firstRow !== undefined && secondRow !== undefined);
+      assert.equal(firstRow.name, "Identical");
+      assert.equal(secondRow.name, "Identical");
+      // Each row's own title link points at that row's own detail page.
+      assert.equal(firstRow.href, `/engagements/${first.id}`);
+      assert.equal(secondRow.href, `/engagements/${second.id}`);
       // Each row's project belongs to that id only.
-      assert.ok(firstRow.includes(`href="/projects/${firstProject.id}"`));
-      assert.ok(!firstRow.includes(`href="/projects/${secondProject.id}"`));
-      assert.ok(secondRow.includes(`href="/projects/${secondProject.id}"`));
-      assert.ok(!secondRow.includes(`href="/projects/${firstProject.id}"`));
-      // Each row's own tally, zero counts included.
-      assert.match(firstRow, /<li>0 open tasks<\/li><li>0 tasks in progress<\/li><li>1 waiting task<\/li><li>0 done tasks<\/li>/);
-      assert.match(secondRow, /<li>2 open tasks<\/li><li>0 tasks in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li>/);
-      assert.equal(firstRow.split("Task counts").length - 1, 1, "one labelled tally per row");
+      assert.deepEqual(firstRow.projects.map((project) => project.name), ["First project"]);
+      assert.deepEqual(secondRow.projects.map((project) => project.name), ["Second project"]);
+      assert.equal(firstRow.project(firstProject.id)?.href, `/projects/${firstProject.id}`);
+      assert.equal(firstRow.project(secondProject.id), undefined);
+      assert.equal(secondRow.project(secondProject.id)?.href, `/projects/${secondProject.id}`);
+      assert.equal(secondRow.project(firstProject.id), undefined);
+      // Each row's own tally, in workflow order, zero counts included.
+      assert.deepEqual(firstRow.tally.map((row) => row.count), [0, 0, 1, 0]);
+      assert.deepEqual(firstRow.tally.map((row) => row.wording), [
+        "open tasks",
+        "tasks in progress",
+        "waiting task",
+        "done tasks",
+      ]);
+      assert.deepEqual(secondRow.tally.map((row) => row.count), [2, 0, 0, 0]);
       // Each row's only Add project is its own destination.
-      assert.equal(firstRow.split("/projects/new").length - 1, 1);
-      assert.equal(secondRow.split("/projects/new").length - 1, 1);
-      assert.equal(anchorLabelled(firstRow, "Add project").href, `/engagements/${first.id}/projects/new`);
-      assert.equal(anchorLabelled(secondRow, "Add project").href, `/engagements/${second.id}/projects/new`);
+      assert.equal(firstRow.addProject?.href, `/engagements/${first.id}/projects/new`);
+      assert.equal(secondRow.addProject?.href, `/engagements/${second.id}/projects/new`);
       // And each engagement's stored status is its own.
-      assert.ok(firstRow.includes(statusBadge("active")));
-      assert.ok(secondRow.includes(statusBadge("planned")));
+      assert.equal(firstRow.status, "Active");
+      assert.equal(secondRow.status, "Planned");
+      // The labelled tally is printed once per row, at the row's own site.
+      assert.deepEqual(firstRow.tallyLabels, ["Task counts"]);
+      assert.deepEqual(secondRow.tallyLabels, ["Task counts"]);
     } finally {
       await server.close();
     }
@@ -1155,6 +1168,205 @@ describe("hierarchy: archive inheritance", () => {
         `/new/meeting?client=${s.client.id}`,
       );
       assert.ok(!visible.body.includes("Use the Restore control in Record management before adding"));
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("hierarchy: the client detail page read by its own panels", () => {
+  it("returns two same-name engagements by their distinct stored ids", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Twice" });
+      const first = await server.store.createEngagement({ clientId: client.id, name: "Identical", status: "active" });
+      const second = await server.store.createEngagement({ clientId: client.id, name: "Identical", status: "planned" });
+      const firstProject = await server.store.createProject({ engagementId: first.id, name: "First project" });
+      const secondProject = await server.store.createProject({ engagementId: second.id, name: "Second project" });
+      await server.store.createTask({ clientId: client.id, engagementId: first.id, title: "Waiting task", status: "waiting" });
+      await server.store.createTask({ clientId: client.id, engagementId: second.id, title: "Open one", status: "open" });
+      await server.store.createTask({ clientId: client.id, engagementId: second.id, title: "Open two", status: "open" });
+
+      const reply = await send(server.origin, `/clients/${client.id}`);
+      assert.equal(reply.status, 200);
+      const page = new ClientPage(reply.body);
+
+      // The header carries the name, the status and the visible-engagement count.
+      assert.equal(page.header?.name, "Twice");
+      assert.equal(page.header?.type, "Client profile");
+      assert.equal(page.header?.status, "Active");
+      assert.equal(page.header?.engagementCount, 2);
+      assert.equal(page.header?.edit?.href, `/clients/${client.id}/edit`);
+
+      // Both rows share a name and are told apart only by their stored ids.
+      assert.deepEqual(page.engagements.map((row) => row.id), [first.id, second.id]);
+      for (const row of page.engagements) assert.equal(row.name, "Identical");
+
+      const firstRow = page.engagement(first.id);
+      const secondRow = page.engagement(second.id);
+      assert.ok(firstRow !== undefined && secondRow !== undefined);
+      assert.equal(firstRow.status, "Active");
+      assert.equal(secondRow.status, "Planned");
+      assert.deepEqual(firstRow.projects.map((project) => project.name), ["First project"]);
+      assert.equal(firstRow.project(firstProject.id)?.href, `/projects/${firstProject.id}`);
+      assert.equal(firstRow.project(secondProject.id), undefined);
+      assert.deepEqual(secondRow.projects.map((project) => project.name), ["Second project"]);
+
+      // The tally is the engagement's own, in workflow order, zero counts shown.
+      assert.deepEqual(firstRow.tally, [
+        { count: 0, wording: "open tasks" },
+        { count: 0, wording: "tasks in progress" },
+        { count: 1, wording: "waiting task" },
+        { count: 0, wording: "done tasks" },
+      ]);
+      assert.deepEqual(secondRow.tally.map((row) => row.count), [2, 0, 0, 0]);
+
+      // Each row's Add project is its own scoped destination.
+      assert.equal(firstRow.addProject?.label, "Add project");
+      assert.equal(firstRow.addProject?.href, `/engagements/${first.id}/projects/new`);
+      assert.equal(secondRow.addProject?.href, `/engagements/${second.id}/projects/new`);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads an empty client's guidance and its creation links inside their own panels", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Fresh" });
+      const page = new ClientPage((await send(server.origin, `/clients/${client.id}`)).body);
+
+      assert.deepEqual(page.profile, []);
+      assert.deepEqual(page.engagements, []);
+      assert.equal(page.header?.engagementCount, 0);
+      const engagements = page.section("engagements");
+      assert.ok(engagements !== undefined);
+      assert.equal(engagements.title, "Engagements");
+      assert.equal(engagements.link("Add engagement")?.href, `/clients/${client.id}/engagements/new`);
+      assert.deepEqual(engagements.guidance, ["Add an engagement before adding projects."]);
+
+      assert.deepEqual(page.section("profile")?.guidance, ["No profile details yet."]);
+      assert.deepEqual(page.section("current-tasks")?.guidance, ["No current tasks."]);
+      assert.deepEqual(page.section("decisions")?.guidance, ["No decisions recorded yet."]);
+      assert.equal(page.section("meetings")?.link("Add meeting")?.href, `/new/meeting?client=${client.id}`);
+      assert.equal(page.section("decisions")?.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+
+      // The jump bar follows the header and lands on real fragments.
+      assert.deepEqual(page.jump.map((link) => link.label), ["Profile", "Work", "Meetings", "Client board"]);
+      for (const [label, fragment] of [["Profile", "profile"], ["Work", "work"], ["Meetings", "meetings"]] as const) {
+        const link = page.jump.find((entry) => entry.label === label);
+        assert.equal(link?.href, `#${fragment}`);
+        assert.ok(page.page.byId(fragment) !== undefined, `#${fragment} resolves`);
+      }
+      assert.equal(page.jump.find((entry) => entry.label === "Client board")?.href, `/clients/${client.id}/kanban`);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads a task's title, owner, date and edit link from its own row", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Sam's" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery", status: "active" });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft",
+        owner: "Sam",
+        dueDate: "2026-12-02",
+        status: "open",
+      });
+      const page = new ClientPage((await send(server.origin, `/clients/${client.id}`)).body);
+
+      const current = page.section("current-tasks");
+      assert.ok(current !== undefined);
+      const row = current.row(task.id);
+      assert.ok(row !== undefined, "the row is found by its stored id inside Current tasks");
+      assert.equal(row.title, "Draft");
+      assert.equal(row.owner, "Sam");
+      assert.equal(row.priority, "Normal");
+      assert.equal(row.date, "Wed 2 Dec 2026");
+      assert.equal(row.datetime, "2026-12-02");
+      assert.equal(row.editHref, `/tasks/${task.id}/edit`);
+      assert.equal(row.edit?.label, "Edit Draft");
+      assert.equal(current.row("task-missing"), undefined);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads a hostile title once, escaped, and its named Edit control", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Escaping & Co" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Discovery", status: "active" });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Task <review> & plan",
+        status: "open",
+      });
+      const item = await server.store.createItem({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Decision <now> & then",
+        kind: "decision",
+        state: "open",
+      });
+      const meeting = await server.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Kickoff <1> & 2",
+        date: "2028-02-01",
+      });
+      const reply = await send(server.origin, `/clients/${client.id}`);
+      const page = new ClientPage(reply.body);
+
+      assert.equal(page.section("current-tasks")?.row(task.id)?.title, "Task <review> & plan");
+      assert.equal(page.section("decisions")?.row(item.id)?.title, "Decision <now> & then");
+      assert.equal(page.section("meetings")?.row(meeting.id)?.title, "Kickoff <1> & 2");
+      assert.equal(page.section("current-tasks")?.row(task.id)?.edit?.label, "Edit Task <review> & plan");
+      // The raw markup still escapes each metacharacter once, in the element
+      // whose own text is under test.
+      const rawRow = page.page.within(page.section("current-tasks")?.element, "data-record-id")[0];
+      assert.ok(rawRow !== undefined);
+      assert.ok(rawRow.outer.includes("Task &lt;review&gt; &amp; plan"));
+      assert.ok(!rawRow.outer.includes("Task <review> & plan"));
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("hierarchy: an archived client read through its own panels", () => {
+  it("keeps its Restore form, hides every row and offers no creation link", async () => {
+    const server = await running();
+    try {
+      const s = await seed(server.store);
+      await server.store.setArchived("client", s.client.id, true);
+      const page = new ClientPage((await send(server.origin, `/clients/${s.client.id}`)).body);
+
+      assert.equal(page.header?.status, "Archived");
+      assert.equal(page.header?.engagementCount, 0);
+      assert.deepEqual(page.engagements, [], "a hidden client renders no engagement row");
+      const management = page.management;
+      assert.ok(management !== undefined);
+      assert.equal(management.title, "Record management");
+      // The Restore form posts to the client's own unarchive endpoint.
+      assert.deepEqual(
+        management.forms.map((form) => [form.method, form.action]),
+        [["post", `/clients/${s.client.id}/unarchive`]],
+      );
+      assert.deepEqual(management.forms[0].labels, ["Restore"]);
+      // No child-creation action survives anywhere on the page.
+      for (const section of page.sections) {
+        for (const label of ["Add engagement", "Add project", "Add task", "Add work item", "Add meeting"]) {
+          assert.equal(section.link(label), undefined, `${section.key} offers no ${label}`);
+        }
+      }
+      assert.deepEqual(page.section("engagements")?.guidance, ["No engagements yet."]);
+      assert.equal(page.guidance.filter((text) => text.startsWith("Use the Restore control")).length, 1);
     } finally {
       await server.close();
     }
