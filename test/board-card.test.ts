@@ -1,21 +1,21 @@
 /**
- * The card's two regions are marked where they are rendered, never inferred
- * from a page's structure or from the position of one tag inside a card.
+ * A board card shows its decisions on its face and keeps its ancestry, its
+ * missing facts and its own movement form inside one `Task options` disclosure,
+ * on every board the application renders.
  *
- * This suite holds the shared readers in `test/fixtures/board-card.ts` to that
- * mark over every board the application renders: the whole-workspace board, a
- * client, an engagement and a project board, a directly archived client and
- * engagement board, and a board that only inherits an archive. Each card must
- * carry exactly one `div.card-face` before exactly one `details.card-options`;
- * the face must hold no label/value table, no ancestry link, no select and no
- * form, and the disclosure must hold the ancestry and the card's own form.
+ * The reader in `test/kanban-page.ts` reads a card once, by the hooks the page
+ * writes where it renders it: the card's stored id, its face, each named fact
+ * and its own move form. This suite holds that reading to every scope - the
+ * whole workspace, a client, an engagement and a project - and to the archived
+ * boards, so a card that loses its face or its disclosure fails here instead of
+ * quietly answering with the wrong slice of a lane.
  */
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cardPartsOf, cardsOf, faceOf, optionsOf } from "./fixtures/board-card.ts";
+import { laneNamed, readKanban, type BoardCard } from "./kanban-page.ts";
 import { renderBoard } from "../src/kanban-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 
@@ -82,8 +82,31 @@ async function seed(store: Store): Promise<Seeded> {
   };
 }
 
-describe("a board card marks its visible face and its disclosed options", () => {
-  it("marks one face before one options disclosure on every board and every card", async () => {
+/** One card's face carries only decisions: no table, no form, no ancestry link. */
+function assertFaceIsDecisions(card: BoardCard, label: string): void {
+  assert.ok(card.title !== "", `${label}: the face shows its title`);
+  assert.equal(card.href, `/tasks/${card.id}`, `${label}: the title links to the task`);
+  assert.ok(card.outer.includes(`data-record-id="${card.id}"`), `${label}: the card names its stored id`);
+  assert.ok(!card.faceOuter.includes(`href="/clients/`), `${label}: no client link on the face`);
+  assert.ok(!card.faceOuter.includes("<select"), `${label}: no select on the face`);
+  assert.ok(!card.faceOuter.includes("<form"), `${label}: no form on the face`);
+  assert.ok(!card.faceOuter.includes("<dl"), `${label}: no fact table on the face`);
+  assert.ok(card.outer.includes(`href="/clients/`), `${label}: the disclosure links the client`);
+  // The ancestry sits in the disclosure, never on the face: the disclosed value
+  // is the record's own link rather than a repeat of the face.
+  assert.ok(card.options !== undefined, `${label}: the card offers one Task options disclosure`);
+  assert.ok(!card.options!.open, `${label}: the disclosure is closed`);
+  assert.deepEqual(
+    [...card.facts.keys()],
+    ["client", "engagement", "project", "owner", "due-date"],
+    `${label}: the disclosure names its facts`,
+  );
+  assert.ok(card.move !== undefined, `${label}: the card discloses its own move form`);
+  assert.equal(card.move!.action, `/tasks/${card.id}/move`, `${label}: the form posts to its own task`);
+}
+
+describe("a board card shows its decisions and discloses the rest", () => {
+  it("reads one face and one Task options on every board, and each card's own form", async () => {
     const store = await openStore(tempDir());
     try {
       const seeded = await seed(store);
@@ -101,61 +124,32 @@ describe("a board card marks its visible face and its disclosed options", () => 
       let manyInOneLane = 0;
       for (const scope of scopes) {
         const page = renderBoard(snapshot, scope);
-        const cards = cardsOf(page.html);
+        const board = readKanban(page.html);
         const label = JSON.stringify(scope);
-        for (const card of cards) {
-          seen += 1;
-          assert.equal((card.match(/<div class="card-face">/g) ?? []).length, 1, `${label}: one card face`);
-          assert.equal((card.match(/<details class="card-options">/g) ?? []).length, 1, `${label}: one Task options`);
-          assert.ok(
-            card.indexOf('<div class="card-face">') < card.indexOf('<details class="card-options">'),
-            `${label}: the face is emitted before the disclosed options`,
-          );
-          const face = faceOf(card);
-          const options = optionsOf(card);
-          // The face is the decisions only.
-          assert.doesNotMatch(face, /<dl|<dt>|<dd>|<select|<form|class="move-form"|card-options/);
-          assert.doesNotMatch(face, /href="\/clients\//, `${label}: no ancestor link on the face`);
-          assert.doesNotMatch(face, /href="\/engagements\//, `${label}: no ancestor link on the face`);
-          assert.doesNotMatch(face, /href="\/projects\//, `${label}: no ancestor link on the face`);
-          assert.match(face, /<p class="card-title" id="[^"]+"><a href="\/tasks\/[^"]+" class="ui-link">/);
-          assert.match(face, /<p class="card-facts">/);
-          // The disclosure holds the ancestry and the card's own native form.
-          assert.match(options, /^<details class="card-options"><summary>Task options<\/summary>/);
-          assert.match(options, /<dt>Client<\/dt>/);
-          assert.match(options, /<dt>Engagement<\/dt>/);
-          assert.match(options, /<dt>Project<\/dt>/);
-          assert.match(options, /<form class="move-form"/);
+        for (const lane of board.lanes) {
+          for (const card of lane.cards) {
+            seen += 1;
+            assertFaceIsDecisions(card, `${label} / ${lane.name}`);
+          }
         }
       }
-      // Every lane of the active project board holds its own cards, so a lane
-      // reading was exercised where one lane holds more than one card.
-      const projectBoard = renderBoard(snapshot, { kind: "project", id: seeded.projectId });
+      // Every lane of the active project board holds its own cards, and the
+      // Open lane holds more than one, so a lane is read card by card.
+      const projectBoard = readKanban(renderBoard(snapshot, { kind: "project", id: seeded.projectId }).html);
       for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
-        const at = projectBoard.html.search(new RegExp(`<h2>${heading} \\d+<\\/h2>`));
-        assert.ok(at >= 0, `the project board shows ${heading}`);
-        const start = projectBoard.html.lastIndexOf('<section class="board-column', at);
-        const end = projectBoard.html.indexOf("</section>", at);
-        const lane = projectBoard.html.slice(start, end < 0 ? undefined : end);
-        const laneCards = cardsOf(lane);
-        assert.ok(laneCards.length > 0, `the ${heading} lane holds a card`);
-        if (heading === "Open") manyInOneLane = laneCards.length;
-        // A lane holding several cards reads card by card, one pair each.
-        const parts = cardPartsOf(lane);
-        assert.equal(parts.length, laneCards.length, `the ${heading} lane reads one pair per card`);
-        for (const part of parts) {
-          assert.match(part.face, /<p class="card-title"/, `a card in ${heading} marks its face`);
-          assert.match(part.options, /<form class="move-form"/, `a card in ${heading} discloses its form`);
-        }
-        // A lane is never answered as one card, even when it holds only one:
-        // the readers refuse it, so a caller cannot pick up a lane's card by
-        // accident and the lane must be read through `cardPartsOf`.
-        for (const reader of [faceOf, optionsOf]) {
-          assert.throws(() => reader(lane), /not a lane/, `the ${heading} lane is not one card`);
-        }
+        const lane = laneNamed(projectBoard, heading);
+        assert.ok(lane !== undefined, `the project board shows ${heading}`);
+        assert.ok(lane!.cards.length > 0, `the ${heading} lane holds a card`);
+        assert.equal(lane!.count, lane!.cards.length, `the ${heading} heading counts its cards`);
+        if (heading === "Open") manyInOneLane = lane!.cards.length;
       }
       assert.ok(manyInOneLane >= 2, "the Open lane holds more than one card");
       assert.ok(seen > 8, "the boards rendered many cards");
+      // An archived scope's board shows an empty board and no card at all.
+      const archived = readKanban(
+        renderBoard(snapshot, { kind: "project", id: seeded.inheritedProjectId }).html,
+      );
+      assert.deepEqual(archived.lanes.flatMap((lane) => lane.cards), []);
     } finally {
       await store.close();
     }

@@ -17,7 +17,15 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { cardsOf, faceOf, optionsOf } from "./fixtures/board-card.ts";
+import {
+  cardOfId,
+  laneNamed,
+  laneTaskIds,
+  readKanban,
+  submittedValues,
+  type BoardCard,
+  type BoardLane,
+} from "./kanban-page.ts";
 import { parseForm, unescapeHtml } from "./fixtures/transcript-http.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
@@ -172,7 +180,7 @@ async function running(options: { readonly now?: () => Date; readonly onRead?: (
 
 /** One board lane, from its counted heading to the close of its section. */
 function columnOf(document: string, heading: string): string {
-  const at = document.search(new RegExp(`<h2>${escapeHtml(heading)} \\d+<\\/h2>`));
+  const at = document.search(new RegExp(`<h2[^>]*>${escapeHtml(heading)} \\d+<\\/h2>`));
   assert.ok(at >= 0, `the board shows the ${heading} lane`);
   const start = document.lastIndexOf('<section class="board-column', at);
   assert.ok(start >= 0, "the heading sits inside its lane");
@@ -689,37 +697,44 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       for (const path of paths) {
         const board = await send(server.origin, { path });
         assert.equal(board.status, 200, path);
-        const boardAt = board.body.indexOf('<div class="board"');
-        assert.ok(boardAt >= 0, `${path} renders the board grid`);
+        const seen = readKanban(board.body);
         assert.deepEqual(
-          [...board.body.slice(boardAt).matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) =>
-            unescapeHtml(match[1]).replace(/ \d+$/, ""),
-          ),
+          seen.lanes.map((lane) => lane.name),
           ["Open", "In progress", "Waiting", "Done"],
           `${path} keeps the four counted lanes in order`,
         );
-        const inProgress = columnOf(board.body, "In progress");
-        const cards = cardsOf(inProgress).filter((card) => card.includes(`href="/tasks/${seeded.reviewId}"`));
-        assert.equal(cards.length, 1, `${path} shows the task once in In progress`);
-        assert.equal(cardsOf(columnOf(board.body, "Open")).filter((card) => card.includes(`/tasks/${seeded.reviewId}`)).length, 0);
-        assert.equal(cardsOf(columnOf(board.body, "Done")).filter((card) => card.includes(`/tasks/${seeded.reviewId}`)).length, 0);
-        const card = cards[0];
+        // The task is shown once, in In progress only.
+        assert.deepEqual(
+          laneTaskIds(seen, "In progress").filter((id) => id === seeded.reviewId),
+          [seeded.reviewId],
+          `${path} shows it once in In progress`,
+        );
+        assert.ok(!laneTaskIds(seen, "Open").includes(seeded.reviewId), `${path} keeps it out of Open`);
+        assert.ok(!laneTaskIds(seen, "Done").includes(seeded.reviewId), `${path} keeps it out of Done`);
+        const card = cardOfId(seen, seeded.reviewId);
+        assert.ok(card !== undefined, `${path} shows the task's own card`);
         // The closed face carries the decisions only: the escaped title, the
         // plain priority, the stored owner and the readable dated `time` with
         // its attention badge. Status is the lane heading, never repeated.
-        const face = faceOf(card);
-        assert.ok(face.includes(escapeHtml("Review <A>")), "the title is escaped");
-        assert.match(
-          face,
-          /<p class="card-facts"><span class="card-priority">High<\/span><span class="card-owner">on_hold &amp; Co<\/span><span class="card-date"><time datetime="2028-02-29">Tue 29 Feb 2028<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/span><\/p>/,
-        );
-        assert.doesNotMatch(face, /<dl|<dt>|<dd>|<select|<form|badge-info/);
+        assert.equal(card.title, "Review <A>");
+        assert.equal(card.href, `/tasks/${seeded.reviewId}`);
+        assert.equal(card.priority, "High");
+        assert.equal(card.owner, "on_hold & Co");
+        assert.equal(card.date, "Tue 29 Feb 2028 Overdue");
+        assert.equal(card.day, "2028-02-29");
+        assert.equal(card.attention, "Overdue");
+        assert.ok(card.outer.includes(escapeHtml("Review <A>")), "the title is escaped");
+        assert.ok(!card.outer.includes("<A>"));
+        assert.doesNotMatch(card.outer, /badge-info/);
         // The ancestry is the same set of links as on Home, inside Task options.
-        const options = optionsOf(card);
-        assert.match(options, /<details class="card-options"><summary>Task options<\/summary>/);
-        assert.match(options, new RegExp(`<dt>Client<\/dt><dd><a href="/clients/${seeded.clientId}"[^>]*>Northwind &amp; Sons<\/a><\/dd>`));
-        assert.match(options, new RegExp(`<dt>Engagement<\/dt><dd><a href="/engagements/${seeded.engagementId}"[^>]*>Retainer<\/a><\/dd>`));
-        assert.match(options, new RegExp(`<dt>Project<\/dt><dd><a href="/projects/${seeded.projectId}"[^>]*>Rollout<\/a><\/dd>`));
+        assert.equal(card.options?.summary, "Task options");
+        assert.equal(card.options?.open, false);
+        assert.equal(card.facts.get("client"), "Northwind & Sons");
+        assert.equal(card.facts.get("engagement"), "Retainer");
+        assert.equal(card.facts.get("project"), "Rollout");
+        assert.ok(card.outer.includes(`href="/clients/${seeded.clientId}"`));
+        assert.ok(card.outer.includes(`href="/engagements/${seeded.engagementId}"`));
+        assert.ok(card.outer.includes(`href="/projects/${seeded.projectId}"`));
       }
     } finally {
       await server.close();
@@ -737,28 +752,28 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       assert.ok(text.includes("In progress"), "in progress is actionable");
       assert.ok(text.includes("Waiting"), "waiting is its own state");
       assert.ok(text.includes("Done"), "done is completed");
-      // Each lane is one counted heading; a populated lane adds its list of
-      // compact li.row.board-card rows and nothing else.
-      assert.match(text, /<h2>Open 0<\/h2><\/section>/);
-      assert.match(text, /<h2>Done 1<\/h2><ul class="rows"><li class="row board-card">/);
+      // Each lane is one counted heading; a populated lane adds its cards.
+      const seen = readKanban(text);
+      assert.deepEqual(
+        seen.lanes.map((lane) => [lane.name, lane.count]),
+        [["Open", 0], ["In progress", 1], ["Waiting", 1], ["Done", 1]],
+      );
+      assert.deepEqual(laneTaskIds(seen, "Open"), [], "the open lane is empty");
       assert.ok(!text.includes('class="card-list"'), "no lane keeps the panel list");
       // No lane repeats a subtitle or an empty-state sentence.
       assert.doesNotMatch(text, /column-context|empty-state|No actionable tasks|No completed tasks|No waiting tasks/);
-      assert.equal(cardsOf(columnOf(text, "Open")).length, 0, "the open lane is empty");
-      assert.equal(cardsOf(columnOf(text, "Done")).length, 1, "the done lane holds its task");
       // The scope's own membership: a client board holds the client's work.
       const clientBoard = await send(server.origin, { path: `/clients/${seeded.clientId}/kanban` });
       assert.equal(clientBoard.status, 200);
-      assert.equal(cardsOf(columnOf(clientBoard.body, "Waiting")).length, 1);
+      assert.deepEqual(laneTaskIds(readKanban(clientBoard.body), "Waiting"), laneTaskIds(seen, "Waiting"));
       const projectBoard = await send(server.origin, { path: `/projects/${seeded.projectId}/kanban` });
-      assert.equal(cardsOf(columnOf(projectBoard.body, "Waiting")).length, 1);
+      assert.deepEqual(laneTaskIds(readKanban(projectBoard.body), "Waiting"), laneTaskIds(seen, "Waiting"));
       // A blank owner and an absent project are omitted from the face and named
       // as unset inside Task options.
-      const dueSoonCard = cardsOf(columnOf(text, "In progress"))[0];
-      assert.doesNotMatch(faceOf(dueSoonCard), /card-owner/);
-      const dueSoonOptions = optionsOf(dueSoonCard);
-      assert.match(dueSoonOptions, /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
-      assert.match(dueSoonOptions, /<dt>Project<\/dt><dd><em>\(no project\)<\/em><\/dd>/);
+      const dueSoon = laneNamed(seen, "In progress")!.cards[0];
+      assert.equal(dueSoon.owner, "");
+      assert.equal(dueSoon.facts.get("owner"), "(none)");
+      assert.equal(dueSoon.facts.get("project"), "(no project)");
     } finally {
       await server.close();
     }
@@ -795,16 +810,21 @@ describe("kanban cards: the same task facts in compact column rows", () => {
     try {
       await seedBoard(server.store);
       const document = (await send(server.origin, { path: "/kanban" })).body;
-      const waiting = cardsOf(columnOf(document, "Waiting"))[0];
+      const seen = readKanban(document);
+      const waiting = laneNamed(seen, "Waiting")!.cards[0];
       // The lane says Waiting in words; the face keeps only the task's own
       // attention badge, which stays danger even inside the waiting lane.
-      assert.match(waiting, /<span class="badge badge-danger" data-tone="danger">Overdue<\/span>/);
-      assert.doesNotMatch(faceOf(waiting), /badge-warning/, "status is the lane heading, not a face badge");
-      const soon = cardsOf(columnOf(document, "In progress"))[0];
-      assert.match(soon, /<span class="badge badge-warning" data-tone="warning">Due soon<\/span>/);
-      const done = cardsOf(columnOf(document, "Done"))[0];
-      assert.ok(done.includes('<time datetime="2028-02-29">Tue 29 Feb 2028</time>'));
-      assert.doesNotMatch(done, /data-tone="(danger|warning)"/, "a done task earns no attention badge");
+      assert.equal(waiting.attention, "Overdue");
+      assert.ok(waiting.outer.includes('<span class="badge badge-danger" data-tone="danger">Overdue</span>'));
+      assert.ok(!waiting.outer.includes("badge-warning"), "status is the lane heading, not a face badge");
+      const soon = laneNamed(seen, "In progress")!.cards[0];
+      assert.equal(soon.attention, "Due soon");
+      assert.ok(soon.outer.includes('<span class="badge badge-warning" data-tone="warning">Due soon</span>'));
+      const done = laneNamed(seen, "Done")!.cards[0];
+      assert.equal(done.day, "2028-02-29");
+      assert.equal(done.date, "Tue 29 Feb 2028");
+      assert.equal(done.attention, "", "a done task earns no attention badge");
+      assert.doesNotMatch(done.outer, /data-tone="(danger|warning)"/, "a done task earns no attention badge");
       // No column-wide badge rule can recolour them.
       assert.doesNotMatch(document, /\.column-(open|in_progress|waiting|done) \.badge\{/);
       assert.match(document, /\.column-waiting h2\{color:var\(--warning-text\)\}/);
@@ -842,47 +862,42 @@ describe("kanban cards: the same task facts in compact column rows", () => {
         owner: "C",
       });
       const document = (await send(server.origin, { path: `/projects/${seeded.projectId}/kanban` })).body;
-      const board = await send(server.origin, { path: "/kanban" });
-      const openCards = cardsOf(columnOf(board.body, "Open"));
-      assert.ok(openCards.length >= 2, "both identical titles are on the open column");
-      const ids = titleIdsOf(openCards);
-      assert.equal(new Set(ids).size, ids.length, "every title id is unique");
-      for (const id of ids) assert.doesNotMatch(id, /\s/, "an id never carries whitespace");
-      for (const card of openCards) {
-        const titleId = /<p class="card-title" id="([^"]+)">/.exec(card)![1];
-        const form = moveFormOf(optionsOf(card));
-        assert.ok(form.text.includes(`aria-labelledby="${titleId}"`), "the form names its own title");
-        assert.ok(card.includes(`<p class="card-title" id="${titleId}"><a href="/tasks/`), "the title element exists once");
-        const selectId = /<select id="([^"]+)" name="status">/.exec(form.text)?.[1];
-        assert.ok(selectId !== undefined, "the select has its own id");
-        assert.ok(form.text.includes(`<label for="${selectId}">Move to</label>`), "the label points at its own select");
+      const allWork = readKanban((await send(server.origin, { path: "/kanban" })).body);
+      const openLane = laneNamed(allWork, "Open")!;
+      assert.ok(openLane.cards.length >= 2, "both identical titles are on the open column");
+      assert.equal(new Set(openLane.cards.map((card) => card.id)).size, openLane.cards.length, "each card names its own task");
+      for (const card of openLane.cards) {
+        // Every card's own form names its own title element and its own select.
+        const titleId = /id="(card-[^"]+)"/.exec(card.outer)?.[1];
+        assert.ok(titleId !== undefined, "the card's title element has its own id");
+        assert.doesNotMatch(titleId, /\s/, "an id never carries whitespace");
+        assert.ok(card.outer.includes(`id="${titleId}"`), "the title element exists once");
+        assert.equal(card.outer.split(`id="${titleId}"`).length - 1, 1, "no second element repeats the title id");
+        const move = card.move!;
+        assert.ok(card.options?.summary === "Task options");
         // Exactly the four options, in board order, raw values and human labels.
-        const options = [...form.text.matchAll(/<option value="([^"]+)"( selected)?>([^<]+)<\/option>/g)].map((match) => ({
-          value: match[1],
-          selected: match[2] === " selected",
-          label: unescapeHtml(match[3]),
-        }));
         assert.deepEqual(
-          options.map((option) => `${option.value}=${option.label}`),
+          move.options.map((option) => `${option.value}=${option.label}`),
           ["open=Open", "in_progress=In progress", "waiting=Waiting", "done=Done"],
         );
-        assert.equal(options.filter((option) => option.selected).length, 1, "exactly the current status is selected");
-        assert.equal(options.find((option) => option.selected)!.value, "open");
-        // The bottom control is a native outlined Move submit.
-        assert.match(form.text, /<\/select><button type="submit">Move<\/button><\/form>$/);
-        assert.doesNotMatch(form.text, /class="action-primary"/, "the move button is outlined, not filled");
+        assert.equal(move.selected, "open", "exactly the current status is selected");
+        assert.equal(move.submit, "Move");
+        assert.equal(move.label, "Move to");
+        assert.ok(!card.outer.includes('class="action-primary"'), "the move button is outlined, not filled");
         // The action and hidden fields are the task's own.
-        assert.equal(form.controls.get("scopeKind"), "all");
-        assert.equal(form.controls.get("scopeId"), "");
-        assert.ok([twinA.id, twinB.id].includes(form.controls.get("id")!), "each form asserts its own task");
-        assert.equal(form.controls.get("clientId"), seeded.clientId);
+        const submitted = submittedValues(move);
+        assert.equal(submitted["scopeKind"], "all");
+        assert.equal(submitted["scopeId"], "");
+        assert.ok([twinA.id, twinB.id].includes(submitted["id"]!), "each form asserts its own task");
+        assert.equal(submitted["clientId"], seeded.clientId);
       }
       // The project board's form posts to its own task and carries that scope.
-      const projectCards = cardsOf(columnOf(document, "Waiting"));
-      const projectForm = moveFormOf(optionsOf(projectCards[0]));
-      assert.equal(projectForm.controls.get("scopeKind"), "project");
-      assert.equal(projectForm.controls.get("scopeId"), seeded.projectId);
-      assert.match(projectForm.action, /^\/tasks\/[^/]+\/move$/);
+      const projectCards = readKanban(document);
+      const projectCard = laneNamed(projectCards, "Waiting")!.cards[0];
+      const projectMove = projectCard.move!;
+      assert.equal(projectMove.hidden.get("scopeKind"), "project");
+      assert.equal(projectMove.hidden.get("scopeId"), seeded.projectId);
+      assert.equal(projectMove.action, `/tasks/${projectCard.id}/move`);
       void twinA;
       void twinB;
     } finally {
@@ -901,16 +916,18 @@ describe("kanban moves: the emitted form moves, refuses and corrects", () => {
     try {
       const seeded = await seedBoard(server.store);
       const board = await send(server.origin, { path: `/projects/${seeded.projectId}/kanban` });
-      const card = cardsOf(columnOf(board.body, "Waiting"))[0];
-      const form = moveFormOf(optionsOf(card));
+      const card = laneNamed(readKanban(board.body), "Waiting")!.cards[0];
+      const move = card.move!;
+      const form = { action: move.action, controls: new Map(Object.entries(submittedValues(move))) };
       assert.equal(form.controls.get("status"), "waiting");
       form.controls.set("status", "done");
       const reply = await send(server.origin, { method: "POST", path: form.action, form: Object.fromEntries(form.controls) });
       assert.equal(reply.status, 303);
       assert.equal(reply.headers["location"], `/projects/${seeded.projectId}/kanban`);
       const after = await send(server.origin, { path: `/projects/${seeded.projectId}/kanban` });
-      assert.equal(cardsOf(columnOf(after.body, "Done")).filter((one) => one.includes(`/tasks/${seeded.taskId}`)).length, 1);
-      assert.equal(cardsOf(columnOf(after.body, "Waiting")).length, 0);
+      const afterBoard = readKanban(after.body);
+      assert.deepEqual(laneTaskIds(afterBoard, "Done"), [seeded.taskId]);
+      assert.deepEqual(laneTaskIds(afterBoard, "Waiting"), []);
       const journal = server.store.snapshot().activity ?? [];
       const event = journal[journal.length - 1];
       assert.deepEqual(
@@ -927,8 +944,9 @@ describe("kanban moves: the emitted form moves, refuses and corrects", () => {
     try {
       const seeded = await seedBoard(server.store);
       const board = await send(server.origin, { path: "/kanban" });
-      const card = cardsOf(columnOf(board.body, "Waiting"))[0];
-      const form = moveFormOf(optionsOf(card));
+      const waitingCard = laneNamed(readKanban(board.body), "Waiting")!.cards[0];
+      const move = waitingCard.move!;
+      const form = { action: move.action, controls: new Map(Object.entries(submittedValues(move))) };
       const before = JSON.stringify(server.store.snapshot());
       form.controls.set("status", "paused");
       const reply = await send(server.origin, { method: "POST", path: form.action, form: Object.fromEntries(form.controls) });

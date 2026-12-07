@@ -196,7 +196,7 @@ function cardsOfLane(document: string, heading: string): number {
 
 /** The `<li class="row">` rows of one section, in document order. */
 function rowsOf(section: string): string[] {
-  return [...section.matchAll(/<li class="row(?:\s[^"]*)?">([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+  return [...section.matchAll(/<li class="row board-card"[^>]*>([\s\S]*?)<\/li>/g)].map((match) => match[1]);
 }
 
 /** The compact engagement tiles of one section, in document order. */
@@ -210,7 +210,7 @@ function tilesOf(section: string): string[] {
  */
 function columnOf(document: string, heading: string): string {
   const main = mainOf(document);
-  const at = main.search(new RegExp(`<h2>${escapeHtml(heading)} \\d+<\\/h2>`));
+  const at = main.search(new RegExp(`<h2[^>]*>${escapeHtml(heading)} \\d+<\\/h2>`));
   assert.ok(at >= 0, `the board shows the ${heading} lane in main`);
   const start = main.lastIndexOf('<section class="board-column', at);
   assert.ok(start >= 0, `the ${heading} heading sits inside its lane`);
@@ -221,7 +221,7 @@ function columnOf(document: string, heading: string): string {
 /** The board toolbar of a page's `main`: the picker and the one Add action. */
 function toolbarOf(document: string): string {
   const main = mainOf(document);
-  const at = main.indexOf('<div class="board-toolbar">');
+  const at = main.indexOf('<div class="board-toolbar');
   assert.ok(at >= 0, "the board shows its toolbar in main");
   const end = main.indexOf("</div>", at);
   return main.slice(at, end < 0 ? undefined : end + "</div>".length);
@@ -694,7 +694,7 @@ describe("kanban: every column of an active board offers the scope's Add task", 
         assert.equal(toolbarActions[0].href, href, `Add task targets ${href}`);
         for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
           const column = columnOf(board.body, heading);
-          assert.ok(column.includes(`<h2>${heading} `), `${heading} is a counted lane`);
+          assert.ok(column.includes(`<h2 data-field="lane-heading">${heading} `), `${heading} is a counted lane`);
           assert.equal(addActionsOf(column).length, 0, `${heading} offers no per-lane Add`);
           assert.doesNotMatch(column, /[?&]status=/, `${heading} names no status`);
         }

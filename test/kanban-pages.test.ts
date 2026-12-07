@@ -19,7 +19,15 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { onlyCardOf, faceOf, optionsOf } from "./fixtures/board-card.ts";
+import {
+  cardOfId,
+  laneCounts,
+  laneOfKind,
+  laneOfTask,
+  laneTaskIds,
+  readKanban,
+  submittedValues,
+} from "./kanban-page.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import {
@@ -196,21 +204,6 @@ function parseForm(document: string): ParsedForm {
   return { action: unescapeHtml(action[1]), controls };
 }
 
-/** The markup of one board lane, from its counted heading to the lane's end. */
-function columnOf(body: string, heading: string): string {
-  const at = body.search(new RegExp(`<h2>${escapeHtml(heading)} \\d+</h2>`));
-  if (at < 0) return "";
-  const start = body.lastIndexOf('<section class="board-column', at);
-  const end = body.indexOf("</section>", at);
-  return body.slice(start < 0 ? at : start, end < 0 ? undefined : end);
-}
-
-
-/** The task ids linked from inside one board column body. */
-function columnTaskIds(column: string): string[] {
-  return [...column.matchAll(/href="\/tasks\/([^"/]+)"(?![^>]*\/edit)/g)].map((match) => match[1]);
-}
-
 /**
  * A full hierarchy: a client with an engagement and a project, plus another
  * client whose engagement and project stay empty, so sibling isolation is
@@ -278,22 +271,120 @@ describe("board paths", () => {
       { kind: "all" },
     );
     // Each lane names its own status in words and its count, and nothing else.
-    for (const [heading, className] of [
-      ["Open 0", "column-open"],
-      ["In progress 0", "column-in_progress"],
-      ["Waiting 0", "column-waiting"],
-      ["Done 0", "column-done"],
-    ] as const) {
-      assert.ok(page.html.includes(`<h2>${heading}</h2>`), heading);
-      assert.ok(page.html.includes(`class="board-column ${className}"`), className);
-    }
+    const board = readKanban(page.html);
+    assert.deepEqual(
+      board.lanes.map((lane) => [lane.name, lane.count]),
+      [["Open", 0], ["In progress", 0], ["Waiting", 0], ["Done", 0]],
+    );
+    for (const lane of board.lanes) assert.deepEqual(lane.cards, [], `${lane.name} is empty`);
     // An empty lane is its header alone: no empty sentence, no creation action.
     assert.doesNotMatch(page.html, /empty-state|column-context|No actionable tasks/);
     // The picker is closed and names the board's own scope, with the grouped
     // navigation inside it.
-    assert.match(page.html, /<details class="board-scope"><summary>Scope: All work<\/summary>/);
-    assert.match(page.html, /aria-label="Board scopes"/);
-    assert.match(page.html, /<a href="\/kanban" aria-current="page" class="ui-link">All work<\/a>/);
+    assert.equal(board.picker, "Scope: All work");
+    assert.equal(board.pickerOpen, false);
+    assert.deepEqual(board.scopes, [{ label: "All work", href: "/kanban", current: true }]);
+    assert.equal(board.addTask, "/new/task");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The board as an operator reads it: picker, lanes, cards and move forms
+// ---------------------------------------------------------------------------
+
+/** A fresh store over HTTP with Growth → Pricing and one open, one waiting task. */
+async function growthPricing(server: Running) {
+  const growth = await server.store.createClient({ name: "Growth" });
+  const pricing = await server.store.createProject({ engagementId: await (async () => {
+    const engagement = await server.store.createEngagement({ clientId: growth.id, name: "Growth" });
+    return engagement.id;
+  })(), name: "Pricing" });
+  const open = await server.store.createTask({
+    clientId: growth.id,
+    engagementId: server.store.snapshot().projects.find((p) => p.id === pricing.id)!.engagementId,
+    projectId: pricing.id,
+    title: "Open task",
+    status: "open",
+  });
+  const waiting = await server.store.createTask({
+    clientId: growth.id,
+    engagementId: server.store.snapshot().projects.find((p) => p.id === pricing.id)!.engagementId,
+    projectId: pricing.id,
+    title: "Waiting task",
+    status: "waiting",
+  });
+  return { growth, pricing, open, waiting };
+}
+
+describe("a board read once, the way an operator meets it", () => {
+  it("D1: shows Open, In progress, Waiting and Done with displayed counts 1, 0, 1, 0 and names the waiting task", async () => {
+    const server = await running();
+    try {
+      const seeded = await growthPricing(server);
+      const reply = await send(server.origin, { path: `/projects/${seeded.pricing.id}/kanban` });
+      assert.equal(reply.status, 200);
+      const board = readKanban(reply.body);
+      assert.deepEqual(
+        board.lanes.map((lane) => lane.name),
+        ["Open", "In progress", "Waiting", "Done"],
+      );
+      assert.deepEqual(laneCounts(board), [1, 0, 1, 0]);
+      assert.equal(laneOfTask(board, seeded.waiting.id), "waiting");
+      assert.equal(laneOfTask(board, seeded.open.id), "open");
+      assert.deepEqual(laneOfKind(board, "waiting")?.cards.map((card) => card.id), [seeded.waiting.id]);
+      assert.deepEqual(laneOfKind(board, "in_progress")?.cards, []);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("D2: names the closed picker's scope and marks the project's own choice", async () => {
+    const server = await running();
+    try {
+      const seeded = await growthPricing(server);
+      const path = `/projects/${seeded.pricing.id}/kanban`;
+      const board = readKanban((await send(server.origin, { path })).body);
+      assert.equal(board.picker, "Scope: Project \u00b7 Pricing");
+      assert.equal(board.pickerOpen, false);
+      const current = board.scopes.filter((scope) => scope.current);
+      assert.equal(current.length, 1);
+      assert.equal(current[0].label, "Pricing (Growth)");
+      assert.equal(current[0].href, path);
+      // The whole board is offered and is not the current choice.
+      assert.ok(board.scopes.some((scope) => scope.label === "All work" && scope.href === "/kanban" && !scope.current));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("D3: finds the card's own Task options, Open selected and the move form with its scope", async () => {
+    const server = await running();
+    try {
+      const seeded = await growthPricing(server);
+      const board = readKanban((await send(server.origin, { path: `/projects/${seeded.pricing.id}/kanban` })).body);
+      const card = cardOfId(board, seeded.open.id);
+      assert.ok(card !== undefined, "the open task is on the board");
+      assert.equal(card.options?.summary, "Task options");
+      assert.equal(card.options?.open, false);
+      const move = card.move;
+      assert.ok(move !== undefined, "the card discloses its own move form");
+      assert.equal(move.method, "post");
+      assert.equal(move.action, `/tasks/${seeded.open.id}/move`);
+      assert.equal(move.hidden.get("scopeKind"), "project");
+      assert.equal(move.hidden.get("scopeId"), seeded.pricing.id);
+      assert.equal(move.label, "Move to");
+      assert.deepEqual(
+        move.options.map((option) => option.value),
+        ["open", "in_progress", "waiting", "done"],
+      );
+      assert.equal(move.selected, "open");
+      assert.equal(move.submit, "Move");
+      // Another card's form cannot satisfy this one: the waiting card selects
+      // its own status.
+      assert.equal(cardOfId(board, seeded.waiting.id)?.move?.selected, "waiting");
+    } finally {
+      await server.close();
+    }
   });
 });
 
@@ -339,72 +430,91 @@ describe("board pages over HTTP", () => {
       assert.ok(!reply.body.includes("<script"));
 
       // Each task is in exactly one counted lane, linked from its title.
-      assert.deepEqual(columnTaskIds(columnOf(reply.body, "Open")), [open.id]);
-      assert.deepEqual(columnTaskIds(columnOf(reply.body, "In progress")), [inProgress.id]);
-      assert.deepEqual(columnTaskIds(columnOf(reply.body, "Waiting")), [waiting.id]);
-      assert.deepEqual(columnTaskIds(columnOf(reply.body, "Done")), [done.id]);
+      const board = readKanban(reply.body);
+      assert.deepEqual(laneTaskIds(board, "Open"), [open.id]);
+      assert.deepEqual(laneTaskIds(board, "In progress"), [inProgress.id]);
+      assert.deepEqual(laneTaskIds(board, "Waiting"), [waiting.id]);
+      assert.deepEqual(laneTaskIds(board, "Done"), [done.id]);
       // The shell supplies one Kanban page heading.
       assert.ok(reply.body.includes("<h1>Kanban</h1>"));
 
       // The open card's face shows the title, the plain priority, the owner and
       // the readable date with its attention badge, all escaped. Status is the
       // lane heading, so the face repeats none of it.
-      const openColumn = columnOf(reply.body, "Open");
-      const face = faceOf(onlyCardOf(openColumn));
-      assert.ok(face.includes(escapeHtml("Open <task>")));
-      assert.ok(!face.includes("<task>"));
-      assert.match(face, /<p class="card-facts"><span class="card-priority">High<\/span><span class="card-owner">Ada<\/span><span class="card-date"><time datetime="2026-06-30">Tue 30 Jun 2026<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/span><\/p>/);
-      assert.doesNotMatch(face, /<dl|<dt>|<select|<form|badge-info/, "the closed face carries no table, status badge, select or form");
+      const openCard = cardOfId(board, open.id)!;
+      assert.equal(openCard.title, "Open <task>");
+      assert.equal(openCard.href, `/tasks/${open.id}`);
+      assert.equal(openCard.priority, "High");
+      assert.equal(openCard.owner, "Ada");
+      assert.equal(openCard.date, "Tue 30 Jun 2026 Overdue");
+      assert.equal(openCard.day, "2026-06-30");
+      assert.equal(openCard.attention, "Overdue");
+      // The page emitted the stored title escaped.
+      const cardMarkup = openCard.outer;
+      assert.ok(cardMarkup.includes(escapeHtml("Open <task>")));
+      assert.ok(!cardMarkup.includes("<task>"));
       // The ancestry and the form sit in the one closed Task options disclosure.
-      const options = optionsOf(onlyCardOf(openColumn));
-      assert.match(options, /<details class="card-options"><summary>Task options<\/summary>/);
-      assert.match(options, new RegExp(`<dt>Client</dt><dd><a href="/clients/${h.client.id}" class="ui-link">Acme &lt;client&gt;</a></dd>`));
-      assert.match(options, new RegExp(`<dt>Engagement</dt><dd><a href="/engagements/${h.engagement.id}" class="ui-link">Delivery</a></dd>`));
-      assert.match(options, /<dt>Project<\/dt><dd><em>\(no project\)<\/em><\/dd>/);
-      assert.match(options, /<dt>Owner<\/dt><dd>Ada<\/dd>/);
-      assert.match(options, /<dt>Due date<\/dt><dd><time datetime="2026-06-30">Tue 30 Jun 2026<\/time> <span class="badge badge-danger" data-tone="danger">Overdue<\/span><\/dd>/);
-      assert.doesNotMatch(face, /Draft/);
+      assert.equal(openCard.options?.summary, "Task options");
+      assert.equal(openCard.options?.open, false);
+      assert.equal(openCard.facts.get("client"), "Acme <client>");
+      assert.equal(openCard.facts.get("engagement"), "Delivery");
+      assert.equal(openCard.facts.get("project"), "(no project)");
+      assert.equal(openCard.facts.get("owner"), "Ada");
+      assert.equal(openCard.facts.get("due-date"), "Tue 30 Jun 2026 Overdue");
+      assert.ok(cardMarkup.includes(`href="/clients/${h.client.id}"`), "the ancestry links the client");
+      assert.ok(cardMarkup.includes(`href="/engagements/${h.engagement.id}"`), "the ancestry links the engagement");
+      assert.doesNotMatch(cardMarkup, /Draft/);
       // The waiting task's closed face omits the owner entirely and its options
       // identify the owner as unset.
-      const waitingFace = faceOf(onlyCardOf(columnOf(reply.body, "Waiting")));
-      assert.doesNotMatch(waitingFace, /card-owner/);
-      assert.match(optionsOf(onlyCardOf(columnOf(reply.body, "Waiting"))), /<dt>Owner<\/dt><dd><em>\(none\)<\/em><\/dd>/);
+      const waitingCard = cardOfId(board, waiting.id)!;
+      assert.equal(waitingCard.owner, "");
+      assert.equal(waitingCard.facts.get("owner"), "(none)");
       // The project task names its actual project inside its options.
-      assert.match(optionsOf(onlyCardOf(columnOf(reply.body, "Done"))), new RegExp(`href="/projects/${h.project.id}" class="ui-link">Project &lt;one&gt;</a>`));
+      assert.equal(cardOfId(board, done.id)!.facts.get("project"), "Project <one>");
+      assert.ok(cardOfId(board, done.id)!.outer.includes(`href="/projects/${h.project.id}"`));
 
       // The move forms post to each task's own endpoint with the validated scope
       // and current identity as assertions, and one card discloses one form.
-      const moveForm =
-        /<form class="move-form" method="post" aria-labelledby="[^"]+" action="\/tasks\/[^"]+\/move">([\s\S]*?)<button/.exec(options);
-      assert.ok(moveForm !== null);
-      const form = parseForm(options);
-      assert.equal(form.action, `/tasks/${open.id}/move`);
-      assert.equal(form.controls.get("status"), "open");
-      assert.equal(form.controls.get("scopeKind"), "all");
-      assert.equal(form.controls.get("scopeId"), "");
-      assert.equal(form.controls.get("id"), open.id);
-      assert.equal(form.controls.get("clientId"), h.client.id);
-      assert.equal(form.controls.get("engagementId"), h.engagement.id);
-      assert.equal(form.controls.get("projectId"), "");
+      const move = openCard.move!;
+      assert.equal(move.action, `/tasks/${open.id}/move`);
+      const submitted = submittedValues(move);
+      assert.equal(submitted["status"], "open");
+      assert.equal(submitted["scopeKind"], "all");
+      assert.equal(submitted["scopeId"], "");
+      assert.equal(submitted["id"], open.id);
+      assert.equal(submitted["clientId"], h.client.id);
+      assert.equal(submitted["engagementId"], h.engagement.id);
+      assert.equal(submitted["projectId"], "");
       // The button is a native submit control with a text label, and the
       // status select offers every board status with the card's own selected.
-      assert.match(options, /<button type="submit">Move<\/button>/);
-      assert.match(
-        options,
-        /<select id="field-status-[^"]+" name="status"><option value="open" selected>Open<\/option>/,
+      assert.equal(move.submit, "Move");
+      assert.equal(move.label, "Move to");
+      assert.deepEqual(
+        move.options.map((option) => [option.value, option.label]),
+        [["open", "Open"], ["in_progress", "In progress"], ["waiting", "Waiting"], ["done", "Done"]],
       );
-      for (const value of ["in_progress", "waiting", "done"]) {
-        assert.match(options, new RegExp(`<option value="${value}">`), value);
-      }
+      assert.equal(move.selected, "open");
 
       // The scope picker offers all → client → engagement → project inside main.
-      assert.match(reply.body, /<details class="board-scope"><summary>Scope: All work<\/summary><nav class="scope-nav" aria-label="Board scopes">/);
-      assert.match(reply.body, /<a href="\/clients\/[^"]+\/kanban" class="ui-link">Acme &lt;client&gt;<\/a>/);
-      assert.match(reply.body, /<a href="\/engagements\/[^"]+\/kanban" class="ui-link">Delivery<\/a>/);
-      assert.match(reply.body, new RegExp(`<a href="/projects/${h.project.id}/kanban" class="ui-link">Project &lt;one&gt; \\(Delivery\\)</a>`));
-      assert.match(reply.body, /<a href="\/clients\/[^"]+\/kanban" class="ui-link">Other<\/a>/);
+      assert.equal(board.picker, "Scope: All work");
+      assert.deepEqual(
+        board.scopes.map((scope) => [scope.label, scope.href]),
+        [
+          ["All work", "/kanban"],
+          ["Acme <client>", `/clients/${h.client.id}/kanban`],
+          ["Other", `/clients/${h.otherClient.id}/kanban`],
+          ["Delivery", `/engagements/${h.engagement.id}/kanban`],
+          ["Sibling", `/engagements/${h.sibling.id}/kanban`],
+          ["Project <one> (Delivery)", `/projects/${h.project.id}/kanban`],
+          ["Second (Delivery)", `/projects/${h.secondProject.id}/kanban`],
+        ],
+      );
+      assert.deepEqual(board.scopes.filter((scope) => scope.current).map((scope) => scope.label), ["All work"]);
       // The board toolbar holds one picker and one scope-wide Add task.
-      assert.match(reply.body, /<div class="board-toolbar"><details class="board-scope">[\s\S]*?<\/details><p><a href="\/new\/task" class="action-secondary ui-link">Add task<\/a><\/p><\/div>\n<div class="board"/);
+      assert.equal(board.addTask, "/new/task");
+      // The toolbar holds one closed picker and one scope-wide Add task, and
+      // the lanes follow it.
+      assert.match(reply.body, /<p><a href="\/new\/task" class="action-secondary ui-link">Add task<\/a><\/p><\/div>\n<div class="board"/);
     } finally {
       await server.close();
       restore();
@@ -422,42 +532,31 @@ describe("board pages over HTTP", () => {
       await server.store.setArchived("engagement", h.sibling.id, true);
       const body = (await send(server.origin, { path: "/kanban" })).body;
       const main = body.slice(body.indexOf('<main id="main">'));
-      // Exactly one closed picker in main, and no choice list on initial display.
-      assert.equal((main.match(/<details class="board-scope">/g) ?? []).length, 1);
-      assert.doesNotMatch(main, /<details class="board-scope" open/);
-      assert.match(main, /<summary>Scope: All work<\/summary><nav class="scope-nav" aria-label="Board scopes">/);
-      // One named navigation, grouped by kind in order, records in stored order.
-      assert.equal((main.match(/aria-label="Board scopes"/g) ?? []).length, 1);
+      const board = readKanban(body);
+      // Exactly one closed picker, and no choice list on initial display.
+      assert.equal(board.picker, "Scope: All work");
+      assert.equal(board.pickerOpen, false);
+      // One named navigation, records in stored order, the archived one absent.
       assert.deepEqual(
-        [...main.matchAll(/<h3>([^<]+)<\/h3>/g)].map((match) => unescapeHtml(match[1])),
-        ["All work", "Clients", "Engagements", "Projects"],
+        board.scopes.map((scope) => [scope.label, scope.href]),
+        [
+          ["All work", "/kanban"],
+          ["Acme <client>", `/clients/${h.client.id}/kanban`],
+          ["Other", `/clients/${h.otherClient.id}/kanban`],
+          ["Delivery", `/engagements/${h.engagement.id}/kanban`],
+          ["Same name", `/engagements/${twinA.id}/kanban`],
+          ["Same name", `/engagements/${twinB.id}/kanban`],
+          ["Project <one> (Delivery)", `/projects/${h.project.id}/kanban`],
+          ["Second (Delivery)", `/projects/${h.secondProject.id}/kanban`],
+        ],
       );
-      const hrefs = [...main.matchAll(/<a href="([^"]+)"[^>]*class="ui-link">/g)].map((match) => unescapeHtml(match[1]));
-      assert.deepEqual(hrefs, [
-        "/kanban",
-        `/clients/${h.client.id}/kanban`,
-        `/clients/${h.otherClient.id}/kanban`,
-        `/engagements/${h.engagement.id}/kanban`,
-        `/engagements/${twinA.id}/kanban`,
-        `/engagements/${twinB.id}/kanban`,
-        `/projects/${h.project.id}/kanban`,
-        `/projects/${h.secondProject.id}/kanban`,
-      ]);
-      // The archived sibling is not offered; the names are escaped and the
-      // project labels carry their engagement.
-      assert.ok(!hrefs.includes(`/engagements/${h.sibling.id}/kanban`), "the archived choice is absent");
-      assert.match(main, /class="ui-link">Acme &lt;client&gt;<\/a>/);
-      assert.match(main, new RegExp(`class="ui-link">Project &lt;one&gt; \\(Delivery\\)<\/a>`));
-      // Only the matching offered choice is current.
-      assert.equal((main.match(/aria-current="page"/g) ?? []).length, 1);
-      assert.match(main, /<a href="\/kanban" aria-current="page" class="ui-link">All work<\/a>/);
-      // The toolbar precedes the four counted lanes.
-      assert.match(main, /<div class="board-toolbar">[\s\S]*?<\/div>\s*<div class="board" role="group" aria-label="Kanban board">/);
-      const grid = main.slice(main.indexOf('<div class="board" role="group"'));
-      assert.deepEqual(
-        [...grid.matchAll(/<h2>([^<]+)<\/h2>/g)].map((match) => unescapeHtml(match[1])),
-        ["Open 0", "In progress 0", "Waiting 0", "Done 0"],
-      );
+      // The archived sibling is not offered and only the matching choice is current.
+      assert.ok(!board.scopes.some((scope) => scope.href === `/engagements/${h.sibling.id}/kanban`));
+      assert.deepEqual(board.scopes.filter((scope) => scope.current).map((scope) => scope.label), ["All work"]);
+      // The four counted lanes are empty and in order after the toolbar.
+      assert.deepEqual(board.lanes.map((lane) => lane.name), ["Open", "In progress", "Waiting", "Done"]);
+      assert.deepEqual(laneCounts(board), [0, 0, 0, 0]);
+      assert.equal(board.addTask, "/new/task");
     } finally {
       await server.close();
     }
@@ -515,7 +614,9 @@ describe("board pages over HTTP", () => {
       );
       // A client board includes all its engagements' work.
       assert.deepEqual(
-        columnTaskIds(clientBoard.body).sort(),
+        laneTaskIds(readKanban(clientBoard.body), "Open")
+          .concat(laneTaskIds(readKanban(clientBoard.body), "In progress"), laneTaskIds(readKanban(clientBoard.body), "Waiting"), laneTaskIds(readKanban(clientBoard.body), "Done"))
+          .sort(),
         [engagementOnly.id, projectTask.id, siblingTask.id].sort(),
       );
 
@@ -532,7 +633,9 @@ describe("board pages over HTTP", () => {
       // An engagement board includes engagement-only and project work, but no
       // sibling engagement's work.
       assert.deepEqual(
-        columnTaskIds(engagementBoard.body).sort(),
+        laneTaskIds(readKanban(engagementBoard.body), "Open")
+          .concat(laneTaskIds(readKanban(engagementBoard.body), "In progress"), laneTaskIds(readKanban(engagementBoard.body), "Waiting"), laneTaskIds(readKanban(engagementBoard.body), "Done"))
+          .sort(),
         [engagementOnly.id, projectTask.id].sort(),
       );
       assert.ok(!engagementBoard.body.includes("Sibling task"));
@@ -548,7 +651,10 @@ describe("board pages over HTTP", () => {
         new RegExp(`<p><a href="/projects/${h.project.id}/tasks/new" class="action-secondary ui-link">Add task</a></p>`),
       );
       // A project board includes only the project's own tasks.
-      assert.deepEqual(columnTaskIds(projectBoard.body), [projectTask.id]);
+      assert.deepEqual(
+        ["Open", "In progress", "Waiting", "Done"].flatMap((name) => laneTaskIds(readKanban(projectBoard.body), name)),
+        [projectTask.id],
+      );
       assert.ok(!projectBoard.body.includes("Engagement-only task"));
 
       // Every board's scope navigation links back to the whole board.
@@ -557,7 +663,9 @@ describe("board pages over HTTP", () => {
       const back = await send(server.origin, { path: backHref as string });
       assert.equal(back.status, 200);
       assert.deepEqual(
-        columnTaskIds(back.body).sort(),
+        laneTaskIds(readKanban(back.body), "Open")
+          .concat(laneTaskIds(readKanban(back.body), "In progress"), laneTaskIds(readKanban(back.body), "Waiting"), laneTaskIds(readKanban(back.body), "Done"))
+          .sort(),
         [engagementOnly.id, projectTask.id, siblingTask.id].sort(),
       );
     } finally {
@@ -576,7 +684,8 @@ describe("board pages over HTTP", () => {
         status: "open",
       });
       const board = await send(server.origin, { path: "/kanban" });
-      const form = parseForm(optionsOf(onlyCardOf(columnOf(board.body, "Open"))));
+      const move = cardOfId(readKanban(board.body), task.id)!.move!;
+      const form = { action: move.action, controls: new Map(Object.entries(submittedValues(move))) };
       // The rendered control is a native select on the card's own status.
       assert.equal(form.controls.get("status"), "open");
       // Submit it unchanged: a movement to the status the card already holds
@@ -605,9 +714,10 @@ describe("board pages over HTTP", () => {
       assert.ok(moved !== undefined);
       assert.equal(moved.status, "waiting");
       const after = await send(server.origin, { path: "/kanban" });
-      assert.deepEqual(columnTaskIds(columnOf(after.body, "Waiting")), [task.id]);
+      const afterBoard = readKanban(after.body);
+      assert.deepEqual(laneTaskIds(afterBoard, "Waiting"), [task.id]);
       // The waiting card's rendered select shows the new status selected.
-      assert.match(columnOf(after.body, "Waiting"), /<option value="waiting" selected>/);
+      assert.equal(cardOfId(afterBoard, task.id)!.move!.selected, "waiting");
     } finally {
       await server.close();
     }
@@ -624,7 +734,8 @@ describe("board pages over HTTP", () => {
         status: "open",
       });
       const board = await send(server.origin, { path: "/kanban" });
-      const form = parseForm(optionsOf(onlyCardOf(columnOf(board.body, "Open"))));
+      const move = cardOfId(readKanban(board.body), task.id)!.move!;
+      const form = { action: move.action, controls: new Map(Object.entries(submittedValues(move))) };
       // The rendered form shows the card's own status; the movement submits a
       // different one through the status select a browser would submit.
       assert.equal(form.controls.get("status"), "open");
@@ -644,8 +755,9 @@ describe("board pages over HTTP", () => {
       assert.equal(stored.owner, "");
       // The in-progress column now holds the task.
       const after = await send(server.origin, { path: "/kanban" });
-      assert.deepEqual(columnTaskIds(columnOf(after.body, "In progress")), [task.id]);
-      assert.deepEqual(columnTaskIds(columnOf(after.body, "Open")), []);
+      const afterBoard = readKanban(after.body);
+      assert.deepEqual(laneTaskIds(afterBoard, "In progress"), [task.id]);
+      assert.deepEqual(laneTaskIds(afterBoard, "Open"), []);
     } finally {
       await server.close();
     }
@@ -662,7 +774,8 @@ describe("board pages over HTTP", () => {
         title: "Project task",
       });
       const board = await send(server.origin, { path: `/projects/${h.project.id}/kanban` });
-      const form = parseForm(optionsOf(onlyCardOf(columnOf(board.body, "Open"))));
+      const move = cardOfId(readKanban(board.body), task.id)!.move!;
+      const form = { action: move.action, controls: new Map(Object.entries(submittedValues(move))) };
       assert.equal(form.controls.get("scopeKind"), "project");
       assert.equal(form.controls.get("scopeId"), h.project.id);
       assert.equal(form.controls.get("status"), "open");
@@ -675,7 +788,7 @@ describe("board pages over HTTP", () => {
       assert.equal(reply.status, 303);
       assert.equal(redirectTarget(reply), `/projects/${h.project.id}/kanban`);
       const after = await send(server.origin, { path: redirectTarget(reply) });
-      assert.deepEqual(columnTaskIds(columnOf(after.body, "Done")), [task.id]);
+      assert.deepEqual(laneTaskIds(readKanban(after.body), "Done"), [task.id]);
     } finally {
       await server.close();
     }
@@ -722,7 +835,7 @@ describe("board pages over HTTP", () => {
         status: "waiting",
       })).id;
       const board = await send(first.origin, { path: "/kanban" });
-      assert.deepEqual(columnTaskIds(columnOf(board.body, "Waiting")), [taskId]);
+      assert.deepEqual(laneTaskIds(readKanban(board.body), "Waiting"), [taskId]);
     } finally {
       await first.close();
     }
@@ -730,7 +843,7 @@ describe("board pages over HTTP", () => {
     try {
       const board = await send(second.origin, { path: "/kanban" });
       assert.equal(board.status, 200);
-      assert.deepEqual(columnTaskIds(columnOf(board.body, "Waiting")), [taskId]);
+      assert.deepEqual(laneTaskIds(readKanban(board.body), "Waiting"), [taskId]);
     } finally {
       await second.close();
     }
@@ -842,7 +955,8 @@ describe("board movement refusals", () => {
       });
       // The rendered card form carries assertions; dropping some or all keeps
       // them optional in the submission, as the interface says they are.
-      const rendered = parseForm(optionsOf(onlyCardOf(columnOf((await send(server.origin, { path: "/kanban" })).body, "Open"))));
+      const renderedCard = cardOfId(readKanban((await send(server.origin, { path: "/kanban" })).body), task.id)!.move!;
+      const rendered = { action: renderedCard.action, controls: new Map(Object.entries(submittedValues(renderedCard))) };
       const submissions: Record<string, string>[] = [
         { status: "paused", scopeKind: "all", scopeId: "" },
         { status: "paused", scopeKind: "all", scopeId: "", id: task.id },
@@ -1101,10 +1215,11 @@ describe("board archives", () => {
       assert.ok(reply.body.includes("This record is archived"), "archive notice shown");
       assert.ok(reply.body.includes("stays editable"));
       // The board is empty: the archived task is hidden with its scope.
-      assert.deepEqual(columnTaskIds(reply.body), []);
+      const archivedBoard = readKanban(reply.body);
+      assert.deepEqual(archivedBoard.lanes.flatMap((lane) => lane.cards), []);
       // The archived project is left out of the scope navigation, but the
       // project's own board URL stays reachable.
-      assert.doesNotMatch(reply.body, new RegExp(`href="/projects/${h.project.id}/kanban"`));
+      assert.ok(!archivedBoard.scopes.some((scope) => scope.href === `/projects/${h.project.id}/kanban`));
       // Read the current stored task: the board never wrote anything.
       const stored = server.store.snapshot().tasks.find((candidate) => candidate.id === task.id);
       assert.ok(stored !== undefined);
@@ -1146,7 +1261,7 @@ describe("board archives", () => {
       assert.equal(stored.archived, true, "the move keeps the flag");
       // The redirected board still hides the archived task.
       const board = await send(server.origin, { path: "/kanban" });
-      assert.deepEqual(columnTaskIds(columnOf(board.body, "Done")), []);
+      assert.deepEqual(laneTaskIds(readKanban(board.body), "Done"), []);
     } finally {
       await server.close();
     }
