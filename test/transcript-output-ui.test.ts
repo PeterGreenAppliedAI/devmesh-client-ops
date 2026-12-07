@@ -33,6 +33,8 @@ import {
 import { docxBytes } from "./fixtures/transcript-docx.ts";
 import { readSearch } from "./collection-page.ts";
 import { pdfBytes } from "./fixtures/transcript-pdf.ts";
+import { readRecord } from "./record-page.ts";
+import { readTranscript } from "./transcript-page.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -106,14 +108,14 @@ function resultSection(resultPage: string): string {
 
 /** The anchor of the committed meeting a result page shows. */
 function resultMeetingAnchor(resultPage: string): string {
-  const match = /<p>Meeting: (<a [\s\S]*?<\/a>)<\/p>/.exec(resultSection(resultPage));
-  assert.notEqual(match, null, "the result page links the meeting it committed to");
-  return match![1];
+  const meeting = readTranscript(resultPage).meeting();
+  assert.notEqual(meeting.href, "", "the result page links the meeting it committed to");
+  return meeting.text;
 }
 
 /** The meeting path a result page links, unescaped. */
 function resultMeetingHref(resultPage: string): string {
-  return unescapeHtml(/<p>Meeting: <a href="([^"]+)"[^>]*>/.exec(resultSection(resultPage))![1]);
+  return readTranscript(resultPage).meeting().href;
 }
 
 /** The visible text of a fragment of markup: tags removed, entities decoded. */
@@ -123,14 +125,14 @@ function visibleText(markup: string): string {
 
 /** The conflict list items of a result page, exactly as rendered. */
 function conflictItems(resultPage: string): string[] {
-  return [...resultSection(resultPage).matchAll(/<li>([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+  return readTranscript(resultPage).conflicts().map((entry) => entry.text);
 }
 
-/** The `Source:` paragraph of a passage reader page, as rendered. */
+/** The `Source:` line of a passage reader page, as a person reads it, with its format code. */
 function readerSourceLine(document: string): string {
-  const match = /<p>Source: ([\s\S]*?)<\/p>/.exec(document);
-  assert.notEqual(match, null, "the passage reader names its source");
-  return match![1];
+  const source = readTranscript(document).source();
+  assert.notEqual(source.filename, "", "the passage reader names its source");
+  return `${source.filename} ${source.formatLabel} (${source.format})`;
 }
 
 describe("transcript output: readable meeting metadata", () => {
@@ -191,10 +193,12 @@ describe("transcript output: readable meeting metadata", () => {
       });
       const canonicalHref = resultMeetingHref(original);
       assert.equal(conflictItems(original).length, 0, "a first import reports no conflict list");
-      assert.equal(
-        resultMeetingAnchor(original),
-        `<a href="${canonicalHref}" class="ui-link"><time datetime="2026-01-10">Sat 10 Jan 2026</time> — Paste meeting</a>`,
-      );
+      assert.deepEqual(readTranscript(original).meeting(), {
+        href: canonicalHref,
+        datetime: "2026-01-10",
+        text: "Sat 10 Jan 2026 — Paste meeting",
+        title: "Paste meeting",
+      });
 
       // The canonical meeting keeps one transcript, so a distinct original is
       // refused; an exact repeat is accepted and explains itself.
@@ -208,10 +212,10 @@ describe("transcript output: readable meeting metadata", () => {
       });
       assert.equal(
         resultMeetingAnchor(repeat),
-        `<a href="${canonicalHref}" class="ui-link"><time datetime="2026-01-10">Sat 10 Jan 2026</time> — Paste meeting</a>`,
+        "Sat 10 Jan 2026 — Paste meeting",
         "the canonical meeting is named readably and links its own record",
       );
-      assert.match(visibleText(resultSection(repeat)), /exact original is already stored/);
+      assert.match(readTranscript(repeat).explanation(), /exact original is already stored/);
       assert.equal(resultMeetingHref(repeat), canonicalHref, "the canonical meeting is still linked");
 
       const items = conflictItems(repeat);
@@ -222,14 +226,11 @@ describe("transcript output: readable meeting metadata", () => {
         "Notes: submitted A different note, kept Imported notes",
       ]);
       // Both dates keep their exact machine value beside the readable text.
-      const dateItem = items.find((item) => item.startsWith("Date:"))!;
-      assert.deepEqual(
-        [...dateItem.matchAll(/<time datetime="([^"]+)">([^<]+)<\/time>/g)].map((time) => [time[1], time[2]]),
-        [
-          ["2026-02-01", "Sun 1 Feb 2026"],
-          ["2026-01-10", "Sat 10 Jan 2026"],
-        ],
-      );
+      const dateEntry = readTranscript(repeat).conflict("Date");
+      assert.notEqual(dateEntry, undefined, "the repeat reports the date conflict");
+      assert.deepEqual(dateEntry!.datetimes, ["2026-02-01", "2026-01-10"]);
+      assert.equal(dateEntry!.submitted, "Sun 1 Feb 2026", "the submitted date reads readably");
+      assert.equal(dateEntry!.kept, "Sat 10 Jan 2026", "the kept date reads readably");
 
       // An identical repeat of the same original reports no conflicts at all.
       const exact = await importThrough(base, engagementImport, {
@@ -240,8 +241,7 @@ describe("transcript output: readable meeting metadata", () => {
         paste: PASTED,
         file: { filename: "", body: "" },
       });
-      assert.equal(conflictItems(exact).length, 0, "an exact repeat shows no conflict list");
-      assert.ok(!resultSection(exact).includes("The stored meeting keeps these values"));
+      assert.equal(readTranscript(exact).conflicts().length, 0, "an exact repeat shows no conflict list");
 
       // The canonical meeting still reads with its own stored metadata.
       const preserved = await get(base, canonicalHref);
@@ -293,11 +293,19 @@ describe("transcript output: readable meeting metadata", () => {
         paste: PASTED,
         file: { filename: "", body: "" },
       });
-      const item = conflictItems(repeat).find((candidate) => candidate.startsWith("Project:"))!;
-      assert.equal(visibleText(item), "Project: submitted Phase <1>, kept Sibling <project>");
-      assert.ok(item.includes(`<a href="/projects/${escapeHtml(encodeURIComponent(firstProjectId))}">Phase &lt;1&gt;</a>`));
-      assert.ok(item.includes(`<a href="/projects/${escapeHtml(encodeURIComponent(secondProjectId))}">Sibling &lt;project&gt;</a>`));
-      assert.ok(!visibleText(item).includes(firstProjectId), "the stored project id is never shown");
+      const projectEntry = readTranscript(repeat).conflict("Project");
+      assert.notEqual(projectEntry, undefined, "the repeat reports the project conflict");
+      assert.equal(projectEntry!.submitted, "Phase <1>", "the submitted project reads by its own name");
+      assert.equal(projectEntry!.kept, "Sibling <project>", "the kept project reads by its own name");
+      assert.deepEqual(
+        projectEntry!.links,
+        [
+          { label: "Phase <1>", href: `/projects/${encodeURIComponent(firstProjectId)}` },
+          { label: "Sibling <project>", href: `/projects/${encodeURIComponent(secondProjectId)}` },
+        ],
+        "both sides of the project conflict link their own project",
+      );
+      assert.ok(!projectEntry!.text.includes(firstProjectId), "the stored project id is never shown");
 
       // An empty submitted project against a kept project reads `(no project)`.
       const empty = await importThrough(base, engagementImport, {
@@ -308,11 +316,14 @@ describe("transcript output: readable meeting metadata", () => {
         paste: PASTED,
         file: { filename: "", body: "" },
       });
-      const emptyItem = conflictItems(empty).find((candidate) => candidate.startsWith("Project:"))!;
-      assert.equal(visibleText(emptyItem), "Project: submitted (no project), kept Sibling <project>");
-      assert.ok(emptyItem.includes("submitted (no project)"));
-      assert.ok(
-        emptyItem.includes(`<a href="/projects/${escapeHtml(encodeURIComponent(secondProjectId))}">Sibling &lt;project&gt;</a>`),
+      const emptyEntry = readTranscript(empty).conflict("Project");
+      assert.notEqual(emptyEntry, undefined, "the empty project conflict is reported");
+      assert.equal(emptyEntry!.submitted, "(no project)", "an empty submitted project says so");
+      assert.equal(emptyEntry!.kept, "Sibling <project>");
+      assert.deepEqual(
+        emptyEntry!.links,
+        [{ label: "Sibling <project>", href: `/projects/${encodeURIComponent(secondProjectId)}` }],
+        "only the kept project is linked",
       );
     } finally {
       await app.close();
@@ -374,14 +385,12 @@ describe("transcript output: readable meeting metadata", () => {
           file: { filename: "", body: "" },
         });
         assert.equal(reply.status, 200, `the repeat succeeds: ${reply.body.slice(0, 300)}`);
-        const item = conflictItems(reply.body).find((candidate) => candidate.startsWith("Project:"))!;
-        assert.equal(visibleText(item), `Project: submitted (no project), kept ${omitted.id}`);
-        assert.ok(
-          item.includes(`kept ${escapeHtml(omitted.id)}`),
-          "the unresolvable kept id is shown escaped, never under a name it does not have",
-        );
-        assert.ok(!item.includes("<a "), "the unresolvable id is never turned into a link");
-        assert.ok(!item.includes("Omitted <project>"), "no name is invented for an id that cannot be resolved");
+        const unresolvedEntry = readTranscript(reply.body).conflict("Project");
+        assert.notEqual(unresolvedEntry, undefined, "the unresolvable project conflict is reported");
+        assert.equal(unresolvedEntry!.text, `Project: submitted (no project), kept ${omitted.id}`);
+        assert.equal(unresolvedEntry!.kept, omitted.id, "the unresolvable kept id is shown escaped, never under a name it does not have");
+        assert.deepEqual(unresolvedEntry!.links, [], "the unresolvable id is never turned into a link");
+        assert.equal(unresolvedEntry!.text.includes("Omitted <project>"), false, "no name is invented for an id that cannot be resolved");
       } finally {
         await filteredServer.close();
       }
@@ -472,23 +481,18 @@ describe("transcript output: readable source formats", () => {
         assert.equal(row.format, input.format, `${input.label} keeps its short format span`);
 
         // The row shows the description before the short code in parentheses.
-        const rowItem = /<li class="card">([\s\S]*?)<\/li>/.exec(meetingPage.body)![1];
-        assert.ok(
-          rowItem.includes(
-            `<span class="source-format-label">${escapeHtml(input.description)} (` +
-              `<span class="source-format">${escapeHtml(input.format)}</span>)</span>`,
-          ),
-          `${input.label} row reads ${input.description} (${input.format})`,
-        );
+        const sourceRow = readRecord(meetingPage.body).sourceNamed(input.filename);
+        assert.equal(sourceRow.formatLabel, input.description, `${input.label} row reads its format description`);
+        assert.equal(sourceRow.format, input.format);
 
         // The reader header names the same file and format, escaped.
         const passages = await get(base, row.passages);
         assert.equal(passages.status, 200, `${input.label} passages are served`);
-        assert.equal(
-          readerSourceLine(passages.body),
-          `${escapeHtml(input.filename)} ${escapeHtml(input.description)} (${escapeHtml(input.format)})`,
-          `${input.label} reader header names the file and its own format in words`,
-        );
+        assert.deepEqual(readTranscript(passages.body).source(), {
+          filename: input.filename,
+          formatLabel: input.description,
+          format: input.format,
+        }, `${input.label} reader header names the file and its own format in words`);
 
         // The original returns the exact bytes, the text the exact extraction.
         const original = await get(base, row.original);
@@ -555,8 +559,7 @@ describe("transcript output: readable source formats", () => {
       const targets = renderedPassages(destination.body).filter((row) => row.anchor === anchor);
       assert.equal(targets.length, 1, "the fragment targets exactly one passage row");
       assert.match(targets[0]!.text, /budget/i, "the target row shows the quoted passage");
-      assert.equal(readerSourceLine(destination.body), "Pasted text Pasted text (paste)", "the bookmark's page is that source's reader");
-    } finally {
+      assert.equal(readerSourceLine(destination.body), "Pasted text Pasted text (paste)", "the bookmark's page is that source's reader");    } finally {
       await app.close();
     }
   });

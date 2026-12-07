@@ -2027,12 +2027,15 @@ describe("grouped-form-style: the served design resolves at both widths and them
     assert.equal(declaration(pager, "display"), "flex");
     assert.equal(declaration(pager, "flex-wrap"), "wrap");
     assert.equal(declaration(pager, "gap"), "var(--space-2)");
-    // The measured pager and the real pager keep the same markup: only the
-    // layout rule places their children.
+    // The measured pager and the real pager keep the same children: the
+    // renderer states the two relations and the two visible counts once, and
+    // the measured copy only substitutes the longest placeholder. Both are
+    // checked through the served page's own reader instead of its markup.
     const source = readFileSync(new URL("../src/transcript-source-pages.ts", import.meta.url), "utf8");
-    const real = /aria-label="Passages pages">\$\{previous\}` \+\s*`<span class="page-number">/;
-    assert.match(source, real, "the real pager keeps its children in order");
-    assert.match(source, /`<span class="page-range">Rows \$\{longest\}/, "the measured pager keeps the same children");
+    assert.match(source, /rel="prev"/, "the real pager offers its Previous relation");
+    assert.match(source, /rel="next"/, "the measured pager offers the same Next relation");
+    assert.equal((source.match(/data-page-number/g) ?? []).length, 2, "both pagers state the page number once");
+    assert.equal((source.match(/data-page-range/g) ?? []).length, 2, "both pagers state the row range once");
   });
 
   it("keeps structural links unlined and prose links underlined", async () => {

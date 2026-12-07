@@ -525,21 +525,21 @@ function meetingLink(meetingId: string, day: string, title: string, structural: 
 function resultLines(result: TranscriptImportResult, snapshot: Snapshot): string[] {
   const meeting = result.meeting;
   const lines: string[] = [];
-  lines.push(`<p>Meeting: ${meetingLink(meeting.id, meeting.date, meeting.title, true)}</p>`);
+  lines.push(`<p data-result-line="meeting">Meeting: ${meetingLink(meeting.id, meeting.date, meeting.title, true)}</p>`);
   const project =
     meeting.projectId === undefined ? undefined : snapshot.projects.find((candidate) => candidate.id === meeting.projectId);
-  lines.push(`<p>Project: ${project === undefined ? showValue("") : titleLink(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`);
+  lines.push(`<p data-result-line="project">Project: ${project === undefined ? showValue("") : titleLink(`/projects/${encodeURIComponent(project.id)}`, project.name)}</p>`);
   if (result.explanation !== undefined) {
-    lines.push(`<p role="status">${escapeHtml(result.explanation.message)}</p>`);
+    lines.push(`<p role="status" data-result-line="explanation">${escapeHtml(result.explanation.message)}</p>`);
   }
   if (result.canonicalMeetingId !== undefined) {
     lines.push(
-      `<p>Canonical meeting: ${titleLink(`/meetings/${encodeURIComponent(result.canonicalMeetingId)}`, "open the canonical meeting")}</p>`,
+      `<p data-result-line="canonical">Canonical meeting: ${titleLink(`/meetings/${encodeURIComponent(result.canonicalMeetingId)}`, "open the canonical meeting")}</p>`,
     );
   }
   if (result.conflicts.length > 0) {
     const items = result.conflicts.map((conflict) => conflictItem(conflict, snapshot)).join("");
-    lines.push(`<div role="status"><p>The stored meeting keeps these values; the submitted ones were not written.</p><ul>${items}</ul></div>`);
+    lines.push(`<div data-result-conflicts role="status"><p>The stored meeting keeps these values; the submitted ones were not written.</p><ul>${items}</ul></div>`);
   }
   return lines;
 }
@@ -578,7 +578,7 @@ function conflictItem(conflict: TranscriptConflict, snapshot: Snapshot): string 
     return escapeHtml(raw);
   };
   return (
-    `<li>${CONFLICT_LABELS[conflict.field]}: submitted ${value(conflict.supplied)}, ` +
+    `<li data-result-conflict>${CONFLICT_LABELS[conflict.field]}: submitted ${value(conflict.supplied)}, ` +
     `kept ${value(conflict.preserved)}</li>`
   );
 }
@@ -784,7 +784,7 @@ export function transcriptImportRoutes(store: Store): TranscriptImportRoutes {
           notice,
           [],
           undefined,
-          `<p>This attaches one transcript to the meeting ${meetingLink(scope.meeting!.id, scope.meeting!.date, scope.meeting!.title, false)}. Its title, date, notes and project are kept.</p>`,
+          `<p data-attachment-introduction>This attaches one transcript to the meeting ${meetingLink(scope.meeting!.id, scope.meeting!.date, scope.meeting!.title, false)}. Its title, date, notes and project are kept.</p>`,
         ),
       ].join("\n"),
     );

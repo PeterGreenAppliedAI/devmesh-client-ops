@@ -1,0 +1,357 @@
+/**
+ * Reading the two transcript-specific documents the way a person does: the
+ * import result page a committed submission answers with, and a source's
+ * passages page with its bookmark rows and its pager.
+ *
+ * Both are read from the markers the renderers already carry where they
+ * compose each part, never from a class name or a page position:
+ * `data-result-line` names each result line (its `<p>` holding the dated
+ * meeting link, the stored project, the explanation and the canonical
+ * meeting), `data-result-conflict` marks one ordered conflict entry,
+ * `data-passage-row` marks each quotation row with the anchor the row's `id`
+ * already carries, `data-passage-*` name that row's own displayed fields and
+ * `data-passages-pager` with its `prev`/`next` relations give the pager. A
+ * restyle reads the same; a lost part fails the assertion that wanted it.
+ *
+ * Every displayed value is read as served: filenames, excerpts, quotes and
+ * ranges are decoded exactly once by `exactText`, which keeps whitespace
+ * instead of collapsing it, so a quote reads back byte for byte while its
+ * markup stays available through `outer` when an escaping check needs it.
+ */
+import assert from "node:assert/strict";
+import { attrOf, decodeText, Page, visibleText, type PageElement } from "./page-reader.ts";
+import { readForm, type FormPage } from "./form-page.ts";
+
+/**
+ * One element's text exactly as served: its own markup's text nodes, decoded
+ * once, with every run of whitespace kept. The page reader's `text` collapses
+ * whitespace for readable sentences, which is right for a label but wrong for a
+ * quote: a filename, excerpt or quotation must read back byte for byte, so the
+ * exact accessor takes the raw markup instead.
+ */
+export function exactText(element: PageElement | undefined): string {
+  if (element === undefined) return "";
+  const open = element.outer.indexOf(">");
+  const close = element.outer.lastIndexOf("</");
+  const raw = open < 0 || close <= open ? "" : element.outer.slice(open + 1, close);
+  return decodeText(raw.replace(/<[^>]*>/g, ""));
+}
+
+/** One line of an import result: its label, its visible words and its own markup. */
+export interface ResultLine {
+  readonly label: string;
+  readonly text: string;
+  readonly outer: string;
+}
+
+/** One conflict entry: its field, the submitted value and the kept value. */
+export interface ResultConflict {
+  /** The stored field's readable name, such as `Title` or `Date`. */
+  readonly field: string;
+  /** The words the entry shows, in document order. */
+  readonly text: string;
+  /** The value the submission supplied, read from the entry's own sentence. */
+  readonly submitted: string;
+  /** The stored value the meeting kept. */
+  readonly kept: string;
+  /** Every `time` element's `datetime` in the entry, in document order. */
+  readonly datetimes: readonly string[];
+  /** Every anchor in the entry, in document order: label and destination. */
+  readonly links: readonly { readonly label: string; readonly href: string }[];
+}
+
+/** One anchor as the result page shows it. */
+export interface ResultLink {
+  readonly label: string;
+  readonly href: string;
+}
+
+/** One rendered transcript document: a result page or a passages page. */
+export class TranscriptPage {
+  readonly page: Page;
+
+  constructor(html: string) {
+    this.page = new Page(html);
+  }
+
+  // -------------------------------------------------------------------------
+  // The import result page
+  // -------------------------------------------------------------------------
+
+  /** The result's onward actions: the links of its `Where to go next` panel. */
+  onwardLinks(): ResultLink[] {
+    const main = this.page.elements.find((element) => element.tag === "main");
+    const sections = this.page
+      .descendants(main)
+      .filter((element) => element.tag === "section")
+      .filter((section) =>
+        visibleText(this.page.descendants(section).find((child) => child.tag === "h2")) === "Where to go next",
+      );
+    return sections.flatMap((section) =>
+      this.page.links(section).map((anchor) => ({ label: visibleText(anchor), href: anchor.href ?? "" })),
+    );
+  }
+
+  /**
+   * Every result line, in document order, labelled by the marker the renderer
+   * puts on it: `meeting`, `project`, `explanation`, `canonical`.
+   */
+  resultLines(): ResultLine[] {
+    return this.page.withAttr("data-result-line").map((element) => ({
+      label: attrOf(element, "data-result-line"),
+      text: visibleText(element),
+      outer: element.outer,
+    }));
+  }
+
+  /** One result line by its label, or undefined when the page shows none. */
+  resultLine(label: string): ResultLine | undefined {
+    const found = this.resultLines().filter((line) => line.label === label);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /**
+   * The dated meeting link of the result's `Meeting` line: the anchor's own
+   * destination, its visible title and its stored date from the `time`
+   * element's `datetime`. A result page always names the meeting it committed.
+   */
+  meeting(): { readonly title: string; readonly href: string; readonly datetime: string; readonly text: string } {
+    const scope = this.lineElement("meeting");
+    const links = this.page.links(scope);
+    assert.equal(links.length, 1, "the Meeting line carries one dated meeting link");
+    const link = links[0];
+    const time = this.page.descendants(link).find((element) => element.tag === "time");
+    const label = visibleText(link);
+    const at = label.indexOf(" — ");
+    return {
+      title: at < 0 ? label : label.slice(at + 3),
+      href: link.href ?? "",
+      datetime: attrOf(time, "datetime"),
+      text: label,
+    };
+  }
+
+  /** The element carrying one result-line marker; a page without it fails here. */
+  private lineElement(label: string): PageElement {
+    const found = this.page.having("data-result-line", label);
+    assert.equal(found.length, 1, `the result shows one ${label} line`);
+    return found[0];
+  }
+
+  /** The stored project the result names, as its own visible value, or "". */
+  projectValue(): string {
+    const line = this.resultLine("project");
+    if (line === undefined) return "";
+    const prefix = "Project:";
+    return line.text.startsWith(prefix) ? line.text.slice(prefix.length).trim() : line.text;
+  }
+
+  /** The stored project's own link, or undefined when the result keeps none. */
+  projectLink(): ResultLink | undefined {
+    const scope = this.page.having("data-result-line", "project")[0];
+    const links = this.page.links(scope);
+    return links.length === 1
+      ? { label: visibleText(links[0]), href: links[0].href ?? "" }
+      : undefined;
+  }
+
+  /** The result's explanation sentence, or "" when the commit needed none. */
+  explanation(): string {
+    return this.resultLine("explanation")?.text ?? "";
+  }
+
+  /** The canonical meeting's own onward link, or undefined when none is named. */
+  canonicalLink(): ResultLink | undefined {
+    const scope = this.page.having("data-result-line", "canonical")[0];
+    const links = this.page.links(scope);
+    return links.length === 1
+      ? { label: visibleText(links[0]), href: links[0].href ?? "" }
+      : undefined;
+  }
+
+  /** Every conflict entry, in the order the result reports them. */
+  conflicts(): ResultConflict[] {
+    return this.page.withAttr("data-result-conflict").map((entry) => {
+      const text = visibleText(entry);
+      const colon = text.indexOf(":");
+      const field = colon < 0 ? "" : text.slice(0, colon).trim();
+      const rest = text.slice(colon + 1).trim();
+      // The entry reads `<Field>: submitted <value>, kept <value>`. The values
+      // are read from that sentence, so an entry that lost one half fails here.
+      const marker = rest.indexOf(", kept ");
+      assert.ok(marker >= 0, `the ${field} conflict states the submitted and kept values`);
+      const submitted = rest.slice("submitted ".length, marker).trim();
+      const kept = rest.slice(marker + ", kept ".length).trim();
+      return {
+        field,
+        text,
+        submitted,
+        kept,
+        datetimes: this.page
+          .descendants(entry)
+          .filter((element) => element.tag === "time")
+          .map((element) => attrOf(element, "datetime")),
+        links: this.page.links(entry).map((anchor) => ({
+          label: visibleText(anchor),
+          href: anchor.href ?? "",
+        })),
+      };
+    });
+  }
+
+  /** The conflict entry for one field, or undefined when the result reports none. */
+  conflict(field: string): ResultConflict | undefined {
+    const found = this.conflicts().filter((entry) => entry.field === field);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The one multipart import form the page serves, read through the form reader. */
+  importForm(): FormPage {
+    return readForm(this.page);
+  }
+
+  // -------------------------------------------------------------------------
+  // The passages page
+  // -------------------------------------------------------------------------
+
+  /** The source line's displayed filename, format label and short format code. */
+  source(): { readonly filename: string; readonly format: string; readonly formatLabel: string } {
+    const line = this.page.withAttr("data-passages-source")[0];
+    assert.notEqual(line, undefined, "the passages page names its source");
+    return {
+      filename: exactText(this.page.first(line, "data-source-filename")),
+      format: exactText(this.page.first(line, "data-source-format")),
+      formatLabel: exactText(this.page.first(line, "data-source-format-label")),
+    };
+  }
+
+  /** The passages page's two view links, read by their labels, in order. */
+  viewLinks(): ResultLink[] {
+    const line = this.page.withAttr("data-passages-views")[0];
+    return this.page.links(line).map((anchor) => ({ label: visibleText(anchor), href: anchor.href ?? "" }));
+  }
+
+  /** The page's ordered quotation rows, in displayed order. */
+  rows(): PassageRowRead[] {
+    return this.page.withAttr("data-passage-row").map((row) => ({
+      anchor: row.id ?? "",
+      passageId: exactText(this.page.first(row, "data-passage-id")).replace(/^passage /, ""),
+      quote: exactText(this.page.first(row, "data-passage-text")),
+      offsets: visibleText(this.page.first(row, "data-passage-offsets")),
+      citation: visibleText(this.page.first(row, "data-passage-citation")),
+      displayedRange: visibleText(this.page.first(row, "data-passage-displayed-range")),
+      position: visibleText(this.page.first(row, "data-passage-position")),
+      location: visibleText(this.page.first(row, "data-passage-location")),
+      continuation: visibleText(this.page.first(row, "data-passage-continuation")),
+      bookmark: (this.page.links(row).find((anchor) => visibleText(anchor) === "link to this passage")?.href) ?? "",
+      outer: row.outer,
+    }));
+  }
+
+  /** The passage's own stored id and quote, in displayed order. */
+  orderedIds(): string[] {
+    return this.rows().map((row) => row.passageId);
+  }
+
+  /** The ordered quotes the page displays, exactly as served. */
+  orderedQuotes(): string[] {
+    return this.rows().map((row) => row.quote);
+  }
+
+  /** One row by its stored passage id; a missing or repeated id fails here. */
+  row(passageId: string): PassageRowRead {
+    const found = this.rows().filter((row) => row.passageId === passageId);
+    assert.equal(found.length, 1, `the page displays one row for ${passageId}`);
+    return found[0];
+  }
+
+  /** One row by its displayed anchor. */
+  rowByAnchor(anchor: string): PassageRowRead {
+    const found = this.rows().filter((row) => row.anchor === anchor);
+    assert.equal(found.length, 1, `the page displays one row for ${anchor}`);
+    return found[0];
+  }
+
+  /** The first displayed row number from the list's `start`, or 1 when absent. */
+  listStart(): number {
+    const list = this.page.withAttr("data-passage-list")[0];
+    const start = attrOf(list, "start");
+    return start === "" ? 1 : Number(start);
+  }
+
+  /** The pager, when the page shows one: its links, its page and its row range. */
+  pager(): PassagesPager | undefined {
+    const nav = this.page.withAttr("data-passages-pager")[0];
+    if (nav === undefined) return undefined;
+    const link = (rel: string): PagerLink | undefined => {
+      const anchor = this.page
+        .descendants(nav)
+        .find((element) => element.tag === "a" && attrOf(element, "rel") === rel);
+      return anchor === undefined
+        ? undefined
+        : { label: visibleText(anchor), href: anchor.href ?? "" };
+    };
+    return {
+      previous: link("prev"),
+      next: link("next"),
+      page: visibleText(this.page.first(nav, "data-page-number")),
+      range: visibleText(this.page.first(nav, "data-page-range")),
+    };
+  }
+
+  /** The visible page count the pager states, such as `Page 1 of 2`, or "". */
+  pageText(): string {
+    return this.pager()?.page ?? "";
+  }
+
+  /** The visible row range the pager states, such as `Rows 1–20 of 21`, or "". */
+  rowRange(): string {
+    return this.pager()?.range ?? "";
+  }
+
+  /** The number of rows this page displays. */
+  rowCount(): number {
+    return this.rows().length;
+  }
+}
+
+/** One displayed quotation row: its stored id, its exact quote and its fields. */
+export interface PassageRowRead {
+  /** The row's own `id`, which is also its bookmark target. */
+  readonly anchor: string;
+  /** The stored passage id the row displays. */
+  readonly passageId: string;
+  /** The row's displayed quote, exactly as served (whitespace kept). */
+  readonly quote: string;
+  readonly offsets: string;
+  readonly citation: string;
+  readonly displayedRange: string;
+  readonly position: string;
+  /** The source location label, empty when the source records none. */
+  readonly location: string;
+  /** The continuation label, empty for the passage's first displayed row. */
+  readonly continuation: string;
+  /** The row's own `link to this passage` destination, fragment included. */
+  readonly bookmark: string;
+  /** The row's own raw markup, for the escaping checks. */
+  readonly outer: string;
+}
+
+/** One pager relation. */
+export interface PagerLink {
+  readonly label: string;
+  readonly href: string;
+}
+
+/** A passages page's pager: its two relations and its two visible counts. */
+export interface PassagesPager {
+  readonly previous: PagerLink | undefined;
+  readonly next: PagerLink | undefined;
+  readonly page: string;
+  readonly range: string;
+}
+
+/** Read one rendered import result or passages document. */
+export function readTranscript(html: string): TranscriptPage {
+  return new TranscriptPage(html);
+}

@@ -20,6 +20,9 @@ import {
   type ServerResponse,
 } from "node:http";
 import { createConnection, type Socket } from "node:net";
+import { Page, visibleText } from "../page-reader.ts";
+import { readRecord } from "../record-page.ts";
+import { readTranscript } from "../transcript-page.ts";
 
 /** The boundary the helper uses for every submitted multipart body. */
 export const BOUNDARY = "transcript-library-boundary";
@@ -1499,12 +1502,30 @@ export function unescapeHtml(value: string): string {
 
 /** One section of a page: from its own `<h2>` to the next one. */
 export function sectionOf(body: string, title: string): string {
-  const heading = `<h2>${unescapeHtml(title).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char)}</h2>`;
-  const start = body.indexOf(heading);
-  if (start < 0) return "";
-  const rest = body.slice(start + heading.length);
-  const next = rest.indexOf("<h2>");
-  return next < 0 ? rest : rest.slice(0, next);
+  return sectionBody(body, title);
+}
+
+/**
+ * The body of one named section, read through the page reader: the section
+ * whose own heading shows exactly those words, so a renamed section and a
+ * missing section are told apart from a present one. It is the thin adapter
+ * that keeps the existing `sectionOf` callers on the reader, so a test that
+ * still slices a section gets the section the page serves rather than a
+ * literal string match.
+ */
+function sectionBody(body: string, title: string): string {
+  const page = new Page(body);
+  const sections = page
+    .elements.filter((element) => element.tag === "section")
+    .filter(
+      (section) =>
+        visibleText(page.descendants(section).find((child) => child.tag === "h2")) === title,
+    );
+  if (sections.length === 0) return "";
+  const section = sections[0];
+  const open = section.outer.indexOf(">") + 1;
+  const close = section.outer.lastIndexOf("</section>");
+  return close <= open ? "" : section.outer.slice(open, close);
 }
 
 /** One rendered form control, keeping the type it is rendered with. */
@@ -1780,35 +1801,19 @@ export interface SourceRow {
 
 /**
  * The source rows of a meeting's detail page, in rendered order. Each row is
- * the list item carrying a source's filename and its three labelled links;
- * the links are read from the page, never built here.
+ * the list item carrying a source's own id, filename, format and three
+ * labelled links; the row and its links are read from the page, never built
+ * here. The read goes through the record reader, so a neighbouring source can
+ * never satisfy one row's check.
  */
 export function sourceRows(document: string): SourceRow[] {
-  const rows: SourceRow[] = [];
-  for (const match of document.matchAll(/<li class="card">([\s\S]*?)<\/li>/g)) {
-    const inner = match[1];
-    const filename = /<span class="source-filename">([\s\S]*?)<\/span>/.exec(inner);
-    if (filename === null) continue;
-    const format = /<span class="source-format">([\s\S]*?)<\/span>/.exec(inner);
-    assert.notEqual(format, null, "a source row shows its stored format");
-    const byLabel = new Map(
-      [...inner.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)].map((anchor) => [unescapeHtml(anchor[2]), unescapeHtml(anchor[1])]),
-    );
-    const original = byLabel.get("Download original");
-    const text = byLabel.get("Extracted text");
-    const passages = byLabel.get("Passages");
-    assert.notEqual(original, undefined, "a source row links its original");
-    assert.notEqual(text, undefined, "a source row links its text");
-    assert.notEqual(passages, undefined, "a source row links its passages");
-    rows.push({
-      filename: unescapeHtml(filename[1]),
-      format: unescapeHtml(format![1]),
-      original: original!,
-      text: text!,
-      passages: passages!,
-    });
-  }
-  return rows;
+  return readRecord(document).sourceRows().map((row) => ({
+    filename: row.filename,
+    format: row.format,
+    original: row.original,
+    text: row.text,
+    passages: row.passages,
+  }));
 }
 
 /**
@@ -1841,34 +1846,20 @@ export interface RenderedPassage {
 }
 
 /**
- * The passages a passages page renders, in stored order. The anchor, the
- * escaped passage text and the offsets, line/column and location metadata are
- * read from the page's own markup, so a changed text, range or location fails.
+ * The passages a passages page renders, in stored order. Each row's stored id,
+ * its exact quote and its offsets, line/column, location and displayed range
+ * are read through the transcript reader from the row's own markers, so a
+ * changed text, range or location fails while a restyle does not.
  */
 export function renderedPassages(document: string): RenderedPassage[] {
-  const passages: RenderedPassage[] = [];
-  for (const match of document.matchAll(/<li class="passage" id="([^"]+)">([\s\S]*?)<\/li>/g)) {
-    const anchor = unescapeHtml(match[1]);
-    const inner = match[2];
-    const text = /<p class="passage-text">([\s\S]*?)<\/p>/.exec(inner);
-    assert.notEqual(text, null, "a passage row shows its text");
-    const offsets = /<span class="offsets">([\s\S]*?)<\/span>/.exec(inner);
-    const position = /<span class="position">([\s\S]*?)<\/span>/.exec(inner);
-    assert.notEqual(offsets, null, "a passage row shows its offsets");
-    assert.notEqual(position, null, "a passage row shows its position");
-    const location = /<span class="location">([\s\S]*?)<\/span>/.exec(inner);
-    const link = /<a href="([^"]+)" class="[^"]*passage-link[^"]*"[^>]*>/.exec(inner);
-    assert.notEqual(link, null, "a passage row links itself");
-    passages.push({
-      anchor,
-      text: unescapeHtml(text![1]),
-      offsets: unescapeHtml(offsets![1]),
-      position: unescapeHtml(position![1]),
-      location: location === null ? "" : unescapeHtml(location[1]),
-      link: unescapeHtml(link![1]),
-    });
-  }
-  return passages;
+  return readTranscript(document).rows().map((row) => ({
+    anchor: row.anchor,
+    text: row.quote,
+    offsets: row.offsets,
+    position: row.position,
+    location: row.location,
+    link: row.bookmark,
+  }));
 }
 
 /**

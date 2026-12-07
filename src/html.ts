@@ -1216,7 +1216,7 @@ export function renderForm(options: {
       parts.push(`<fieldset>`);
       parts.push(`<legend>${escapeHtml(group.legend)}</legend>`);
       if (group.guidance !== undefined) {
-        parts.push(`<p class="group-guidance">${escapeHtml(group.guidance)}</p>`);
+        parts.push(`<p class="group-guidance" data-group-guidance>${escapeHtml(group.guidance)}</p>`);
       }
       parts.push(controls.join("\n"));
       parts.push(`</fieldset>`);

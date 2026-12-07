@@ -27,6 +27,7 @@ import { transcriptService } from "../src/transcript-store.ts";
 import { passageSearchLinks } from "../src/transcript-source-pages.ts";
 import type { Passage } from "../src/transcript.ts";
 import { get, meetingSourceRows, renderedPassages, splitLink, unescapeHtml } from "./fixtures/transcript-http.ts";
+import { readTranscript } from "./transcript-page.ts";
 
 // ---------------------------------------------------------------------------
 // A temporary workspace and its loopback reader
@@ -321,6 +322,40 @@ describe("search passage links: the reader's actual pagination", () => {
       const base = await sourcePassagesPath(server.origin, snapshot, meetingId, transcriptId, sourceId);
       const pages = await readerPages(server.origin, base);
       assert.equal(pages.length, 2, "the reader serves two pages");
+
+      // D3: the first page shows the first 20 stored passages in order with a
+      // Next link; following it shows the twenty-first row and names the base
+      // passages URL as its Previous destination.
+      const firstReply = await get(server.origin, base);
+      assert.equal(firstReply.status, 200);
+      const firstPage = readTranscript(firstReply.body);
+      assert.deepEqual(firstPage.orderedIds(), passages.slice(0, 20).map((passage) => passage.id), "page one lists the first twenty stored passages in order");
+      assert.deepEqual(firstPage.orderedQuotes(), passages.slice(0, 20).map((passage) => passage.text), "page one quotes them exactly");
+      assert.equal(firstPage.rowCount(), 20, "page one holds its bounded row count");
+      assert.equal(firstPage.rowRange(), "Rows 1–20 of 21", "page one names the rows it shows");
+      assert.equal(firstPage.pageText(), "Page 1 of 2");
+      assert.equal(firstPage.pager()?.previous, undefined, "page one offers no Previous");
+      const next = firstPage.pager()?.next;
+      assert.notEqual(next, undefined, "page one offers a Next link");
+      assert.equal(next!.label, "Next");
+      const nextPath = splitLink(server.origin, base, next!.href).path;
+      assert.equal(nextPath, `${base}/page/2`, "Next names the canonical second page");
+
+      const secondReply = await get(server.origin, nextPath);
+      assert.equal(secondReply.status, 200);
+      const secondPage = readTranscript(secondReply.body);
+      assert.equal(secondPage.rowCount(), 1, "the second page shows the remaining row");
+      assert.deepEqual(secondPage.orderedIds(), [passages[20].id], "the second page shows the twenty-first stored passage");
+      assert.deepEqual(secondPage.orderedQuotes(), [passages[20].text]);
+      assert.equal(secondPage.orderedQuotes()[0], "Line 21");
+      assert.equal(secondPage.rowRange(), "Rows 21–21 of 21");
+      assert.equal(secondPage.pageText(), "Page 2 of 2");
+      assert.equal(secondPage.listStart(), 21, "the second page continues the ordered list at its first row");
+      const previous = secondPage.pager()?.previous;
+      assert.notEqual(previous, undefined, "the second page offers a Previous link");
+      assert.equal(previous!.label, "Previous");
+      assert.equal(splitLink(server.origin, nextPath, previous!.href).path, base, "Previous names the base passages URL");
+      assert.equal(secondPage.pager()?.next, undefined, "the final page offers no Next");
 
       const ids = passages.map((passage) => passage.id);
       // Requested in the acceptance order, with the fourth a repeat.

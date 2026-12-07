@@ -397,6 +397,35 @@ export class RecordPage {
   }
 
   /**
+   * The ordered source rows of a scope's Sources panel, read inside each row
+   * from the source id that row carries. A panel with no sources shows none.
+   */
+  sourceRows(scope?: PageElement): SourceRowRead[] {
+    const panel = scope ?? (this.hasSection("Sources") ? this.section("Sources").element : undefined);
+    if (panel === undefined) return [];
+    return this.page
+      .within(panel, "data-source-id")
+      .flatMap((holder) => {
+        const row = readSourceRow(this.page, holder);
+        return row === undefined ? [] : [row];
+      });
+  }
+
+  /** One source row by its stored source id; a missing row fails here. */
+  source(id: string): SourceRowRead {
+    const found = this.sourceRows().filter((row) => row.id === id);
+    assert.equal(found.length, 1, `the Sources panel draws one row for ${id}`);
+    return found[0];
+  }
+
+  /** One source row a person finds under exactly that filename. */
+  sourceNamed(filename: string): SourceRowRead {
+    const found = this.sourceRows().filter((row) => row.filename === filename);
+    assert.equal(found.length, 1, `the Sources panel draws one row for ${filename}`);
+    return found[0];
+  }
+
+  /**
    * The Record management panel, read from the notice's own `status` role, the
    * ancestor link inside it, the native disclosure and the real forms, so a
    * direct restoration (a form posting to the record's `/unarchive`) is told
@@ -432,6 +461,51 @@ export class RecordPage {
       empty: section.empty,
     };
   }
+}
+
+/** One source row of a meeting's Sources panel, read inside its own row. */
+export interface SourceRowRead {
+  /** The row's stored source id, read from the marker that draws the row. */
+  readonly id: string;
+  readonly filename: string;
+  readonly format: string;
+  /** The readable format name shown before the short code, such as `Plain text`. */
+  readonly formatLabel: string;
+  /** The row's Download original destination, read by that label inside the row. */
+  readonly original: string;
+  /** The row's Extracted text destination. */
+  readonly text: string;
+  /** The row's Passages destination. */
+  readonly passages: string;
+}
+
+/** Read one source row's own marked fields and its three labelled destinations. */
+function readSourceRow(page: Page, holder: PageElement): SourceRowRead | undefined {
+  const filename = marked(page, holder, "data-source-filename");
+  if (filename === undefined) return undefined;
+  const format = marked(page, holder, "data-source-format");
+  assert.ok(format !== undefined, "a source row shows its stored format");
+  const byLabel = new Map(
+    page
+      .links(holder)
+      .map((anchor) => [visibleText(anchor), anchor.href ?? ""] as const),
+  );
+  const original = byLabel.get("Download original");
+  const text = byLabel.get("Extracted text");
+  const passages = byLabel.get("Passages");
+  assert.notEqual(original, undefined, "a source row links its original");
+  assert.notEqual(text, undefined, "a source row links its text");
+  assert.notEqual(passages, undefined, "a source row links its passages");
+  const label = marked(page, holder, "data-source-format-label");
+  return {
+    id: attrOf(holder, "data-source-id"),
+    filename: visibleText(filename),
+    format: visibleText(format),
+    formatLabel: visibleText(label),
+    original: original!,
+    text: text!,
+    passages: passages!,
+  };
 }
 
 /** Read one rendered record detail page. */

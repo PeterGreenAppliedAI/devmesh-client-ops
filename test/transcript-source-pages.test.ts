@@ -42,6 +42,8 @@ import { extractBlocks, importDocx } from "../src/transcript-docx.ts";
 import type { Passage } from "../src/transcript.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
 import { pdfBytes } from "./fixtures/transcript-pdf.ts";
+import { readRecord } from "./record-page.ts";
+import { readTranscript } from "./transcript-page.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -229,30 +231,13 @@ interface DetailRow {
 async function detailRows(server: Running, meetingId: string): Promise<DetailRow[]> {
   const detail = await send(server.origin, `/meetings/${encodeURIComponent(meetingId)}`);
   assert.equal(detail.status, 200);
-  const rows: DetailRow[] = [];
-  const items = [...detail.body.matchAll(/<li class="card">(.*?)<\/li>/gs)].map((match) => match[1]);
-  for (const body of items) {
-    const filename = /<span class="source-filename">(.*?)<\/span>/.exec(body)?.[1];
-    if (filename === undefined) continue;
-    // The row's visible format is read from the page's own markup, so a row
-    // that drops or mislabels the format is not silently accepted.
-    const format = /<span class="source-format">(.*?)<\/span>/.exec(body)?.[1];
-    assert.notEqual(format, undefined, "a row shows its stored format");
-    const anchors = [...body.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)];
-    const byLabel = new Map(anchors.map((match) => [match[2], match[1]]));
-    const original = byLabel.get("Download original");
-    const text = byLabel.get("Extracted text");
-    const passages = byLabel.get("Passages");
-    assert.notEqual(original, undefined, "a row links its original");
-    assert.notEqual(text, undefined, "a row links its text");
-    assert.notEqual(passages, undefined, "a row links its passages");
-    rows.push({
-      filename: unescapeHtml(filename),
-      format: unescapeHtml(format!),
-      viewLinks: { original: original!, text: text!, passages: passages! },
-    });
-  }
-  return rows;
+  // The rows are read by the record reader from each source row's own stored
+  // id, so a neighbouring source cannot satisfy one row's check.
+  return readRecord(detail.body).sourceRows().map((row) => ({
+    filename: row.filename,
+    format: row.format,
+    viewLinks: { original: row.original, text: row.text, passages: row.passages },
+  }));
 }
 
 /** Undo the HTML escaping of a rendered text so it compares with stored text. */
@@ -541,35 +526,25 @@ function markedSourceRead(
 /** The HTML `id` of the row whose passage text is exactly `text`. */
 function anchorIn(read: TranscriptSourceRead): string {
   const section = passagesSection(read, read.meetingId);
-  const first = /<li class="passage" id="([^"]+)">/.exec(section.body);
-  assert.notEqual(first, null, "the page renders the passage's row");
-  return first![1];
+  const rows = readTranscript(section.body).rows();
+  assert.equal(rows.length >= 1, true, "the page renders the passage's row");
+  return rows[0].anchor;
 }
 
 /** The href of the row whose passage text is exactly `text`. */
 function linkForText(read: TranscriptSourceRead, text: string): string {
   const section = passagesSection(read, read.meetingId);
-  const rows = section.body.split('<li class="passage"').slice(1);
-  for (const row of rows) {
-    if (row.includes(`<p class="passage-text">${escapeHtml(text)}</p>`)) {
-      const href = /<a href="([^"]+)" class="[^"]*passage-link[^"]*"[^>]*>/.exec(row)?.[1];
-      if (href !== undefined) return href;
-    }
-  }
-  assert.fail(`no row with passage text ${JSON.stringify(text)}`);
+  const row = readTranscript(section.body).rows().find((candidate) => candidate.quote === text);
+  assert.notEqual(row, undefined, `no row with passage text ${JSON.stringify(text)}`);
+  return row!.bookmark;
 }
 
 /** The HTML `id` of the row whose passage text is exactly `text`. */
 function anchorIdForText(read: TranscriptSourceRead, text: string): string {
   const section = passagesSection(read, read.meetingId);
-  const rows = section.body.split('<li class="passage"').slice(1);
-  for (const row of rows) {
-    if (row.includes(`<p class="passage-text">${escapeHtml(text)}</p>`)) {
-      const id = /^ id="([^"]+)">/.exec(row)?.[1];
-      if (id !== undefined) return id;
-    }
-  }
-  assert.fail(`no row with passage text ${JSON.stringify(text)}`);
+  const row = readTranscript(section.body).rows().find((candidate) => candidate.quote === text);
+  assert.notEqual(row, undefined, `no row with passage text ${JSON.stringify(text)}`);
+  return row!.anchor;
 }
 
 // ---------------------------------------------------------------------------
@@ -790,7 +765,7 @@ describe("transcript source views: escaped text and quotes", () => {
     assert.equal(decodeURIComponent(firstHref.slice(firstHref.indexOf("#") + 1)), anchorIdForText(read, tricky));
     assert.equal(decodeURIComponent(secondHref.slice(secondHref.indexOf("#") + 1)), anchorIdForText(read, 'Second "one".'));
     // Both rows exist once, so each link selects exactly one row.
-    const ids = [...section.body.matchAll(/<li class="passage" id="([^"]+)">/g)].map((match) => match[1]);
+    const ids = readTranscript(section.body).rows().map((row) => row.anchor);
     assert.equal(new Set(ids).size, ids.length, "every anchor id is unique within the source");
     assert.equal(ids.length, 2);
   });
@@ -813,18 +788,14 @@ describe("transcript source views: escaped text and quotes", () => {
     assert.ok(section.body.includes("offsets 7–13 (UTF-16, start inclusive, end exclusive)"));
     assert.ok(section.body.includes("line 3, column 1"));
     assert.equal(section.body.includes("line 2, column 1"), false, "no row is given its row number as a line");
-    const secondRow = section.body.split('<li class="passage"').slice(1).find((row) =>
-      row.includes(`<p class="passage-text">${escapeHtml("Second")}</p>`),
-    );
+    const secondRow = readTranscript(section.body).rows().find((row) => row.quote === "Second");
     assert.notEqual(secondRow, undefined, "the second row is rendered");
-    assert.ok(secondRow!.includes("offsets 7–13"), "the second row owns its offsets");
-    assert.ok(secondRow!.includes("line 3, column 1"), "the second row owns its position");
-    const firstRow = section.body.split('<li class="passage"').slice(1).find((row) =>
-      row.includes(`<p class="passage-text">${escapeHtml("First")}</p>`),
-    );
+    assert.equal(secondRow!.offsets.includes("offsets 7–13"), true, "the second row owns its offsets");
+    assert.equal(secondRow!.position.includes("line 3, column 1"), true, "the second row owns its position");
+    const firstRow = readTranscript(section.body).rows().find((row) => row.quote === "First");
     assert.notEqual(firstRow, undefined, "the first row is rendered");
-    assert.ok(firstRow!.includes("offsets 0–5"), "the first row owns its offsets");
-    assert.ok(firstRow!.includes("line 1, column 1"), "the first row owns its position");
+    assert.equal(firstRow!.offsets.includes("offsets 0–5"), true, "the first row owns its offsets");
+    assert.equal(firstRow!.position.includes("line 1, column 1"), true, "the first row owns its position");
     // A passage starting mid-line shows its exact 1-based column: its text
     // starts at offset 2 of `  Second`, after two leading spaces, so its stored
     // range starts at 2 and its line 1 column is 3.
