@@ -416,7 +416,9 @@ export function meetingSection(
     const next = newHref === "" && importHref === "" ? nextStep : undefined;
     body.push(emptyState("No meetings recorded yet.", next));
   } else {
-    body.push(meetingList(meetings));
+    // The history rows use the client profile's dated tile and named pencil, so
+    // every meeting history states its date and offers its own edit.
+    body.push(meetingList(meetings, { editName: true, clientRow: true }));
   }
   return { title, body: body.join("\n") };
 }
@@ -1021,6 +1023,8 @@ export function meetingRoutes(store: Store): MeetingRoutes {
     const notice = archiveNotice(snap, meeting);
     return recordPage({
       title: meeting.title,
+      family: "Meeting",
+      icon: "meeting",
       facts,
       editHref: `/meetings/${encodeURIComponent(meeting.id)}/edit`,
       editLabel: "Edit meeting",
@@ -1030,17 +1034,19 @@ export function meetingRoutes(store: Store): MeetingRoutes {
         // single quiet sentence, with no empty heading or placeholder pair.
         meeting.notes === ""
           ? { title: "", body: "No notes recorded." }
-          : { title: "Notes", body: showParagraph(meeting.notes) },
+          : { title: "Notes", body: showParagraph(meeting.notes), icon: "file" },
         {
           // The inherited notice keeps its Record management position between
           // the notes and the sources; a meeting carries no own archive form.
           title: notice === "" ? "" : "Record management",
           body: notice,
+          icon: "archive",
         },
         {
           // One import action, then the committed sources of the meeting, so a
           // meeting with no source still offers the way to add one first.
           title: "Sources",
+          icon: "file",
           body: [
             secondaryAction(meetingImportHref(meeting.id), "Import transcript", true),
             meetingSourceSection(snap, meeting.id),

@@ -139,9 +139,13 @@ function readRow(page: Page, holder: PageElement): RecordRow {
   const links = page.links(content);
   assert.ok(links.length >= 1, "a row links to the record it draws");
   const title = links[0];
-  // The Edit action lives beside the row's content in the same list item, so it
-  // is the first anchor of the item that the content does not hold.
-  const edit = page.links(li).find((anchor) => !page.inside(anchor, "data-row-content"));
+  // The Edit action is the row's pencil: either the anchor beside the row's
+  // content in the same list item, or the one nested inside the content beside
+  // the row's title. The title anchor is never the edit, because its own
+  // destination is the record's detail route.
+  const edit = page
+    .links(li)
+    .find((anchor) => anchor !== title && anchor.href !== undefined && anchor.href.endsWith("/edit"));
   const time = page.descendants(content).find((element) => element.tag === "time");
   return {
     id: attrOf(holder, "data-record-id"),
@@ -280,14 +284,17 @@ export class RecordPage {
   }
 
   /**
-   * The summary's one Edit action: the existing anchor beside the facts list in
-   * the summary surface, as the page already renders it. A link inside the
-   * facts list (a board destination) is a fact, not the record's action.
+   * The summary's one Edit action: the visible, labelled anchor inside the
+   * record header beside its facts. A link inside the facts list or inside the
+   * heading (a board destination) is a fact or the title, not the record's
+   * action, so only an anchor direct in the header counts.
    */
   edit(): RecordAction {
     const summary = this.summary();
+    // Only an anchor direct in the header is the record's action: a link in the
+    // facts list or inside the heading is a fact or the title.
     const anchors = summary.children.filter((child) => child.tag === "a");
-    assert.equal(anchors.length, 1, "the summary carries one Edit anchor beside its facts");
+    assert.equal(anchors.length, 1, "the header carries one Edit anchor beside its facts");
     return { label: visibleText(anchors[0]), href: anchors[0].href ?? "" };
   }
 

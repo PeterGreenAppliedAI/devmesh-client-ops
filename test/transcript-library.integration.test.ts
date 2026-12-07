@@ -258,16 +258,21 @@ function mainOf(document: string): string {
 }
 
 /**
- * The record's `.summary` surface inside `main`: the first div of that class,
- * so the shell's h1 can never stand in for the summary's own title.
+ * The record's marked summary surface inside `main`: the record header the
+ * renderer marks with `data-record="summary"`, from its own opening tag to its
+ * close, so a fact in the header is read there and never from the body.
  */
 function summaryOf(document: string): string {
   const body = mainOf(document);
-  const start = body.indexOf('<div class="summary"');
+  const start = body.indexOf('data-record="summary"');
   assert.ok(start >= 0, "main opens on the summary surface");
-  const end = body.indexOf("</div>", start);
+  const open = body.lastIndexOf("<", start);
+  const tag = /^<(header|div|section)\b/.exec(body.slice(open));
+  assert.notEqual(tag, null, "the summary surface is a block element");
+  const close = `</${tag![1]}>`;
+  const end = body.indexOf(close, start);
   assert.ok(end > 0, "the summary surface is closed");
-  return body.slice(start, end + "</div>".length);
+  return body.slice(open, end + close.length);
 }
 
 /**
@@ -284,7 +289,9 @@ async function summaryMatchesRow(base: string, href: string, card: HistoryCard):
   // The record's own title is the shell's single h1 now; the summary carries
   // no Title fact, and the linked ancestry is the Location breadcrumb.
   assert.equal(profileTitle(detail.body), card.title, "the meeting page's h1 names the row's title");
-  assert.ok(!summary.includes(`>${escapeHtml(card.title)}<`), "the summary repeats no title fact");
+  // The header carries the shell's one h1 and the labelled facts; the title is
+  // stated once, by that h1, so no fact repeats it.
+  assert.ok(!/<dt>Title<\/dt>/.test(summary), "the summary repeats no title fact");
   // The page's Project fact or its Location breadcrumb must agree with the
   // record: a project link names the actual project, otherwise `No project`.
   const project = profileProject(detail.body);

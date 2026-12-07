@@ -1893,7 +1893,14 @@ describe("grouped-form-style: the served design resolves at both widths and them
     assert.equal(uiLink("/x?a=1&b=2", "A <b>"), '<a href="/x?a=1&amp;b=2" class="ui-link">A &lt;b&gt;</a>');
     // The shell's skip link and the record summary's Edit action carry the class.
     assert.ok(pages.clientCreate.includes(`${link("#main", "Skip to main content", "skip-link ui-link")}`), "the skip link is structural");
-    assert.match(pages.taskDetail, /<a href="\/tasks\/[^"]+\/edit" class="action-secondary ui-link">Edit task<\/a>/, "the summary Edit action is the shared secondary action");
+    // The record header's Edit action is one outlined secondary anchor carrying
+    // the family's glyph and its readable label, composed by the shared
+    // renderer rather than page-local markup.
+    assert.match(
+      pages.taskDetail,
+      /<a href="\/tasks\/[^"]+\/edit" class="action-secondary ui-link record-edit"><svg class="ico"[\s\S]*?<\/svg><span>Edit task<\/span><\/a>/,
+      "the header Edit action carries its glyph and its family label",
+    );
     // A hierarchy row's record anchor is byte-identical to the shared renderer:
     // no second copy of the anchor markup beside the badge.
     const projectAnchor = /<a href="(\/projects\/[^"]+)" class="ui-link">([^<]+)<\/a>/.exec(pages.clientDetail);

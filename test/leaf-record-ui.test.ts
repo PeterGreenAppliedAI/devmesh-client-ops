@@ -21,9 +21,11 @@ import { escapeHtml } from "../src/html.ts";
 import { showParagraph, workList } from "../src/work-pages.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { registerRoutes } from "../src/index.ts";
+import { transcriptService } from "../src/transcript-store.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { ClientPage } from "./client-page.ts";
+import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 
 // ---------------------------------------------------------------------------
@@ -187,24 +189,29 @@ function mainOf(document: string): string {
   return document.slice(start, end);
 }
 
-/** The `main` content after the shell's single `h1`. */
+/** The `main` content, from its opening tag's content to its close. */
 function mainBody(document: string): string {
   const main = mainOf(document);
-  const heading = /<h1>[\s\S]*?<\/h1>/.exec(main);
-  assert.notEqual(heading, null, "main opens with its single h1");
-  return main.slice(main.indexOf(heading![0]) + heading![0].length);
+  const open = main.indexOf(">") + 1;
+  return main.slice(open);
 }
 
-/** The first `.summary` surface of `main`. */
+/**
+ * The record header: the one marked summary surface of `main`, from its own
+ * opening tag to its closing tag. It carries the shell's `h1`, the labelled
+ * facts and the record's one Edit action.
+ */
 function summaryOf(document: string): string {
   const body = mainBody(document);
-  assert.ok(
-    body.trimStart().startsWith('<div class="summary"'),
-    `main opens on the summary surface, not ${body.trimStart().slice(0, 60)}`,
-  );
-  const end = body.indexOf("</div>", body.indexOf('<div class="summary"'));
-  assert.ok(end > 0, "the summary surface is closed");
-  return body.slice(0, end + "</div>".length);
+  const start = body.indexOf('data-record="summary"');
+  assert.ok(start >= 0, "main opens on the marked record header");
+  const open = body.lastIndexOf("<", start);
+  const tag = /^<(header|div|section)\b/.exec(body.slice(open));
+  assert.notEqual(tag, null, "the marked summary surface is a block element");
+  const close = `</${tag![1]}>`;
+  const end = body.indexOf(close, start);
+  assert.ok(end > start, "the summary surface is closed");
+  return body.slice(open, end + close.length);
 }
 
 /** Every `h2` heading of `main`, in document order. */
@@ -452,8 +459,13 @@ describe("leaf record pages: one summary before every detail section", () => {
         const page = await send(server.origin, { path: leaf.path });
         assert.equal(page.status, 200, `${leaf.path} answers`);
         assert.equal(headingText(page.body), unescapeHtml(leaf.title), `${leaf.path} has one h1 naming the record`);
-        // The shell, not the summary, owns the single h1: main opens on the summary.
-        assert.ok(mainBody(page.body).trimStart().startsWith('<div class="summary"'), `${leaf.path} opens main with its summary`);
+        // The shell's own h1 sits inside the one record header, which opens
+        // main and carries the labelled facts and the one Edit action.
+        assert.ok(
+          mainBody(page.body).trimStart().startsWith('<header class="record-header"'),
+          `${leaf.path} opens main with its record header`,
+        );
+        assert.ok(mainBody(page.body).indexOf("<h1>") < mainBody(page.body).indexOf('data-record="facts"'), `${leaf.path} puts its facts below the heading`);
         // The title is stated once, by the shell's h1; the summary carries no
         // Title fact and the linked ancestry supplies the parents once.
         assert.equal(factOf(page.body, "Title"), null, `${leaf.path} has no Title fact`);
@@ -504,9 +516,10 @@ describe("leaf record pages: the task summary at a fixed reference day", () => {
       assert.equal(headingText(page.body), "Write <brief>", "the h1 carries the escaped title");
       assert.equal(factOf(page.body, "Title"), null, "the summary has no Title fact");
       assert.ok(!page.body.includes("<brief>"), "the title's angle brackets never become markup");
-      // The shell states the title once in its h1; the record content below it
-      // never repeats it, so the summary carries no Title fact.
-      assert.ok(!mainBody(page.body).includes("Write &lt;brief&gt;"), "the summary and panels do not repeat the title");
+      // The shell states the title once in its h1 inside the record header; the
+      // facts below it never repeat it, so the summary carries no Title fact.
+      assert.equal(mainBody(page.body).split("Write &lt;brief&gt;").length - 1, 1, "the title is stated once, by the h1");
+      assert.ok(!sectionOf(page.body, "Context").includes("Write &lt;brief&gt;"), "the panels do not repeat the title");
       // Waiting is a workflow state: the shared warning badge, human wording.
       assert.match(summary, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
       // Priority is neutral plain text, never a status badge.
@@ -987,12 +1000,16 @@ describe("leaf record pages: structured dates and one reference day per page", (
       assert.equal(page.status, 200);
       assert.equal(reads, 1, "the page reads its reference day exactly once");
       const row = (id: string): string => rowFor(page.body, `/tasks/${id}`);
-      assert.match(row(created["Yesterday"]), /data-tone="danger">Overdue<\/span>/, "yesterday is overdue");
-      assert.match(row(created["Today"]), /data-tone="warning">Due soon<\/span>/, "today is due soon");
-      assert.match(row(created["Day seven"]), /data-tone="warning">Due soon<\/span>/, "day +7 is due soon");
-      assert.doesNotMatch(row(created["Day eight"]), /class="badge badge-(warning|danger)"/, "day +8 needs no marker");
-      assert.doesNotMatch(row(seeded.doneTaskId), /data-tone="(warning|danger)"/, "a done task needs no marker");
-      assert.doesNotMatch(row(created["Undated"]), /data-tone="(warning|danger)"/, "an undated task needs no marker");
+      // The urgency is stated in words, so the row is read by that text rather
+      // than by a class; a row without one shows no urgency word at all.
+      const urgencyOf = (markup: string): string =>
+        /data-fact="urgency">([^<]*)</.exec(markup)?.[1] ?? "";
+      assert.equal(urgencyOf(row(created["Yesterday"])), "Overdue", "yesterday is overdue");
+      assert.equal(urgencyOf(row(created["Today"])), "Due soon", "today is due soon");
+      assert.equal(urgencyOf(row(created["Day seven"])), "Due soon", "day +7 is due soon");
+      assert.equal(urgencyOf(row(created["Day eight"])), "", "day +8 needs no urgency");
+      assert.equal(urgencyOf(row(seeded.doneTaskId)), "", "a done task needs no urgency");
+      assert.equal(urgencyOf(row(created["Undated"])), "", "an undated task needs no urgency");
       assert.doesNotMatch(row(created["Undated"]), /<time\b/, "an undated task carries no time element");
       // The shaped owner is literal text; only the stored due date is a `time`.
       const shapedRow = row(shaped.id);
@@ -1144,11 +1161,11 @@ describe("leaf record pages: the record summary and detail grid at both widths",
       });
       const page = await send(server.origin, { path: `/meetings/${meeting.id}` });
       assert.equal(page.status, 200);
-      assert.match(page.body, /<div class="detail-grid detail-single">/, "the lone panel spans the detail area");
+      assert.match(page.body, /<div class="detail-grid[^"]*\bdetail-single\b[^"]*"/, "the lone panel spans the detail area");
       assert.equal(page.body.split('class="detail-grid').length - 1, 1, "one detail grid per page");
       // A populated task has two headed panels, so it keeps the two tracks.
       const task = await send(server.origin, { path: `/tasks/${seeded.taskId}` });
-      assert.match(task.body, /<div class="detail-grid">/, "two panels share the grid");
+      assert.match(task.body, /<div class="detail-grid[^"]*">/, "two panels share the grid");
       assert.ok(!mainBody(task.body).includes("detail-single"), "two panels are not a lone panel");
     } finally {
       await server.close();
@@ -1161,12 +1178,14 @@ describe("leaf record pages: the record summary and detail grid at both widths",
       const seeded = await seedWorkspace(server.store);
       const engagement = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
       const taskRow = rowFor(engagement.body, `/tasks/${seeded.taskId}`);
-      assert.match(taskRow, /<span class="row-content"[^>]*>/, "the row groups its content");
-      assert.ok(taskRow.indexOf("row-content") < taskRow.indexOf("row-edit"), "Edit follows the content group");
-      assert.ok(
-        /<a href="\/tasks\/[^"]+\/edit" class="action-secondary row-edit ui-link">Edit<\/a>/.test(taskRow),
-        "the row's Edit is the shared secondary action",
+      assert.match(taskRow, /data-row-content/, "the row marks its own content group");
+      const edits = anchorsOf(taskRow).filter((anchor) => anchor.href.endsWith("/edit"));
+      assert.deepEqual(
+        edits.map((anchor) => anchor.href),
+        [`/tasks/${seeded.taskId}/edit`],
+        "the row keeps its own Edit destination beside the content",
       );
+      assert.equal(edits[0].label, "Edit Write <brief>", "the pencil is named after its record");
       const meeting = await send(server.origin, { path: `/meetings/${seeded.meetingId}` });
       assert.equal(anchorLabelled(summaryOf(meeting.body), "Edit meeting").href, `/meetings/${seeded.meetingId}/edit`);
     } finally {
@@ -1438,6 +1457,116 @@ describe("record reader: the leaf pages read through test/record-page.ts", () =>
       assert.deepEqual(management.forms, [], "inherited guidance carries no direct archive form");
       assert.equal(management.restore, undefined);
       assert.equal(management.disclosure, undefined);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("record reader: the acceptance items for the extended record pages", () => {
+  it("D1: follows the record header's Edit task to its form and reads Draft in the title control", async () => {
+    const server = await running({ now: () => new Date(2026, 11, 5, 12, 0, 0) });
+    try {
+      const client = await server.store.createClient({ name: "Northwind" });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Retainer",
+        status: "active",
+      });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft",
+        status: "waiting",
+        priority: "high",
+        owner: "Sam",
+      });
+      assert.equal(task.id, "task-1", "the first task is task-1");
+      const page = await send(server.origin, { path: "/tasks/task-1" });
+      assert.equal(page.status, 200);
+      const record = readRecord(page.body);
+      assert.equal(record.title(), "Draft", "the header names the record");
+      assert.deepEqual(
+        record.facts().map((fact) => [fact.label, fact.text]),
+        [
+          ["Status", "Waiting"],
+          ["Priority", "High"],
+          ["Owner", "Sam"],
+          ["Due date", "(none)"],
+          ["Project", "No project"],
+        ],
+        "the header states the status, priority, owner and placement",
+      );
+      assert.deepEqual(record.edit(), { label: "Edit task", href: "/tasks/task-1/edit" });
+      const form = await send(server.origin, { path: record.edit().href });
+      assert.equal(form.status, 200, "the header's edit link serves the form");
+      assert.equal(readForm(form.body).value("title"), "Draft", "the form carries the stored title");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("D3: reads the meeting date, Edit meeting, its Notes and notes.txt's three destinations", async () => {
+    const server = await running({ now: () => new Date(2026, 11, 5, 12, 0, 0) });
+    try {
+      const client = await server.store.createClient({ name: "Northwind" });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Retainer",
+        status: "active",
+      });
+      const meeting = await server.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Kickoff",
+        date: "2026-11-05",
+        notes: "Agreed Friday",
+      });
+      assert.equal(meeting.id, "meeting-1", "the first meeting is meeting-1");
+      const imported = await transcriptService(server.store).importTranscript(
+        { kind: "file", bytes: new TextEncoder().encode("Agreed Friday."), filename: "notes.txt" },
+        { meetingId: meeting.id },
+      );
+      const transcript = imported.transcript;
+      const page = await send(server.origin, { path: "/meetings/meeting-1" });
+      assert.equal(page.status, 200);
+      const record = readRecord(page.body);
+      assert.equal(record.title(), "Kickoff");
+      assert.equal(record.fact("Date").text, "Thu 5 Nov 2026", "the header states the meeting date");
+      assert.equal(record.fact("Date").datetime, "2026-11-05", "with its machine value");
+      assert.deepEqual(record.edit(), { label: "Edit meeting", href: "/meetings/meeting-1/edit" });
+      assert.equal(record.section("Notes").text.replace(/^Notes\s*/, ""), "Agreed Friday", "Notes carries the stored note");
+      const sources = record.section("Sources");
+      assert.ok(
+        sources.actions.some(
+          (action) =>
+            action.label === "Import transcript" &&
+            action.href === `/meetings/${meeting.id}/transcripts/import`,
+        ),
+        "the section keeps its own import action",
+      );
+      // The row for notes.txt carries its three read destinations, each of
+      // which serves; the three share one source's base and differ only by
+      // their view, so they are that source's own, not a neighbour's.
+      const source = record.sourceNamed("notes.txt");
+      assert.equal(source.formatLabel, "Plain text", "the row reads the format in words");
+      const views = [source.original, source.text, source.passages];
+      assert.deepEqual(
+        views.map((href) => href.slice(href.lastIndexOf("/") + 1)),
+        ["original", "text", "passages"],
+        "the three views are the original, the extracted text and the passages",
+      );
+      assert.equal(new Set(views.map((href) => href.slice(0, href.lastIndexOf("/")))).size, 1, "all three name one source");
+      assert.ok(views[0].includes(`/meetings/`), "the destinations are the meeting's own routes");
+      for (const href of views) {
+        // The href the page renders is the destination; the origin prefix is
+        // the shell's own, so the route itself is what is served here.
+        const route = href.startsWith(server.origin) ? href.slice(server.origin.length) : href;
+        assert.match(route, /^\/meetings\/[^/]+\/transcripts\/[^/]+\/sources\/[^/]+\/(original|text|passages)$/);
+        const served = await send(server.origin, { path: route });
+        assert.equal(served.status, 200, `${route} is readable`);
+      }
+      assert.equal(transcript.sources.length, 1, "the import committed one source");
     } finally {
       await server.close();
     }

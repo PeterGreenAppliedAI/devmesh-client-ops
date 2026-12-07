@@ -10,7 +10,7 @@
  * only link a form chooses is the optional project, and the choices offered are
  * exactly the projects of the engagement the record belongs to.
  */
-import { icon } from "./ui-icons.ts";
+import { icon, type IconName } from "./ui-icons.ts";
 import {
   escapeHtml,
   actionLink,
@@ -22,6 +22,7 @@ import {
   renderPage,
   renderFormSummary,
   recordPresentation,
+  richLink,
   rowEdit,
   pencilEditLink,
   secondaryAction,
@@ -209,6 +210,37 @@ export function badge(text: string): string {
 export interface PageSection {
   readonly title: string;
   readonly body: string;
+  /**
+   * The card icon the section is drawn with, when its page composes
+   * icon-headed cards. A section without one keeps the plain heading rule, so
+   * a caller that only needs a heading and a body is unchanged.
+   */
+  readonly icon?: IconName;
+}
+
+/**
+ * One icon-headed card: the panel head with its glyph, the escaped heading and
+ * the optional action, then the card's body. The client profile, the clients
+ * directory and the five record detail pages compose every card here, so the
+ * icons, headings and actions are declared once instead of at each render site.
+ */
+export function cardPanel(
+  card: {
+    readonly title: string;
+    readonly icon: IconName;
+    readonly action: string;
+    readonly body: string;
+  },
+  options: { readonly marker?: string; readonly className?: string } = {},
+): string {
+  const marker = options.marker === undefined || options.marker === "" ? "" : ` ${options.marker}`;
+  const className =
+    options.className === undefined || options.className === ""
+      ? "section panel"
+      : `section panel ${options.className}`;
+  return `<section${marker} class="${className}"><div class="panelhead"><span class="head-icon">${icon(
+    card.icon,
+  )}</span><h2>${escapeHtml(card.title)}</h2>${card.action}</div>${card.body}</section>`;
 }
 
 /** One labelled group inside a section, with its own heading and body. */
@@ -360,6 +392,10 @@ export function sectionPanel(
  */
 export interface RecordPageOptions {
   readonly title: string;
+  /** The record family's written label in the header, such as `Task`. */
+  readonly family?: string;
+  /** The record family's icon in the header and its panel heads. */
+  readonly icon?: IconName;
   readonly facts: readonly SummaryFact[];
   readonly editHref: string;
   readonly editLabel: string;
@@ -399,14 +435,22 @@ export function recordPage(options: RecordPageOptions): Page {
   const facts = options.facts
     .map((fact) => `<dt>${escapeHtml(fact.label)}</dt><dd>${fact.value}</dd>`)
     .join("");
-  // The summary is one marked surface: the labelled facts list carries its own
-  // marker and the record's one Edit action sits beside it in the summary, so a
-  // reader states the facts and the edit destination from that surface alone.
+  // Every record page opens on one marked header: the family's glyph and
+  // written label, the shell's own `h1`, the labelled facts as divided rows and
+  // the record's visible family-specific Edit action beside them. The header is
+  // the summary surface a reader states the facts and the edit destination
+  // from, so the title, the facts and the one edit action are never spread over
+  // two surfaces.
   const summary = [
-    '<div class="summary" data-record="summary">',
-    `<dl data-record="facts">${facts}</dl>`,
-    secondaryLink(options.editHref, options.editLabel, true),
+    '<header class="record-header" data-record="summary" data-record-header>',
+    `<span class="head-icon" aria-hidden="true">${icon(options.icon ?? "tasks")}</span>`,
+    '<div class="client-head-text">',
+    `<p class="client-type">${escapeHtml(options.family ?? "Record")}</p>`,
+    "__HEADING__",
+    `<dl class="record-facts" data-record="facts">${facts}</dl>`,
     "</div>",
+    secondaryLinkNamed(options.editHref, options.editLabel),
+    "</header>",
   ].join("\n");
   const quiet = options.sections
     .filter((section) => section.title === "" && section.body.trim() !== "")
@@ -426,20 +470,69 @@ export function recordPage(options: RecordPageOptions): Page {
   // so a reader picks a section by its marker rather than by its heading text.
   const spanningIndex =
     options.spanLast === true && sections.length > 1 ? sections.length - 1 : -1;
-  const panels = sections.map((section, index) =>
-    sectionPanel(section, {
-      marker: `data-record-panel="${escapeHtml(section.title)}"`,
-      ...(index === spanningIndex ? { className: "grid-span-last" } : {}),
-    }),
-  );
+  // Each panel is the same icon-headed card the client profile draws, marked
+  // with its own heading so a reader picks a section by that marker rather than
+  // by its heading text.
+  const panels = sections.map((section, index) => {
+    const extra: string[] = [];
+    if (index === spanningIndex) extra.push("grid-span-last");
+    if (section.icon === undefined) extra.push("plain");
+    return cardPanel(
+      {
+        title: section.title,
+        icon: section.icon ?? options.icon ?? "tasks",
+        action: "",
+        body: section.body,
+      },
+      {
+        marker: `data-record-panel="${escapeHtml(section.title)}"`,
+        className: extra.join(" "),
+      },
+    );
+  });
   const grid =
     panels.length === 0
       ? ""
-      : `<div class="detail-grid${panels.length === 1 && spanningIndex < 0 ? " detail-single" : ""}${
-          options.gridClass === undefined ? "" : escapeHtml(options.gridClass)
-        }">${panels.join("\n")}</div>`;
+      : `<div class="detail-grid client-grid record-grid${
+          panels.length === 1 ? " detail-single" : ""
+        }${options.gridClass === undefined ? "" : escapeHtml(options.gridClass)}">${panels.join("\n")}</div>`;
   const details = [quiet, grid].filter((part) => part !== "").join("\n");
-  return renderPage(options.title, [summary, details].join("\n"), options.layout);
+  // A page rendered without the shell has no heading hook, so it shows the same
+  // labelled facts in the plain summary surface and the bare document's `h1`
+  // names the record; a page rendered through the shell composes its header
+  // around that same single `h1`.
+  if (options.layout === undefined) {
+    return renderPage(
+      options.title,
+      [
+        [
+          '<div class="summary" data-record="summary">',
+          `<dl data-record="facts">${facts}</dl>`,
+          secondaryLink(options.editHref, options.editLabel, true),
+          "</div>",
+        ].join("\n"),
+        details,
+      ].join("\n"),
+    );
+  }
+  const layout = {
+    ...options.layout,
+    renderHeading: (heading: string) => summary.replace("__HEADING__", heading),
+  };
+  return renderPage(options.title, details, layout);
+}
+
+/**
+ * The header's Edit control: one outlined secondary anchor carrying the
+ * record family's glyph and the readable family-specific label, so a person
+ * reads what the edit changes (a task, a meeting) rather than a bare `Edit`.
+ */
+function secondaryLinkNamed(href: string, label: string): string {
+  return richLink(
+    href,
+    "action-secondary ui-link record-edit",
+    `${icon("edit")}<span>${escapeHtml(label)}</span>`,
+  );
 }
 
 /** A stored value shown as escaped text, with a placeholder when blank. */
@@ -1856,6 +1949,8 @@ export function workRoutes(
     const day = today();
     return recordPage({
       title: task.title,
+      family: "Task",
+      icon: "tasks",
       facts: taskSummaryFacts(task, day),
       editHref: `/tasks/${encodeURIComponent(task.id)}/edit`,
       editLabel: "Edit task",
@@ -1865,9 +1960,10 @@ export function workRoutes(
         // single quiet sentence, with no empty heading or placeholder pair.
         task.context === ""
           ? { title: "", body: "No context recorded." }
-          : { title: "Context", body: showParagraph(task.context) },
+          : { title: "Context", body: showParagraph(task.context), icon: "scope" },
         {
           title: "Record management",
+          icon: "archive",
           body: [
             archiveNotice(snap, task, { family: "tasks" }),
             archiveControl("tasks", task.id, task.archived === true),
@@ -1883,6 +1979,8 @@ export function workRoutes(
     const item = findRecord(snap.items, id, "item");
     return recordPage({
       title: item.title,
+      family: "Work item",
+      icon: "items",
       // The item's project is its linked ancestry, stated once by the shell's
       // Location breadcrumb; the facts state only the absence, when there is no
       // project to link.
@@ -1901,9 +1999,10 @@ export function workRoutes(
       sections: [
         item.context === ""
           ? { title: "", body: "No context recorded." }
-          : { title: "Context", body: showParagraph(item.context) },
+          : { title: "Context", body: showParagraph(item.context), icon: "scope" },
         {
           title: "Record management",
+          icon: "archive",
           body: [
             archiveNotice(snap, item, { family: "items" }),
             archiveControl("items", item.id, item.archived === true),
