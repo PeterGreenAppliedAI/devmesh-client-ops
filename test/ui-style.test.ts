@@ -10,6 +10,7 @@ import { renderLayoutDocument, type LayoutContext } from "../src/layout.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
+import { readMain, readShell } from "./shell-page.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -446,9 +447,11 @@ describe("ui-style: the served documents share one stylesheet", () => {
         assert.ok(!html.includes("<link"), `${name} has no external asset`);
         assert.ok(!html.includes("<script"), `${name} has no script`);
       }
-      // The bare document is the fallback shell: a main landmark and the
-      // token-based page padding, not a literal margin.
-      assert.match(bare.html, /<main id="main" class="bare"><h1>Example<\/h1>/);
+      // The bare document is the fallback shell: one main landmark and its one
+      // page heading, read by their native semantics rather than their markup.
+      const bareMain = readMain(bare.html);
+      assert.equal(bareMain.main.id, "main", "the bare document's main landmark is the skip target");
+      assert.deepEqual(bareMain.headings, ["Example"], "the bare document carries one page heading");
       assert.equal(bare.title, "Example");
       assert.equal(bare.body, exampleBody());
       assert.equal(bare.layout, undefined);
@@ -1507,9 +1510,12 @@ describe("ui-style: the full-width frame", () => {
             `${path} paints the mark and wordmark at 390 px (${theme})`,
           );
         }
+        // Both copies are read from their own scopes: the eight Workspace
+        // destinations, the Archived destination and the shortcuts must agree.
+        const [rail, phone] = readShell(reply.body).copies();
         assert.deepEqual(
-          hrefsWithin(elements, "phone-menu"),
-          hrefsWithin(elements, "sidebar"),
+          [...phone.workspace, ...phone.archived, ...phone.shortcuts],
+          [...rail.workspace, ...rail.archived, ...rail.shortcuts],
           `${path} offers the same destinations in the Menu and the rail`,
         );
       }
@@ -1880,8 +1886,11 @@ describe("ui-style: the approved mockup's palette and typography", () => {
       // is what makes it pass rather than a redundant declaration.
       const light = themeTokens(tokens, "light");
       assert.ok(contrast(resolve("var(--focus)", light), resolve("var(--nav)", light)) < 3);
-      assert.ok(reply.body.includes("<aside class=\"sidebar\">"), "the record renders the desktop rail");
-      assert.match(reply.body, /<nav class="client-shortcuts" aria-label="Client shortcuts">[\s\S]*class="ui-link"|class="ui-link"[\s\S]*<\/nav>/);
+      // The record renders both navigation copies, and the rail's own shortcut
+      // landmark carries the client link the rail rules paint.
+      const shell = readShell(reply.body);
+      assert.equal(shell.scope("rail").tag, "aside", "the record renders the desktop rail");
+      assert.ok(shell.copy("rail").shortcuts.length > 0, "the rail's shortcuts landmark carries its clients");
       assert.ok(!/#[0-9a-f]{3,6}/i.test(rule(style, ".sidebar .client-shortcuts a,.sidebar .client-shortcuts a:link,.sidebar .client-shortcuts a:visited")), "no literal colour in the shortcut rule");
     } finally {
       await app.close();

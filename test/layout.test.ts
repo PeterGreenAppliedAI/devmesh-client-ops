@@ -14,6 +14,7 @@ import {
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
+import { readShell, type ShellLink } from "./shell-page.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -139,15 +140,9 @@ function parseForm(document: string): ParsedForm {
   return { action: unescapeHtml(action[1]), controls };
 }
 
-/** The single main landmark's content. */
+/** The single main landmark's content, read through the shell reader. */
 function mainContentOf(body: string): string {
-  const start = body.indexOf('<main id="main">');
-  assert.ok(start >= 0, "page has a main landmark");
-  assert.equal(body.indexOf('<main id="main">', start + 1), -1, "exactly one main landmark opens");
-  const end = body.indexOf("</main>", start);
-  assert.ok(end >= 0, "the main landmark is closed");
-  assert.equal(body.indexOf("</main>", end + 1), -1, "exactly one main landmark closes");
-  return body.slice(start, end);
+  return readShell(body).main().outer;
 }
 
 /** The stylesheet embedded in the document. */
@@ -204,66 +199,42 @@ async function seed(store: Store): Promise<Records> {
   return { client, other, engagement, project, task, item, meeting };
 }
 
-/** The breadcrumb links of the location header, in order. */
-/** The visible text of one control: its markup with every decorative SVG removed. */
-function text(inner: string): string {
-  return inner.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]*>/g, "").trim();
-}
-
-/**
- * The linked ancestor entries of the Location landmark, in order. The landmark
- * also names the Workspace root and the current section as text, so only its
- * linked destinations are returned here.
- */
+/** The linked ancestor entries of the Location landmark, in order. */
 function ancestryOf(body: string): { href: string; label: string }[] {
-  const header = /<header class="location">([\s\S]*?)<\/header>/.exec(body);
-  if (header === null) return [];
-  return [...header[1].matchAll(/<li><a href="([^"]*)"[^>]*>([\s\S]*?)<\/a><\/li>/g)].map((match) => ({
-    href: unescapeHtml(match[1]),
-    label: unescapeHtml(text(match[2])),
-  }));
+  return readShell(body).ancestry();
 }
 
-/** Every text entry of the Location landmark (the root and the current place). */
+/** Every named place of the Location landmark (the root and the current one). */
 function locationTexts(body: string): string[] {
-  const header = /<header class="location">([\s\S]*?)<\/header>/.exec(body);
-  if (header === null) return [];
-  return [...header[1].matchAll(/<li>(?:<svg[\s\S]*?<\/svg>)?<span[^>]*>([\s\S]*?)<\/span><\/li>/g)].map((match) =>
-    unescapeHtml(text(match[1])),
-  );
+  return readShell(body)
+    .location()
+    .filter((entry) => entry.href === undefined)
+    .map((entry) => entry.label);
 }
 
-/** The navigation links of the first primary nav, with current markers. */
+/** One link as the reader returns it, with its current marker as a boolean. */
+function asLink(link: ShellLink): { href: string; label: string; current: boolean } {
+  return { href: link.href, label: link.label, current: link.current === "page" };
+}
+
+/** The navigation links of the rail's copy: Workspace first, then Archived. */
 function navLinks(body: string): { href: string; label: string; current: boolean }[] {
-  const nav = /<nav class="primary-nav" aria-label="Primary">([\s\S]*?)<\/nav>[\s\S]*?<nav class="archived-nav" aria-label="Archived">([\s\S]*?)<\/nav>/.exec(body);
-  assert.ok(nav !== null, "page has the primary navigation");
-  return [...(nav[1] + nav[2]).matchAll(/<a href="([^"]*)"([^>]*)>([\s\S]*?)<\/a>/g)].map((match) => ({
-    href: unescapeHtml(match[1]),
-    label: unescapeHtml(text(match[3])),
-    current: match[2].includes('aria-current="page"'),
-  }));
+  const rail = readShell(body).copy("rail");
+  return [...rail.workspace, ...rail.archived].map(asLink);
 }
 
-/** The client-shortcut links of the first Client shortcuts nav, in order. */
+/** The client-shortcut links of the rail's copy, in stored order. */
 function shortcutLinks(body: string): { href: string; label: string; current: boolean }[] {
-  const nav = /<nav class="client-shortcuts" aria-label="Client shortcuts">([\s\S]*?)<\/nav>/.exec(body);
-  assert.ok(nav !== null, "page has the client shortcuts");
-  return [...nav[1].matchAll(/<a href="([^"]*)"([^>]*)>([\s\S]*?)<\/a>/g)].map((match) => ({
-    href: unescapeHtml(match[1]),
-    label: unescapeHtml(text(match[3])),
-    current: match[2].includes('aria-current="location"'),
-  }));
+  return readShell(body)
+    .copy("rail")
+    .shortcuts.map((link) => ({ ...asLink(link), current: link.current === "location" }));
 }
 
-/** The one New… disclosure's creation links, in order. */
+/** The one New record disclosure's creation links, in order. */
 function newMenuLinks(body: string): { href: string; label: string }[] {
-  const disclosure = /<details class="new-menu"><summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/.exec(body);
-  assert.ok(disclosure !== null, "the top bar carries the one New record disclosure");
-  assert.equal(text(disclosure[1]), "New record", "the creation disclosure is named in visible text");
-  return [...disclosure[2].matchAll(/<li><a href="([^"]*)"[^>]*>([\s\S]*?)<\/a><\/li>/g)].map((match) => ({
-    href: unescapeHtml(match[1]),
-    label: unescapeHtml(text(match[2])),
-  }));
+  return readShell(body)
+    .newRecord()
+    .links.map((link) => ({ href: link.href, label: link.label }));
 }
 
 /** The nine fixed primary destinations, in order, as name/href pairs. */
@@ -417,15 +388,15 @@ describe("layout context", () => {
     };
     const document = renderPage("Title <x>", "<p>body</p>", context);
     assert.equal(document.layout, context);
-    assert.match(document.html, /<main id="main">/);
+    assert.equal(readShell(document.html).main().id, "main", "the document has its one main landmark");
     assert.ok(!document.html.includes("<evil>"));
     assert.ok(document.html.includes(escapeHtml('<evil> & "x"')));
     assert.ok(document.html.includes(escapeHtml("Title <x>")));
 
     const failure = new FormError("bad", { name: "x" }, [], [], "/");
     const failurePage = renderFormError(failure, "Check the form", context);
-    assert.match(failurePage.html, /<main id="main">/);
-    assert.match(failurePage.html, /Skip to main content/);
+    assert.equal(readShell(failurePage.html).main().id, "main", "the correction page keeps its main landmark");
+    assert.equal(readShell(failurePage.html).skipLink().label, "Skip to main content", "and its skip link");
     assert.equal(failurePage.layout, context);
   });
 
@@ -445,11 +416,16 @@ describe("layout context", () => {
       "Home",
       "<p>body</p>",
     );
-    assert.equal(html.split('<main id="main">').length - 1, 1);
-    assert.match(html, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
-    assert.match(html, /<details class="phone-menu"><summary><svg class="ico"[^>]*>[\s\S]*?<\/svg><span>Menu<\/span><\/summary>/);
-    assert.match(html, /<aside class="sidebar">/);
-    assert.match(html, /aria-label="Primary"/);
+    const shell = readShell(html);
+    assert.equal(shell.main().id, "main", "one main landmark");
+    assert.equal(shell.skipLink().label, "Skip to main content");
+    assert.equal(shell.skipLink().target?.tag, "main", "the skip link reaches main");
+    // Both navigation copies are the same Primary landmark and the phone Menu
+    // is a native, closed disclosure.
+    assert.equal(shell.menu().disclosure.summary, "Menu");
+    assert.equal(shell.menu().disclosure.open, false);
+    assert.deepEqual(shell.workspaceLinks()[0], shell.workspaceLinks()[1]);
+    assert.deepEqual(shell.currentShortcuts(), ["/clients/c1", "/clients/c1"], "the one active client is the current shortcut in both copies");
   });
 });
 
@@ -488,24 +464,17 @@ describe("layout: every application page is wrapped in the shared shell", () => 
           `${path} marks only its own primary destination`,
         );
         if (path === "/") {
-          // The served Home breadcrumb draws the grid icon beside Workspace, then
-          // the decorative right chevron, then the current Home place: one
-          // assertion over the landmark's own markup, entry by entry.
-          const crumb = /<header class="location">([\s\S]*?)<\/header>/.exec(reply.body);
-          assert.ok(crumb !== null, "Home has a Location landmark");
-          const entries = [...crumb[1].matchAll(/<li([^>]*)>([\s\S]*?)<\/li>/g)].map((match) => ({
-            chevron: match[1].includes('aria-hidden="true"') ? "right" : "",
-            glyph: /<rect x="3" y="3"/.test(match[2]) ? "grid" : "",
-            text: unescapeHtml(text(match[2])),
-          }));
+          // The served Home breadcrumb names Workspace then the current Home
+          // place, with the grid icon before Workspace and one decorative right
+          // chevron between them, read from the rendered document.
           assert.deepEqual(
-            entries,
+            readShell(reply.body).breadcrumb(),
             [
-              { chevron: "", glyph: "grid", text: "Workspace" },
-              { chevron: "right", glyph: "", text: "" },
-              { chevron: "", glyph: "", text: "Home" },
+              { label: "Workspace", href: undefined, current: "", glyph: "grid", separator: "" },
+              { label: "", href: undefined, current: "", glyph: "right", separator: "right" },
+              { label: "Home", href: undefined, current: "page", glyph: "", separator: "" },
             ],
-            "the served Home breadcrumb is the grid icon, Workspace, the right chevron and Home, in order",
+            "the served Home breadcrumb is the grid icon, Workspace, the right chevron and the current Home, in order",
           );
         }
         const shortcuts = shortcutLinks(reply.body);
@@ -1015,11 +984,18 @@ describe("layout: presentation", () => {
     const server = await running();
     try {
       const reply = await send(server.origin, { path: "/" });
-      assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
+      const shell = readShell(reply.body);
+      // The skip link names its job and resolves to the one main landmark.
+      assert.equal(shell.skipLink().label, "Skip to main content");
+      assert.equal(shell.skipLink().target?.tag, "main");
       // A native details/summary is keyboard operable without scripts.
-      assert.match(reply.body, /<details class="phone-menu"><summary><svg class="ico"[^>]*>[\s\S]*?<\/svg><span>Menu<\/span><\/summary>/);
-      assert.match(reply.body, /<aside class="sidebar">/);
-      assert.equal((reply.body.match(/aria-label="Primary"/g) ?? []).length, 2);
+      assert.equal(shell.menu().disclosure.summary, "Menu", "the phone Menu is a native disclosure");
+      assert.equal(shell.menu().disclosure.open, false, "the phone Menu arrives closed");
+      // Both navigation copies carry the same Primary landmark.
+      for (const copy of shell.copies()) {
+        assert.ok(copy.workspace.length > 0, `the ${copy.name} copy carries its Primary landmark`);
+      }
+      assert.deepEqual(shell.workspaceLinks()[0], shell.workspaceLinks()[1], "both copies carry the same Workspace links");
       // The content security policy still forbids scripts and external assets.
       assert.equal(
         reply.headers["content-security-policy"],
@@ -1304,10 +1280,15 @@ describe("layout: the full-width frame and its navigation", () => {
     try {
       await seed(server.store);
       const reply = await send(server.origin, { path: "/tasks" });
-      assert.match(reply.body, /<a href="#main" class="skip-link ui-link">Skip to main content<\/a>/);
-      const main = mainContentOf(reply.body);
-      assert.match(main, /<h1>Tasks<\/h1>/);
-      assert.equal(reply.body.split("<h1>").length - 1, 1, "the sole visible page title");
+      const shell = readShell(reply.body);
+      assert.equal(shell.skipLink().label, "Skip to main content");
+      assert.equal(shell.skipLink().target?.tag, "main", "the skip link reaches the main landmark");
+      // The parsed document's only `h1` is the Tasks heading, and it sits inside
+      // the main landmark rather than in the shell around it.
+      const sole = shell.soleHeading();
+      assert.equal(sole.heading.text, "Tasks", "the sole visible page title is Tasks");
+      assert.equal(sole.main.id, "main", "and that one h1 is inside the main landmark");
+      assert.deepEqual(shell.headings(), ["Tasks"], "main holds no second heading");
     } finally {
       await server.close();
     }
