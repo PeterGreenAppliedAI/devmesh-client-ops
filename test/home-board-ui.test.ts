@@ -584,7 +584,15 @@ describe("home rows: the same task facts as one compact row", () => {
       ]);
       const home = readHome(document);
       for (const title of ["Tasks due soon", "Open follow-ups", "Open waiting items"]) {
-        assert.equal(homeRowsOf(home, title).length, 1, `${title} holds one record row`);
+        // One list per group, holding exactly the records that group's own
+        // anchors name, each once.
+        const rows = homeRowsOf(home, title);
+        assert.ok(rows.length > 0, `${title} holds its rows`);
+        assert.deepEqual(
+          rows.map((row) => row.id),
+          linkedIds(homeGroup(document, title), title.startsWith("Open") ? "items" : "tasks"),
+          `${title} shows each of its records once`,
+        );
       }
       // The two secondary panels are named sections of their own, each with its
       // own heading and its own rows read from their own hooks.

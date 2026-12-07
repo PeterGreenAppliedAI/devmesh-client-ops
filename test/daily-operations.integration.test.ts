@@ -51,7 +51,7 @@ import { readableDate } from "../src/ui-values.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { acquireWorkspaceLock } from "../src/workspace-lock.ts";
 import type { ActivityEvent } from "../src/activity.ts";
-import { HOME_GROUP_IDS, homeGroup, homeGroupId } from "./home-groups.ts";
+import { HOME_GROUP_IDS, homeGroup, homeGroupId, readHome } from "./home-groups.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -795,9 +795,17 @@ describe("F2 daily operations integration", () => {
         "Open blockers", "Open questions", "Open commitments", "Open waiting items",
         "Open follow-ups", "Recent activity", "Engagements in progress",
       ];
-      const drawn = [...home.body.matchAll(/<section class="(?:group agenda-group|panel [^"]*)" id="([^"]+)">/g)].map(
-        (match) => match[1],
-      );
+      // The order is read from the page's own hooks, not from its markup: the
+      // agenda's group ids in document order, then the secondary panels by the
+      // section title each heading names.
+      const overview = readHome(home.body);
+      const drawn = [
+        ...overview.groups.map((group) => group.id),
+        ...overview.panels
+          .map((panel) => Object.keys(HOME_GROUP_IDS).find((name) => name === panel.heading))
+          .filter((name): name is string => name !== undefined)
+          .map((name) => HOME_GROUP_IDS[name]),
+      ];
       assert.ok(drawn.length > 0, "the populated groups are drawn");
       let index = 0;
       for (const id of drawn) {

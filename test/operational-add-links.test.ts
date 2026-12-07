@@ -32,7 +32,7 @@ import { renderSearchPassages } from "../src/search-pages.ts";
 import { meetingList } from "../src/meeting-pages.ts";
 import { workList } from "../src/work-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
-import { homeGroup } from "./home-groups.ts";
+import { homeGroup, readHome } from "./home-groups.ts";
 
 // The two guidance sentences the operational pages show when a creation flow is
 // not open yet, written out here so the suite reads them as a user would and
@@ -444,7 +444,10 @@ describe("home: one compact creation area for the whole page", () => {
       // Recent activity is a journal, not a creatable list: no action at all.
       const activity = homeGroup(populated.body, "Recent activity");
       assert.equal(addActionsOf(activity).length, 0, "Recent activity offers no creation action");
-      assert.ok(rowsOf(activity).length > 0, "the journal lists what happened");
+      assert.ok(
+        (readHome(populated.body).panels.find((one) => one.panel === "activity")?.rows.length ?? 0) > 0,
+        "the journal lists what happened",
+      );
 
       // The summary tiles carry the counts, and the navigation keeps its live
       // Due destination; the redundant dated count line is gone.

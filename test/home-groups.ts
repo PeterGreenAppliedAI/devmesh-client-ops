@@ -155,7 +155,7 @@ function recordIdOf(page: Page, element: PageElement): string {
   const marked = attrOf(element, "data-record-id");
   if (marked !== "") return marked;
   const own = page.byId(attrOf(element, "id"));
-  if (own !== undefined) return own.id.replace(/^home-row-/, "");
+  if (own !== undefined) return (own.id ?? "").replace(/^home-row-/, "");
   const title = page.descendants(element).find((child) => attrOf(child, "data-field") === "title" || /\btarget\b/.test(attrOf(child, "class")));
   const id = attrOf(title, "id").replace(/^home-row-/, "");
   if (id !== "") return id;
@@ -360,12 +360,12 @@ export function homeGroupOf(home: Home, title: string): HomeGroup | undefined {
 }
 
 /** One agenda group's rows by selector title; no group draws no rows. */
-export function homeRowsOf(home: Home, title: string): HomeRow[] {
+export function homeRowsOf(home: Home, title: string): readonly HomeRow[] {
   return homeGroupOf(home, title)?.rows ?? [];
 }
 
 /** The stored ids one group shows, in order. */
-export function homeIdsOf(home: Home, title: string): string[] {
+export function homeIdsOf(home: Home, title: string): readonly string[] {
   return homeRowsOf(home, title).map((row) => row.id);
 }
 
@@ -425,6 +425,6 @@ export function homeGroup(document: string, title: string): string {
 }
 
 /** Every agenda group's fragment id, in the order the page draws them. */
-export function homeGroupOrder(document: string): string[] {
+export function homeGroupOrder(document: string): readonly string[] {
   return readHome(document).groupOrder;
 }

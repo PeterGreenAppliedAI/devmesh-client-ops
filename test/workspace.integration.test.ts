@@ -9,7 +9,7 @@ import { startApplication, type Application } from "../src/index.ts";
 import { BusyStoreError, openStore, PersistenceError } from "../src/store.ts";
 import { openTranscriptStore } from "../src/transcript-store.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
-import { HOME_GROUP_IDS, homeGroup, homeGroupId } from "./home-groups.ts";
+import { HOME_GROUP_IDS, homeGroup, homeGroupId, readHome } from "./home-groups.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -919,9 +919,17 @@ describe("workspace integration: linked overview and restart", () => {
         "Engagements in progress",
       ];
       const mainStart = home.body.indexOf('<main id="main"');
-      const drawn = [...home.body.slice(mainStart).matchAll(/<section class="(?:group agenda-group|panel [^"]*)" id="([^"]+)">/g)].map(
-        (match) => match[1],
-      );
+      // The drawn set and its order come from the page's own hooks: the agenda's
+      // group ids in document order, then the companion panels by the heading
+      // each of them shows.
+      const readOverview = readHome(home.body.slice(mainStart));
+      const drawn = [
+        ...readOverview.groups.map((group) => group.id),
+        ...readOverview.panels
+          .map((panel) => Object.keys(HOME_GROUP_IDS).find((name) => name === panel.heading))
+          .filter((name): name is string => name !== undefined)
+          .map((name) => HOME_GROUP_IDS[name]),
+      ];
       assert.ok(drawn.length > 0, "the populated groups are drawn");
       let orderAt = 0;
       for (const id of drawn) {
