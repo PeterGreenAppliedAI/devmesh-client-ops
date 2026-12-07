@@ -178,9 +178,9 @@ async function running(options: { readonly now?: () => Date; readonly onRead?: (
 // Reading a rendered document
 // ---------------------------------------------------------------------------
 
-/** One board lane, from its counted heading to the close of its section. */
+/** One board lane, from its named header to the close of its section. */
 function columnOf(document: string, heading: string): string {
-  const at = document.search(new RegExp(`<h2[^>]*>${escapeHtml(heading)} \\d+<\\/h2>`));
+  const at = document.indexOf(`<span data-field="lane-name">${escapeHtml(heading)}</span>`);
   assert.ok(at >= 0, `the board shows the ${heading} lane`);
   const start = document.lastIndexOf('<section class="board-column', at);
   assert.ok(start >= 0, "the heading sits inside its lane");
@@ -192,7 +192,7 @@ function columnOf(document: string, heading: string): string {
 /** The title element id each card carries and the form that names it. */
 function titleIdsOf(cards: readonly string[]): string[] {
   return cards.map((card) => {
-    const match = /<p class="card-title" id="([^"]+)">/.exec(card);
+    const match = /<h3 class="card-title"[^>]*id="([^"]+)">/.exec(card);
     assert.notEqual(match, null, "each card names its own title element");
     return match![1];
   });

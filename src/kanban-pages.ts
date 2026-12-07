@@ -5,14 +5,18 @@
  * A board is server-rendered HTML built from the store's own read-only
  * selector (`selectKanban`), so it shows exactly the visible tasks of one
  * scope in the four fixed counted lanes open, in_progress, waiting and done.
- * The page carries one closed `Scope: …` picker naming the board's own scope
- * and offering every real board link, grouped by kind, and the one scope-wide
- * `Add task` action sits beside it in the toolbar that precedes the lanes.
- * Every card links to its task detail page and keeps the decision facts on its
- * face (title, plain priority, nonempty owner and, when dated, the readable
- * date with its attention badge); the actual client, engagement and optional
- * project links, the missing facts and the native movement form sit inside the
- * card's one closed `Task options` disclosure.
+ * The page opens on one introduction holding the shell's own `Kanban` heading,
+ * a summary derived from the very groups the lanes show (`6 tasks across 2
+ * clients`) and the scope's one filled `Add task` action. Below it one board
+ * header pairs a `Task board` title with the board's one closed `Scope: …`
+ * picker, which offers every real board link grouped by kind. The four lanes
+ * follow, each with a tinted header carrying a status dot, the status in words
+ * and its own numeric count. Every card links to its task detail page and keeps
+ * the decisions on its closed face: an icon-labelled priority beside one
+ * ellipsis `Task options` disclosure, the linked title, the linked client with
+ * its coloured dot, the owner with initials and, when dated, the readable date
+ * with its attention badge. The engagement and optional project links, the
+ * missing facts and the native movement form sit inside that disclosure.
  *
  * Movement is a small, no-script form post: the URL names the task and the
  * submission carries `status`, `scopeKind` and `scopeId` plus the optional
@@ -35,11 +39,11 @@ import { isEffectivelyArchived } from "./archive.ts";
 import {
   escapeHtml,
   fieldErrorsFor,
+  primaryAddLink,
   uiLink,
   FormError,
   redirect,
   renderPage,
-  secondaryAction,
   type FieldSpec,
   type Page,
   type Redirect,
@@ -61,9 +65,10 @@ import type { Client, Engagement, Project, Snapshot, Store } from "./store.ts";
 import { archiveNotice } from "./archive-pages.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import { layoutContextFor } from "./layout.ts";
-import { localCalendarToday, taskDate } from "./dashboard.ts";
+import { initialsOf, localCalendarToday, taskDate } from "./dashboard.ts";
 import { enumLabel } from "./ui-values.ts";
-import { link, titleLink } from "./work-pages.ts";
+import { icon } from "./ui-icons.ts";
+import { titleLink } from "./work-pages.ts";
 
 /** The result of rendering one board page, or a fixed redirect after a move. */
 export type KanbanPage = Page | Redirect;
@@ -174,7 +179,43 @@ function scopeSummary(snapshot: Snapshot, board: KanbanBoard): string {
  * of every real board link.
  */
 function scopePicker(snapshot: Snapshot, board: KanbanBoard): string {
-  return `<details class="board-scope" data-disclosure="scope"><summary>${escapeHtml(scopeSummary(snapshot, board))}</summary>${scopeNavigation(snapshot, board)}</details>`;
+  return `<details class="board-scope scope-picker" data-disclosure="scope"><summary>${icon("scope")}<span data-field="scope-summary">${escapeHtml(scopeSummary(snapshot, board))}</span>${icon("down")}</summary>${scopeNavigation(snapshot, board)}</details>`;
+}
+
+/**
+ * The heading summary of a board: the tasks the lanes actually show and the
+ * distinct clients they belong to, in singular or plural words. It is derived
+ * from the same groups the lanes render, so the sentence and the four counts
+ * can never disagree.
+ */
+function boardSummary(board: KanbanBoard): string {
+  const tasks = board.groups.reduce((total, group) => total + group.tasks.length, 0);
+  const clients = new Set(board.groups.flatMap((group) => group.tasks.map((task) => task.clientId)));
+  const taskWord = tasks === 1 ? "task" : "tasks";
+  const clientWord = clients.size === 1 ? "client" : "clients";
+  return `${tasks} ${taskWord} across ${clients.size} ${clientWord}`;
+}
+
+/**
+ * The board's introduction: the supplied `Kanban` heading and the counted
+ * summary on the left, and the scope's one creation control (or the restore
+ * sentence of an archived scope) on the right, in one row.
+ */
+function introduction(h1Html: string, summary: string, creation: string): string {
+  return [
+    `<div class="board-intro" data-board-intro>`,
+    `<div class="board-intro-text">`,
+    h1Html,
+    `<p class="board-summary" data-field="summary">${escapeHtml(summary)}</p>`,
+    `</div>`,
+    `<div class="board-start">${creation}</div>`,
+    `</div>`,
+  ].join("");
+}
+
+/** The one named heading the board header carries opposite its scope picker. */
+function boardHeading(): string {
+  return `<h2 class="board-title" data-field="board-heading">${icon("board")}<span>Task board</span></h2>`;
 }
 
 /**
@@ -270,6 +311,7 @@ function card(
   move: string,
   today: string,
   titleId: string,
+  clientTone: string,
 ): string {
   const clientLink =
     client === undefined
@@ -283,19 +325,29 @@ function card(
     project === undefined
       ? "<em>(no project)</em>"
       : uiLink(`/projects/${encodeURIComponent(project.id)}`, project.name);
-  const owner = task.owner === "" ? "" : `<span class="card-owner" data-field="owner">${escapeHtml(task.owner)}</span>`;
+  const owner =
+    task.owner === ""
+      ? ""
+      : `<span class="card-owner" data-field="owner"><span class="avatar" aria-hidden="true">${escapeHtml(initialsOf(task.owner))}</span><span data-field="owner-name">${escapeHtml(task.owner)}</span></span>`;
   const dated = task.dueDate !== undefined && task.dueDate !== "";
-  const date = dated ? `<span class="card-date" data-field="date">${taskDate(task, today)}</span>` : "";
+  const date = dated
+    ? `<p class="card-bottom" data-field="date">${icon("calendar")}${taskDate(task, today)}</p>`
+    : "";
+  const urgent = task.priority === "high";
+  const priority = `<span class="priority${urgent ? " high" : " low"}" data-field="priority">${icon(urgent ? "high" : "low")}<span>${escapeHtml(enumLabel(task.priority))}</span></span>`;
+  const dot = client === undefined ? "" : `<i class="client-dot ${escapeHtml(clientTone)}" aria-hidden="true"></i>`;
+  const clientFace = `<p class="card-client" data-field="client">${dot}${clientLink}</p>`;
   // The face is its own element so a reader never has to infer where it ends
   // from the position of the disclosure that follows it: the markup names both
-  // regions, and every board that renders a card renders them here.
+  // regions, and every board that renders a card renders them here. The closed
+  // face carries the decisions and the client, while the ancestry, the missing
+  // facts and the native move form wait inside the one options disclosure.
   return [
     `<li class="row board-card" data-row data-record-id="${escapeHtml(task.id)}">`,
-    `<div class="card-face" data-field="face">`,
-    `<p class="card-title" data-field="title" id="${escapeHtml(titleId)}">${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</p>`,
-    `<p class="card-facts"><span class="card-priority" data-field="priority">${escapeHtml(enumLabel(task.priority))}</span>${owner}${date}</p>`,
-    `</div>`,
-    `<details class="card-options" data-disclosure="options"><summary>${TASK_OPTIONS}</summary>`,
+    `<div class="card-tools">`,
+    priority,
+    `<details class="card-options" data-disclosure="options"><summary aria-label="Task options for ${escapeHtml(task.title)}">${icon("more")}<span class="visually-hidden">${TASK_OPTIONS}</span></summary>`,
+    `<div class="opt-panel card-options-body">`,
     `<dl class="card-options-fields">`,
     `<dt>Client</dt><dd data-field="client">${clientLink}</dd>`,
     `<dt>Engagement</dt><dd data-field="engagement">${engagementLink}</dd>`,
@@ -304,7 +356,15 @@ function card(
     `<dt>Due date</dt><dd data-field="due-date">${taskDate(task, today)}</dd>`,
     `</dl>`,
     move,
+    `</div>`,
     `</details>`,
+    `</div>`,
+    `<div class="card-face" data-field="face">`,
+    `<h3 class="card-title" data-field="title" id="${escapeHtml(titleId)}">${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</h3>`,
+    clientFace,
+    owner,
+    date,
+    `</div>`,
     `</li>`,
   ].join("");
 }
@@ -379,14 +439,14 @@ function boardCreation(snapshot: Snapshot, board: KanbanBoard): string {
   if (scope.kind !== "all") {
     const record = scopeRecord(snapshot, board);
     if (record !== undefined && isEffectivelyArchived(snapshot, record)) {
-      return `<p>${escapeHtml(RESTORE_BEFORE_ADDING)}</p>`;
+      return `<p data-field="restore">${escapeHtml(RESTORE_BEFORE_ADDING)}</p>`;
     }
   }
   const href =
     scope.kind === "all"
       ? createStartHref("task")
       : createStartHref("task", { kind: scope.kind, id: scope.id });
-  return secondaryAction(href, "Add task", true);
+  return `<p class="board-add">${primaryAddLink(href, "Add task", "add-task")}</p>`;
 }
 
 /**
@@ -404,10 +464,10 @@ function column(
   },
   today: string,
 ): string {
-  const heading = `<h2 data-field="lane-heading">${escapeHtml(enumLabel(group.kind))} ${group.tasks.length}</h2>`;
+  const heading = `<header class="lane-head"><h2 class="lane-name"><i aria-hidden="true"></i><span data-field="lane-name">${escapeHtml(enumLabel(group.kind))}</span></h2><span class="lane-count" data-field="lane-count">${group.tasks.length}</span></header>`;
   const lane = `data-lane="${escapeHtml(group.kind)}"`;
   if (group.tasks.length === 0) {
-    return `<section class="board-column column-${escapeHtml(group.kind)}" ${lane}>${heading}</section>`;
+    return `<section class="board-column lane column-${escapeHtml(group.kind)}" ${lane}>${heading}</section>`;
   }
   const cards = group.tasks
     .map((task, index) => {
@@ -420,10 +480,24 @@ function column(
         moveForm(task, group.kind, board.scope, titleId),
         today,
         titleId,
+        clientToneOf(lookup.clients, task.clientId),
       );
     })
     .join("");
-  return `<section class="board-column column-${escapeHtml(group.kind)}" ${lane}>${heading}<ul class="rows">${cards}</ul></section>`;
+  return `<section class="board-column lane column-${escapeHtml(group.kind)}" ${lane}>${heading}<ul class="rows">${cards}</ul></section>`;
+}
+
+/**
+ * The tint the card's client dot takes. A client keeps one tone by its
+ * position in the workspace's own client order, so the same client keeps its
+ * colour when the operator switches scope; every tone is a shared palette
+ * pair, never a literal colour.
+ */
+function clientToneOf(clients: ReadonlyMap<string, Client>, clientId: string): string {
+  const order = [...clients.keys()];
+  const at = order.indexOf(clientId);
+  const tones = ["dot-info", "dot-success", "dot-warning", "dot-danger"] as const;
+  return at < 0 ? tones[0] : tones[at % tones.length];
 }
 
 /** The archive route family of each record scope kind. */
@@ -456,14 +530,17 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
   const body = [
     `<style>${BOARD_STYLE}</style>`,
     notice,
-    `<div class="board-toolbar" data-board-toolbar>${scopePicker(snapshot, board)}${creation}</div>`,
+    `<div class="boardbar" data-board-header>${boardHeading()}${scopePicker(snapshot, board)}</div>`,
     `<div class="board" role="group" aria-label="Kanban board">${columns}</div>`,
   ]
     .filter((part) => part !== "")
     .join("\n");
-  // The shell supplies the single page heading; the board's own scope name is
-  // the closed picker's summary rather than a second heading.
-  return renderPage("Kanban", body, layoutContextFor(boardPath(scope), snapshot));
+  // The shell supplies the single page heading; the board's introduction places
+  // it beside the counted summary and the scope's one creation control.
+  return renderPage("Kanban", body, {
+    ...layoutContextFor(boardPath(scope), snapshot),
+    renderHeading: (h1Html: string) => introduction(h1Html, boardSummary(board), creation),
+  });
 }
 
 /**
@@ -481,37 +558,84 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
  * than one filled primary action.
  */
 export const BOARD_STYLE = [
-  ".board-toolbar{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-4);margin:var(--space-0) var(--space-0) var(--space-4)}",
-  ".board-toolbar>*{min-width:0;max-width:100%;overflow-wrap:anywhere}",
-  ".board-toolbar p{margin:var(--space-0);display:flex;flex-wrap:wrap;align-items:center}",
+  // The board's introduction: the supplied heading and its counted summary on
+  // the left, the scope's one filled creation control on the right, in one row
+  // that wraps when the phone cannot hold both.
+  ".board-intro{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3) var(--space-4);min-width:0;margin:var(--space-0) var(--space-0) var(--space-4)}",
+  ".board-intro-text{min-width:0;flex:1 1 20rem}",
+  ".board-intro h1{margin-bottom:var(--space-1)}",
+  ".board-summary{font-size:var(--size-sm);color:var(--muted);margin:var(--space-0)}",
+  ".board-start{min-width:0;max-width:100%}",
+  ".board-start p{margin:var(--space-0);display:flex;flex-wrap:wrap;align-items:center}",
+  ".board-start>.action-primary{margin-top:var(--space-0)}",
+  // The board header: the Task board title and its glyph opposite one compact
+  // closed scope picker, over a divider, exactly as the reference draws it.
+  ".boardbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-4);padding:var(--space-3) var(--space-0);border-top:1px solid var(--divider);margin-bottom:var(--space-1)}",
+  ".board-title{display:flex;align-items:center;gap:var(--space-2);font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".board-title .ico{width:20px;height:20px;color:var(--muted)}",
   // Both disclosures on a board — the scope picker and each card's options —
-  // are the same outlined control: a block summary carrying one authored
-  // caret, so neither shows the browser's own disclosure triangle.
-  ".board-scope>summary,.board-card .card-options>summary{display:block;cursor:pointer;font-weight:var(--weight-semibold);font-size:var(--size-sm);line-height:var(--line-height);padding:var(--space-2) var(--space-3);min-width:24px;min-height:24px;border:1px solid var(--control-border);border-radius:var(--radius-control);color:var(--text);overflow-wrap:anywhere}",
-  ".board-scope>summary::after,.board-card .card-options>summary::after{content:'\\25BE';margin-left:var(--space-2);color:var(--muted)}",
-  ".board-scope[open]>summary::after,.board-card .card-options[open]>summary::after{content:'\\25B4'}",
+  // are the same outlined control: a block summary carrying its own glyphs and
+  // no browser triangle, so a keyboard user opens either with Enter.
+  ".board-scope>summary,.board-card .card-options>summary{display:flex;align-items:center;gap:var(--space-2);cursor:pointer;font-weight:var(--weight-semibold);font-size:var(--size-sm);line-height:var(--line-height);padding:var(--space-2) var(--space-3);min-width:24px;min-height:24px;border:1px solid var(--control-border);border-radius:var(--radius-control);color:var(--text);overflow-wrap:anywhere}",
   ".board-scope>summary{background:var(--surface)}",
+  ".board-scope>summary .ico,.board-card .card-options>summary .ico{width:16px;height:16px;color:var(--muted);flex:0 0 auto}",
+  ".board-scope>summary>span{min-width:0;overflow-wrap:anywhere}",
   ".board-scope[open]>summary{margin-bottom:var(--space-2)}",
-  ".board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-4);align-items:start}",
-  ".board-column{min-width:0;border:1px solid var(--divider);border-radius:var(--radius-control);padding:var(--space-3);background:var(--surface-muted);overflow-wrap:anywhere}",
-  ".board-column h2{font-size:var(--size-md);font-weight:var(--weight-semibold);margin:var(--space-1) var(--space-0) var(--space-1)}",
-  ".board-card{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;margin:var(--space-2) var(--space-0);padding:var(--space-3);border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--surface);overflow-wrap:anywhere}",
+  ".board-card .card-options>summary{background:var(--surface-muted);padding:var(--space-1) var(--space-2);border-color:var(--divider)}",
+  ".scope-nav{min-width:0;overflow-wrap:anywhere}",
+  ".scope-nav h3{font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted);margin:var(--space-2) var(--space-0) var(--space-1)}",
+  ".scope-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-2);padding:var(--space-0)}",
+  ".scope-nav li{margin:var(--space-1) var(--space-0);overflow-wrap:anywhere}",
+  ".scope-nav a[aria-current=page]{font-weight:var(--weight-bold);color:var(--accent)}",
+  ".scope-nav a[aria-current=page]:visited{color:var(--accent)}",
+  // Four lanes side by side at the laptop width, two and then one below.
+  ".board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-3);align-items:stretch}",
+  ".board-column{min-width:0;border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-3);background:var(--surface-muted);overflow-wrap:anywhere}",
+  // A lane's tinted header carries a decorative status dot, the status in
+  // words and its count in its own marked box; the tint is one surface pair
+  // per status, and the words always say the status, never colour alone.
+  ".lane-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:var(--space-2);padding:var(--space-2) var(--space-2) var(--space-3);border-radius:var(--radius-control)}",
+  ".lane-name{display:flex;align-items:center;gap:var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".lane-name i{width:8px;height:8px;border-radius:var(--radius-pill);background:currentColor;flex:0 0 auto}",
+  ".lane-count{color:var(--muted);background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-badge);padding:var(--space-0) var(--space-2);font-size:var(--size-xs);font-weight:var(--weight-semibold);font-variant-numeric:tabular-nums}",
+  ".column-open .lane-head,.column-in_progress .lane-head{background:var(--info-bg)}",
+  ".column-waiting .lane-head{background:var(--warning-bg)}",
+  ".column-done .lane-head{background:var(--success-bg)}",
+  ".column-open .lane-name,.column-in_progress .lane-name{color:var(--info-text)}",
+  ".column-waiting .lane-name{color:var(--warning-text)}",
+  ".column-done .lane-name{color:var(--success-text)}",
+  // A short card: the priority and the options control in one top row, then
+  // the linked title, the linked client with its coloured dot, the owner with
+  // initials, and the dated foot. Everything wraps rather than clipping.
+  ".board-card{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;margin:var(--space-0) var(--space-0) var(--space-3);padding:var(--space-3);border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--surface);overflow-wrap:anywhere;position:relative}",
   ".board-card p,.board-card dd,.board-card dt{max-width:none}",
+  ".board-card .card-tools{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);min-width:0;position:relative}",
+  ".board-card .priority{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--size-xs);font-weight:var(--weight-semibold);background:var(--surface-muted);color:var(--text);border-radius:var(--radius-badge);padding:var(--space-1) var(--space-2);min-width:0;overflow-wrap:anywhere}",
+  ".board-card .priority .ico{width:14px;height:14px;color:currentColor}",
+  ".board-card .priority.high{color:var(--danger-text);background:var(--danger-bg)}",
   ".board-card .card-face{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;overflow-wrap:anywhere}",
-  ".board-card .card-title{font-weight:var(--weight-bold);margin:var(--space-0)}",
-  ".board-card .card-facts{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);margin:var(--space-0);font-size:var(--size-sm);color:var(--text)}",
-  ".board-card .card-facts>*{color:var(--text)}",
-  ".board-card .card-facts .card-priority{font-weight:var(--weight-semibold)}",
-  ".board-card .card-facts .card-date{color:var(--text);white-space:normal}",
-  ".board-card .card-facts .card-date time{color:var(--text)}",
-  ".board-card .card-options{min-width:0;overflow-wrap:anywhere}",
-  ".board-card .card-options>summary{display:inline-block;background:var(--surface-muted);padding:var(--space-1) var(--space-3)}",
-  ".board-card .card-options-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2);margin:var(--space-2) var(--space-0) var(--space-0)}",
-  ".board-card .card-options-fields dt{font-weight:var(--weight-semibold);color:var(--muted)}",
-  ".board-card .card-options-fields dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
-  ".move-form{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-2);max-width:100%}",
-  ".move-form label{margin-top:var(--space-0)}",
-  ".move-form select{max-width:100%;min-width:0}",
+  ".board-card .card-title{font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height-tight);margin:var(--space-1) var(--space-0) var(--space-1);overflow-wrap:anywhere}",
+  ".board-card .card-client{display:flex;align-items:center;gap:var(--space-2);font-size:var(--size-xs);color:var(--muted);margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".board-card .card-client a{color:var(--muted);text-decoration:none;overflow-wrap:anywhere}",
+  ".client-dot{width:8px;height:8px;border-radius:var(--radius-pill);display:inline-block;flex:0 0 auto}",
+  ".client-dot.dot-info{background:var(--info-line)}",
+  ".client-dot.dot-success{background:var(--success-line)}",
+  ".client-dot.dot-warning{background:var(--warning-line)}",
+  ".client-dot.dot-danger{background:var(--danger-line)}",
+  ".board-card .card-owner{display:inline-flex;align-items:center;gap:var(--space-2);font-size:var(--size-xs);color:var(--muted);margin:var(--space-2) var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".board-card .card-bottom{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);padding-top:var(--space-2);border-top:1px solid var(--divider);font-size:var(--size-xs);color:var(--muted);margin:var(--space-0)}",
+  ".board-card .card-bottom .ico{width:14px;height:14px}",
+  ".board-card .card-bottom .badge{margin-left:auto}",
+  // The options panel sits inside the card and fits its own container: it is
+  // never wider than the card, and every ancestry name, label and control wraps.
+  ".board-card .card-options{min-width:0;max-width:100%;overflow-wrap:anywhere;position:relative}",
+  ".board-card .card-options-body{margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-3);border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--surface-muted);min-width:0;max-width:100%;overflow-wrap:anywhere}",
+  ".board-card .card-options-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2);margin:var(--space-0)}",
+  ".board-card .card-options-fields dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted)}",
+  ".board-card .card-options-fields dd{margin:var(--space-0) var(--space-0) var(--space-1);min-width:0;overflow-wrap:anywhere}",
+  ".move-form{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin-top:var(--space-2);max-width:100%;min-width:0}",
+  ".move-form label{margin-top:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted)}",
+  ".move-form select{max-width:100%;min-width:0;flex:1 1 8rem}",
   ".move-form button{margin-top:var(--space-0);width:100%;min-height:44px}",
   ".column-open{border-top:var(--space-1) solid var(--info-line)}",
   ".column-in_progress{border-top:var(--space-1) solid var(--info-line)}",
@@ -520,12 +644,9 @@ export const BOARD_STYLE = [
   ".column-open h2,.column-in_progress h2{color:var(--info-text)}",
   ".column-waiting h2{color:var(--warning-text)}",
   ".column-done h2{color:var(--success-text)}",
-  ".scope-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-3);padding:var(--space-0)}",
-  ".scope-nav li{margin:var(--space-1) var(--space-0);overflow-wrap:anywhere}",
-  ".scope-nav a[aria-current=page]{font-weight:var(--weight-bold);color:var(--accent)}",
-  ".scope-nav a[aria-current=page]:visited{color:var(--accent)}",
   "@media (max-width:1000px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}}",
   "@media (max-width:560px){.board{grid-template-columns:minmax(0,1fr)}}",
+  "@media (max-width:560px){.boardbar{align-items:flex-start}.board-card .card-options-body{position:static}}",
 ].join("");
 
 // ---------------------------------------------------------------------------

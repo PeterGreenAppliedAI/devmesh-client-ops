@@ -1444,7 +1444,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         assert.equal(decorationOf(pages.style, proseItem, options), "underline", `${theme} ${width}: a prose list link stays underlined`);
         // A board's scope picker holds its navigation as grouped plain anchors
         // in lists, and every one of them is structural navigation.
-        const boardNav = element("ul", { parent: element("nav", { classes: ["scope-nav"], parent: element("details", { classes: ["board-scope"], parent: shell() }) }) });
+        const boardNav = element("ul", { parent: element("nav", { classes: ["scope-nav"], parent: element("details", { classes: ["board-scope", "scope-picker"], parent: shell() }) }) });
         for (const href of ["/kanban", "/clients/A/kanban"]) {
           const one = element("a", { classes: ["ui-link"], attrs: { href }, states: ["link"], parent: element("li", { parent: boardNav }) });
           assert.equal(decorationOf(pages.style, one, options), "none", `${theme} ${width}: a board navigation link has no resting underline`);
@@ -1452,7 +1452,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         }
         assert.match(
           pages.kanban,
-          /<details class="board-scope"[^>]*><summary>Scope: All work<\/summary><nav class="scope-nav" aria-label="Board scopes"><h3>All work<\/h3><ul><li><a href="\/kanban" aria-current="page" class="ui-link"[^>]*>All work<\/a><\/li><\/ul>/,
+          /<details class="board-scope[^>]*><summary>.*<span data-field="scope-summary">Scope: All work<\/span>.*<\/summary><nav class="scope-nav" aria-label="Board scopes"><h3>All work<\/h3><ul><li><a href="\/kanban" aria-current="page" class="ui-link"[^>]*>All work<\/a><\/li><\/ul>/,
           "the served board states its scopes in one named navigation inside the closed picker in main",
         );
         // A record link stated inside a sentence in a paragraph is prose, not

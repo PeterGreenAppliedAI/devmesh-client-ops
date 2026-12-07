@@ -44,7 +44,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { readKanban } from "./kanban-page.ts";
-import { cardsOf, idOf as cardIdOf } from "./fixtures/board-card.ts";
 import { appRoutes, startServer, type StartedServer } from "../src/server.ts";
 import { registerRoutes } from "../src/index.ts";
 import { escapeHtml } from "../src/html.ts";
@@ -332,22 +331,29 @@ function idsLinked(body: string, prefix: string): readonly string[] {
 
 /**
  * The board cards of one column, keyed by the task id each card names on its
- * opening tag. The cards are found by the shared reader in
- * `test/fixtures/board-card.ts`, so a card is one slice from its list item to
- * its closing tag whatever attributes the renderer writes in between, and its
- * movement form can be parsed on its own.
+ * opening tag. The cards are read by the board reader in `test/kanban-page.ts`,
+ * so a card is one slice from its list item to its closing tag whatever
+ * attributes the renderer writes in between, and its movement form can be
+ * parsed on its own.
  */
 function boardCards(board: string): ReadonlyMap<string, string> {
   const cards = new Map<string, string>();
-  for (const card of cardsOf(board)) {
-    cards.set(unescapeHtml(cardIdOf(card)), card);
+  for (const lane of readKanban(board).lanes) {
+    for (const card of lane.cards) cards.set(card.id, card.outer);
   }
   return cards;
 }
 
-/** The board column of one group, from its heading to its closing tag. */
+/**
+ * The board column of one group, from its header to its closing tag, found by
+ * the name the lane prints rather than by its count.
+ */
 function columnOf(board: string, title: string): string {
-  return sectionOf(board, title);
+  const at = board.indexOf(`<span data-field="lane-name">${escapeHtml(title)}</span>`);
+  if (at < 0) return "";
+  const start = board.lastIndexOf("<section", at);
+  const end = board.indexOf("</section>", at);
+  return board.slice(start, end < 0 ? undefined : end);
 }
 
 /**
@@ -1008,17 +1014,21 @@ describe("F2 daily operations integration", () => {
         assert.equal(board.status, 200, path);
         assert.ok(board.body.includes('aria-current="page"'), `${path} marks itself current`);
         // The one closed picker holds the grouped navigation offering every
-        // scope plus all work, and the toolbar precedes the counted lanes.
+        // scope plus all work, and the board header precedes the counted lanes.
         const scopeNav = mainContentOf(board.body);
         for (const href of Object.keys(expectedTasks)) {
           assert.ok(scopeNav.includes(`href="${href}"`), `${path} links ${href}`);
         }
-        assert.match(scopeNav, /<details class="board-scope"[^>]*><summary>Scope: /, `${path} opens with its closed picker`);
+        assert.match(
+          scopeNav,
+          /<details class="board-scope[^>]*><summary>.*<span data-field="scope-summary">Scope: /,
+          `${path} opens with its closed picker`,
+        );
         assert.doesNotMatch(scopeNav, /<section class="board-scopes"/, `${path} keeps no expanded Scopes section`);
         assert.match(
           scopeNav,
-          /<div class="board-toolbar"[^>]*>[\s\S]*?<\/div>\s*<div class="board" role="group" aria-label="Kanban board">/,
-          `${path} puts its toolbar immediately before the board`,
+          /<div class="boardbar" data-board-header>[\s\S]*?<\/div>\n<div class="board" role="group" aria-label="Kanban board">/,
+          `${path} puts its board header immediately before the lanes`,
         );
         return board.body;
       };
