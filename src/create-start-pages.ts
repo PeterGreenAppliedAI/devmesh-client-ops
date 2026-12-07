@@ -17,6 +17,7 @@
  */
 import { isEffectivelyArchived } from "./archive.ts";
 import { escapeHtml, renderPage, secondaryLink, type Page } from "./html.ts";
+import { icon } from "./ui-icons.ts";
 import { layoutContextFor } from "./layout.ts";
 import { MissingRecordError, type Client, type Engagement, type Snapshot } from "./store.ts";
 import { link, titleLink } from "./work-pages.ts";
@@ -147,7 +148,7 @@ function chooserBody(
   const rows = choices.flatMap((entry) =>
     entry.engagements.map(
       (engagement) =>
-        `<li class="row" data-chooser-choice>${secondaryLink(
+        `<li class="row chooser-choice" data-chooser-choice>${secondaryLink(
           createStartHref(family, { kind: "engagement", id: engagement.id }),
           choiceLabel(entry.client, engagement),
           true,
@@ -165,11 +166,17 @@ function chooserBody(
       ),
     ].join("\n");
   }
+  // One panel whose header bar names the choice, and one full-row selection
+  // control per engagement: the whole row is the link, so the name is a single
+  // tab stop at a full 44 px target and a long client/engagement pair wraps
+  // inside the row rather than pushing the page sideways.
   return [
-    `<h2>${escapeHtml(CHOOSE_ENGAGEMENT)}</h2>`,
-    `<ul class="rows" data-chooser-choices>`,
+    `<section class="panel chooser-panel">`,
+    `<div class="panelhead"><h2>${icon("grid")}<span>${escapeHtml(CHOOSE_ENGAGEMENT)}</span></h2></div>`,
+    `<ul class="rows chooser-choices" data-chooser-choices>`,
     ...rows,
     `</ul>`,
+    `</section>`,
   ].join("\n");
 }
 
