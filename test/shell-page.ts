@@ -43,18 +43,36 @@ export interface LocationEntry {
   readonly current: string;
 }
 
-/** One presentation of the shared navigation: its three landmarks' links. */
+/** One presentation of the shared navigation: its titles and its landmarks' links. */
 export interface ShellCopy {
   /** `rail` (the laptop sidebar) or `phone-menu` (the phone Menu). */
   readonly name: string;
   /** The container the copy lives in. */
   readonly scope: PageElement;
+  /** The copy's visible `Workspace` title, read inside this copy alone. */
+  readonly workspaceTitle: string;
+  /** The copy's visible `Client shortcuts` title, read inside this copy alone. */
+  readonly shortcutTitle: string;
+  /** The element that draws the copy's workspace title, for scope checks. */
+  readonly workspaceTitleElement: PageElement;
   /** The eight Workspace destinations, in document order. */
   readonly workspace: readonly ShellLink[];
   /** The separate Archived destination. */
   readonly archived: readonly ShellLink[];
   /** The active-client shortcuts, in stored order. */
   readonly shortcuts: readonly ShellLink[];
+}
+
+/**
+ * One Location entry: its label and current marker, the decorative glyph it
+ * draws (`grid` on the Workspace root) and the separator just before it, which
+ * is `right` (a decorative chevron) for every entry but the first.
+ */
+export interface BreadcrumbEntry extends LocationEntry {
+  /** The glyph this entry draws itself: `grid`, `right`, or "" for none. */
+  readonly glyph: string;
+  /** The separator drawn before this entry: `right` for every entry but the first. */
+  readonly separator: string;
 }
 
 /** One disclosure of the shell: its summary, whether it is open, and its links. */
@@ -76,6 +94,43 @@ function linksOf(page: Page, scope: PageElement): ShellLink[] {
 /** True when this element itself carries an attribute, whatever its value. */
 function carries(element: PageElement, name: string): boolean {
   return element.attrs.some((entry) => entry.name === name);
+}
+
+/** The glyph an element draws itself, from the geometry of its own icon. */
+function glyphOf(element: PageElement): string {
+  if (element.outer.includes('<rect x="3" y="3"')) return "grid";
+  if (element.outer.includes('d="m9 6 6 6-6 6"')) return "right";
+  return "";
+}
+
+/** True when this element carries a class token. */
+function hasClass(element: PageElement, token: string): boolean {
+  return attrOf(element, "class").split(/\s+/).includes(token);
+}
+
+/**
+ * The visible `nav-title` element a named navigation landmark is titled by:
+ * either inside the landmark itself, or beside it as its previous sibling in
+ * the same navigation copy.
+ */
+function titleOf(
+  page: Page,
+  nav: PageElement,
+  name: string,
+): { title: string; element: PageElement } {
+  const inside = page
+    .descendants(nav)
+    .find((element) => element.tag === "div" && hasClass(element, "nav-title"));
+  if (inside !== undefined) return { title: visibleText(inside), element: inside };
+  const parent = nav.ancestors[nav.ancestors.length - 1];
+  const siblings = parent === undefined ? [...page.elements] : [...parent.children];
+  const index = siblings.findIndex((element) => element === nav);
+  const before = index > 0 ? siblings[index - 1] : undefined;
+  assert.ok(
+    before !== undefined && before.tag === "div" && hasClass(before, "nav-title"),
+    `the ${name} landmark carries its own visible title`,
+  );
+  return { title: visibleText(before), element: before };
 }
 
 /** The navigation landmarks with that accessible name inside one scope. */
@@ -117,13 +172,20 @@ export class ShellPage {
   /** One presentation of the shared navigation, read by its three landmarks. */
   copy(name: "rail" | "phone-menu"): ShellCopy {
     const scope = this.scope(name);
+    const primary = navIn(this.page, scope, "Primary");
+    const shortcuts = navsIn(this.page, scope, "Client shortcuts");
+    const title = titleOf(this.page, primary, "Primary");
     return {
       name,
       scope,
-      workspace: linksOf(this.page, navIn(this.page, scope, "Primary")),
-      archived: linksOf(this.page, navIn(this.page, scope, "Archived")),
+      workspaceTitle: title.title,
+      workspaceTitleElement: title.element,
       // A workspace with no active client emits no shortcuts landmark at all.
-      shortcuts: navsIn(this.page, scope, "Client shortcuts").flatMap((nav) => linksOf(this.page, nav)),
+      shortcutTitle:
+        shortcuts.length === 0 ? "" : titleOf(this.page, shortcuts[0], "Client shortcuts").title,
+      workspace: linksOf(this.page, primary),
+      archived: linksOf(this.page, navIn(this.page, scope, "Archived")),
+      shortcuts: shortcuts.flatMap((nav) => linksOf(this.page, nav)),
     };
   }
 
@@ -169,34 +231,45 @@ export class ShellPage {
   }
 
   /**
-   * The entries of the one Location landmark, in order, without its decorative
-   * separators: a linked ancestor keeps its own href, a named place reads its
-   * own text and current marker.
+   * The entries of the one Location landmark, in order, with their decorative
+   * glyphs and the separators drawn between them: a linked ancestor keeps its
+   * own href, a named place reads its own text and current marker, and the
+   * right chevrons before each later entry are read too rather than skipped.
    */
-  location(): LocationEntry[] {
+  breadcrumb(): BreadcrumbEntry[] {
     const navs = this.page
       .withAttr("aria-label")
       .filter((element) => element.tag === "nav" && attrOf(element, "aria-label") === "Location");
     assert.equal(navs.length, 1, "the top bar carries one Location landmark");
     return this.page
       .descendants(navs[0])
-      .filter((element) => element.tag === "li" && !carries(element, "aria-hidden"))
+      .filter((element) => element.tag === "li")
       .map((entry) => {
+        const hidden = carries(entry, "aria-hidden");
         const anchor = this.page.descendants(entry).find((child) => child.tag === "a");
-        if (anchor !== undefined) {
-          return {
-            label: visibleText(anchor),
-            href: anchor.href,
-            current: attrOf(anchor, "aria-current"),
-          };
-        }
-        const span = this.page.descendants(entry).find((child) => child.tag === "span");
+        const name = anchor ?? this.page.descendants(entry).find((child) => child.tag === "span");
         return {
-          label: visibleText(span ?? entry),
-          href: undefined,
-          current: attrOf(span, "aria-current"),
+          label: hidden ? "" : visibleText(name ?? entry),
+          href: hidden ? undefined : anchor?.href,
+          current: hidden ? "" : attrOf(name, "aria-current"),
+          glyph: glyphOf(entry),
+          separator: hidden ? "right" : "",
         };
       });
+  }
+
+  /**
+   * The one Location landmark's named entries, in order, without its
+   * decorative separators: a linked ancestor keeps its own href, a named place
+   * reads its own text and current marker.
+   */
+  location(): LocationEntry[] {
+    return this.breadcrumb().filter((entry) => entry.separator === "");
+  }
+
+  /** The Location entries' visible titles, in order, separators omitted. */
+  locationTitles(): string[] {
+    return this.location().map((entry) => entry.label);
   }
 
   /** The Location entry labels, in order. */
@@ -263,6 +336,21 @@ export class ShellPage {
   /** The closed-on-arrival New record disclosure and its four creation links. */
   newRecord(): ShellDisclosure {
     return this.disclosure("New record");
+  }
+
+  /**
+   * The one `h1` of the whole document, when the page has exactly one, with the
+   * main landmark it sits inside. A page that emits a second title fails here.
+   */
+  soleHeading(): { heading: PageElement; main: PageElement } {
+    const headings = this.page.elements.filter((element) => element.tag === "h1");
+    assert.equal(headings.length, 1, "the document carries one visible page title");
+    const main = this.main();
+    assert.ok(
+      headings[0].ancestors.some((ancestor) => ancestor.tag === "main" && ancestor.id === main.id),
+      "the one visible page title sits inside the main landmark",
+    );
+    return { heading: headings[0], main };
   }
 
   /**

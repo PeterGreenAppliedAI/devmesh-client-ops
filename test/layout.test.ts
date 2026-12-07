@@ -465,14 +465,16 @@ describe("layout: every application page is wrapped in the shared shell", () => 
         );
         if (path === "/") {
           // The served Home breadcrumb names Workspace then the current Home
-          // place, with the decorative separators skipped by the reader.
+          // place, with the grid icon before Workspace and one decorative right
+          // chevron between them, read from the rendered document.
           assert.deepEqual(
-            readShell(reply.body).location(),
+            readShell(reply.body).breadcrumb(),
             [
-              { label: "Workspace", href: undefined, current: "" },
-              { label: "Home", href: undefined, current: "page" },
+              { label: "Workspace", href: undefined, current: "", glyph: "grid", separator: "" },
+              { label: "", href: undefined, current: "", glyph: "right", separator: "right" },
+              { label: "Home", href: undefined, current: "page", glyph: "", separator: "" },
             ],
-            "the served Home breadcrumb is Workspace then Home, in order",
+            "the served Home breadcrumb is the grid icon, Workspace, the right chevron and the current Home, in order",
           );
         }
         const shortcuts = shortcutLinks(reply.body);
@@ -1281,7 +1283,12 @@ describe("layout: the full-width frame and its navigation", () => {
       const shell = readShell(reply.body);
       assert.equal(shell.skipLink().label, "Skip to main content");
       assert.equal(shell.skipLink().target?.tag, "main", "the skip link reaches the main landmark");
-      assert.deepEqual(shell.headings(), ["Tasks"], "the sole visible page title");
+      // The parsed document's only `h1` is the Tasks heading, and it sits inside
+      // the main landmark rather than in the shell around it.
+      const sole = shell.soleHeading();
+      assert.equal(sole.heading.text, "Tasks", "the sole visible page title is Tasks");
+      assert.equal(sole.main.id, "main", "and that one h1 is inside the main landmark");
+      assert.deepEqual(shell.headings(), ["Tasks"], "main holds no second heading");
     } finally {
       await server.close();
     }

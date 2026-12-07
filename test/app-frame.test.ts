@@ -24,7 +24,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { sourcePageHref } from "../src/transcript-source-pages.ts";
 import { transcriptService } from "../src/transcript-store.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
-import { readShell, type ShellLink } from "./shell-page.ts";
+import { readShell, type ShellCopy, type ShellLink } from "./shell-page.ts";
 
 const roots: string[] = [];
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -142,6 +142,18 @@ function shortcutNavs(body: string): Link[][] {
 /** The Client shortcuts landmarks of one document, read through their own copies. */
 function shortcutLandmarks(body: string): Link[][] {
   return shortcutNavs(body);
+}
+
+/**
+ * The disclosures that still hide part of one navigation copy: none inside the
+ * copy, and none left closed between the copy and the page. The phone Menu is
+ * the copy's own control, so opening it is how the copy is shown at all.
+ */
+function disclosuresHiding(copy: ShellCopy, page: ReturnType<typeof readShell>["page"]): string[] {
+  return [...page.descendants(copy.scope), ...copy.scope.ancestors]
+    .filter((element) => element.tag === "details")
+    .filter((element) => !element.attrs.some((entry) => entry.name === "open"))
+    .map((element) => element.text);
 }
 
 const WORKSPACE_PAIRS: readonly (readonly [string, string])[] = [
@@ -812,18 +824,34 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
         ["/clients/new", "/new/task", "/new/work-item", "/new/meeting"],
         "the four creation links, in order",
       );
+      // The rail's own copy names its Workspace list in its own visible title,
+      // read inside the rail alone and never from the breadcrumb's `Workspace`.
+      const rail = shell.copy("rail");
+      assert.equal(rail.workspaceTitle, "Workspace", "the rail titles its own workspace navigation");
+      assert.ok(
+        rail.scope.outer.includes('<div class="nav-title">Workspace</div>'),
+        "the rail's title sits beside the rail's primary landmark",
+      );
       // One creation disclosure, at the trailing edge of the top bar beside
       // the Location landmark.
       const desktop = UI_STYLE.slice(UI_STYLE.indexOf("@media (min-width:901px){"));
       assert.ok(desktop.includes(".masthead .new-menu{margin-left:auto}"), "the creation disclosure sits at the trailing edge on desktop");
+      assert.ok(
+        !rail.scope.outer.includes('aria-label="Location"'),
+        "the rail's copy holds no breadcrumb, so its title is never a breadcrumb entry",
+      );
       // The nine ordered primary destinations are unchanged in both copies.
       assertPrimary(reply.body, "/tasks", "/tasks");
-      // The skip link reaches the one main landmark with the one Tasks h1.
-      assert.deepEqual(shell.skipLink().label, "Skip to main content");
+      // The skip link points at the one main landmark, whose only h1 is the
+      // page's own title; the document carries no second heading anywhere.
+      assert.equal(shell.skipLink().label, "Skip to main content");
       assert.equal(shell.skipLink().target?.tag, "main", "the skip target is the main landmark");
       assert.deepEqual(shell.headings(), ["Tasks"], "one Tasks heading inside main");
+      const sole = shell.soleHeading();
+      assert.equal(sole.heading.text, "Tasks", "the document's one and only h1 is the Tasks heading");
+      assert.equal(sole.main.id, "main", "and it sits inside the main landmark");
       // The Location landmark is visible and names Workspace and the section.
-      assert.deepEqual(shell.locationLabels(), ["Workspace", "Tasks"]);
+      assert.deepEqual(shell.locationTitles(), ["Workspace", "Tasks"]);
       assert.deepEqual(
         locationOf(reply.body),
         [
@@ -844,17 +872,28 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
       const detail = await send(server.origin, { path: `/clients/${s.clients[1].id}` });
       assert.equal(detail.status, 200);
       const shell = readShell(detail.body);
-      assert.equal(shell.shortcutLandmarkCount(), 2, "one visible landmark per presentation");
-      for (const links of shell.shortcutLinks()) {
+      const copies = shell.copies();
+      assert.equal(copies.length, 2, "one visible copy per presentation");
+      for (const copy of copies) {
+        // Each copy shows its own visible "Client shortcuts" title beside its
+        // links, so the list is one named navigation rather than a bare column.
+        assert.equal(copy.shortcutTitle, "Client shortcuts", `the ${copy.name} copy titles its own shortcuts`);
         assert.deepEqual(
-          links.map((link) => [link.label, link.href]),
+          copy.shortcuts.map((link) => [link.label, link.href]),
           s.clients.map((client) => [client.name, `/clients/${encodeURIComponent(client.id)}`]),
           "the active clients in stored order with their encoded detail hrefs",
         );
         assert.deepEqual(
-          links.filter((link) => link.current === "location").map((link) => link.label),
+          copy.shortcuts.filter((link) => link.current === "location").map((link) => link.label),
           [s.clients[1].name],
           "only the detail page's own client is the current location",
+        );
+        // The links are reachable in that copy as it is shown: no disclosure
+        // inside it, and nothing closed between it and the rest of the page.
+        assert.deepEqual(
+          disclosuresHiding(copy, shell.page),
+          [],
+          `the ${copy.name} copy shows its shortcuts without opening another disclosure`,
         );
       }
       assertShortcuts(detail.body, s.clients.map((client) => client.id), s.clients[1].id, "the client detail page");
