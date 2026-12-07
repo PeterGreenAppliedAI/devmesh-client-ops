@@ -27,6 +27,7 @@ import { transcriptService } from "../src/transcript-store.ts";
 import { passageSearchLinks } from "../src/transcript-source-pages.ts";
 import type { Passage } from "../src/transcript.ts";
 import { get, meetingSourceRows, renderedPassages, splitLink, unescapeHtml } from "./fixtures/transcript-http.ts";
+import { readSearch } from "./collection-page.ts";
 import { readTranscript } from "./transcript-page.ts";
 
 // ---------------------------------------------------------------------------
@@ -307,6 +308,67 @@ const SHARED_TXT = "  Shared words.\n";
 // ---------------------------------------------------------------------------
 
 describe("search passage links: the reader's actual pagination", () => {
+  it("D2 reads the source, meeting and excerpt from one Search hit and follows it to that passage", async () => {
+    const server = await running();
+    try {
+      const { meetingId } = await meeting(server.store, "Notes review");
+      // Twenty-one short paragraphs as one TXT file; only the last one carries
+      // the searched word, so the hit cannot be a page-one row by accident.
+      const paragraphs = Array.from({ length: 21 }, (_unused, index) =>
+        index === 20 ? "Narwhal appears once here." : `Line ${String(index + 1).padStart(2, "0")}`,
+      );
+      const imported = await importFor(server.store, meetingId, {
+        kind: "file",
+        bytes: encoder.encode(paragraphs.join("\n\n")),
+        filename: "notes.txt",
+      });
+      const sourceId = imported.sourceIds[imported.sourceIds.length - 1];
+      const snapshot = server.store.snapshot();
+      const source = storedSource(snapshot, imported.transcriptId, sourceId);
+      assert.equal(source.filename, "notes.txt", "the source is the imported TXT file");
+      assert.equal(source.passages.length, 21, "every paragraph is one stored passage");
+
+      const reply = await get(server.origin, "/search?q=Narwhal");
+      assert.equal(reply.status, 200, reply.body);
+      const page = readSearch(reply.body);
+      assert.equal(page.query, "Narwhal", "the query control keeps the submitted word");
+      const passages = page.group("Passages");
+      assert.notEqual(passages, undefined, "the match is drawn under Passages");
+      assert.equal(passages!.range, "Showing 1 of 1");
+      assert.equal(passages!.rows.length, 1, "exactly one passage row");
+      const hit = passages!.rows[0];
+      // The source, the meeting and the excerpt are read from the same row.
+      assert.deepEqual(
+        [hit.meetingId, hit.transcriptId, hit.sourceId, hit.passageId],
+        [meetingId, imported.transcriptId, sourceId, source.passages[20].id],
+        "the row names the meeting, transcript, source and passage it shows",
+      );
+      assert.equal(hit.field("Source")?.text, "notes.txt", "the filename is displayed beside the excerpt");
+      assert.equal(hit.field("Meeting")?.text, "Notes review", "the meeting is displayed beside the excerpt");
+      assert.equal(
+        hit.field("Excerpt")?.text,
+        "Narwhal appears once here.",
+        "the exact excerpt of the matching passage is displayed",
+      );
+      const linked = hit.field("Source")?.links ?? [];
+      assert.equal(linked.length, 1, "the filename is the row's one reader link");
+      assert.equal(linked[0].label, "notes.txt");
+
+      // Following the filename link lands on the passage holding that excerpt.
+      const { path, fragment } = splitLink(server.origin, "/search", linked[0].href);
+      assert.ok(fragment !== "", "the link carries a bookmark fragment");
+      const reader = await get(server.origin, path);
+      assert.equal(reader.status, 200, `${path} is readable`);
+      const anchor = decodeURIComponent(fragment);
+      const rows = renderedPassages(reader.body).filter((row) => row.anchor === anchor);
+      assert.equal(rows.length, 1, `the fragment ${anchor} targets exactly one passage row`);
+      assert.equal(rows[0].text, hit.field("Excerpt")?.text, "the target row shows the same excerpt the Search hit did");
+      assert.ok(path.endsWith("/page/2"), `the bookmark names the reader page that holds row 21: ${path}`);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("places 21 paragraphs on two pages and links each stored id to its own row", async () => {
     const server = await running();
     try {

@@ -19,7 +19,8 @@
  * only by its parents links to those archived ancestors for restoration.
  */
 import { ancestorsOf, archivedReason, hasArchivedFlag, isEffectivelyArchived, type ArchiveRecord } from "./archive.ts";
-import { escapeHtml, redirect, type Page, type Redirect } from "./html.ts";
+import { escapeHtml, redirect, renderPage, type Page, type Redirect } from "./html.ts";
+import { layoutContextFor } from "./layout.ts";
 import { MissingRecordError, ValidationError } from "./model.ts";
 import type {
   Client,
@@ -31,8 +32,8 @@ import type {
   WorkItem,
 } from "./store.ts";
 import { readableDate, statusBadge } from "./ui-values.ts";
-import { icon } from "./ui-icons.ts";
-import { emptyState, link, pageWith, titleLink, type ListEntry } from "./work-pages.ts";
+import { icon, type IconName } from "./ui-icons.ts";
+import { emptyState, link, titleLink, type ListEntry } from "./work-pages.ts";
 
 /** The five flag-carrying route families, in hierarchy order. */
 export type ArchiveFamily = "clients" | "engagements" | "projects" | "tasks" | "items";
@@ -706,7 +707,7 @@ function recordFor(
 function archiveRow(entry: ArchivedEntry): string {
   const date = entry.date === undefined
     ? ""
-    : ` <time datetime="${escapeHtml(entry.date)}">${escapeHtml(readableDate(entry.date))}</time>`;
+    : `<time class="archived-date" datetime="${escapeHtml(entry.date)}">${escapeHtml(readableDate(entry.date))}</time>`;
   // Each of the three explanations keeps its own marked scope: the same
   // ancestor href occurs in all three, so a reader can tell the first archived
   // ancestor from the restoration guidance from the complete stored chain.
@@ -716,38 +717,70 @@ function archiveRow(entry: ArchivedEntry): string {
     ["chain", entry.chain],
   ]
     .filter(([, part]) => part !== "")
-    .map(([name, part]) => ` · <span data-archive-${name}>${part}</span>`)
+    .map(([name, part]) => `<span class="archived-note" data-archive-${name}>${part}</span>`)
     .join("");
-  return `<li class="row" data-row data-record-id="${escapeHtml(entry.id)}" data-archive-record="${escapeHtml(entry.family)}">${titleLink(entry.href, entry.label)} ${statusBadge("archived")}${date}${rest}</li>`;
+  return [
+    `<li class="row archived-row" data-row data-record-id="${escapeHtml(entry.id)}" data-archive-record="${escapeHtml(entry.family)}">`,
+    `<div class="archived-head">`,
+    `<span class="archived-title" data-archive-title>${titleLink(entry.href, entry.label)}</span>`,
+    statusBadge("archived"),
+    date,
+    `</div>`,
+    rest,
+    `</li>`,
+  ].join("");
+}
+
+/** The icon over an archived family's panel. */
+const ARCHIVE_ICON_OF_FAMILY: Readonly<Record<string, IconName>> = Object.freeze({
+  clients: "clients",
+  engagements: "scope",
+  projects: "folder",
+  tasks: "tasks",
+  items: "items",
+  meetings: "meeting",
+});
+
+/**
+ * One archived family panel, composed here so each marked family list has its
+ * own section and heading and the same collection-panel surface the Clients
+ * directory uses: a header bar with the family icon and its name, then the
+ * compact rows the family draws.
+ */
+function archivedFamilyPanel(family: string, title: string, rows: readonly string[]): string {
+  return [
+    `<section class="section collection-panel archived-family" data-archive-family="${escapeHtml(family)}">`,
+    `<div class="panelhead">`,
+    `<span class="head-icon">${icon(ARCHIVE_ICON_OF_FAMILY[family] ?? "archive")}</span>`,
+    `<h2>${escapeHtml(title)}</h2>`,
+    `</div>`,
+    `<ul class="rows" data-archive-list="${escapeHtml(family)}">`,
+    ...rows,
+    `</ul></section>`,
+  ].join("\n");
 }
 
 /** The discovery page: archived records grouped by family, or an empty state. */
 export function archivedPage(store: Store): Page {
   const snapshot = store.snapshot();
   const groups = archivedGroups(snapshot);
-  const links = [
-    { label: "Home", href: "/" },
-    { label: "Clients", href: "/clients" },
-    { label: "Archived", href: "/archived" },
-  ];
-  const sections = groups.map((group) => ({
-    title: group.title,
-    body: [
-      `<ul class="rows" data-archive-list="${escapeHtml(group.family)}">`,
-      ...group.entries.map((entry) => archiveRow(entry)),
-      `</ul>`,
-    ].join("\n"),
-  }));
-  if (sections.length === 0) {
-    sections.push({
-      title: "Archived records",
-      body: `<div data-archive-empty>` + emptyState(
-        "No archived records yet. Archiving a client, engagement, project, task or work item hides it from normal lists, counts and histories; it appears here.",
-        { href: "/clients", label: "Go to Clients" },
-      ) + `</div>`,
-    });
+  const bodies = groups.map((group) =>
+    archivedFamilyPanel(group.family, group.title, group.entries.map((entry) => archiveRow(entry))),
+  );
+  if (bodies.length === 0) {
+    bodies.push(
+      `<section class="section collection-panel archived-empty-panel"><div class="panelhead"><span class="head-icon">${icon("archive")}</span><h2>Archived records</h2></div><div data-archive-empty class="panel-body">` +
+        emptyState(
+          "No archived records yet. Archiving a client, engagement, project, task or work item hides it from normal lists, counts and histories; it appears here.",
+          { href: "/clients", label: "Go to Clients" },
+        ) +
+        `</div></section>`,
+    );
   }
-  return pageWith("Archived", links, sections);
+  const layout = layoutContextFor("/archived", snapshot);
+  // The shell's own breadcrumb already names the page, so the page body opens
+  // on its family cards without a second trail.
+  return renderPage("Archived", bodies.join("\n"), layout);
 }
 
 /** The `/archived` page route table: GET only, no write endpoint. */

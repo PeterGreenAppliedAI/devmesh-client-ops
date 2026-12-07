@@ -563,6 +563,61 @@ describe("archive endpoints over HTTP", () => {
 // ---------------------------------------------------------------------------
 
 describe("archived discovery page", () => {
+  it("D3 reads task-1 in Tasks with its Archived badge, its client ancestor and the client's Restore form", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Acme" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery" });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft",
+        owner: "Sam",
+        status: "open",
+        priority: "normal",
+      });
+      assert.equal(client.id, "client-1", "the first client is client-1");
+      assert.equal(task.id, "task-1", "the first task is task-1");
+      await server.store.setArchived("client", client.id, true);
+
+      const reply = await send(server.origin, { path: "/archived" });
+      assert.equal(reply.status, 200, reply.body);
+      const read = readArchived(reply.body);
+      const tasks = read.group("Tasks");
+      assert.notEqual(tasks, undefined, "Draft is identified in Tasks");
+      const row = tasks!.row("task-1");
+      assert.notEqual(row, undefined, "the Tasks row is found by its stored id");
+      assert.equal(row!.title, "Draft", "the row shows the task's own title");
+      assert.equal(row!.href, "/tasks/task-1", "the row's own href links the task's detail");
+      assert.ok(
+        row!.outer.includes('<span class="badge badge-warning" data-tone="warning">Archived</span>'),
+        "the row displays the shared Archived badge",
+      );
+      // The client is the one ancestor that restores the task.
+      assert.deepEqual(
+        row!.linksOf("restoration").map((entry) => [entry.label, entry.href]),
+        [["Acme", "/clients/client-1"]],
+        "the archived client is named as the ancestor to restore",
+      );
+
+      // Following the client href exposes the Restore form on that response.
+      const clientHref = row!.linksOf("restoration")[0].href;
+      const clientPage = await send(server.origin, { path: clientHref });
+      assert.equal(clientPage.status, 200, `${clientHref} is readable`);
+      const forms = [...clientPage.body.matchAll(/<form method="([^"]+)" action="([^"]+)">/g)].map((match) => [
+        match[1].toLowerCase(),
+        match[2],
+      ]);
+      assert.deepEqual(
+        forms.filter(([, action]) => action === "/clients/client-1/unarchive"),
+        [["post", "/clients/client-1/unarchive"]],
+        "the client page posts its Restore to the client's unarchive endpoint",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
   it("D2 reads Draft in Tasks with its detail and archived ancestor destinations", async () => {
     const server = await running();
     try {
@@ -623,7 +678,12 @@ describe("archived discovery page", () => {
       assert.match(String(reply.headers["content-type"]), /^text\/html; charset=utf-8/);
 
       // The client is explicitly archived and sits under the Clients heading.
-      assert.match(reply.body, /<section><h2>Clients<\/h2>/);
+      const read = readArchived(reply.body);
+      assert.deepEqual(
+        [read.group("Clients")?.title, read.group("Clients")?.rows.length],
+        ["Clients", 1],
+        "the archived client sits under the Clients heading",
+      );
       assert.ok(containsEscaped(reply.body, s.client.name));
       assert.match(reply.body, new RegExp(`href="/clients/${s.client.id}"`));
       // The row carries the shared warning badge and, outside it, the own-flag
@@ -636,7 +696,8 @@ describe("archived discovery page", () => {
       assert.match(reply.body, new RegExp(`href="/engagements/${s.siblingEngagement.id}"`));
 
       // The task is explicitly archived under Tasks with its own detail link.
-      assert.match(reply.body, /<section><h2>Tasks<\/h2>/);
+      assert.equal(read.group("Tasks")?.title, "Tasks", "the archived task sits under the Tasks heading");
+      assert.equal(read.row("tasks", s.task.id)?.href, `/tasks/${s.task.id}`, "the task row links its own detail");
       assert.ok(containsEscaped(reply.body, s.task.title));
       assert.match(reply.body, new RegExp(`href="/tasks/${s.task.id}"`));
 
@@ -696,9 +757,14 @@ describe("archived discovery page", () => {
       }
       // The hidden meeting is discoverable on the page under Meetings, with its
       // own detail link and a link to the archived client for restoration.
-      assert.match(reply.body, /<section><h2>Meetings<\/h2>/);
-      assert.ok(containsEscaped(reply.body, s.meeting.title), "hidden meeting is discoverable");
-      assert.match(reply.body, new RegExp(`href="/meetings/${s.meeting.id}"`), "meeting keeps its detail link");
+      const pageRow = readArchived(reply.body).row("meetings", s.meeting.id);
+      assert.notEqual(pageRow, undefined, "the hidden meeting is drawn under Meetings");
+      assert.equal(pageRow!.title, s.meeting.title, "hidden meeting is discoverable");
+      assert.equal(pageRow!.href, `/meetings/${s.meeting.id}`, "meeting keeps its detail link");
+      assert.ok(
+        pageRow!.linksOf("restoration").some((entry) => entry.href === `/clients/${s.client.id}`),
+        "meeting links its archived ancestor",
+      );
       assert.match(reply.body, new RegExp(`href="/clients/${s.client.id}"`), "meeting links its archived ancestor");
     } finally {
       await server.close();
