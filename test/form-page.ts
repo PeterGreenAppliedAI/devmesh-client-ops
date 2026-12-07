@@ -167,12 +167,12 @@ export class FormPage {
     return attrOf(this.element, "enctype");
   }
 
-  /** The form's one submit button's visible words. */
+  /** The form's one submit button's visible words, or "" unless it renders exactly one. */
   get submitLabel(): string {
-    const button = this.page
+    const buttons = this.page
       .descendants(this.element)
-      .find((child) => child.tag === "button" && attrOf(child, "type") === "submit");
-    return visibleText(button);
+      .filter((child) => child.tag === "button" && attrOf(child, "type") === "submit");
+    return buttons.length === 1 ? visibleText(buttons[0]) : "";
   }
 
   /** Every named control of the form, hidden ones included, in document order. */
@@ -379,7 +379,7 @@ export function readChooser(page: RenderedPage): Chooser {
 /** Read the one form of a page, which must carry exactly one form element. */
 export function readForm(page: RenderedPage): FormPage {
   const parsed = page instanceof Page ? page : new Page(markupOf(page));
-  const forms = parsed.withAttr("data-form");
+  const forms = parsed.elements.filter((element) => element.tag === "form");
   if (forms.length === 0) {
     throw new Error("the page carries no form");
   }
