@@ -22,6 +22,7 @@ import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { unescapeHtml, parseForm } from "./fixtures/transcript-http.ts";
 import { homeGroup, homeGroupId } from "./home-groups.ts";
+import { readDue, type CollectionRow } from "./collection-page.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -89,58 +90,52 @@ function mainContentOf(body: string): string {
   return body.slice(start, end);
 }
 
-/** One result group's markup, from its heading to its section's closing tag. */
-function groupOf(body: string, title: string): string {
-  const start = body.indexOf(`<h2>${escapeHtml(title)}</h2>`);
-  assert.ok(start >= 0, `the page has the ${title} group`);
-  const end = body.indexOf("</section>", start);
-  assert.ok(end >= 0, `the ${title} group is closed`);
-  return body.slice(start, end);
+/** The whole Due page's groups: the task numbers each group draws, in page order. */
+function groupsOf(body: string): { overdue: number[]; dueSoon: number[] } {
+  return {
+    overdue: taskNumbersOf(body, "Overdue"),
+    dueSoon: taskNumbersOf(body, "Due this week"),
+  };
 }
 
-/** The task ids a fragment links, in document order. */
+/** The task ids a Home fragment links, in document order (Home is not this page's reader). */
 function taskIds(fragment: string): string[] {
   return [...fragment.matchAll(/href="\/tasks\/([^"/]+)"/g)].map((match) => unescapeHtml(match[1]));
 }
 
-/** The task numbers a fragment links, in document order. */
+/** The task numbers a Home fragment links, in document order. */
 function taskNumbers(fragment: string): number[] {
   return taskIds(fragment).map((id) => Number(/^task-(\d+)$/.exec(id)?.[1]));
 }
 
-/** The whole Due page as `{ overdue, dueSoon }` task numbers. */
-function groupsOf(body: string): { overdue: number[]; dueSoon: number[] } {
-  return {
-    overdue: taskNumbers(groupOf(body, "Overdue")),
-    dueSoon: taskNumbers(groupOf(body, "Due this week")),
-  };
+/** One Due group's task ids, in page order, read from the group that draws them. */
+function taskIdsOf(body: string, title: string): string[] {
+  return [...readDue(body).idsOf(title)];
 }
 
-/** One row of a result group, found by the task number it links. */
-function rowOf(body: string, n: number): string {
-  const marker = `href="/tasks/task-${n}"`;
-  const at = body.indexOf(marker);
-  assert.ok(at >= 0, `task ${n} has a row`);
-  const start = body.lastIndexOf('<li class="due-row">', at);
-  const end = body.indexOf("</li>", at);
-  assert.ok(start >= 0 && end >= 0, `task ${n} row is complete`);
-  return body.slice(start, end);
+/** The task numbers the page draws in one group, in page order. */
+function taskNumbersOf(body: string, title: string): number[] {
+  return taskIdsOf(body, title).map((id) => Number(/^task-(\d+)$/.exec(id)?.[1]));
 }
 
-/** The visible text of one labelled field inside a row, unescaped, tags stripped. */
-function fieldOf(row: string, label: string): string {
-  const at = row.indexOf(`<span class="field-label">${escapeHtml(label)}</span>`);
-  assert.ok(at >= 0, `the row has the ${label} field`);
-  const value = /<span class="field-value">([\s\S]*?)<\/span>/.exec(row.slice(at));
-  assert.ok(value !== null, `the ${label} field has a value`);
-  return unescapeHtml(value[1].replace(/<[^>]*>/g, ""));
+/** One row of a Due group, read through the group that draws it. */
+function rowOf(body: string, n: number): CollectionRow {
+  const row = readDue(body).row(`task-${n}`);
+  assert.ok(row !== undefined, `task ${n} has a row`);
+  return row;
 }
 
-/** The visible text and target of a row's title link. */
-function titleLinkOf(row: string): { href: string; text: string } {
-  const match = /<a href="([^"]*)"[^>]*>([^<]*)<\/a>/.exec(row);
-  assert.ok(match !== null, "the row links its task title");
-  return { href: unescapeHtml(match[1]), text: unescapeHtml(match[2]) };
+/** The visible text of one labelled field inside a row. */
+function fieldOf(row: CollectionRow, label: string): string {
+  const field = row.field(label);
+  assert.ok(field !== undefined, `the row has the ${label} field`);
+  return field.text;
+}
+
+/** The row's own title link, as its words and destination. */
+function titleLinkOf(row: CollectionRow): { href: string; label: string } {
+  assert.ok(row.href !== "", "the row links its task title");
+  return { href: row.href, label: row.title };
 }
 
 /**
@@ -224,11 +219,9 @@ const NEW_PAIRS = [
 
 /** The visible labels a rendered filter select offers, in order. */
 function optionLabels(document: string, name: string): string[] {
-  const select = new RegExp(`<select[^>]*name="${name}"[^>]*>([\\s\\S]*?)</select>`).exec(document);
-  assert.ok(select !== null, `the page renders the ${name} select`);
-  return [...select[1].matchAll(/<option value="([^"]*)"[^>]*>([\s\S]*?)<\/option>/g)].map((match) =>
-    unescapeHtml(match[2]),
-  );
+  const select = readDue(document).filters.find((entry) => entry.name === name);
+  assert.ok(select !== undefined, `the page renders the ${name} select`);
+  return select.options.map((option) => option.label);
 }
 
 /**
@@ -383,13 +376,14 @@ describe("due: the full list and its rows", () => {
       assert.ok(!mainContentOf(due.body).includes("Open blocker"), "the blocker is not a result row");
 
       const task1 = rowOf(due.body, 1);
-      assert.deepEqual(titleLinkOf(task1), { href: "/tasks/task-1", text: "Review <draft>" });
+      assert.deepEqual(titleLinkOf(task1), { href: "/tasks/task-1", label: "Review <draft>" });
       assert.equal(fieldOf(task1, "Owner"), OWNER);
       assert.equal(fieldOf(task1, "Priority").toLowerCase(), "high");
       assert.equal(fieldOf(task1, "Client"), "Acme & Co");
       assert.equal(fieldOf(task1, "Engagement"), "Delivery");
       assert.equal(fieldOf(task1, "Project"), "Build <one>");
-      assert.match(task1, /<time datetime="2028-03-01">[^<]*Mar 2028<\/time>/);
+      assert.equal(task1.datetime, "2028-03-01", "the row states its own stored day");
+      assert.match(task1.date, /Mar 2028$/);
       assert.ok(!mainContentOf(due.body).includes("<draft>"), "the angle brackets are escaped");
 
       const task3 = rowOf(due.body, 3);
@@ -407,6 +401,74 @@ describe("due: the full list and its rows", () => {
       const detail = await send(app.origin, { path: "/tasks/task-1" });
       assert.equal(detail.status, 200, detail.body);
       assert.match(detail.body, /Review &lt;draft&gt;/);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("due: the acceptance read", () => {
+  it("finds Sam selected, each task under its own group, and each row's own day", async () => {
+    const dir = tempDir();
+    const app = await running(dir, countedClock(new Date(2026, 11, 5, 12, 0, 0)).clock);
+    try {
+      const sam = await app.store.createClient({ name: "Acme" });
+      const engagement = await app.store.createEngagement({ clientId: sam.id, name: "Delivery" });
+      const late = await app.store.createTask({
+        clientId: sam.id,
+        engagementId: engagement.id,
+        title: "Yesterday",
+        owner: "Sam",
+        status: "open",
+        dueDate: "2026-12-04",
+      });
+      const today = await app.store.createTask({
+        clientId: sam.id,
+        engagementId: engagement.id,
+        title: "Today",
+        owner: "Sam",
+        status: "open",
+        dueDate: "2026-12-05",
+      });
+      assert.equal(late.id, "task-1");
+      assert.equal(today.id, "task-2");
+
+      const reply = await send(app.origin, { path: "/due?owner=Sam" });
+      assert.equal(reply.status, 200, reply.body);
+      const due = readDue(reply.body);
+      assert.equal(due.day, "2026-12-05", "the page is drawn for the injected local noon");
+      assert.equal(due.filter("Owner")?.selected, "Sam", "the owner filter shows Sam chosen");
+      assert.equal(due.filter("Owner")?.name, "owner");
+      assert.equal(due.filter("Client")?.selected, "", "the client filter stays on All clients");
+      assert.deepEqual(due.idsOf("Overdue"), ["task-1"]);
+      assert.deepEqual(due.idsOf("Due this week"), ["task-2"]);
+      assert.equal(due.groupOf("task-1"), "Overdue");
+      assert.equal(due.groupOf("task-2"), "Due this week");
+      const overdue = due.group("Overdue")!;
+      assert.equal(overdue.range, "Before Sat 5 Dec 2026");
+      assert.equal(overdue.row("task-1")!.datetime, "2026-12-04", "the row carries its own stored day");
+      assert.equal(overdue.row("task-1")!.field("Task")!.links[0].href, "/tasks/task-1");
+      assert.equal(overdue.row("task-1")!.field("Owner")!.text, "Sam");
+      const soon = due.group("Due this week")!;
+      assert.equal(soon.range, "Sat 5 Dec 2026 to Sat 12 Dec 2026");
+      assert.equal(soon.row("task-2")!.datetime, "2026-12-05");
+      assert.deepEqual(soon.rows.map((row) => row.date), ["Sat 5 Dec 2026"]);
+      assert.deepEqual(overdue.rows.map((row) => row.date), ["Fri 4 Dec 2026"]);
+      // An owner-only filter keeps the workspace-wide Add task action; the same
+      // action is offered by a populated group and an empty one alike.
+      assert.deepEqual(overdue.add, { label: "Add task", href: "/new/task" });
+      assert.deepEqual(soon.add, { label: "Add task", href: "/new/task" });
+      const scoped = await send(app.origin, { path: `/due?client=${sam.id}&owner=Sam` });
+      const scopedDue = readDue(scoped.body);
+      assert.deepEqual(scopedDue.group("Overdue")!.add, { label: "Add task", href: "/new/task?client=client-1" },
+        "a submitted client scopes both groups' Add task action");
+      const none = await send(app.origin, { path: `/due?client=${sam.id}&owner=Nobody` });
+      const emptyDue = readDue(none.body);
+      assert.equal(emptyDue.group("Overdue")!.empty, true);
+      assert.equal(emptyDue.group("Overdue")!.guidance, "No tasks are overdue for this filter.");
+      assert.deepEqual(emptyDue.group("Overdue")!.rows, []);
+      assert.deepEqual(emptyDue.group("Overdue")!.add, { label: "Add task", href: "/new/task?client=client-1" },
+        "an empty group still offers its Add task action");
     } finally {
       await app.close();
     }
@@ -771,8 +833,8 @@ describe("due: zero and volume", () => {
     const volumeApp = await running(volumeDir, countedClock(NOW).clock);
     try {
       const due = await send(volumeApp.origin, { path: "/due" });
-      assert.deepEqual(taskIds(groupOf(due.body, "Overdue")), [], "zero overdue rows");
-      const soon = taskIds(groupOf(due.body, "Due this week"));
+      assert.deepEqual(readDue(due.body).idsOf("Overdue"), [], "zero overdue rows");
+      const soon = [...readDue(due.body).idsOf("Due this week")];
       assert.deepEqual(
         soon,
         Array.from({ length: 25 }, (_, i) => `task-${i + 1}`).sort(),

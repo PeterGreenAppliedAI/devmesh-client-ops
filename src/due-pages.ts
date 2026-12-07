@@ -38,9 +38,9 @@ function nameOf(
   return records.find((record) => record.id === id)?.name ?? "";
 }
 
-/** One labelled field inside a row. */
+/** One labelled field inside a row, with its label and value marked. */
 function field(labelText: string, value: string): string {
-  return `<div class="field"><span class="field-label">${escapeHtml(labelText)}</span> <span class="field-value">${value}</span></div>`;
+  return `<div class="field" data-field-label="${escapeHtml(labelText)}"><span class="field-label">${escapeHtml(labelText)}</span> <span class="field-value" data-field-value="${escapeHtml(labelText)}">${value}</span></div>`;
 }
 
 /**
@@ -67,8 +67,8 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
   const projectName =
     task.projectId === undefined ? undefined : nameOf(snapshot.projects, task.projectId);
   return [
-    `<li class="due-row">`,
-    `<div class="field due-title"><span class="field-label">Task</span> <span class="field-value">${titleLink(
+    `<li class="due-row" data-row data-record-id="${escapeHtml(task.id)}">`,
+    `<div class="field due-title" data-field-label="Task"><span class="field-label">Task</span> <span class="field-value" data-field-value="Task">${titleLink(
       `/tasks/${encodeURIComponent(task.id)}`,
       task.title,
     )}</span></div>`,
@@ -99,13 +99,13 @@ function renderGroup(
   snapshot: Snapshot,
   empty: string,
 ): string {
-  const heading = `<div class="group-heading"><h2>${escapeHtml(title)}</h2><p class="range">${caption}</p></div>`;
+  const heading = `<div class="group-heading"><h2>${escapeHtml(title)}</h2><p class="range" data-range="${escapeHtml(title)}">${caption}</p></div>`;
   const lead = `${heading}${secondaryAction(action, "Add task", true)}`;
   if (tasks.length === 0) {
-    return `<section class="due-group">${lead}<p>${escapeHtml(empty)}</p></section>`;
+    return `<section class="due-group" data-group="${escapeHtml(title)}">${lead}<p data-group-empty="${escapeHtml(title)}">${escapeHtml(empty)}</p></section>`;
   }
   return [
-    `<section class="due-group">`,
+    `<section class="due-group" data-group="${escapeHtml(title)}">`,
     lead,
     `<ul class="due-list">`,
     ...tasks.map((task) => renderTaskRow(task, snapshot)),
@@ -130,7 +130,7 @@ function renderFilterForm(
   clientId: string,
 ): string {
   return [
-    `<form method="get" action="/due" class="due-filter">`,
+    `<form method="get" action="/due" class="due-filter" data-due-filter>`,
     `<h2>Filter</h2>`,
     `<label for="owner">Owner</label>`,
     `<select id="owner" name="owner">`,
@@ -194,7 +194,7 @@ export function renderDuePage(
     matchedClient === undefined ? undefined : { kind: "client", id: matchedClient.id },
   );
   const body = [
-    `<p>Tasks needing attention as of ${time(today)}.</p>`,
+    `<p data-due-introduction>Tasks needing attention as of ${time(today)}.</p>`,
     renderFilterForm(layout.clients, ownerOptionsOf(unfiltered), owner, clientId),
     renderGroup(
       "Overdue",

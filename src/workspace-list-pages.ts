@@ -162,10 +162,17 @@ function attention(task: { readonly status: string; readonly dueDate?: string },
 /**
  * A visible, `aria-hidden` phone label for one field: real HTML text that the
  * phone layout shows above the value, and that assistive technology ignores
- * because the column header already names the field at both widths.
+ * because the column header already names the field at both widths. The label
+ * carries the words a person reads, so a reader pairs the value marked with
+ * the same words in the cell beside it.
  */
 function phoneLabel(label: string): string {
-  return `<span class="phone-label" aria-hidden="true">${escapeHtml(label)}</span>`;
+  return `<span class="phone-label" aria-hidden="true" data-field="${escapeHtml(label)}">${escapeHtml(label)}</span>`;
+}
+
+/** One marked field value, so a reader pairs it with the label beside it. */
+function fieldValue(label: string, value: string): string {
+  return `<span data-field-value="${escapeHtml(label)}">${value}</span>`;
 }
 
 /**
@@ -182,12 +189,12 @@ function taskRow(
   const dueDate = task.dueDate ?? "";
   const dateCell = dueDate === "" ? unavailable("Not set") : `${time(dueDate)} ${attention(task, today)}`;
   return [
-    '<tr role="row">',
-    `<td role="cell" class="cell cell-title">${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</td>`,
-    `<td role="cell" class="cell cell-status">${statusBadge(task.status)}</td>`,
-    `<td role="cell" class="cell cell-owner">${phoneLabel("Owner")}${task.owner === "" ? unavailable("Not set") : escapeHtml(task.owner)}</td>`,
-    `<td role="cell" class="cell cell-due">${phoneLabel("Due date")}${dateCell}</td>`,
-    `<td role="cell" class="cell cell-client">${phoneLabel("Client")}${clientCell(clientNames, task.clientId)}</td>`,
+    `<tr role="row" data-row data-record-id="${escapeHtml(task.id)}">`,
+    `<td role="cell" class="cell cell-title">${fieldValue("Title", titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title))}</td>`,
+    `<td role="cell" class="cell cell-status">${fieldValue("Status", statusBadge(task.status))}</td>`,
+    `<td role="cell" class="cell cell-owner">${phoneLabel("Owner")}${fieldValue("Owner", task.owner === "" ? unavailable("Not set") : escapeHtml(task.owner))}</td>`,
+    `<td role="cell" class="cell cell-due">${phoneLabel("Due date")}${fieldValue("Due date", dateCell)}</td>`,
+    `<td role="cell" class="cell cell-client">${phoneLabel("Client")}${fieldValue("Client", clientCell(clientNames, task.clientId))}</td>`,
     "</tr>",
   ].join("");
 }
@@ -198,12 +205,12 @@ function itemRow(
   clientNames: ReadonlyMap<string, string>,
 ): string {
   return [
-    "<tr>",
-    `<td>${titleLink(`/items/${encodeURIComponent(item.id)}`, item.title)} ${escapeHtml(enumLabel(item.kind))}</td>`,
-    `<td>${statusBadge(item.state)}</td>`,
-    `<td>${unavailable("Not applicable")}</td>`,
-    `<td>${unavailable("Not applicable")}</td>`,
-    `<td>${clientCell(clientNames, item.clientId)}</td>`,
+    `<tr data-row data-record-id="${escapeHtml(item.id)}">`,
+    `<td>${fieldValue("Title", `${titleLink(`/items/${encodeURIComponent(item.id)}`, item.title)} ${escapeHtml(enumLabel(item.kind))}`)}</td>`,
+    `<td>${fieldValue("Status", statusBadge(item.state))}</td>`,
+    `<td>${fieldValue("Owner", unavailable("Not applicable"))}</td>`,
+    `<td>${fieldValue("Due date", unavailable("Not applicable"))}</td>`,
+    `<td>${fieldValue("Client", clientCell(clientNames, item.clientId))}</td>`,
     "</tr>",
   ].join("");
 }
@@ -214,12 +221,12 @@ function meetingRow(
   clientNames: ReadonlyMap<string, string>,
 ): string {
   return [
-    "<tr>",
-    `<td>${titleLink(`/meetings/${encodeURIComponent(meeting.id)}`, meeting.title)}</td>`,
-    `<td>${unavailable("Not applicable")}</td>`,
-    `<td>${unavailable("Not applicable")}</td>`,
-    `<td>${time(meeting.date)}</td>`,
-    `<td>${clientCell(clientNames, meeting.clientId)}</td>`,
+    `<tr data-row data-record-id="${escapeHtml(meeting.id)}">`,
+    `<td>${fieldValue("Title", titleLink(`/meetings/${encodeURIComponent(meeting.id)}`, meeting.title))}</td>`,
+    `<td>${fieldValue("Status", unavailable("Not applicable"))}</td>`,
+    `<td>${fieldValue("Owner", unavailable("Not applicable"))}</td>`,
+    `<td>${fieldValue("Due date", time(meeting.date))}</td>`,
+    `<td>${fieldValue("Client", clientCell(clientNames, meeting.clientId))}</td>`,
     "</tr>",
   ].join("");
 }
@@ -264,7 +271,7 @@ function tableBody(
     }
   }
   return [
-    `<div class="table-scroll" role="region" aria-label="${escapeHtml(spec.title)}" tabindex="0">`,
+    `<div class="table-scroll" role="region" aria-label="${escapeHtml(spec.title)}" tabindex="0" data-collection="${escapeHtml(family)}">`,
     phone ? '<table class="tasks-table" role="table">' : "<table>",
     `<thead${roleOf("rowgroup")}><tr${roleOf("row")}>`,
     headerFor("Title", linkFor("title"), phone ? "col col-title" : ""),
@@ -303,9 +310,9 @@ export function renderWorkspaceListPage(
   const records = selectWorkspaceRecords(snapshot, family, requested);
   const addHref = createStartHref(spec.add);
   const body = [
-    secondaryAction(addHref, spec.addLabel, true),
+    `<div data-collection-action="${escapeHtml(family)}">${secondaryAction(addHref, spec.addLabel, true)}</div>`,
     records.length === 0
-      ? `<p>${escapeHtml(spec.empty)}</p>`
+      ? `<p data-collection-empty="${escapeHtml(family)}">${escapeHtml(spec.empty)}</p>`
       : tableBody(family, records, today, snapshot, active),
   ].join("\n");
   return renderPage(spec.title, body, layoutContextFor(spec.path, snapshot));

@@ -1,0 +1,433 @@
+/**
+ * Reading one workspace collection the way a person does: the collection's own
+ * creation action, its rows in the order it draws them, the labelled columns
+ * over each table, the words beside each Due field, the Due groups' captions and
+ * the values of the filters above them.
+ *
+ * The three list families (`/tasks`, `/items`, `/meetings`), the Clients list
+ * (`/clients`) and the Due page (`/due`) each mark what a reader needs where it
+ * is rendered: the collection's action and empty sentence with a
+ * `data-collection-*` hook, every row with `data-row` and its escaped
+ * `data-record-id`, every table cell or Due field with the label it belongs to,
+ * and the Due groups with their own `data-group`, `data-range` and
+ * `data-group-empty`. Nothing here infers a part from a class name or a page
+ * position, so a restyle reads the same and a lost part fails the assertion
+ * that wanted it.
+ *
+ * Every lookup is scoped: a row is found inside the collection or Due group
+ * that draws it, a table cell's header is read from that table's own
+ * `th[scope=col]` at the same position, and a Due value is read beside its own
+ * visible label. A missing scope stays empty rather than falling back to a
+ * similar-looking link elsewhere on the page.
+ */
+import { attrOf, Page, visibleText, type PageElement } from "./page-reader.ts";
+
+/** One anchor as a person reads it: its whole visible name and its destination. */
+export interface CollectionLink {
+  readonly label: string;
+  readonly href: string;
+}
+
+/** One table column: the words over it, the sort it offers and its current mark. */
+export interface ColumnHeader {
+  readonly label: string;
+  /** The sort destination the header links, or "" when the column cannot sort. */
+  readonly href: string;
+  /** The exact `aria-sort` value, or "" when this column is not the effective one. */
+  readonly sort: string;
+}
+
+/** One row's cell: the header it sits under, its words and its own links. */
+export interface RowCell {
+  readonly column: string;
+  readonly text: string;
+  readonly links: readonly CollectionLink[];
+  /** The cell's own raw markup, for the escaping and badge checks on the bytes emitted. */
+  readonly markup: string;
+}
+
+/** Every anchor in one scope, in document order, as a label and a destination. */
+function linksIn(page: Page, scope: PageElement | undefined): readonly CollectionLink[] {
+  return page.links(scope).map((anchor) => ({
+    label: visibleText(anchor),
+    href: anchor.href ?? "",
+  }));
+}
+
+/** The one marked element carrying `name` with that exact value, inside a scope. */
+function marked(
+  page: Page,
+  scope: PageElement | undefined,
+  name: string,
+  value: string,
+): PageElement | undefined {
+  const found = page.within(scope, name).filter((element) => attrOf(element, name) === value);
+  return found.length === 1 ? found[0] : undefined;
+}
+
+/** One row of a collection or a Due group, read through its own marked row. */
+export class CollectionRow {
+  readonly page: Page;
+  readonly element: PageElement;
+
+  constructor(page: Page, element: PageElement) {
+    this.page = page;
+    this.element = element;
+  }
+
+  /** The stored id this row states where it is rendered. */
+  get id(): string {
+    return attrOf(this.element, "data-record-id");
+  }
+
+  /** The row's own raw markup, for the escaping checks that read the bytes emitted. */
+  get outer(): string {
+    return this.element.outer;
+  }
+
+  /** Every anchor inside this row alone, in document order. */
+  get links(): readonly CollectionLink[] {
+    return linksIn(this.page, this.element);
+  }
+
+  /** The one anchor labelled exactly `label` in this row, if it exists. */
+  link(label: string): CollectionLink | undefined {
+    const found = this.links.filter((entry) => entry.label === label);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The row's marked field value, by the label a person reads beside it. */
+  field(label: string): RowCell | undefined {
+    const element = marked(this.page, this.element, "data-field-value", label);
+    if (element === undefined) return undefined;
+    return {
+      column: label,
+      text: visibleText(element),
+      links: linksIn(this.page, element),
+      markup: element.outer,
+    };
+  }
+
+  /** The linked record title: the row's title field's anchor, or its first anchor. */
+  get title(): string {
+    return this.field("Title")?.links[0]?.label ?? this.links[0]?.label ?? "";
+  }
+
+  /** The record's own detail destination. */
+  get href(): string {
+    return this.field("Title")?.links[0]?.href ?? this.links[0]?.href ?? "";
+  }
+
+  /** The date this row displays, read from the row's own `time` element. */
+  get date(): string {
+    return this.time?.label ?? "";
+  }
+
+  /** The stored day this row's `time` element carries, or "". */
+  get datetime(): string {
+    return attrOf(this.time?.element, "datetime");
+  }
+
+  /** The row's first `time` element, as its displayed words and stored day. */
+  get time(): { readonly element: PageElement; readonly label: string; readonly day: string } | undefined {
+    const element = this.page.descendants(this.element).find((child) => child.tag === "time");
+    return element === undefined
+      ? undefined
+      : { element, label: visibleText(element), day: attrOf(element, "datetime") };
+  }
+}
+
+/** One Due group: its heading, its range caption, its Add action, its rows or its empty sentence. */
+export class DueGroup {
+  readonly page: Page;
+  readonly element: PageElement;
+
+  constructor(page: Page, element: PageElement) {
+    this.page = page;
+    this.element = element;
+  }
+
+  /** The group's own key: the heading words it is marked with. */
+  get key(): string {
+    return attrOf(this.element, "data-group");
+  }
+
+  /** The heading a person reads over the group. */
+  get title(): string {
+    return visibleText(this.page.descendants(this.element).find((element) => element.tag === "h2"));
+  }
+
+  /** The range caption beside the heading. */
+  get range(): string {
+    return visibleText(marked(this.page, this.element, "data-range", this.key));
+  }
+
+  /** The group's own missing-task sentence, or "" when it shows rows. */
+  get guidance(): string {
+    return visibleText(marked(this.page, this.element, "data-group-empty", this.key));
+  }
+
+  /** True when the group states its own empty sentence rather than rows. */
+  get empty(): boolean {
+    return this.guidance !== "";
+  }
+
+  /** Every anchor inside this group alone, in document order. */
+  get links(): readonly CollectionLink[] {
+    return linksIn(this.page, this.element);
+  }
+
+  /** Every task row this group draws, in document order. */
+  get rows(): readonly CollectionRow[] {
+    return this.page
+      .within(this.element, "data-record-id")
+      .map((element) => new CollectionRow(this.page, element));
+  }
+
+  /** The one row carrying that stored id inside this group, if it exists. */
+  row(id: string): CollectionRow | undefined {
+    const found = this.rows.filter((entry) => entry.id === id);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The group's own Add task action, which both branches offer. */
+  get add(): CollectionLink | undefined {
+    const found = this.links.filter((link) => link.label === "Add task");
+    return found.length === 1 ? found[0] : undefined;
+  }
+}
+
+/** One native select the page offers, by the label associated with it. */
+export interface FilterSelect {
+  /** The label a person reads beside the control, such as `Owner`. */
+  readonly label: string;
+  /** The control's submitted name, such as `owner`. */
+  readonly name: string;
+  /** Every option, by value, with the words it shows. */
+  readonly options: readonly { readonly value: string; readonly label: string }[];
+  /** The value the select submits now: the chosen option, or the first one. */
+  readonly selected: string;
+}
+
+/** The Due page as a person reads it: the day, the filter, the groups and the rows. */
+export class DuePage {
+  readonly page: Page;
+
+  constructor(html: string) {
+    this.page = new Page(html);
+  }
+
+  /** The introduction element above the filter. */
+  private get introductionElement(): PageElement | undefined {
+    return this.page.withAttr("data-due-introduction")[0];
+  }
+
+  /** The introduction's own words, with the day it states. */
+  get introduction(): string {
+    return visibleText(this.introductionElement);
+  }
+
+  /** The local day the introduction states, from its own `time`. */
+  get day(): string {
+    const time = this.page.descendants(this.introductionElement).find((element) => element.tag === "time");
+    return attrOf(time, "datetime");
+  }
+
+  /** The filter form element, or undefined when the page offers none. */
+  private get form(): PageElement | undefined {
+    return this.page.withAttr("data-due-filter")[0];
+  }
+
+  /** The filter form's own action, or "" when the page offers none. */
+  get formAction(): string {
+    return attrOf(this.form, "action");
+  }
+
+  /** The filter form's own method, lowercased. */
+  get formMethod(): string {
+    return attrOf(this.form, "method").toLowerCase();
+  }
+
+  /** The native selects the filter offers, each by its own associated label. */
+  get filters(): readonly FilterSelect[] {
+    const form = this.form;
+    if (form === undefined) return [];
+    const labels = this.page.descendants(form).filter((element) => element.tag === "label");
+    return this.page
+      .descendants(form)
+      .filter((element) => element.tag === "select")
+      .map((select) => {
+        const wanted = attrOf(select, "id");
+        const named = wanted === "" ? undefined : labels.find((element) => attrOf(element, "for") === wanted);
+        const wrapping = labels.find((element) => this.page.descendants(element).includes(select));
+        const options = this.page
+          .descendants(select)
+          .filter((element) => element.tag === "option")
+          .map((option) => ({ value: attrOf(option, "value"), label: visibleText(option) }));
+        const chosen = this.page
+          .descendants(select)
+          .filter((element) => element.tag === "option")
+          .find((option) => option.attrs.some((entry) => entry.name === "selected"));
+        // A browser submits the first option when none is marked chosen.
+        const selected = chosen === undefined ? options[0]?.value ?? "" : attrOf(chosen, "value");
+        return { label: visibleText(named ?? wrapping), name: attrOf(select, "name"), options, selected };
+      });
+  }
+
+  /** The one select a person finds under that label, if the form offers it. */
+  filter(label: string): FilterSelect | undefined {
+    const found = this.filters.filter((entry) => entry.label === label);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** Every group the page draws, in document order. */
+  get groups(): readonly DueGroup[] {
+    return this.page.withAttr("data-group").map((element) => new DueGroup(this.page, element));
+  }
+
+  /** The one group a person finds under that heading, if it exists. */
+  group(title: string): DueGroup | undefined {
+    const found = this.groups.filter((entry) => entry.title === title);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The task ids one group draws, in page order; no group shows no ids. */
+  idsOf(title: string): readonly string[] {
+    return (this.group(title)?.rows ?? []).map((row) => row.id);
+  }
+
+  /** The one row carrying that stored id inside the main landmark, if unique. */
+  row(id: string): CollectionRow | undefined {
+    const main = this.page.elements.find((element) => element.tag === "main");
+    const found = this.page
+      .within(main, "data-record-id")
+      .filter((element) => attrOf(element, "data-record-id") === id);
+    return found.length === 1 ? new CollectionRow(this.page, found[0]) : undefined;
+  }
+
+  /** The group a stored task id is drawn in, or "" when the page shows it nowhere. */
+  groupOf(id: string): string {
+    return this.groups.find((group) => group.rows.some((row) => row.id === id))?.key ?? "";
+  }
+}
+
+/**
+ * One rendered collection list: the family's own action, its empty sentence or
+ * its one table, read inside the labelled, focusable scroll region.
+ */
+export class CollectionPage {
+  readonly page: Page;
+
+  /** The family this document is, such as `tasks`, `items`, `meetings` or `clients`. */
+  readonly collection: string;
+
+  constructor(html: string, collection: string) {
+    this.page = new Page(html);
+    this.collection = collection;
+  }
+
+  /** The collection's own scope: its scroll region, or its list of rows. */
+  get scope(): PageElement | undefined {
+    return this.page
+      .withAttr("data-collection")
+      .find((element) => attrOf(element, "data-collection") === this.collection);
+  }
+
+  /** The main landmark, which holds the action, the empty sentence and the rows. */
+  private get main(): PageElement | undefined {
+    return this.page.elements.find((element) => element.tag === "main");
+  }
+
+  /** The collection's own creation action, from its scope above the rows. */
+  get add(): CollectionLink | undefined {
+    const action = marked(this.page, this.main, "data-collection-action", this.collection);
+    const found = linksIn(this.page, action);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The collection's missing-record sentence, or "" when it shows rows. */
+  get guidance(): string {
+    return visibleText(marked(this.page, this.main, "data-collection-empty", this.collection));
+  }
+
+  /** True when the collection states its own empty sentence and draws no table. */
+  get empty(): boolean {
+    return this.guidance !== "";
+  }
+
+  /** The table element inside this collection's scope, if it draws one. */
+  get table(): PageElement | undefined {
+    return this.scope === undefined
+      ? undefined
+      : this.page.descendants(this.scope).find((element) => element.tag === "table");
+  }
+
+  /** Every row this collection draws, in document order. */
+  get rows(): readonly CollectionRow[] {
+    return this.page
+      .within(this.scope, "data-record-id")
+      .map((element) => new CollectionRow(this.page, element));
+  }
+
+  /** The stored ids this collection draws, in document order. */
+  get ids(): readonly string[] {
+    return this.rows.map((row) => row.id);
+  }
+
+  /** The one row carrying that stored id inside this collection, if it exists. */
+  row(id: string): CollectionRow | undefined {
+    const found = this.rows.filter((row) => row.id === id);
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** The table's own column heading elements, in the order the table draws them. */
+  private get headerCells(): readonly PageElement[] {
+    const table = this.table;
+    const head = table === undefined
+      ? undefined
+      : this.page.descendants(table).find((element) => element.tag === "thead");
+    return this.page
+      .descendants(head)
+      .filter((element) => element.tag === "th" && attrOf(element, "scope") === "col");
+  }
+
+  /** The table's own columns: their words, their sort destinations and current marks. */
+  get columns(): readonly ColumnHeader[] {
+    return this.headerCells.map((header) => ({
+      label: visibleText(header),
+      href: this.page.links(header)[0]?.href ?? "",
+      sort: attrOf(header, "aria-sort"),
+    }));
+  }
+
+  /**
+   * One row's cells, each associated with its own `th[scope=col]` by position.
+   * The words read are the cell's marked value, so the phone-only label above
+   * it (which a person sees only at 390 px) is never counted twice.
+   */
+  cellsOf(row: CollectionRow): readonly RowCell[] {
+    const columns = this.columns;
+    return this.page
+      .descendants(row.element)
+      .filter((cell) => cell.tag === "td")
+      .map((cell, index) => {
+        const value = this.page.within(cell, "data-field-value")[0] ?? cell;
+        return {
+          column: columns[index]?.label ?? "",
+          text: visibleText(value),
+          links: linksIn(this.page, cell),
+          markup: cell.outer,
+        };
+      });
+  }
+}
+
+/** Read one workspace collection page, `/tasks`, `/items` or `/meetings`. */
+export function readCollection(html: string, collection: string): CollectionPage {
+  return new CollectionPage(html, collection);
+}
+
+/** Read one Due page. */
+export function readDue(html: string): DuePage {
+  return new DuePage(html);
+}

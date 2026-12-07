@@ -1105,7 +1105,7 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
           if (name === "GET /clients") {
             // The list surface is measured from the list and rows it actually
             // serves, so the probe never asserts a grid the page does not emit.
-            const servedList = /<ul class="([^"]*)">([\s\S]*?)<\/ul>/.exec(html);
+            const servedList = /<ul class="([^"]*)"[^>]*>([\s\S]*?)<\/ul>/.exec(html);
             assert.ok(servedList !== null, `${name}: the page carries its served list`);
             const list = element("ul", { classes: servedList![1].split(/\s+/), parent: shell() });
             // The row is read from inside the served list, not from the first
@@ -1243,7 +1243,7 @@ describe("grouped-form-style: short labels stay on one line", () => {
       }
     }
     // The table sits in its own focusable scroller, which carries the extra width.
-    assert.match(pages.tasksList, /<div class="table-scroll" role="region" aria-label="[^"]+" tabindex="0">/);
+    assert.match(pages.tasksList, /<div[^>]*class="table-scroll"[^>]*role="region"[^>]*aria-label="[^"]+"[^>]*tabindex="0"/);
     assert.match(effectiveCss(pages.style, element("div", { classes: ["table-scroll"], parent: shell() }), { width: 390, theme: "light" }).get("overflow-x") ?? "", /auto/);
   });
 });

@@ -413,11 +413,13 @@ function clientsListPage(snapshot: Snapshot): Page {
   // client stays reachable through its own URL and the Archived page.
   const rows = visibleRecords(snapshot, snapshot.clients).map(
     (client) =>
-      `<li class="row">${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</li>`,
+      `<li class="row" data-row data-record-id="${escapeHtml(client.id)}">${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</li>`,
   );
   const body = [
-    secondaryAction("/clients/new", "Add client", true),
-    rowsOr(rows, NO_CLIENTS_SENTENCE),
+    `<div data-collection-action="clients">${secondaryAction("/clients/new", "Add client", true)}</div>`,
+    rows.length === 0
+      ? `<p data-collection-empty="clients">${escapeHtml(NO_CLIENTS_SENTENCE)}</p>`
+      : `<ul class="rows" data-collection="clients">${rows.join("\n")}</ul>`,
   ].join("\n");
   return renderPage("Clients", body);
 }

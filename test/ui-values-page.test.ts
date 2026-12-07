@@ -21,6 +21,8 @@ import { registerRoutes } from "../src/index.ts";
 import { escapeHtml } from "../src/html.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { openStore, type Store } from "../src/store.ts";
+import { readDue, type CollectionRow } from "./collection-page.ts";
+import { attrOf, Page } from "./page-reader.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -72,35 +74,35 @@ function textOf(fragment: string): string {
   return unescapeHtml(fragment.replace(/<[^>]*>/g, ""));
 }
 
-/** The one task row that links the given task path. */
-function rowOf(body: string, href: string): string {
-  const at = body.indexOf(`href="${href}"`);
-  assert.ok(at >= 0, `the page links ${href}`);
-  const start = body.lastIndexOf('<li class="due-row">', at);
-  const end = body.indexOf("</li>", at);
-  assert.ok(start >= 0 && end >= 0, `the ${href} row is complete`);
-  return body.slice(start, end);
+/** The one task row that carries the given task path, read from its Due group. */
+function rowOf(body: string, href: string): CollectionRow {
+  const id = href.replace(/^\/tasks\//, "");
+  const row = readDue(body).row(id);
+  assert.ok(row !== undefined, `the page draws the ${href} row`);
+  assert.equal(row.href, href, `the ${href} row links its own task`);
+  return row;
 }
 
 /**
- * One labelled field's value markup inside a row, up to the field's closing
- * `div`, so a badge's own closing `span` stays inside the value it belongs to.
+ * One labelled field's value markup inside a row, so a badge's own markup stays
+ * inside the value it belongs to: the row's own marked value element.
  */
-function fieldMarkupOf(row: string, label: string): string {
-  const at = row.indexOf(`<span class="field-label">${escapeHtml(label)}</span>`);
-  assert.ok(at >= 0, `the row has the ${label} field`);
-  const value = /<span class="field-value">([\s\S]*?)<\/div>/.exec(row.slice(at));
-  assert.ok(value !== null, `the ${label} field has a value`);
-  return value[1];
+function fieldMarkupOf(row: CollectionRow, label: string): string {
+  const field = row.field(label);
+  assert.ok(field !== undefined, `the row has the ${label} field`);
+  const page = new Page(row.outer);
+  const element = page
+    .withAttr("data-field-value")
+    .find((one) => attrOf(one, "data-field-value") === label);
+  assert.ok(element !== undefined, `the ${label} field has a value`);
+  return element.outer;
 }
 
 /** The visible labels a rendered filter select offers, in order. */
 function optionLabels(document: string, name: string): string[] {
-  const select = new RegExp(`<select[^>]*name="${name}"[^>]*>([\\s\\S]*?)</select>`).exec(document);
-  assert.ok(select !== null, `the page renders the ${name} select`);
-  return [...select[1].matchAll(/<option value="([^"]*)"[^>]*>([\s\S]*?)<\/option>/g)].map((match) =>
-    unescapeHtml(match[2]),
-  );
+  const select = readDue(document).filters.find((entry) => entry.name === name);
+  assert.ok(select !== undefined, `the page renders the ${name} select`);
+  return select.options.map((option) => option.label);
 }
 
 /** The one rule body of a selector in the shared stylesheet. */
@@ -188,7 +190,9 @@ describe("ui-values: Due renders the shared vocabulary", () => {
       const priority = fieldMarkupOf(row, "Priority");
       assert.equal(textOf(priority), "High", "the priority is plain text");
       assert.ok(!priority.includes("badge"), "the priority is not a badge");
-      assert.ok(row.includes(`<time datetime="${LEAP_DAY}">Tue 29 Feb 2028</time>`), "the row's day is readable");
+      assert.equal(row.datetime, LEAP_DAY, "the row's own day is readable and stored");
+      assert.equal(row.date, "Tue 29 Feb 2028", "the row shows the shared readable text");
+      assert.ok(row.outer.includes(`<time datetime="${LEAP_DAY}">Tue 29 Feb 2028</time>`), "the row's day is a semantic time");
       assert.equal(textOf(fieldMarkupOf(row, "Owner")), OWNER, "the owner reads literally");
       assert.ok(due.body.includes("on_hold &lt;A&gt;"), "the owner's angle brackets are escaped");
       assert.ok(!due.body.includes("on_hold <A>"), "the owner never reaches the document unescaped");
@@ -204,17 +208,12 @@ describe("ui-values: Due renders the shared vocabulary", () => {
       );
 
       // The introduction and both captions carry the same readable days.
-      assert.match(
-        due.body,
-        new RegExp(`<p>Tasks needing attention as of <time datetime="${TODAY}">Mon 28 Feb 2028</time>\\.</p>`),
-      );
-      assert.match(due.body, new RegExp(`<p class="range">Before <time datetime="${TODAY}">Mon 28 Feb 2028</time></p>`));
-      assert.match(
-        due.body,
-        new RegExp(
-          `<p class="range"><time datetime="${TODAY}">Mon 28 Feb 2028</time> to <time datetime="2028-03-06">Mon 6 Mar 2028</time></p>`,
-        ),
-      );
+      const page = readDue(due.body);
+      assert.equal(page.day, TODAY, "the introduction states the injected local day");
+      assert.equal(page.introduction, "Tasks needing attention as of Mon 28 Feb 2028.");
+      assert.equal(page.group("Overdue")?.range, "Before Mon 28 Feb 2028");
+      assert.equal(page.group("Due this week")?.range,
+        "Mon 28 Feb 2028 to Mon 6 Mar 2028", "the seven-day window's caption");
     } finally {
       await app.close();
     }
