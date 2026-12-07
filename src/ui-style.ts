@@ -56,6 +56,54 @@
  * `--navtext` in unvisited and visited states, and the phone masthead's are
  * `--text`; the current page and the hover pairs are the same on both.
  */
+/**
+ * The transcript surfaces' own rules: one row per meeting source, one readable
+ * quotation row per passage with its own facts, the pager and the conflict
+ * entries. They are kept in their own array so the reader can measure exactly
+ * how many bytes this restyle added to the shared sheet: the plan the reader
+ * emitted before the restyle measured its chrome against the shorter sheet, and
+ * the pages it named are preserved with that measurement.
+ */
+const TRANSCRIPT_STYLES = [
+  // The transcript rows stack their label over their value at a phone width, so
+  // a long filename, a quotation range or a conflict value keeps its own line
+  // instead of squeezing a two-column grid.
+  "@media (max-width:560px){.source-facts,[data-passage-facts],.conflict-row{grid-template-columns:minmax(0,1fr)}}",
+  ".source-list{margin:var(--space-0)}",
+  ".source-row{display:flex;flex-direction:column;align-items:stretch;gap:var(--space-1);min-width:0}",
+  ".source-facts{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-0) var(--space-4);margin:var(--space-0);font-size:var(--size-sm);min-width:0}",
+  ".source-facts>dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.08em;color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".source-facts>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".source-views{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);margin:var(--space-1) var(--space-0) var(--space-0);min-width:0}",
+  ".source-views>a{min-width:0;overflow-wrap:anywhere}",
+  "[data-passages-source]{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-0) var(--space-4);margin:var(--space-0);font-size:var(--size-sm);min-width:0}",
+  "[data-passages-source]>dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.08em;color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  "[data-passages-source]>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  "[data-passages-views]{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);margin:var(--space-2) var(--space-0) var(--space-0);min-width:0}",
+  ".passage-list{list-style:none;margin:var(--space-0);padding:var(--space-0)}",
+  "[data-passage-row]{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);min-width:0;display:flex;flex-direction:column;gap:var(--space-2);scroll-margin-top:var(--space-4)}",
+  "[data-passage-text]{margin:var(--space-0);max-width:var(--prose-measure);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;color:var(--text);font-size:var(--size-base);min-width:0}",
+  "[data-passage-facts]{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-0) var(--space-4);margin:var(--space-0);font-size:var(--size-xs);color:var(--muted);min-width:0}",
+  "[data-passage-facts]>dt{font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
+  "[data-passage-facts]>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  "[data-passage-row]>.passage-link{align-self:flex-start;font-size:var(--size-xs);min-width:0;overflow-wrap:anywhere}",
+  ".pager{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);margin:var(--space-4) var(--space-0) var(--space-0);min-width:0}",
+  ".pager>.page-number,.pager>.page-range{font-size:var(--size-sm);color:var(--muted);font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
+  ".pager>a{display:inline-flex;align-items:center;min-height:44px;min-width:44px;font-weight:var(--weight-semibold);font-size:var(--size-sm);padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);justify-content:center;overflow-wrap:anywhere}",
+  ".pager>a:link,.pager>a:visited{color:var(--text)}",
+  ".pager>a:hover,.pager>a:focus-visible{background:var(--surface-muted);color:var(--accent)}",
+  ".pager>a:focus-visible{outline:3px solid var(--focus);outline-offset:2px}",
+  ".conflict-list{margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-0);min-width:0}",
+  ".conflict-row{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-1) var(--space-4);border-top:1px solid var(--divider);padding:var(--space-2) var(--space-0);min-width:0}",
+  ".conflict-row>dt{font-weight:var(--weight-semibold);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".conflict-row>dd{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);margin:var(--space-0);min-width:0}",
+  ".conflict-submitted,.conflict-kept{min-width:0;overflow-wrap:anywhere}",
+  ".conflict-kept{font-weight:var(--weight-semibold)}",
+];
+
+/** The UTF-8 size of the rules this restyle added to the shared sheet. */
+export const TRANSCRIPT_STYLE_BYTES = Buffer.byteLength(TRANSCRIPT_STYLES.join(""), "utf8");
+
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
   ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-hover:#2c3850;--nav-current:#34476b;--on-nav:#ffffff;--focus-rail:#91a8ff;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
@@ -732,46 +780,8 @@ export const UI_STYLE = [
   ".record-grid>.grid-span-last{grid-column:1/-1}",
   ".record-grid>.section.plain>.panelhead>.head-icon{display:none}",
 
-  // The transcript surfaces: one labelled row per meeting source, one readable
-  // quotation row per passage with its own facts, and a compact pager. Every
-  // rule is scoped to its own class, so no other surface inherits them. A
-  // quotation keeps the source's own whitespace (pre-wrap) and a long
-  // unbroken string wraps inside the reader rather than widening the page.
-  ".source-list{margin:var(--space-0)}",
-  ".source-row{display:flex;flex-direction:column;align-items:stretch;gap:var(--space-1);min-width:0}",
-  ".source-facts{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-0) var(--space-4);margin:var(--space-0);font-size:var(--size-sm);min-width:0}",
-  ".source-facts>dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.08em;color:var(--muted);min-width:0;overflow-wrap:anywhere}",
-  ".source-facts>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
-  ".source-views{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);margin:var(--space-1) var(--space-0) var(--space-0);min-width:0}",
-  ".source-views>a{min-width:0;overflow-wrap:anywhere}",
-  "[data-passages-source]{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-0) var(--space-4);margin:var(--space-0);font-size:var(--size-sm);min-width:0}",
-  "[data-passages-source]>dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.08em;color:var(--muted);min-width:0;overflow-wrap:anywhere}",
-  "[data-passages-source]>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
-  "[data-passages-views]{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);margin:var(--space-2) var(--space-0) var(--space-0);min-width:0}",
-  ".passage-list{list-style:none;margin:var(--space-0);padding:var(--space-0)}",
-  "[data-passage-row]{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);min-width:0;display:flex;flex-direction:column;gap:var(--space-2);scroll-margin-top:var(--space-4)}",
-  "[data-passage-text]{margin:var(--space-0);max-width:var(--prose-measure);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;color:var(--text);font-size:var(--size-base);min-width:0}",
-  "[data-passage-facts]{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-0) var(--space-4);margin:var(--space-0);font-size:var(--size-xs);color:var(--muted);min-width:0}",
-  "[data-passage-facts]>dt{font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
-  "[data-passage-facts]>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
-  "[data-passage-row]>.passage-link{align-self:flex-start;font-size:var(--size-xs);min-width:0;overflow-wrap:anywhere}",
-  ".pager{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);margin:var(--space-4) var(--space-0) var(--space-0);min-width:0}",
-  ".pager>.page-number,.pager>.page-range{font-size:var(--size-sm);color:var(--muted);font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
-  ".pager>a{display:inline-flex;align-items:center;min-height:44px;min-width:44px;font-weight:var(--weight-semibold);font-size:var(--size-sm);padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);justify-content:center;overflow-wrap:anywhere}",
-  ".pager>a:link,.pager>a:visited{color:var(--text)}",
-  ".pager>a:hover,.pager>a:focus-visible{background:var(--surface-muted);color:var(--accent)}",
-  ".pager>a:focus-visible{outline:3px solid var(--focus);outline-offset:2px}",
-  ".conflict-list{margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-0);min-width:0}",
-  ".conflict-row{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-1) var(--space-4);border-top:1px solid var(--divider);padding:var(--space-2) var(--space-0);min-width:0}",
-  ".conflict-row>dt{font-weight:var(--weight-semibold);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
-  ".conflict-row>dd{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);margin:var(--space-0);min-width:0}",
-  ".conflict-submitted,.conflict-kept{min-width:0;overflow-wrap:anywhere}",
-  ".conflict-kept{font-weight:var(--weight-semibold)}",
+  ...TRANSCRIPT_STYLES,
 
   "@media (min-width:901px){.detail-grid.hierarchy-detail{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-6)}.detail-grid.hierarchy-detail>.grid-span-last{grid-column:1/-1}}",
   "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0;width:100%;max-width:100%;display:block}.tasks-table>thead,.tasks-table>tbody{display:block;min-width:0;max-width:100%}.tasks-table>thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}.tasks-table>thead>tr>th{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0) var(--space-0) var(--space-1);max-width:100%}.tasks-table>thead>tr>th.col-status,.tasks-table>thead>tr>th.col-owner{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);clip:rect(0 0 0 0);clip-path:inset(50%)}.tasks-table>tbody>tr{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1) var(--space-3);min-width:0;max-width:100%;border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0)}.tasks-table>tbody>tr>td{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0);min-width:0;max-width:100%;overflow-wrap:anywhere;grid-column:1}.tasks-table .phone-label{display:block;font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted)}.tasks-table td.cell-title{order:1}.tasks-table td.cell-status{order:2}.tasks-table td.cell-due{order:3}.tasks-table td.cell-owner{order:4}.tasks-table td.cell-client{order:5}.client-header{grid-template-columns:auto minmax(0,1fr);gap:var(--space-3)}.client-header>.action-secondary{grid-column:1/-1;justify-self:start}.client-jump a:last-child{margin-left:var(--space-0)}.client-jump .board-link{margin-left:var(--space-0)}.client-grid .client-meeting-row{grid-template-columns:auto minmax(0,1fr)}.record-header{grid-template-columns:auto minmax(0,1fr)}.record-header>.record-edit{grid-column:1/-1;justify-self:start}.record-header .record-facts{grid-template-columns:minmax(0,1fr)}.record-header .record-facts dd{border-top:var(--space-0) solid var(--divider);padding-top:var(--space-0)}.stat-overdue{grid-column:1/-1}}",
-  // The transcript rows stack their label over their value at a phone width, so
-  // a long filename, a quotation range or a conflict value keeps its own line
-  // instead of squeezing a two-column grid.
-  "@media (max-width:560px){.source-facts,[data-passage-facts],.conflict-row{grid-template-columns:minmax(0,1fr)}}",
 ].join("");

@@ -43,6 +43,7 @@
  */
 import { escapeHtml, link, renderPage, uiLink, type Page } from "./html.ts";
 import { layoutContextFor, type LayoutContext } from "./layout.ts";
+import { TRANSCRIPT_STYLE_BYTES } from "./ui-style.ts";
 import { MissingRecordError } from "./model.ts";
 import type { Snapshot, Store, Transcript, TranscriptSource } from "./store.ts";
 import { transcriptService, type TranscriptSourceRead, type TranscriptStore } from "./transcript-store.ts";
@@ -440,6 +441,14 @@ interface PassageRow {
   /** 1 for a whole passage or its first part; later parts are continuations. */
   readonly partIndex: number;
   readonly anchor: string;
+  /**
+   * The fragment ids of the continuation boundaries this row replaced: every
+   * offset an earlier plan emitted as its own continuation anchor that now
+   * falls inside this row. They are rendered as empty alias anchors, so a
+   * bookmark saved against an older page still reaches the quotation text it
+   * named.
+   */
+  readonly aliases: readonly string[];
   /** The row's exact UTF-8 size with the link used to measure it. */
   readonly bytes: number;
 }
@@ -494,6 +503,7 @@ function passageRowHtml(
   partIndex: number,
   anchor: string,
   linkHref: string,
+  aliases: readonly string[] = [],
 ): string {
   const location = passageLocationText(passage, format);
   // Every fact of the row is one labelled entry in the same order it has
@@ -522,6 +532,7 @@ function passageRowHtml(
     `<li data-passage-row id="${escapeHtml(anchor)}">` +
     `<p data-passage-text>${escapeHtml(text)}</p>` +
     `<dl data-passage-facts>${facts}</dl>` +
+    aliases.map((alias) => `<span class="passage-alias" data-passage-alias id="${escapeHtml(alias)}"></span>`).join("") +
     link(`${linkHref}#${encodeURIComponent(anchor)}`, "link to this passage", "passage-link ui-link") +
     `</li>`
   );
@@ -546,20 +557,74 @@ function legacyPassageRowHtml(
 ): string {
   const location = passageLocationText(passage, format);
   const meta = [
-    `<span data-passage-id>passage ${escapeHtml(passage.id)}</span>`,
-    `<span data-passage-offsets>offsets ${passage.range.start}–${passage.range.end} (UTF-16, start inclusive, end exclusive)</span>`,
-    `<span data-passage-citation>citation range ${passage.range.start}–${passage.range.end}</span>`,
-    `<span data-passage-displayed-range>displayed range ${start}–${end} (UTF-16, start inclusive, end exclusive)</span>`,
-    `<span data-passage-position>line ${passage.location.line}, column ${passage.location.column}</span>`,
-    ...(location === "" ? [] : [`<span data-passage-location>${escapeHtml(location)}</span>`]),
-    ...(partIndex === 1 ? [] : [`<span data-passage-continuation>continuation ${partIndex}</span>`]),
+    `<span class="passage-id" data-passage-id>passage ${escapeHtml(passage.id)}</span>`,
+    `<span class="offsets" data-passage-offsets>offsets ${passage.range.start}–${passage.range.end} (UTF-16, start inclusive, end exclusive)</span>`,
+    `<span class="citation" data-passage-citation>citation range ${passage.range.start}–${passage.range.end}</span>`,
+    `<span class="displayed-range" data-passage-displayed-range>displayed range ${start}–${end} (UTF-16, start inclusive, end exclusive)</span>`,
+    `<span class="position" data-passage-position>line ${passage.location.line}, column ${passage.location.column}</span>`,
+    ...(location === "" ? [] : [`<span class="location" data-passage-location>${escapeHtml(location)}</span>`]),
+    ...(partIndex === 1 ? [] : [`<span class="continuation" data-passage-continuation>continuation ${partIndex}</span>`]),
     link(`${linkHref}#${encodeURIComponent(anchor)}`, "link to this passage", "passage-link ui-link"),
   ].join(" ");
+  // This markup is byte-for-byte the row the reader emitted before the restyle,
+  // class attributes included: it is the accounting every earlier continuation
+  // boundary was measured with, so omitting one attribute would move a
+  // published fragment to a different offset.
   return (
     `<li class="passage" data-passage-row id="${escapeHtml(anchor)}">` +
-    `<p data-passage-text>${escapeHtml(text)}</p>` +
-    `<p data-passage-meta>${meta}</p></li>`
+    `<p class="passage-text" data-passage-text>${escapeHtml(text)}</p>` +
+    `<p class="passage-meta">${meta}</p></li>`
   );
+}
+
+/**
+ * One legacy boundary of a stored passage: the source offset an earlier plan
+ * emitted as its own continuation start. `planPassagePages` measures those
+ * boundaries with the pre-restyle byte model once per source, and each served
+ * row carries every legacy boundary that falls inside it as an alias fragment,
+ * so a bookmark saved against an older page still reaches the quotation text it
+ * named.
+ */
+interface LegacyBoundary {
+  readonly start: number;
+  readonly anchor: string;
+}
+
+/**
+ * The continuation boundaries this reader emitted before it was restyled. They
+ * are measured with one frozen byte model — the pre-restyle row
+ * (`legacyPassageRowHtml`), header (`legacyPassagesHeader`) and pager against
+ * the shared sheet as it stood before the transcript rules were added, which is
+ * exactly the sheet the restyle's own rules can be subtracted from
+ * (`TRANSCRIPT_STYLE_BYTES`). No page is served from this model: it only names
+ * the offsets and fragments an earlier reader published, so those destinations
+ * keep resolving whatever the restyled reader holds on its pages.
+ */
+function legacyBoundaries(source: PassageSourceMetadata, meetingId: string, title: string, layout?: LayoutContext): readonly LegacyBoundary[] {
+  const onePageLink = sourcePageHref(source.meetingId, source.transcriptId, source.sourceId, 1);
+  const onePageBody = [legacyPassagesHeader(source, meetingId), `<ol class="passage-list" data-passage-list></ol>`].join("\n");
+  const onePageBudget =
+    PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, onePageBody, layout) + TRANSCRIPT_STYLE_BYTES;
+  const boundaries: LegacyBoundary[] = [];
+  if (onePageBudget > 0) {
+    const rows = buildPassageRows(source, onePageLink, onePageBudget, [], legacyPassageRowHtml);
+    const used = rows.reduce((total, row) => total + row.bytes, 0);
+    if (rows.length <= PASSAGES_PAGE_MAX_ROWS && used <= onePageBudget) return [];
+  }
+  const placeholderLink = sourcePageHref(meetingId, source.transcriptId, source.sourceId, Number(PAGE_NUMBER_PLACEHOLDER));
+  const pagedBaseBody = [
+    legacyPassagesHeader(source, meetingId),
+    `<ol class="passage-list" data-passage-list start="${PAGE_NUMBER_PLACEHOLDER}"></ol>`,
+    placeholderPager(source, meetingId),
+  ].join("\n");
+  const rowBudget =
+    PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, pagedBaseBody, layout) + TRANSCRIPT_STYLE_BYTES;
+  if (rowBudget <= 0) return [];
+  const rows = buildPassageRows(source, placeholderLink, rowBudget, [], legacyPassageRowHtml);
+  for (const row of rows) {
+    if (row.partIndex > 1) boundaries.push({ start: row.start, anchor: row.anchor });
+  }
+  return boundaries;
 }
 
 /**
@@ -567,15 +632,42 @@ function legacyPassageRowHtml(
  * UTF-8 bytes, at Unicode code point boundaries. A short passage is one row; a
  * long one is cut into continuations, each keeping the same stored passage id,
  * citation range and original location while carrying its own displayed range
- * and anchor. The fixed markup and the escaped code-point costs are measured
- * without rendering the quotation text; only a selected page later renders its
- * text. `linkHref` is the link the rows will carry on the page being measured,
- * so the actual base-URL bookmark size decides a one-page fit.
+ * and anchor.
+ *
+ * The accounting is the markup the page actually serves (`rowMarkup`): the same
+ * function renders the measured row and the served row, so the plan and the
+ * document cannot drift apart, and a page can never be planned larger than the
+ * response it produces. The fixed markup and the escaped code-point costs are
+ * measured without rendering the quotation text; only a selected page later
+ * renders its text. `linkHref` is the link the rows will carry on the page
+ * being measured, so the actual base-URL bookmark size decides a one-page fit.
+ *
+ * Every earlier continuation boundary of the same passage that falls inside a
+ * row is carried on that row as an alias fragment (`boundaries`), marked where
+ * the row is rendered.
  */
+/**
+ * The earlier continuation anchors a row covers: every legacy boundary offset
+ * strictly inside the row's displayed range, so a bookmark saved against an
+ * older page lands in the row that now holds that text. A boundary at the row's
+ * own start is already the row's own fragment.
+ */
+function legacyAliases(
+  boundaries: readonly LegacyBoundary[],
+  start: number,
+  end: number,
+): readonly string[] {
+  return boundaries
+    .filter((boundary) => boundary.start > start && boundary.start <= end)
+    .map((boundary) => boundary.anchor);
+}
+
 function buildPassageRows(
   source: PassageSourceMetadata,
   linkHref: string,
   rowBudget: number,
+  boundaries: readonly LegacyBoundary[] = [],
+  rowMarkup: typeof passageRowHtml = passageRowHtml,
 ): readonly PassageRow[] {
   const rows: PassageRow[] = [];
   for (const passage of source.passages) {
@@ -588,9 +680,7 @@ function buildPassageRows(
       const anchor = partIndex === 1 ? baseAnchor : `${baseAnchor}--${start.toString(16)}`;
       // Measure the fixed part of this row against the passage's largest end
       // offset, so the actual (never longer) displayed range cannot grow it.
-      // The accounting is the pre-restyle row markup, so a stored source keeps
-      // exactly the page and continuation boundaries it had before the restyle.
-      const fixed = legacyPassageRowHtml(
+      const fixed = rowMarkup(
         passage,
         source.format,
         "",
@@ -611,12 +701,16 @@ function buildPassageRows(
         escapedBytes += cost;
         relativeEnd += width;
       }
-      // The exact row size is the fixed markup with its actual displayed range
-      // plus the escaped text cost, so no quotation text is rendered here.
+      // Every earlier continuation boundary this row covers stays a reachable
+      // fragment, marked on the row that holds its text.
       let end = sourceStart + relativeEnd;
+      let aliases = legacyAliases(boundaries, start, end);
+      // The exact row size is the fixed markup with its actual displayed range,
+      // its alias fragments and the escaped text cost, so no quotation text is
+      // rendered here and nothing rendered can grow the row past its allowance.
       let bytes =
         Buffer.byteLength(
-          legacyPassageRowHtml(passage, source.format, "", start, end, partIndex, anchor, linkHref),
+          rowMarkup(passage, source.format, "", start, end, partIndex, anchor, linkHref, aliases),
           "utf8",
         ) + escapedBytes;
       // The fixed measurement above should already bound the row. If a stored
@@ -632,9 +726,10 @@ function buildPassageRows(
         escapedBytes -= escapedByteLength(passage.text.codePointAt(lastStart) ?? 0);
         relativeEnd = lastStart;
         end = sourceStart + relativeEnd;
+        aliases = legacyAliases(boundaries, start, end);
         bytes =
           Buffer.byteLength(
-            legacyPassageRowHtml(passage, source.format, "", start, end, partIndex, anchor, linkHref),
+            rowMarkup(passage, source.format, "", start, end, partIndex, anchor, linkHref, aliases),
             "utf8",
           ) + escapedBytes;
       }
@@ -644,6 +739,7 @@ function buildPassageRows(
         end,
         partIndex,
         anchor,
+        aliases,
         bytes,
       });
       relativeStart = relativeEnd;
@@ -782,6 +878,7 @@ function passagesBody(
         row.partIndex,
         row.anchor,
         linkHref,
+        row.aliases,
       );
     })
     .join("");
@@ -836,19 +933,19 @@ function planPassagePages(
   title: string,
   layout?: LayoutContext,
 ): PassagesPlan {
+  // The earlier reader's continuation boundaries, so every fragment it
+  // published is still a destination on the page that now holds its text.
+  const boundaries = legacyBoundaries(source, meetingId, title, layout);
   // First test the whole source against a one-page document with no pager, using
   // the actual page-one base URL for every bookmark. An exactly fitting source
-  // therefore keeps its single, unlinked page. Every measurement here uses the
-  // pre-restyle header and row markup (`legacyPassagesHeader`,
-  // `legacyPassageRowHtml`), so the page and continuation boundaries already
-  // emitted for a stored source are emitted again; the served restyled
-  // document is a little smaller than the document measured, so it is inside
-  // the cap too.
+  // therefore keeps its single, unlinked page. Every measurement here is the
+  // markup the page actually serves — the same header, row and shell — so the
+  // plan and the served response cannot disagree.
   const onePageLink = sourcePageHref(source.meetingId, source.transcriptId, source.sourceId, 1);
-  const onePageBody = [legacyPassagesHeader(source, meetingId), `<ol class="passage-list" data-passage-list></ol>`].join("\n");
+  const onePageBody = [passagesHeader(source, meetingId), `<ol class="passage-list" data-passage-list></ol>`].join("\n");
   const onePageBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, onePageBody, layout);
   if (onePageBudget > 0) {
-    const rows = buildPassageRows(source, onePageLink, onePageBudget);
+    const rows = buildPassageRows(source, onePageLink, onePageBudget, boundaries);
     const used = rows.reduce((total, row) => total + row.bytes, 0);
     if (rows.length <= PASSAGES_PAGE_MAX_ROWS && used <= onePageBudget) {
       return { pages: [rows], totalRows: rows.length, singlePage: true };
@@ -866,7 +963,7 @@ function planPassagePages(
     Number(PAGE_NUMBER_PLACEHOLDER),
   );
   const pagedBaseBody = [
-    legacyPassagesHeader(source, meetingId),
+    passagesHeader(source, meetingId),
     `<ol class="passage-list" data-passage-list start="${PAGE_NUMBER_PLACEHOLDER}"></ol>`,
     placeholderPager(source, meetingId),
   ].join("\n");
@@ -874,7 +971,7 @@ function planPassagePages(
   if (rowBudget <= 0) {
     throw new Error("The passages page cannot fit its shared layout within the page limit");
   }
-  const rows = buildPassageRows(source, placeholderLink, rowBudget);
+  const rows = buildPassageRows(source, placeholderLink, rowBudget, boundaries);
   return { pages: paginateRows(rows, rowBudget), totalRows: rows.length, singlePage: false };
 }
 
