@@ -1039,10 +1039,31 @@ describe("ui-style: reflow at the specified widths", () => {
       // the whole value is reachable: it wraps inside the column rather than
       // being clipped, truncated or scrolled away.
       assert.ok(LONG_CLIENT_NAME.length * GLYPH_PX > width, `the 200-character name is wider than ${width} px`);
-      // The one exception is the visually hidden utility, which clips the
-    // duplicate global crumb deliberately; no page content is clipped.
-    const withoutHidden = resolved.replace(/\.[^{}]*visually-hidden\{[^}]*\}/, "").replace(/[^{}]+\{[^}]*clip-path:inset\(50%\)[^}]*\}/g, "");
-    assert.ok(!/text-overflow:ellipsis|white-space:nowrap|overflow:hidden/.test(withoutHidden), "no clipping");
+      // The visually hidden utility is the one deliberate clip: it carries the
+      // duplicate global crumb out of sight while keeping it in the tree.
+      assert.match(resolved, /\.visually-hidden\{[^}]*overflow:hidden[^}]*clip-path:inset\(50%\)\}/, `the hidden utility clips at ${width}`);
+      const withoutHidden = resolved.replace(/[^{}]*\.visually-hidden\{[^}]*\}/, "");
+      // The client breadcrumb narrows to the section the page belongs to, and
+      // it does so by the same clip: the one further exception is the rule
+      // whose selector carries the client banner marker, and only while the
+      // crumb holds no focus. That whole rule is dropped so the assertion that
+      // follows still reads every other rule, focus handling included.
+      const withoutClientCrumb = withoutHidden.replace(
+        /(?:[^{}][^{}]*)?\.layout:has\(\[data-client-header\]\)[^{}]*:not\(:focus-within\)\{[^}]*\}/,
+        "",
+      );
+      assert.notEqual(withoutClientCrumb, withoutHidden, `the client breadcrumb clip is dropped at ${width}`);
+      assert.ok(!/text-overflow:ellipsis|white-space:nowrap|overflow:hidden/.test(withoutClientCrumb), "no clipping");
+      // Every remaining hidden-overflow rule in the sheet is one of the two
+      // deliberate clips: the visually hidden utility and the client
+      // breadcrumb above. Nothing else hides page content.
+      const hiddenRules = [...resolved.matchAll(/([^{}]*)\{[^}]*overflow:hidden[^}]*\}/g)].map((match) => match[1]);
+      for (const selector of hiddenRules) {
+        assert.ok(
+          selector.includes(".visually-hidden") || selector.includes("data-client-header"),
+          `the only clips are the intentional ones at ${width}, found ${selector}`,
+        );
+      }
     }
   });
 
