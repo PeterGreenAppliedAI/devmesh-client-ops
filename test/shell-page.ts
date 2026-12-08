@@ -240,7 +240,7 @@ export class ShellPage {
  * bar's own row, so a reader can scope it to either presentation: the phone
  * Menu's contents or the desktop masthead outside the Menu.
  */
-breadcrumb(where: "masthead" | "menu" = "masthead"): BreadcrumbEntry[] {
+  breadcrumb(where: "masthead" | "menu" = "masthead"): BreadcrumbEntry[] {
     const navs = this.locationLandmarks(where);
     assert.equal(navs.length, 1, "the top bar carries one Location landmark");
     return this.page
