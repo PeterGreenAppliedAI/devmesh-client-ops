@@ -220,11 +220,10 @@ function parseRules(style: string): Rule[] {
     const end = style.indexOf("}", brace);
     if (brace < 0 || end < 0) break;
     rules.push({
-      selectors: style
-        .slice(index, brace)
-        .split(",")
-        .map((part) => part.trim())
-        .filter((part) => part.length > 0),
+      // The alternatives of one selector list, split on its top-level commas
+      // only: a comma inside a functional pseudo-class, as `:is(.a,.b)`
+      // carries, stays inside that one alternative.
+      selectors: splitSelectorList(style.slice(index, brace)),
       body: style.slice(brace + 1, end),
       media: stack[stack.length - 1],
       order: (order += 1),
@@ -232,6 +231,25 @@ function parseRules(style: string): Rule[] {
     index = end + 1;
   }
   return rules;
+}
+
+/** The alternatives of one selector list, split on its top-level commas. */
+function splitSelectorList(text: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  for (const char of text) {
+    if (char === "(") depth += 1;
+    if (char === ")") depth -= 1;
+    if (char === "," && depth === 0) {
+      parts.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current.trim());
+  return parts.filter((part) => part.length > 0);
 }
 
 /** The body of the one rule with exactly these selectors, in source order. */

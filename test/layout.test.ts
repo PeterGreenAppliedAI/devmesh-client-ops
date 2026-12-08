@@ -1030,7 +1030,8 @@ describe("layout: presentation", () => {
       assert.match(rule(style, ".sidebar"), /display:none/);
       assert.ok(laptop.includes("background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the rail is navy-backed with a divider");
       assert.ok(laptop.includes(".content{padding:var(--space-0) var(--space-8)"), "content keeps 32 px inline padding");
-      assert.ok(laptop.includes(".masthead .phone-menu{display:contents}"), "the phone Menu opens into the desktop top bar as flow");
+      assert.ok(laptop.includes(".masthead .phone-menu{display:none}"), "the phone Menu steps aside whole on laptops");
+      assert.ok(laptop.includes(".masthead .desktop-location{display:block"), "the desktop Location draws the top bar's own row");
       // A narrow phone still reflows without clipping actions.
       assert.ok(style.includes("@media (max-width:560px)"));
       // Long unbroken stored names wrap instead of overflowing the sidebar or

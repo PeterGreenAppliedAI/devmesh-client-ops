@@ -272,11 +272,12 @@ export class ShellPage {
       const menu = this.scope("phone-menu");
       return navs.filter((nav) => nav.ancestors.includes(menu));
     }
-    // The desktop reading is the top bar's own Location, which is the one
-    // landmark inside the masthead: at 901 px the phone Menu opens into the top
-    // bar as ordinary flow, so that landmark is the desktop row as well.
+    // The desktop reading is the top bar's own Location: the landmark inside
+    // the masthead but outside the phone Menu, which is a desktop-only
+    // sibling of that Menu and the row the 901 px bar reads.
     const masthead = this.masthead();
-    return navs.filter((nav) => nav.ancestors.includes(masthead));
+    const menu = this.scope("phone-menu");
+    return navs.filter((nav) => nav.ancestors.includes(masthead) && !nav.ancestors.includes(menu));
   }
 
   /**

@@ -740,11 +740,12 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
     // the phone Menu is hidden there and the sidebar is shown.
     assert.match(UI_STYLE, /\.layout\{display:grid/);
     assert.match(UI_STYLE, /@media \(min-width:901px\)/);
-    // The laptop width opens the phone Menu into the top bar as ordinary flow,
-    // so the Location fragment it holds is the desktop row itself; only the
-    // icon-only summary steps aside there.
-    assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:contents\}/);
+    // The laptop width hides the phone Menu whole and shows the desktop-only
+    // Location sibling beside it, so the top bar reads its landmark outside the
+    // Menu. Only the icon-only summary also steps aside explicitly.
+    assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
     assert.match(UI_STYLE, /\.masthead \.phone-menu>summary\{display:none\}/);
+    assert.match(UI_STYLE, /\.masthead \.desktop-location\{display:block/);
     assert.match(UI_STYLE, /\.sidebar\{grid-area:sidebar;background:var\(--nav\)/);
     // The protected primary-navigation rules still carry their touch target and
     // their accent-and-bold current treatment, and `.primary-nav a` is last in
