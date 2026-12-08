@@ -618,6 +618,13 @@ describe("client page: the approved mockup, component for component", () => {
         /ul\.counts>li\[data-value=(open|planned|in_progress|active)\]>\.badge\{color:var\(--/,
         `the ${scope} count labels read their own status colour`,
       );
+      // The Open label's figure resolves to the theme's --text ink in this
+      // scope, whether the rule is scoped to the tally or shared by both.
+      assert.match(
+        UI_STYLE,
+        new RegExp(`ul\\.counts(\\[data-count-scope=${scope}\\])?>li\\[data-value=open\\]>.badge\\{color:var\\(--text\\)`),
+        `the ${scope} Open count label resolves to the theme's --text`,
+      );
     }
   });
 });
@@ -635,16 +642,18 @@ interface TaskRoute {
 /**
  * One element's inline space, read from the served sheet the way a browser
  * resolves it: its own inline padding plus the inline padding of every
- * ancestor between it and the page's main column. A row that has to fit its
+ * ancestor up to and including the page's main column. A row that has to fit its
  * metadata line at a phone width gets less room from every inset above it, so
  * the check measures the cumulative space rather than one rule.
  */
 function inlineInsets(style: string, element: PageElement, width: number, theme: "light" | "dark"): number {
   let total = 0;
   for (const one of [element, ...element.ancestors]) {
-    if (one.tag === "main") break;
     const css = effectiveCss(style, frameOf(one), { width, theme });
     total += pxOf(css.get("padding-left") ?? "0") + pxOf(css.get("padding-right") ?? "0");
+    // The main column's own inline padding is space the facts line loses too,
+    // so it is counted before the walk stops at the page column.
+    if (one.tag === "main") break;
   }
   return total;
 }
