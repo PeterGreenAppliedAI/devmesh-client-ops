@@ -165,20 +165,19 @@ describe("client page: the approved mockup, component for component", () => {
         ],
       );
 
-      // The top bar's breadcrumb ends visibly at Clients: the banner below it
-      // already names this client, so no second drawn copy of the name sits in
-      // the Location row. The client's own Location link stays in the document,
-      // where the shell's navigation readers still find the ancestry.
+      // The top bar's breadcrumb is the whole known chain: Workspace, then the
+      // client's own section Clients as the current place, then the client this
+      // page names as a real link back to itself. The banner below it repeats the
+      // name as presentation; the shell's ancestry stays complete and visible.
       assert.deepEqual(
         read.location.map((entry) => [entry.label, entry.href]),
         [
           ["Workspace", ""],
           ["Clients", ""],
+          [client.name, `/clients/${client.id}`],
         ],
-        "the drawn breadcrumb is Workspace then Clients",
+        "the breadcrumb is Workspace, Clients, then this client",
       );
-      // The client's own Location link still sits in the one Location landmark,
-      // so a screen reader and the shell's ancestry reader keep the chain.
       const locationNav = read.page.elements.find(
         (element) => element.tag === "nav" && element.attrs.some((one) => one.name === "aria-label" && one.value === "Location"),
       );
@@ -186,7 +185,7 @@ describe("client page: the approved mockup, component for component", () => {
       assert.equal(
         read.page.withHref(`/clients/${client.id}`).filter((anchor) => anchor.ancestors.includes(locationNav)).length,
         1,
-        "the Location landmark still links this client",
+        "the Location landmark links this client once",
       );
 
       // The card order of the page: Profile beside Engagements, Current tasks

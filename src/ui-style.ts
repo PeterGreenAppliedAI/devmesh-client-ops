@@ -203,16 +203,14 @@ export const UI_STYLE = [
   // list item with no generated content behind it.
   ".breadcrumb li.crumb-sep{display:flex;align-items:center;color:var(--muted)}",
   ".breadcrumb li.crumb-sep .ico{width:14px;height:14px}",
-  // A quiet location entry keeps its link and name in the document but is not
-  // drawn: the client profile's top bar ends at Clients, because the banner
-  // below it already names the client. It is clipped the way the shared
-  // visually-hidden utility clips, so no page content is hidden from the
-  // document, only from the drawn row.
-  ".breadcrumb ol>[data-crumb-quiet]:not(:focus-within){position:absolute;width:1px;height:1px;margin:0;padding:0;clip:rect(0 0 0 0);clip-path:inset(50%)}",
-  // The clip is lifted while the entry holds focus, so tabbing to the quiet
-  // link draws its name and the focus outline instead of leaving them clipped.
-  ".breadcrumb ol>[data-crumb-quiet]:focus-within{position:static;width:auto;height:auto;margin:0;padding:0;clip:auto;clip-path:none}",
-  ".breadcrumb>ol>[data-crumb-quiet].crumb-sep{display:none}",
+  // The client profile draws its own banner, and that banner already names the
+  // client, so its Location row stops at the section the page belongs to. The
+  // trimming is presentation only and keyed off the banner's own marker: every
+  // other record page keeps drawing its whole chain, and this client's own
+  // Location link stays in the document where a navigation reader still finds
+  // it.
+  ".layout:has([data-client-header]) .breadcrumb ol>li:has(>a){display:none}",
+  ".layout:has([data-client-header]) .breadcrumb ol>li.crumb-sep:has(+li>a){display:none}",
   ".breadcrumb [aria-current=page]{color:var(--text);font-weight:var(--weight-semibold);overflow-wrap:anywhere;min-width:0}",
   "main{padding:var(--space-4) 0;max-width:none;min-width:0;overflow-wrap:anywhere}",
   "main.bare{max-width:none;padding:var(--space-6) var(--space-4)}",

@@ -608,10 +608,10 @@ export class ClientPage {
   }
 
   /**
-   * The shell's Location landmark as a person sees it: the drawn entries in
-   * order, each entry's readable label and its href when it is a real link. An
-   * entry the page keeps in the document but does not draw (the client profile
-   * states its own client in the banner instead) is left out here.
+   * The shell's Location landmark as a person reads it: the named entries in
+   * order, each entry's readable label and its href when it is a real link. The
+   * decorative chevrons between two entries print no name, so they are left out
+   * here the same way the shell's own breadcrumb reader leaves them out.
    */
   get location(): readonly ClientLink[] {
     const nav = this.page.elements.find(
@@ -620,12 +620,7 @@ export class ClientPage {
     if (nav === undefined) return [];
     return this.page
       .descendants(nav)
-      .filter(
-        (element) =>
-          element.tag === "li" &&
-          !element.attrs.some((one) => one.name === "data-crumb-quiet") &&
-          attrOf(element, "aria-hidden") === "",
-      )
+      .filter((element) => element.tag === "li" && attrOf(element, "aria-hidden") === "")
       .map((entry) => {
         const anchor = this.page.descendants(entry).find((child) => child.tag === "a");
         return {

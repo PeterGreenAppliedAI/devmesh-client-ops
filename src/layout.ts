@@ -95,14 +95,6 @@ export interface LayoutContext {
   readonly ancestry: readonly LayoutAncestryLink[];
   readonly section?: LayoutSection;
   /**
-   * When true the known ancestry stays in the Location landmark, as a real
-   * link a screen reader and any navigation reader still find, but is not
-   * drawn in the visible breadcrumb. The client profile page sets it because
-   * its own banner already names the client and its top bar ends at Clients,
-   * while every other record page still draws its whole chain.
-   */
-  readonly quietAncestry?: boolean;
-  /**
    * An optional presentation hook for the one page heading. The shell builds
    * the complete, already escaped `h1` from the title and hands it to this
    * trusted renderer, which places it once inside whatever introduction it
@@ -621,43 +613,27 @@ function newMenu(): string {
  * links are the one path back up the hierarchy.
  */
 function locationHeader(context: LayoutContext, title: string): string {
-  // Every entry states whether it is drawn in the visible breadcrumb: a quiet
-  // ancestor keeps its own link and name in the document but is clipped out of
-  // the drawn row, so the top bar ends at the section the page belongs to.
-  const items: { readonly html: string; readonly quiet: boolean }[] = [
-    { html: `<li>${icon("grid")}<span>Workspace</span></li>`, quiet: false },
-  ];
+  const items: string[] = [`<li>${icon("grid")}<span>Workspace</span></li>`];
   const sectionName =
     context.section === undefined
       ? undefined
       : PRIMARY_LINKS.find((link) => link.href === context.section)?.name;
   if (sectionName !== undefined) {
-    items.push({
-      html: `<li><span aria-current="page">${escapeHtml(sectionName)}</span></li>`,
-      quiet: false,
-    });
+    items.push(`<li><span aria-current="page">${escapeHtml(sectionName)}</span></li>`);
   } else if (context.ancestry.length === 0) {
-    items.push({ html: `<li><span class="crumb-title">${escapeHtml(title)}</span></li>`, quiet: false });
+    items.push(`<li><span class="crumb-title">${escapeHtml(title)}</span></li>`);
   }
   const seen = new Set<string>();
   for (const ancestor of context.ancestry) {
     if (seen.has(ancestor.href)) continue;
     seen.add(ancestor.href);
-    const quiet = context.quietAncestry === true;
-    items.push({
-      html: `<li${quiet ? ' data-crumb-quiet=""' : ""}>${uiLink(ancestor.href, ancestor.name)}</li>`,
-      quiet,
-    });
+    items.push(`<li>${uiLink(ancestor.href, ancestor.name)}</li>`);
   }
   // The chevron between consecutive entries is drawn by the renderer as a
-  // fixed decorative glyph, never by the stylesheet's generated content. A
-  // chevron that leads into a quiet entry is quiet too, so no stray separator
-  // is left visible at the end of the drawn row.
+  // fixed decorative glyph, never by the stylesheet's generated content.
   const withChevrons = items
     .map((item, index) =>
-      index === 0
-        ? item.html
-        : `<li class="crumb-sep"${item.quiet ? ' data-crumb-quiet=""' : ""} aria-hidden="true">${icon("right")}</li>${item.html}`,
+      index === 0 ? item : `<li class="crumb-sep" aria-hidden="true">${icon("right")}</li>${item}`,
     )
     .join("");
   return `<header class="location"><nav class="breadcrumb" aria-label="Location"><ol>${withChevrons}</ol></nav></header>`;
