@@ -648,7 +648,10 @@ interface TaskRoute {
  */
 function inlineInsets(style: string, element: PageElement, width: number, theme: "light" | "dark"): number {
   let total = 0;
-  for (const one of [element, ...element.ancestors]) {
+  // `ancestors` reads outermost first, so the walk reverses it and climbs from
+  // the element outward: every inset between the element and the main column is
+  // counted, and the walk stops once the main column's own padding is in.
+  for (const one of [element, ...[...element.ancestors].reverse()]) {
     const css = effectiveCss(style, frameOf(one), { width, theme });
     total += pxOf(css.get("padding-left") ?? "0") + pxOf(css.get("padding-right") ?? "0");
     // The main column's own inline padding is space the facts line loses too,
