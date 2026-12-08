@@ -777,7 +777,7 @@ export function workList(
         let urgency = "";
         if (known && dueDate !== undefined && dueDate !== "") {
           facts.push(
-            `<span class="date">${icon("calendar")}<time datetime="${escapeHtml(dueDate)}">${escapeHtml(readableDate(dueDate))}</time></span>`,
+            `<span class="date" data-row-date>${icon("calendar")}<time datetime="${escapeHtml(dueDate)}">${escapeHtml(readableDate(dueDate))}</time></span>`,
           );
           const reference = options.today ?? localCalendarToday();
           urgency = dueLabel(status!, dueDate, reference);
@@ -789,11 +789,11 @@ export function workList(
             : `<p class="urgency ${urgencyClass}" data-fact="urgency">${escapeHtml(urgency)}</p>`;
         const content = [
           `<div class="row-content" data-row-content data-record-id="${escapeHtml(entry.id)}">`,
-          `<div class="rowtop"><span class="target">${titleLink(href, entry.title)}</span>${pencilEditLink(
+          `<div class="rowtop" data-row-title><span class="target">${titleLink(href, entry.title)}</span>${pencilEditLink(
             `${href}/edit`,
             entry.title,
           )}</div>`,
-          `<div class="facts">${facts.join(" ")}</div>`,
+          `<div class="facts" data-row-facts>${facts.join(" ")}</div>`,
           urgencyLine,
           "</div>",
         ].join("");
@@ -849,7 +849,10 @@ export function workList(
       return `<li class="row">${content}${edit}</li>`;
     })
     .join("\n");
-  parts.push(`<ul class="rows">${rows}</ul>`);
+  // The list that holds the rows is marked where it is rendered, so the inset
+  // the phone layout gives the rows is read from this very element instead of
+  // being inferred from its place beside the panel header.
+  parts.push(`<ul class="rows" data-row-list>${rows}</ul>`);
   return parts.join("\n");
 }
 

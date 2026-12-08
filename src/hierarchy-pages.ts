@@ -721,7 +721,10 @@ function clientEngagementRow(
         project.name,
       )}</h4>${statusBadge(project.status)}</div>`,
       `<p class="caption" data-fact="project-counts-label">${escapeHtml("Task counts")}</p>`,
-      `<div data-fact="project-counts">${labelledCounts(projectCounts, "project")}</div>`,
+      // The tally's own wrapper names the card it belongs to, so the width the
+      // card leaves for the four tracks is read from the element that carries
+      // them rather than inferred from the page's nesting.
+      `<div data-fact="project-counts" data-project-counts>${labelledCounts(projectCounts, "project")}</div>`,
       "</li>",
     ].join("\n");
   });

@@ -18,7 +18,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { ClientPage, type CountPhrase } from "./client-page.ts";
 import { readRecord } from "./record-page.ts";
 import { attrOf, visibleText, type Page, type PageElement } from "./page-reader.ts";
-import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
+import { effectiveCss, frameOf, pxOf, resolveValue, themeTokens } from "./style-rules.ts";
 import { icon } from "../src/ui-icons.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import type { Client, Engagement, Meeting, Project, Task, WorkItem } from "../src/store.ts";
@@ -106,6 +106,11 @@ function anchorLabelled(fragment: string, label: string): string {
 
 /** The two themes every effective-style check is made in. */
 const THEMES = ["light", "dark"] as const;
+
+/** One element's own class names, split as the markup writes them. */
+function classesOf(element: PageElement): readonly string[] {
+  return (attrOf(element, "class") ?? "").split(/\s+/).filter((name) => name !== "");
+}
 
 /** The one inline stylesheet a served page emits, as the reader receives it. */
 function pageStyle(document: string): string {
@@ -642,23 +647,184 @@ interface TaskRoute {
 /**
  * One element's inline space, read from the served sheet the way a browser
  * resolves it: its own inline padding plus the inline padding of every
- * ancestor up to and including the page's main column. A row that has to fit its
- * metadata line at a phone width gets less room from every inset above it, so
- * the check measures the cumulative space rather than one rule.
+ * ancestor up to and including the page's content column, which is the last
+ * inset the phone layout puts around a served page. A row that has to fit its
+ * metadata line at a phone width loses room to every inset above it, so the
+ * check measures the cumulative space rather than one rule, and a rule that
+ * puts back an inset the row used to have takes that room away from the check.
  */
 function inlineInsets(style: string, element: PageElement, width: number, theme: "light" | "dark"): number {
   let total = 0;
   // `ancestors` reads outermost first, so the walk reverses it and climbs from
-  // the element outward: every inset between the element and the main column is
-  // counted, and the walk stops once the main column's own padding is in.
+  // the element outward: every inset between the element and the content column
+  // is counted, and the walk stops once the content column's own padding is in.
   for (const one of [element, ...[...element.ancestors].reverse()]) {
     const css = effectiveCss(style, frameOf(one), { width, theme });
-    total += pxOf(css.get("padding-left") ?? "0") + pxOf(css.get("padding-right") ?? "0");
-    // The main column's own inline padding is space the facts line loses too,
-    // so it is counted before the walk stops at the page column.
-    if (one.tag === "main") break;
+    total += pxOr(css, "padding-left") + pxOr(css, "padding-right");
+    // The walk ends at the content column the shell marks, so every inset
+    // between the row and that column is counted and nothing above it is.
+    if (one.attrs.some((attr) => attr.name === "data-content-column")) break;
   }
   return total;
+}
+
+/**
+ * The advance width, in ems, of each character this sheet's font stack renders.
+ * The widths are the sans stack's own, rounded up, so the single-line width the
+ * checks below compute is never smaller than what a browser needs for the same
+ * run of words: a check that passes has room to spare, and a check that fails
+ * fails on a line that really does not fit.
+ */
+const ADVANCES: Readonly<Record<string, number>> = Object.freeze({
+  " ": 0.3,
+  ".": 0.3,
+  ",": 0.3,
+  ":": 0.3,
+  ";": 0.3,
+  "-": 0.36,
+  "/": 0.5,
+  "(": 0.34,
+  ")": 0.34,
+  "&": 0.7,
+  A: 0.68,
+  B: 0.67,
+  C: 0.7,
+  D: 0.71,
+  E: 0.61,
+  F: 0.61,
+  G: 0.72,
+  H: 0.72,
+  I: 0.3,
+  J: 0.57,
+  K: 0.67,
+  L: 0.58,
+  M: 0.88,
+  N: 0.74,
+  O: 0.75,
+  P: 0.64,
+  Q: 0.75,
+  R: 0.67,
+  S: 0.65,
+  T: 0.63,
+  U: 0.72,
+  V: 0.67,
+  W: 0.96,
+  X: 0.65,
+  Y: 0.62,
+  Z: 0.61,
+  a: 0.57,
+  b: 0.6,
+  c: 0.54,
+  d: 0.6,
+  e: 0.57,
+  f: 0.36,
+  g: 0.6,
+  h: 0.59,
+  i: 0.27,
+  j: 0.27,
+  k: 0.55,
+  l: 0.27,
+  m: 0.88,
+  n: 0.59,
+  o: 0.59,
+  p: 0.6,
+  q: 0.6,
+  r: 0.4,
+  s: 0.5,
+  t: 0.38,
+  u: 0.59,
+  v: 0.53,
+  w: 0.77,
+  x: 0.53,
+  y: 0.53,
+  z: 0.5,
+});
+
+/** The width one run of text takes at a font size, from the advance table. */
+function textWidth(text: string, fontSize: number): number {
+  let ems = 0;
+  for (const char of text) ems += ADVANCES[char] ?? (/[0-9]/.test(char) ? 0.59 : 0.6);
+  return ems * fontSize;
+}
+
+/** One resolved length declaration, or the fallback when it is absent or `auto`. */
+function pxOr(css: ReadonlyMap<string, string>, property: string, fallback = 0): number {
+  const value = css.get(property) ?? "";
+  return /^-?[\d.]+(px|rem)?$/.test(value.trim()) ? pxOf(value) : fallback;
+}
+
+/** One flex or grid container's column gap, resolved from its own declarations. */
+function columnGap(css: ReadonlyMap<string, string>, fallback = 0): number {
+  const declared = css.get("column-gap") ?? css.get("gap") ?? "";
+  if (declared === "") return fallback;
+  const parts = declared.split(/\s+/);
+  return pxOf(parts.length > 1 ? parts[1]! : parts[0]!);
+}
+
+/**
+ * The one-line width an element needs, read from the served sheet: its own text
+ * or its children laid out along one line with the container's own gap, plus the
+ * fixed box a glyph, avatar or dot occupies, plus its padding and margin. This
+ * is the width the element asks for before the browser can wrap it, so it is the
+ * figure a row's available space must cover.
+ */
+function lineNeed(
+  style: string,
+  element: PageElement,
+  width: number,
+  theme: "light" | "dark",
+  inheritedFont: number,
+  tokens: ReadonlyMap<string, string>,
+): number {
+  const css = effectiveCss(style, frameOf(element), { width, theme });
+  const font = pxOr(css, "font-size", inheritedFont);
+  const own = pxOr(css, "padding-left") + pxOr(css, "padding-right") + pxOr(css, "margin-left") + pxOr(css, "margin-right");
+  // A fixed-width box — an avatar, a calendar glyph, a hidden label — takes
+  // exactly the width its own rule states, whatever text it holds.
+  const fixed = css.get("width") ?? "";
+  if (/^[\d.]+(px|rem)$/.test(fixed.trim())) return pxOf(fixed) + own;
+  const display = css.get("display") ?? "";
+  let inner: number;
+  if (element.children.length === 0) {
+    inner = textWidth(element.text, font);
+  } else if (/flex|grid|inline/.test(display)) {
+    const gap = columnGap(css);
+    const parts = element.children.map((child) => lineNeed(style, child, width, theme, font, tokens));
+    inner = parts.reduce((sum, part) => sum + part, 0) + gap * Math.max(0, parts.length - 1);
+  } else {
+    // A block container stacks its children, so the widest one sets the line.
+    inner = Math.max(0, ...element.children.map((child) => lineNeed(style, child, width, theme, font, tokens)));
+  }
+  // A status badge prints its own dot before its label; the dot and the space
+  // that follows it are a pseudo-element, so they are added here.
+  if (classesOf(element).includes("badge")) {
+    inner += 5 + pxOf(resolveValue("var(--space-1)", tokens));
+  }
+  return inner + own;
+}
+
+/** The width a facts line needs for all of its facts and the gaps between them. */
+function factsNeed(style: string, factsLine: PageElement, width: number, theme: "light" | "dark"): number {
+  const tokens = themeTokens(style, theme);
+  const css = effectiveCss(style, frameOf(factsLine), { width, theme });
+  const gap = columnGap(css);
+  const font = pxOr(css, "font-size", 13);
+  const parts = factsLine.children.map((child) => lineNeed(style, child, width, theme, font, tokens));
+  return parts.reduce((sum, part) => sum + part, 0) + gap * Math.max(0, parts.length - 1);
+}
+
+/** The width a four-track project tally needs for its tracks and their gaps. */
+function tracksNeed(style: string, list: PageElement, width: number, theme: "light" | "dark"): number {
+  const tokens = themeTokens(style, theme);
+  const css = effectiveCss(style, frameOf(list), { width, theme });
+  const gap = columnGap(css);
+  const items = list.children.filter((child) => child.tag === "li");
+  const parts = items.map((item) => {
+    const itemCss = effectiveCss(style, frameOf(item), { width, theme });
+    const font = pxOr(itemCss, "font-size", pxOr(css, "font-size", 13));
+    return Math.max(0, ...item.children.map((child) => lineNeed(style, child, width, theme, font, tokens)));
+  });
+  return parts.reduce((sum, part) => sum + part, 0) + gap * Math.max(0, parts.length - 1);
 }
 
 /** A project's own four count/label pairs, read by project id on a client page. */
@@ -783,13 +949,21 @@ describe("client page: the phone tallies and the one task row", () => {
           `${theme}: its figure sits beside its label on one line`,
         );
         assert.equal(engagementItemCss.get("flex-direction"), undefined, `${theme}: and stacks nothing`);
-        // The project's four tracks fit the phone card they live in.
+        // The project's four tracks fit the phone card that carries them: the
+        // room the card leaves, measured across every inset above the tally, is
+        // compared with the width the four figures and their four whole labels
+        // need side by side, gaps included. Restoring any inset the card gave
+        // up, or letting a label spill past its track, fails on those figures.
         const projectCard = [...projectList!.ancestors]
           .reverse()
           .find((one) => one.attrs.some((attr) => attr.name === "data-project-row"));
         assert.ok(projectCard !== undefined, "the tally sits inside its project card");
         const available = PHONE - inlineInsets(style, projectList!, PHONE, theme);
-        assert.ok(available > 0, `${theme}: the project card leaves room for its tally`);
+        const needed = tracksNeed(style, projectList!, PHONE, theme);
+        assert.ok(
+          available >= needed,
+          `${theme}: the four track tally needs ${Math.ceil(needed)} px of the ${available} px the card leaves`,
+        );
       }
       // The extra Open task is counted once, in the engagement's scope only.
       assert.equal(loose.status, "open");
@@ -813,6 +987,12 @@ describe("client page: the phone tallies and the one task row", () => {
       assert.equal(clientPage.status, 200);
       const engagementPage = await send(server.origin, `/engagements/${w.engagement.id}`);
       assert.equal(engagementPage.status, 200);
+      // The same task row is drawn by every other surface that shows a work
+      // row inside this hierarchy: the engagement's own Tasks group and the
+      // project's own Tasks group. The project page is read too, so the check
+      // covers every page the row template reaches, not just the two routes.
+      const projectPage = await send(server.origin, `/projects/${w.project.id}`);
+      assert.equal(projectPage.status, 200);
 
       // The same stored task is read under Current tasks on the client profile
       // and under Work → Project Pricing review → Tasks on the engagement.
@@ -822,6 +1002,7 @@ describe("client page: the phone tallies and the one task row", () => {
 
       const recordRead = readRecord(clientPage.body);
       const record = readRecord(engagementPage.body);
+      const projectRead = readRecord(projectPage.body);
       const work = record.section("Work");
       const projectGroup = record.group(work.element, `Project ${w.project.name}`);
       const projectRow = projectGroup.rows.find((one) => one.id === w.open.id);
@@ -839,50 +1020,52 @@ describe("client page: the phone tallies and the one task row", () => {
         .within(workScope, "data-row-content")
         .find((one) => attrOf(one, "data-record-id") === w.open.id);
       assert.ok(engagementRow !== undefined, "the engagement's row is read from its own marker");
+      const projectWork = projectRead.section("Work").element;
+      const projectRowElement = projectRead.page
+        .within(projectWork, "data-row-content")
+        .find((one) => attrOf(one, "data-record-id") === w.open.id);
+      assert.ok(projectRowElement !== undefined, "the project page draws the same task row");
 
       for (const route of [
         { name: "client profile", style: clientStyle, content: currentRow!.content, page: clientRead.page },
         { name: "engagement", style: engagementStyle, content: engagementRow!, page: recordRead.page },
+        { name: "project", style: pageStyle(projectPage.body), content: projectRowElement!, page: projectRead.page },
       ] as const) {
         for (const theme of THEMES) {
-          // The title and its pencil stay on the line above the facts.
-          const titleLine = route.page
-            .descendants(route.content)
-            .find((one) => attrOf(one, "class") !== "" && (attrOf(one, "class") ?? "").split(/\s+/).includes("rowtop"));
+          // The title and its pencil stay on the line above the facts; each
+          // group is found by the marker its renderer puts on it, so the check
+          // reads the served element rather than a class the layout may move.
+          const titleLine = route.page.first(route.content, "data-row-title");
           assert.ok(titleLine !== undefined, `${route.name}: the title line is its own group`);
           const titleCss = effectiveCss(route.style, frameOf(titleLine!), { width: PHONE, theme });
           assert.equal(titleCss.get("display"), "flex", `${route.name} ${theme}: the title and pencil share one row`);
-          const factsLine = route.page
-            .descendants(route.content)
-            .find((one) => (attrOf(one, "class") ?? "").split(/\s+/).includes("facts"));
+          const factsLine = route.page.first(route.content, "data-row-facts");
           assert.ok(factsLine !== undefined, `${route.name}: the facts are one group`);
           const factsCss = effectiveCss(route.style, frameOf(factsLine!), { width: PHONE, theme });
           assert.equal(factsCss.get("flex-wrap"), "wrap", `${route.name} ${theme}: the facts wrap for a longer name`);
-          // The inline space left for the facts line is enough for the whole
-          // metadata run: the row's own and its ancestors' inset padding leaves
-          // the card's width almost entirely to it.
+          // The room the row really has is the phone width less every inset its
+          // ancestors and itself spend, and the room the facts really need is
+          // the single line of the owner, the priority, the status, the gaps and
+          // the calendar date. The check compares those two figures, so putting
+          // back any inset the row had given up fails on the width left over.
           const available = PHONE - inlineInsets(route.style, factsLine!, PHONE, theme);
-          assert.ok(available >= 300, `${route.name} ${theme}: the facts line keeps ${available} px of the phone width`);
+          const needed = factsNeed(route.style, factsLine!, PHONE, theme);
+          assert.ok(
+            available >= needed,
+            `${route.name} ${theme}: the facts line needs ${Math.ceil(needed)} px of the ${available} px it has`,
+          );
           // The date group stays together at the trailing edge: the calendar and
           // its whole readable date never split, and the date takes the end.
-          const dateGroup = route.page
-            .descendants(factsLine!)
-            .find((one) => (attrOf(one, "class") ?? "").split(/\s+/).includes("date"));
+          const dateGroup = route.page.first(factsLine!, "data-row-date");
           assert.ok(dateGroup !== undefined, `${route.name}: the date group is present`);
           const dateCss = effectiveCss(route.style, frameOf(dateGroup!), { width: PHONE, theme });
           assert.equal(dateCss.get("margin-left"), "auto", `${route.name} ${theme}: the date reaches the trailing edge`);
           assert.equal(dateCss.get("flex-wrap"), "nowrap", `${route.name} ${theme}: the calendar stays with the date`);
-          assert.equal(lengthIn(dateCss, "padding-left", `${route.name} ${theme} date`), 0, `${route.name} ${theme}: no extra leading padding`);
+          assert.equal(pxOr(dateCss, "padding-left", -1), 0, `${route.name} ${theme}: no extra leading padding`);
           const time = route.page.descendants(dateGroup!).find((one) => one.tag === "time");
           assert.ok(time !== undefined);
+          assert.equal(visibleText(time), "Fri 15 Jan 2027", `${route.name} ${theme}: the whole date is printed`);
           assert.equal(effectiveCss(route.style, frameOf(time!), { width: PHONE, theme }).get("text-wrap"), "nowrap", `${route.name} ${theme}: the year stays on the date's line`);
-          // The status badge trims its own padding so the run fits.
-          const badgeElement = route.page
-            .descendants(factsLine!)
-            .find((one) => attrOf(one, "data-tone") !== "");
-          assert.ok(badgeElement !== undefined, `${route.name}: the status badge is present`);
-          const badgeCss = effectiveCss(route.style, frameOf(badgeElement!), { width: PHONE, theme });
-          assert.equal(lengthIn(badgeCss, "padding-left", `${route.name} ${theme} badge`), 4, `${route.name} ${theme}: the badge trims its padding`);
         }
       }
 

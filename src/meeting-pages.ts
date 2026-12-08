@@ -376,7 +376,7 @@ export function meetingList(
       return `<li class="row">${content}${edit}</li>`;
     })
     .join("\n");
-  parts.push(`<ul class="rows">${rows}</ul>`);
+  parts.push(`<ul class="rows" data-row-list>${rows}</ul>`);
   return parts.join("\n");
 }
 
