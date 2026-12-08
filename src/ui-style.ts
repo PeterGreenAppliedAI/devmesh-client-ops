@@ -208,7 +208,10 @@ export const UI_STYLE = [
   // below it already names the client. It is clipped the way the shared
   // visually-hidden utility clips, so no page content is hidden from the
   // document, only from the drawn row.
-  ".breadcrumb ol>[data-crumb-quiet]{position:absolute;width:1px;height:1px;margin:0;padding:0;clip:rect(0 0 0 0);clip-path:inset(50%)}",
+  ".breadcrumb ol>[data-crumb-quiet]:not(:focus-within){position:absolute;width:1px;height:1px;margin:0;padding:0;clip:rect(0 0 0 0);clip-path:inset(50%)}",
+  // The clip is lifted while the entry holds focus, so tabbing to the quiet
+  // link draws its name and the focus outline instead of leaving them clipped.
+  ".breadcrumb ol>[data-crumb-quiet]:focus-within{position:static;width:auto;height:auto;margin:0;padding:0;clip:auto;clip-path:none}",
   ".breadcrumb>ol>[data-crumb-quiet].crumb-sep{display:none}",
   ".breadcrumb [aria-current=page]{color:var(--text);font-weight:var(--weight-semibold);overflow-wrap:anywhere;min-width:0}",
   "main{padding:var(--space-4) 0;max-width:none;min-width:0;overflow-wrap:anywhere}",
