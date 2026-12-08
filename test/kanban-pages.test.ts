@@ -1364,7 +1364,7 @@ describe("board navigation", () => {
       const section = overview.body.slice(start, overview.body.indexOf("</section>", start));
       assert.match(section, new RegExp(`href="/tasks/${waiting.id}"`));
       // The engagement tally includes the waiting task exactly once.
-      assert.match(overview.body, /<li><strong>1<\/strong><span class="badge[^"]*"[^>]*>Waiting<\/span><\/li>/);
+      assert.match(overview.body, /<strong>1<\/strong><span class="badge[^"]*"[^>]*>Waiting<\/span>/);
     } finally {
       await server.close();
     }

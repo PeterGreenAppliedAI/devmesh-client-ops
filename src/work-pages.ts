@@ -769,10 +769,10 @@ export function workList(
           );
         }
         if (known) {
-          facts.push(`<span data-fact="status">${statusBadge(status!)}</span>`);
+          facts.push(`<span data-fact="status" data-value="${escapeHtml(status!)}">${statusBadge(status!)}</span>`);
         } else {
           facts.push(`<span data-fact="kind">${escapeHtml(enumLabel(kind!))}</span>`);
-          facts.push(`<span data-fact="state">${statusBadge(state!)}</span>`);
+          facts.push(`<span data-fact="state" data-value="${escapeHtml(state!)}">${statusBadge(state!)}</span>`);
         }
         let urgency = "";
         if (known && dueDate !== undefined && dueDate !== "") {

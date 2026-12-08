@@ -230,7 +230,7 @@ function countFor(text: string, label: string): number {
   // cards; a project card's own counts are a different scope and are read by
   // `projectCountFor`.
   const scope = /<ul class="counts" data-count-scope="engagement">([\s\S]*?)<\/ul>/.exec(text)?.[1] ?? "";
-  const labelled = /<li><strong>(\d+)<\/strong><span class="badge[^"]*"[^>]*>([^<]+)<\/span><\/li>/g;
+  const labelled = /<strong>(\d+)<\/strong><span class="badge[^"]*"[^>]*>([^<]+)<\/span>/g;
   const pool = scope === "" ? text : scope;
   for (const [, count, wording] of pool.matchAll(labelled)) {
     if (STORE_STATUS[wording ?? ""] === label || wording === singular || wording === plural) {
@@ -697,7 +697,7 @@ describe("workspace integration: linked overview and restart", () => {
       // The task status and priority are shown as text badges beside the title.
       // A task row shows the shared semantic status badge and the human
       // priority wording, both from the row's structured fields.
-      assert.match(current, /<a href="\/tasks\/[^"]+"[^>]*>[^<]*<\/a>[\s\S]{0,600}?data-fact="status">[\s\S]{0,200}?<span class="badge badge-info" data-tone="info">Open<\/span>/);
+      assert.match(current, /<a href="\/tasks\/[^"]+"[^>]*>[^<]*<\/a>[\s\S]{0,600}?data-fact="status"[^>]*>[\s\S]{0,200}?<span class="badge badge-info" data-tone="info">Open<\/span>/);
       assert.match(current, /<span class="[^"]*" data-fact="priority">[\s\S]{0,400}?<span>High<\/span>/);
       assert.match(current, /<span class="badge badge-info" data-tone="info">In progress<\/span>/);
       assert.ok(current.includes(escapeHtml("Alpha engagement task")));
@@ -727,8 +727,8 @@ describe("workspace integration: linked overview and restart", () => {
       );
       // A decision's kind is plain stored vocabulary and its state carries the
       // shared semantic badge, both read from the row's structured fields.
-      assert.match(decisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"><span class="badge badge-success" data-tone="success">Closed<\/span>/);
-      assert.match(decisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"><span class="badge badge-info" data-tone="info">Open<\/span>/);
+      assert.match(decisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"[^>]*><span class="badge badge-success" data-tone="success">Closed<\/span>/);
+      assert.match(decisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"[^>]*><span class="badge badge-info" data-tone="info">Open<\/span>/);
       // The closed decision is reachable and shows its closed state.
       const closedDecisionPage = await send(base, { path: `/items/${ids.items[6]}` });
       assert.equal(closedDecisionPage.status, 200);
@@ -1180,7 +1180,7 @@ describe("workspace integration: linked overview and restart", () => {
         [...restartedDecisions.matchAll(/href="\/items\/([^"/]+)"/g)].map((match) => match[1]),
         [ids.items[0], ids.items[6], ids.items[7]],
       );
-      assert.match(restartedDecisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"><span class="badge badge-success" data-tone="success">Closed<\/span>/);
+      assert.match(restartedDecisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"[^>]*><span class="badge badge-success" data-tone="success">Closed<\/span>/);
       // The completed and closed work is still reachable in the record lists.
       const restartedAlpha = await send(app.url, { path: `/engagements/${ids.engagements[0]}` });
       assert.match(restartedAlpha.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));

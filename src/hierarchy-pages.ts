@@ -30,7 +30,7 @@ import { ENGAGEMENT_STATUSES, MissingRecordError, ValidationError } from "./mode
 import { statusBadge } from "./ui-values.ts";
 import { icon, type IconName } from "./ui-icons.ts";
 import { secondaryAddLink, pencilEditLink, primaryAddLink } from "./html.ts";
-import { initialsOf, localCalendarToday, contourSvg } from "./dashboard.ts";
+import { initialsOf, localCalendarToday } from "./dashboard.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import { layoutContextFor } from "./layout.ts";
 import type {
@@ -72,6 +72,23 @@ import {
   projectImportHref,
   projectMeetings,
 } from "./meeting-pages.ts";
+
+/**
+ * The client banner's decorative artwork: the reference `client.html`'s 240 by
+ * 180 set of closely spaced contour paths, drawn inline on the hero itself. The
+ * paths are generated from the reference's own sequence (one every five units
+ * from its first to its last), so the fine line texture matches the mockup
+ * without a second copy of thirty path strings. The artwork is decorative and
+ * hidden from assistive technology; the stylesheet confines it to the trailing
+ * edge behind the heading and keeps it independent of Home's featured tile.
+ */
+const CLIENT_WAVES: string = `<svg class="waves" viewBox="0 0 240 180" preserveAspectRatio="none" aria-hidden="true" focusable="false">${Array.from(
+  { length: 31 },
+  (_, index) => {
+    const start = 30 + index * 5;
+    return `<path d="M${start} -20 C${190 + index * 4} 48, ${5 + index * 6} 100, ${130 + index * 5} 200"/>`;
+  },
+).join("")}</svg>`;
 
 /** A route's result: a page, or a fixed internal redirect after a write. */
 export type HierarchyResult = Page | Redirect;
@@ -376,7 +393,7 @@ function labelledCounts(
   return `<ul class="counts" data-count-scope="${scope}">${rows
     .map(
       (row) =>
-        `<li><strong>${row.count}</strong>${statusBadge((row.label ?? "").toLowerCase())}</li>`,
+        `<li data-value="${escapeHtml((row.label ?? "").toLowerCase())}"><strong>${row.count}</strong>${statusBadge((row.label ?? "").toLowerCase())}</li>`,
     )
     .join("")}</ul>`;
 }
@@ -699,7 +716,7 @@ function clientEngagementRow(
     return [
       `<li class="project" data-row="" data-project-row="" data-record-id="${escapeHtml(project.id)}">`,
       `<p class="eyebrow">${escapeHtml("Project")}</p>`,
-      `<div class="eng-title project-head"><h4>${icon("folder")}${uiLink(
+      `<div class="eng-title project-head" data-value="${escapeHtml(project.status)}"><h4>${icon("folder")}${uiLink(
         `/projects/${encodeURIComponent(project.id)}`,
         project.name,
       )}</h4>${statusBadge(project.status)}</div>`,
@@ -725,7 +742,7 @@ function clientEngagementRow(
   // decides whether a child-creation action belongs on the page — the owning
   // client section does.
   const content = [
-    `<p class="eng-title" data-fact="name">${uiLink(href, engagement.name)} ${statusBadge(engagement.status)}</p>`,
+    `<p class="eng-title" data-fact="name" data-value="${escapeHtml(engagement.status)}">${uiLink(href, engagement.name)} ${statusBadge(engagement.status)}</p>`,
     projects.length === 0
       ? `<p>${escapeHtml("No projects yet.")}</p>`
       : `<ul class="projects">${projectRows.join("\n")}</ul>`,
@@ -758,12 +775,12 @@ function clientHeader(
 ): string {
   return [
     '<header class="client-header client-hero" data-client-header>',
-    contourSvg("waves"),
+    CLIENT_WAVES,
     `<span class="hero-initial" aria-hidden="true" data-fact="initials">${escapeHtml(initials)}</span>`,
     '<div class="client-head-text">',
     '<p class="client-type">Client profile</p>',
     heading,
-    `<p class="client-meta" data-client-meta><span data-fact="status">${statusBadge(status)}</span><span data-fact="engagement-count">${escapeHtml(
+    `<p class="client-meta" data-client-meta><span data-fact="status" data-value="${escapeHtml(status)}">${statusBadge(status)}</span><span data-fact="engagement-count">${escapeHtml(
       tallyPhrase(engagementCount, "visible engagement", "visible engagements"),
     )}</span></p>`,
     "</div>",
