@@ -971,7 +971,10 @@ describe("ui-style: reflow at the specified widths", () => {
     const desktop = topLevelQuery(UI_STYLE, "(min-width:901px)");
     const phone = topLevelQuery(UI_STYLE, "(max-width:560px)");
     assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
-    assert.match(UI_STYLE, /\.sidebar\{display:flex/);
+    // The rail is an outer surface the grid stretches over both desktop rows,
+    // with the brand and navigation in its own sticky inner column.
+    assert.match(UI_STYLE, /\.sidebar\{grid-area:sidebar;background:var\(--nav\)/);
+    assert.match(UI_STYLE, /\.sidebar \.rail-inner\{display:flex;flex-direction:column;position:sticky/);
     const sidebarRule = ".sidebar .primary-nav ul,.sidebar .archived-nav ul{margin-top:var(--space-0)}";
     const sidebarEnd = UI_STYLE.indexOf(sidebarRule, desktop);
     assert.ok(sidebarEnd > desktop, "the desktop query holds the sidebar rule");
@@ -1393,8 +1396,10 @@ describe("ui-style: the full-width frame", () => {
     assert.ok(desktop.includes("grid-template-columns:14rem minmax(0,1fr)"), "14 rem rail and one content track");
     assert.ok(desktop.includes("grid-template-areas:'sidebar masthead' 'sidebar content'"), "the rail spans the top bar and content rows");
     assert.ok(desktop.includes(".content{padding:var(--space-0) var(--space-8)"), "32 px content padding");
-    assert.ok(desktop.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;position:sticky"), "the viewport-height sticky rail");
-    assert.ok(desktop.includes("background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "navy-backed rail with a divider");
+    assert.ok(desktop.includes(".sidebar{grid-area:sidebar;background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the navy rail surface spans both rows");
+    assert.ok(desktop.includes(".sidebar .rail-inner{display:flex;flex-direction:column;position:sticky"), "the rail content is a sticky inner column");
+    assert.ok(desktop.includes("height:100vh;height:100dvh"), "the inner column is bounded by the viewport in both units");
+    assert.ok(desktop.includes("overflow-y:auto"), "an overfull inner column scrolls to Archived");
     assert.ok(desktop.includes(".masthead .phone-menu{display:none}"), "no phone Menu on desktop");
     // The masthead keeps the one token shadow, and the wordmark is the shared ink.
     assert.match(rule(UI_STYLE, ".masthead"), /box-shadow:var\(--shadow-masthead\)/);
@@ -1750,16 +1755,25 @@ describe("ui-style: dotted status pills and shortcut dots", () => {
   });
 
   it("paints the shortcut dots from the link's own ink on both surfaces", () => {
+    // The dot is the client's own palette tone, not the label's ink: the first
+    // tone is the fallback and an id earning the second tone takes it instead.
     const dot = rule(UI_STYLE, ".client-shortcuts a::before");
-    assert.match(declaration(dot, "background-color"), /currentColor/, "the shortcut dot takes the link ink");
-    assert.ok(!/#[0-9a-f]{3,6}/i.test(dot), "no literal colour");
+    assert.equal(declaration(dot, "background-color"), "var(--dot-odd)", "the shortcut dot takes the first palette tone");
+    assert.ok(!/#[0-9a-f]{3,6}/i.test(dot), "no literal colour in the rule");
     assert.match(declaration(dot, "border-radius"), /var\(--radius-pill\)/, "the dot is round");
+    assert.equal(declaration(dot, "width"), "8px", "the dot is the reference's compact 8 px");
+    assert.equal(declaration(rule(UI_STYLE, ".client-shortcuts a[data-dot-tone=teal]::before"), "background-color"), "var(--dot-even)", "an even numeric id takes the second tone");
     assert.match(declaration(rule(UI_STYLE, ".client-shortcuts a"), "min-height"), /^33px$/, "the reference's compact shortcut row");
-    // The current shortcut keeps its left accent and its own current fill.
-    assert.match(
-      UI_STYLE,
-      /\.client-shortcuts a\[aria-current=location\]\{[^}]*background:var\(--nav-current\);[^}]*border-left:3px solid var\(--accent\)/,
-    );
+    // The two tones are the mockup's lavender and teal, named once and resolved
+    // through those same tokens in both themes.
+    for (const theme of THEMES) {
+      const tokens = themeTokens(tokensOf(UI_STYLE), theme);
+      assert.equal(resolve("var(--dot-odd)", tokens).toLowerCase(), "#a99ee3", `${theme}: the first tone is the mockup's lavender`);
+      assert.equal(resolve("var(--dot-even)", tokens).toLowerCase(), "#65b4ac", `${theme}: the second tone is the mockup's teal`);
+    }
+    // No shortcut is painted as a second filled, striped row: only a primary
+    // destination takes the resting fill and the leading stripe.
+    assert.ok(!/\.client-shortcuts a\[aria-current=location\]\{[^}]*background:/.test(UI_STYLE), "the current shortcut keeps the rail surface");
   });
 });
 
@@ -1939,13 +1953,27 @@ describe("ui-style: the approved mockup's palette and typography", () => {
         assert.match(railShortcuts, /border-top:1px solid var\(--navline\)/, `${theme}: the shortcuts sit under one rail divider`);
         // The visible shortcut heading keeps the rail's own navigation ink.
         const railShortcutTitle = rule(style, ".sidebar .nav-title");
-        assert.equal(declaration(railShortcutTitle, "color"), "var(--navtext)", `${theme}: the rail's captions take the navigation text`);
+        assert.equal(declaration(railShortcutTitle, "color"), "var(--nav-caption)", `${theme}: the rail's captions take the muted caption ink`);
+        assert.ok(
+          contrast(resolve(declaration(railShortcutTitle, "color"), map), at("--nav")) >= 4.5,
+          `${theme}: the rail caption clears 4.5:1 on the navy rail`,
+        );
+        // Inactive destinations take the ordinary link weight; only the current
+        // primary destination is bold, filled and striped.
+        assert.equal(declaration(rule(style, ".primary-nav a,.archived-nav a"), "font-weight"), "var(--weight-normal)", `${theme}: inactive destinations keep ordinary link weight`);
+        const railCurrent = rule(style, ".sidebar .primary-nav a[aria-current=page],.sidebar .archived-nav a[aria-current=page]");
+        assert.equal(declaration(railCurrent, "font-weight"), "var(--weight-bold)", `${theme}: the current rail destination is bold`);
+        assert.equal(declaration(railCurrent, "border-left"), "3px solid var(--focus-rail)", `${theme}: the current rail destination keeps its leading stripe`);
         // The desktop rail rebinds --focus for its own dark surface, and the
         // shared outline still names the token.
         const sidebar = style.slice(style.indexOf("@media (min-width:901px)"));
         assert.ok(
-          sidebar.includes("background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline);padding:var(--space-4);--focus:var(--focus-rail)}"),
-          `${theme}: the rail binds its own focus colour`,
+          /[.]sidebar\{grid-area:sidebar;background:var\(--nav\);color:var\(--navtext\);border-right:1px solid var\(--navline\);[^}]*--focus:var\(--focus-rail\)/.test(sidebar),
+          `${theme}: the outer rail surface binds its own focus colour`,
+        );
+        assert.ok(
+          sidebar.includes(".sidebar .rail-inner{display:flex;flex-direction:column;position:sticky;top:var(--space-0);height:100vh;height:100dvh"),
+          `${theme}: the inner column owns the viewport height and the scrolling`,
         );
         assert.equal(declaration(rule(style, "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible"), "outline"), "3px solid var(--focus)", "the shared outline is preserved");
         const railFocus = at("--focus-rail");

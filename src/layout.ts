@@ -573,15 +573,41 @@ function archivedNav(context: LayoutContext): string {
  * at all, so no empty landmark appears. The fragment is shared by the rail and
  * the phone Menu, so both presentations carry the same list.
  */
+/**
+ * The second dot tone a shortcut takes: an id of the shape `client-` followed
+ * only by decimal digits whose final digit is even. Only the final digit is
+ * read, so an id of any length is classified without integer conversion and a
+ * renderer-supplied opaque id keeps the first tone as its fallback.
+ */
+const EVEN_CLIENT_ID = /^client-[0-9]*[02468]$/;
+
+/**
+ * The palette tone a client shortcut's dot takes, decided by the stored id
+ * alone: the first tone unless the id is `client-` plus decimal digits ending in
+ * an even digit, which takes the second. Nothing about the current route, the
+ * client's name or archive filtering enters into it, so the same client keeps
+ * the same dot everywhere.
+ */
+export function clientDotTone(id: string): "lavender" | "teal" {
+  return EVEN_CLIENT_ID.test(id) ? "teal" : "lavender";
+}
+
 function clientShortcuts(context: LayoutContext): string {
   if (context.clients.length === 0) return "";
   // Block anchors sit directly in the named navigation: no list wrapper, so the
   // per-client markup that the shared layout repeats in both presentations
-  // stays as small as the row it draws.
+  // stays as small as the row it draws. The dot's own tone is the client's, not
+  // the current route's: it is fixed by the stored id alone, so archive
+  // filtering and the active page never repaint it. The tone class is appended
+  // to the shared anchor markup only where the id earns the second tone, so a
+  // typical document adds nothing.
   const items = context.clients
     .map((client) => {
       const current = client.id === context.activeClientId ? ' aria-current="location"' : "";
-      return `<a href="/clients/${encodeURIComponent(client.id)}"${current} class="ui-link">${escapeHtml(client.name)}</a>`;
+      // The dot's own tone is a stable hook on the anchor, emitted only where
+      // the id earns the second tone, so a typical document adds no bytes.
+      const tone = clientDotTone(client.id) === "teal" ? ' data-dot-tone="teal"' : "";
+      return `<a href="/clients/${encodeURIComponent(client.id)}"${current}${tone} class="ui-link">${escapeHtml(client.name)}</a>`;
     })
     .join("");
   return `<nav class="client-shortcuts" aria-label="Client shortcuts"><div class="nav-title">Client shortcuts</div>${items}</nav>`;
@@ -700,7 +726,11 @@ export function renderLayoutDocument(
     link("#main", "Skip to main content", "skip-link ui-link"),
     '<div class="layout">',
     `<header class="masthead app-header">${brand("mobile-brand")}<details class="phone-menu" data-shell="phone-menu"><summary>${icon("menu")}<span>Menu</span></summary>${nav}</details>${locationHeader(context, title)}${newMenu()}</header>`,
-    `<aside class="sidebar" data-shell="rail">${brand("")}${nav}</aside>`,
+    // The rail is one navy surface stretched across the masthead and content
+    // rows of the viewport-minimum grid; the brand and both navigation copies
+    // live in its own sticky, viewport-bounded, scrollable inner column, so the
+    // surface reaches the document bottom while Archived stays reachable.
+    `<aside class="sidebar" data-shell="rail"><div class="rail-inner">${brand("")}${nav}</div></aside>`,
     // The outermost inset the phone layout puts around a served page is marked
     // here, where the shell renders it, so a check that measures the room left
     // for a row's line ends at that element rather than at a guessed ancestor.
