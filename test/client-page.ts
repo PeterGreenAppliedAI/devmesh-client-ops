@@ -10,7 +10,7 @@
  * section that owns it. A scope that is missing stays empty, so no lookup can
  * silently fall back to a similar-looking link elsewhere on the page.
  */
-import { attrOf, decodeText, Page, visibleText, type PageElement } from "./page-reader.ts";
+import { attrOf, decodeText, graphicsAround, Page, visibleText, type LinkGraphics, type PageElement } from "./page-reader.ts";
 
 /** One anchor as a person reads it: its whole name and its actual destination. */
 export interface ClientLink {
@@ -485,6 +485,18 @@ export class ClientPage {
     return found === undefined ? undefined : new ClientHeader(this.page, found);
   }
 
+  /** The one board link of the jump bar, with the graphics on either side of its label. */
+  get boardLink(): LinkGraphics | undefined {
+    const nav = this.page.elements.find(
+      (element) => element.tag === "nav" && attrOf(element, "aria-label") === "Client sections",
+    );
+    const found = this.page
+      .links(nav)
+      .filter((anchor) => visibleText(anchor) === "Client board")
+      .map((anchor) => graphicsAround(anchor));
+    return found.length === 1 ? found[0] : undefined;
+  }
+
   /** The page's own jump bar, as its labelled links. */
   get jump(): readonly ClientLink[] {
     const nav = this.page.elements.find((element) => element.tag === "nav" && attrOf(element, "aria-label") === "Client sections");
@@ -563,11 +575,20 @@ export class ClientPage {
 
   /** The meeting history's rows, in document order. */
   get meetings(): readonly ClientRow[] {
-    return this.section("meetings")?.rows ?? [];
+    return this.meetingsSection?.rows ?? [];
   }
 
-  /** The one meeting row carrying that stored id, if the page shows it. */
+  /**
+   * The Meetings panel of the client page, found by its heading. A record page
+   * that carries the same panel supplies its own section, so this reader reads
+   * the panel a person reads rather than assuming the client page's layout.
+   */
+  get meetingsSection(): ClientSection | undefined {
+    return this.section("Meetings");
+  }
+
+  /** The one meeting row carrying that stored id, in the Meetings panel. */
   meeting(id: string): ClientRow | undefined {
-    return this.section("meetings")?.row(id);
+    return this.meetingsSection?.row(id);
   }
 }

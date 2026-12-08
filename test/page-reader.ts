@@ -292,6 +292,40 @@ export function readDisclosure(page: Page, element: PageElement | undefined): Di
   };
 }
 
+/** True for an element that prints no words: a graphic or anything marked aria-hidden. */
+function isGraphic(element: PageElement): boolean {
+  return element.tag === "svg" || attr(element, "aria-hidden") !== undefined;
+}
+
+/** The decorative graphics a single link prints before and after its readable label. */
+export interface LinkGraphics {
+  /** The link's own readable label. */
+  readonly label: string;
+  /** Where the link goes. */
+  readonly href: string;
+  /** How many decorative graphics precede the label. */
+  readonly before: number;
+  /** How many decorative graphics follow the label. */
+  readonly after: number;
+}
+
+/**
+ * Read one anchor's label and the decorative graphics on either side of it. The
+ * label is the anchor's first non-graphic child that prints words; graphics
+ * before and after it are counted separately, so a link whose glyph and label
+ * are its own contents reads back with one graphic on each side.
+ */
+export function graphicsAround(element: PageElement): LinkGraphics {
+  const at = element.children.findIndex((child) => !isGraphic(child) && visibleText(child) !== "");
+  const children = element.children;
+  return {
+    label: visibleText(element),
+    href: element.href ?? "",
+    before: at < 0 ? 0 : children.slice(0, at).filter(isGraphic).length,
+    after: at < 0 ? 0 : children.slice(at + 1).filter(isGraphic).length,
+  };
+}
+
 /** One element's visible text, trimmed, with runs of whitespace collapsed. */
 export function visibleText(element: PageElement | undefined): string {
   if (element === undefined) return "";

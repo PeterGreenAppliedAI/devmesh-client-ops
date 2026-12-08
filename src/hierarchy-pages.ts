@@ -757,7 +757,7 @@ function clientHeader(
   heading: string,
 ): string {
   return [
-    '<header class="client-header" data-client-header>',
+    '<header class="client-header client-hero" data-client-header>',
     contourSvg("waves"),
     `<span class="hero-initial" aria-hidden="true" data-fact="initials">${escapeHtml(initials)}</span>`,
     '<div class="client-head-text">',
@@ -887,7 +887,11 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
     uiLink("#profile", "Profile"),
     uiLink("#work", "Work"),
     uiLink("#meetings", "Meetings"),
-    uiLink(boardHref, "Client board"),
+    richLink(
+      boardHref,
+      "board-link ui-link",
+      `${icon("board")}<span>${escapeHtml("Client board")}</span>${icon("arrow")}`,
+    ),
     "</nav>",
   ].join("\n");
 

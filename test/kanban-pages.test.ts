@@ -19,6 +19,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { ClientPage } from "./client-page.ts";
 import {
   cardOfId,
   laneCounts,
@@ -1326,7 +1327,16 @@ describe("board navigation", () => {
     try {
       const h = await hierarchy(server.store);
       const client = await send(server.origin, { path: `/clients/${h.client.id}` });
-      assert.match(client.body, new RegExp(`href="/clients/${h.client.id}/kanban" class="ui-link">Client board</a>`));
+      // One named Client board link, with a decorative graphic on either side
+      // of its own label, at the client's own board destination.
+      const board = new ClientPage(client.body).boardLink;
+      assert.equal(board?.label, "Client board");
+      assert.equal(board?.href, `/clients/${h.client.id}/kanban`);
+      assert.equal(board?.before, 1, "a decorative graphic precedes the label");
+      assert.equal(board?.after, 1, "a decorative graphic follows the label");
+      const boardPage = await send(server.origin, { path: board?.href ?? "" });
+      assert.equal(boardPage.status, 200, "the board destination serves the client's board");
+      assert.ok(boardPage.body.includes(escapeHtml(h.client.name)), "the board is scoped to this client");
       const engagement = await send(server.origin, { path: `/engagements/${h.engagement.id}` });
       assert.match(engagement.body, new RegExp(`href="/engagements/${h.engagement.id}/kanban" class="ui-link">Engagement board</a>`));
       const project = await send(server.origin, { path: `/projects/${h.project.id}` });

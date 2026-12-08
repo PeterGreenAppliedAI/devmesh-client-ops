@@ -29,7 +29,8 @@ import { escapeHtml, actionLink, link, secondaryLink, uiLink } from "../src/html
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { Page } from "./page-reader.ts";
+import { Page, visibleText } from "./page-reader.ts";
+import { ClientPage } from "./client-page.ts";
 import { readRecord } from "./record-page.ts";
 import { readMain, readShell } from "./shell-page.ts";
 import { readTranscript } from "./transcript-page.ts";
@@ -2015,9 +2016,17 @@ describe("grouped-form-style: the served design resolves at both widths and them
     // bar, marked as navigation where it is rendered.
     const jumpBar = /<nav class="client-jump" aria-label="Client sections">([\s\S]*?)<\/nav>/.exec(pages.clientDetail)?.[1] ?? "";
     assert.notEqual(jumpBar, "", "the client detail carries its labelled jump bar");
-    const board = (jumpBar.match(/<a[^>]*>Client board<\/a>/g) ?? [])[0] ?? "";
-    assert.match(board, /class="[^"]*ui-link[^"]*"/, "the client board link is marked");
-    assert.match(board, /href="\/clients\//, "the client board link links the client's board");
+    // The board entry's glyph, label and arrow are one anchor: the link is the
+    // structural `ui-link` itself, at the client's own board destination.
+    const board = new ClientPage(pages.clientDetail).boardLink;
+    assert.ok(board !== undefined, "the client detail carries one Client board link");
+    assert.equal(board.label, "Client board");
+    assert.match(board.href, /^\/clients\/[^/]+\/kanban$/, "the client board link links the client's board");
+    assert.equal(board.before, 1, "a decorative graphic precedes the label");
+    assert.equal(board.after, 1, "a decorative graphic follows the label");
+    const boardAnchor = new Page(pages.clientDetail).links(undefined).filter((anchor) => visibleText(anchor) === "Client board");
+    assert.equal(boardAnchor.length, 1, "exactly one Client board anchor");
+    assert.match(boardAnchor[0].outer, /class="[^"]*ui-link[^"]*"/, "the client board link is marked");
     for (const [document, label, href] of [[pages.meetingDetail, "Project", "/projects/"]] as const) {
       const field = summaryField(document, label);
       if (!field.includes("<a ")) continue;
@@ -2040,7 +2049,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
       "the task's Location project link is a real destination",
     );
     assert.equal(/<dt>Project<\/dt>/.test(pages.taskDetail), false, "a placed task carries no Project fact");
-    assert.match(board, /class="[^"]*ui-link[^"]*"/, "the client board link is marked");
+    assert.match(boardAnchor[0].outer, /class="[^"]*ui-link[^"]*"/, "the client board link is marked");
     assert.equal(summaryField(pages.meetingDetail, "Project"), "No project", "an engagement-only meeting's Project fact states the missing project");
     // An anchor that stays prose stays classless: a row's ancestry link and a
     // paragraph sentence naming a record.

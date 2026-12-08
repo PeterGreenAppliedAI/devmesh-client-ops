@@ -26,9 +26,9 @@ import {
   type CliEnvironment,
 } from "../src/index.ts";
 import { readForm } from "./form-page.ts";
+import { ClientPage } from "./client-page.ts";
 import { startServer, canonicalOrigin } from "../src/server.ts";
 import { openStore, MissingRecordError, type Store } from "../src/store.ts";
-import { ClientPage } from "./client-page.ts";
 import { readCollection } from "./collection-page.ts";
 import { readShell } from "./shell-page.ts";
 
@@ -2049,7 +2049,17 @@ describe("hierarchy pages link to their boards", () => {
       const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery" });
       const project = await server.store.createProject({ engagementId: engagement.id, name: "Project" });
       const clientPage = await send(server.origin, { path: `/clients/${client.id}` });
-      assert.match(clientPage.body, new RegExp(`href="/clients/${client.id}/kanban" class="ui-link">Client board</a>`));
+      // The client board entry is one structural link carrying the board glyph,
+      // the readable label and the forward arrow, with the client's own board
+      // as its destination.
+      const board = new ClientPage(clientPage.body).boardLink;
+      assert.equal(board?.label, "Client board");
+      assert.equal(board?.href, `/clients/${client.id}/kanban`);
+      assert.equal(board?.before, 1, "a decorative graphic precedes the label");
+      assert.equal(board?.after, 1, "a decorative graphic follows the label");
+      const boardPage = await send(server.origin, { path: board?.href ?? "" });
+      assert.equal(boardPage.status, 200, "the board destination serves the client's board");
+      assert.ok(boardPage.body.includes(escapeHtml(client.name)), "the board is scoped to this client");
       const engagementPage = await send(server.origin, { path: `/engagements/${engagement.id}` });
       assert.match(engagementPage.body, new RegExp(`href="/engagements/${engagement.id}/kanban" class="ui-link">Engagement board</a>`));
       const projectPage = await send(server.origin, { path: `/projects/${project.id}` });
