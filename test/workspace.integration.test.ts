@@ -10,6 +10,7 @@ import { BusyStoreError, openStore, PersistenceError } from "../src/store.ts";
 import { openTranscriptStore } from "../src/transcript-store.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
 import { HOME_GROUP_IDS, homeGroup, homeGroupId, readHome, homeText } from "./home-groups.ts";
+import { ClientPage, type CountPhrase } from "./client-page.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -220,28 +221,28 @@ const TALLY_WORDS: Readonly<Record<string, readonly [string, string]>> = {
 };
 
 /**
- * The count a scope's labelled tally shows for one stored task status: the
- * number and its written status label come from the same labelled count item,
- * so the count read is that status's own and never a neighbour's.
+ * The engagement's own labelled tally, read from the page by that engagement's
+ * stored id: each figure and the written status beside it come from the same
+ * labelled count item, so the count read is that status's own and never a
+ * neighbour's. A project card's counts are a different scope and are read by
+ * `projectCountFor`.
  */
-function countFor(text: string, label: string): number {
+function engagementCounts(body: string, engagementId: string): readonly CountPhrase[] {
+  const read = new ClientPage(body);
+  const engagement = read.engagement(engagementId);
+  assert.ok(engagement !== undefined, `the page renders engagement ${engagementId}`);
+  return engagement!.tally;
+}
+
+/** The count one engagement's own tally shows for one stored task status. */
+function countIn(tally: readonly CountPhrase[], label: string): number {
   const [singular, plural] = TALLY_WORDS[label] ?? [label, label];
-  // The engagement's own tally states each status once, beside its project
-  // cards; a project card's own counts are a different scope and are read by
-  // `projectCountFor`.
-  const scope = /<ul class="counts" data-count-scope="engagement">([\s\S]*?)<\/ul>/.exec(text)?.[1] ?? "";
-  const labelled = /<strong>(\d+)<\/strong><span class="badge[^"]*"[^>]*>([^<]+)<\/span>/g;
-  const pool = scope === "" ? text : scope;
-  for (const [, count, wording] of pool.matchAll(labelled)) {
-    if (STORE_STATUS[wording ?? ""] === label || wording === singular || wording === plural) {
-      return Number(count);
-    }
-  }
-  const match = new RegExp(
-    `<li>[^<]*(?:<a[^>]*>[^<]*</a>[^<]*)?(\\d+) (?:${singular}|${plural})<`,
-  ).exec(pool);
-  assert.ok(match !== null, `no count for ${label}`);
-  return Number(match[1]);
+  const found = tally.filter((phrase) => {
+    const wording = phrase.wording.trim();
+    return STORE_STATUS[wording] === label || wording === singular || wording === plural;
+  });
+  assert.equal(found.length, 1, `one ${label} count`);
+  return found[0]!.count;
 }
 
 /** The stored token behind each written task-status label. */
@@ -773,23 +774,22 @@ describe("workspace integration: linked overview and restart", () => {
       // the in-progress project task. Beta: its single done task. Engagement
       // project tasks are counted once, in their engagement's scope, and each
       // engagement row carries its own labelled tally beside its own projects.
-      const counts = sectionOf(overview.body, "Engagements");
-      const alphaCounts = counts.slice(counts.indexOf(`href="/engagements/${alpha}"`), counts.indexOf(`href="/engagements/${beta}"`));
+      const alphaCounts = engagementCounts(overview.body, alpha);
+      const betaCounts = engagementCounts(overview.body, beta);
       // Alpha's three tasks split into two engagement-only tasks (both open)
       // and one project task (in progress), each counted once.
-      assert.equal(countFor(alphaCounts, "open"), 2);
-      assert.equal(countFor(alphaCounts, "in_progress"), 1);
-      assert.equal(countFor(alphaCounts, "done"), 0);
+      assert.equal(countIn(alphaCounts, "open"), 2);
+      assert.equal(countIn(alphaCounts, "in_progress"), 1);
+      assert.equal(countIn(alphaCounts, "done"), 0);
       const alphaStored = [ids.tasks[0], ids.tasks[1], ids.tasks[2]];
       assert.equal(alphaStored.length, 3);
       assert.equal(
-        countFor(alphaCounts, "open") + countFor(alphaCounts, "in_progress") + countFor(alphaCounts, "done"),
+        countIn(alphaCounts, "open") + countIn(alphaCounts, "in_progress") + countIn(alphaCounts, "done"),
         3,
       );
-      const betaCounts = counts.slice(counts.indexOf(`href="/engagements/${beta}"`));
-      assert.equal(countFor(betaCounts, "open"), 0);
-      assert.equal(countFor(betaCounts, "in_progress"), 0);
-      assert.equal(countFor(betaCounts, "done"), 1);
+      assert.equal(countIn(betaCounts, "open"), 0);
+      assert.equal(countIn(betaCounts, "in_progress"), 0);
+      assert.equal(countIn(betaCounts, "done"), 1);
 
       // The client-wide meeting history: every meeting of this client once,
       // ordered by date descending with a stable tie order.
@@ -1145,13 +1145,12 @@ describe("workspace integration: linked overview and restart", () => {
       // task, counted once each in their engagement's scope (the project task
       // is not also counted separately). The engagement-only lists carry the
       // completed task as well.
-      const counts = sectionOf(overview.body, "Engagements");
-      const alphaCounts = counts.slice(counts.indexOf(`href="/engagements/${ids.engagements[0]}"`), counts.indexOf(`href="/engagements/${ids.engagements[1]}"`));
-      assert.equal(countFor(alphaCounts, "open"), 1);
-      assert.equal(countFor(alphaCounts, "in_progress"), 1);
-      assert.equal(countFor(alphaCounts, "done"), 1);
+      const alphaCounts = engagementCounts(overview.body, ids.engagements[0]!);
+      assert.equal(countIn(alphaCounts, "open"), 1);
+      assert.equal(countIn(alphaCounts, "in_progress"), 1);
+      assert.equal(countIn(alphaCounts, "done"), 1);
       assert.equal(
-        countFor(alphaCounts, "open") + countFor(alphaCounts, "in_progress") + countFor(alphaCounts, "done"),
+        countIn(alphaCounts, "open") + countIn(alphaCounts, "in_progress") + countIn(alphaCounts, "done"),
         3,
       );
       // Current tasks after the restart exclude the completed task.

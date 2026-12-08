@@ -701,7 +701,10 @@ export function renderLayoutDocument(
     '<div class="layout">',
     `<header class="masthead app-header">${brand("mobile-brand")}<details class="phone-menu" data-shell="phone-menu"><summary>${icon("menu")}<span>Menu</span></summary>${nav}</details>${locationHeader(context, title)}${newMenu()}</header>`,
     `<aside class="sidebar" data-shell="rail">${brand("")}${nav}</aside>`,
-    '<div class="content">',
+    // The outermost inset the phone layout puts around a served page is marked
+    // here, where the shell renders it, so a check that measures the room left
+    // for a row's line ends at that element rather than at a guessed ancestor.
+    '<div class="content" data-content-column>',
     `<main id="main">${pageHeading}`,
     body,
     "</main>",
