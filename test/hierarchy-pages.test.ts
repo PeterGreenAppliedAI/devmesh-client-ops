@@ -306,6 +306,15 @@ function messageWithId(body: string, id: string): string | null {
   return match === null ? null : match[1];
 }
 
+/**
+ * A document as a person reads it: every tag removed, then the entities
+ * decoded, so a check on readable text is not satisfied by a stored token that
+ * only survives inside an element attribute.
+ */
+function readableText(document: string): string {
+  return unescapeHtml(document.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ");
+}
+
 /** Reverse `escapeHtml` for a parsed attribute or text value. */
 function unescapeHtml(value: string): string {
   return value
@@ -1497,7 +1506,10 @@ describe("hierarchy pages", () => {
         [["Prototype", "Planned"]],
       );
       // readable label a person can read.
-      assert.ok(!overview.body.includes("on_hold"), "the stored value stays behind the badge label");
+      assert.ok(
+        !readableText(overview.body).includes("on_hold"),
+        "the stored value stays behind the badge label",
+      );
       // The engagement page's project list shows the status badge too, once.
       const engagementPage = await send(server.origin, { path: `/engagements/${engagement.id}` });
       const engagementProjects = sectionOf(engagementPage.body, "Projects");

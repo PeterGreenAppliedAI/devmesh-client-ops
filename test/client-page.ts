@@ -42,6 +42,16 @@ export interface ClientForm {
 /** The priority words the task row prints ahead of the owner. */
 const PRIORITY_WORDS: readonly string[] = ["Low", "Normal", "High"];
 
+/** One element's own class names, split as the markup writes them. */
+function classesOf(element: PageElement): readonly string[] {
+  return (attrOf(element, "class") ?? "").split(/\s+/).filter((name) => name !== "");
+}
+
+/** One element's tag, the name a reader compares against. */
+function elementTag(element: PageElement): string {
+  return element.tag;
+}
+
 function anchorsIn(page: Page, scope: PageElement | undefined): readonly ClientLink[] {
   return page.links(scope).map((element) => ({
     label: visibleText(element),
@@ -160,6 +170,23 @@ export class ClientRow {
   /** The owner as printed in the row's own owner scope. */
   get owner(): string {
     return visibleText(firstMarkedIn(this.page, this.content, "data-fact", "owner"));
+  }
+
+  /**
+   * The decorative initials the row prints beside its owner's name, read from
+   * the owner fact's own scope so a sibling row's avatar is never picked up.
+   */
+  get ownerInitials(): string {
+    const fact = firstMarkedIn(this.page, this.content, "data-fact", "owner");
+    if (fact === undefined) return "";
+    const scope =
+      [...fact.ancestors]
+        .reverse()
+        .find((element) => elementTag(element) === "span" && classesOf(element).includes("owner")) ?? fact;
+    const tile = this.page
+      .descendants(scope)
+      .find((element) => classesOf(element).includes("avatar"));
+    return visibleText(tile);
   }
 
   /** The applicable urgency the row prints, or "" when it has none. */

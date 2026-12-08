@@ -16,6 +16,11 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { ClientPage } from "./client-page.ts";
+import { attrOf, visibleText, type Page, type PageElement } from "./page-reader.ts";
+import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
+import { icon } from "../src/ui-icons.ts";
+import { UI_STYLE } from "../src/ui-style.ts";
+import type { Client, Engagement, Meeting, Project, Task, WorkItem } from "../src/store.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -98,176 +103,507 @@ function anchorLabelled(fragment: string, label: string): string {
   return found[0].href;
 }
 
+/** The two themes every effective-style check is made in. */
+const THEMES = ["light", "dark"] as const;
+
+/** The one inline stylesheet a served page emits, as the reader receives it. */
+function pageStyle(document: string): string {
+  const blocks = [...document.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1] ?? "");
+  assert.equal(blocks.length, 1, "the served page carries one inline stylesheet");
+  return blocks[0] ?? "";
+}
+
+/** The px length one effective declaration resolves to, failing when it is absent. */
+function lengthIn(css: ReadonlyMap<string, string>, property: string, what: string): number {
+  const value = css.get(property) ?? "";
+  assert.notEqual(value, "", `${what} states ${property}`);
+  return pxOf(value);
+}
+
+/**
+ * The one element inside a scope whose own class list is exactly this name,
+ * matched whole as the markup writes it, so `panelhead` never picks up a
+ * longer class name that merely starts with it.
+ */
+function classed(page: Page, scope: PageElement | undefined, className: string): PageElement | undefined {
+  const found = page
+    .descendants(scope)
+    .filter((element) => attrOf(element, "class") === className);
+  return found.length === 1 ? found[0] : undefined;
+}
+
+/**
+ * The approved mockup's own composition as stored records: Northwind Advisory
+ * as the first client of a fresh store, its five profile fields, one planned
+ * engagement with its planned project, dated tasks covering every workflow
+ * status, a meeting and an open decision. Every value is a stored value, so the
+ * page under test renders records rather than a fixture's markup.
+ */
+async function northwind(store: Store): Promise<{
+  readonly client: Client;
+  readonly engagement: Engagement;
+  readonly project: Project;
+  readonly open: Task;
+  readonly inProgress: Task;
+  readonly waiting: Task;
+  readonly done: Task;
+  readonly meeting: Meeting;
+  readonly decision: WorkItem;
+}> {
+  const client = await store.createClient({
+    name: "Northwind Advisory",
+    background: "A synthetic client for trying the app.",
+    contacts: "Sample contacts",
+    stakeholders: "Sample stakeholders",
+    requirements: "Sample requirements",
+    objectives: "Grow recurring revenue",
+  });
+  const engagement = await store.createEngagement({
+    clientId: client.id,
+    name: "Q1 growth plan",
+    status: "planned",
+  });
+  const project = await store.createProject({
+    engagementId: engagement.id,
+    name: "Pricing review",
+    status: "planned",
+  });
+  const base = { clientId: client.id, engagementId: engagement.id, projectId: project.id };
+  const open = await store.createTask({
+    ...base,
+    title: "Draft the quarterly plan",
+    owner: "Sam Rivera",
+    priority: "high",
+    status: "open",
+    dueDate: "2001-12-02",
+  });
+  const inProgress = await store.createTask({
+    ...base,
+    title: "Collect last year's figures",
+    owner: "Ana Cole",
+    priority: "low",
+    status: "in_progress",
+    dueDate: "2001-12-09",
+  });
+  const waiting = await store.createTask({
+    ...base,
+    title: "Wait for the finance sign-off",
+    owner: "Lee Park",
+    priority: "low",
+    status: "waiting",
+    dueDate: "2001-12-18",
+  });
+  const done = await store.createTask({ ...base, title: "Close out the pricing sheet", status: "done" });
+  const meeting = await store.createMeeting({
+    clientId: client.id,
+    engagementId: engagement.id,
+    title: "Weekly check-in",
+    date: "2026-12-03",
+  });
+  const decision = await store.createItem({
+    clientId: client.id,
+    engagementId: engagement.id,
+    kind: "decision",
+    title: "Pricing sheet is out of date",
+    state: "open",
+  });
+  return { client, engagement, project, open, inProgress, waiting, done, meeting, decision };
+}
+
 describe("client page: the approved mockup, component for component", () => {
-  it("opens on a patterned hero, a jump bar, the two-card pair and its work stacks", async () => {
+  it("draws the Northwind profile, its cards, rows and their stored statuses", async () => {
     const server = await running();
     try {
-      const client = await server.store.createClient({
-        name: "Northwind Traders",
-        background: "A trading house",
-        contacts: "ops@northwind.test",
-      });
-      const engagement = await server.store.createEngagement({
-        clientId: client.id,
-        name: "Discovery",
-        status: "active",
-      });
-      const project = await server.store.createProject({
-        engagementId: engagement.id,
-        name: "Prototype",
-        status: "planned",
-      });
-      const task = await server.store.createTask({
-        clientId: client.id,
-        engagementId: engagement.id,
-        projectId: project.id,
-        title: "Draft scope",
-        owner: "Dana",
-        priority: "high",
-        status: "open",
-        dueDate: "2028-02-20",
-      });
-      await server.store.createMeeting({
-        clientId: client.id,
-        engagementId: engagement.id,
-        title: "Kickoff",
-        date: "2028-12-03",
-      });
-
-      const page = await send(server.origin, `/clients/${client.id}`);
+      const w = await northwind(server.store);
+      const path = `/clients/${w.client.id}`;
+      const page = await send(server.origin, path);
       assert.equal(page.status, 200);
       const main = mainBody(page.body);
       const read = new ClientPage(page.body);
 
-      // The hero: the decorative contour artwork, the initials, the Client
-      // profile label, the one h1, the status pill, the visible engagement
-      // count and the trailing Edit client control.
-      const hero = /<header[^>]*class="[^"]*client-header[^"]*"[^>]*data-client-header>([\s\S]*?)<\/header>/.exec(main);
-      assert.notEqual(hero, null, "the page opens on its composed client header");
-      const header = hero![1];
-      assert.match(header, /<svg class="waves"/, "the hero carries the contour artwork");
-      assert.equal(read.header?.initials, "NT", "the initials are decorative, from the stored name");
-      assert.ok(textOf(header).includes("Client profile"));
-      assert.equal(read.header?.name, "Northwind Traders", "the hero carries the one h1");
-      assert.equal(read.header?.status, "Active", "the hero badges the stored status");
-      assert.equal(read.header?.engagementCount, 1, "the hero states the visible engagement count");
-      assert.equal(read.header?.edit?.label, "Edit client");
-      assert.equal(read.header?.edit?.href, `/clients/${client.id}/edit`);
+      // The contour banner: decorative artwork, the NA tile, the Client profile
+      // label, the one h1, the Active status, the visible engagement count and
+      // the trailing pencil Edit client action.
+      const hero = read.header;
+      assert.ok(hero !== undefined, "the page opens on its composed client header");
+      const artwork = read.page
+        .descendants(hero!.element)
+        .find((element) => element.tag === "svg" && element.attrs.some((one) => one.name === "class" && one.value === "waves"));
+      assert.ok(artwork !== undefined, "the hero carries its decorative artwork");
+      assert.match(artwork!.outer, /viewBox="0 0 240 180"/, "the artwork is the reference's own box");
+      assert.equal(
+        read.page.descendants(artwork!).filter((element) => element.tag === "path").length,
+        31,
+        "the artwork is the reference's closely spaced contour paths",
+      );
+      assert.equal(hero!.initials, "NA", "the initials are decorative, from the stored name");
+      assert.equal(hero!.type, "Client profile");
+      assert.equal(hero!.name, "Northwind Advisory", "the hero carries the one h1");
+      assert.equal(hero!.status, "Active", "the hero badges the stored status");
+      assert.equal(hero!.engagementCount, 1, "the hero states the visible engagement count");
+      assert.equal(hero!.edit?.label, "Edit client");
+      assert.equal(hero!.edit?.href, `${path}/edit`);
 
-      // The jump bar: Profile, Work, Meetings and the client's own board.
+      // The jump bar: Profile, Work, Meetings and the client's own board — the
+      // board link is one anchor with a glyph on each side of its label.
       assert.deepEqual(
         read.jump.map((entry) => [entry.label, entry.href]),
         [
           ["Profile", "#profile"],
           ["Work", "#work"],
           ["Meetings", "#meetings"],
-          ["Client board", `/clients/${client.id}/kanban`],
+          ["Client board", `${path}/kanban`],
         ],
       );
+      assert.deepEqual(
+        { label: read.boardLink?.label, href: read.boardLink?.href, before: read.boardLink?.before, after: read.boardLink?.after },
+        { label: "Client board", href: `${path}/kanban`, before: 1, after: 1 },
+        "the board link carries its glyphs",
+      );
+      for (const href of ["#profile", "#work", "#meetings"]) {
+        assert.ok(read.jumpTarget(href) !== undefined, `${href} lands on a real section`);
+      }
 
-      // The top bar's breadcrumb is the whole known chain: Workspace, then the
-      // client's own section Clients as the current place, then the client this
-      // page names as a real link back to itself. The banner below it repeats the
-      // name as presentation; the shell's ancestry stays complete and visible.
+      // The shell's breadcrumb is the whole known chain.
       assert.deepEqual(
         read.location.map((entry) => [entry.label, entry.href]),
         [
           ["Workspace", ""],
           ["Clients", ""],
-          [client.name, `/clients/${client.id}`],
+          ["Northwind Advisory", path],
         ],
         "the breadcrumb is Workspace, Clients, then this client",
       );
-      const locationNav = read.page.elements.find(
-        (element) => element.tag === "nav" && element.attrs.some((one) => one.name === "aria-label" && one.value === "Location"),
-      );
-      assert.ok(locationNav !== undefined, "the page carries its one Location landmark");
-      assert.equal(
-        read.page.withHref(`/clients/${client.id}`).filter((anchor) => anchor.ancestors.includes(locationNav)).length,
-        1,
-        "the Location landmark links this client once",
-      );
 
-      // The card order of the page: Profile beside Engagements, Current tasks
-      // and the work groups on the left, Meetings above Decisions on the right,
-      // then Record management last.
+      // The card order: Profile beside Engagements, Current tasks and the work
+      // groups on the left, Meetings above Decisions on the right, then Record
+      // management last.
       assert.deepEqual(
         read.sections.map((section) => section.title),
         ["Profile", "Engagements", "Current tasks", "Meetings", "Decisions", "Record management"],
       );
       const at = (marker: string): number => main.indexOf(`${marker} class=`);
+      assert.ok(at('data-panel="profile"') < at('data-panel="engagements"'), "Profile leads the upper pair");
       assert.ok(at('data-work-group="current-tasks"') < at('data-panel="meetings"'), "Current tasks leads the lower grid");
       assert.ok(at('data-panel="meetings"') < at('data-work-group="decisions"'), "Meetings sits above Decisions");
       assert.ok(at('data-work-group="decisions"') < at('data-panel="record-management"'), "Record management is last");
 
-      // Each card states its own icon in the header. Record management is the
-      // page's footer rather than a card: the archive glyph rides its own
-      // disclosure below a plain section heading, so it is read there instead.
+      // Each card states its own decorative glyph in its own header. Record
+      // management is the page's footer rather than a card: the archive glyph
+      // rides its own disclosure below a plain section heading.
       for (const section of read.sections.filter((one) => one.title !== "Record management")) {
-        const head = /<div class="panelhead">([\s\S]*?)<\/h2>/.exec(section.element.outer)?.[1] ?? "";
-        assert.notEqual(head, "", `${section.title} has a panel header`);
-        assert.match(head, /<span class="head-icon"><svg class="ico"/, `${section.title} has an icon heading`);
+        const head = read.page
+          .descendants(section.element)
+          .find((element) => attrOf(element, "class") === "panelhead");
+        assert.ok(head !== undefined, `${section.title} opens on its own panel header`);
+        assert.ok(
+          visibleText(read.page.descendants(head).find((element) => element.tag === "h2")) !== "",
+          `${section.title}'s header names it`,
+        );
+        const iconTile = read.page.descendants(head).find((element) => attrOf(element, "class") === "head-icon");
+        assert.ok(iconTile !== undefined, `${section.title} has one icon heading`);
+        assert.equal(
+          read.page
+            .descendants(iconTile)
+            .filter((element) => element.tag === "svg" && attrOf(element, "aria-hidden") !== undefined).length,
+          1,
+          `${section.title}'s own header carries one decorative SVG`,
+        );
       }
+
+      // Record management stays the footer: a plain section heading, then the
+      // archive glyph inside the disclosure summary, before its own label.
       const footer = sectionMarked(main, 'data-panel="record-management"');
       assert.match(footer, /<h2>Record management<\/h2>/, "the footer names itself once");
       assert.doesNotMatch(footer, /class="panelhead"/, "the footer is not a sixth card");
+      const footerSummary = read.page
+        .descendants(read.management!.element)
+        .find((element) => element.tag === "summary");
+      assert.ok(footerSummary !== undefined, "the footer offers its archiving disclosure");
+      const labelAt = footerSummary!.children.findIndex((child) => visibleText(child) === "Archive client");
+      assert.notEqual(labelAt, -1, "the disclosure summary carries the Archive client label");
+      assert.equal(
+        footerSummary!.children
+          .slice(0, labelAt)
+          .filter((child) => child.tag === "svg" && attrOf(child, "aria-hidden") !== undefined).length,
+        1,
+        "the archive icon rides the disclosure summary before its label",
+      );
       assert.match(
         footer,
         /<summary><svg class="ico"[^>]*>[\s\S]*?<\/svg><span>Archive client<\/span>/,
-        "the archive icon and label ride the disclosure",
+        "the archive icon precedes the summary's own label",
       );
+
+      // The five profile facts, as labelled values in stored order.
+      assert.deepEqual(
+        read.profile.map((fact) => [fact.label, fact.value]),
+        [
+          ["Background", "A synthetic client for trying the app."],
+          ["Contacts", "Sample contacts"],
+          ["Stakeholders", "Sample stakeholders"],
+          ["Requirements", "Sample requirements"],
+          ["Objectives", "Grow recurring revenue"],
+        ],
+      );
+
+      // The one engagement row: its linked name and Planned badge, the Project
+      // inset with the folder-linked Pricing review and its four counts, then
+      // its scoped Add project.
+      const row = read.engagement(w.engagement.id);
+      assert.ok(row !== undefined, "the engagement row is read by its own id");
+      assert.equal(row.name, "Q1 growth plan");
+      assert.equal(row.href, `/engagements/${w.engagement.id}`);
+      assert.equal(row.status, "Planned");
+      assert.deepEqual(row.projects.map((one) => [one.name, one.status]), [["Pricing review", "Planned"]]);
+      assert.equal(row.project(w.project.id)?.href, `/projects/${w.project.id}`);
+      assert.deepEqual(row.project(w.project.id)?.counts.map((one) => [one.count, one.wording]), [
+        [1, "Open"],
+        [1, "In progress"],
+        [1, "Waiting"],
+        [1, "Done"],
+      ]);
+      assert.deepEqual(row.tally, [], "one project covering all tasks states the counts once");
       assert.equal(
         anchorLabelled(sectionMarked(main, 'data-panel="engagements"'), "Add engagement"),
-        `/clients/${client.id}/engagements/new`,
+        `${path}/engagements/new`,
       );
+      assert.equal(row.addProject?.label, "Add project");
+      assert.equal(row.addProject?.href, `/engagements/${w.engagement.id}/projects/new`);
 
-      // The profile facts are divided label/value rows in the stored order.
-      assert.deepEqual(read.profile.map((fact) => fact.label), ["Background", "Contacts"]);
-      assert.match(main, /<div class="profile"[^>]*><dl>/, "the facts are one divided profile block");
+      // The Current tasks card: a filled Add task, then one row per unfinished
+      // task — linked title and named pencil above owner, priority, status and
+      // date, with the urgency beneath a past-due row.
+      const tasks = read.section("current-tasks");
+      assert.ok(tasks !== undefined);
+      assert.equal(tasks!.link("Add task")?.href, `/new/task?client=${w.client.id}`);
+      assert.deepEqual(
+        tasks!.rows.map((one) => one.id),
+        [w.open.id, w.inProgress.id, w.waiting.id],
+        "the done task is not a current task",
+      );
+      const openRow = tasks!.row(w.open.id);
+      assert.ok(openRow !== undefined);
+      assert.equal(openRow!.title, "Draft the quarterly plan");
+      assert.equal(openRow!.href, `/tasks/${w.open.id}`);
+      assert.equal(openRow!.owner, "Sam Rivera", "the owner is read inside its own fact");
+      assert.equal(openRow!.ownerInitials, "SR", "the owner fact carries the decorative initials beside the name");
+      assert.match(
+        openRow!.content.outer,
+        /<span class="avatar" aria-hidden="true">SR<\/span><span data-fact="owner">Sam Rivera<\/span>/,
+        "the initials tile and the stored name sit together in the owner fact",
+      );
+      assert.equal(openRow!.priority, "High");
+      assert.equal(openRow!.status, "Open");
+      assert.equal(openRow!.datetime, "2001-12-02", "the date is a readable calendar day");
+      assert.equal(openRow!.editHref, `/tasks/${w.open.id}/edit`);
+      assert.equal(openRow!.editName, "Edit Draft the quarterly plan", "the pencil is named");
+      assert.notEqual(openRow!.urgency, "", "a past-due row prints its urgency beneath");
+      assert.equal(tasks!.row(w.inProgress.id)?.status, "In progress");
+      assert.equal(tasks!.row(w.inProgress.id)?.priority, "Low");
+      assert.equal(tasks!.row(w.waiting.id)?.status, "Waiting");
 
-      // One linked engagement with its status, a folder project card with that
-      // project's four labelled counts, and one scoped Add project.
-      const row = read.engagement(engagement.id);
-      assert.ok(row !== undefined, "the engagement row is read by its own id");
-      assert.equal(row.name, "Discovery");
-      assert.equal(row.href, `/engagements/${engagement.id}`);
-      assert.equal(row.status, "Active");
-      assert.deepEqual(row.projects.map((one) => [one.name, one.status]), [["Prototype", "Planned"]]);
-      assert.deepEqual(row.projects[0]?.counts.map((one) => [one.count, one.wording]), [
-        [1, "Open"],
-        [0, "In progress"],
-        [0, "Waiting"],
-        [0, "Done"],
-      ]);
-      assert.equal(anchorLabelled(sectionMarked(main, 'data-panel="engagements"'), "Add project"), `/engagements/${engagement.id}/projects/new`);
-      // A single project covering every visible task states the counts once, so
-      // the engagement prints no second tally of the same scope.
-      assert.deepEqual(row.tally, [], "one project covering all tasks states the counts once");
+      // Meetings: the header's own Add meeting, then a row with its month-and-day
+      // tile, its linked title, its full date and its named pencil.
+      const meetings = read.meetingsSection;
+      assert.ok(meetings !== undefined);
+      assert.equal(meetings!.link("Add meeting")?.href, `/new/meeting?client=${w.client.id}`);
+      const meetingRow = meetings!.row(w.meeting.id);
+      assert.ok(meetingRow !== undefined, "the meeting row is read by its own stored id");
+      assert.equal(meetingRow!.tileMonth, "DEC");
+      assert.equal(meetingRow!.tileDay, "03");
+      assert.equal(meetingRow!.title, "Weekly check-in");
+      assert.equal(meetingRow!.date, "Thu 3 Dec 2026");
+      assert.equal(meetingRow!.datetime, "2026-12-03");
+      assert.equal(meetingRow!.editHref, `/meetings/${w.meeting.id}/edit`);
+      assert.equal(meetingRow!.editName, "Edit Weekly check-in");
 
-      // The Current tasks card: a filled Add task, then the linked title and its
-      // pencil above the owner, priority, status and date.
-      const taskCard = sectionMarked(main, 'data-work-group="current-tasks"');
-      assert.equal(anchorLabelled(taskCard, "Add task"), `/new/task?client=${client.id}`);
-      assert.match(taskCard, /class="action-primary/, "Add task is the filled primary action");
-      const taskRow = read.tasks[0];
-      assert.equal(taskRow?.title, "Draft scope");
-      assert.equal(taskRow?.href, `/tasks/${task.id}`);
-      assert.equal(taskRow?.owner, "Dana");
-      assert.equal(taskRow?.priority, "High");
-      assert.equal(taskRow?.status, "Open");
-      assert.equal(taskRow?.datetime, "2028-02-20");
-      assert.equal(taskRow?.editHref, `/tasks/${task.id}/edit`);
-      assert.match(taskCard, /<span class="avatar"/, "the owner is introduced by decorative initials");
-      assert.match(taskCard, /<time datetime="2028-02-20">/, "the date is a readable calendar day");
+      // Decisions: the header's own Add work item, then the open decision with
+      // its kind, its state chip and its named pencil.
+      const decisions = read.section("decisions");
+      assert.ok(decisions !== undefined);
+      assert.equal(decisions!.link("Add work item")?.href, `/new/work-item?client=${w.client.id}`);
+      const decisionRow = decisions!.row(w.decision.id);
+      assert.ok(decisionRow !== undefined);
+      assert.equal(decisionRow!.title, "Pricing sheet is out of date");
+      assert.equal(decisionRow!.kind, "Decision");
+      assert.equal(decisionRow!.status, "Open");
+      assert.equal(decisionRow!.editHref, `/items/${w.decision.id}/edit`);
+      assert.equal(decisionRow!.editName, "Edit Pricing sheet is out of date");
 
-      // Meetings and Decisions each carry their own quiet Add.
-      assert.equal(anchorLabelled(sectionMarked(main, 'data-panel="meetings"'), "Add meeting"), `/new/meeting?client=${client.id}`);
-      assert.equal(anchorLabelled(sectionMarked(main, 'data-work-group="decisions"'), "Add work item"), `/new/work-item?client=${client.id}`);
-      assert.match(sectionMarked(main, 'data-panel="meetings"'), /<div class="daybox"/, "a meeting row carries its month-and-day tile");
-      assert.match(sectionMarked(main, 'data-panel="record-management"'), /archive-control|archive-notice/);
+      // Record management: the archive-icon disclosure and its confirmation.
+      const management = read.management;
+      assert.ok(management !== undefined);
+      assert.equal(management!.title, "Record management");
+      assert.deepEqual(
+        management!.forms.map((form) => [form.action, form.method]),
+        [[`/clients/${w.client.id}/archive`, "post"]],
+        "the footer offers the one archive confirmation",
+      );
+      assert.match(sectionMarked(main, 'data-panel="record-management"'), /Confirm archive/);
+
+      // Every stored status the page distinguishes carries its own tone marker,
+      // and the stylesheet re-points those markers at the profile's tone tokens
+      // so Active reads success, Planned and Open neutral and In progress info.
+      for (const [scope, name, value] of [
+        [hero!.element, "data-fact", "status"],
+        [row.element, "data-fact", "name"],
+        [openRow!.content, "data-fact", "status"],
+        [decisionRow!.content, "data-fact", "state"],
+      ] as const) {
+        const marked = read.page
+          .within(scope, name)
+          .filter((element) => attrOf(element, name) === value && attrOf(element, "data-value") !== "");
+        assert.equal(marked.length, 1, `the ${value} fact carries its stored value`);
+      }
+      assert.equal(attrOf(read.page.within(hero!.element, "data-fact").find((one) => attrOf(one, "data-fact") === "status")!, "data-value"), "active");
+      assert.equal(attrOf(read.page.within(row.element, "data-fact").find((one) => attrOf(one, "data-fact") === "name")!, "data-value"), "planned");
+      assert.equal(attrOf(read.page.within(openRow!.content, "data-fact").find((one) => attrOf(one, "data-fact") === "status")!, "data-value"), "open");
     } finally {
       await server.close();
     }
+  });
+
+  it("aligns the upper pair's two cards and their header bars at 1366 px", async () => {
+    // The two direct cards of `#profile` share a top edge and a header divider
+    // line: both take the same top margin, top padding and top border, and both
+    // header bars the same minimum block size, so neither card lifts its own
+    // divider above its neighbour's. Measured from the served sheet at the
+    // laptop width in both themes, against the markup the page actually emits.
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      const page = await send(server.origin, `/clients/${w.client.id}`);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const style = pageStyle(page.body);
+      const cards = read.sections
+        .filter((section) => section.key === "profile" || section.key === "engagements")
+        .map((section) => section.element);
+      assert.equal(cards.length, 2, "the upper pair holds two cards");
+      const heads = cards.map((card) => classed(read.page, card, "panelhead"));
+      for (const head of heads) assert.ok(head !== undefined, "each card opens on its own panel header");
+      for (const theme of THEMES) {
+        for (let index = 0; index < cards.length; index += 1) {
+          const card = cards[index]!;
+          const css = effectiveCss(style, frameOf(card), { width: 1366, theme });
+          const name = read.sections.filter((one) => one.element === card)[0]!.title;
+          assert.equal(lengthIn(css, "margin-top", name), 0, `${theme}: ${name} takes no top margin of its own`);
+          assert.notEqual(
+            css.get("border-top-style") ?? "none",
+            "none",
+            `${theme}: ${name} keeps a top border for its divider`,
+          );
+          assert.equal(lengthIn(css, "padding-top", name), 0, `${theme}: ${name} pads above its header evenly`);
+          const headCss = effectiveCss(style, frameOf(heads[index]!), { width: 1366, theme });
+          assert.equal(lengthIn(headCss, "min-block-size", `${name}'s header`), 64, `${theme}: the 64 px header bar`);
+          assert.notEqual(headCss.get("border-bottom-style") ?? "none", "none", `${theme}: ${name}'s header carries its divider`);
+          assert.equal(
+            lengthIn(headCss, "border-bottom-width", `${name}'s header`),
+            lengthIn(css, "border-top-width", name),
+            `${theme}: both dividers are the same weight`,
+          );
+        }
+        // Both cards land on the same top coordinate, so neither is pushed down.
+        assert.equal(
+          lengthIn(effectiveCss(style, frameOf(cards[0]!), { width: 1366, theme }), "margin-top", "Profile"),
+          lengthIn(effectiveCss(style, frameOf(cards[1]!), { width: 1366, theme }), "margin-top", "Engagements"),
+          `${theme}: the pair shares its top edge`,
+        );
+        assert.equal(
+          lengthIn(effectiveCss(style, frameOf(heads[0]!), { width: 1366, theme }), "min-block-size", "Profile's header"),
+          lengthIn(effectiveCss(style, frameOf(heads[1]!), { width: 1366, theme }), "min-block-size", "Engagements' header"),
+          `${theme}: the pair shares its header bar height`,
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("lays the phone header out with the NA tile beside the name and Edit on its own row at 390 px", async () => {
+    // The phone rules are read the way the browser resolves them: the Edit
+    // client action spans the whole identity grid row rather than sitting in a
+    // typo'd selector that matches nothing, the heading takes the phone size,
+    // and a longer stored name still wraps instead of widening the page.
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      const page = await send(server.origin, `/clients/${w.client.id}`);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const style = pageStyle(page.body);
+      const hero = read.header!.element;
+      const edit = read.page.links(hero).find((anchor) => visibleText(anchor) === "Edit client");
+      assert.ok(edit !== undefined, "the hero carries its Edit client action");
+      const heading = read.page.descendants(hero).find((element) => element.tag === "h1");
+      assert.ok(heading !== undefined, "the hero carries the page's one heading");
+      const tile = classed(read.page, hero, "hero-initial");
+      assert.ok(tile !== undefined, "the hero carries the initials tile");
+      for (const theme of THEMES) {
+        for (const width of [390, 560]) {
+          const heroCss = effectiveCss(style, frameOf(hero), { width, theme });
+          assert.match(heroCss.get("grid-template-columns") ?? "", /auto/, `${theme} ${width}: the tile column`);
+          assert.equal(heroCss.get("align-items"), "start", `${theme} ${width}: the tile aligns to the top`);
+          const tileCss = effectiveCss(style, frameOf(tile!), { width, theme });
+          assert.equal(lengthIn(tileCss, "width", `${theme} ${width} tile`), 50, `${theme} ${width}: the 50 px tile`);
+          assert.equal(lengthIn(tileCss, "height", `${theme} ${width} tile`), 50, `${theme} ${width}: the 50 px tile`);
+          // Edit client spans both columns of the identity grid below the name,
+          // so it keeps a reachable row of its own at phone width.
+          const editCss = effectiveCss(style, frameOf(edit!), { width, theme });
+          assert.equal(editCss.get("grid-column"), "1/-1", `${theme} ${width}: Edit client spans the grid`);
+          assert.equal(editCss.get("justify-self"), "start", `${theme} ${width}: Edit client starts its row`);
+          assert.ok(lengthIn(editCss, "min-height", `${theme} ${width} Edit client`) >= 24, `${theme} ${width}: a real target`);
+          // The heading takes the phone size and can still wrap a longer name.
+          const headingCss = effectiveCss(style, frameOf(heading!), { width, theme });
+          assert.equal(lengthIn(headingCss, "font-size", `${theme} ${width} heading`), 28, `${theme} ${width}: the phone heading size`);
+          assert.equal(headingCss.get("min-width"), "0", `${theme} ${width}: the heading may shrink`);
+          assert.equal(headingCss.get("overflow-wrap"), "anywhere", `${theme} ${width}: a long name wraps`);
+          // The jump strip trims its inline padding but keeps its hit height, and
+          // the board link keeps its auto start margin so it reaches the edge.
+          const jump = read.page
+            .elements.find((element) => element.tag === "nav" && attrOf(element, "aria-label") === "Client sections");
+          assert.ok(jump !== undefined, "the jump strip is a landmark");
+          const jumpLink = read.page.links(jump).find((anchor) => visibleText(anchor) === "Profile");
+          assert.ok(jumpLink !== undefined, "the jump strip opens on Profile");
+          const jumpCss = effectiveCss(style, frameOf(jumpLink!), { width, theme });
+          assert.equal(lengthIn(jumpCss, "padding-left", `${theme} ${width} jump link`), 4, `${theme} ${width}: trimmed inline padding`);
+          assert.ok(lengthIn(jumpCss, "min-height", `${theme} ${width} jump link`) >= 44, `${theme} ${width}: the hit area is kept`);
+          const board = read.page.links(jump).find((anchor) => visibleText(anchor) === "Client board");
+          assert.ok(board !== undefined, "the jump strip ends on the board link");
+          assert.equal(effectiveCss(style, frameOf(board!), { width, theme }).get("margin-left"), "auto", `${theme} ${width}: the board link starts its own row edge`);
+          assert.equal(effectiveCss(style, frameOf(board!), { width, theme }).get("flex-wrap"), "nowrap", `${theme} ${width}: its glyphs stay with its label`);
+        }
+        // Desktop keeps the larger heading and the trailing Edit action.
+        const desktopHeading = effectiveCss(style, frameOf(heading!), { width: 1366, theme });
+        assert.equal(lengthIn(desktopHeading, "font-size", `${theme} desktop heading`), 32, `${theme}: the desktop heading size`);
+        assert.equal(effectiveCss(style, frameOf(edit!), { width: 1366, theme }).get("justify-self"), "end", `${theme}: the trailing Edit`);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("resolves the profile's badge tones from the stored values, in both themes", () => {
+    // The shared helper maps Active, Planned, Open and In progress onto one
+    // information pair; the client page's own rules re-point the marker it puts
+    // on each stored value, scoped to the hero and the profile and work grids.
+    // The neutral pair is the stylesheet's muted surface, not a token pair of
+    // its own; success and info are the profile's existing pairs.
+    const pairs: readonly (readonly [string, string])[] = [
+      ["active", "success-bg"],
+      ["planned", "surface-muted"],
+      ["open", "surface-muted"],
+      ["in_progress", "info-bg"],
+    ];
+    for (const [value, token] of pairs) {
+      const rule = new RegExp(
+        `\\[data-value=${value}\\][^{}]*\\{background:var\\(--${token}\\)`,
+      );
+      assert.match(UI_STYLE, rule, `${value} reads the ${token} pair`);
+    }
+    assert.match(UI_STYLE, /\.client-grid ul\.counts>li\[data-value=open\]>\.badge\{color:var\(--text\)/);
+    assert.match(UI_STYLE, /ul\.counts \.badge\{[^}]*background-color:transparent/, "count labels stay transparent");
   });
 });
 
