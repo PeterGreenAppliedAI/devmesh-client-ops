@@ -203,6 +203,13 @@ export const UI_STYLE = [
   // list item with no generated content behind it.
   ".breadcrumb li.crumb-sep{display:flex;align-items:center;color:var(--muted)}",
   ".breadcrumb li.crumb-sep .ico{width:14px;height:14px}",
+  // A quiet location entry keeps its link and name in the document but is not
+  // drawn: the client profile's top bar ends at Clients, because the banner
+  // below it already names the client. It is clipped the way the shared
+  // visually-hidden utility clips, so no page content is hidden from the
+  // document, only from the drawn row.
+  ".breadcrumb ol>[data-crumb-quiet]{position:absolute;width:1px;height:1px;margin:0;padding:0;clip:rect(0 0 0 0);clip-path:inset(50%)}",
+  ".breadcrumb>ol>[data-crumb-quiet].crumb-sep{display:none}",
   ".breadcrumb [aria-current=page]{color:var(--text);font-weight:var(--weight-semibold);overflow-wrap:anywhere;min-width:0}",
   "main{padding:var(--space-4) 0;max-width:none;min-width:0;overflow-wrap:anywhere}",
   "main.bare{max-width:none;padding:var(--space-6) var(--space-4)}",
@@ -714,7 +721,7 @@ export const UI_STYLE = [
   ".client-grid ul.counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-1) var(--space-2)}",
   ".client-grid ul.counts>li{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);min-width:0;max-width:100%}",
   ".client-grid ul.counts>li>strong{font-size:var(--size-md);font-weight:var(--weight-bold);line-height:var(--line-height-tight);font-variant-numeric:tabular-nums}",
-  ".client-grid ul.counts .badge{display:block;padding:var(--space-0);background-color:transparent;white-space:normal;text-wrap:initial;overflow-wrap:normal;word-break:keep-all;hyphens:none;max-width:100%;min-width:var(--space-0);font-size:var(--size-xs);line-height:var(--line-height-badge)}",
+  ".client-grid ul.counts .badge{display:block;padding:var(--space-0);background-color:transparent;white-space:normal;text-wrap:initial;overflow-wrap:anywhere;word-break:normal;hyphens:none;max-width:100%;min-width:var(--space-0);font-size:var(--size-xs);line-height:var(--line-height-badge)}",
   ".client-grid .engagements+.caption,.client-grid .caption+.counts{margin-top:var(--space-1)}",
   ".client-grid [data-fact=add-project]{padding:var(--space-2) var(--space-0) var(--space-3)}",
   // One client work row: the linked title and its pencil above one line of

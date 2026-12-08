@@ -935,6 +935,10 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
 
   return renderPage(client.name, body, {
     ...layoutContextFor(`/clients/${encodeURIComponent(clientId)}`, snapshot),
+    // The banner already names this client, so the drawn breadcrumb ends at
+    // Clients; the client's own Location link stays in the document, where the
+    // navigation readers still find the ancestry the shell supplies.
+    quietAncestry: true,
     renderHeading: (heading) =>
       clientHeader(
         initialsOf(client.name),
