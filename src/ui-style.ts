@@ -208,9 +208,10 @@ export const UI_STYLE = [
   // trimming is presentation only and keyed off the banner's own marker: every
   // other record page keeps drawing its whole chain, and this client's own
   // Location link stays in the document where a navigation reader still finds
-  // it.
-  ".layout:has([data-client-header]) .breadcrumb ol>li:has(>a){display:none}",
-  ".layout:has([data-client-header]) .breadcrumb ol>li.crumb-sep:has(+li>a){display:none}",
+  // it, and a keyboard focus reveals its name and focus outline instead of
+  // dropping it from the tab order.
+  ".layout:has([data-client-header]) .breadcrumb ol>li:has(>a):not(:focus-within){position:absolute;width:1px;height:1px;margin:var(--space-0);padding:var(--space-0);overflow:hidden;clip-path:inset(50%);white-space:nowrap}",
+  ".layout:has([data-client-header]) .breadcrumb ol>li.crumb-sep:has(+li>a:not(:focus-within)){display:none}",
   ".breadcrumb [aria-current=page]{color:var(--text);font-weight:var(--weight-semibold);overflow-wrap:anywhere;min-width:0}",
   "main{padding:var(--space-4) 0;max-width:none;min-width:0;overflow-wrap:anywhere}",
   "main.bare{max-width:none;padding:var(--space-6) var(--space-4)}",

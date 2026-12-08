@@ -1041,7 +1041,7 @@ describe("ui-style: reflow at the specified widths", () => {
       assert.ok(LONG_CLIENT_NAME.length * GLYPH_PX > width, `the 200-character name is wider than ${width} px`);
       // The one exception is the visually hidden utility, which clips the
     // duplicate global crumb deliberately; no page content is clipped.
-    const withoutHidden = resolved.replace(/\.[^{}]*visually-hidden\{[^}]*\}/, "");
+    const withoutHidden = resolved.replace(/\.[^{}]*visually-hidden\{[^}]*\}/, "").replace(/[^{}]+\{[^}]*clip-path:inset\(50%\)[^}]*\}/g, "");
     assert.ok(!/text-overflow:ellipsis|white-space:nowrap|overflow:hidden/.test(withoutHidden), "no clipping");
     }
   });
