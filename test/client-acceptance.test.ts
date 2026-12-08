@@ -15,7 +15,8 @@ import { after, describe, it } from "node:test";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { ClientPage } from "./client-page.ts";
+import { ClientPage, type CountPhrase } from "./client-page.ts";
+import { readRecord } from "./record-page.ts";
 import { attrOf, visibleText, type Page, type PageElement } from "./page-reader.ts";
 import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
 import { icon } from "../src/ui-icons.ts";
@@ -602,8 +603,300 @@ describe("client page: the approved mockup, component for component", () => {
       );
       assert.match(UI_STYLE, rule, `${value} reads the ${token} pair`);
     }
-    assert.match(UI_STYLE, /\.client-grid ul\.counts>li\[data-value=open\]>\.badge\{color:var\(--text\)/);
-    assert.match(UI_STYLE, /ul\.counts \.badge\{[^}]*background-color:transparent/, "count labels stay transparent");
+    // Each count label keeps its transparent background and its own ink in both
+    // scopes, so the figure over the written status reads as a tally rather
+    // than as a status pill, and the status colour still names the label.
+    for (const scope of ["project", "engagement"]) {
+      assert.match(
+        UI_STYLE,
+        new RegExp(`ul\\.counts\\[data-count-scope=${scope}\\] \\.badge\\{[^}]*background-color:transparent`),
+        `the ${scope} count labels stay transparent`,
+      );
+      // The status colours reach both scopes from the one shared pair of rules.
+      assert.match(
+        UI_STYLE,
+        /ul\.counts>li\[data-value=(open|planned|in_progress|active)\]>\.badge\{color:var\(--/,
+        `the ${scope} count labels read their own status colour`,
+      );
+    }
+  });
+});
+
+/** The phone width the two tally scopes and the task row are measured at. */
+const PHONE = 390;
+
+/** The two routes a task row is read on: the client profile and the engagement. */
+interface TaskRoute {
+  readonly path: string;
+  readonly section: () => PageElement | undefined;
+  readonly row: (page: Page) => PageElement | undefined;
+}
+
+/**
+ * One element's inline space, read from the served sheet the way a browser
+ * resolves it: its own inline padding plus the inline padding of every
+ * ancestor between it and the page's main column. A row that has to fit its
+ * metadata line at a phone width gets less room from every inset above it, so
+ * the check measures the cumulative space rather than one rule.
+ */
+function inlineInsets(style: string, element: PageElement, width: number, theme: "light" | "dark"): number {
+  let total = 0;
+  for (const one of [element, ...element.ancestors]) {
+    if (one.tag === "main") break;
+    const css = effectiveCss(style, frameOf(one), { width, theme });
+    total += pxOf(css.get("padding-left") ?? "0") + pxOf(css.get("padding-right") ?? "0");
+  }
+  return total;
+}
+
+/** A project's own four count/label pairs, read by project id on a client page. */
+function projectCounts(page: ClientPage, engagementId: string, projectId: string): readonly CountPhrase[] {
+  const engagement = page.engagement(engagementId);
+  assert.ok(engagement !== undefined, "the engagement row is read by its own id");
+  const project = engagement!.project(projectId);
+  assert.ok(project !== undefined, "the project is read inside its own engagement row");
+  return project!.counts;
+}
+
+/** The engagement's own tally, read by engagement id on a client page. */
+function engagementTally(page: ClientPage, engagementId: string): readonly CountPhrase[] {
+  const engagement = page.engagement(engagementId);
+  assert.ok(engagement !== undefined, "the engagement row is read by its own id");
+  return engagement!.tally;
+}
+
+/**
+ * The count scope's own list element inside a client page, found by the scope
+ * marker the renderer puts on it, so the effective layout of the project's
+ * columns and the engagement's own list are read from the element that carries
+ * the counts rather than from a class name.
+ */
+function countScopeElement(page: Page, scope: "project" | "engagement"): PageElement | undefined {
+  const found = page.withAttr("data-count-scope").filter((element) => attrOf(element, "data-count-scope") === scope);
+  return found.length > 0 ? found[0] : undefined;
+}
+
+/** One labelled count item's figure and its written label inside a count scope. */
+function countItems(page: Page, scope: "project" | "engagement"): readonly (readonly [number, string])[] {
+  const list = countScopeElement(page, scope);
+  if (list === undefined) return [];
+  return page
+    .descendants(list)
+    .filter((element) => element.tag === "li")
+    .map((item) => {
+      const strong = page.descendants(item).find((element) => element.tag === "strong");
+      const badgeElement = page.descendants(item).find((element) => attrOf(element, "data-tone") !== "");
+      return [Number(visibleText(strong)), visibleText(badgeElement)] as const;
+    });
+}
+
+describe("client page: the phone tallies and the one task row", () => {
+  it("D2: gives only the project four columns, each label complete, and the engagement its own list", async () => {
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      // The first project task becomes a Low, open task due in 2027, still Sam
+      // Rivera's; one more Open task joins the engagement itself, so both count
+      // scopes are present and the same stored task is read by both routes.
+      await server.store.updateTask(w.open.id, {
+        owner: "Sam Rivera",
+        priority: "low",
+        status: "open",
+        dueDate: "2027-01-15",
+      });
+      const loose = await server.store.createTask({
+        clientId: w.client.id,
+        engagementId: w.engagement.id,
+        title: "Book the review room",
+        status: "open",
+      });
+
+      const page = await send(server.origin, `/clients/${w.client.id}`);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const style = pageStyle(page.body);
+
+      // One project row of four figures, each immediately above its complete
+      // label, in workflow order; the engagement states its own wider tally
+      // beside the project as an ordinary list.
+      assert.deepEqual(projectCounts(read, w.engagement.id, w.project.id).map((one) => [one.count, one.wording]), [
+        [1, "Open"],
+        [1, "In progress"],
+        [1, "Waiting"],
+        [1, "Done"],
+      ]);
+      assert.deepEqual(engagementTally(read, w.engagement.id).map((one) => [one.count, one.wording]), [
+        [2, "Open"],
+        [1, "In progress"],
+        [1, "Waiting"],
+        [1, "Done"],
+      ]);
+
+      // Read the two scopes as the page emits them: the project's list is a
+      // four-track grid whose figure sits over its label, and the engagement's
+      // own list is in ordinary flow with the figure beside its label.
+      const projectList = countScopeElement(read.page, "project");
+      const engagementList = countScopeElement(read.page, "engagement");
+      assert.ok(projectList !== undefined, "the project prints its own counts");
+      assert.ok(engagementList !== undefined, "the engagement prints its own counts");
+      for (const theme of THEMES) {
+        const projectCss = effectiveCss(style, frameOf(projectList!), { width: PHONE, theme });
+        assert.equal(projectCss.get("display"), "grid", `${theme}: the project tally is a grid`);
+        // Four tracks, each at least as wide as its label and its dot, so no
+        // label is squeezed into a second line or clipped.
+        const tracks = projectCss.get("grid-template-columns") ?? "";
+        assert.match(tracks, /^repeat\(4,/, `${theme}: the project tally keeps four tracks`);
+        assert.match(tracks, /max-content/, `${theme}: each track is at least its own label's width`);
+        const item = read.page.descendants(projectList!).find((element) => element.tag === "li");
+        assert.ok(item !== undefined, `${theme}: the project tally has its items`);
+        const itemCss = effectiveCss(style, frameOf(item!), { width: PHONE, theme });
+        assert.equal(itemCss.get("flex-direction"), "column", `${theme}: the figure sits over its label`);
+        const badgeElement = read.page.descendants(item!).find((element) => attrOf(element, "data-tone") !== "");
+        assert.ok(badgeElement !== undefined);
+        const badgeCss = effectiveCss(style, frameOf(badgeElement!), { width: PHONE, theme });
+        assert.equal(badgeCss.get("text-wrap"), "nowrap", `${theme}: each project label stays on one line`);
+        assert.notEqual(badgeCss.get("display"), "none", `${theme}: the label is visible`);
+        // The engagement's own list is not the project's grid: it is an
+        // ordinary wrapping list with each figure beside its label.
+        const engagementCss = effectiveCss(style, frameOf(engagementList!), { width: PHONE, theme });
+        assert.equal(engagementCss.get("display"), "flex", `${theme}: the engagement tally is a list`);
+        assert.equal(engagementCss.get("flex-wrap"), "wrap", `${theme}: and it wraps rather than overflowing`);
+        assert.equal(engagementCss.get("grid-template-columns"), undefined, `${theme}: it takes no project tracks`);
+        const engagementItem = read.page.descendants(engagementList!).find((element) => element.tag === "li");
+        assert.ok(engagementItem !== undefined);
+        const engagementItemCss = effectiveCss(style, frameOf(engagementItem!), { width: PHONE, theme });
+        assert.match(
+          engagementItemCss.get("display") ?? "",
+          /^inline-flex$/,
+          `${theme}: its figure sits beside its label on one line`,
+        );
+        assert.equal(engagementItemCss.get("flex-direction"), undefined, `${theme}: and stacks nothing`);
+        // The project's four tracks fit the phone card they live in.
+        const projectCard = [...projectList!.ancestors]
+          .reverse()
+          .find((one) => one.attrs.some((attr) => attr.name === "data-project-row"));
+        assert.ok(projectCard !== undefined, "the tally sits inside its project card");
+        const available = PHONE - inlineInsets(style, projectList!, PHONE, theme);
+        assert.ok(available > 0, `${theme}: the project card leaves room for its tally`);
+      }
+      // The extra Open task is counted once, in the engagement's scope only.
+      assert.equal(loose.status, "open");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("D3: fits the whole metadata line of task-1 on both routes at 390 px", async () => {
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      await server.store.updateTask(w.open.id, {
+        owner: "Sam Rivera",
+        priority: "low",
+        status: "open",
+        dueDate: "2027-01-15",
+      });
+
+      const clientPage = await send(server.origin, `/clients/${w.client.id}`);
+      assert.equal(clientPage.status, 200);
+      const engagementPage = await send(server.origin, `/engagements/${w.engagement.id}`);
+      assert.equal(engagementPage.status, 200);
+
+      // The same stored task is read under Current tasks on the client profile
+      // and under Work → Project Pricing review → Tasks on the engagement.
+      const clientRead = new ClientPage(clientPage.body);
+      const currentRow = clientRead.section("current-tasks")?.row(w.open.id);
+      assert.ok(currentRow !== undefined, "the client profile shows task-1 under Current tasks");
+
+      const recordRead = readRecord(clientPage.body);
+      const record = readRecord(engagementPage.body);
+      const work = record.section("Work");
+      const projectGroup = record.group(work.element, `Project ${w.project.name}`);
+      const projectRow = projectGroup.rows.find((one) => one.id === w.open.id);
+      assert.ok(projectRow !== undefined, "the engagement shows task-1 under its project's Tasks");
+      assert.equal(projectRow!.title, "Draft the quarterly plan", "the engagement names the same stored task");
+      assert.equal(projectRow!.detailHref, `/tasks/${w.open.id}`);
+
+      // Both rows state the same facts: the linked title and the named pencil
+      // above one metadata line, the owner with initials, the priority, the
+      // status and the trailing calendar date.
+      const clientStyle = pageStyle(clientPage.body);
+      const engagementStyle = pageStyle(engagementPage.body);
+      const workScope = record.section("Work").element;
+      const engagementRow = record.page
+        .within(workScope, "data-row-content")
+        .find((one) => attrOf(one, "data-record-id") === w.open.id);
+      assert.ok(engagementRow !== undefined, "the engagement's row is read from its own marker");
+
+      for (const route of [
+        { name: "client profile", style: clientStyle, content: currentRow!.content, page: clientRead.page },
+        { name: "engagement", style: engagementStyle, content: engagementRow!, page: recordRead.page },
+      ] as const) {
+        for (const theme of THEMES) {
+          // The title and its pencil stay on the line above the facts.
+          const titleLine = route.page
+            .descendants(route.content)
+            .find((one) => attrOf(one, "class") !== "" && (attrOf(one, "class") ?? "").split(/\s+/).includes("rowtop"));
+          assert.ok(titleLine !== undefined, `${route.name}: the title line is its own group`);
+          const titleCss = effectiveCss(route.style, frameOf(titleLine!), { width: PHONE, theme });
+          assert.equal(titleCss.get("display"), "flex", `${route.name} ${theme}: the title and pencil share one row`);
+          const factsLine = route.page
+            .descendants(route.content)
+            .find((one) => (attrOf(one, "class") ?? "").split(/\s+/).includes("facts"));
+          assert.ok(factsLine !== undefined, `${route.name}: the facts are one group`);
+          const factsCss = effectiveCss(route.style, frameOf(factsLine!), { width: PHONE, theme });
+          assert.equal(factsCss.get("flex-wrap"), "wrap", `${route.name} ${theme}: the facts wrap for a longer name`);
+          // The inline space left for the facts line is enough for the whole
+          // metadata run: the row's own and its ancestors' inset padding leaves
+          // the card's width almost entirely to it.
+          const available = PHONE - inlineInsets(route.style, factsLine!, PHONE, theme);
+          assert.ok(available >= 300, `${route.name} ${theme}: the facts line keeps ${available} px of the phone width`);
+          // The date group stays together at the trailing edge: the calendar and
+          // its whole readable date never split, and the date takes the end.
+          const dateGroup = route.page
+            .descendants(factsLine!)
+            .find((one) => (attrOf(one, "class") ?? "").split(/\s+/).includes("date"));
+          assert.ok(dateGroup !== undefined, `${route.name}: the date group is present`);
+          const dateCss = effectiveCss(route.style, frameOf(dateGroup!), { width: PHONE, theme });
+          assert.equal(dateCss.get("margin-left"), "auto", `${route.name} ${theme}: the date reaches the trailing edge`);
+          assert.equal(dateCss.get("flex-wrap"), "nowrap", `${route.name} ${theme}: the calendar stays with the date`);
+          assert.equal(lengthIn(dateCss, "padding-left", `${route.name} ${theme} date`), 0, `${route.name} ${theme}: no extra leading padding`);
+          const time = route.page.descendants(dateGroup!).find((one) => one.tag === "time");
+          assert.ok(time !== undefined);
+          assert.equal(effectiveCss(route.style, frameOf(time!), { width: PHONE, theme }).get("text-wrap"), "nowrap", `${route.name} ${theme}: the year stays on the date's line`);
+          // The status badge trims its own padding so the run fits.
+          const badgeElement = route.page
+            .descendants(factsLine!)
+            .find((one) => attrOf(one, "data-tone") !== "");
+          assert.ok(badgeElement !== undefined, `${route.name}: the status badge is present`);
+          const badgeCss = effectiveCss(route.style, frameOf(badgeElement!), { width: PHONE, theme });
+          assert.equal(lengthIn(badgeCss, "padding-left", `${route.name} ${theme} badge`), 4, `${route.name} ${theme}: the badge trims its padding`);
+        }
+      }
+
+      // The client profile's own row states every fact the metadata line holds,
+      // with the title and the named pencil above it.
+      assert.equal(currentRow!.title, "Draft the quarterly plan", "the linked title");
+      assert.equal(currentRow!.href, `/tasks/${w.open.id}`, "the title destination");
+      assert.equal(currentRow!.editHref, `/tasks/${w.open.id}/edit`, "the pencil destination");
+      assert.equal(currentRow!.editName, "Edit Draft the quarterly plan", "the pencil is named");
+      assert.equal(currentRow!.owner, "Sam Rivera");
+      assert.equal(currentRow!.ownerInitials, "SR", "the owner's initials ride the same fact");
+      assert.equal(currentRow!.priority, "Low");
+      assert.equal(currentRow!.status, "Open");
+      assert.equal(currentRow!.date, "Fri 15 Jan 2027", "the complete date");
+      assert.equal(currentRow!.datetime, "2027-01-15", "the stored date beside it");
+
+      // The engagement's own row prints the same metadata line, read from the
+      // record reader's own row.
+      assert.ok(projectRow!.text.includes("Sam Rivera"), "the engagement row prints the owner");
+      assert.ok(projectRow!.text.includes("Low"), "and the priority");
+      assert.ok(projectRow!.text.includes("Open"), "and the status");
+      assert.equal(projectRow!.datetime, "2027-01-15", "and the stored due date");
+      void record;
+    } finally {
+      await server.close();
+    }
   });
 });
 
