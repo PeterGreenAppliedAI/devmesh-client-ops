@@ -275,18 +275,23 @@ export class Page {
 export interface Disclosure {
   /** The summary's own visible text, such as `1 earlier event`. */
   readonly summary: string;
+  /** The summary's accessible name: its `aria-label` when it carries one, otherwise its visible text. */
+  readonly name: string;
   /** True when the element carries `open`; a closed disclosure shows no rows. */
   readonly open: boolean;
   /** Every row inside the element, in document order. */
   readonly rows: readonly PageElement[];
 }
 
-/** Read one disclosure element's summary, open state and rows. */
+/** Read one disclosure element's summary, its accessible name, open state and rows. */
 export function readDisclosure(page: Page, element: PageElement | undefined): Disclosure | undefined {
   if (element === undefined) return undefined;
   const summary = page.descendants(element).find((child) => child.tag === "summary");
+  const visible = visibleText(summary);
+  const label = attrOf(summary, "aria-label");
   return {
-    summary: visibleText(summary),
+    summary: visible,
+    name: label === "" ? visible : label,
     open: element.attrs.some((entry) => entry.name === "open"),
     rows: page.within(element, "data-row"),
   };

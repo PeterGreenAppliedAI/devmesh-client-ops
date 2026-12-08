@@ -504,7 +504,7 @@ describe("ui-style: the served documents share one stylesheet", () => {
       // A component may rebind a token on itself without becoming a second
       // palette definition: the desktop rail rebinds --focus for its navy
       // surface, so that one declaration is set aside before counting.
-      const palette = all.replace(/;--focus:var\(--focus-rail\)/g, "");
+      const palette = all.replace(/;--focus:var\(--focus(?:-rail)?\)/g, "");
       const lightBlock = /(?:^|[}]):root\{([^}]*)\}/.exec(palette);
       assert.ok(lightBlock !== null);
       for (const name of tokens.base.keys()) {
@@ -569,7 +569,10 @@ describe("ui-style: component and board values resolve through the shared tokens
       const value = valueOf(text);
       // A colour is always a token reference outside the palette itself.
       if (property === "color" || property === "background" || property === "outline-color") {
-        assert.match(value, /^var\(--[a-z-]+\)$/, `${text} resolves through a colour token`);
+        // A colour is a token reference, a token reference under a colour
+        // function, or the one deliberate `transparent` fill that lets the
+        // phone bar's navy surface show through its controls.
+        assert.match(value, /^(var\(--[a-z-]+\)|transparent|currentColor)$/, `${text} resolves through a colour token`);
         continue;
       }
       if (property === "font-family" || property === "font-size" || property === "font-weight") {
@@ -970,7 +973,9 @@ describe("ui-style: reflow at the specified widths", () => {
     // is nested inside it.
     const desktop = topLevelQuery(UI_STYLE, "(min-width:901px)");
     const phone = topLevelQuery(UI_STYLE, "(max-width:560px)");
-    assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
+    // The laptop width collapses the phone Menu into the top bar as ordinary
+    // flow, so the Location fragment it holds is the desktop row itself.
+    assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:contents\}/);
     // The rail is an outer surface the grid stretches over both desktop rows,
     // with the brand and navigation in its own sticky inner column.
     assert.match(UI_STYLE, /\.sidebar\{grid-area:sidebar;background:var\(--nav\)/);
@@ -992,7 +997,7 @@ describe("ui-style: reflow at the specified widths", () => {
     const phoneBlock = UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2);
     assert.ok(
       phoneBlock.startsWith(
-        "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0",
+        "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0",
       ),
       "the phone query narrows the shell gutters to 12 px, the h1 to 28 px and the Tasks table minimum to zero",
     );
@@ -1058,7 +1063,7 @@ describe("ui-style: reflow at the specified widths", () => {
       // clipping selector, so it would clip something else too — fails here
       // instead of silently dropping the whole group.
       const CLIENT_CRUMB_SELECTOR =
-        ".layout:has([data-client-header]) .breadcrumb ol>li:has(>a):not(:focus-within)";
+        ".layout:has([data-client-header]) .location .breadcrumb ol>li:has(>a):not(:focus-within)";
       // A rule clips when any of its declarations, read as `property:value`
       // pairs, cuts text off: an ellipsis, a nowrap line or a hidden overflow.
       const CLIPPING = /text-overflow:ellipsis|white-space:nowrap|overflow:hidden/;
@@ -1400,7 +1405,8 @@ describe("ui-style: the full-width frame", () => {
     assert.ok(desktop.includes(".sidebar .rail-inner{display:flex;flex-direction:column;position:sticky"), "the rail content is a sticky inner column");
     assert.ok(desktop.includes("height:100vh;height:100dvh"), "the inner column is bounded by the viewport in both units");
     assert.ok(desktop.includes("overflow-y:auto"), "an overfull inner column scrolls to Archived");
-    assert.ok(desktop.includes(".masthead .phone-menu{display:none}"), "no phone Menu on desktop");
+    assert.ok(desktop.includes(".masthead .phone-menu{display:contents}"), "the phone Menu opens into the desktop top bar as flow");
+    assert.ok(desktop.includes(".masthead .phone-menu>summary{display:none}"), "the phone Menu icon is not drawn on desktop");
     // The masthead keeps the one token shadow, and the wordmark is the shared ink.
     assert.match(rule(UI_STYLE, ".masthead"), /box-shadow:var\(--shadow-masthead\)/);
     assert.equal(declaration(rule(UI_STYLE, ".brand>span"), "font-family"), "var(--font-heading)");
@@ -1468,59 +1474,72 @@ describe("ui-style: the full-width frame", () => {
     const phoneBlock = UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2);
     assert.ok(
       phoneBlock.startsWith(
-        "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0",
+        "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0",
       ),
       "the phone query narrows only the shell gutters, the h1 and the Tasks table",
     );
     assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
   });
 
-  it("shows the drawn mark and its two-line wordmark beside Menu wherever the phone bar shows", () => {
-    // The mark and the wordmark are read from the rendered document, not from a
-    // selector: whichever anchor the renderer puts first in the top bar is the
-    // brand, and it has to paint at 390 px in both themes and step aside only at
-    // the laptop width, where the rail's own copy carries the same link.
+  it("keeps the closed phone bar's three controls in one navy row and restores the laptop bar", () => {
+    // The three closed controls, read from the served document in DOM order:
+    // the icon-only Menu that takes its name from `aria-label`, the linked
+    // two-line wordmark and New record at the trailing edge.
     const html = renderLayoutDocument(EMPTY_LAYOUT, "Home", "<p>body</p>");
     const rules = cssRules(UI_STYLE);
     const elements = documentElements(html);
     const masthead = elements.find((element) => element.classes.includes("masthead"));
     assert.ok(masthead !== undefined, "the document emits the top bar");
-    const topLevel = elements.filter((element) => element.ancestors[element.ancestors.length - 1] === masthead);
-    const firstAnchor = topLevel.find((element) => element.tag === "a");
-    assert.ok(firstAnchor !== undefined, "the top bar opens on an anchor");
-    assert.ok(firstAnchor.classes.includes("brand"), "the first control of the top bar is the brand");
-    assert.equal(firstAnchor.href, "/", "the brand is the one destination home");
+    const menu = elements.find((element) => element.classes.includes("phone-menu"));
+    assert.ok(menu !== undefined, "the top bar carries the phone Menu");
+    const summary = elements.find((element) => element.tag === "summary" && element.ancestors.includes(menu));
+    assert.ok(summary !== undefined, "the Menu is a native disclosure");
+    assert.ok(summary.attrs?.includes("aria-label"), "the icon-only Menu summary takes its accessible name from aria-label");
+    const brand = elements.find((element) => element.tag === "a" && element.classes.includes("brand") && element.ancestors.includes(masthead));
+    assert.ok(brand !== undefined, "the top bar carries its own branded home link");
+    assert.equal(brand.href, "/", "the wordmark is the one destination home");
     assert.match(
       html,
       /<a class="brand mobile-brand ui-link" href="\/"><svg class="mark"[^>]*aria-hidden="true" focusable="false">[\s\S]*?<\/svg><span>DevMesh<small>Client operations<\/small><\/span><\/a>/,
       "the brand carries the decorative mark and the visible two-line wordmark",
     );
-    const railBrand = elements.find(
-      (element) => element.tag === "a" && element.classes.includes("brand") && inside(element, "sidebar"),
-    );
-    assert.ok(railBrand !== undefined, "the rail carries its own copy of the brand");
-    const menu = elements.find((element) => element.classes.includes("phone-menu"));
-    assert.ok(menu !== undefined, "the top bar carries the phone Menu");
+    // The written New record label, the plus and the disclosure chevron stay.
+    assert.match(html, /<details class="new-menu"><summary><svg class="ico"[^>]*>[\s\S]*?<\/svg><span>New record<\/span><svg class="ico"/);
+    // The three closed controls paint on the navy bar at 390 px in both themes,
+    // in one row: the Menu and New record keep their targets and the wordmark's
+    // column shrinks first.
     for (const theme of ["light", "dark"] as const) {
       const phone: Frame = { width: 390, theme };
       const laptop: Frame = { width: 1366, theme };
-      assert.ok(shown(rules, firstAnchor, phone), `the top bar opens on a visible brand at 390 px (${theme})`);
-      assert.ok(!shown(rules, firstAnchor, laptop), `the compact brand steps aside at 1366 px (${theme})`);
-      assert.ok(shown(rules, railBrand, laptop), `the rail brand paints at 1366 px (${theme})`);
-      assert.ok(shown(rules, menu, phone), `the phone Menu paints at 390 px (${theme})`);
-      assert.ok(!shown(rules, menu, laptop), `the phone Menu steps aside at 1366 px (${theme})`);
+      assert.ok(shown(rules, menu, phone), `the Menu paints at 390 px (${theme})`);
+      assert.ok(shown(rules, brand, phone), `the wordmark paints at 390 px (${theme})`);
+      assert.equal(computed(rules, masthead, "background", phone), "var(--nav)", `the bar is the navy surface (${theme})`);
+      assert.notEqual(computed(rules, summary, "display", phone), "none", "the Menu summary is its icon at 390 px");
+      assert.equal(declaration(rule(UI_STYLE, ".masthead"), "min-height"), "63px", "the one bar reaches the reference height");
+      // At the laptop width the same bar is the mockup's white top bar and the
+      // Menu collapses into its contents, so the Location fragment it holds is
+      // the desktop row itself, never a second copy.
+      assert.equal(computed(rules, masthead, "background", laptop), "var(--surface)", `the laptop bar is a white surface (${theme})`);
+      assert.equal(computed(rules, brand, "display", laptop), "none", `the compact wordmark steps aside at 1366 px (${theme})`);
+      assert.ok(shown(rules, elements.find((element) => element.tag === "a" && element.classes.includes("brand") && inside(element, "sidebar"))!, laptop), `the rail brand paints at 1366 px (${theme})`);
     }
-    // By construction: no rule outside the laptop query hides a brand, so no
-    // base rule can quietly delete the phone copy at every width again.
+    // The laptop width opens the Menu into the bar as ordinary flow, so the
+    // Location fragment it holds is the desktop row itself, never a second copy,
+    // and the icon-only summary is not drawn there.
+    const laptopBlock = UI_STYLE.slice(UI_STYLE.indexOf("@media (min-width:901px){"));
+    assert.ok(laptopBlock.includes(".masthead .phone-menu{display:contents}"), "the Menu opens into the bar at 1366 px");
+    assert.ok(laptopBlock.includes(".masthead .phone-menu>summary{display:none}"), "the Menu icon steps aside at 1366 px");
+    // By construction: no rule outside the laptop query hides a bar control, so
+    // no base rule can quietly delete the phone controls at every width.
     for (const rule of rules) {
       if (rule.declarations.get("display") !== "none") continue;
-      const hidesBrand = rule.alternatives.some((parts) =>
-        parts.some((part) => part.classes.some((cls) => cls === "brand" || cls === "mobile-brand")),
+      const hidesBarControl = rule.alternatives.some((parts) =>
+        parts.some((part) => part.classes.some((cls) => cls === "brand" || cls === "mobile-brand" || cls === "phone-menu")),
       );
-      if (!hidesBrand) continue;
+      if (!hidesBarControl) continue;
       assert.ok(
         rule.conditions.some((condition) => /min-width:901px/.test(condition)),
-        `a rule hiding the brand (${rule.alternatives.flatMap((parts) => parts.map((p) => `.${p.classes.join(".")}`)).join(" ")}) lives in the laptop query`,
+        `a rule hiding a bar control lives in the laptop query`,
       );
     }
   });

@@ -421,8 +421,10 @@ describe("layout context", () => {
     assert.equal(shell.skipLink().label, "Skip to main content");
     assert.equal(shell.skipLink().target?.tag, "main", "the skip link reaches main");
     // Both navigation copies are the same Primary landmark and the phone Menu
-    // is a native, closed disclosure.
-    assert.equal(shell.menu().disclosure.summary, "Menu");
+    // is a native, closed disclosure whose accessible name is Menu while it
+    // prints no text of its own: the icon-only control is named by aria-label.
+    assert.equal(shell.menu().disclosure.name, "Menu");
+    assert.equal(shell.menu().disclosure.summary, "", "the closed Menu is icon-only");
     assert.equal(shell.menu().disclosure.open, false);
     assert.deepEqual(shell.workspaceLinks()[0], shell.workspaceLinks()[1]);
     assert.deepEqual(shell.currentShortcuts(), ["/clients/c1", "/clients/c1"], "the one active client is the current shortcut in both copies");
@@ -989,7 +991,8 @@ describe("layout: presentation", () => {
       assert.equal(shell.skipLink().label, "Skip to main content");
       assert.equal(shell.skipLink().target?.tag, "main");
       // A native details/summary is keyboard operable without scripts.
-      assert.equal(shell.menu().disclosure.summary, "Menu", "the phone Menu is a native disclosure");
+      assert.equal(shell.menu().disclosure.name, "Menu", "the phone Menu is a native disclosure named in words");
+      assert.equal(shell.menu().disclosure.summary, "", "the Menu control prints no text of its own");
       assert.equal(shell.menu().disclosure.open, false, "the phone Menu arrives closed");
       // Both navigation copies carry the same Primary landmark.
       for (const copy of shell.copies()) {
@@ -1027,13 +1030,12 @@ describe("layout: presentation", () => {
       assert.match(rule(style, ".sidebar"), /display:none/);
       assert.ok(laptop.includes("background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the rail is navy-backed with a divider");
       assert.ok(laptop.includes(".content{padding:var(--space-0) var(--space-8)"), "content keeps 32 px inline padding");
-      assert.ok(laptop.includes(".masthead .phone-menu{display:none}"), "the phone Menu is absent on desktop");
+      assert.ok(laptop.includes(".masthead .phone-menu{display:contents}"), "the phone Menu opens into the desktop top bar as flow");
       // A narrow phone still reflows without clipping actions.
       assert.ok(style.includes("@media (max-width:560px)"));
       // Long unbroken stored names wrap instead of overflowing the sidebar or
       // the viewport into the content and its actions.
       assert.match(rule(style, ".primary-nav a,.archived-nav a"), /min-height:44px/);
-      assert.match(style, /\.breadcrumb li\{[^}]*overflow-wrap:anywhere/);
       assert.match(rule(style, ".breadcrumb li"), /overflow-wrap:anywhere/);
       assert.match(rule(style, "main"), /overflow-wrap:anywhere/);
       assert.match(rule(style, ".content"), /min-width:0/);
@@ -1162,7 +1164,7 @@ describe("layout: the full-width frame and its navigation", () => {
       const layout = rule(style, ".layout");
       assert.equal(declaration(layout, "padding"), "var(--space-0)", "the grid has no outer gutter");
       assert.match(declaration(layout, "grid-template-columns"), /minmax\(0,1fr\)/, "one shrinkable track on a phone");
-      assert.equal(declaration(rule(style, ".masthead"), "padding"), "var(--space-3) var(--space-3)", "the masthead carries its own 12 px gutter");
+      assert.equal(declaration(rule(style, ".masthead"), "padding"), "var(--space-2) var(--space-3)", "the masthead carries its own 12 px inline gutter around the one bar");
       assert.match(declaration(rule(style, ".content"), "padding"), /^var\(--space-0\) var\(--space-3\)/, "the content carries its own 12 px gutter");
       const laptop = style.slice(style.indexOf("@media (min-width:901px)"));
       assert.ok(laptop.includes("grid-template-columns:14rem minmax(0,1fr)"), "a 14 rem rail beside the content track");
@@ -1177,7 +1179,7 @@ describe("layout: the full-width frame and its navigation", () => {
       assert.ok(laptop.includes(".sidebar{grid-area:sidebar;background:var(--nav)"), "the rail is one column of the grid");
       assert.ok(laptop.includes(".sidebar .rail-inner{display:flex;flex-direction:column;position:sticky"), "its content is the sticky column");
       assert.ok(laptop.includes("background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the rail is navy-backed and divided");
-      assert.ok(style.includes(".masthead{padding:var(--space-3) var(--space-6)}"), "the desktop masthead keeps its own gutter");
+      assert.ok(laptop.includes(".masthead{padding:var(--space-3) var(--space-6)"), "the desktop masthead keeps its own gutter");
       // The two-line wordmark takes the heading stack and the shared ink.
       assert.match(style, /\.brand>span\{[^}]*font-family:var\(--font-heading\)/);
       // Main has no ch or rem maximum; prose alone keeps the 70ch measure.
