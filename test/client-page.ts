@@ -8,9 +8,11 @@
  * panel, a project only inside its own engagement, a task, work item or meeting
  * only inside the panel that shows it, and a creation link only inside the
  * section that owns it. A scope that is missing stays empty, so no lookup can
- * silently fall back to a similar-looking link elsewhere on the page.
+ * silently fall back to a similar-looking link elsewhere on the page; a lookup
+ * that needs a scope fails when that scope is missing instead.
  */
-import { attrOf, decodeText, Page, visibleText, type PageElement } from "./page-reader.ts";
+import assert from "node:assert/strict";
+import { attrOf, decodeText, fragmentOf, graphicsAround, Page, visibleText, type LinkGraphics, type PageElement } from "./page-reader.ts";
 
 /** One anchor as a person reads it: its whole name and its actual destination. */
 export interface ClientLink {
@@ -485,6 +487,18 @@ export class ClientPage {
     return found === undefined ? undefined : new ClientHeader(this.page, found);
   }
 
+  /** The one board link of the jump bar, with the graphics on either side of its label. */
+  get boardLink(): LinkGraphics | undefined {
+    const nav = this.page.elements.find(
+      (element) => element.tag === "nav" && attrOf(element, "aria-label") === "Client sections",
+    );
+    const found = this.page
+      .links(nav)
+      .filter((anchor) => visibleText(anchor) === "Client board")
+      .map((anchor) => graphicsAround(anchor));
+    return found.length === 1 ? found[0] : undefined;
+  }
+
   /** The page's own jump bar, as its labelled links. */
   get jump(): readonly ClientLink[] {
     const nav = this.page.elements.find((element) => element.tag === "nav" && attrOf(element, "aria-label") === "Client sections");
@@ -563,11 +577,77 @@ export class ClientPage {
 
   /** The meeting history's rows, in document order. */
   get meetings(): readonly ClientRow[] {
-    return this.section("meetings")?.rows ?? [];
+    return this.meetingsSection?.rows ?? [];
   }
 
-  /** The one meeting row carrying that stored id, if the page shows it. */
+  /**
+   * The Meetings panel, whichever composition draws it: the client profile's
+   * own marked work panel, or a record page's marked detail panel. The panel a
+   * person reads is the one found, so a record page that shows the same
+   * Meetings panel supplies its own section rather than the reader assuming
+   * the client page's layout.
+   */
+  get meetingsSection(): ClientSection | undefined {
+    const found = this.page.elements.filter(
+      (element) =>
+        element.tag === "section" &&
+        (attrOf(element, "data-panel") === "meetings" || attrOf(element, "data-record-panel") === "Meetings"),
+    );
+    return found.length === 1 ? new ClientSection(this.page, found[0]) : undefined;
+  }
+
+  /**
+   * The one meeting row carrying that stored id, in the Meetings panel. A page
+   * with no Meetings panel, or with two, fails here rather than silently
+   * reading a row from somewhere else.
+   */
   meeting(id: string): ClientRow | undefined {
-    return this.section("meetings")?.row(id);
+    const section = this.meetingsSection;
+    assert.ok(section !== undefined, "the page carries one Meetings panel");
+    return section.row(id);
+  }
+
+  /**
+   * The shell's Location landmark as a person reads it: the named entries in
+   * order, each entry's readable label and its href when it is a real link. The
+   * decorative chevrons between two entries print no name, so they are left out
+   * here the same way the shell's own breadcrumb reader leaves them out.
+   */
+  get location(): readonly ClientLink[] {
+    const nav = this.page.elements.find(
+      (element) => element.tag === "nav" && attrOf(element, "aria-label") === "Location",
+    );
+    if (nav === undefined) return [];
+    return this.page
+      .descendants(nav)
+      .filter((element) => element.tag === "li" && attrOf(element, "aria-hidden") === "")
+      .map((entry) => {
+        const anchor = this.page.descendants(entry).find((child) => child.tag === "a");
+        return {
+          label: visibleText(anchor ?? this.page.descendants(entry).find((child) => child.tag === "span")),
+          href: anchor?.href ?? "",
+        };
+      });
+  }
+
+  /**
+   * The element a jump link's fragment lands on: the section wrapper the page
+   * marks with that id, or undefined when the fragment names no element on this
+   * page. A jump link that lands nowhere fails here instead of being trusted.
+   */
+  jumpTarget(href: string): PageElement | undefined {
+    const fragment = fragmentOf(href);
+    if (fragment === "") return undefined;
+    return this.page.byId(fragment);
+  }
+
+  /** Every panel heading the jump target of `href` holds, in document order. */
+  jumpTargetTitles(href: string): readonly string[] {
+    const target = this.jumpTarget(href);
+    if (target === undefined) return [];
+    return this.page
+      .descendants(target)
+      .filter((element) => element.tag === "h2")
+      .map((element) => visibleText(element));
   }
 }

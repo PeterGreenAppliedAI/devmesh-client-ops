@@ -183,7 +183,7 @@ function sectionHeadings(document: string): readonly string[] {
  * rather than by slicing the page.
  */
 function clientHeaderOf(document: string): string {
-  const start = document.search(/<header class="client-header"[^>]*>/u);
+  const start = document.search(/<header class="client-header[^"]*"[^>]*data-client-header>/u);
   assert.ok(start >= 0, "the page renders its composed client header");
   const end = document.indexOf("</header>", start);
   assert.ok(end > start, "the client header is closed");
@@ -414,6 +414,14 @@ describe("hierarchy: summaries and direct sections", () => {
         assert.equal(anchorLabelled(jump, label).href, `#${fragment}`);
         assert.ok(fragmentOf(clientMain, fragment).length > 0, `#${fragment} resolves`);
       }
+      // The board entry is one anchor carrying the board glyph, the readable
+      // label and the forward arrow: one focus stop, one destination.
+      const board = new ClientPage(client.body).boardLink;
+      assert.ok(board !== undefined, "the jump bar carries one Client board link");
+      assert.equal(board.label, "Client board");
+      assert.equal(board.href, `/clients/${s.client.id}/kanban`);
+      assert.equal(board.before, 1, "a decorative graphic precedes the label");
+      assert.equal(board.after, 1, "a decorative graphic follows the label");
       assert.equal(anchorLabelled(jump, "Client board").href, `/clients/${s.client.id}/kanban`);
       assert.deepEqual(sectionHeadings(client.body), [
         "Profile",

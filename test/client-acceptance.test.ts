@@ -165,6 +165,29 @@ describe("client page: the approved mockup, component for component", () => {
         ],
       );
 
+      // The top bar's breadcrumb is the whole known chain: Workspace, then the
+      // client's own section Clients as the current place, then the client this
+      // page names as a real link back to itself. The banner below it repeats the
+      // name as presentation; the shell's ancestry stays complete and visible.
+      assert.deepEqual(
+        read.location.map((entry) => [entry.label, entry.href]),
+        [
+          ["Workspace", ""],
+          ["Clients", ""],
+          [client.name, `/clients/${client.id}`],
+        ],
+        "the breadcrumb is Workspace, Clients, then this client",
+      );
+      const locationNav = read.page.elements.find(
+        (element) => element.tag === "nav" && element.attrs.some((one) => one.name === "aria-label" && one.value === "Location"),
+      );
+      assert.ok(locationNav !== undefined, "the page carries its one Location landmark");
+      assert.equal(
+        read.page.withHref(`/clients/${client.id}`).filter((anchor) => anchor.ancestors.includes(locationNav)).length,
+        1,
+        "the Location landmark links this client once",
+      );
+
       // The card order of the page: Profile beside Engagements, Current tasks
       // and the work groups on the left, Meetings above Decisions on the right,
       // then Record management last.
@@ -309,7 +332,7 @@ describe("client page: the acceptance cases", () => {
     }
   });
 
-  it("D3: tiles a December meeting and follows its title and its pencil", async () => {
+  it("D3: tiles a December meeting and follows its title and its pencil on both routes", async () => {
     const server = await running();
     try {
       const client = await server.store.createClient({ name: "Meeting client" });
@@ -318,30 +341,48 @@ describe("client page: the acceptance cases", () => {
         clientId: client.id,
         engagementId: engagement.id,
         title: "Weekly check-in",
-        date: "2028-12-03",
+        date: "2026-12-03",
       });
 
-      const page = await send(server.origin, `/clients/${client.id}`);
-      assert.equal(page.status, 200);
-      const read = new ClientPage(page.body);
-      const row = read.meeting(meeting.id);
-      assert.ok(row !== undefined, "the meeting row is read by its own stored id");
-      // The tile words the stored calendar date itself: DEC and 03, no
-      // local-time shift of the day.
-      assert.equal(row.tileMonth, "DEC");
-      assert.equal(row.tileDay, "03");
-      // The title links the meeting's own page, and its pencil opens that same
-      // meeting's edit workflow, named with the meeting's own title.
-      assert.equal(row.title, "Weekly check-in");
-      assert.equal(row.href, `/meetings/${meeting.id}`);
-      assert.equal(row.editHref, `/meetings/${meeting.id}/edit`);
-      assert.equal(row.editName, "Edit Weekly check-in");
+      // The same stored meeting is read inside each Meetings panel: the client
+      // profile's own work panel and the engagement detail's detail panel.
+      for (const path of [`/clients/${client.id}`, `/engagements/${engagement.id}`]) {
+        const page = await send(server.origin, path);
+        assert.equal(page.status, 200, path);
+        const read = new ClientPage(page.body);
+        const section = read.meetingsSection;
+        assert.ok(section !== undefined, `${path} carries its one Meetings panel`);
+        assert.equal(section.title, "Meetings", `${path} names the panel`);
+        assert.deepEqual(
+          section.rows.map((row) => row.id),
+          [meeting.id],
+          `${path} shows exactly this meeting in its Meetings panel`,
+        );
+        const row = read.meeting(meeting.id);
+        assert.ok(row !== undefined, `${path}: the meeting row is read by its own stored id`);
+        // The tile words the stored calendar date itself: DEC and 03, no
+        // local-time shift of the day.
+        assert.equal(row.tileMonth, "DEC", `${path}: the month tile`);
+        assert.equal(row.tileDay, "03", `${path}: the day tile`);
+        // The middle stack reads the linked title over the readable date.
+        assert.equal(row.title, "Weekly check-in", `${path}: the linked title`);
+        assert.equal(row.date, "Thu 3 Dec 2026", `${path}: the readable date`);
+        assert.equal(row.datetime, "2026-12-03", `${path}: the stored date beside it`);
+        // The pencil is named with the meeting's own title and opens its edit.
+        assert.equal(row.href, `/meetings/${meeting.id}`, `${path}: the title destination`);
+        assert.equal(row.editHref, `/meetings/${meeting.id}/edit`, `${path}: the pencil destination`);
+        assert.equal(row.editName, "Edit Weekly check-in", `${path}: the pencil is named`);
+      }
 
-      // Following both links returns the meeting's own detail and edit pages.
+      // Following both destinations returns the meeting's own detail and edit
+      // pages, from the same meeting the rows name.
+      const page = await send(server.origin, `/clients/${client.id}`);
+      const row = new ClientPage(page.body).meeting(meeting.id);
+      assert.ok(row !== undefined);
       const detail = await send(server.origin, row.href);
       assert.equal(detail.status, 200);
       assert.ok(textOf(mainBody(detail.body)).includes("Weekly check-in"), "the detail page names the meeting");
-      assert.ok(detail.body.includes("2028-12-03"), "the detail page keeps the stored date");
+      assert.ok(detail.body.includes("2026-12-03"), "the detail page keeps the stored date");
       const edit = await send(server.origin, row.editHref);
       assert.equal(edit.status, 200);
       assert.match(edit.body, /<form[^>]*method="POST"/i, "the edit page is a real form");

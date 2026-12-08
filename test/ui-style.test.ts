@@ -1039,10 +1039,65 @@ describe("ui-style: reflow at the specified widths", () => {
       // the whole value is reachable: it wraps inside the column rather than
       // being clipped, truncated or scrolled away.
       assert.ok(LONG_CLIENT_NAME.length * GLYPH_PX > width, `the 200-character name is wider than ${width} px`);
-      // The one exception is the visually hidden utility, which clips the
-    // duplicate global crumb deliberately; no page content is clipped.
-    const withoutHidden = resolved.replace(/\.[^{}]*visually-hidden\{[^}]*\}/, "");
-    assert.ok(!/text-overflow:ellipsis|white-space:nowrap|overflow:hidden/.test(withoutHidden), "no clipping");
+      // The visually hidden utility is the one deliberate clip: it carries the
+      // duplicate global crumb out of sight while keeping it in the tree.
+      assert.match(resolved, /\.visually-hidden\{[^}]*overflow:hidden[^}]*clip-path:inset\(50%\)\}/, `the hidden utility clips at ${width}`);
+      // The client breadcrumb narrows to the section the page belongs to, and
+      // it clips that list item by the same hiding technique while the crumb
+      // holds no focus. The two deliberate clips are recognised by their whole
+      // emitted selector, never by a marker inside it: the visually hidden
+      // utility, and one alternative of the banner-scoped crumb rule that
+      // equals the clipping selector exactly. Every alternative of every other
+      // rule has to stay free of clipping, so a rule that merely mentions the
+      // banner marker — or one that adds a further alternative beside the
+      // clipping selector, so it would clip something else too — fails here
+      // instead of silently dropping the whole group.
+      const CLIENT_CRUMB_SELECTOR =
+        ".layout:has([data-client-header]) .breadcrumb ol>li:has(>a):not(:focus-within)";
+      // A rule clips when any of its declarations, read as `property:value`
+      // pairs, cuts text off: an ellipsis, a nowrap line or a hidden overflow.
+      const CLIPPING = /text-overflow:ellipsis|white-space:nowrap|overflow:hidden/;
+      const clips = (one: CssRule): boolean =>
+        [...one.declarations].some(([property, value]) => CLIPPING.test(`${property}:${value}`));
+      const sheet = cssRules(resolved);
+      assert.ok(sheet.length > 0, "the emitted sheet parses into rules");
+      let exempted = 0;
+      for (const one of sheet) {
+        assert.equal(one.selectors.length, one.alternatives.length, "every alternative has its selector text");
+        one.alternatives.forEach((parts, index) => {
+          const selector = one.selectors[index] ?? "";
+          if (selector === ".visually-hidden") {
+            // The hidden utility carries no other class, so it still clips
+            // exactly the one element that opts into it.
+            assert.ok(clips(one), `the visually hidden utility still clips at ${width}`);
+            exempted += 1;
+            return;
+          }
+          if (selector === CLIENT_CRUMB_SELECTOR) {
+            // The one client-crumb exception: the whole alternative equals the
+            // unfocused client breadcrumb selector, so what it clips is exactly
+            // the earlier crumb of this client's Location row — nothing else.
+            assert.ok(parts.some((part) => part.classes.includes("breadcrumb")), "the exception names the breadcrumb");
+            assert.ok(parts.some((part) => part.classes.includes("layout")), "the exception is scoped to the shell");
+            assert.ok(parts.some((part) => part.attrs.includes("data-client-header")), "the exception is the client banner");
+            assert.match(
+              selector.split(/\s+/).pop() ?? "",
+              /(?:^|>)li[.:[]/,
+              "the exception clips one list item, not a whole group",
+            );
+            assert.ok(clips(one), `the client crumb rule still clips at ${width}`);
+            exempted += 1;
+            return;
+          }
+          for (const [property, value] of one.declarations) {
+            assert.ok(
+              !CLIPPING.test(`${property}:${value}`),
+              `only the two deliberate clips hide content at ${width}, found ${selector}`,
+            );
+          }
+        });
+      }
+      assert.equal(exempted, 2, `both deliberate clips are present at ${width}`);
     }
   });
 
@@ -1125,6 +1180,8 @@ interface CssPart {
 /** One emitted CSS rule: its selector alternatives, declarations and queries. */
 interface CssRule {
   readonly alternatives: readonly (readonly CssPart[])[];
+  /** The selector of each alternative, verbatim and trimmed, in source order. */
+  readonly selectors: readonly string[];
   readonly declarations: ReadonlyMap<string, string>;
   readonly conditions: readonly string[];
 }
@@ -1159,14 +1216,15 @@ function cssRules(style: string): CssRule[] {
       const colon = declaration.indexOf(":");
       if (colon >= 0) declared.set(declaration.slice(0, colon).trim(), declaration.slice(colon + 1).trim());
     }
+    const selectors = head.split(",").map((alternative) => alternative.trim());
     rules.push({
-      alternatives: head.split(",").map((alternative) =>
+      alternatives: selectors.map((alternative) =>
         alternative
-          .trim()
           .split(/\s+/)
           .filter((part) => part !== "" && part !== ">" && part !== "+")
           .map(cssPart),
       ),
+      selectors,
       declarations: declared,
       conditions: [...stack],
     });
