@@ -576,7 +576,9 @@ describe("ui-style: component and board values resolve through the shared tokens
         // The root keeps the browser's own base size so a reader's font
         // preference still applies; every authored size is a token.
         if (property === "font-size" && value === "100%") continue;
-        assert.match(value, /^var\(--[a-z-]+\)$/, `${text} resolves through a type token`);
+        // A token name may carry a size in it: the phone heading's own token is
+        // `--size-h1-phone`, so the reference is a type token all the same.
+        assert.match(value, /^var\(--[a-z0-9-]+\)$/, `${text} resolves through a type token`);
         continue;
       }
       if (/^(padding|margin|gap)/.test(property)) {

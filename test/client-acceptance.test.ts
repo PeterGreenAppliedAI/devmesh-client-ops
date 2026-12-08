@@ -16,7 +16,9 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { ClientPage } from "./client-page.ts";
-import { attrOf } from "./page-reader.ts";
+import { attrOf, visibleText, type Page, type PageElement } from "./page-reader.ts";
+import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
+import { icon } from "../src/ui-icons.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import type { Client, Engagement, Meeting, Project, Task, WorkItem } from "../src/store.ts";
 
@@ -99,6 +101,35 @@ function anchorLabelled(fragment: string, label: string): string {
     .filter((anchor) => anchor.label === label);
   assert.equal(found.length, 1, `exactly one "${label}" anchor`);
   return found[0].href;
+}
+
+/** The two themes every effective-style check is made in. */
+const THEMES = ["light", "dark"] as const;
+
+/** The one inline stylesheet a served page emits, as the reader receives it. */
+function pageStyle(document: string): string {
+  const blocks = [...document.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1] ?? "");
+  assert.equal(blocks.length, 1, "the served page carries one inline stylesheet");
+  return blocks[0] ?? "";
+}
+
+/** The px length one effective declaration resolves to, failing when it is absent. */
+function lengthIn(css: ReadonlyMap<string, string>, property: string, what: string): number {
+  const value = css.get(property) ?? "";
+  assert.notEqual(value, "", `${what} states ${property}`);
+  return pxOf(value);
+}
+
+/**
+ * The one element inside a scope whose own class list is exactly this name,
+ * matched whole as the markup writes it, so `panelhead` never picks up a
+ * longer class name that merely starts with it.
+ */
+function classed(page: Page, scope: PageElement | undefined, className: string): PageElement | undefined {
+  const found = page
+    .descendants(scope)
+    .filter((element) => attrOf(element, "class") === className);
+  return found.length === 1 ? found[0] : undefined;
 }
 
 /**
@@ -257,18 +288,52 @@ describe("client page: the approved mockup, component for component", () => {
       assert.ok(at('data-panel="meetings"') < at('data-work-group="decisions"'), "Meetings sits above Decisions");
       assert.ok(at('data-work-group="decisions"') < at('data-panel="record-management"'), "Record management is last");
 
-      // Each card states its own icon in the header. Record management is the
-      // page's footer rather than a card: the archive glyph rides its own
-      // disclosure below a plain section heading.
+      // Each card states its own decorative glyph in its own header. Record
+      // management is the page's footer rather than a card: the archive glyph
+      // rides its own disclosure below a plain section heading.
       for (const section of read.sections.filter((one) => one.title !== "Record management")) {
+        const head = read.page
+          .descendants(section.element)
+          .find((element) => attrOf(element, "class") === "panelhead");
+        assert.ok(head !== undefined, `${section.title} opens on its own panel header`);
+        assert.ok(
+          visibleText(read.page.descendants(head).find((element) => element.tag === "h2")) !== "",
+          `${section.title}'s header names it`,
+        );
+        const iconTile = read.page.descendants(head).find((element) => attrOf(element, "class") === "head-icon");
+        assert.ok(iconTile !== undefined, `${section.title} has one icon heading`);
         assert.equal(
           read.page
-            .descendants(section.element)
-            .filter((element) => element.attrs.some((one) => one.name === "class" && one.value === "head-icon")).length,
+            .descendants(iconTile)
+            .filter((element) => element.tag === "svg" && attrOf(element, "aria-hidden") !== undefined).length,
           1,
-          `${section.title} has one icon heading`,
+          `${section.title}'s own header carries one decorative SVG`,
         );
       }
+
+      // Record management stays the footer: a plain section heading, then the
+      // archive glyph inside the disclosure summary, before its own label.
+      const footer = sectionMarked(main, 'data-panel="record-management"');
+      assert.match(footer, /<h2>Record management<\/h2>/, "the footer names itself once");
+      assert.doesNotMatch(footer, /class="panelhead"/, "the footer is not a sixth card");
+      const footerSummary = read.page
+        .descendants(read.management!.element)
+        .find((element) => element.tag === "summary");
+      assert.ok(footerSummary !== undefined, "the footer offers its archiving disclosure");
+      const labelAt = footerSummary!.children.findIndex((child) => visibleText(child) === "Archive client");
+      assert.notEqual(labelAt, -1, "the disclosure summary carries the Archive client label");
+      assert.equal(
+        footerSummary!.children
+          .slice(0, labelAt)
+          .filter((child) => child.tag === "svg" && attrOf(child, "aria-hidden") !== undefined).length,
+        1,
+        "the archive icon rides the disclosure summary before its label",
+      );
+      assert.match(
+        footer,
+        /<summary><svg class="ico"[^>]*>[\s\S]*?<\/svg><span>Archive client<\/span>/,
+        "the archive icon precedes the summary's own label",
+      );
 
       // The five profile facts, as labelled values in stored order.
       assert.deepEqual(
@@ -322,6 +387,12 @@ describe("client page: the approved mockup, component for component", () => {
       assert.equal(openRow!.title, "Draft the quarterly plan");
       assert.equal(openRow!.href, `/tasks/${w.open.id}`);
       assert.equal(openRow!.owner, "Sam Rivera", "the owner is read inside its own fact");
+      assert.equal(openRow!.ownerInitials, "SR", "the owner fact carries the decorative initials beside the name");
+      assert.match(
+        openRow!.content.outer,
+        /<span class="avatar" aria-hidden="true">SR<\/span><span data-fact="owner">Sam Rivera<\/span>/,
+        "the initials tile and the stored name sit together in the owner fact",
+      );
       assert.equal(openRow!.priority, "High");
       assert.equal(openRow!.status, "Open");
       assert.equal(openRow!.datetime, "2001-12-02", "the date is a readable calendar day");
@@ -388,6 +459,126 @@ describe("client page: the approved mockup, component for component", () => {
       assert.equal(attrOf(read.page.within(hero!.element, "data-fact").find((one) => attrOf(one, "data-fact") === "status")!, "data-value"), "active");
       assert.equal(attrOf(read.page.within(row.element, "data-fact").find((one) => attrOf(one, "data-fact") === "name")!, "data-value"), "planned");
       assert.equal(attrOf(read.page.within(openRow!.content, "data-fact").find((one) => attrOf(one, "data-fact") === "status")!, "data-value"), "open");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("aligns the upper pair's two cards and their header bars at 1366 px", async () => {
+    // The two direct cards of `#profile` share a top edge and a header divider
+    // line: both take the same top margin, top padding and top border, and both
+    // header bars the same minimum block size, so neither card lifts its own
+    // divider above its neighbour's. Measured from the served sheet at the
+    // laptop width in both themes, against the markup the page actually emits.
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      const page = await send(server.origin, `/clients/${w.client.id}`);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const style = pageStyle(page.body);
+      const cards = read.sections
+        .filter((section) => section.key === "profile" || section.key === "engagements")
+        .map((section) => section.element);
+      assert.equal(cards.length, 2, "the upper pair holds two cards");
+      const heads = cards.map((card) => classed(read.page, card, "panelhead"));
+      for (const head of heads) assert.ok(head !== undefined, "each card opens on its own panel header");
+      for (const theme of THEMES) {
+        for (let index = 0; index < cards.length; index += 1) {
+          const card = cards[index]!;
+          const css = effectiveCss(style, frameOf(card), { width: 1366, theme });
+          const name = read.sections.filter((one) => one.element === card)[0]!.title;
+          assert.equal(lengthIn(css, "margin-top", name), 0, `${theme}: ${name} takes no top margin of its own`);
+          assert.notEqual(
+            css.get("border-top-style") ?? "none",
+            "none",
+            `${theme}: ${name} keeps a top border for its divider`,
+          );
+          assert.equal(lengthIn(css, "padding-top", name), 0, `${theme}: ${name} pads above its header evenly`);
+          const headCss = effectiveCss(style, frameOf(heads[index]!), { width: 1366, theme });
+          assert.equal(lengthIn(headCss, "min-block-size", `${name}'s header`), 64, `${theme}: the 64 px header bar`);
+          assert.notEqual(headCss.get("border-bottom-style") ?? "none", "none", `${theme}: ${name}'s header carries its divider`);
+          assert.equal(
+            lengthIn(headCss, "border-bottom-width", `${name}'s header`),
+            lengthIn(css, "border-top-width", name),
+            `${theme}: both dividers are the same weight`,
+          );
+        }
+        // Both cards land on the same top coordinate, so neither is pushed down.
+        assert.equal(
+          lengthIn(effectiveCss(style, frameOf(cards[0]!), { width: 1366, theme }), "margin-top", "Profile"),
+          lengthIn(effectiveCss(style, frameOf(cards[1]!), { width: 1366, theme }), "margin-top", "Engagements"),
+          `${theme}: the pair shares its top edge`,
+        );
+        assert.equal(
+          lengthIn(effectiveCss(style, frameOf(heads[0]!), { width: 1366, theme }), "min-block-size", "Profile's header"),
+          lengthIn(effectiveCss(style, frameOf(heads[1]!), { width: 1366, theme }), "min-block-size", "Engagements' header"),
+          `${theme}: the pair shares its header bar height`,
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("lays the phone header out with the NA tile beside the name and Edit on its own row at 390 px", async () => {
+    // The phone rules are read the way the browser resolves them: the Edit
+    // client action spans the whole identity grid row rather than sitting in a
+    // typo'd selector that matches nothing, the heading takes the phone size,
+    // and a longer stored name still wraps instead of widening the page.
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      const page = await send(server.origin, `/clients/${w.client.id}`);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const style = pageStyle(page.body);
+      const hero = read.header!.element;
+      const edit = read.page.links(hero).find((anchor) => visibleText(anchor) === "Edit client");
+      assert.ok(edit !== undefined, "the hero carries its Edit client action");
+      const heading = read.page.descendants(hero).find((element) => element.tag === "h1");
+      assert.ok(heading !== undefined, "the hero carries the page's one heading");
+      const tile = classed(read.page, hero, "hero-initial");
+      assert.ok(tile !== undefined, "the hero carries the initials tile");
+      for (const theme of THEMES) {
+        for (const width of [390, 560]) {
+          const heroCss = effectiveCss(style, frameOf(hero), { width, theme });
+          assert.match(heroCss.get("grid-template-columns") ?? "", /auto/, `${theme} ${width}: the tile column`);
+          assert.equal(heroCss.get("align-items"), "start", `${theme} ${width}: the tile aligns to the top`);
+          const tileCss = effectiveCss(style, frameOf(tile!), { width, theme });
+          assert.equal(lengthIn(tileCss, "width", `${theme} ${width} tile`), 50, `${theme} ${width}: the 50 px tile`);
+          assert.equal(lengthIn(tileCss, "height", `${theme} ${width} tile`), 50, `${theme} ${width}: the 50 px tile`);
+          // Edit client spans both columns of the identity grid below the name,
+          // so it keeps a reachable row of its own at phone width.
+          const editCss = effectiveCss(style, frameOf(edit!), { width, theme });
+          assert.equal(editCss.get("grid-column"), "1/-1", `${theme} ${width}: Edit client spans the grid`);
+          assert.equal(editCss.get("justify-self"), "start", `${theme} ${width}: Edit client starts its row`);
+          assert.ok(lengthIn(editCss, "min-height", `${theme} ${width} Edit client`) >= 24, `${theme} ${width}: a real target`);
+          // The heading takes the phone size and can still wrap a longer name.
+          const headingCss = effectiveCss(style, frameOf(heading!), { width, theme });
+          assert.equal(lengthIn(headingCss, "font-size", `${theme} ${width} heading`), 28, `${theme} ${width}: the phone heading size`);
+          assert.equal(headingCss.get("min-width"), "0", `${theme} ${width}: the heading may shrink`);
+          assert.equal(headingCss.get("overflow-wrap"), "anywhere", `${theme} ${width}: a long name wraps`);
+          // The jump strip trims its inline padding but keeps its hit height, and
+          // the board link keeps its auto start margin so it reaches the edge.
+          const jump = read.page
+            .elements.find((element) => element.tag === "nav" && attrOf(element, "aria-label") === "Client sections");
+          assert.ok(jump !== undefined, "the jump strip is a landmark");
+          const jumpLink = read.page.links(jump).find((anchor) => visibleText(anchor) === "Profile");
+          assert.ok(jumpLink !== undefined, "the jump strip opens on Profile");
+          const jumpCss = effectiveCss(style, frameOf(jumpLink!), { width, theme });
+          assert.equal(lengthIn(jumpCss, "padding-left", `${theme} ${width} jump link`), 4, `${theme} ${width}: trimmed inline padding`);
+          assert.ok(lengthIn(jumpCss, "min-height", `${theme} ${width} jump link`) >= 44, `${theme} ${width}: the hit area is kept`);
+          const board = read.page.links(jump).find((anchor) => visibleText(anchor) === "Client board");
+          assert.ok(board !== undefined, "the jump strip ends on the board link");
+          assert.equal(effectiveCss(style, frameOf(board!), { width, theme }).get("margin-left"), "auto", `${theme} ${width}: the board link starts its own row edge`);
+          assert.equal(effectiveCss(style, frameOf(board!), { width, theme }).get("flex-wrap"), "nowrap", `${theme} ${width}: its glyphs stay with its label`);
+        }
+        // Desktop keeps the larger heading and the trailing Edit action.
+        const desktopHeading = effectiveCss(style, frameOf(heading!), { width: 1366, theme });
+        assert.equal(lengthIn(desktopHeading, "font-size", `${theme} desktop heading`), 32, `${theme}: the desktop heading size`);
+        assert.equal(effectiveCss(style, frameOf(edit!), { width: 1366, theme }).get("justify-self"), "end", `${theme}: the trailing Edit`);
+      }
     } finally {
       await server.close();
     }
