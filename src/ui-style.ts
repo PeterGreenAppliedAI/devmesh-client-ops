@@ -754,7 +754,9 @@ export const UI_STYLE = [
   ".client-hero>*:not(.waves){position:relative;z-index:1}",
   ".client-hero .hero-initial{display:flex;align-items:center;justify-content:center;width:4.5rem;height:4.5rem;border-radius:var(--radius-panel);background:var(--info-bg);color:var(--info-text);font-weight:var(--weight-bold);font-size:var(--size-lg);letter-spacing:var(--tracking-heading);flex:0 0 auto}",
   ".client-hero h1{font-size:var(--size-xl)}",
-  ".client-hero>.action-secondary{display:inline-flex;align-items:center;gap:var(--space-1);border:1px solid var(--featured-line);background:var(--featured);color:var(--on-nav);margin-top:var(--space-0)}",
+  // The border uses --focus-rail so the control edge clears 3:1 against the
+// banner while the decorative contours stay subdued.
+".client-hero>.action-secondary{display:inline-flex;align-items:center;gap:var(--space-1);border:1px solid var(--focus-rail);background:var(--featured);color:var(--on-nav);margin-top:var(--space-0)}",
   ".client-hero>.action-secondary:link,.client-hero>.action-secondary:visited{color:var(--on-nav)}",
   ".client-hero>.action-secondary:hover,.client-hero>.action-secondary:focus-visible{background:var(--featured-icon);color:var(--on-nav)}",
   ".client-hero>.action-secondary .ico{width:15px;height:15px}",
