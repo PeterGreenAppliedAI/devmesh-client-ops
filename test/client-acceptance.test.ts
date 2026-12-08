@@ -18,7 +18,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { ClientPage, type CountPhrase } from "./client-page.ts";
 import { readRecord } from "./record-page.ts";
 import { attrOf, visibleText, type Page, type PageElement } from "./page-reader.ts";
-import { effectiveCss, frameOf, pxOf, resolveValue, themeTokens } from "./style-rules.ts";
+import { effectiveCss, frameOf, pxOf, resolveValue, styleElement, themeTokens } from "./style-rules.ts";
 import { icon } from "../src/ui-icons.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import type { Client, Engagement, Meeting, Project, Task, WorkItem } from "../src/store.ts";
@@ -270,7 +270,9 @@ describe("client page: the approved mockup, component for component", () => {
         assert.ok(read.jumpTarget(href) !== undefined, `${href} lands on a real section`);
       }
 
-      // The shell's breadcrumb is the whole known chain.
+      // The shell's breadcrumb is the whole known chain, in order: the client
+      // page keeps its own ancestry anchor once, with the stored name as its
+      // readable label and its own detail page as its destination.
       assert.deepEqual(
         read.location.map((entry) => [entry.label, entry.href]),
         [
@@ -280,6 +282,49 @@ describe("client page: the approved mockup, component for component", () => {
         ],
         "the breadcrumb is Workspace, Clients, then this client",
       );
+      // That third entry is a real link, not a label: the reader can follow it.
+      const here = await send(server.origin, path);
+      assert.equal(here.status, 200, "the ancestry destination opens the client's own page");
+      assert.ok(textOf(mainBody(here.body)).includes("Client profile"), "it opens the client detail page");
+
+      // The D8 presentation, checked in the emitted CSS at both widths rather
+      // than from the markup, because the href alone cannot tell the mockup's
+      // `Workspace › Clients` at rest from the visible-link exception. The
+      // stylesheet keeps the client crumb's anchor wrapping inside its row at
+      // rest in both themes, and gives it the shared focus indicator when a
+      // keyboard reader reaches it, so the stored name stays readable either
+      // way. No rule here narrows the anchor to nothing at a desktop width.
+      const style = pageStyle(page.body);
+      const crumbAnchor = read.page.elements.find(
+        (element) =>
+          element.tag === "a" &&
+          visibleText(element) === "Northwind Advisory" &&
+          element.ancestors.some((one) => one.tag === "nav" && attrOf(one, "aria-label") === "Location"),
+      );
+      assert.ok(crumbAnchor !== undefined, "the Location row carries the client anchor");
+      for (const theme of THEMES) {
+        for (const width of [390, 1366]) {
+          const atRest = effectiveCss(style, frameOf(crumbAnchor!), { width, theme });
+          assert.equal(atRest.get("overflow-wrap"), "anywhere", `${theme} ${width}: the client name wraps rather than being cut`);
+          assert.equal(atRest.get("max-width"), "100%", `${theme} ${width}: the anchor stays inside its row`);
+          // The shared focus rule supplies the visible 3 px indicator with a
+          // 2 px offset; an unfocused anchor draws none, so the outline is the
+          // keyboard reader's cue and never a resting decoration.
+          const focused = effectiveCss(
+            style,
+            styleElement("a", {
+              classes: classesOf(crumbAnchor!),
+              attrs: Object.fromEntries(crumbAnchor!.attrs.map((one) => [one.name, one.value])),
+              states: ["focus-visible"],
+              parent: frameOf(crumbAnchor!).parent,
+            }),
+            { width, theme },
+          );
+          assert.match(focused.get("outline") ?? "", /^3px solid /, `${theme} ${width}: the 3 px focus outline`);
+          assert.equal(lengthIn(focused, "outline-offset", `${theme} ${width} focused crumb`), 2, `${theme} ${width}: the 2 px offset`);
+          assert.equal(atRest.get("outline"), undefined, `${theme} ${width}: no resting outline`);
+        }
+      }
 
       // The card order: Profile beside Engagements, Current tasks and the work
       // groups on the left, Meetings above Decisions on the right, then Record
