@@ -726,7 +726,7 @@ const REPO = new URL("..", import.meta.url);
 const EXPECTED_DIRECT_ANCHORS = [
   { file: "src/kanban-pages.ts", markup: '<a href="${escapeHtml(href)}"${now} class="ui-link" data-action="scope">' },
   { file: "src/layout.ts", markup: '<a href="${escapeHtml(item.href)}"${current ? \' aria-current="page"\' : ""} class="ui-link">' },
-  { file: "src/layout.ts", markup: '<a href="/clients/${encodeURIComponent(client.id)}"${current} class="ui-link">' },
+  { file: "src/layout.ts", markup: '<a href="/clients/${encodeURIComponent(client.id)}"${current}${tone} class="ui-link">' },
   { file: "src/layout.ts", markup: '<a class="${cls}" href="/">' },
   { file: "src/transcript-import-pages.ts", markup: '<a href="/meetings/${escapeHtml(encodeURIComponent(meetingId))}"${cls}>' },
   { file: "src/transcript-source-pages.ts", markup: '<a rel="prev" href="${escapeHtml(sourcePageHref(meetingId, source.transcriptId, source.sourceId, page - 1))}" class="ui-link">' },

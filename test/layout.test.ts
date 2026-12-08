@@ -1018,7 +1018,8 @@ describe("layout: presentation", () => {
       assert.match(rule(style, "form"), /max-width:32rem/);
       // Laptop: a persistent sidebar beside the content.
       const laptop = style.slice(style.indexOf("@media (min-width:901px)"));
-      assert.ok(laptop.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;"), "sidebar is persistent on laptops");
+      assert.ok(laptop.includes(".sidebar{grid-area:sidebar;background:var(--nav)"), "sidebar is persistent on laptops");
+      assert.ok(laptop.includes(".sidebar .rail-inner{display:flex;flex-direction:column;position:sticky"), "the rail content is its own sticky column");
       // The rail is 14 rem beside one shrinking content track, and the
       // masthead spans both tracks across the viewport.
       assert.ok(laptop.includes("grid-template-columns:14rem minmax(0,1fr)"), "14 rem rail beside the content track");
@@ -1169,11 +1170,12 @@ describe("layout: the full-width frame and its navigation", () => {
       // row, so a short page's rail reaches the window bottom and an overfull
       // one scrolls to Archived.
       assert.ok(laptop.includes("grid-template-rows:auto minmax(0,1fr)"), "the masthead keeps a content-sized row");
-      assert.ok(laptop.includes("position:sticky"), "the rail sticks to the viewport");
-      assert.ok(laptop.includes("max-height:100dvh"), "the rail is at least a viewport tall");
-      assert.ok(laptop.includes("overflow-y:auto"), "an overfull rail scrolls to Archived");
+      assert.ok(laptop.includes(".sidebar .rail-inner{display:flex;flex-direction:column;position:sticky;top:var(--space-0)"), "the rail content sticks to the viewport");
+      assert.ok(laptop.includes("height:100vh;height:100dvh"), "the inner column is a viewport tall, with the fallback first");
+      assert.ok(laptop.includes("overflow-y:auto"), "an overfull inner column scrolls to Archived");
       assert.ok(laptop.includes(".content{padding:var(--space-0) var(--space-8)"), "32 px inline padding on the desktop content");
-      assert.ok(laptop.includes(".sidebar{display:flex;flex-direction:column;grid-area:sidebar;position:sticky"), "the rail is a sticky column");
+      assert.ok(laptop.includes(".sidebar{grid-area:sidebar;background:var(--nav)"), "the rail is one column of the grid");
+      assert.ok(laptop.includes(".sidebar .rail-inner{display:flex;flex-direction:column;position:sticky"), "its content is the sticky column");
       assert.ok(laptop.includes("background:var(--nav);color:var(--navtext);border-right:1px solid var(--navline)"), "the rail is navy-backed and divided");
       assert.ok(style.includes(".masthead{padding:var(--space-3) var(--space-6)}"), "the desktop masthead keeps its own gutter");
       // The two-line wordmark takes the heading stack and the shared ink.

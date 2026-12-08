@@ -741,7 +741,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
     assert.match(UI_STYLE, /\.layout\{display:grid/);
     assert.match(UI_STYLE, /@media \(min-width:901px\)/);
     assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
-    assert.match(UI_STYLE, /\.sidebar\{display:flex/);
+    assert.match(UI_STYLE, /\.sidebar\{grid-area:sidebar;background:var\(--nav\)/);
     // The protected primary-navigation rules still carry their touch target and
     // their accent-and-bold current treatment, and `.primary-nav a` is last in
     // the grouped block-anchor selector.
@@ -756,13 +756,18 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
     assert.match(UI_STYLE, /\.primary-nav a\[aria-current=page\]\{background:var\(--nav-current\);font-weight:var\(--weight-bold\)/);
     assert.match(UI_STYLE, /--nav-current:#34476b/, "the light theme's current row is the reference's lighter navy");
     assert.match(UI_STYLE, /\.sidebar \.primary-nav a\[aria-current=page\],\.sidebar \.archived-nav a\[aria-current=page\]\{background:var\(--nav-current\);border-left:3px solid var\(--focus-rail\)/);
-    // The current shortcut carries a visible non-colour cue, and both themes
-    // resolve every frame colour through the shared tokens.
-    assert.match(
-      UI_STYLE,
-      /\.client-shortcuts a\[aria-current=location\]\{font-weight:var\(--weight-bold\);background:var\(--nav-current\);border-left:3px solid var\(--accent\)/,
-    );
-    assert.ok(!/\.client-shortcuts[^{]*\{[^}]*#[0-9a-f]{3,6}/i.test(UI_STYLE), "no literal colour in the shortcut rule");
+    // Only a primary destination takes the bold, filled, leading-striped
+    // treatment; a shortcut keeps the rail surface and the ordinary link weight,
+    // its dot carrying the client's own palette tone.
+    const resting = /[.]primary-nav a,[.]archived-nav a\{([^}]*)\}/.exec(UI_STYLE);
+    assert.ok(resting !== null, "the grouped destination rule is present");
+    assert.match(resting[1], /font-weight:var\(--weight-normal\)/, "inactive destinations take ordinary link weight");
+    assert.doesNotMatch(resting[1], /background:/, "an inactive destination rests unfilled");
+    assert.ok(!/\.client-shortcuts a\[aria-current=location\]\{[^}]*background:/.test(UI_STYLE), "the current shortcut is not a second filled row");
+    const dot = /[.]client-shortcuts a::before\{([^}]*)\}/.exec(UI_STYLE);
+    assert.ok(dot !== null, "the shortcut dot rule is present");
+    assert.match(dot[1], /background-color:var\(--dot-odd\)/, "the dot takes the client's first palette tone");
+    assert.ok(!/\.client-shortcuts[^{]*\{[^}]*#[0-9a-f]{3,6}/i.test(UI_STYLE), "no literal colour in the shortcut rules");
     // Header controls and long shortcut names wrap within shrinking columns.
     assert.match(UI_STYLE, /\.masthead\{[^}]*flex-wrap:wrap/);
     assert.match(UI_STYLE, /\.primary-nav a[,{][^}]*overflow-wrap:anywhere/);
@@ -912,9 +917,10 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
     // The rail is a viewport-height sticky column, so a short page still draws
     // it to the bottom of the window and an overfull one scrolls to Archived.
     const desktop = UI_STYLE.slice(UI_STYLE.indexOf("@media (min-width:901px){"));
-    assert.match(desktop, /\.sidebar\{[^}]*position:sticky/, "the rail sticks to the viewport");
-    assert.match(desktop, /\.sidebar\{[^}]*max-height:100vh/, "the rail is at least a viewport tall");
-    assert.match(desktop, /\.sidebar\{[^}]*overflow-y:auto/, "an overfull rail scrolls to Archived");
+    assert.match(desktop, /\.sidebar\{grid-area:sidebar;background:var\(--nav\);[^}]*border-right:1px solid var\(--navline\)/, "the rail surface reaches the document bottom");
+    assert.match(desktop, /\.sidebar \.rail-inner\{[^}]*position:sticky/, "the rail content sticks to the viewport");
+    assert.match(desktop, /\.sidebar \.rail-inner\{[^}]*height:100vh;height:100dvh/, "the inner column is a viewport tall, with the fallback first");
+    assert.match(desktop, /\.sidebar \.rail-inner\{[^}]*overflow-y:auto/, "an overfull inner column scrolls to Archived");
     assert.match(desktop, /\.sidebar \.nav-foot\{[^}]*margin-top:auto/, "Archived sits at the foot on short pages");
     assert.match(desktop, /grid-template-rows:auto minmax\(0,1fr\)/, "the masthead keeps a content-sized row");
     // A list long enough to scroll still carries Archived at its foot.
@@ -927,6 +933,97 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
     for (const nav of archivedLinks(document)) {
       assert.deepEqual(nav.map((link) => link.href), ["/archived"], "Archived stays at the foot");
     }
+  });
+
+  it("keeps the brand and both navigation copies inside the rail's own inner column", () => {
+    const document = renderLayoutDocument({ clients: [{ id: "client-1", name: "Acme" }], ancestry: [] }, "Home", "<p>body</p>");
+    const rail = readShell(document).scope("rail");
+    // The rail is one surface; its brand and the shared navigation fragment sit
+    // in an inner column of their own, so the surface can reach the document
+    // bottom while that column stays sticky and scrollable within the viewport.
+    assert.ok(rail.outer.includes('class="rail-inner"'), "the rail holds its own inner column");
+    assert.ok(rail.outer.includes('<a class="brand ui-link" href="/">'), "the inner column opens on the rail brand");
+    assert.ok(rail.outer.includes('aria-label="Primary"'), "and carries the one navigation fragment");
+    assert.ok(rail.outer.includes('aria-label="Archived"'), "with Archived at its foot");
+    // The rail's navigation is the same fragment the phone Menu carries, emitted
+    // once for each presentation and never re-derived.
+    assert.equal(readShell(document).shortcutLandmarkCount(), 2, "the fragment appears once per presentation");
+  });
+
+  it("reads Workspace then its section above a page introduction with no intervening band", async () => {
+    const server = await running();
+    try {
+      await seed(server.store);
+      for (const [path, section, href, heading] of [
+        ["/clients/new", "Clients", "/clients", "New client"],
+        ["/new/task", "Tasks", "/tasks", "Add task"],
+      ] as const) {
+        const reply = await send(server.origin, { path });
+        assert.equal(reply.status, 200, path + " answers a GET");
+        const shell = readShell(reply.body);
+        assert.deepEqual(shell.locationLabels(), ["Workspace", section], path + " names Workspace then its section");
+        assert.deepEqual(shell.currentWorkspaces(), [href, href], path + " marks its own section current in both copies");
+        assert.deepEqual(shell.headings(), [heading], path + " introduces its own page");
+        // The introduction is the first thing inside main, directly under the
+        // bar, so no breadcrumb band sits between them.
+        assert.equal(shell.main().children[0]?.tag, "h1", path + " opens main with its own heading");
+        assert.equal(shell.location().length, 2, path + " carries exactly the Workspace and section entries");
+        assert.deepEqual(
+          newLinks(reply.body).map((link) => link.label),
+          ["Client", "Task", "Work item", "Meeting"],
+          path + " keeps New record in the same bar",
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("gives each shortcut a dot tone fixed by its stored id alone", () => {
+    const document = renderLayoutDocument(
+      {
+        clients: [
+          { id: "client-1", name: "First" },
+          { id: "client-2", name: "Second" },
+          { id: "client-10", name: "Tenth" },
+          { id: "client-3", name: "Third" },
+          { id: "opaque", name: "Opaque" },
+        ],
+        ancestry: [],
+      },
+      "Home",
+      "<p>body</p>",
+    );
+    const shell = readShell(document);
+    // Only an id of `client-` plus decimal digits whose final digit is even
+    // earns the second tone; every other id, including an opaque one, keeps the
+    // first. The tone is a property of the stored id alone.
+    assert.deepEqual(
+      shell.copy("rail").shortcuts.map((shortcut) => [shortcut.label, shortcut.href]),
+      [
+        ["First", "/clients/client-1"],
+        ["Second", "/clients/client-2"],
+        ["Tenth", "/clients/client-10"],
+        ["Third", "/clients/client-3"],
+        ["Opaque", "/clients/opaque"],
+      ],
+      "the shortcuts keep stored order with their encoded hrefs",
+    );
+    const toneOf = (copy: ShellCopy): string[] =>
+      shell.page
+        .descendants(copy.scope)
+        .filter((element) => element.tag === "a" && (element.href ?? "").startsWith("/clients/"))
+        .map((anchor) => (anchor.attrs.some((entry) => entry.name === "data-dot-tone") ? "teal" : "lavender"));
+    assert.deepEqual(
+      toneOf(shell.copy("rail")),
+      ["lavender", "teal", "teal", "lavender", "lavender"],
+      "odd ids keep the first tone, even ids take the second and an opaque id falls back",
+    );
+    assert.deepEqual(
+      toneOf(shell.copy("phone-menu")),
+      ["lavender", "teal", "teal", "lavender", "lavender"],
+      "the phone Menu carries the same tones, because both copies are one fragment",
+    );
   });
 
   it("removes the shortcut landmark entirely when no client is active", () => {
