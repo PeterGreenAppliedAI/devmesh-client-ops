@@ -575,8 +575,120 @@ function componentDeclarations(style: string): string[] {
   return declared;
 }
 
-/** The phone summaries' one exempted background declaration, by its exact text. */
-const PHONE_SUMMARY_BACKGROUND = "background:transparent";
+/**
+ * The phone Menu and New record summaries sit on the navy bar and let it show
+ * through, so their one `background:transparent` is the shell's only authored
+ * fill that names no colour token. The exemption is keyed by the selector that
+ * authors the declaration, so the same fill on any other component fails.
+ */
+const PHONE_SUMMARY_SELECTORS = [".phone-menu>summary", ".new-menu>summary"];
+
+/** One authored colour declaration, with the whole selector that authors it. */
+interface AuthoredColour {
+  readonly selectors: readonly string[];
+  readonly property: string;
+  readonly value: string;
+}
+
+/**
+ * The three colour properties the shell authors: each one must name a colour
+ * token on every component. `background-color` is deliberately outside this set,
+ * as it was before, because the count labels legitimately paint no fill of
+ * their own.
+ */
+const COLOUR_PROPERTIES = new Set(["color", "background", "outline-color"]);
+
+/**
+ * True when a colour value names no literal at all: every `var(--token)`
+ * reference is taken out first, so a colour hidden inside a function or a
+ * shorthand is still seen, and a keyword, hex or colour function left over is
+ * an authored colour.
+ */
+function namesALiteralColour(value: string): boolean {
+  const withoutTokens = value.replace(/var\(--[a-z0-9-]+\)/gi, "");
+  return /(?:#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix)\(|\b(?:currentColor|transparent|inherit)\b)/i.test(
+    withoutTokens,
+  );
+}
+
+/**
+ * Every authored colour declaration of a stylesheet, read with its selectors:
+ * the palette blocks are skipped, because a palette is where a literal colour
+ * legitimately lives, and everything else is a component rule.
+ */
+function authoredColours(style: string): AuthoredColour[] {
+  const found: AuthoredColour[] = [];
+  for (const rule of parseRules(style)) {
+    if (rule.selectors.every((selector) => selector === ":root")) continue;
+    for (const part of rule.body.split(";")) {
+      const colon = part.indexOf(":");
+      if (colon < 0) continue;
+      const property = part.slice(0, colon).trim().toLowerCase();
+      if (!COLOUR_PROPERTIES.has(property)) continue;
+      const value = part.slice(colon + 1).trim();
+      if (!namesALiteralColour(value)) continue;
+      found.push({ selectors: rule.selectors, property, value });
+    }
+  }
+  return found;
+}
+
+/** One component set the style may paint without a token, by its exact parts. */
+interface ColourExemption {
+  /** Every selector alternative allowed to author this declaration. */
+  readonly selectors: readonly string[];
+  readonly property: string;
+  readonly value: string;
+}
+
+/**
+ * The one colour check a page and its templates are held to: every authored
+ * `color`, `background` and `outline-color` resolves through a colour token,
+ * except the named exemptions. An exemption is earned only when every selector
+ * of the rule that authors the declaration is one of its selector alternatives,
+ * so an exempt fill grouped with any other component fails, and a `currentColor`
+ * on any component's colour fails. Reading the selector of the rule the
+ * declaration belongs to is what makes this cover every case by construction.
+ * The declarations taken are returned so the caller pins the exact set.
+ */
+function tokenBackedColours(
+  style: string,
+  label: string,
+  exemptions: readonly ColourExemption[] = [],
+): Set<string> {
+  const taken = new Set<string>();
+  for (const { selectors, property, value } of authoredColours(style)) {
+    const earned = exemptions.find(
+      (one) =>
+        one.property === property &&
+        one.value === value &&
+        selectors.every((selector) => one.selectors.includes(selector)),
+    );
+    if (earned !== undefined) {
+      taken.add(`${property}:${value}`);
+      continue;
+    }
+    assert.fail(
+      `${label}: ${selectors.join(",")} authors ${property}:${value}, which names no colour token`,
+    );
+  }
+  return taken;
+}
+
+/** The shell's one exemption: the phone summaries' shared transparent fill. */
+const PHONE_SUMMARY_FILLS: ColourExemption[] = [
+  { selectors: PHONE_SUMMARY_SELECTORS, property: "background", value: "transparent" },
+];
+
+/**
+ * The board addition's two decorative marks are painted in the ink of the card
+ * they sit on, so they name the inherited colour rather than a token; nothing
+ * else in the board addition may.
+ */
+const BOARD_INK_MARKS: ColourExemption[] = [
+  { selectors: [".lane-name i"], property: "background", value: "currentColor" },
+  { selectors: [".board-card .priority .ico"], property: "color", value: "currentColor" },
+];
 
 /** A resolved CSS length in CSS pixels: a rem value times the 16 px root. */
 function pxOf(value: string): number {
@@ -600,26 +712,13 @@ describe("ui-style: component and board values resolve through the shared tokens
   it("authored color, font and spacing values in the shell are token-backed", () => {
     const declared = componentDeclarations(UI_STYLE);
     assert.ok(declared.length > 60, "the stylesheet has component rules");
-    // The single exemption: the phone Menu and New record summaries' one
-    // background declaration each, and nothing else.
-    let exempted = 0;
     for (const text of declared) {
       const property = propertyOf(text);
       const value = valueOf(text);
-      // Every colour is a token reference, or a token reference under a colour
-      // function, outside the palette itself.
-      if (property === "color" || property === "background" || property === "outline-color") {
-        // The one exception: the phone summaries' shared `background:transparent`
-        // declaration, read by its exact text, whose transparent fill lets the
-        // navy bar show through. The token check still covers every other
-        // component and every other property.
-        if (text === PHONE_SUMMARY_BACKGROUND) {
-          exempted += 1;
-          continue;
-        }
-        assert.match(value, /^(var\(--[a-z-]+\)|currentColor)$/, `${text} resolves through a colour token`);
-        continue;
-      }
+      // Every authored colour is read by the selector-scoped audit below, which
+      // keeps the phone summaries' one exemption pinned to their own
+      // selectors, so no colour is decided here by its text alone.
+      if (property === "color" || property === "background" || property === "outline-color") continue;
       if (property === "font-family" || property === "font-size" || property === "font-weight") {
         // The root keeps the browser's own base size so a reader's font
         // preference still applies; every authored size is a token.
@@ -648,9 +747,17 @@ describe("ui-style: component and board values resolve through the shared tokens
         assert.equal(property, "outline", `${text} only falls back for the focus ring`);
       }
     }
-    // Exactly the two summaries' declarations were exempted; every other
-    // authored colour in the sheet still resolves through a token.
-    assert.equal(exempted, 2, "only the two phone summaries' fills are exempt");
+    // Exactly the shell's one named exemption was taken, read from the selector
+    // that authors each declaration: the phone summaries' transparent fill is
+    // the only authored `color`, `background` or `outline-color` in the sheet
+    // that names no token. Any other un-tokened colour — a `currentColor` on a
+    // component's `color`, `background` or `outline-color`, or an exempt fill
+    // moved onto another component — fails above before this count is reached.
+    assert.deepEqual(
+      [...tokenBackedColours(UI_STYLE, "the shell", PHONE_SUMMARY_FILLS)].sort(),
+      PHONE_SUMMARY_FILLS.map((one) => `${one.property}:${one.value}`).sort(),
+      "only the phone summaries' own fill is exempt",
+    );
     // A visible 3 px outline, 2 px off, on every interactive control:
     // controls, the disclosure summaries and the table scroller.
     const focusSelector =
@@ -745,9 +852,17 @@ describe("ui-style: component and board values resolve through the shared tokens
     for (const name of new Set([...BOARD_STYLE.matchAll(/var\((--[a-z0-9-]+)\)/g)].map((match) => match[1]))) {
       assert.ok(tokens.base.has(name), `BOARD_STYLE uses the shared token ${name}`);
     }
-    // The board addition itself authors no literal colour: every colour it
-    // names is a reference to a shared token.
+    // The board addition authors no literal colour: every colour it names is a
+    // reference to a shared token, except the two decorative marks painted in
+    // the ink of the card they sit on. The same selector-scoped audit the shell
+    // gets is applied here, so a transparent or `currentColor` fill on any other
+    // board component fails instead of passing as an exception.
     assert.ok(!/#[0-9a-f]{6}/.test(BOARD_STYLE), "BOARD_STYLE holds no literal colour");
+    assert.deepEqual(
+      [...tokenBackedColours(BOARD_STYLE, "the board addition", BOARD_INK_MARKS)].sort(),
+      BOARD_INK_MARKS.map((one) => `${one.property}:${one.value}`).sort(),
+      "only the board's two inherited-ink marks name no token",
+    );
     for (const theme of THEMES) {
       const map = themeTokens(tokens, theme);
       const resolved = resolveStyle(BOARD_STYLE, map);
@@ -1634,6 +1749,20 @@ describe("ui-style: the full-width frame", () => {
       for (const path of paths) {
         const reply = await send(server.origin, path);
         assert.equal(reply.status, 200, path);
+        // Every served page emits the shell stylesheet verbatim, and any block it
+        // adds of its own is held to the same selector-scoped audit: the shell
+        // earns exactly its named exemption and no other block earns any, so a
+        // new page or template cannot slip an un-tokened colour past the check.
+        const blocks = styleBlocks(reply.body);
+        assert.equal(blocks[0], UI_STYLE, `${path} emits the shell stylesheet verbatim`);
+        blocks.forEach((block, index) => {
+          const allowed = index === 0 ? PHONE_SUMMARY_FILLS : block === BOARD_STYLE ? BOARD_INK_MARKS : [];
+          assert.deepEqual(
+            [...tokenBackedColours(block, `${path} style block ${index + 1}`, allowed)].sort(),
+            allowed.map((one) => `${one.property}:${one.value}`).sort(),
+            `${path} style block ${index + 1} authors no colour outside a token but its own exemptions`,
+          );
+        });
         const rules = cssRules(styleBlocks(reply.body)[0] ?? "");
         const elements = documentElements(reply.body);
         const masthead = elements.find((element) => element.classes.includes("masthead"));
