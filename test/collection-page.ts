@@ -20,7 +20,7 @@
  * visible label. A missing scope stays empty rather than falling back to a
  * similar-looking link elsewhere on the page.
  */
-import { attrOf, Page, visibleText, type PageElement } from "./page-reader.ts";
+import { attrOf, Page, spokenText, visibleText, type PageElement } from "./page-reader.ts";
 
 /** One anchor as a person reads it: its whole visible name and its destination. */
 export interface CollectionLink {
@@ -65,7 +65,7 @@ export interface RowCell {
 /** Every anchor in one scope, in document order, as a label and a destination. */
 function linksIn(page: Page, scope: PageElement | undefined): readonly CollectionLink[] {
   return page.links(scope).map((anchor) => ({
-    label: visibleText(anchor),
+    label: spokenText(anchor),
     href: anchor.href ?? "",
   }));
 }
@@ -156,7 +156,7 @@ export class CollectionRow {
     if (value === undefined) return undefined;
     return {
       column: label,
-      text: visibleText(value),
+      text: spokenText(value),
       links: linksIn(this.page, value),
       labels: labelsIn(this.page, value),
       marks: marksIn(this.page, value),
@@ -408,11 +408,28 @@ export class CollectionPage {
     this.collection = collection;
   }
 
-  /** The collection's own scope: its scroll region, or its list of rows. */
+  /**
+   * The collection's own scope: its scroll region, read inside the list panel
+   * that draws it when the page composes two panels, so a composed Tasks
+   * document's board cards are never counted as this collection's rows.
+   */
   get scope(): PageElement | undefined {
-    return this.page
-      .withAttr("data-collection")
-      .find((element) => attrOf(element, "data-collection") === this.collection);
+    const pool = this.panel === undefined ? this.page.elements : this.page.within(this.panel, "data-collection");
+    return pool.find((element) => attrOf(element, "data-collection") === this.collection);
+  }
+
+  /**
+   * The region that draws this collection: the list panel of a composed Tasks
+   * document when the page has one, else the whole main landmark of a
+   * standalone collection page.
+   */
+  private get panel(): PageElement | undefined {
+    const panel = this.page.having("data-panel", "task-list")[0];
+    // A composed Tasks document draws the table in its own list panel; a
+    // standalone collection page draws it in the one main landmark. A fragment
+    // a test slices out of a document has neither, so the whole element list is
+    // the scope and the region itself is found there.
+    return panel ?? this.main ?? this.page.elements[0];
   }
 
   /** The main landmark, which holds the action, the empty sentence and the rows. */
@@ -476,7 +493,7 @@ export class CollectionPage {
   /** The table's own columns: their words, their sort destinations and current marks. */
   get columns(): readonly ColumnHeader[] {
     return this.headerCells.map((header) => ({
-      label: visibleText(header),
+      label: spokenText(header),
       href: this.page.links(header)[0]?.href ?? "",
       sort: attrOf(header, "aria-sort"),
     }));
@@ -496,7 +513,7 @@ export class CollectionPage {
         const value = this.page.within(cell, "data-field-value")[0] ?? cell;
         return {
           column: columns[index]?.label ?? "",
-          text: visibleText(value),
+          text: spokenText(value),
           links: linksIn(this.page, cell),
           labels: labelsIn(this.page, cell),
           marks: marksIn(this.page, cell),
@@ -597,7 +614,7 @@ export class SearchHit {
     const value = values[0];
     return {
       column: label,
-      text: visibleText(value),
+      text: spokenText(value),
       links: linksIn(this.page, value),
       labels: labelsIn(this.page, value),
       marks: marksIn(this.page, value),

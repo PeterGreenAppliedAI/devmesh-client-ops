@@ -27,6 +27,7 @@ export type IconName =
   | "menu"
   | "right"
   | "grid"
+  | "list"
   | "alert"
   | "pause"
   | "activity"
@@ -60,6 +61,7 @@ const GEOMETRY: Readonly<Record<IconName, string>> = {
   menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
   right: '<path d="m9 6 6 6-6 6"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h1m-1 6h1m-1 6h1"/>',
   alert: '<path d="M10.3 4.8a2 2 0 0 1 3.4 0L21 17.3a2 2 0 0 1-1.7 3H4.7a2 2 0 0 1-1.7-3Z"/><path d="M12 9v4m0 3h.01"/>',
   pause: '<circle cx="12" cy="12" r="9"/><path d="M9.5 8.5v7m5-7v7"/>',
   activity: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',

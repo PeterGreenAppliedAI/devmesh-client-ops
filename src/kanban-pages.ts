@@ -63,6 +63,8 @@ import {
 import { MissingRecordError, ValidationError, type Task, type TaskIdentityExpectation } from "./model.ts";
 import type { Client, Engagement, Project, Snapshot, Store } from "./store.ts";
 import { archiveNotice } from "./archive-pages.ts";
+import { renderWorkspaceCollectionContent } from "./workspace-list-content.ts";
+import { renderTasksDocument, TASK_BOARD_ID, TASK_LIST_ID } from "./task-views.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import { layoutContextFor } from "./layout.ts";
 import { initialsOf, localCalendarToday, taskDate } from "./dashboard.ts";
@@ -515,23 +517,44 @@ function boardNotice(snapshot: Snapshot, board: KanbanBoard): string {
   return archiveNotice(snapshot, record, { family: SCOPE_FAMILY[board.scope.kind] });
 }
 
-/** Render one board page from its validated scope and the current snapshot. */
-export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
-  const board = selectKanban(snapshot, scope);
-  const today = localCalendarToday();
+/**
+ * The board's own header and lanes as one fragment: the `Task board` title and
+ * the scope's one closed picker, then the four counted lanes with their cards.
+ * It is the markup both the standalone board page and the composed Tasks
+ * document's Board panel render, so a board never drifts between the two
+ * entry points. The local day is passed in, so a caller derives it once.
+ */
+export function renderBoardFragment(board: KanbanBoard, snapshot: Snapshot, today: string): string {
   const clients = new Map(snapshot.clients.map((client) => [client.id, client]));
   const engagements = new Map(snapshot.engagements.map((engagement) => [engagement.id, engagement]));
   const projects = new Map(snapshot.projects.map((project) => [project.id, project]));
-  const notice = boardNotice(snapshot, board);
-  const creation = boardCreation(snapshot, board);
   const columns = board.groups
     .map((group) => column(group, board, { clients, engagements, projects }, today))
     .join("\n");
+  return [
+    `<div class="boardbar" data-board-header>${boardHeading()}${scopePicker(snapshot, board)}</div>`,
+    `<div class="board" role="group" aria-label="Kanban board">${columns}</div>`,
+  ].join("\n");
+}
+
+/**
+ * Render one board page from its validated scope and the current snapshot. The
+ * whole-workspace scope is a view of Tasks, so it renders the composed Tasks
+ * document with Board selected at `/kanban`, keeping the address the person
+ * opened and offering the List switch beside it. A client, engagement or
+ * project board keeps its own scoped page — its scoped creation action, archive
+ * notice and return path — exactly as before.
+ */
+export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
+  const today = localCalendarToday();
+  if (scope.kind === "all") return renderWorkspaceTaskPage("board", snapshot, today);
+  const board = selectKanban(snapshot, scope);
+  const notice = boardNotice(snapshot, board);
+  const creation = boardCreation(snapshot, board);
   const body = [
     `<style>${BOARD_STYLE}</style>`,
     notice,
-    `<div class="boardbar" data-board-header>${boardHeading()}${scopePicker(snapshot, board)}</div>`,
-    `<div class="board" role="group" aria-label="Kanban board">${columns}</div>`,
+    renderBoardFragment(board, snapshot, today),
   ]
     .filter((part) => part !== "")
     .join("\n");
@@ -540,6 +563,39 @@ export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
   return renderPage("Kanban", body, {
     ...layoutContextFor(boardPath(scope), snapshot),
     renderHeading: (h1Html: string) => introduction(h1Html, boardSummary(board), creation),
+  });
+}
+
+/**
+ * The workspace Tasks document, the one page served at both entry URLs: the
+ * same snapshot and the same local reference day build both panels, so their
+ * records, counts and dates always agree. The List panel is the extracted task
+ * table, ordered by the requested sort; the Board panel is the all-scope board
+ * fragment reused from the standalone board. The summary is derived from the
+ * very groups the lanes show, so the sentence and the four counts cannot
+ * disagree.
+ *
+ * `initial` is the choice the entry URL selects: List at `/tasks`, Board at
+ * `/kanban`. The path supplied to the layout is the entry path, so the shell
+ * marks Tasks current at both and the address the person opened is kept.
+ */
+export function renderWorkspaceTaskPage(
+  initial: "list" | "board",
+  snapshot: Snapshot,
+  today: string,
+  requestedSort?: string,
+): Page {
+  const query = requestedSort === undefined ? undefined : new URLSearchParams([["sort", requestedSort]]);
+  const content = renderWorkspaceCollectionContent("tasks", snapshot, today, query);
+  const board = selectKanban(snapshot, { kind: "all" });
+  return renderTasksDocument({
+    snapshot,
+    path: initial === "list" ? "/tasks" : "/kanban",
+    initial,
+    summary: boardSummary(board),
+    list: { id: TASK_LIST_ID, label: "Task list", fragment: content.body },
+    board: { id: TASK_BOARD_ID, label: "Task board", fragment: renderBoardFragment(board, snapshot, today) },
+    styles: [BOARD_STYLE],
   });
 }
 
@@ -581,7 +637,10 @@ export const BOARD_STYLE = [
   ".board-scope>summary .ico,.board-card .card-options>summary .ico{width:16px;height:16px;color:var(--muted);flex:0 0 auto}",
   ".board-scope>summary>span{min-width:0;overflow-wrap:anywhere}",
   ".board-scope[open]>summary{margin-bottom:var(--space-2)}",
-  ".board-card .card-options>summary{background:var(--surface-muted);padding:var(--space-1) var(--space-2);border-color:var(--divider)}",
+  // The options button is an outlined control like every other in the app, so
+  // its border carries the control-border token and reads at 3:1 or better in
+  // both themes; only its fill stays the card's inset surface.
+  ".board-card .card-options>summary{background:var(--surface-muted);padding:var(--space-1) var(--space-2);border-color:var(--control-border)}",
   ".scope-nav{min-width:0;overflow-wrap:anywhere}",
   ".scope-nav h3{font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted);margin:var(--space-2) var(--space-0) var(--space-1)}",
   ".scope-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-2);padding:var(--space-0)}",

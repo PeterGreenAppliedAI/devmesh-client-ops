@@ -26,6 +26,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { escapeHtml, actionLink, link, secondaryLink, uiLink } from "../src/html.ts";
+import { UI_STYLE } from "../src/ui-style.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -755,6 +756,8 @@ const EXPECTED_DIRECT_ANCHORS = [
 
 interface Served {
   readonly style: string;
+  /** The Tasks document's own stylesheet additions, after the shell's own. */
+  readonly ownStyle: string;
   readonly tasksList: string;
   readonly clientsList: string;
   readonly clientDetail: string;
@@ -809,10 +812,15 @@ async function served(): Promise<Served> {
     const archivedPage = await page("/archived");
     await server.store.setArchived("client", ids.clientId, false);
     const tasksList = await page("/tasks");
+    // The Tasks document emits the shell's stylesheet first and its own
+    // additions after it, so the shared rules are read from the first block and
+    // the document's own rules from the rest.
     const blocks = styleBlocks(tasksList);
-    assert.equal(blocks.length, 1, "the served page carries one inline stylesheet");
+    assert.ok(blocks.length >= 1, "the served page carries its inline stylesheets");
+    assert.equal(blocks[0], UI_STYLE, "the served page opens on the shell stylesheet");
     return {
       style: blocks[0] ?? "",
+      ownStyle: blocks.slice(1).join(""),
       tasksList,
       clientsList: await page("/clients"),
       clientDetail: await page(`/clients/${ids.clientId}`),
@@ -2085,7 +2093,7 @@ describe("grouped-form-style: the served design resolves at both widths and them
     const rendered = link("#main", "Skip to main content", "skip-link ui-link");
     assert.equal(rendered, '<a href="#main" class="skip-link ui-link">Skip to main content</a>');
     for (const [name, document] of Object.entries(pages)) {
-      if (typeof document !== "string" || name === "style") continue;
+      if (typeof document !== "string" || name === "style" || name === "ownStyle") continue;
       assert.ok(document.includes(rendered), `${name} carries the renderer's skip link`);
       assert.ok(!/href="#main"/.test(document) || document.includes(rendered), `${name} carries no second skip-link markup`);
     }

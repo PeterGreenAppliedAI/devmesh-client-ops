@@ -41,6 +41,21 @@ import {
 } from "../src/kanban-pages.ts";
 import { startServer } from "../src/server.ts";
 import { readShell } from "./shell-page.ts";
+import { Page, readRadioGroup, visibleText } from "./page-reader.ts";
+
+/** Every visible h1 in a document, as plain text. */
+function headingsOf(body: string): string[] {
+  return new Page(body).elements.filter((one) => one.tag === "h1").map((one) => visibleText(one));
+}
+
+/** The one main landmark's markup. */
+function mainOf(body: string): string {
+  const start = body.indexOf('<main id="main">');
+  assert.ok(start >= 0, "the page has a main landmark");
+  const end = body.indexOf("</main>", start);
+  assert.ok(end >= 0, "the main landmark closes");
+  return body.slice(start, end);
+}
 import { openStore, type FileSystem, type Store } from "../src/store.ts";
 
 // ---------------------------------------------------------------------------
@@ -425,8 +440,13 @@ describe("board pages over HTTP", () => {
       assert.deepEqual(laneTaskIds(board, "In progress"), [inProgress.id]);
       assert.deepEqual(laneTaskIds(board, "Waiting"), [waiting.id]);
       assert.deepEqual(laneTaskIds(board, "Done"), [done.id]);
-      // The shell supplies one Kanban page heading.
-      assert.ok(reply.body.includes("<h1>Kanban</h1>"));
+      // The board entry is a view of Tasks: one Tasks page heading, one Task
+      // view switch with Board selected and one Add task beside it.
+      assert.deepEqual(headingsOf(reply.body), ["Tasks"], "the board entry has one Tasks heading");
+      const switchGroup = readRadioGroup(new Page(reply.body), "Task view");
+      assert.ok(switchGroup !== undefined, "the board entry offers the Task view switch");
+      assert.deepEqual(switchGroup!.choices.map((one) => one.label), ["List", "Board"]);
+      assert.equal(switchGroup!.selected, "board", "the board entry arrives on Board");
 
       // The open card's face shows the title, the plain priority, the owner and
       // the readable date with its attention badge, all escaped. Status is the
@@ -513,11 +533,10 @@ describe("board pages over HTTP", () => {
       );
       // The toolbar holds one closed picker and one scope-wide Add task, and
       // the lanes follow it.
-      assert.ok(
-        reply.body.includes(
-          '<div class="board-start"><p class="board-add"><a href="/new/task" class="action-primary primary-add ui-link" data-action="add-task">',
-        ),
-        "the introduction holds the one filled Add task",
+      assert.equal(
+        mainOf(reply.body).match(/class="action-primary primary-add ui-link"/g)?.length,
+        1,
+        "the document holds exactly one filled Add task",
       );
       assert.match(reply.body, /<div class="boardbar" data-board-header>[\s\S]*?<\/div>\n<div class="board" role="group"/);
     } finally {

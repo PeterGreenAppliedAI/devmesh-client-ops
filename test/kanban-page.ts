@@ -137,7 +137,7 @@ function optionsElement(page: Page, card: PageElement): PageElement | undefined 
 }
 
 /** The one element carrying a marked field inside a scope. */
-function fieldElement(page: Page, scope: PageElement, name: string): PageElement | undefined {
+function fieldElement(page: Page, scope: PageElement | undefined, name: string): PageElement | undefined {
   return page.within(scope, "data-field").find((one) => attrOf(one, "data-field") === name);
 }
 
@@ -245,14 +245,29 @@ function laneOf(page: Page, element: PageElement): BoardLane {
   };
 }
 
-/** Read one rendered board page. */
+/**
+ * The boundary of the board a person reads: the Board panel of a composed Tasks
+ * document when the page is one document with two panels, or the whole document
+ * for a standalone board page. Reading inside this boundary is what keeps a
+ * board's counts, cards and picker from ever counting the list panel's rows.
+ */
+export function boardScope(page: Page): PageElement | undefined {
+  const panel = page.having("data-panel", "task-board")[0];
+  return panel ?? page.elements.find((element) => element.tag === "main") ?? page.elements[0];
+}
+
+/** Read one rendered board page, scoped to its own board panel when it has one. */
 export function readKanban(html: string): KanbanPage {
   const page = new Page(html);
+  const scope = boardScope(page);
   // The heading, its counted summary and the scope's one creation control are
   // the introduction; the Task board title and the closed picker are its own
   // header. Each part is found where its own region renders it.
   const intro = page.withAttr("data-board-intro")[0];
-  const header = page.withAttr("data-board-header")[0];
+  const header =
+    scope === undefined
+      ? undefined
+      : page.within(scope, "data-board-header")[0];
   const pickerElement =
     header === undefined ? undefined : page.within(header, "data-disclosure")[0];
   const picker = readDisclosure(page, pickerElement);
@@ -260,13 +275,17 @@ export function readKanban(html: string): KanbanPage {
     pickerElement === undefined
       ? undefined
       : page.descendants(pickerElement).find((element) => element.tag === "nav");
+  const toolbar = page.withAttr("data-tasks-toolbar")[0];
+  const toolbarLinks = toolbar === undefined ? [] : page.links(toolbar);
   const addTaskLink =
-    intro === undefined ? undefined : page.links(intro).find((anchor) => visibleText(anchor) === "Add task");
+    intro === undefined
+      ? toolbarLinks.find((anchor) => visibleText(anchor) === "Add task")
+      : page.links(intro).find((anchor) => visibleText(anchor) === "Add task");
   const groups = navigation === undefined ? [] : groupsOf(page, navigation);
   return {
     page,
     heading: visibleText(page.descendants(intro).find((one) => one.tag === "h1")),
-    summary: visibleText(fieldElement(page, intro, "summary")),
+    summary: visibleText(fieldElement(page, intro ?? page.elements[0], "summary")),
     boardHeading: visibleText(fieldElement(page, header, "board-heading")),
     restore: visibleText(page.withAttr("data-field").find((one) => attrOf(one, "data-field") === "restore")),
     picker: picker?.summary ?? "",
@@ -276,7 +295,10 @@ export function readKanban(html: string): KanbanPage {
     scopes: groups.flatMap((group) => group.links),
     addTask: addTaskLink?.href ?? "",
     addTaskLabel: visibleText(addTaskLink),
-    lanes: page.withAttr("data-lane").map((element) => laneOf(page, element)),
+    // A board read from its own lane's fragment starts at the lane itself, so
+    // the scope is included as well as its descendants.
+    lanes: [...(scope !== undefined && attrOf(scope, "data-lane") !== "" ? [scope] : []), ...page.within(scope, "data-lane")]
+      .map((element) => laneOf(page, element)),
   };
 }
 

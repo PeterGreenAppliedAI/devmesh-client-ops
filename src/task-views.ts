@@ -1,0 +1,208 @@
+/**
+ * The composed Tasks document: one page at `/tasks` and `/kanban` with the
+ * shell's single `Tasks` heading, its counted summary, the paired list-and-board
+ * illustration, one segmented Task view switch and one `Add task` link, over
+ * two server-rendered panels whose initial selection the entry URL decides.
+ *
+ * The switch is a native radio group: two same-name radios with visible labels,
+ * one checked on arrival, each associated with its own labelled panel through
+ * `aria-controls`. Because it is a native group, Tab enters on the checked
+ * choice, Left and Right change it and the labels' own checked state shows the
+ * selection; the `:has(…:checked)` rules here hide the inactive panel with
+ * `display:none`, which removes its descendants from sight, from assistive
+ * technology and from sequential focus while leaving the address untouched. The
+ * radios stay in the document, so the group is always reachable and the
+ * document is one document, not two pages behind a link.
+ *
+ * The module composes trusted fragments and page-local styles only: it reads no
+ * snapshot and selects no record, so the same composed document can be built
+ * from the list entry (List selected) or the board entry (Board selected)
+ * without a second selection pass. The styles are declared here and rendered
+ * only on this document, so the rest of the app pays nothing for them; every
+ * colour and measure resolves through the shared tokens `UI_STYLE` defines.
+ */
+import { createStartHref } from "./create-start-pages.ts";
+import { escapeHtml, primaryAddLink, renderPage, type Page } from "./html.ts";
+import { layoutContextFor } from "./layout.ts";
+import { icon } from "./ui-icons.ts";
+import type { Snapshot } from "./store.ts";
+
+/** The two views the Task view switch offers, in bar order. */
+export type TaskView = "list" | "board";
+
+/** The fixed ids the switch's radios and the two panels are rendered with. */
+export const TASK_VIEW_GROUP = "task-view";
+export const TASK_LIST_ID = "task-list";
+export const TASK_BOARD_ID = "task-board";
+
+/** One panel's trusted fragment and the words that label it. */
+export interface TaskPanel {
+  readonly id: string;
+  readonly label: string;
+  readonly fragment: string;
+}
+
+/** What the composed document is built from: trusted fragments, a choice and a summary. */
+export interface TaskDocument {
+  readonly snapshot: Snapshot;
+  /** The entry path the document was opened at, so the shell keeps it. */
+  readonly path: string;
+  /** The choice the entry URL selects. */
+  readonly initial: TaskView;
+  /** The counted summary sentence, derived from the visible tasks. */
+  readonly summary: string;
+  readonly list: TaskPanel;
+  readonly board: TaskPanel;
+  /** Extra stylesheets this document carries after its own, such as the board addition. */
+  readonly styles?: readonly string[];
+}
+
+/**
+ * The paired list-and-board illustration: decorative artwork identifying the
+ * one collection of tasks as two views of the same records. It is hidden from
+ * assistive technology, and the heading beside it names the page.
+ */
+export function tasksIllustration(): string {
+  return `<svg class="view-art" viewBox="0 0 360 158" fill="none" aria-hidden="true" focusable="false"><g transform="rotate(-10 125 85)" stroke="#a191e2" stroke-width="2"><rect x="40" y="23" width="142" height="105" rx="12" fill="#f7f3ff"/><path d="M40 46h142"/><g fill="#b3a6ec" stroke="none"><circle cx="53" cy="36" r="2.5"/><circle cx="62" cy="36" r="2.5"/><circle cx="71" cy="36" r="2.5"/></g><rect x="53" y="60" width="13" height="13" rx="3" fill="#cfc3ff"/><path d="m56 66 2.5 2.5 4.5-5M77 67h54M77 89h65M77 109h44"/><rect x="53" y="82" width="13" height="13" rx="3"/><rect x="53" y="102" width="13" height="13" rx="3"/></g><g transform="rotate(9 239 82)" stroke="#7062b8" stroke-width="2"><rect x="155" y="24" width="153" height="111" rx="12" fill="#f8f5ff"/><path d="M155 47h153"/><circle cx="169" cy="36" r="2" fill="#9381d4"/><circle cx="178" cy="36" r="2" fill="#9381d4"/><circle cx="187" cy="36" r="2" fill="#9381d4"/><g stroke="none"><rect x="167" y="58" width="37" height="64" rx="4" fill="#ddd4f8"/><rect x="212" y="58" width="37" height="64" rx="4" fill="#e6dff6"/><rect x="257" y="58" width="37" height="64" rx="4" fill="#e6dff6"/><rect x="170" y="65" width="31" height="19" rx="4" fill="#7960c9"/><path d="m180 74 4 4 7-8" stroke="white"/></g></g></svg>`;
+}
+
+/** One radio and its visible label, with the panel it controls. */
+function choice(view: TaskView, label: string, glyph: string, panelId: string, checked: boolean): string {
+  return [
+    `<label class="view-choice" data-view="${escapeHtml(view)}">`,
+    `<input type="radio" name="${TASK_VIEW_GROUP}" id="view-${escapeHtml(view)}" value="${escapeHtml(view)}" aria-controls="${escapeHtml(panelId)}"${checked ? " checked" : ""}>`,
+    `<span>${glyph}${escapeHtml(label)}</span>`,
+    `</label>`,
+  ].join("");
+}
+
+/**
+ * The document header: the shell's single heading and the counted summary on
+ * the left, the paired illustration on the right. It is rendered even when the
+ * list is empty, so an empty workspace still reads as Tasks with its count.
+ */
+function hero(h1Html: string, summary: string): string {
+  return [
+    `<header class="hero" data-tasks-hero>`,
+    `<div class="heading"><div class="heading-text">${h1Html}</div>`,
+    `<p class="count" data-field="summary">${escapeHtml(summary)}</p></div>`,
+    tasksIllustration(),
+    `</header>`,
+  ].join("");
+}
+
+/**
+ * The one toolbar under the header: the named Task view switch on the left and
+ * the one filled `Add task` action on the right. Both stay in the document at
+ * every width and for an empty workspace.
+ */
+function toolbar(initial: TaskView): string {
+  const listChecked = initial === "list";
+  return [
+    `<div class="toolbar" data-tasks-toolbar>`,
+    `<fieldset class="views" data-view-switch>`,
+    `<legend class="visually-hidden">Task view</legend>`,
+    choice("list", "List", icon("list"), TASK_LIST_ID, listChecked),
+    choice("board", "Board", icon("board"), TASK_BOARD_ID, !listChecked),
+    `</fieldset>`,
+    `<div class="toolbar-action" data-collection-action="tasks">${primaryAddLink(createStartHref("task"), "Add task", "add-task")}</div>`,
+    `</div>`,
+  ].join("");
+}
+
+/** One labelled panel holding its own trusted fragment. */
+function panel(one: TaskPanel): string {
+  return `<section id="${escapeHtml(one.id)}" class="task-panel" aria-label="${escapeHtml(one.label)}" data-panel="${escapeHtml(one.id)}">${one.fragment}</section>`;
+}
+
+/**
+ * Compose the Tasks document from its trusted fragments, its initial choice and
+ * its summary. The layout is built from the supplied snapshot at the entry
+ * path, so the shell's own navigation marks Tasks current at both entry URLs and
+ * the address the person opened is kept.
+ */
+export function renderTasksDocument(document: TaskDocument): Page {
+  const body = [
+    `<style>${TASK_STYLE}</style>`,
+    ...(document.styles ?? []).map((one) => `<style>${one}</style>`),
+    toolbar(document.initial),
+    `<div class="panels" data-tasks-panels>`,
+    panel(document.list),
+    panel(document.board),
+    `</div>`,
+  ].join("\n");
+  return renderPage("Tasks", body, {
+    ...layoutContextFor(document.path, document.snapshot),
+    renderHeading: (h1Html: string) => hero(h1Html, document.summary),
+  });
+}
+
+/**
+ * The Tasks document's own stylesheet additions: the lavender header with its
+ * dotted field and paired illustration, the segmented switch whose labels show
+ * the checked and focused states, the two panels' surfaces and the phone
+ * reflow. It declares no base tokens, so a rendered document contains exactly
+ * one definition of each token per theme.
+ *
+ * The switch's radios are visually hidden but focusable, so Tab lands on the
+ * checked choice and the arrow keys move within the group; the labels' own
+ * `:focus-visible` ring is what shows the keyboard focus. The panels are chosen
+ * by the checked radio through `:has`, so the inactive panel is removed from
+ * sight, from assistive technology and from sequential focus, and the address
+ * is unchanged through every switch.
+ */
+export const TASK_STYLE = [
+  // The header row: heading and summary on the left, artwork on the right.
+  ".hero{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3) var(--space-4);min-width:0}",
+  ".hero .heading{min-width:0;flex:1 1 20rem}",
+  ".hero h1{margin-bottom:var(--space-1)}",
+  ".hero .count{font-size:var(--size-base);color:var(--text);margin:var(--space-0);max-width:none}",
+  ".hero{position:relative;isolation:isolate;overflow:hidden;min-height:157px;background:var(--info-bg);color:var(--text);border:1px solid var(--control-border);border-radius:var(--radius-panel);padding:var(--space-4) var(--space-6)}",
+  ".hero::after{content:\"\";position:absolute;inset:0 0 0 52%;background-image:radial-gradient(currentColor 1px,transparent 1px);background-size:15px 15px;z-index:-1;opacity:.28;color:var(--muted);mask-image:linear-gradient(90deg,transparent,#000);-webkit-mask-image:linear-gradient(90deg,transparent,#000)}",
+  ".view-art{width:20.625rem;max-width:45%;height:9.125rem;flex:0 0 auto}",
+  // The toolbar: the named switch and the one filled creation action.
+  ".toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3);margin:var(--space-4) var(--space-0) var(--space-4)}",
+  ".views{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);width:fit-content;margin:var(--space-0);min-inline-size:0;padding:var(--space-1);background:var(--surface-muted);border:1px solid var(--control-border);border-radius:var(--radius-control)}",
+    ".view-choice{position:relative;cursor:pointer;display:inline-flex}",
+  ".view-choice input{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}",
+  ".view-choice span{display:flex;align-items:center;justify-content:center;gap:var(--space-2);padding:var(--space-2) var(--space-4);border-radius:var(--radius-control);color:var(--muted);font-weight:var(--weight-semibold);font-size:var(--size-sm)}",
+  ".view-choice span .ico{width:17px;height:17px}",
+  ".view-choice:hover span{color:var(--accent)}",
+  ".view-choice input:focus-visible+span{outline:2px solid var(--accent);outline-offset:1px}",
+  ".view-choice input:checked+span{background:var(--surface);color:var(--accent);box-shadow:none}",
+  ".toolbar-action{min-width:0;max-width:100%}",
+  // The inactive panel is removed from sight, from assistive technology and
+  // from sequential focus; the checked radio chooses the visible one.  ".panels{min-width:0}",
+  "[data-panel]{min-width:0}",
+  // The workspace Board panel's lane head: each lane's count is pushed to the
+  // trailing edge, so the four tallies line up across its columns. The rule
+  // names the composed document's board panel, so a client, engagement or
+  // project board keeps its own lane headers exactly as before.
+  "[data-panel=task-board] .lane-count{margin-left:auto}",
+  "main:has(#view-list:checked) [data-panel=task-board],main:has(#view-board:checked) [data-panel=task-list]{display:none}",
+  // The list panel's own surface, table and phone grouping.
+  ".collection-table{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);overflow:hidden}",
+  ".table-scroll{overflow-x:auto}",
+  // The Tasks table reuses the shared responsive Tasks table rules in
+  // `UI_STYLE`: only the document-local spacing and surface are added here, so
+  // the sheet's own desktop headings and its 560 px query — which shows the
+  // three phone sort links in a wrapping strip and hides the Status and Owner
+  // headings — stay authoritative at both widths.
+  ".tasks-table{width:100%;border-spacing:0;text-align:left;font-size:var(--size-sm)}",
+  ".tasks-table th{padding:var(--space-3);background:var(--surface-muted);color:var(--muted);font-size:var(--size-xs);font-weight:var(--weight-semibold);border-bottom:1px solid var(--divider);overflow-wrap:anywhere}",
+  ".tasks-table th a{display:inline-flex;align-items:center;gap:var(--space-1);text-decoration:none;color:var(--muted)}",
+  ".tasks-table th .sort-indicator{width:var(--space-3);height:var(--space-3)}",
+  ".tasks-table td{padding:var(--space-4) var(--space-3)}",
+  ".tasks-table td:first-child,.tasks-table th:first-child{padding-left:var(--space-4)}",
+  ".task-glyph{display:inline-flex;align-items:center;justify-content:center;color:var(--info-text);background:var(--info-bg);border-radius:var(--radius-control);width:var(--space-6);height:var(--space-6);vertical-align:middle;margin-right:var(--space-2)}",
+  ".task-glyph .ico{width:17px;height:17px}",
+  ".tasks-table .person{display:inline-flex;align-items:center;gap:var(--space-2)}",
+  ".avatar{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;border-radius:var(--radius-pill);width:var(--space-6);height:var(--space-6);background:var(--info-bg);color:var(--info-text);font-size:var(--size-xs);flex:none;letter-spacing:.02em;font-weight:var(--weight-bold)}",
+  ".tasks-table time,.board-column time{font-variant-numeric:tabular-nums}",
+  ".phone-label{display:none}",
+  // Phone width: the switch stays reachable, the fields group beneath the
+  // title, and long stored names wrap instead of clipping.
+  "@media (max-width:780px){.hero{min-height:128px;padding:var(--space-4)}.hero h1{font-size:39px}.view-art{width:9.6875rem;max-width:40%}}",
+  "@media (max-width:780px){.toolbar{margin:var(--space-3) var(--space-0) var(--space-3)}.view-choice span{padding:var(--space-2) var(--space-3)}}",
+  "@media (max-width:560px){.tasks-table,.tasks-table tbody{display:block}.tasks-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:var(--space-3);gap:var(--space-1);border-bottom:1px solid var(--divider)}.tasks-table td,.tasks-table td:first-child{display:block;padding:var(--space-0);min-width:0;overflow-wrap:anywhere}.tasks-table .cell-title{align-self:center}.tasks-table .cell-status{align-self:center}.tasks-table td.cell-owner,.tasks-table td.cell-due,.tasks-table td.cell-client{display:flex;flex-wrap:wrap;grid-column:1/-1;justify-content:space-between;align-items:baseline;gap:var(--space-1) var(--space-2);min-width:0}.phone-label{display:inline;color:var(--muted);font-size:var(--size-xs);flex:0 0 auto}.task-glyph{display:none}}",
+].join("");
