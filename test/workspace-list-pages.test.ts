@@ -1239,7 +1239,7 @@ describe("workspace lists: the composed Tasks document", () => {
 
   it("escapes stored text and ids in both panels and never renders a stored element", async () => {
     const snapshot = {
-      clients: [{ id: "client/a&b", name: "Client \"A\" <b> & Co", status: "active" as const }],
+      clients: [{ id: "client/a&b", name: "Client \"A\" <b> & Co", background: "", contacts: "", stakeholders: "", requirements: "", objectives: "" }],
       engagements: [],
       projects: [],
       tasks: [
@@ -1251,8 +1251,7 @@ describe("workspace lists: the composed Tasks document", () => {
           owner: "<i>Sam</i>",
           clientId: "client/a&b",
           engagementId: "eng/1",
-          createdAt: "2028-01-01T00:00:00.000Z",
-          updatedAt: "2028-01-01T00:00:00.000Z",
+          context: "",
         },
       ],
       items: [],

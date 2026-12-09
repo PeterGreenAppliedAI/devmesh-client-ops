@@ -20,21 +20,21 @@
  * switch and the address the person opened is kept. Work items and Meetings
  * render the plain list exactly as before.
  */
-import { escapeHtml, type Page } from "./html.ts";
+import { type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import { localCalendarToday } from "./dashboard.ts";
 import { renderWorkspaceTaskPage } from "./kanban-pages.ts";
-import {
-  FAMILIES,
-  collectionIntro,
-  renderWorkspaceCollectionContent,
-  type WorkspaceListFamily,
-} from "./workspace-list-content.ts";
+import { FAMILIES, collectionIntro, renderWorkspaceCollectionContent } from "./workspace-list-content.ts";
 import { renderPage } from "./html.ts";
 import type { Snapshot } from "./store.ts";
 
-/** The three workspace collection families this module renders. */
-export type { WorkspaceListFamily } from "./workspace-list-content.ts";
+/**
+ * The three workspace collection families this module renders. The union is
+ * declared once, in the extracted content module that both this page and the
+ * composed Tasks document read; this module keeps spelling the public name it
+ * has always exported, so every existing importer keeps its import.
+ */
+export type WorkspaceListFamily = import("./workspace-list-content.ts").WorkspaceListFamily;
 
 /**
  * Render one workspace collection list from one snapshot, the request's
@@ -65,9 +65,4 @@ export function renderWorkspaceListPage(
     ...layoutContextFor(spec.path, snapshot),
     renderHeading: (h1Html: string) => collectionIntro(h1Html, content.action),
   });
-}
-
-/** The escaped family title, for a caller that needs the page's own name. */
-export function workspaceListTitle(family: WorkspaceListFamily): string {
-  return escapeHtml(FAMILIES[family].title);
 }
