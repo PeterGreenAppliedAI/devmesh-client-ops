@@ -119,7 +119,7 @@ function pairsOf(links: readonly { label: string; href: string }[]): string[][] 
   return links.map((link) => [link.label, link.href]);
 }
 
-/** The eight Workspace destinations of each navigation copy, in document order. */
+/** The seven Workspace destinations of each navigation copy, in document order. */
 function primaryNavs(body: string): Link[][] {
   return readShell(body)
     .workspaceLinks()
@@ -165,7 +165,6 @@ const WORKSPACE_PAIRS: readonly (readonly [string, string])[] = [
   ["Tasks", "/tasks"],
   ["Work items", "/items"],
   ["Meetings", "/meetings"],
-  ["Kanban", "/kanban"],
 ];
 
 const PRIMARY_PAIRS: readonly (readonly [string, string])[] = [
@@ -173,14 +172,14 @@ const PRIMARY_PAIRS: readonly (readonly [string, string])[] = [
   ["Archived", "/archived"],
 ];
 
-/** Assert the nine exact ordered primary pairs, and which one is current. */
+/** Assert the eight exact ordered primary pairs, and which one is current. */
 function assertPrimary(body: string, current: string | null, where: string): void {
   const shell = readShell(body);
   for (const nav of primaryNavs(body)) {
     assert.deepEqual(
       pairsOf(nav),
       WORKSPACE_PAIRS.map((pair) => [...pair]),
-      `${where} carries the eight Workspace destinations in order`,
+      `${where} carries the seven Workspace destinations in order`,
     );
     assert.deepEqual(
       nav.filter((link) => link.current === "page").map((link) => link.href),
@@ -330,7 +329,7 @@ async function secondHierarchy(store: Store): Promise<{ clientId: string; engage
 }
 
 describe("app frame: the header, the two menus and the shortcuts", () => {
-  it("offers the nine destinations in both menus and follows every one to HTTP 200", async () => {
+  it("offers the eight destinations in both menus and follows every one to HTTP 200", async () => {
     const server = await running();
     try {
       const s = await seed(server.store);
@@ -407,7 +406,8 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
         ["/tasks", "/tasks"],
         ["/items", "/items"],
         ["/meetings", "/meetings"],
-        ["/kanban", "/kanban"],
+        // The workspace board is served at its own URL but belongs to Tasks.
+        ["/kanban", "/tasks"],
         ["/archived", "/archived"],
         [`/clients/${s.clients[1].id}`, "/clients"],
         [`/clients/${s.clients[1].id}/edit`, "/clients"],
@@ -524,13 +524,13 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       }
       // The shapes the router does serve still resolve, including the transcript
       // source views that carry their ids in the reader's segment codec.
-      assert.equal(layoutContextFor(`/tasks/${s.task.id}/move`, snapshot).section, "/kanban");
+      assert.equal(layoutContextFor(`/tasks/${s.task.id}/move`, snapshot).section, "/tasks");
       assert.equal(layoutContextFor(`/meetings/${s.meeting.id}/transcripts/import`, snapshot).section, "/meetings");    } finally {
       await server.close();
     }
   });
 
-  it("marks Kanban alone on every board and on a refused move", async () => {
+  it("marks Tasks alone on every board and on a refused move", async () => {
     const server = await running();
     try {
       const s = await seed(server.store);
@@ -545,8 +545,33 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
         // A board page is an application document too: the shared response check
         // runs here, so a 200 without the CSP fails rather than passes.
         assertHtmlResponse(reply, path);
-        assertPrimary(reply.body, "/kanban", path);
+        // The rail and the phone Menu each mark Tasks alone current, read from
+        // that copy's own Primary landmark, and both Location landmarks name
+        // the board as Tasks.
+        const shell = readShell(reply.body);
+        for (const copy of shell.copies()) {
+          assert.deepEqual(
+            copy.workspace.filter((link) => link.current === "page").map((link) => [link.label, link.href]),
+            [["Tasks", "/tasks"]],
+            `${path} marks Tasks alone current in the ${copy.name} copy`,
+          );
+        }
+        assertPrimary(reply.body, "/tasks", path);
+        assert.deepEqual(shell.locationTitles("masthead").slice(0, 2), ["Workspace", "Tasks"], `${path} reads Workspace then Tasks in the top bar`);
+        assert.equal(shell.currentPlace("masthead"), "Tasks", `${path} names Tasks as the current place in the top bar`);
+        assert.deepEqual(shell.locationTitles("menu").slice(0, 2), ["Workspace", "Tasks"], `${path} reads Workspace then Tasks in the Menu`);
+        assert.equal(shell.currentPlace("menu"), "Tasks", `${path} names Tasks as the current place in the Menu`);
       }
+      // A query-bearing board URL still classifies as Tasks, and a deeper shape
+      // the router does not serve marks nothing.
+      const queried = await send(server.origin, { path: "/kanban?scope=all" });
+      assert.equal(queried.status, 200, "/kanban?scope=all");
+      assertPrimary(queried.body, "/tasks", "/kanban?scope=all");
+      assert.equal(
+        layoutContextFor("/kanban/deeper", server.store.snapshot()).section,
+        undefined,
+        "an unknown deeper board path marks nothing",
+      );
       // Submit the board's own rendered move form with an invalid status: the
       // scope and identity fields are the ones the page emitted, so the refusal
       // keeps the stored task's ancestry.
@@ -564,7 +589,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       });
       assert.equal(refused.status, 400);
       assertHtmlResponse(refused, "a refused move");
-      assertPrimary(refused.body, "/kanban", "a refused move");
+      assertPrimary(refused.body, "/tasks", "a refused move");
       // The breadcrumb is the stored task's own chain, in hierarchy order.
       assert.deepEqual(
         readShell(refused.body).ancestry().map((entry) => entry.href),
@@ -847,7 +872,7 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
         !rail.scope.outer.includes('aria-label="Location"'),
         "the rail's copy holds no breadcrumb, so its title is never a breadcrumb entry",
       );
-      // The nine ordered primary destinations are unchanged in both copies.
+      // The eight ordered primary destinations are unchanged in both copies.
       assertPrimary(reply.body, "/tasks", "/tasks");
       // The skip link points at the one main landmark, whose only h1 is the
       // page's own title; the document carries no second heading anywhere.
@@ -1121,10 +1146,10 @@ describe("app frame: the four acceptance cases", () => {
       const reply = await send(server.origin, { path: "/" });
       assert.equal(reply.status, 200);
       assertHtmlResponse(reply, "/");
-      // Nine primary destinations, and only Home marked, whatever the client
-      // named Due is called.
+      // Seven Workspace destinations, and only Home marked, whatever the
+      // client named Due is called.
       for (const nav of primaryNavs(reply.body)) {
-        assert.equal(nav.length, 8, "eight Workspace destinations");
+        assert.equal(nav.length, 7, "seven Workspace destinations");
         assert.deepEqual(nav.filter((link) => link.current).map((link) => link.href), ["/"]);
       }
       for (const nav of archivedLinks(reply.body)) {
@@ -1178,7 +1203,7 @@ describe("app frame: the four acceptance cases", () => {
     }
   });
 
-  it("keeps the phone Menu and the rail carrying the same nine destinations", async () => {
+  it("keeps the phone Menu and the rail carrying the same eight destinations", async () => {
     const server = await running();
     try {
       const s = await seed(server.store);

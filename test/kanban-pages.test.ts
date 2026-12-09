@@ -19,7 +19,6 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { ClientPage } from "./client-page.ts";
 import {
   cardOfId,
   laneCounts,
@@ -41,6 +40,7 @@ import {
   routeForKanbanPattern,
 } from "../src/kanban-pages.ts";
 import { startServer } from "../src/server.ts";
+import { readShell } from "./shell-page.ts";
 import { openStore, type FileSystem, type Store } from "../src/store.ts";
 
 // ---------------------------------------------------------------------------
@@ -1304,18 +1304,43 @@ describe("board archives", () => {
 // ---------------------------------------------------------------------------
 
 describe("board navigation", () => {
-  it("adds the global Kanban link to every application page", async () => {
+  it("offers the seven Workspace destinations, Tasks current on a board", async () => {
     const server = await running();
     try {
       const h = await hierarchy(server.store);
-      for (const path of ["/", "/clients", `/clients/${h.client.id}`, `/engagements/${h.engagement.id}`]) {
+      const expected = [
+        ["Home", "/"],
+        ["Search", "/search"],
+        ["Due", "/due"],
+        ["Clients", "/clients"],
+        ["Tasks", "/tasks"],
+        ["Work items", "/items"],
+        ["Meetings", "/meetings"],
+      ];
+      for (const path of ["/", "/clients", `/clients/${h.client.id}/kanban`, `/engagements/${h.engagement.id}`]) {
         const reply = await send(server.origin, { path });
         assert.equal(reply.status, 200, path);
-        assert.match(
-          reply.body,
-          /<li><a href="\/kanban" class="ui-link"><svg class="ico"[^>]*aria-hidden="true" focusable="false">[\s\S]*?<\/svg><span>Kanban<\/span><\/a><\/li>/,
-          `${path} links to Kanban with its icon and visible name`,
-        );
+        const shell = readShell(reply.body);
+        // Each copy is read by its own Primary landmark: the board is a view of
+        // Tasks, so a copy offers Tasks once and never a Kanban destination.
+        for (const copy of shell.copies()) {
+          assert.deepEqual(
+            copy.workspace.map((link) => [link.label, link.href]),
+            expected,
+            `${path} carries the seven Workspace destinations in the ${copy.name} copy`,
+          );
+          assert.deepEqual(
+            copy.archived.map((link) => [link.label, link.href]),
+            [["Archived", "/archived"]],
+            `${path} keeps Archived near the foot in the ${copy.name} copy`,
+          );
+        }
+        // A board page itself marks Tasks alone, at the Tasks href.
+        if (path.endsWith("/kanban")) {
+          assert.deepEqual(shell.currentWorkspaces(), ["/tasks", "/tasks"]);
+          assert.equal(shell.currentPlace("masthead"), "Tasks");
+          assert.equal(shell.currentPlace("menu"), "Tasks");
+        }
       }
     } finally {
       await server.close();
@@ -1326,21 +1351,79 @@ describe("board navigation", () => {
     const server = await running();
     try {
       const h = await hierarchy(server.store);
-      const client = await send(server.origin, { path: `/clients/${h.client.id}` });
-      // One named Client board link, with a decorative graphic on either side
-      // of its own label, at the client's own board destination.
-      const board = new ClientPage(client.body).boardLink;
-      assert.equal(board?.label, "Client board");
-      assert.equal(board?.href, `/clients/${h.client.id}/kanban`);
-      assert.equal(board?.before, 1, "a decorative graphic precedes the label");
-      assert.equal(board?.after, 1, "a decorative graphic follows the label");
-      const boardPage = await send(server.origin, { path: board?.href ?? "" });
-      assert.equal(boardPage.status, 200, "the board destination serves the client's board");
-      assert.ok(boardPage.body.includes(escapeHtml(h.client.name)), "the board is scoped to this client");
-      const engagement = await send(server.origin, { path: `/engagements/${h.engagement.id}` });
-      assert.match(engagement.body, new RegExp(`href="/engagements/${h.engagement.id}/kanban" class="ui-link">Engagement board</a>`));
-      const project = await send(server.origin, { path: `/projects/${h.project.id}` });
-      assert.match(project.body, new RegExp(`href="/projects/${h.project.id}/kanban" class="ui-link">Project board</a>`));
+      // A second client with its own engagement and project, so each board's
+      // scope selection is observable against a sibling.
+      const second = await server.store.createClient({ name: "Second client" });
+      const secondEngagement = await server.store.createEngagement({ clientId: second.id, name: "Elsewhere" });
+      const secondProject = await server.store.createProject({
+        engagementId: secondEngagement.id,
+        name: "Away",
+        status: "planned",
+      });
+      const task = await server.store.createTask({
+        clientId: h.client.id,
+        engagementId: h.engagement.id,
+        projectId: h.project.id,
+        title: "Kickoff",
+        status: "open",
+      });
+      await server.store.createTask({
+        clientId: second.id,
+        engagementId: secondEngagement.id,
+        projectId: secondProject.id,
+        title: "Second client work",
+        status: "open",
+      });
+
+      // Follow each record page's own rendered board link, never a guessed path.
+      const records: Array<[string, string]> = [
+        [`/clients/${h.client.id}`, `/clients/${h.client.id}/kanban`],
+        [`/engagements/${h.engagement.id}`, `/engagements/${h.engagement.id}/kanban`],
+        [`/projects/${h.project.id}`, `/projects/${h.project.id}/kanban`],
+      ];
+      const selected: string[] = [];
+      for (const [record, boardHref] of records) {
+        const page = await send(server.origin, { path: record });
+        assert.equal(page.status, 200, record);
+        const link = readShell(page.body)
+          .page.links(readShell(page.body).main())
+          .find((anchor) => anchor.href === boardHref);
+        assert.ok(link !== undefined, `${record} renders its board link to ${boardHref}`);
+        const boardPage = await send(server.origin, { path: boardHref });
+        assert.equal(boardPage.status, 200, "the board destination serves that record's board");
+        const shell = readShell(boardPage.body);
+        // The shell's one heading is Kanban, and Tasks alone is the current
+        // Workspace destination in both navigation copies.
+        assert.deepEqual(shell.headings(), ["Kanban"], `${boardHref} carries one Kanban heading inside main`);
+        assert.deepEqual(shell.currentWorkspaces(), ["/tasks", "/tasks"], `${boardHref} marks Tasks alone`);
+        const board = readKanban(boardPage.body);
+        const current = board.scopes.filter((scope) => scope.current);
+        assert.equal(current.length, 1, `${boardHref} selects one scope`);
+        assert.equal(current[0].href, boardHref, `${boardHref} selects its own scope`);
+        selected.push(current[0].href);
+        // The board shows this client's task alone, never the sibling's.
+        const cards = board.lanes.flatMap((lane) => lane.cards);
+        assert.deepEqual(cards.map((card) => card.title), ["Kickoff"], `${boardHref} shows the one in-scope card`);
+        assert.equal(cards[0].id, task.id, `${boardHref} shows task-1`);
+      }
+      assert.deepEqual(
+        selected,
+        [`/clients/${h.client.id}/kanban`, `/engagements/${h.engagement.id}/kanban`, `/projects/${h.project.id}/kanban`],
+        "each board keeps its own scope selected",
+      );
+
+      // Choosing Waiting and submitting the project board's own rendered move
+      // form returns to that same board with the task in Waiting.
+      const projectBoard = await send(server.origin, { path: `/projects/${h.project.id}/kanban` });
+      const move = cardOfId(readKanban(projectBoard.body), task.id)!.move!;
+      const form = { ...submittedValues(move), status: "waiting" };
+      const moved = await send(server.origin, { method: "POST", path: move.action, form });
+      assert.equal(moved.status, 303);
+      assert.equal(redirectTarget(moved), `/projects/${h.project.id}/kanban`);
+      const back = await send(server.origin, { path: redirectTarget(moved) });
+      assert.equal(back.status, 200);
+      assert.deepEqual(laneTaskIds(readKanban(back.body), "Waiting"), [task.id], "task-1 is in Waiting");
+      assert.deepEqual(readShell(back.body).currentWorkspaces(), ["/tasks", "/tasks"], "the returned board still marks Tasks");
     } finally {
       await server.close();
     }

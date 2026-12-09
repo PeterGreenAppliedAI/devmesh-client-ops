@@ -56,7 +56,6 @@ export const PRIMARY_LINKS = [
   { name: "Tasks", href: "/tasks" },
   { name: "Work items", href: "/items" },
   { name: "Meetings", href: "/meetings" },
-  { name: "Kanban", href: "/kanban" },
   { name: "Archived", href: "/archived" },
 ] as const;
 
@@ -184,12 +183,15 @@ const PATH_PROBE = "probe";
  * The primary destination an accepted path belongs to, or none.
  *
  * Exact global destinations are classified first, so `/clients` is Clients and
- * never a record family fallback. Then only the shapes the router actually
- * serves are recognized, from the segments the caller already computed: a task
- * record or its edit form, a scoped board path or `/tasks/:id/move` (Kanban), a
- * work or meeting record and its edit form, the hierarchy detail, edit, archive
- * and two served child-create forms (Clients), and the three work families'
- * scoped child-create forms (that child's family). Transcript import paths and
+ * never a record family fallback. The workspace board at `/kanban` is the one
+ * served path that is a destination without being a primary link: it is
+ * matched exactly and classified as Tasks, the one section the boards belong
+ * to. Then only the shapes the router actually serves are recognized, from the
+ * segments the caller already computed: a task record or its edit form, a
+ * scoped board path or `/tasks/:id/move` (all Tasks), a work or meeting record
+ * and its edit form, the hierarchy detail, edit, archive and two served
+ * child-create forms (Clients), and the three work families' scoped
+ * child-create forms (that child's family). Transcript import paths and
  * transcript source paths are recognized by the modules that own them, and
  * everything else — health, an unknown path, an unserved deeper shape — returns
  * `undefined`, so no destination is marked current for a route the router
@@ -199,6 +201,9 @@ function sectionFor(pathname: string, segments: readonly string[]): LayoutSectio
   // One exact global destination, matched against the same query-free path.
   const exact = PRIMARY_LINKS.find((link) => link.href === pathname);
   if (exact !== undefined) return exact.href;
+  // The workspace board is served at its own URL but is a view of Tasks, so it
+  // carries the Tasks section and never a primary link of its own.
+  if (pathname === "/kanban") return "/tasks";
   const newDestination = NEW_DESTINATIONS[pathname];
   if (newDestination !== undefined) return newDestination;
 
@@ -217,7 +222,7 @@ function sectionFor(pathname: string, segments: readonly string[]): LayoutSectio
     // The movement endpoint, a task record and its edit form; nothing else.
     if (depth === 2 && namedRecord) return "/tasks";
     if (depth === 3 && namedRecord && third === "edit") return "/tasks";
-    if (depth === 3 && namedRecord && third === "move") return "/kanban";
+    if (depth === 3 && namedRecord && third === "move") return "/tasks";
     return undefined;
   }
   if (family === "items") {
@@ -242,9 +247,9 @@ function sectionFor(pathname: string, segments: readonly string[]): LayoutSectio
     if (depth === 2) return "/clients";
     if (!namedRecord) return undefined;
     // A record's detail page and its edit form are Clients; a scoped board is
-    // Kanban. The archive endpoints are POST-only, so no page renders them.
+    // Tasks. The archive endpoints are POST-only, so no page renders them.
     if (depth === 3 && third === "edit") return "/clients";
-    if (depth === 3 && third === "kanban") return "/kanban";
+    if (depth === 3 && third === "kanban") return "/tasks";
     if (depth === 4 && fourth === "new") {
       // The two served hierarchy child-create forms create a client-owned
       // engagement or project, and the three work families create their own
@@ -519,10 +524,9 @@ const PRIMARY_ICONS: Readonly<Record<string, IconName>> = {
   "/tasks": "tasks",
   "/items": "items",
   "/meetings": "meeting",
-  "/kanban": "board",
 };
 
-/** The eight Workspace destinations: the primary table without Archived. */
+/** The seven Workspace destinations: the primary table without Archived. */
 const WORKSPACE_LINKS = PRIMARY_LINKS.filter((link) => link.href !== "/archived");
 
 /** The one Archived destination, drawn near the foot of the rail. */
@@ -538,7 +542,7 @@ function destination(item: { readonly name: string; readonly href: string }, ico
 }
 
 /**
- * The Workspace list: exactly the eight fixed destinations of the primary
+ * The Workspace list: exactly the seven fixed destinations of the primary
  * table that carry a section, in order, with the one destination the accepted
  * path belongs to marked current. It is shared by the rail and the phone menu,
  * so both presentations carry the same links in the same order.
@@ -552,7 +556,7 @@ function workspaceNav(context: LayoutContext): string {
 
 /**
  * The separate Archived destination near the foot of the navigation. It is a
- * primary destination like the eight above it, but it is not one of the
+ * primary destination like the seven above it, but it is not one of the
  * Workspace links, so it keeps its own landmark and its own place: the same
  * current marker is derived from the same canonical href.
  */

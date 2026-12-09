@@ -10,7 +10,7 @@
  *
  * D2: opening Menu on a project task reveals the stored ancestry in order —
  * client, engagement, project — with each link leading to its own detail page,
- * and following Home or Kanban from Menu opens that page with the same closed
+ * and following Home or Tasks from Menu opens that page with the same closed
  * Menu, wordmark and New record row above its introduction.
  *
  * The Location fragment is the phone Menu's first row and, at 901 px, the top
@@ -156,7 +156,7 @@ describe("phone bar: D1 one navy row and one content inset", () => {
 });
 
 describe("phone bar: D2 the open Menu exposes the linked ancestry", () => {
-  it("offers client, engagement and project in order and follows Home or Kanban", async () => {
+  it("offers client, engagement and project in order and follows Home or Tasks", async () => {
     const server = await running();
     try {
       const w = await northwind(server.store);
@@ -191,15 +191,27 @@ describe("phone bar: D2 the open Menu exposes the linked ancestry", () => {
         assert.equal(entryControls[2]?.name, "New record", `${entry.href} keeps New record third`);
         assert.ok(opened.locationTitles("menu").includes(entry.label), `${entry.href} names ${entry.label} in its Menu`);
       }
-      // Home and Kanban, followed from the Menu, open their own pages with the
+      // Home and Tasks, followed from the Menu, open their own pages with the
       // same closed Menu, wordmark and New record row above the introduction.
       const menuLinks = shell.menu().links;
-      for (const [label, href, heading] of [
-        ["Home", "/", "Workspace overview"],
-        ["Kanban", "/kanban", "Kanban"],
+      // A board is a view of Tasks, so no Kanban destination is offered, and
+      // Tasks appears once with its own href.
+      assert.deepEqual(
+        menuLinks.filter((entry) => entry.label === "Tasks").map((entry) => entry.href),
+        ["/tasks"],
+        "the Menu offers Tasks once, at /tasks",
+      );
+      assert.ok(
+        !menuLinks.some((entry) => entry.label === "Kanban"),
+        "the Menu offers no Kanban destination",
+      );
+      for (const [label, heading] of [
+        ["Home", "Workspace overview"],
+        ["Tasks", "Tasks"],
       ] as const) {
         const link = menuLinks.find((entry) => entry.label === label);
-        assert.equal(link?.href, href, `the Menu offers ${label} at ${href}`);
+        assert.ok(link !== undefined, `the Menu offers ${label}`);
+        const href = link.href;
         const target = await send(server.origin, href);
         assert.equal(target.status, 200, `${href} answers a GET`);
         const opened = readShell(target.body);
@@ -208,10 +220,7 @@ describe("phone bar: D2 the open Menu exposes the linked ancestry", () => {
         assert.match(hrefControls[1]?.name ?? "", /^DevMesh\s*Client operations$/, `${href} carries the wordmark second`);
         assert.equal(hrefControls[2]?.name, "New record", `${href} carries New record third`);
         assert.equal(opened.menu().disclosure.open, false, `${href}: Menu arrives closed`);
-        assert.ok(
-          opened.headings().length === 1,
-          `${href} carries one visible title inside main (${heading})`,
-        );
+        assert.deepEqual(opened.headings(), [heading], `${href} carries the sole ${heading} title inside main`);
       }
       // The creation disclosure keeps its four ordinary destinations here too.
       assert.deepEqual(
