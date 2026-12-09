@@ -707,9 +707,11 @@ describe("create start: the chooser layout", () => {
         // Main carries no ch or rem cap, so the chooser's rows can use the
         // whole working width, and it still wraps an unbroken stored name
         // inside the one shrinking content track at either width.
+        // main carries one top inset under the bar and stays uncapped, its rows
+        // wrapping rather than overflowing the one shrinking track.
         assert.match(
           UI_STYLE,
-          /main\{padding:var\(--space-4\) 0;max-width:none;min-width:0;overflow-wrap:anywhere\}/,
+          /main\{padding:var\(--space-6\) var\(--space-0\) var\(--space-4\);max-width:none;min-width:0;overflow-wrap:anywhere\}/,
           "main is uncapped and wraps",
         );
         assert.match(UI_STYLE, /\.layout\{display:grid;[^}]*grid-template-columns:minmax\(0,1fr\)/, "the one track shrinks");

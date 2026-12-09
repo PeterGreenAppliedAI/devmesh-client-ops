@@ -42,19 +42,39 @@ export function parseRules(style: string): StyleRule[] {
     const brace = style.indexOf("{", index);
     const end = style.indexOf("}", brace);
     if (brace < 0 || end < 0) break;
+    const body = style.slice(brace + 1, end);
     rules.push({
-      selectors: style
-        .slice(index, brace)
-        .split(",")
-        .map((part) => part.trim())
-        .filter((part) => part.length > 0),
-      body: style.slice(brace + 1, end),
+      selectors: splitSelectorList(style.slice(index, brace)),
+      body,
       media: stack[stack.length - 1] ?? null,
       order: (order += 1),
     });
     index = end + 1;
   }
   return rules;
+}
+
+/**
+ * The alternatives of one selector list, split on its top-level commas only:
+ * a comma inside a functional pseudo-class, as `:is(.a,.b)` carries, stays
+ * inside that one alternative.
+ */
+function splitSelectorList(text: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  for (const char of text) {
+    if (char === "(") depth += 1;
+    if (char === ")") depth -= 1;
+    if (char === "," && depth === 0) {
+      parts.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current.trim());
+  return parts.filter((part) => part.length > 0);
 }
 
 /** One element of a rendered document, with the ancestors a selector reads. */

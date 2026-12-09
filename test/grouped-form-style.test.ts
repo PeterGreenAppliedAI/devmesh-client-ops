@@ -220,11 +220,10 @@ function parseRules(style: string): Rule[] {
     const end = style.indexOf("}", brace);
     if (brace < 0 || end < 0) break;
     rules.push({
-      selectors: style
-        .slice(index, brace)
-        .split(",")
-        .map((part) => part.trim())
-        .filter((part) => part.length > 0),
+      // The alternatives of one selector list, split on its top-level commas
+      // only: a comma inside a functional pseudo-class, as `:is(.a,.b)`
+      // carries, stays inside that one alternative.
+      selectors: splitSelectorList(style.slice(index, brace)),
       body: style.slice(brace + 1, end),
       media: stack[stack.length - 1],
       order: (order += 1),
@@ -232,6 +231,25 @@ function parseRules(style: string): Rule[] {
     index = end + 1;
   }
   return rules;
+}
+
+/** The alternatives of one selector list, split on its top-level commas. */
+function splitSelectorList(text: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  for (const char of text) {
+    if (char === "(") depth += 1;
+    if (char === ")") depth -= 1;
+    if (char === "," && depth === 0) {
+      parts.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current.trim());
+  return parts.filter((part) => part.length > 0);
 }
 
 /** The body of the one rule with exactly these selectors, in source order. */
@@ -934,17 +952,52 @@ describe("grouped-form-style: action anchors", () => {
     for (const theme of THEMES) {
       for (const width of WIDTHS) {
         const options = { width, theme } as const;
-        // The phone masthead is a white surface: an inactive destination there
-        // takes the body ink, so it clears 4.5:1 on the masthead, not on navy.
-        const masthead = element("nav", { classes: ["primary-nav"], parent: shell() });
-        const restingLabel = element("a", { classes: ["ui-link"], attrs: { href: "/due" }, states: ["link"], parent: masthead });
+        // The phone bar is the navy surface and the phone Menu's contents sit on
+        // it, so an inactive destination opened there takes the navigation ink
+        // and clears 4.5:1 against the bar. Above the 901 px switch the same
+        // disclosure opens into the white top bar, where the body ink applies.
+        const masthead = element("header", {
+          classes: ["masthead", "app-header"],
+          parent: element("div", { classes: ["layout"] }),
+        });
+        const menu = element("details", { attrs: { open: "" }, classes: ["phone-menu"], parent: masthead });
+        const mastheadNav = element("nav", { classes: ["primary-nav"], parent: menu });
+        const restingLabel = element("a", {
+          classes: ["ui-link"],
+          attrs: { href: "/due" },
+          states: ["link"],
+          parent: mastheadNav,
+        });
         const rest = effectiveCss(pages.style, restingLabel, options);
-        assert.equal(rest.get("color"), themeTokens(pages.style, theme).get("--text"), `${theme} ${width}: a masthead destination takes the body ink`);
-        assert.ok(contrast(rest.get("color") ?? "", paintedBackground(pages.style, restingLabel, options)) >= 4.5, `${theme} ${width}: a masthead destination on the masthead`);
-        assert.ok(contrast(rest.get("color") ?? "", themeTokens(pages.style, theme).get("--surface") ?? "") >= 4.5, `${theme} ${width}: a masthead destination on the white masthead`);
+        if (width <= 900) {
+          assert.equal(
+            rest.get("color"),
+            themeTokens(pages.style, theme).get("--navtext"),
+            `${theme} ${width}: a Menu destination takes the navigation ink`,
+          );
+          assert.ok(
+            contrast(rest.get("color") ?? "", themeTokens(pages.style, theme).get("--nav") ?? "") >= 4.5,
+            `${theme} ${width}: a Menu destination on the navy bar`,
+          );
+          assert.equal(
+            effectiveCss(pages.style, masthead, options).get("background-color"),
+            themeTokens(pages.style, theme).get("--nav"),
+            `${theme} ${width}: the phone bar is the navy surface`,
+          );
+        } else {
+          assert.equal(
+            rest.get("color"),
+            themeTokens(pages.style, theme).get("--text"),
+            `${theme} ${width}: a top-bar destination takes the body ink`,
+          );
+          assert.ok(
+            contrast(rest.get("color") ?? "", themeTokens(pages.style, theme).get("--surface") ?? "") >= 4.5,
+            `${theme} ${width}: a top-bar destination on the white surface`,
+          );
+        }
         // The desktop rail keeps the mockup's navigation text on its navy
         // surface, scoped to the inactive destinations only.
-        const rail = element("aside", { classes: ["sidebar"], parent: shell() });
+        const rail = element("aside", { classes: ["sidebar"], parent: element("div", { classes: ["layout"] }) });
         const railNav = element("nav", { classes: ["primary-nav"], parent: rail });
         const railLabel = element("a", { classes: ["ui-link"], attrs: { href: "/due" }, states: ["link"], parent: railNav });
         if (width > 900) {
@@ -952,14 +1005,12 @@ describe("grouped-form-style: action anchors", () => {
           assert.equal(railCss.get("color"), themeTokens(pages.style, theme).get("--navtext"), `${theme} ${width}: a rail destination takes the navigation text`);
           assert.ok(contrast(railCss.get("color") ?? "", themeTokens(pages.style, theme).get("--nav") ?? "") >= 4.5, `${theme} ${width}: a rail destination on the navy rail`);
         }
-        // The current page keeps its accent fill and on-accent label in both
-        // the masthead and the rail, and after a visit.
-        for (const parent of [masthead, railNav]) {
+        // The current page keeps its restrained current fill and on-nav label in
+        // the Menu, the top bar and the rail, in unvisited and visited states.
+        for (const parent of [mastheadNav, railNav]) {
           for (const states of [["link"], ["visited"]] as const) {
             const current = element("a", { classes: ["ui-link"], attrs: { href: "/due", "aria-current": "page" }, states: [...states], parent });
             const css = effectiveCss(pages.style, current, options);
-            // The reference's restrained current row: the lighter-navy fill with
-            // its own on-navy label, never a bright accent fill.
             assert.equal(css.get("color"), themeTokens(pages.style, theme).get("--on-nav"), `${theme} ${width}: the current label`);
             assert.equal(css.get("background-color"), themeTokens(pages.style, theme).get("--nav-current"), `${theme} ${width}: the current fill`);
             assert.ok(contrast(css.get("color") ?? "", css.get("background-color") ?? "") >= 4.5, `${theme} ${width}: the current pair`);
@@ -969,6 +1020,49 @@ describe("grouped-form-style: action anchors", () => {
           assert.equal(hoverCss.get("color"), themeTokens(pages.style, theme).get("--on-nav"), `${theme} ${width}: the hover label`);
           assert.ok(contrast(hoverCss.get("color") ?? "", hoverCss.get("background-color") ?? "") >= 4.5, `${theme} ${width}: the hover pair`);
         }
+      }
+    }
+  });
+
+  it("keeps the bar's Menu and New record readable with a visible focus ring", async () => {
+    const pages = await served();
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const tokens = themeTokens(pages.style, theme);
+        const masthead = element("header", {
+          classes: ["masthead", "app-header"],
+          parent: element("div", { classes: ["layout"] }),
+        });
+        const menuSummary = element("summary", {
+          attrs: { "aria-label": "Menu" },
+          states: ["focus-visible"],
+          parent: element("details", { classes: ["phone-menu"], parent: masthead }),
+        });
+        const menuCss = effectiveCss(pages.style, menuSummary, options);
+        if (width <= 900) {
+          assert.ok(
+            contrast(menuCss.get("color") ?? "", tokens.get("--nav") ?? "") >= 4.5,
+            `${theme} ${width}: the Menu glyph on the navy bar`,
+          );
+          assert.match(menuCss.get("outline") ?? "", /^3px solid /, `${theme} ${width}: the Menu keeps a visible focus ring`);
+          assert.ok(px(menuCss.get("outline-offset") ?? "") >= 2, `${theme} ${width}: the ring sits off the control`);
+        }
+        // New record carries its written label on the bar in both presentations.
+        const newDetails = element("details", { classes: ["new-menu"], parent: masthead });
+        const summary = element("summary", { states: ["focus-visible"], parent: newDetails });
+        const css = effectiveCss(pages.style, summary, options);
+        assert.ok(
+          contrast(css.get("color") ?? "", width <= 900 ? tokens.get("--nav") ?? "" : tokens.get("--surface") ?? "") >= 4.5,
+          `${theme} ${width}: the New record label on its own surface`,
+        );
+        assert.match(css.get("outline") ?? "", /^3px solid /, `${theme} ${width}: New record keeps a visible focus ring`);
+        const hover = element("summary", { states: ["hover"], parent: newDetails });
+        const hoverCss = effectiveCss(pages.style, hover, options);
+        assert.ok(
+          contrast(hoverCss.get("color") ?? "", hoverCss.get("background-color") ?? "") >= 4.5,
+          `${theme} ${width}: the New record hover pair`,
+        );
       }
     }
   });

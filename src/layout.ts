@@ -634,9 +634,11 @@ function newMenu(): string {
  * with the same name each keep their own link. A page with neither a section
  * nor an ancestor still names itself with its escaped title.
  *
- * The landmark is shared by both presentations: it stays visible on a wrapping
- * phone row rather than collapsing into the phone Menu, because the ancestor
- * links are the one path back up the hierarchy.
+ * The fragment is emitted twice from this one builder: first inside the native
+ * Menu disclosure, so opening Menu on a phone reveals the linked ancestry as
+ * part of the navigation and closing it takes those links out of the layout
+ * and the tab order; then as the Menu's desktop-only sibling, which the 901 px
+ * query shows as the top bar's own row and the phone hides.
  */
 function locationHeader(context: LayoutContext, title: string): string {
   const items: string[] = [`<li>${icon("grid")}<span>Workspace</span></li>`];
@@ -708,6 +710,12 @@ export function renderLayoutDocument(
   // The one navigation fragment is built once per document and inserted in both
   // presentations, so the rail and the phone Menu cannot drift apart.
   const nav = navigation(context);
+  // The one Location fragment, built once from the accepted path and the title.
+  // It is emitted twice: inside the phone Menu, where opening it reveals the
+  // ancestry, and as a desktop-only sibling beside that Menu, which the 901 px
+  // query shows and which the phone hides. Both copies are the same markup from
+  // the same builder, so the two presentations cannot drift apart.
+  const location = locationHeader(context, title);
   // The one page heading is built here, once, from the escaped title; a
   // supplied renderer receives exactly this markup and includes it once.
   const heading = `<h1>${escapeHtml(title)}</h1>`;
@@ -725,7 +733,13 @@ export function renderLayoutDocument(
     "<body>",
     link("#main", "Skip to main content", "skip-link ui-link"),
     '<div class="layout">',
-    `<header class="masthead app-header">${brand("mobile-brand")}<details class="phone-menu" data-shell="phone-menu"><summary>${icon("menu")}<span>Menu</span></summary>${nav}</details>${locationHeader(context, title)}${newMenu()}</header>`,
+    // The phone bar in DOM order: the icon-only Menu, the linked DevMesh
+    // wordmark, then New record at the trailing edge. Menu carries the Location
+    // fragment first and the shared navigation after it, and both disclosures
+    // arrive closed. The desktop Location is the Menu's own sibling beside it,
+    // drawn only at 901 px: the top bar reads its row outside the Menu, and the
+    // phone bar stays one row of three controls.
+    `<header class="masthead app-header"><details class="phone-menu" data-shell="phone-menu"><summary aria-label="Menu">${icon("menu")}</summary>${location}${nav}</details>${brand("mobile-brand")}<div class="desktop-location" data-shell="desktop-location">${location}</div>${newMenu()}</header>`,
     // The rail is one navy surface stretched across the masthead and content
     // rows of the viewport-minimum grid; the brand and both navigation copies
     // live in its own sticky, viewport-bounded, scrollable inner column, so the

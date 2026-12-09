@@ -12,6 +12,7 @@ import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readMain, readShell } from "./shell-page.ts";
 import { readCollection } from "./collection-page.ts";
+import { parseRules } from "./style-rules.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -231,26 +232,58 @@ function themeTokens(tokens: Tokens, theme: (typeof THEMES)[number]): ReadonlyMa
   return theme === "light" ? tokens.base : new Map([...tokens.base, ...tokens.dark]);
 }
 
+/** The top-level comma-separated alternatives of one selector list. */
+function selectorList(text: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  for (const char of text) {
+    if (char === "(") depth += 1;
+    if (char === ")") depth -= 1;
+    if (char === "," && depth === 0) {
+      parts.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current.trim());
+  return parts.filter((part) => part.length > 0);
+}
+
 /**
- * The declaration block of a rule with this exact selector. The selector is
- * only found where it opens a selector list — at the start of the sheet or
- * after a closing brace — so a variant class that also closes a grouped
- * selector, as `button,.action-primary,.action-secondary,.action-danger` does,
- * is not mistaken for that group's own rule.
+ * The declaration block of the one rule whose selector list contains this
+ * selector as one whole alternative. The list is read where it opens its own
+ * rule — after a closing brace or the sheet's start — and a variant class that
+ * closes a grouped selector, as `button,.action-primary` does, is found through
+ * the group's own rule. Commas inside a functional pseudo-class stay inside
+ * that alternative, so `:is(a,.b)` is one selector, not two.
  */
 function rule(style: string, selector: string): string {
-  const found: number[] = [];
-  let at = style.indexOf(`${selector}{`);
-  while (at >= 0) {
-    found.push(at);
-    at = style.indexOf(`${selector}{`, at + 1);
+  let fallback: string | undefined;
+  for (let at = style.indexOf("{"); at >= 0; at = style.indexOf("{", at + 1)) {
+    let start = at - 1;
+    let depth = 0;
+    while (start >= 0) {
+      const char = style[start];
+      if (char === ")") depth += 1;
+      else if (char === "(") depth -= 1;
+      else if (depth === 0 && (char === "}" || char === "{")) break;
+      start -= 1;
+    }
+    const list = selectorList(style.slice(start + 1, at));
+    // A selector that is the rule's own whole list matches it; a member of a
+    // grouped list only stands in when no rule carries it on its own, so a
+    // variant class is read from its own rule first.
+    if (list.join(",") === selectorList(selector).join(",")) {
+      return style.slice(at + 1, style.indexOf("}", at));
+    }
+    if (list.includes(selector) && fallback === undefined) {
+      fallback = style.slice(at + 1, style.indexOf("}", at));
+    }
   }
-  // Prefer an occurrence that opens its own selector list; a later member of a
-  // grouped selector only stands in when it is the sole occurrence.
-  const start = found.find((one) => style[one - 1] !== ",") ?? found[0];
-  assert.ok(start !== undefined, `stylesheet has a ${selector} rule`);
-  const end = style.indexOf("}", start);
-  return style.slice(start + selector.length + 1, end);
+  if (fallback !== undefined) return fallback;
+  return assert.fail(`stylesheet has a ${selector} rule`);
 }
 
 /** The values of one property's declarations in a rule body, in order. */
@@ -504,7 +537,7 @@ describe("ui-style: the served documents share one stylesheet", () => {
       // A component may rebind a token on itself without becoming a second
       // palette definition: the desktop rail rebinds --focus for its navy
       // surface, so that one declaration is set aside before counting.
-      const palette = all.replace(/;--focus:var\(--focus-rail\)/g, "");
+      const palette = all.replace(/;--focus:var\(--focus(?:-rail)?\)/g, "");
       const lightBlock = /(?:^|[}]):root\{([^}]*)\}/.exec(palette);
       assert.ok(lightBlock !== null);
       for (const name of tokens.base.keys()) {
@@ -542,6 +575,121 @@ function componentDeclarations(style: string): string[] {
   return declared;
 }
 
+/**
+ * The phone Menu and New record summaries sit on the navy bar and let it show
+ * through, so their one `background:transparent` is the shell's only authored
+ * fill that names no colour token. The exemption is keyed by the selector that
+ * authors the declaration, so the same fill on any other component fails.
+ */
+const PHONE_SUMMARY_SELECTORS = [".phone-menu>summary", ".new-menu>summary"];
+
+/** One authored colour declaration, with the whole selector that authors it. */
+interface AuthoredColour {
+  readonly selectors: readonly string[];
+  readonly property: string;
+  readonly value: string;
+}
+
+/**
+ * The three colour properties the shell authors: each one must name a colour
+ * token on every component. `background-color` is deliberately outside this set,
+ * as it was before, because the count labels legitimately paint no fill of
+ * their own.
+ */
+const COLOUR_PROPERTIES = new Set(["color", "background", "outline-color"]);
+
+/** The one shape a covered declaration may take: a whole `var(--token)` value. */
+const TOKEN_REFERENCE = /^var\(--[a-z0-9-]+\)$/;
+
+/**
+ * Every covered colour declaration of a stylesheet, read with its selectors:
+ * the palette blocks are skipped, because a palette is where a literal colour
+ * legitimately lives, and everything else is a component rule. No declaration
+ * is filtered out here: every `color`, `background` and `outline-color` of a
+ * component rule is returned whatever its value, so the check below sees a
+ * keyword, a hex, a colour function and a `currentColor` alike. Recognising a
+ * literal is how a value such as `color:red` used to slip through, so the list
+ * is built positively instead.
+ */
+function authoredColours(style: string): AuthoredColour[] {
+  const found: AuthoredColour[] = [];
+  for (const rule of parseRules(style)) {
+    if (rule.selectors.every((selector) => selector === ":root")) continue;
+    for (const part of rule.body.split(";")) {
+      const colon = part.indexOf(":");
+      if (colon < 0) continue;
+      const property = part.slice(0, colon).trim().toLowerCase();
+      if (!COLOUR_PROPERTIES.has(property)) continue;
+      const value = part.slice(colon + 1).trim();
+      if (value.length === 0) continue;
+      found.push({ selectors: rule.selectors, property, value });
+    }
+  }
+  return found;
+}
+
+/** One component set the style may paint without a token, by its exact parts. */
+interface ColourExemption {
+  /** Every selector alternative allowed to author this declaration. */
+  readonly selectors: readonly string[];
+  readonly property: string;
+  readonly value: string;
+}
+
+/**
+ * The one colour check a page and its templates are held to: every
+ * `color`, `background` and `outline-color` of a component rule must be exactly
+ * one `var(--token)` reference, except the named exemptions. The value is
+ * matched positively against that one shape, so `color:red`, `background:#fff`,
+ * a colour function or a bare keyword fails whether or not this test knows the
+ * keyword by name. An exemption is earned only when every selector of the rule
+ * that authors the declaration is one of its selector alternatives, so an
+ * exempt fill grouped with any other component fails too. Reading every covered
+ * declaration of every rule, and the selectors of the rule it belongs to, is
+ * what makes this cover every case by construction. The exempt declarations
+ * taken are returned so the caller pins the exact set.
+ */
+function tokenBackedColours(
+  style: string,
+  label: string,
+  exemptions: readonly ColourExemption[] = [],
+): Set<string> {
+  const taken = new Set<string>();
+  for (const { selectors, property, value } of authoredColours(style)) {
+    const earned = exemptions.find(
+      (one) =>
+        one.property === property &&
+        one.value === value &&
+        selectors.every((selector) => one.selectors.includes(selector)),
+    );
+    if (earned !== undefined) {
+      taken.add(`${property}:${value}`);
+      continue;
+    }
+    assert.match(
+      value,
+      TOKEN_REFERENCE,
+      `${label}: ${selectors.join(",")} authors ${property}:${value}, which is no single colour token`,
+    );
+  }
+  return taken;
+}
+
+/** The shell's one exemption: the phone summaries' shared transparent fill. */
+const PHONE_SUMMARY_FILLS: ColourExemption[] = [
+  { selectors: PHONE_SUMMARY_SELECTORS, property: "background", value: "transparent" },
+];
+
+/**
+ * The board addition's two decorative marks are painted in the ink of the card
+ * they sit on, so they name the inherited colour rather than a token; nothing
+ * else in the board addition may.
+ */
+const BOARD_INK_MARKS: ColourExemption[] = [
+  { selectors: [".lane-name i"], property: "background", value: "currentColor" },
+  { selectors: [".board-card .priority .ico"], property: "color", value: "currentColor" },
+];
+
 /** A resolved CSS length in CSS pixels: a rem value times the 16 px root. */
 function pxOf(value: string): number {
   if (value === "0") return 0;
@@ -567,11 +715,10 @@ describe("ui-style: component and board values resolve through the shared tokens
     for (const text of declared) {
       const property = propertyOf(text);
       const value = valueOf(text);
-      // A colour is always a token reference outside the palette itself.
-      if (property === "color" || property === "background" || property === "outline-color") {
-        assert.match(value, /^var\(--[a-z-]+\)$/, `${text} resolves through a colour token`);
-        continue;
-      }
+      // Every authored colour is read by the selector-scoped audit below, which
+      // keeps the phone summaries' one exemption pinned to their own
+      // selectors, so no colour is decided here by its text alone.
+      if (property === "color" || property === "background" || property === "outline-color") continue;
       if (property === "font-family" || property === "font-size" || property === "font-weight") {
         // The root keeps the browser's own base size so a reader's font
         // preference still applies; every authored size is a token.
@@ -600,7 +747,18 @@ describe("ui-style: component and board values resolve through the shared tokens
         assert.equal(property, "outline", `${text} only falls back for the focus ring`);
       }
     }
-    // A visible 3 px outline, 2 px off, on every interactive control: the
+    // Exactly the shell's one named exemption was taken, read from the selector
+    // that authors each declaration: the phone summaries' transparent fill is
+    // the only authored `color`, `background` or `outline-color` in the sheet
+    // that names no token. Any other un-tokened colour — a `currentColor` on a
+    // component's `color`, `background` or `outline-color`, or an exempt fill
+    // moved onto another component — fails above before this count is reached.
+    assert.deepEqual(
+      [...tokenBackedColours(UI_STYLE, "the shell", PHONE_SUMMARY_FILLS)].sort(),
+      PHONE_SUMMARY_FILLS.map((one) => `${one.property}:${one.value}`).sort(),
+      "only the phone summaries' own fill is exempt",
+    );
+    // A visible 3 px outline, 2 px off, on every interactive control:
     // controls, the disclosure summaries and the table scroller.
     const focusSelector =
       "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.table-scroll:focus-visible";
@@ -694,9 +852,17 @@ describe("ui-style: component and board values resolve through the shared tokens
     for (const name of new Set([...BOARD_STYLE.matchAll(/var\((--[a-z0-9-]+)\)/g)].map((match) => match[1]))) {
       assert.ok(tokens.base.has(name), `BOARD_STYLE uses the shared token ${name}`);
     }
-    // The board addition itself authors no literal colour: every colour it
-    // names is a reference to a shared token.
+    // The board addition authors no literal colour: every colour it names is a
+    // reference to a shared token, except the two decorative marks painted in
+    // the ink of the card they sit on. The same selector-scoped audit the shell
+    // gets is applied here, so a transparent or `currentColor` fill on any other
+    // board component fails instead of passing as an exception.
     assert.ok(!/#[0-9a-f]{6}/.test(BOARD_STYLE), "BOARD_STYLE holds no literal colour");
+    assert.deepEqual(
+      [...tokenBackedColours(BOARD_STYLE, "the board addition", BOARD_INK_MARKS)].sort(),
+      BOARD_INK_MARKS.map((one) => `${one.property}:${one.value}`).sort(),
+      "only the board's two inherited-ink marks name no token",
+    );
     for (const theme of THEMES) {
       const map = themeTokens(tokens, theme);
       const resolved = resolveStyle(BOARD_STYLE, map);
@@ -970,7 +1136,13 @@ describe("ui-style: reflow at the specified widths", () => {
     // is nested inside it.
     const desktop = topLevelQuery(UI_STYLE, "(min-width:901px)");
     const phone = topLevelQuery(UI_STYLE, "(max-width:560px)");
+    // The laptop width collapses the phone Menu into the top bar as ordinary
+    // flow, so the Location fragment it holds is the desktop row itself.
+    // The laptop width hides the whole phone Menu and shows the desktop-only
+    // Location sibling beside it, so the top bar reads its landmark outside the
+    // Menu rather than through it.
     assert.match(UI_STYLE, /\.masthead \.phone-menu\{display:none\}/);
+    assert.match(UI_STYLE, /\.masthead \.desktop-location\{display:block/);
     // The rail is an outer surface the grid stretches over both desktop rows,
     // with the brand and navigation in its own sticky inner column.
     assert.match(UI_STYLE, /\.sidebar\{grid-area:sidebar;background:var\(--nav\)/);
@@ -992,7 +1164,7 @@ describe("ui-style: reflow at the specified widths", () => {
     const phoneBlock = UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2);
     assert.ok(
       phoneBlock.startsWith(
-        "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0",
+        "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0",
       ),
       "the phone query narrows the shell gutters to 12 px, the h1 to 28 px and the Tasks table minimum to zero",
     );
@@ -1058,7 +1230,7 @@ describe("ui-style: reflow at the specified widths", () => {
       // clipping selector, so it would clip something else too — fails here
       // instead of silently dropping the whole group.
       const CLIENT_CRUMB_SELECTOR =
-        ".layout:has([data-client-header]) .breadcrumb ol>li:has(>a):not(:focus-within)";
+        ".layout:has([data-client-header]) .desktop-location .breadcrumb ol>li:has(>a):not(:focus-within)";
       // A rule clips when any of its declarations, read as `property:value`
       // pairs, cuts text off: an ellipsis, a nowrap line or a hidden overflow.
       const CLIPPING = /text-overflow:ellipsis|white-space:nowrap|overflow:hidden/;
@@ -1400,7 +1572,9 @@ describe("ui-style: the full-width frame", () => {
     assert.ok(desktop.includes(".sidebar .rail-inner{display:flex;flex-direction:column;position:sticky"), "the rail content is a sticky inner column");
     assert.ok(desktop.includes("height:100vh;height:100dvh"), "the inner column is bounded by the viewport in both units");
     assert.ok(desktop.includes("overflow-y:auto"), "an overfull inner column scrolls to Archived");
-    assert.ok(desktop.includes(".masthead .phone-menu{display:none}"), "no phone Menu on desktop");
+    assert.ok(desktop.includes(".masthead .phone-menu{display:none}"), "the phone Menu steps aside whole at 901 px");
+    assert.ok(desktop.includes(".masthead .desktop-location{display:block"), "the desktop Location sibling shows at 901 px");
+    assert.ok(desktop.includes(".masthead .phone-menu>summary{display:none}"), "the phone Menu icon is not drawn on desktop");
     // The masthead keeps the one token shadow, and the wordmark is the shared ink.
     assert.match(rule(UI_STYLE, ".masthead"), /box-shadow:var\(--shadow-masthead\)/);
     assert.equal(declaration(rule(UI_STYLE, ".brand>span"), "font-family"), "var(--font-heading)");
@@ -1468,59 +1642,73 @@ describe("ui-style: the full-width frame", () => {
     const phoneBlock = UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2);
     assert.ok(
       phoneBlock.startsWith(
-        "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.masthead{padding:var(--space-3) var(--space-3)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0",
+        "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0",
       ),
       "the phone query narrows only the shell gutters, the h1 and the Tasks table",
     );
     assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
   });
 
-  it("shows the drawn mark and its two-line wordmark beside Menu wherever the phone bar shows", () => {
-    // The mark and the wordmark are read from the rendered document, not from a
-    // selector: whichever anchor the renderer puts first in the top bar is the
-    // brand, and it has to paint at 390 px in both themes and step aside only at
-    // the laptop width, where the rail's own copy carries the same link.
+  it("keeps the closed phone bar's three controls in one navy row and restores the laptop bar", () => {
+    // The three closed controls, read from the served document in DOM order:
+    // the icon-only Menu that takes its name from `aria-label`, the linked
+    // two-line wordmark and New record at the trailing edge.
     const html = renderLayoutDocument(EMPTY_LAYOUT, "Home", "<p>body</p>");
     const rules = cssRules(UI_STYLE);
     const elements = documentElements(html);
     const masthead = elements.find((element) => element.classes.includes("masthead"));
     assert.ok(masthead !== undefined, "the document emits the top bar");
-    const topLevel = elements.filter((element) => element.ancestors[element.ancestors.length - 1] === masthead);
-    const firstAnchor = topLevel.find((element) => element.tag === "a");
-    assert.ok(firstAnchor !== undefined, "the top bar opens on an anchor");
-    assert.ok(firstAnchor.classes.includes("brand"), "the first control of the top bar is the brand");
-    assert.equal(firstAnchor.href, "/", "the brand is the one destination home");
+    const menu = elements.find((element) => element.classes.includes("phone-menu"));
+    assert.ok(menu !== undefined, "the top bar carries the phone Menu");
+    const summary = elements.find((element) => element.tag === "summary" && element.ancestors.includes(menu));
+    assert.ok(summary !== undefined, "the Menu is a native disclosure");
+    assert.ok(summary.attrs?.includes("aria-label"), "the icon-only Menu summary takes its accessible name from aria-label");
+    const brand = elements.find((element) => element.tag === "a" && element.classes.includes("brand") && element.ancestors.includes(masthead));
+    assert.ok(brand !== undefined, "the top bar carries its own branded home link");
+    assert.equal(brand.href, "/", "the wordmark is the one destination home");
     assert.match(
       html,
       /<a class="brand mobile-brand ui-link" href="\/"><svg class="mark"[^>]*aria-hidden="true" focusable="false">[\s\S]*?<\/svg><span>DevMesh<small>Client operations<\/small><\/span><\/a>/,
       "the brand carries the decorative mark and the visible two-line wordmark",
     );
-    const railBrand = elements.find(
-      (element) => element.tag === "a" && element.classes.includes("brand") && inside(element, "sidebar"),
-    );
-    assert.ok(railBrand !== undefined, "the rail carries its own copy of the brand");
-    const menu = elements.find((element) => element.classes.includes("phone-menu"));
-    assert.ok(menu !== undefined, "the top bar carries the phone Menu");
+    // The written New record label, the plus and the disclosure chevron stay.
+    assert.match(html, /<details class="new-menu"><summary><svg class="ico"[^>]*>[\s\S]*?<\/svg><span>New record<\/span><svg class="ico"/);
+    // The three closed controls paint on the navy bar at 390 px in both themes,
+    // in one row: the Menu and New record keep their targets and the wordmark's
+    // column shrinks first.
     for (const theme of ["light", "dark"] as const) {
       const phone: Frame = { width: 390, theme };
       const laptop: Frame = { width: 1366, theme };
-      assert.ok(shown(rules, firstAnchor, phone), `the top bar opens on a visible brand at 390 px (${theme})`);
-      assert.ok(!shown(rules, firstAnchor, laptop), `the compact brand steps aside at 1366 px (${theme})`);
-      assert.ok(shown(rules, railBrand, laptop), `the rail brand paints at 1366 px (${theme})`);
-      assert.ok(shown(rules, menu, phone), `the phone Menu paints at 390 px (${theme})`);
-      assert.ok(!shown(rules, menu, laptop), `the phone Menu steps aside at 1366 px (${theme})`);
+      assert.ok(shown(rules, menu, phone), `the Menu paints at 390 px (${theme})`);
+      assert.ok(shown(rules, brand, phone), `the wordmark paints at 390 px (${theme})`);
+      assert.equal(computed(rules, masthead, "background", phone), "var(--nav)", `the bar is the navy surface (${theme})`);
+      assert.notEqual(computed(rules, summary, "display", phone), "none", "the Menu summary is its icon at 390 px");
+      assert.equal(declaration(rule(UI_STYLE, ".masthead"), "min-height"), "63px", "the one bar reaches the reference height");
+      // At the laptop width the same bar is the mockup's white top bar and the
+      // Menu steps aside whole, so the desktop-only Location sibling beside it
+      // draws the row and the phone Menu is never a second copy of it.
+      assert.equal(computed(rules, masthead, "background", laptop), "var(--surface)", `the laptop bar is a white surface (${theme})`);
+      assert.equal(computed(rules, brand, "display", laptop), "none", `the compact wordmark steps aside at 1366 px (${theme})`);
+      assert.ok(shown(rules, elements.find((element) => element.tag === "a" && element.classes.includes("brand") && inside(element, "sidebar"))!, laptop), `the rail brand paints at 1366 px (${theme})`);
     }
-    // By construction: no rule outside the laptop query hides a brand, so no
-    // base rule can quietly delete the phone copy at every width again.
+    // The laptop width hides the phone Menu whole and shows the desktop-only
+    // Location sibling beside it, so the top bar reads its landmark outside the
+    // disclosure, and the icon-only summary is not drawn there.
+    const laptopBlock = UI_STYLE.slice(UI_STYLE.indexOf("@media (min-width:901px){"));
+    assert.ok(laptopBlock.includes(".masthead .phone-menu{display:none}"), "the phone Menu steps aside at 1366 px");
+    assert.ok(laptopBlock.includes(".masthead .desktop-location{display:block"), "the desktop Location draws the top bar's row at 1366 px");
+    assert.ok(laptopBlock.includes(".masthead .phone-menu>summary{display:none}"), "the Menu icon steps aside at 1366 px");
+    // By construction: no rule outside the laptop query hides a bar control, so
+    // no base rule can quietly delete the phone controls at every width.
     for (const rule of rules) {
       if (rule.declarations.get("display") !== "none") continue;
-      const hidesBrand = rule.alternatives.some((parts) =>
-        parts.some((part) => part.classes.some((cls) => cls === "brand" || cls === "mobile-brand")),
+      const hidesBarControl = rule.alternatives.some((parts) =>
+        parts.some((part) => part.classes.some((cls) => cls === "brand" || cls === "mobile-brand" || cls === "phone-menu")),
       );
-      if (!hidesBrand) continue;
+      if (!hidesBarControl) continue;
       assert.ok(
         rule.conditions.some((condition) => /min-width:901px/.test(condition)),
-        `a rule hiding the brand (${rule.alternatives.flatMap((parts) => parts.map((p) => `.${p.classes.join(".")}`)).join(" ")}) lives in the laptop query`,
+        `a rule hiding a bar control lives in the laptop query`,
       );
     }
   });
@@ -1561,6 +1749,20 @@ describe("ui-style: the full-width frame", () => {
       for (const path of paths) {
         const reply = await send(server.origin, path);
         assert.equal(reply.status, 200, path);
+        // Every served page emits the shell stylesheet verbatim, and any block it
+        // adds of its own is held to the same selector-scoped audit: the shell
+        // earns exactly its named exemption and no other block earns any, so a
+        // new page or template cannot slip an un-tokened colour past the check.
+        const blocks = styleBlocks(reply.body);
+        assert.equal(blocks[0], UI_STYLE, `${path} emits the shell stylesheet verbatim`);
+        blocks.forEach((block, index) => {
+          const allowed = index === 0 ? PHONE_SUMMARY_FILLS : block === BOARD_STYLE ? BOARD_INK_MARKS : [];
+          assert.deepEqual(
+            [...tokenBackedColours(block, `${path} style block ${index + 1}`, allowed)].sort(),
+            allowed.map((one) => `${one.property}:${one.value}`).sort(),
+            `${path} style block ${index + 1} authors no colour outside a token but its own exemptions`,
+          );
+        });
         const rules = cssRules(styleBlocks(reply.body)[0] ?? "");
         const elements = documentElements(reply.body);
         const masthead = elements.find((element) => element.classes.includes("masthead"));

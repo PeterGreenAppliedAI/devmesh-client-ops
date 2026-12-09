@@ -230,16 +230,18 @@ export class ShellPage {
     ).length;
   }
 
-  /**
-   * The entries of the one Location landmark, in order, with their decorative
-   * glyphs and the separators drawn between them: a linked ancestor keeps its
-   * own href, a named place reads its own text and current marker, and the
-   * right chevrons before each later entry are read too rather than skipped.
-   */
-  breadcrumb(): BreadcrumbEntry[] {
-    const navs = this.page
-      .withAttr("aria-label")
-      .filter((element) => element.tag === "nav" && attrOf(element, "aria-label") === "Location");
+/**
+ * The entries of the one Location landmark, in order, with their decorative
+ * glyphs and the separators drawn between them: a linked ancestor keeps its
+ * own href, a named place reads its own text and current marker, and the
+ * right chevrons before each later entry are read too rather than skipped.
+ *
+ * The Location fragment is the phone Menu's first row and, at 901 px, the top
+ * bar's own row, so a reader can scope it to either presentation: the phone
+ * Menu's contents or the desktop masthead outside the Menu.
+ */
+  breadcrumb(where: "masthead" | "menu" = "masthead"): BreadcrumbEntry[] {
+    const navs = this.locationLandmarks(where);
     assert.equal(navs.length, 1, "the top bar carries one Location landmark");
     return this.page
       .descendants(navs[0])
@@ -259,32 +261,52 @@ export class ShellPage {
   }
 
   /**
+   * The Location landmarks of one presentation: inside the phone Menu's own
+   * scope, or in the masthead outside that scope.
+   */
+  private locationLandmarks(where: "masthead" | "menu"): PageElement[] {
+    const navs = this.page
+      .withAttr("aria-label")
+      .filter((element) => element.tag === "nav" && attrOf(element, "aria-label") === "Location");
+    if (where === "menu") {
+      const menu = this.scope("phone-menu");
+      return navs.filter((nav) => nav.ancestors.includes(menu));
+    }
+    // The desktop reading is the top bar's own Location: the landmark inside
+    // the masthead but outside the phone Menu, which is a desktop-only
+    // sibling of that Menu and the row the 901 px bar reads.
+    const masthead = this.masthead();
+    const menu = this.scope("phone-menu");
+    return navs.filter((nav) => nav.ancestors.includes(masthead) && !nav.ancestors.includes(menu));
+  }
+
+  /**
    * The one Location landmark's named entries, in order, without its
    * decorative separators: a linked ancestor keeps its own href, a named place
    * reads its own text and current marker.
    */
-  location(): LocationEntry[] {
-    return this.breadcrumb().filter((entry) => entry.separator === "");
+  location(where: "masthead" | "menu" = "masthead"): LocationEntry[] {
+    return this.breadcrumb(where).filter((entry) => entry.separator === "");
   }
 
   /** The Location entries' visible titles, in order, separators omitted. */
-  locationTitles(): string[] {
-    return this.location().map((entry) => entry.label);
+  locationTitles(where: "masthead" | "menu" = "masthead"): string[] {
+    return this.location(where).map((entry) => entry.label);
   }
 
   /** The Location entry labels, in order. */
-  locationLabels(): string[] {
-    return this.location().map((entry) => entry.label);
+  locationLabels(where: "masthead" | "menu" = "masthead"): string[] {
+    return this.location(where).map((entry) => entry.label);
   }
 
   /** The Location's current place's label ("" when nothing is current). */
-  currentPlace(): string {
-    return this.location().find((entry) => entry.current === "page")?.label ?? "";
+  currentPlace(where: "masthead" | "menu" = "masthead"): string {
+    return this.location(where).find((entry) => entry.current === "page")?.label ?? "";
   }
 
   /** The Location's linked entries, in order: the real ancestors. */
-  ancestry(): { label: string; href: string }[] {
-    return this.location().flatMap((entry) =>
+  ancestry(where: "masthead" | "menu" = "masthead"): { label: string; href: string }[] {
+    return this.location(where).flatMap((entry) =>
       entry.href === undefined ? [] : [{ label: entry.label, href: entry.href }],
     );
   }
@@ -318,12 +340,12 @@ export class ShellPage {
     return { label: visibleText(skip[0]), href, target: this.page.byId(fragmentOf(href)) };
   }
 
-  /** The first disclosure whose own summary reads exactly that text. */
+  /** The first disclosure whose own accessible name reads exactly that. */
   disclosure(summary: string): ShellDisclosure {
     const matches = this.page.elements.filter(
       (element) =>
         element.tag === "details" &&
-        disclosureOf(this.page, element, "a details element").summary === summary,
+        disclosureOf(this.page, element, "a details element").name === summary,
     );
     assert.equal(matches.length, 1, `the shell carries one ${summary} disclosure`);
     return {
@@ -355,29 +377,54 @@ export class ShellPage {
 
   /**
    * The two product wordmarks the shell shows, in document order: the rail's
-   * own home link and the top bar's, each naming the product in visible text.
+   * own home link and the phone bar's, each found by its own branded home link
+   * and naming the product in visible text.
    */
   productLinks(): { label: string; href: string }[] {
-    const rail = this.page.descendants(this.copy("rail").scope).find((element) => element.tag === "a");
-    const masthead = this.page.elements.find((element) => element.tag === "header");
-    const top = masthead === undefined
-      ? undefined
-      : this.page.descendants(masthead).find((element) => element.tag === "a");
-    return [rail, top].flatMap((anchor) =>
+    return [this.brandIn(this.copy("rail").scope), this.brandIn(this.masthead())].flatMap((anchor) =>
       anchor === undefined
         ? []
         : [{ label: visibleText(anchor), href: anchor.href ?? "" }],
     );
   }
 
+  /** The one top bar of the document. */
+  masthead(): PageElement {
+    const headers = this.page.elements.filter((element) => element.tag === "header" && hasClass(element, "masthead"));
+    assert.equal(headers.length, 1, "the document carries one top bar");
+    return headers[0];
+  }
+
+  /** A presentation's own branded home link: the one anchor carrying `brand`. */
+  private brandIn(scope: PageElement): PageElement | undefined {
+    return this.page
+      .descendants(scope)
+      .find((element) => element.tag === "a" && element.href === "/" && hasClass(element, "brand"));
+  }
+
+  /** The phone bar's wordmark home link, read by its own branded home link. */
+  topBrand(): { label: string; href: string; element: PageElement } {
+    const anchor = this.brandIn(this.masthead());
+    assert.ok(anchor !== undefined, "the top bar carries its own branded home link");
+    return { label: visibleText(anchor), href: anchor.href ?? "", element: anchor };
+  }
+
+  /**
+   * The closed phone bar's reachable controls, in DOM order, as the three names
+   * a person hears: `Menu`, the wordmark's own label and `New record`.
+   */
+  barControls(): { name: string; element: PageElement }[] {
+    const menu = this.menu();
+    return [
+      { name: menu.disclosure.name, element: menu.element },
+      { name: this.topBrand().label, element: this.topBrand().element },
+      { name: this.newRecord().disclosure.name, element: this.newRecord().element },
+    ].sort((a, b) => this.page.elements.indexOf(a.element) - this.page.elements.indexOf(b.element));
+  }
+
   /** The phone Menu disclosure and the navigation it holds, read from its scope. */
   menu(): ShellDisclosure {
-    const element = this.scope("phone-menu");
-    return {
-      element,
-      disclosure: disclosureOf(this.page, element, "the phone Menu"),
-      links: linksOf(this.page, element),
-    };
+    return this.disclosure("Menu");
   }
 }
 
