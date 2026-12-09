@@ -598,23 +598,18 @@ interface AuthoredColour {
  */
 const COLOUR_PROPERTIES = new Set(["color", "background", "outline-color"]);
 
-/**
- * True when a colour value names no literal at all: every `var(--token)`
- * reference is taken out first, so a colour hidden inside a function or a
- * shorthand is still seen, and a keyword, hex or colour function left over is
- * an authored colour.
- */
-function namesALiteralColour(value: string): boolean {
-  const withoutTokens = value.replace(/var\(--[a-z0-9-]+\)/gi, "");
-  return /(?:#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix)\(|\b(?:currentColor|transparent|inherit)\b)/i.test(
-    withoutTokens,
-  );
-}
+/** The one shape a covered declaration may take: a whole `var(--token)` value. */
+const TOKEN_REFERENCE = /^var\(--[a-z0-9-]+\)$/;
 
 /**
- * Every authored colour declaration of a stylesheet, read with its selectors:
+ * Every covered colour declaration of a stylesheet, read with its selectors:
  * the palette blocks are skipped, because a palette is where a literal colour
- * legitimately lives, and everything else is a component rule.
+ * legitimately lives, and everything else is a component rule. No declaration
+ * is filtered out here: every `color`, `background` and `outline-color` of a
+ * component rule is returned whatever its value, so the check below sees a
+ * keyword, a hex, a colour function and a `currentColor` alike. Recognising a
+ * literal is how a value such as `color:red` used to slip through, so the list
+ * is built positively instead.
  */
 function authoredColours(style: string): AuthoredColour[] {
   const found: AuthoredColour[] = [];
@@ -626,7 +621,7 @@ function authoredColours(style: string): AuthoredColour[] {
       const property = part.slice(0, colon).trim().toLowerCase();
       if (!COLOUR_PROPERTIES.has(property)) continue;
       const value = part.slice(colon + 1).trim();
-      if (!namesALiteralColour(value)) continue;
+      if (value.length === 0) continue;
       found.push({ selectors: rule.selectors, property, value });
     }
   }
@@ -642,14 +637,17 @@ interface ColourExemption {
 }
 
 /**
- * The one colour check a page and its templates are held to: every authored
- * `color`, `background` and `outline-color` resolves through a colour token,
- * except the named exemptions. An exemption is earned only when every selector
- * of the rule that authors the declaration is one of its selector alternatives,
- * so an exempt fill grouped with any other component fails, and a `currentColor`
- * on any component's colour fails. Reading the selector of the rule the
- * declaration belongs to is what makes this cover every case by construction.
- * The declarations taken are returned so the caller pins the exact set.
+ * The one colour check a page and its templates are held to: every
+ * `color`, `background` and `outline-color` of a component rule must be exactly
+ * one `var(--token)` reference, except the named exemptions. The value is
+ * matched positively against that one shape, so `color:red`, `background:#fff`,
+ * a colour function or a bare keyword fails whether or not this test knows the
+ * keyword by name. An exemption is earned only when every selector of the rule
+ * that authors the declaration is one of its selector alternatives, so an
+ * exempt fill grouped with any other component fails too. Reading every covered
+ * declaration of every rule, and the selectors of the rule it belongs to, is
+ * what makes this cover every case by construction. The exempt declarations
+ * taken are returned so the caller pins the exact set.
  */
 function tokenBackedColours(
   style: string,
@@ -668,8 +666,10 @@ function tokenBackedColours(
       taken.add(`${property}:${value}`);
       continue;
     }
-    assert.fail(
-      `${label}: ${selectors.join(",")} authors ${property}:${value}, which names no colour token`,
+    assert.match(
+      value,
+      TOKEN_REFERENCE,
+      `${label}: ${selectors.join(",")} authors ${property}:${value}, which is no single colour token`,
     );
   }
   return taken;
