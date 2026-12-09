@@ -331,6 +331,51 @@ export function graphicsAround(element: PageElement): LinkGraphics {
   };
 }
 
+/**
+ * One element's text as assistive technology reads it: the same words as
+ * `visibleText`, with every `aria-hidden` subtree and every `svg` left out. A
+ * decorative glyph or an avatar's initials beside a name print nothing a reader
+ * announces, so a cell's own words are read here rather than in the raw tree.
+ */
+export function spokenText(element: PageElement | undefined): string {
+  if (element === undefined) return "";
+  const markup = element.outer;
+  const open = markup.indexOf(">");
+  const close = markup.lastIndexOf("</");
+  if (open < 0 || close <= open) return "";
+  const inner = markup.slice(open + 1, close);
+  const words: string[] = [];
+  // One flag per open element inside this one, so a hidden subtree contributes
+  // its own words to nobody while a sibling after it still reads.
+  const shown: boolean[] = [];
+  const hidden = (): boolean => shown.some((one) => !one);
+  let at = 0; // End of the markup already consumed.
+  let text = 0; // Start of the text run still to be read.
+  for (const match of inner.matchAll(TOKEN)) {
+    const index = match.index ?? 0;
+    text = index + match[0].length;
+    if (index > at && !hidden()) words.push(decodeText(inner.slice(at, index)));
+    at = text;
+    const tag = (match[2] ?? "").toLowerCase();
+    if (match[1] === "/") {
+      shown.pop();
+      continue;
+    }
+    const attrs = attrsOf(match[3] ?? "");
+    const selfClosing = VOID_TAGS.has(tag) || match[4] === "/";
+    if (selfClosing) {
+      if (!hidden()) {
+        const label = attr({ attrs }, "aria-label");
+        if (label !== undefined && tag !== "svg") words.push(decodeText(label));
+      }
+      continue;
+    }
+    shown.push(!hidden() && tag !== "svg" && attr({ attrs }, "aria-hidden") !== "true");
+  }
+  if (text < inner.length && !hidden()) words.push(decodeText(inner.slice(text)));
+  return words.join(" ").replace(/\s+/g, " ").trim();
+}
+
 /** One element's visible text, trimmed, with runs of whitespace collapsed. */
 export function visibleText(element: PageElement | undefined): string {
   if (element === undefined) return "";
@@ -366,4 +411,73 @@ export function fragmentOf(href: string | undefined): string {
   if (href === undefined) return "";
   const at = href.indexOf("#");
   return at < 0 ? "" : href.slice(at + 1);
+}
+
+/**
+ * One choice of a native radio group: the visible label a person reads, the
+ * value the radio submits, whether it is the checked choice and the panel ids
+ * its `aria-controls` names.
+ */
+export interface RadioChoice {
+  readonly label: string;
+  readonly value: string;
+  readonly checked: boolean;
+  readonly controls: readonly string[];
+  readonly id: string;
+}
+
+/** One named radio group: its legend, its radios in order and the chosen value. */
+export interface RadioGroup {
+  readonly legend: string;
+  readonly name: string;
+  readonly choices: readonly RadioChoice[];
+  /** The value of the checked choice, or "" when none is checked. */
+  readonly selected: string;
+}
+
+/**
+ * Read the named radio group a person meets on a page: its visible legend, one
+ * choice per radio with the label beside it, and which choice is checked. A
+ * group is found by its legend element, so a page with two groups reads each of
+ * them by its own words rather than by position.
+ */
+export function readRadioGroup(page: Page, legend: string): RadioGroup | undefined {
+  for (const fieldset of page.elements.filter((element) => element.tag === "fieldset")) {
+    const legendElement = page.descendants(fieldset).find((child) => child.tag === "legend");
+    if (visibleText(legendElement) !== legend) continue;
+    const radios = page
+      .descendants(fieldset)
+      .filter((child) => child.tag === "input" && attrOf(child, "type") === "radio");
+    if (radios.length === 0) continue;
+    const choices = radios.map((radio) => {
+      const label = radio.ancestors.find((one) => one.tag === "label");
+      return {
+        label: visibleText(label),
+        value: attrOf(radio, "value"),
+        checked: radio.attrs.some((entry) => entry.name === "checked"),
+        controls: attrOf(radio, "aria-controls").split(/\s+/).filter((one) => one !== ""),
+        id: attrOf(radio, "id"),
+      };
+    });
+    return {
+      legend,
+      name: attrOf(radios[0], "name"),
+      choices,
+      selected: choices.find((choice) => choice.checked)?.value ?? "",
+    };
+  }
+  return undefined;
+}
+
+/**
+ * The panels one radio group controls, in the group's own choice order: the
+ * element each `aria-controls` id names, or undefined when a page names no such
+ * element. A group whose controls resolve to no element controls nothing.
+ */
+export function controlledPanels(page: Page, group: RadioGroup): readonly PageElement[] {
+  return group.choices.flatMap((choice) => choice.controls.map((id) => page.byId(id)).filter(isElement));
+}
+
+function isElement(element: PageElement | undefined): element is PageElement {
+  return element !== undefined;
 }

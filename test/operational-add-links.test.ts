@@ -231,10 +231,21 @@ function columnOf(document: string, heading: string): string {
   return main.slice(start, end < 0 ? undefined : end);
 }
 
-/** The board toolbar of a page's `main`: the picker and the one Add action. */
+/**
+ * The board toolbar of a page's `main`: the scope's one creation action beside
+ * the view switch. It is the document's own toolbar when the page composes the
+ * two views, and the board's introduction paragraph when it is a standalone
+ * scoped board.
+ */
 function toolbarOf(document: string): string {
   const main = mainOf(document);
-  const at = main.toLowerCase().indexOf('data-board-intro');
+  const toolbar = main.indexOf("data-tasks-toolbar");
+  if (toolbar >= 0) {
+    const start = main.lastIndexOf("<div", toolbar);
+    const end = main.indexOf("</div>", main.indexOf("</fieldset>", toolbar));
+    return main.slice(start, end < 0 ? undefined : end);
+  }
+  const at = main.toLowerCase().indexOf("data-board-intro");
   assert.ok(at >= 0, "the board shows its introduction in main");
   const start = main.lastIndexOf("<div", at);
   const end = main.indexOf('<div class="boardbar', at);

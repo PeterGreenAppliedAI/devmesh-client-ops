@@ -29,6 +29,8 @@ import { renderWorkspaceListPage } from "../src/workspace-list-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { escapeHtml } from "../src/html.ts";
 import { readCollection } from "./collection-page.ts";
+import { readKanban } from "./kanban-page.ts";
+import { Page, controlledPanels, readRadioGroup, spokenText, visibleText } from "./page-reader.ts";
 import { unescapeHtml } from "./fixtures/transcript-http.ts";
 
 const roots: string[] = [];
@@ -298,8 +300,12 @@ describe("workspace lists: the empty production indices", () => {
         assert.equal(collection.guidance, index.empty, `${index.path} says ${index.empty}`);
         assert.deepEqual(collection.rows, [], `${index.path} renders no empty row`);
         assert.equal(collection.table, undefined, `${index.path} renders no empty table`);
-        assert.equal(afterTitle(mainOf(reply.body)).match(/<a /g)?.length, 1,
-          `${index.path} offers one Add action in main`);
+        assert.match(mainOf(reply.body), new RegExp(`<a href="${index.href}" class="action-primary primary-add ui-link"`),
+          `${index.path} offers its Add action in main`);
+        const actions = collection.page
+          .links(collection.page.elements.find((one) => one.tag === "main"))
+          .filter((anchor) => spokenText(anchor) === index.add);
+        assert.equal(actions.length, 1, `${index.path} offers exactly one ${index.add} action`);
         assert.ok(!/<script/i.test(reply.body), "the page carries no client script");
         const followed = await send(app.origin, { path: index.href });
         assert.equal(followed.status, 200, `${index.href} serves the chooser`);
@@ -519,7 +525,7 @@ describe("workspace lists: the acceptance read", () => {
       assert.deepEqual(collection.ids, ["task-2", "task-1"], "Acme's task precedes Zed's");
       const client = collection.columns[4];
       assert.equal(client.label, "Client");
-      assert.equal(client.href, "?sort=client", "the Client header links the sort the page is using");
+      assert.equal(client.href, "/tasks?sort=client", "the Client header links the absolute sort the page is using");
       assert.equal(client.sort, "ascending", "the Client header is the effective, ascending one");
       assert.deepEqual(collection.columns.map((column) => column.sort || "-"),
         ["-", "-", "-", "-", "ascending"], "no other header claims the sort");
@@ -530,10 +536,15 @@ describe("workspace lists: the acceptance read", () => {
       // table, and the rows sit in the one named, keyboard-focusable region.
       const main = mainOf(reply.body);
       assert.deepEqual(headingsOf(reply.body), ["Tasks"], "one page heading");
-      const intro = /<div class="collection-intro">([\s\S]*?)<div class="collection-table">/.exec(main);
-      assert.ok(intro !== null, "the heading and its action open the collection");
-      assert.match(intro[1], /<h1>Tasks<\/h1>/);
-      assert.match(intro[1], /<a href="\/new\/task" class="action-primary primary-add ui-link"/);
+      // The heading, its counted summary and the one Add task action are above
+      // the table, and the same action is the toolbar's own; the table comes
+      // after them in the document.
+      const tableAt = main.indexOf('data-panel="task-list"');
+      const headingAt = main.indexOf("<h1>Tasks</h1>");
+      const addAt = main.indexOf('<a href="/new/task"');
+      assert.ok(headingAt >= 0 && addAt >= 0 && headingAt < addAt && addAt < tableAt,
+        "the heading and its Add action both open the collection above the table");
+      assert.match(main, /<a href="\/new\/task" class="action-primary primary-add ui-link"/);
       assert.equal(main.match(/role="region"/g)?.length, 1, "one named region");
       assert.match(main, /<div[^>]*class="table-scroll"[^>]*role="region"[^>]*aria-label="Tasks"[^>]*tabindex="0"/,
         "the region is named and keyboard-focusable");
@@ -638,8 +649,9 @@ describe("workspace lists: ids and free text", () => {
       assert.equal(hrefs[0], `/${one.family}/${encodeURIComponent(one.id)}`, "each raw id is one encoded segment");
       assert.ok(!hrefs[0].includes("<") && !hrefs[0].includes('"'), "the encoded segment carries no raw markup");
       // Only the renderer's own elements appear: nothing stored became a tag.
+      const allowed = "main|a|span|time|div|table|thead|tbody|tr|th|td|h1|p|svg|path|g|rect|circle|fieldset|legend|label|input|section|header|style|nav|ul|li|h2|h3|img|summary|details|select|option|button|form|em|b|i|dl|dt|dd";
       assert.ok(
-        !/<(?!\/?(?:main|a|span|time|div|table|thead|tbody|tr|th|td|h1|p|svg|path)\b)[^>]*>/.test(main),
+        !new RegExp(`<(?!\\/?(?:${allowed})\\b)[^>]*>`).test(main),
         "stored text never becomes an element",
       );
       assert.ok(!/<[^>]*\son\w+=/.test(main), "stored text never becomes an event-handler attribute");
@@ -702,8 +714,8 @@ describe("workspace lists: ordering and headers", () => {
 
       const titleHref = readCollection(bare.body, "tasks").columns[0].href;
       assert.equal(readCollection(bare.body, "tasks").columns[0].label, "Title");
-      assert.equal(titleHref, "?sort=title", "the Title header links its sort");
-      const byTitle = await send(app.origin, { path: `/tasks${titleHref}` });
+      assert.equal(titleHref, "/tasks?sort=title", "the Title header links its absolute sort");
+      const byTitle = await send(app.origin, { path: titleHref });
       assert.deepEqual(readCollection(byTitle.body, "tasks").rows.map((row) => row.title),
         ["Alpha", "Beta"], "Title orders Alpha then Beta");
       assert.deepEqual(sorts(byTitle.body, "tasks"), ["ascending", "-", "-", "-", "-"],
@@ -712,8 +724,8 @@ describe("workspace lists: ordering and headers", () => {
       const clientColumn = readCollection(bare.body, "tasks").columns[4];
       assert.equal(clientColumn.label, "Client");
       const clientHref = clientColumn.href;
-      assert.equal(clientHref, "?sort=client", "the Client header links its sort");
-      const byClient = await send(app.origin, { path: `/tasks${clientHref}` });
+      assert.equal(clientHref, "/tasks?sort=client", "the Client header links its absolute sort");
+      const byClient = await send(app.origin, { path: clientHref });
       assert.deepEqual(readCollection(byClient.body, "tasks").rows.map((row) => row.title),
         ["Beta", "Alpha"], "Client orders Beta's client first");
       assert.deepEqual(sorts(byClient.body, "tasks"), ["-", "-", "-", "-", "ascending"]);
@@ -1109,6 +1121,152 @@ describe("workspace lists: the phone reflow hooks", () => {
       }
     } finally {
       await app.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The composed Tasks document: two views at both entry URLs
+// ---------------------------------------------------------------------------
+
+describe("workspace lists: the composed Tasks document", () => {
+  it("serves one Tasks document at both entry URLs with the entry's own initial choice", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      const a = await seedClient(app.store, "Northwind Advisory");
+      const task = await app.store.createTask({
+        clientId: a.clientId,
+        engagementId: a.engagementId,
+        title: "Draft the quarterly plan",
+        owner: "Sam Rivera",
+        dueDate: "2028-02-29",
+      });
+      for (const [path, choice] of [["/tasks", "list"], ["/kanban", "board"]] as const) {
+        const reply = await send(app.origin, { path });
+        assert.equal(reply.status, 200, `${path}: ${reply.body}`);
+        assert.deepEqual(headingsOf(reply.body), ["Tasks"], `${path} has the one Tasks heading`);
+        const page = new Page(reply.body);
+        const group = readRadioGroup(page, "Task view");
+        assert.ok(group !== undefined, `${path} offers the named Task view switch`);
+        assert.equal(group!.name, "task-view", `${path} names one radio group`);
+        assert.deepEqual(group!.choices.map((one) => one.label), ["List", "Board"],
+          `${path} labels both choices visibly`);
+        assert.equal(group!.selected, choice, `${path} selects ${choice} on arrival`);
+        // Each choice controls its own labelled panel, and both panels are drawn
+        // in the same document so switching never changes the address.
+        const panels = controlledPanels(page, group!);
+        assert.deepEqual(panels.map((one) => one.id), ["task-list", "task-board"],
+          `${path} associates each choice with its own panel`);
+        const list = readCollection(reply.body, "tasks");
+        assert.deepEqual(list.ids, [task.id], `${path} draws the task in the list panel`);
+        const board = readKanban(reply.body);
+        assert.deepEqual(board.lanes.map((lane) => lane.count), [1, 0, 0, 0],
+          `${path} draws the same task in the board panel`);
+        assert.equal(board.picker, "Scope: All work", `${path} keeps the closed scope picker`);
+        assert.equal(board.addTask, "/new/task", `${path} keeps one Add task beside the switch`);
+        // One heading, one summary, one Add task and one switch: the same
+        // document at both URLs, differing only in the checked choice.
+        const main = mainOf(reply.body);
+        assert.equal(main.match(/<h1>/g)?.length, 1, `${path} has one page heading`);
+        assert.equal(main.match(/class="action-primary primary-add ui-link"/g)?.length, 1,
+          `${path} has one Add task action`);
+        assert.match(main, /<p class="count" data-field="summary">1 task across 1 client<\/p>/,
+          `${path} counts one task across one client`);
+        assert.match(main, /class="view-art"/, `${path} carries the paired illustration`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps the switch, heading, summary and Add task in an empty workspace", async () => {
+    const app = await running(undefined, {});
+    try {
+      for (const path of ["/tasks", "/kanban"]) {
+        const reply = await send(app.origin, { path });
+        assert.equal(reply.status, 200, path);
+        const page = new Page(reply.body);
+        const group = readRadioGroup(page, "Task view");
+        assert.ok(group !== undefined, `${path} offers the switch with nothing to show`);
+        const list = readCollection(reply.body, "tasks");
+        assert.equal(list.guidance, "No tasks in this workspace yet.", `${path} keeps the empty sentence`);
+        const board = readKanban(reply.body);
+        assert.deepEqual(board.lanes.map((lane) => lane.count), [0, 0, 0, 0],
+          `${path} still counts four empty lanes`);
+        assert.match(mainOf(reply.body), /<p class="count" data-field="summary">0 tasks across 0 clients<\/p>/,
+          `${path} counts nothing across no client`);
+        assert.match(mainOf(reply.body), /<a href="\/new\/task"/, `${path} still offers Add task`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("opens sorted List from the board entry's own sort links", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      const a = await seedClient(app.store, "Alpha client");
+      const b = await seedClient(app.store, "Beta client");
+      await app.store.createTask({ clientId: b.clientId, engagementId: b.engagementId, title: "Alpha", dueDate: "2028-03-10" });
+      await app.store.createTask({ clientId: a.clientId, engagementId: a.engagementId, title: "Beta", dueDate: "2028-02-20" });
+      const reply = await send(app.origin, { path: "/kanban" });
+      const page = new Page(reply.body);
+      const group = readRadioGroup(page, "Task view")!;
+      assert.equal(group.selected, "board", "the board entry arrives on Board");
+      const list = readCollection(reply.body, "tasks");
+      assert.deepEqual(list.columns.map((column) => column.href),
+        ["/tasks?sort=title", "", "", "/tasks?sort=date", "/tasks?sort=client"],
+        "the list panel's sorts are absolute /tasks destinations");
+      for (const [sort, order, marked] of [
+        ["title", ["Alpha", "Beta"], 0],
+        ["date", ["Beta", "Alpha"], 3],
+        ["client", ["Beta", "Alpha"], 4],
+      ] as const) {
+        const sorted = await send(app.origin, { path: `/tasks?sort=${sort}` });
+        assert.equal(sorted.status, 200, `/tasks?sort=${sort}`);
+        const sortedGroup = readRadioGroup(new Page(sorted.body), "Task view")!;
+        assert.equal(sortedGroup.selected, "list", `/tasks?sort=${sort} opens List`);
+        const collection = readCollection(sorted.body, "tasks");
+        assert.deepEqual(collection.rows.map((row) => row.title), [...order], `/tasks?sort=${sort} orders its rows`);
+        assert.deepEqual(collection.columns.map((column) => column.sort || "-"),
+          collection.columns.map((_, index) => (index === marked ? "ascending" : "-")),
+          `/tasks?sort=${sort} marks only its own header`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("escapes stored text and ids in both panels and never renders a stored element", async () => {
+    const snapshot = {
+      clients: [{ id: "client/a&b", name: "Client \"A\" <b> & Co", status: "active" as const }],
+      engagements: [],
+      projects: [],
+      tasks: [
+        {
+          id: "task/<x>",
+          title: '<script>alert("q")</script> & more',
+          status: "open" as const,
+          priority: "low" as const,
+          owner: "<i>Sam</i>",
+          clientId: "client/a&b",
+          engagementId: "eng/1",
+          createdAt: "2028-01-01T00:00:00.000Z",
+          updatedAt: "2028-01-01T00:00:00.000Z",
+        },
+      ],
+      items: [],
+      meetings: [],
+    } satisfies Snapshot;
+    for (const initial of ["list", "board"] as const) {
+      const page = renderWorkspaceListPage("tasks", snapshot, NOW);
+      const main = mainOf(page.html);
+      assert.ok(!main.includes('<script>alert'), `${initial}: the title never becomes a script`);
+      assert.ok(main.includes("&lt;script&gt;alert(&quot;q&quot;)&lt;/script&gt; &amp; more"),
+        `${initial}: the title is escaped in the document`);
+      assert.ok(!main.includes('id="task/<x>"'), `${initial}: a stored id never reaches an attribute raw`);
+      assert.ok(main.includes("/tasks/task%2F%3Cx%3E"), `${initial}: each raw id is one encoded segment`);
+      assert.ok(!/<[^>]*\son\w+=/.test(main), `${initial}: stored text never becomes an event handler`);
     }
   });
 });
