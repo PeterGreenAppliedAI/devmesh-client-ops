@@ -102,7 +102,7 @@ function toolbar(initial: TaskView): string {
     `<div class="toolbar" data-tasks-toolbar>`,
     `<fieldset class="views" data-view-switch>`,
     `<legend class="visually-hidden">Task view</legend>`,
-    choice("list", "List", icon("grid"), TASK_LIST_ID, listChecked),
+    choice("list", "List", icon("list"), TASK_LIST_ID, listChecked),
     choice("board", "Board", icon("board"), TASK_BOARD_ID, !listChecked),
     `</fieldset>`,
     `<div class="toolbar-action" data-collection-action="tasks">${primaryAddLink(createStartHref("task"), "Add task", "add-task")}</div>`,
@@ -172,13 +172,22 @@ export const TASK_STYLE = [
   ".view-choice input:checked+span{background:var(--surface);color:var(--accent);box-shadow:none}",
   ".toolbar-action{min-width:0;max-width:100%}",
   // The inactive panel is removed from sight, from assistive technology and
-  // from sequential focus; the checked radio chooses the visible one.
-  ".panels{min-width:0}",
+  // from sequential focus; the checked radio chooses the visible one.  ".panels{min-width:0}",
   "[data-panel]{min-width:0}",
+  // The workspace Board panel's lane head: each lane's count is pushed to the
+  // trailing edge, so the four tallies line up across its columns. The rule
+  // names the composed document's board panel, so a client, engagement or
+  // project board keeps its own lane headers exactly as before.
+  "[data-panel=task-board] .lane-count{margin-left:auto}",
   "main:has(#view-list:checked) [data-panel=task-board],main:has(#view-board:checked) [data-panel=task-list]{display:none}",
   // The list panel's own surface, table and phone grouping.
   ".collection-table{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);overflow:hidden}",
   ".table-scroll{overflow-x:auto}",
+  // The Tasks table reuses the shared responsive Tasks table rules in
+  // `UI_STYLE`: only the document-local spacing and surface are added here, so
+  // the sheet's own desktop headings and its 560 px query — which shows the
+  // three phone sort links in a wrapping strip and hides the Status and Owner
+  // headings — stay authoritative at both widths.
   ".tasks-table{width:100%;border-spacing:0;text-align:left;font-size:var(--size-sm)}",
   ".tasks-table th{padding:var(--space-3);background:var(--surface-muted);color:var(--muted);font-size:var(--size-xs);font-weight:var(--weight-semibold);border-bottom:1px solid var(--divider);overflow-wrap:anywhere}",
   ".tasks-table th a{display:inline-flex;align-items:center;gap:var(--space-1);text-decoration:none;color:var(--muted)}",
@@ -188,12 +197,12 @@ export const TASK_STYLE = [
   ".task-glyph{display:inline-flex;align-items:center;justify-content:center;color:var(--info-text);background:var(--info-bg);border-radius:var(--radius-control);width:var(--space-6);height:var(--space-6);vertical-align:middle;margin-right:var(--space-2)}",
   ".task-glyph .ico{width:17px;height:17px}",
   ".tasks-table .person{display:inline-flex;align-items:center;gap:var(--space-2)}",
-  ".avatar{display:inline-grid;place-items:center;border-radius:var(--radius-pill);width:var(--space-6);height:var(--space-6);background:var(--info-bg);color:var(--info-text);font-size:var(--size-xs);flex:none;letter-spacing:.02em;font-weight:var(--weight-bold)}",
+  ".avatar{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;border-radius:var(--radius-pill);width:var(--space-6);height:var(--space-6);background:var(--info-bg);color:var(--info-text);font-size:var(--size-xs);flex:none;letter-spacing:.02em;font-weight:var(--weight-bold)}",
   ".tasks-table time,.board-column time{font-variant-numeric:tabular-nums}",
   ".phone-label{display:none}",
   // Phone width: the switch stays reachable, the fields group beneath the
   // title, and long stored names wrap instead of clipping.
   "@media (max-width:780px){.hero{min-height:128px;padding:var(--space-4)}.hero h1{font-size:39px}.view-art{width:9.6875rem;max-width:40%}}",
   "@media (max-width:780px){.toolbar{margin:var(--space-3) var(--space-0) var(--space-3)}.view-choice span{padding:var(--space-2) var(--space-3)}}",
-  "@media (max-width:780px){.tasks-table,.tasks-table tbody{display:block}.tasks-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.tasks-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:var(--space-3);gap:var(--space-1);border-bottom:1px solid var(--divider)}.tasks-table td,.tasks-table td:first-child{display:block;padding:var(--space-0);min-width:0;overflow-wrap:anywhere}.tasks-table .cell-title{align-self:center}.tasks-table .cell-status{align-self:center}.tasks-table td.cell-owner,.tasks-table td.cell-due,.tasks-table td.cell-client{display:flex;flex-wrap:wrap;grid-column:1/-1;justify-content:space-between;align-items:baseline;gap:var(--space-1) var(--space-2);min-width:0}.phone-label{display:inline;color:var(--muted);font-size:var(--size-xs);flex:0 0 auto}.avatar{width:var(--space-4);height:var(--space-4)}.task-glyph{display:none}}",
+  "@media (max-width:560px){.tasks-table,.tasks-table tbody{display:block}.tasks-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:var(--space-3);gap:var(--space-1);border-bottom:1px solid var(--divider)}.tasks-table td,.tasks-table td:first-child{display:block;padding:var(--space-0);min-width:0;overflow-wrap:anywhere}.tasks-table .cell-title{align-self:center}.tasks-table .cell-status{align-self:center}.tasks-table td.cell-owner,.tasks-table td.cell-due,.tasks-table td.cell-client{display:flex;flex-wrap:wrap;grid-column:1/-1;justify-content:space-between;align-items:baseline;gap:var(--space-1) var(--space-2);min-width:0}.phone-label{display:inline;color:var(--muted);font-size:var(--size-xs);flex:0 0 auto}.task-glyph{display:none}}",
 ].join("");

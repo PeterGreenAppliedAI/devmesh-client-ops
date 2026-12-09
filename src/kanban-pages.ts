@@ -637,7 +637,10 @@ export const BOARD_STYLE = [
   ".board-scope>summary .ico,.board-card .card-options>summary .ico{width:16px;height:16px;color:var(--muted);flex:0 0 auto}",
   ".board-scope>summary>span{min-width:0;overflow-wrap:anywhere}",
   ".board-scope[open]>summary{margin-bottom:var(--space-2)}",
-  ".board-card .card-options>summary{background:var(--surface-muted);padding:var(--space-1) var(--space-2);border-color:var(--divider)}",
+  // The options button is an outlined control like every other in the app, so
+  // its border carries the control-border token and reads at 3:1 or better in
+  // both themes; only its fill stays the card's inset surface.
+  ".board-card .card-options>summary{background:var(--surface-muted);padding:var(--space-1) var(--space-2);border-color:var(--control-border)}",
   ".scope-nav{min-width:0;overflow-wrap:anywhere}",
   ".scope-nav h3{font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted);margin:var(--space-2) var(--space-0) var(--space-1)}",
   ".scope-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-2);padding:var(--space-0)}",

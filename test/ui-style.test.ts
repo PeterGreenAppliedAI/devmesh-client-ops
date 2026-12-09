@@ -1892,8 +1892,62 @@ describe("ui-style: the Tasks phone row reflow", () => {
       assert.ok(!/class="[^"]*visually-hidden/.test(listPanel), "no header or cell is hidden at desktop width");
       // The Tasks document's own addition hides the inactive panel and nothing
       // else at desktop width: its one clipping rule is the switch's radio.
-      assert.ok(!/th\.col-(?:status|owner)/.test(own), "the document addition hides no column heading");
+      // The document's own additions hide the inactive panel and nothing else
+      // at desktop width, and they never hide the phone sort strip's headings:
+      // the only header-hiding rule is the shared sheet's phone query.
+      assert.ok(!/th\.col-(?:status|owner)|th\.col-/.test(own), "the document addition hides no column heading");
+      assert.ok(!/\.tasks-table thead/.test(own), "the document addition does not clip the header row");
+      // The shared sheet's phone query is the one the Tasks document relies on:
+      // it emits no header-hiding rule of its own, and the table's own phone
+      // grouping rule is scoped and never clips a sort link.
       assert.equal(main.match(/href="\/tasks\?sort=/g)?.length, 3, "the list panel keeps exactly three absolute sort links");
+      const sortHrefs = [...main.matchAll(/href="(\/tasks\?sort=[a-z]+)"/g)].map((m) => m[1]);
+      assert.deepEqual(sortHrefs, ["/tasks?sort=title", "/tasks?sort=date", "/tasks?sort=client"], "the three sort links keep their destinations and order");
+      // Every emitted stylesheet is read together, as the browser applies them:
+      // the three phone sort links must paint at both widths in both themes, and
+      // every ancestor of each must be free of the visually-hidden clip, so a
+      // person on a phone can reach Title, Due date and Client sorting.
+      const allRules = cssRules(blocks.join("\n"));
+      const sortAnchors = documentElements(reply.body).filter(
+        (element) => element.tag === "a" && /^\/tasks\?sort=/.test(element.href ?? ""),
+      );
+      assert.deepEqual(
+        sortAnchors.map((element) => element.href),
+        ["/tasks?sort=title", "/tasks?sort=date", "/tasks?sort=client"],
+        "the document emits the three sort links once each, in column order",
+      );
+      // The only rule that hides an ancestor of a sort link is the switch's own
+      // panel rule, and it hides exactly one panel per checked radio, so the
+      // list panel's chain is visible whenever List is the checked choice.
+      const panelHides = allRules.filter(
+        (one) =>
+          one.declarations.get("display") === "none" &&
+          one.selectors.every((sel) => sel.includes("[data-panel") && sel.includes(":has(")),
+      );
+      assert.equal(panelHides.length, 1, "one mutually exclusive rule hides the inactive panel");
+      assert.deepEqual(
+        panelHides[0]?.selectors,
+        ["main:has(#view-list:checked) [data-panel=task-board]", "main:has(#view-board:checked) [data-panel=task-list]"],
+        "the panel rule is keyed to the two checked radios and targets one panel each",
+      );
+      // The display pass ignores those radio-conditional alternatives, because
+      // which panel shows depends on a control the static read cannot click;
+      // the clip pass below is what proves the chain is not clipped away.
+      const unconditional = allRules.filter((one) => !one.selectors.every((sel) => sel.includes(":has(")));
+      for (const width of [390, 1366]) {
+        for (const theme of THEMES) {
+          const frame = { width, theme } as const;
+          for (const anchor of sortAnchors) {
+            assert.ok(shown(unconditional, anchor, frame), `${anchor.href} paints at ${width} px (${theme})`);
+            for (const node of [anchor, ...anchor.ancestors]) {
+              assert.ok(
+                computed(allRules, node, "clip-path", frame) !== "inset(50%)",
+                `${anchor.href} has an unclipped ancestor at ${width} px (${theme})`,
+              );
+            }
+          }
+        }
+      }
       // The shared table minimum stands at desktop, and the phone query zeroes
       // it for the Tasks table alone.
       assert.equal(declaration(rule(style, "table"), "min-width"), "32rem");
@@ -1933,13 +1987,7 @@ describe("ui-style: the Tasks phone row reflow", () => {
       // one intended clip the Tasks document carries; the table itself clips
       // nothing beyond the phone query.
       for (const one of tasksRules) {
-        if (one.includes("clip-path:inset(50%)")) {
-          // Two intended clips only: the phone query's hidden header row, whose
-          // headings stay in the accessibility tree, and the visually hidden
-          // switch radios, which stay keyboard focusable.
-          assert.match(one, /th\.col-(?:status|owner)|\.tasks-table thead\{/, "only the hidden headings are clipped");
-          continue;
-        }
+        assert.ok(!one.includes("clip-path:inset(50%)"), `no Tasks table rule clips anything: ${one}`);
         assert.ok(!/width:\d+px|text-overflow|white-space:nowrap|overflow:hidden/.test(one), `no fixed or clipped rule: ${one}`);
       }
       for (const theme of THEMES) {
