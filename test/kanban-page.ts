@@ -91,6 +91,22 @@ export interface BoardCard {
   };
   /** True when the priority and options row is read before the face it opens onto. */
   readonly toolsBeforeFace: boolean;
+  /**
+   * The card's own list-item semantics, read from the elements around it rather
+   * than from its markup: a card is a list item inside a list inside its lane,
+   * so a card drawn outside a list, or one whose lane grouping is lost, fails
+   * the assertion that names it.
+   */
+  readonly listItem: {
+    /** The card's own tag, such as `li`. */
+    readonly tag: string;
+    /** True when the card sits directly inside a list element. */
+    readonly insideList: boolean;
+    /** The tag of the list holding the card, such as `ul`, or "" when none holds it. */
+    readonly listTag: string;
+    /** The status kind of the lane the card is grouped in, or "" when no lane groups it. */
+    readonly lane: string;
+  };
   /** The card's own raw markup, for the escaping checks that read the bytes emitted. */
   readonly outer: string;
   /** The face's own raw markup, so a test can check what the closed face carries. */
@@ -260,6 +276,7 @@ function cardOf(page: Page, element: PageElement): BoardCard {
       options !== undefined &&
       face !== undefined &&
       page.elements.indexOf(options) < page.elements.indexOf(face),
+    listItem: listItemOf(element),
     oneFaceAndOneDisclosure:
       faces.length === 1 &&
       page
@@ -267,6 +284,18 @@ function cardOf(page: Page, element: PageElement): BoardCard {
         .filter((one) => attrOf(one, "data-disclosure") === "options").length === 1,
     outer: element.outer,
     faceOuter: face?.outer ?? "",
+  };
+}
+
+/** One card's identity, grouping and list-item semantics, as a browser nests it. */
+function listItemOf(element: PageElement): BoardCard["listItem"] {
+  const parent = element.ancestors[element.ancestors.length - 1];
+  const lane = element.ancestors.find((one) => attrOf(one, "data-lane") !== "");
+  return {
+    tag: element.tag,
+    insideList: parent !== undefined && (parent.tag === "ul" || parent.tag === "ol"),
+    listTag: parent !== undefined && (parent.tag === "ul" || parent.tag === "ol") ? parent.tag : "",
+    lane: attrOf(lane, "data-lane"),
   };
 }
 

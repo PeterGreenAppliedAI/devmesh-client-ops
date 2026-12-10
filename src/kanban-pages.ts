@@ -357,7 +357,7 @@ function card(
     priority,
     `<details class="card-options" data-disclosure="options"><summary aria-label="Task options for ${escapeHtml(task.title)}">${icon("more")}<span class="visually-hidden">${TASK_OPTIONS}</span><span class="close-position" aria-hidden="true"><span class="close-hit" data-close>${icon("close")}</span></span></summary>`,
     `<div class="opt-panel card-options-body" data-options-panel="options">`,
-    `<header class="panel-heading"><span class="heading-icon">${icon("file")}</span><h4>${TASK_OPTIONS}</h4></header>`,
+    `<header class="panel-heading"><span class="heading-icon">${icon("file")}</span><span class="panel-title" role="heading" aria-level="4">${TASK_OPTIONS}</span></header>`,
     `<dl class="card-options-fields">`,
     `<div class="fact"><dt>Client</dt><dd data-field="client">${clientLink}</dd></div>`,
     `<div class="fact"><dt>Engagement</dt><dd data-field="engagement">${engagementLink}</dd></div>`,
@@ -720,7 +720,7 @@ export const BOARD_STYLE = [
   ".board-card .card-options-body::before{content:\"\";position:absolute;z-index:0;top:var(--space-4);left:calc(var(--space-1) * -1.5);width:var(--space-2);height:var(--space-2);transform:rotate(45deg);background:var(--surface);border-left:1px solid var(--divider);border-bottom:1px solid var(--divider)}",
   ".column-waiting .card-options-body::before,.column-done .card-options-body::before{right:calc(var(--space-1) * -1.5);left:auto;transform:rotate(225deg)}",
   ".board-card .panel-heading{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-3) var(--space-12) var(--space-3) var(--space-4);border-bottom:1px solid var(--divider)}",
-  ".board-card .panel-heading h4{margin:var(--space-0);font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading)}",
+  ".board-card .panel-heading [role=heading]{margin:var(--space-0);font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading)}",
   ".board-card .heading-icon{display:grid;flex:0 0 auto;place-items:center;width:var(--space-8);height:var(--space-8);border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text)}",
   ".board-card .heading-icon .ico{width:16px;height:16px}",
   // The aligned fact rows share one label column, so every value starts on the

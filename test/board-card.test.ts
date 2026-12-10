@@ -186,6 +186,14 @@ describe("a board card shows its decisions and discloses the rest", () => {
             assert.ok(card.toolsBeforeFace, `${at}: the options row reads before the face`);
             assert.ok(card.id !== "", `${at}: the card names its stored id`);
             assert.equal(cardOfId(board, card.id), card, `${at}: the card is found once on the board`);
+            // The card reads as one list item of its own lane's list: its
+            // identity, its grouping and its list-item semantics together, so a
+            // card drawn outside a list or grouped in the wrong lane fails here.
+            assert.deepEqual(
+              { id: card.id, lane: card.listItem.lane, tag: card.listItem.tag, insideList: card.listItem.insideList, listTag: card.listItem.listTag },
+              { id: card.id, lane: lane.kind, tag: "li", insideList: true, listTag: "ul" },
+              `${at}: the card is one list item in the ${lane.name} lane's list`,
+            );
           }
         }
       }
