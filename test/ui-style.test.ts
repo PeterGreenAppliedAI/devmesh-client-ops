@@ -2302,6 +2302,27 @@ describe("ui-style: the approved mockup's palette and typography", () => {
       assert.match(rule(style, "th,td"), /overflow-wrap:anywhere/, "a cell's text wraps anywhere");
       assert.match(rule(style, "main"), /overflow-wrap:anywhere/);
       assert.ok(!/body\{[^}]*overflow-x/.test(style), "the document never scrolls sideways");
+      // The page's own stylesheet is served after the shared one, and it is what
+      // makes this collection fit a phone: at 390 px the whole record, its pairs
+      // and its kind block fit the card without leaving the initial position.
+      assert.equal(styleBlocks(reply.body).length, 2, "the page adds exactly one local stylesheet");
+      const row = meetings.rows[0]!;
+      for (const theme of ["light", "dark"] as const) {
+        const phone = meetings.observe(row, { width: 390, theme });
+        assert.equal(phone.tableMinWidth, 0, `${theme}: the 390 px rule overrides the 32rem table minimum`);
+        assert.ok(phone.horizontalFit, `${theme}: the narrow card holds the whole table`);
+        assert.equal(phone.sortLabel?.visible, true, `${theme}: the sort group is named Sort by on a phone`);
+        assert.deepEqual(phone.pairs.map((one) => one.label),
+          ["Title", "Status", "Owner", "Meeting date", "Client"], `${theme}: each field is read under its own label`);
+        assert.deepEqual(phone.pairs[0].value, longTitle, `${theme}: the full unbroken title is the title pair`);
+        assert.deepEqual(phone.pairs[3].label, "Meeting date", `${theme}: the date is labelled Meeting date`);
+        assert.ok(phone.pairs.every((one) => one.fits), `${theme}: every pair wraps inside the card`);
+        const wide = meetings.observe(row, { width: 1366, theme });
+        assert.equal(wide.tableMinWidth, 512, `${theme}: a desktop keeps the shared 32rem minimum`);
+        assert.ok(wide.horizontalFit, `${theme}: a desktop card holds the table`);
+        assert.ok(wide.pairs.every((one) => !one.labelShown), `${theme}: the phone labels are hidden on a desktop`);
+        assert.equal(wide.sortLabel?.visible, false, `${theme}: the phone sort label is hidden on a desktop`);
+      }
       // Both destinations in the served document are reachable: the title link
       // and the collection's own Add meeting action.
       assert.match(meetings.rows[0].href, /^\/meetings\/meeting-\d+$/, "the row links its own meeting");
