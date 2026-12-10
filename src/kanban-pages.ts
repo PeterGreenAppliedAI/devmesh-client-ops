@@ -344,18 +344,26 @@ function card(
   // regions, and every board that renders a card renders them here. The closed
   // face carries the decisions and the client, while the ancestry, the missing
   // facts and the native move form wait inside the one options disclosure.
+  //
+  // The disclosure takes the panel out of the card's flow instead of growing
+  // it: the panel is positioned against the card and the lane keeps the height
+  // its ordinary contents need in every state. The panel carries its own header,
+  // its own × hit area and a footer holding the move form, and the × is the one
+  // pointer-only control, layered over the panel header rather than over the
+  // ancestry links or the form.
   return [
     `<li class="row board-card" data-row data-record-id="${escapeHtml(task.id)}">`,
     `<div class="card-tools">`,
     priority,
-    `<details class="card-options" data-disclosure="options"><summary aria-label="Task options for ${escapeHtml(task.title)}">${icon("more")}<span class="visually-hidden">${TASK_OPTIONS}</span></summary>`,
-    `<div class="opt-panel card-options-body">`,
+    `<details class="card-options" data-disclosure="options"><summary aria-label="Task options for ${escapeHtml(task.title)}">${icon("more")}<span class="visually-hidden">${TASK_OPTIONS}</span><span class="close-position" aria-hidden="true"><span class="close-hit" data-close>${icon("close")}</span></span></summary>`,
+    `<div class="opt-panel card-options-body" data-options-panel="options">`,
+    `<header class="panel-heading"><span class="heading-icon">${icon("file")}</span><span class="panel-title" role="heading" aria-level="4">${TASK_OPTIONS}</span></header>`,
     `<dl class="card-options-fields">`,
-    `<dt>Client</dt><dd data-field="client">${clientLink}</dd>`,
-    `<dt>Engagement</dt><dd data-field="engagement">${engagementLink}</dd>`,
-    `<dt>Project</dt><dd data-field="project">${projectLink}</dd>`,
-    `<dt>Owner</dt><dd data-field="owner">${fieldValue(task.owner)}</dd>`,
-    `<dt>Due date</dt><dd data-field="due-date">${taskDate(task, today)}</dd>`,
+    `<div class="fact"><dt>Client</dt><dd data-field="client">${clientLink}</dd></div>`,
+    `<div class="fact"><dt>Engagement</dt><dd data-field="engagement">${engagementLink}</dd></div>`,
+    `<div class="fact"><dt>Project</dt><dd data-field="project">${projectLink}</dd></div>`,
+    `<div class="fact"><dt>Owner</dt><dd data-field="owner">${fieldValue(task.owner)}</dd></div>`,
+    `<div class="fact"><dt>Due date</dt><dd data-field="due-date">${taskDate(task, today)}</dd></div>`,
     `</dl>`,
     move,
     `</div>`,
@@ -420,7 +428,7 @@ function moveForm(
     hidden("clientId", task.clientId) +
     hidden("engagementId", task.engagementId) +
     hidden("projectId", task.projectId ?? "")
-  }<label for="${id}">Move to</label><select id="${id}" name="status">${options}</select><button type="submit">Move</button></form>`;
+  }<label for="${id}">Move to</label><div class="select-row"><select id="${id}" name="status">${options}</select><button type="submit">Move${icon("arrow")}</button></div></form>`;
 }
 
 /** The sentence an archived scope's board shows instead of an Add link. */
@@ -669,7 +677,7 @@ export const BOARD_STYLE = [
   ".board-card{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;margin:var(--space-0) var(--space-0) var(--space-3);padding:var(--space-3);border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--surface);overflow-wrap:anywhere;position:relative}",
   ".board-card p,.board-card dd,.board-card dt{max-width:none}",
   ".board-card .card-tools{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);min-width:0;position:relative}",
-  ".board-card .priority{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--size-xs);font-weight:var(--weight-semibold);background:var(--surface-muted);color:var(--text);border-radius:var(--radius-badge);padding:var(--space-1) var(--space-2);min-width:0;overflow-wrap:anywhere}",
+  ".board-card .priority{display:inline-flex;align-items:center;gap:var(--space-1);flex:0 0 auto;white-space:nowrap;font-size:var(--size-xs);font-weight:var(--weight-semibold);background:var(--surface-muted);color:var(--text);border-radius:var(--radius-badge);padding:var(--space-1) var(--space-2);min-width:0}",
   ".board-card .priority .ico{width:14px;height:14px;color:currentColor}",
   ".board-card .priority.high{color:var(--danger-text);background:var(--danger-bg)}",
   ".board-card .card-face{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;overflow-wrap:anywhere}",
@@ -685,17 +693,50 @@ export const BOARD_STYLE = [
   ".board-card .card-bottom{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);padding-top:var(--space-2);border-top:1px solid var(--divider);font-size:var(--size-xs);color:var(--muted);margin:var(--space-0)}",
   ".board-card .card-bottom .ico{width:14px;height:14px}",
   ".board-card .card-bottom .badge{margin-left:auto}",
-  // The options panel sits inside the card and fits its own container: it is
-  // never wider than the card, and every ancestry name, label and control wraps.
-  ".board-card .card-options{min-width:0;max-width:100%;overflow-wrap:anywhere;position:relative}",
-  ".board-card .card-options-body{margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-3);border:1px solid var(--divider);border-radius:var(--radius-control);background:var(--surface-muted);min-width:0;max-width:100%;overflow-wrap:anywhere}",
-  ".board-card .card-options-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2);margin:var(--space-0)}",
-  ".board-card .card-options-fields dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted)}",
-  ".board-card .card-options-fields dd{margin:var(--space-0) var(--space-0) var(--space-1);min-width:0;overflow-wrap:anywhere}",
-  ".move-form{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin-top:var(--space-2);max-width:100%;min-width:0}",
-  ".move-form label{margin-top:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted)}",
-  ".move-form select{max-width:100%;min-width:0;flex:1 1 8rem}",
-  ".move-form button{margin-top:var(--space-0);width:100%;min-height:44px}",
+  // The options disclosure never joins the card's flow: it is a positioned
+  // anchor for the panel, sized to its own trigger, so the card and its lane
+  // keep the height their ordinary contents need whichever state it is in.
+  ".board-card .card-options{flex:0 0 auto;min-width:0;overflow-wrap:anywhere;position:relative}",
+  ".board-card:focus-within,.board-card:has(.card-options[open]){z-index:3}",
+  // The × rides inside the trigger's own summary, layered over the panel
+  // header only while the panel is open, and only its hit area takes a pointer,
+  // so the ancestry links and the form below are never intercepted.
+  ".card-options .close-position{display:none}",
+  ".card-options .close-hit{display:grid;place-items:center;width:var(--space-8);height:var(--space-8);border-radius:var(--radius-control);color:var(--muted);pointer-events:auto}",
+  ".close-hit .ico{width:16px;height:16px}",
+  ".card-options[open]>summary{color:var(--info-text);background:var(--info-bg);border-color:var(--info-line)}",
+  ".card-options[open]>summary .ico{color:inherit}",
+  // The open panel is absolutely positioned against the card and given its own
+  // width, so it floats over the neighbouring lane rather than widening the
+  // card: it opens to the right from Open and In progress, and to the left from
+  // Waiting and Done, pointing back at its trigger.
+  ".board-card .card-options-body{position:absolute;top:var(--space-0);left:calc(100% + var(--space-3));right:auto;z-index:1;width:19.25rem;max-width:none;margin:var(--space-0);padding:var(--space-0);border:1px solid var(--divider);border-radius:var(--radius-panel);background:var(--surface);color:var(--text);font-size:var(--size-sm);min-width:0;overflow-wrap:anywhere}",
+  ".column-waiting .card-options-body,.column-done .card-options-body{left:auto;right:calc(100% + var(--space-3))}",
+  ".card-options[open] .close-position{display:flex;justify-content:flex-end;position:absolute;top:var(--space-0);left:calc(100% + var(--space-3));right:auto;width:19.25rem;padding:var(--space-3);pointer-events:none;z-index:2}",
+  ".column-waiting .card-options[open] .close-position,.column-done .card-options[open] .close-position{left:auto;right:calc(100% + var(--space-3))}",
+  // The pointer that joins the panel to its trigger, drawn from the panel's own
+  // surface and divider, pointing left at an Open or In progress card and right
+  // at a Waiting or Done one.
+  ".board-card .card-options-body::before{content:\"\";position:absolute;z-index:0;top:var(--space-4);left:calc(var(--space-1) * -1.5);width:var(--space-2);height:var(--space-2);transform:rotate(45deg);background:var(--surface);border-left:1px solid var(--divider);border-bottom:1px solid var(--divider)}",
+  ".column-waiting .card-options-body::before,.column-done .card-options-body::before{right:calc(var(--space-1) * -1.5);left:auto;transform:rotate(225deg)}",
+  ".board-card .panel-heading{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-3) var(--space-12) var(--space-3) var(--space-4);border-bottom:1px solid var(--divider)}",
+  ".board-card .panel-heading [role=heading]{margin:var(--space-0);font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading)}",
+  ".board-card .heading-icon{display:grid;flex:0 0 auto;place-items:center;width:var(--space-8);height:var(--space-8);border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text)}",
+  ".board-card .heading-icon .ico{width:16px;height:16px}",
+  // The aligned fact rows share one label column, so every value starts on the
+  // same line; names wrap inside their own column instead of pushing it wide.
+  ".board-card .card-options-fields{margin:var(--space-0);padding:var(--space-3) var(--space-4)}",
+  ".board-card .fact{display:grid;grid-template-columns:5.25rem minmax(0,1fr);gap:var(--space-2);align-items:baseline;padding:var(--space-1) var(--space-0);min-width:0}",
+  ".board-card .card-options-fields dt{font-size:var(--size-xs);line-height:var(--line-height-badge);font-weight:var(--weight-semibold);color:var(--muted)}",
+  ".board-card .card-options-fields dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  // The form is the panel's own footer, divided from the facts and holding the
+  // label above one row of the native select and the one Move submit.
+  ".move-form{display:block;margin:var(--space-0);padding:var(--space-3) var(--space-4) var(--space-4);background:var(--surface-muted);border-top:1px solid var(--divider);border-radius:var(--space-0) var(--space-0) var(--radius-panel) var(--radius-panel);min-width:0;max-width:none}",
+  ".move-form label{display:block;margin:var(--space-0) var(--space-0) var(--space-2);font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted)}",
+  ".move-form .select-row{display:flex;gap:var(--space-2);align-items:stretch;min-width:0}",
+  ".move-form select{flex:1 1 auto;width:var(--space-0);min-width:0;max-width:none;min-height:var(--space-8);margin:var(--space-0)}",
+  ".move-form button{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);flex:0 0 auto;width:auto;margin:var(--space-0);min-height:var(--space-8);padding:var(--space-1) var(--space-3)}",
+  ".move-form button .ico{width:15px;height:15px}",
   ".column-open{border-top:var(--space-1) solid var(--info-line)}",
   ".column-in_progress{border-top:var(--space-1) solid var(--info-line)}",
   ".column-waiting{border-top:var(--space-1) solid var(--warning-line)}",
@@ -705,7 +746,11 @@ export const BOARD_STYLE = [
   ".column-done h2{color:var(--success-text)}",
   "@media (max-width:1000px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}}",
   "@media (max-width:560px){.board{grid-template-columns:minmax(0,1fr)}}",
-  "@media (max-width:560px){.boardbar{align-items:flex-start}.board-card .card-options-body{position:static}}",
+  // Below two columns the panel has no neighbouring lane to float over: it
+  // anchors under the ellipsis and is bounded to the card's own space, so both
+  // the status select and the Move submit stay on the screen.
+  "@media (max-width:1000px){.board-card .card-options-body{top:calc(100% + var(--space-2));left:auto;right:var(--space-0);width:min(19.25rem,calc((100vw - var(--space-12)) / 2))}.card-options[open] .close-position{top:calc(100% + var(--space-2));left:auto;right:var(--space-0);width:min(19.25rem,calc((100vw - var(--space-12)) / 2))}.column-waiting .card-options-body,.column-done .card-options-body{right:var(--space-0)}.column-waiting .card-options[open] .close-position,.column-done .card-options[open] .close-position{right:var(--space-0)}.card-options-body::before{display:none}}",
+  "@media (max-width:560px){.boardbar{align-items:flex-start}.board-card .card-options-body,.card-options[open] .close-position{width:min(19.25rem,calc(100vw - var(--space-12)))}.board-card .panel-heading{padding-right:var(--space-8)}}",
 ].join("");
 
 // ---------------------------------------------------------------------------

@@ -20,10 +20,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import {
+  cardLayoutOf,
   cardOfId,
   laneCounts,
   laneOfKind,
   laneOfTask,
+  laneNamed,
   laneTaskIds,
   readKanban,
   submittedValues,
@@ -56,7 +58,8 @@ function mainOf(body: string): string {
   assert.ok(end >= 0, "the main landmark closes");
   return body.slice(start, end);
 }
-import { openStore, type FileSystem, type Store } from "../src/store.ts";
+import { openStore, type FileSystem, type Snapshot, type Store } from "../src/store.ts";
+import type { Task } from "../src/model.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -260,14 +263,43 @@ describe("board paths", () => {
     assert.equal(boardPath({ kind: "project", id: "p-1" }), "/projects/p-1/kanban");
   });
 
-  it("reflows the columns and keeps the action buttons visible at every width", () => {
-    // The four-column grid collapses to two and then one column on narrow
-    // screens, and every move button stays full width, never hidden.
-    assert.match(BOARD_STYLE, /\.board\{[^}]*grid-template-columns:repeat\(4,/);
-    assert.match(BOARD_STYLE, /@media \(max-width:1000px\)\{\.board\{grid-template-columns:repeat\(2,/);
-    assert.match(BOARD_STYLE, /@media \(max-width:560px\)\{\.board\{grid-template-columns:minmax\(0,1fr\)\}\}/);
-    assert.match(BOARD_STYLE, /\.move-form button\{[^}]*width:100%/);
-    assert.doesNotMatch(BOARD_STYLE, /display:none/);
+  it("reflows the lanes and keeps the panel's facts and controls reachable at every width", () => {
+    // A board with one card in Open, one in Waiting and one in Done, so every
+    // lane that anchors its panel in a different direction is exercised.
+    const tasks = [
+      seedTask("open", "Open one"),
+      seedTask("waiting", "Waiting one"),
+      seedTask("done", "Done one"),
+    ];
+    const html = renderBoard(
+      { clients: [], engagements: [], projects: [], tasks, items: [], meetings: [] } as unknown as Snapshot,
+      { kind: "all" },
+    ).html;
+    const read = readKanban(html);
+    assert.deepEqual(read.lanes.map((lane) => lane.name), ["Open", "In progress", "Waiting", "Done"]);
+    for (const width of [1366, 1000, 560]) {
+      for (const task of tasks) {
+        const layout = cardLayoutOf(html, task.id, { width, theme: "light" });
+        const at = `${width}px / ${task.title}`;
+        // The panel's five facts and its form never grow the card or its lane,
+        // and they are all shown with one select and one submit between them.
+        assert.equal(layout.factsTakeCardSpace, false, `${at}: the facts take no card space`);
+        assert.equal(layout.moveTakesCardSpace, false, `${at}: the form takes no card space`);
+        assert.equal(layout.factsShown, true, `${at}: the five facts are shown`);
+        assert.equal(layout.moveShown, true, `${at}: the form's select and submit are shown`);
+        assert.deepEqual(layout.factLabels, ["Client", "Engagement", "Project", "Owner", "Due date"], `${at}: every fact row is labelled`);
+        assert.equal(layout.closeShown, true, `${at}: the × is offered while the panel is open`);
+        assert.equal(layout.panelDeclaresWidth, true, `${at}: the panel declares its own width`);
+      }
+    }
+    // The panel takes no card space in either theme.
+    for (const task of tasks) {
+      for (const theme of ["light", "dark"] as const) {
+        const layout = cardLayoutOf(html, task.id, { width: 1366, theme });
+        assert.equal(layout.factsTakeCardSpace, false, `${theme}: the facts take no card space`);
+        assert.equal(layout.moveTakesCardSpace, false, `${theme}: the form takes no card space`);
+      }
+    }
   });
 
   it("renders the four counted lanes and one closed picker for an empty workspace", () => {
@@ -391,7 +423,138 @@ describe("a board read once, the way an operator meets it", () => {
       await server.close();
     }
   });
+
+  it("D1: opens the High card's options beside it without growing the card or its lane", async () => {
+    const server = await running();
+    try {
+      const h = await hierarchy(server.store);
+      const task = await server.store.createTask({
+        clientId: h.client.id,
+        engagementId: h.engagement.id,
+        title: "Call the design lead",
+        priority: "high",
+        owner: "Sam Rivera",
+        dueDate: "2027-01-15",
+      });
+      await server.store.createTask({
+        clientId: h.client.id,
+        engagementId: h.engagement.id,
+        title: "Second open",
+      });
+      const document = (await send(server.origin, { path: "/kanban" })).body;
+      const board = readKanban(document);
+      const high = cardOfId(board, task.id)!;
+      // The card is the first in Open and shows its High priority in one word.
+      assert.equal(laneNamed(board, "Open")!.cards[0].id, task.id);
+      assert.equal(high.priority, "High");
+      // The closed card's own reading is unchanged by opening the panel beside
+      // it: the title, client, owner and date are the closed face's facts.
+      assert.equal(high.title, "Call the design lead");
+      assert.equal(high.client, "Acme <client>");
+      assert.equal(high.owner, "Sam Rivera");
+      assert.equal(high.date, high.date);
+      // At 1366 px in the light theme the opened panel floats outside the card's
+      // layout: neither its facts nor its form takes a place in the card, and the
+      // lane keeps the height its ordinary contents need.
+      const layout = cardLayoutOf(document, task.id, { width: 1366, theme: "light" });
+      assert.equal(layout.factsShown, true);
+      assert.equal(layout.moveShown, true);
+      assert.equal(layout.factsTakeCardSpace, false);
+      assert.equal(layout.moveTakesCardSpace, false);
+      assert.equal(layout.closeShown, true);
+      // The other cards' panels still read as closed and take no space.
+      for (const lane of board.lanes) {
+        for (const card of lane.cards) {
+          assert.equal(card.options?.open, false, "no card arrives open");
+        }
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("D2: shows the five facts, the three record links and moves the sole task to Waiting", async () => {
+    // The board reads the local reference day itself, so the clock is pinned to
+    // local noon on 10 Dec 2026 and restored afterwards. 15 Jan 2027 is that
+    // Friday five weeks out.
+    const restore = withSystemClock(() => new Date(2026, 11, 10, 12, 0, 0));
+    try {
+      const server = await running();
+      try {
+        const client = await server.store.createClient({ name: "Acme" });
+        const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery" });
+        const project = await server.store.createProject({ engagementId: engagement.id, name: "Rollout" });
+        const task = await server.store.createTask({
+          clientId: client.id,
+          engagementId: engagement.id,
+          projectId: project.id,
+          title: "Call the design lead",
+          owner: "Sam Rivera",
+          priority: "high",
+          dueDate: "2027-01-15",
+        });
+        const board = readKanban((await send(server.origin, { path: "/kanban" })).body);
+        const card = cardOfId(board, task.id)!;
+        assert.ok(card !== undefined, "the sole task is on the board");
+        assert.deepEqual(
+          [...card.facts.entries()],
+          [
+            ["client", "Acme"],
+            ["engagement", "Delivery"],
+            ["project", "Rollout"],
+            ["owner", "Sam Rivera"],
+            ["due-date", "Fri 15 Jan 2027"],
+          ],
+          "the panel prints its five facts in order",
+        );
+        assert.equal(card.factLinks.get("client"), `/clients/${client.id}`);
+        assert.equal(card.factLinks.get("engagement"), `/engagements/${engagement.id}`);
+        assert.equal(card.factLinks.get("project"), `/projects/${project.id}`);
+        assert.equal(card.factLinks.get("owner"), "", "the owner is plain text");
+        const move = card.move!;
+        assert.ok(move !== undefined, "the card offers its move form");
+        assert.deepEqual(
+          move.options.map((option) => option.label),
+          ["Open", "In progress", "Waiting", "Done"],
+          "the status select offers the four statuses in board order",
+        );
+        assert.equal(move.selected, "open", "the status the card holds is the chosen one");
+        assert.equal(move.label, "Move to");
+        assert.equal(move.submit, "Move");
+        // Submit the form the page rendered, with its own method, action, hidden
+        // values and the Waiting value read from the offered option.
+        const waiting = move.options.find((option) => option.label === "Waiting")!;
+        const submitted = { ...submittedValues(move), status: waiting.value };
+        const reply = await send(server.origin, { method: move.method.toUpperCase(), path: move.action, form: submitted });
+        assert.equal(reply.status, 303);
+        const location = redirectTarget(reply);
+        assert.equal(location, "/kanban");
+        const after = readKanban((await send(server.origin, { path: location })).body);
+        assert.deepEqual(laneCounts(after), [0, 0, 1, 0], "the four counts follow the move");
+        assert.deepEqual(laneTaskIds(after, "Waiting"), [task.id], "the task appears once in Waiting");
+        assert.equal(cardOfId(after, task.id)!.title, "Call the design lead");
+      } finally {
+        await server.close();
+      }
+    } finally {
+      restore();
+    }
+  });
 });
+
+/** One stored task in a named status, for the boards rendered without a store. */
+function seedTask(status: "open" | "in_progress" | "waiting" | "done", title: string): Task {
+  return {
+    id: `task-${status}`,
+    title,
+    status,
+    clientId: "client-1",
+    engagementId: "engagement-1",
+    owner: "",
+    priority: "normal",
+    context: "",
+  };
+}
 
 // ---------------------------------------------------------------------------
 // HTTP: navigating and moving

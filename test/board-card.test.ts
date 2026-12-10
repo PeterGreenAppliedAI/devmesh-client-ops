@@ -15,8 +15,7 @@ import { after, describe, it } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { laneNamed, readKanban, type BoardCard } from "./kanban-page.ts";
-import { cardPartsOf, cardsOf, faceOf, optionsOf } from "./fixtures/board-card.ts";
+import { cardOfId, laneNamed, readKanban, type BoardCard } from "./kanban-page.ts";
 import { renderBoard } from "../src/kanban-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 
@@ -92,18 +91,18 @@ async function seed(store: Store): Promise<Seeded> {
 function assertFaceIsDecisions(card: BoardCard, label: string, expected: Seeded): void {
   assert.ok(card.title !== "", `${label}: the face shows its title`);
   assert.equal(card.href, `/tasks/${card.id}`, `${label}: the title links to the task`);
-  assert.ok(card.outer.includes(`data-record-id="${card.id}"`), `${label}: the card names its stored id`);
+  assert.ok(card.oneFaceAndOneDisclosure, `${label}: the card marks one face and one disclosure`);
   assert.equal(card.client, "Acme", `${label}: the face names the client`);
   assert.equal(card.clientHref, `/clients/${expected.clientId}`, `${label}: the face links the client's own record`);
-  for (const kind of ["engagements", "projects"]) {
-    assert.ok(!card.faceOuter.includes(`href="/${kind}/`), `${label}: no ${kind} link on the face`);
-  }
-  assert.ok(!card.faceOuter.includes("<select"), `${label}: no select on the face`);
-  assert.ok(!card.faceOuter.includes("<form"), `${label}: no form on the face`);
-  assert.ok(!card.faceOuter.includes("<dl"), `${label}: no fact table on the face`);
+  // The face links the client and nothing else: the engagement and the project
+  // are read inside the disclosure, never beside the decisions.
+  assert.deepEqual(card.faceHrefs, [`/tasks/${card.id}`, `/clients/${expected.clientId}`], `${label}: the face links the task and its client only`);
+  assert.deepEqual(card.faceControls, { selects: 0, forms: 0, factTables: 0 }, `${label}: no control or fact table on the face`);
+  assert.ok(card.toolsBeforeFace, `${label}: the priority and options row reads before the face`);
   // The ancestry sits in the disclosure: each fact's own destination is
   // resolved inside the disclosure and is the record's own link.
   assert.ok(card.options !== undefined, `${label}: the card offers one Task options disclosure`);
+  assert.equal(card.options!.name, `Task options for ${card.title}`, `${label}: the disclosure carries the task's own name`);
   assert.ok(!card.options!.open, `${label}: the disclosure is closed`);
   assert.deepEqual(
     [...card.facts.keys()],
@@ -116,7 +115,6 @@ function assertFaceIsDecisions(card: BoardCard, label: string, expected: Seeded)
   for (const kind of ["clients", "engagements", "projects"]) {
     const href = [...card.factLinks.values()].find((one) => one.startsWith(`/${kind}/`));
     assert.ok(href !== undefined, `${label}: the disclosure holds the ${kind} link`);
-    assert.ok(card.outer.includes(`href="${href}"`), `${label}: the disclosure's own markup carries the ${kind} link`);
   }
   assert.equal(card.factLinks.get("owner"), "", `${label}: the owner fact is plain text, not a link`);
   assert.ok(card.move !== undefined, `${label}: the card discloses its own move form`);
@@ -166,44 +164,37 @@ describe("a board card shows its decisions and discloses the rest", () => {
       }
       assert.ok(manyInOneLane >= 2, "the Open lane holds more than one card");
       assert.ok(seen > 8, "the boards rendered many cards");
-      // The raw markup agrees with the reader card for card: one list item per
-      // read card, each with one marked face and one Task options disclosure, so
-      // a card that loses either fails here as well as in the lane reader.
+      // Every card is read from its own lane, once: one face and one disclosure
+      // per card, the priority and options row before the face, and every lane's
+      // heading counting the cards it actually draws.
       for (const scope of scopes.slice(0, 4)) {
-        const markup = renderBoard(snapshot, scope).html;
-        const board = readKanban(markup);
-        const laneMarkup = markup.split('data-lane="').slice(1);
-        assert.equal(laneMarkup.length, board.lanes.length, "the board draws every lane the reader finds");
-        let readCards = 0;
-        for (const [index, section] of laneMarkup.entries()) {
-          const kind = section.slice(0, section.indexOf('"'));
-          const lane = board.lanes[index];
-          assert.equal(lane.kind, kind, "the lane reader follows document order");
-          const cards = cardsOf(section);
-          assert.equal(cards.length, lane.cards.length, `the ${kind} lane's markup matches its read cards`);
-          for (const [position, card] of lane.cards.entries()) {
-            assert.equal(cards[position], card.outer, `the ${kind} lane's card markup is one list item`);
-            assert.equal(faceOf(card.outer), card.faceOuter.slice('<div class="card-face" data-field="face">'.length, -'</div>'.length), "the marked face is the read face");
-            assert.ok(optionsOf(card.outer).length > 0, "each card marks one Task options disclosure");
-            const parts = cardPartsOf(card.outer);
-            assert.equal(parts.length, 1, "a card is never read as a lane");
-            assert.deepEqual(Object.keys(parts[0]), ["face", "options"], "a card reads as one face and one disclosure");
-            assert.equal(card.options?.summary, "Task options", "the disclosure is named Task options");
-            readCards += 1;
+        const board = readKanban(renderBoard(snapshot, scope).html);
+        const label = JSON.stringify(scope);
+        assert.deepEqual(
+          board.lanes.map((lane) => lane.kind),
+          ["open", "in_progress", "waiting", "done"],
+          `${label}: the lanes read in document order`,
+        );
+        const ids = board.lanes.flatMap((lane) => lane.cards.map((card) => card.id));
+        assert.equal(new Set(ids).size, ids.length, `${label}: every card names its own stored task`);
+        for (const lane of board.lanes) {
+          assert.equal(lane.count, lane.cards.length, `${label} / ${lane.name}: the heading counts its cards`);
+          for (const card of lane.cards) {
+            const at = `${label} / ${lane.name} / ${card.id}`;
+            assert.equal(card.options?.summary, "Task options", `${at}: the disclosure is named Task options`);
+            assert.ok(card.oneFaceAndOneDisclosure, `${at}: one face and one disclosure per card`);
+            assert.ok(card.toolsBeforeFace, `${at}: the options row reads before the face`);
+            assert.ok(card.id !== "", `${at}: the card names its stored id`);
+            assert.equal(cardOfId(board, card.id), card, `${at}: the card is found once on the board`);
+            // The card reads as one list item of its own lane's list: its
+            // identity, its grouping and its list-item semantics together, so a
+            // card drawn outside a list or grouped in the wrong lane fails here.
+            assert.deepEqual(
+              { id: card.id, lane: card.listItem.lane, tag: card.listItem.tag, insideList: card.listItem.insideList, listTag: card.listItem.listTag },
+              { id: card.id, lane: lane.kind, tag: "li", insideList: true, listTag: "ul" },
+              `${at}: the card is one list item in the ${lane.name} lane's list`,
+            );
           }
-        }
-        assert.equal(readCards, board.lanes.reduce((total, lane) => total + lane.cards.length, 0), "every rendered card is read from its own markup");
-      }
-      // The disclosure control is emitted above the closed face it opens onto,
-      // and each card marks exactly one face and one options control.
-      for (const lane of projectBoard.lanes) {
-        for (const card of lane.cards) {
-          const faceAt = card.outer.indexOf('data-field="face"');
-          const optionsAt = card.outer.indexOf('data-disclosure="options"');
-          assert.ok(faceAt >= 0 && optionsAt >= 0, "the card marks its face and its Task options");
-          assert.ok(optionsAt < faceAt, "the options control sits above the face");
-          assert.equal(card.outer.split('data-field="face"').length - 1, 1, "the card marks exactly one face");
-          assert.equal(card.outer.split('data-disclosure="options"').length - 1, 1, "the card marks exactly one Task options");
         }
       }
       // An archived scope's board shows an empty board and no card at all.

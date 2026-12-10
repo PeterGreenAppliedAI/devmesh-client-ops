@@ -832,10 +832,12 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       // The tokens the badges resolve to are declared once per theme.
       assert.match(document, /--warning-bg:#fff6dd/);
       assert.match(document, /@media \(prefers-color-scheme:dark\)\{:root\{[^}]*--warning-bg:#2e2410/);
-      // Shrinkable columns, wrapping and full-width move buttons.
+      // Shrinkable columns that reflow to two and then one, wrapping fact
+      // values, and a move form whose select and submit share one reachable row.
       assert.match(document, /@media \(max-width:1000px\)\{\.board\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}\}/);
       assert.match(document, /@media \(max-width:560px\)\{\.board\{grid-template-columns:minmax\(0,1fr\)\}\}/);
-      assert.match(document, /\.move-form button\{[^}]*width:100%/);
+      assert.match(document, /\.move-form \.select-row\{[^}]*display:flex/);
+      assert.match(document, /\.move-form button\{[^}]*width:auto/);
       assert.match(document, /\.board-card \.card-options-fields dd\{[^}]*min-width:0/);
     } finally {
       await server.close();
