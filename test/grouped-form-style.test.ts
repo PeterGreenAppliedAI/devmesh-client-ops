@@ -1702,11 +1702,11 @@ describe("grouped-form-style: structural links, action hovers and target minima"
     for (const id of Array.from({ length: 23 }, (_, index) => `UI-${index + 1}`)) {
       assert.ok(standard.includes(`**${id} `), `the standard keeps ${id}`);
     }
-    // The five target layouts and the Tasks-only responsive exception.
+    // The five target layouts and the three responsive table exceptions.
     for (const heading of ["Home", "Kanban", "Client", "Tasks", "A record"]) {
       assert.ok(new RegExp(`^- \\*\\*${heading}\\*\\*`, "m").test(standard), `the standard documents the ${heading} layout`);
     }
-    assert.match(standard, /This is the only responsive exception to the table rule/);
+    assert.match(standard, /Tasks, Work items and Meetings are the responsive exceptions to the table rule/);
     assert.match(standard, /reflowing at 560px and narrower into divided rows/);
     // The revised empty-section, duplicate-content and Add-action rules.
     assert.match(standard, /A standalone empty collection says what would be there/);

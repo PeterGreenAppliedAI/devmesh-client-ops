@@ -37,6 +37,48 @@ import type { Snapshot } from "./store.ts";
 export type WorkspaceListFamily = import("./workspace-list-content.ts").WorkspaceListFamily;
 
 /**
+ * The responsive styles of the two plain workspace collections, Work items and
+ * Meetings: page-local, so the shared sheet and every passage document keeps
+ * exactly the table defaults it had. The rules name the two collection tables'
+ * own `collection-grid` hook and their sort label.
+ *
+ * At every width the title is the row's first cell and the work item's kind is a
+ * muted block beneath the link. The phone labels a row carries are hidden on a
+ * desktop, where the column headings already name each field. At 560 px and
+ * narrower the table's shared `32rem` minimum is replaced by `min-width:0` and
+ * `width:100%`, the sort headings wrap as one group, and each body row becomes
+ * one `minmax(0,1fr)` track: title first, then the label/value pairs in column
+ * order, each pair wrapping inside the card's own width instead of scrolling
+ * sideways. Every colour and every measure is an existing token.
+ */
+export const COLLECTION_GRID_STYLE = [
+  ".collection-sort-label{display:none;margin:var(--space-0) 0 var(--space-2);padding:var(--space-2) var(--space-3) var(--space-0);color:var(--muted);font-size:var(--size-xs);font-weight:var(--weight-semibold)}",
+  ".collection-grid th a{display:inline-flex;align-items:center;gap:var(--space-1);text-decoration:none;color:var(--muted)}",
+  ".collection-grid .item-kind{display:block;margin-top:var(--space-1);color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-semibold)}",
+  ".collection-grid .phone-label{display:none}",
+  ".collection-grid .cell{overflow-wrap:anywhere;min-width:0}",
+  ".collection-grid th{background:var(--surface-muted);color:var(--muted);border-bottom:1px solid var(--divider)}",
+  ".collection-grid time{font-variant-numeric:tabular-nums}",
+  "@media (max-width:560px){" +
+    ".collection-grid{min-width:0;width:100%;max-width:100%;display:block;border-spacing:0}" +
+    ".collection-grid>thead,.collection-grid>tbody{display:block;min-width:0;max-width:100%}" +
+    ".collection-grid>thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-6);min-width:0;padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--divider)}" +
+    ".collection-grid>thead>tr>th{display:block;flex:0 0 auto;padding:var(--space-0);background:var(--surface);border-bottom:var(--space-0) solid var(--divider);font-size:var(--size-xs);max-width:100%}" +
+    ".collection-grid>thead>tr>th.col-plain{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);clip:rect(0 0 0 0);clip-path:inset(50%)}" +
+    ".collection-sort-label{display:block}" +
+    ".collection-grid>tbody>tr{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;max-width:100%;padding:var(--space-3) var(--space-3);border-bottom:1px solid var(--divider)}" +
+    ".collection-grid>tbody>tr>td{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--space-1) var(--space-2);grid-column:1;min-width:0;max-width:100%;padding:var(--space-0);border-bottom:var(--space-0) solid var(--divider);overflow-wrap:anywhere}" +
+    ".collection-grid>tbody>tr>td.cell-title{display:block;justify-content:flex-start}" +
+    ".collection-grid .phone-label{display:inline-flex;flex:0 0 auto;color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-semibold)}" +
+    ".collection-grid td.cell-title{order:1}" +
+    ".collection-grid td.cell-status{order:2}" +
+    ".collection-grid td.cell-due{order:3}" +
+    ".collection-grid td.cell-owner{order:4}" +
+    ".collection-grid td.cell-client{order:5}" +
+    "}",
+].join("");
+
+/**
  * Render one workspace collection list from one snapshot, the request's
  * injected clock and its optional decoded query. The first `sort` value is read
  * once and handed to the selector, so a repeated parameter reads like a browser
@@ -60,7 +102,7 @@ export function renderWorkspaceListPage(
   const spec = FAMILIES[family];
   const today = localCalendarToday(now);
   const content = renderWorkspaceCollectionContent(family, snapshot, today, query);
-  const body = content.body;
+  const body = `<style>${COLLECTION_GRID_STYLE}</style>\n${content.body}`;
   return renderPage(spec.title, body, {
     ...layoutContextFor(spec.path, snapshot),
     renderHeading: (h1Html: string) => collectionIntro(h1Html, content.action),

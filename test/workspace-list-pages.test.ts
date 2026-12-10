@@ -399,13 +399,22 @@ describe("workspace lists: the table, its rows and their links", () => {
       const itemList = readCollection(items.body, "items");
       assert.deepEqual(itemList.columns.map((column) => column.label),
         ["Title", "Status", "Owner", "Due date", "Client"]);
+      // Work items offer Title and Client only: the two sort links, their absolute
+      // destinations and the effective direction on the Title header.
+      assert.deepEqual(
+        itemList.columns.filter((column) => column.href !== "").map((column) => [column.label, column.href, column.sort]),
+        [["Title", "/items?sort=title", "ascending"], ["Client", "/items?sort=client", ""]],
+        "Work items offers Title and Client, the first marked as the effective sort",
+      );
       const itemRow = itemList.row(item.id)!;
       const itemCells = itemList.cellsOf(itemRow);
       assert.equal(itemCells.length, 5, "every item row has five cells");
       assert.equal(itemCells[0].column, "Title");
-      assert.equal(itemCells[0].text, "Chase <it> Follow-up", "the kind reads beside the title");
+      assert.equal(itemCells[0].text, "Chase <it>", "the Title cell reads the title alone");
       assert.equal(itemRow.title, "Chase <it>");
       assert.equal(itemRow.href, `/items/${item.id}`);
+      // The kind is its own marked block in the title cell, outside the link.
+      assert.equal(itemRow.kind, "Follow-up", "the item's kind is drawn on its own beneath the title");
       assert.equal(itemCells[1].text, "Closed");
       // A work item's Owner and Due date are unavailable: each shows the em dash
       // and names why for assistive technology.
@@ -1099,25 +1108,164 @@ describe("workspace lists: the phone reflow hooks", () => {
       assert.deepEqual(marksOf(missing.field("Due date")!.markup), ["Not set:\u2014"]);
       assert.equal(missing.datetime, "", "a blank task carries no time element");
       assert.ok(blank.id !== "");
-      // The other two families keep their untouched native table markup.
-      await app.store.createItem({
+      // The two plain collections share one responsive hook of their own: the
+      // same five associated headers in cell order, a named sort group above the
+      // rows and one label/value pair per field in every body row.
+      const item = await app.store.createItem({
         clientId: a.clientId,
         engagementId: a.engagementId,
         kind: "decision",
         title: "An item",
+        state: "open",
       });
-      await app.store.createMeeting({
+      const meeting = await app.store.createMeeting({
         clientId: a.clientId,
         engagementId: a.engagementId,
         title: "A meeting",
         date: "2028-02-29",
       });
       for (const family of ["items", "meetings"] as const) {
-        const page = mainOf((await send(app.origin, { path: `/${family}` })).body);
-        assert.ok(!page.includes("tasks-table"), `${family} carries no Tasks phone hook`);
-        assert.ok(!page.includes('role="cell"'), `${family} keeps its native table semantics`);
-        assert.ok(!page.includes("phone-label"), `${family} carries no phone label`);
+        const body = (await send(app.origin, { path: `/${family}` })).body;
+        const page = mainOf(body);
+        assert.ok(!page.includes("tasks-table"), `${family} keeps its own hook, not the Tasks one`);
+        assert.match(page, /<table class="collection-grid" role="table">/);
+        assert.equal(page.match(/role="columnheader"/g)?.length, 5, `${family} keeps five columnheader roles`);
+        assert.match(page, /<thead role="rowgroup"><tr role="row" aria-label="Sort by">/,
+          `${family} names its header row as the phone sort group`);
+        assert.match(page, /<tbody role="rowgroup">/, `${family} keeps its body row group`);
+        const list = readCollection(body, family);
+        assert.equal(list.cellsOf(list.rows[0]!).length, 5, `${family} keeps five cells in its row`);
+        const pair = list.rows[0]!.kind === "Decision" ? item : meeting;
+        const observed = list.observe(list.row(pair.id)!, { width: 390, theme: "light" });
+        assert.deepEqual(
+          observed.pairs.filter((one) => one.labelShown).map((one) => [one.column, one.label]),
+          (family === "items"
+            ? [["Status", "Status"], ["Owner", "Owner"], ["Due date", "Due date"], ["Client", "Client"]]
+            : [["Status", "Status"], ["Owner", "Owner"], ["Meeting date", "Meeting date"], ["Client", "Client"]]),
+          `${family} shows a phone label beside each of its fields at 390 px`,
+        );
+        assert.ok(observed.pairs.every((one) => one.fits), `${family} pairs fit the card at 390 px`);
+        assert.equal(list.columns.length, 5, `${family} keeps its five labelled columns`);
         assert.match(page, /<div class="table-scroll" role="region"/);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The two plain collections at both widths: the acceptance records
+// ---------------------------------------------------------------------------
+
+describe("workspace lists: Work items and Meetings at 390 and 1366 px", () => {
+  it("fits each record's complete pairs on a phone and keeps the item's kind beneath its title", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      app.ticks.set(new Date(2028, 2, 1, 12, 0, 0));
+      const northwind = await seedClient(app.store, "Northwind Advisory");
+      const item = await app.store.createItem({
+        clientId: northwind.clientId,
+        engagementId: northwind.engagementId,
+        kind: "decision",
+        title: "Draft the quarterly plan",
+        state: "open",
+      });
+      const meeting = await app.store.createMeeting({
+        clientId: northwind.clientId,
+        engagementId: northwind.engagementId,
+        title: "Quarterly review",
+        date: "2028-02-29",
+      });
+
+      // D1: the open Decision, read by its stored id at 390 px in both themes.
+      const itemsBody = (await send(app.origin, { path: "/items" })).body;
+      const items = readCollection(itemsBody, "items");
+      assert.equal(items.ids.length, 1, "GET /items shows one record");
+      const itemRow = items.row(item.id)!;
+      assert.deepEqual({ label: itemRow.title, href: itemRow.href },
+        { label: "Draft the quarterly plan", href: `/items/${item.id}` }, "the linked title is the D1 record");
+      assert.equal(itemRow.kind, "Decision", "the Decision kind is drawn on its own line");
+      for (const theme of ["light", "dark"] as const) {
+        const seen = items.observe(itemRow, { width: 390, theme });
+        assert.equal(seen.sortLabel?.visible, true, `${theme}: the phone sort group is labelled Sort by`);
+        assert.deepEqual(seen.sortGroup.links.map((link) => [link.label, link.href, link.sort]),
+          [["Title", "/items?sort=title", "ascending"], ["Client", "/items?sort=client", ""]],
+          `${theme}: Work items offers Title and Client and marks the effective direction once`);
+        assert.deepEqual(
+          seen.pairs.filter((one) => one.labelShown).map((one) => [one.column, one.label, one.value]),
+          [
+            ["Status", "Status", "Open"],
+            ["Owner", "Owner", "—"],
+            ["Due date", "Due date", "—"],
+            ["Client", "Client", "Northwind Advisory"],
+          ],
+          `${theme}: every complete label and value is the D1 record's own`,
+        );
+        assert.ok(seen.pairs.every((one) => one.fits), `${theme}: every pair fits the card at its initial position`);
+        assert.ok(seen.horizontalFit, `${theme}: the table needs no sideways scroll`);
+        assert.equal(seen.tableMinWidth, 0, `${theme}: the phone rule replaces the shared 32rem minimum`);
+        assert.deepEqual(seen.kind, { text: "Decision", visible: true, sameCell: true, beneathTitle: true },
+          `${theme}: the kind is its own visible block beneath the title in the Title cell`);
+        assert.deepEqual(seen.pairs[0].links, [{ label: "Draft the quarterly plan", href: `/items/${item.id}` }],
+          `${theme}: the Title cell's whole text is the one link`);
+        assert.deepEqual(seen.pairs[4].links, [{ label: "Northwind Advisory", href: `/clients/${northwind.clientId}` }],
+          `${theme}: the Client value is the client link`);
+        // The dash is a visible em dash named Not applicable for assistive technology.
+        const due = itemRow.field("Due date")!;
+        assert.deepEqual(due.marks, [{ name: "Not applicable", text: "\u2014" }], `${theme}: the Due date dash is announced`);
+      }
+      const itemDetail = await send(app.origin, { path: itemRow.href });
+      assert.equal(itemDetail.status, 200, "the item title opens its record");
+      const itemClient = await send(app.origin, { path: items.observe(itemRow, { width: 390, theme: "light" }).pairs[4].links[0].href });
+      assert.equal(itemClient.status, 200, "the client name opens its client record");
+
+      // D2: the meeting, read by its stored id at 390 px in both themes.
+      const meetingsBody = (await send(app.origin, { path: "/meetings" })).body;
+      const meetings = readCollection(meetingsBody, "meetings");
+      assert.equal(meetings.ids.length, 1, "GET /meetings shows one record");
+      const meetingRow = meetings.row(meeting.id)!;
+      assert.deepEqual({ label: meetingRow.title, href: meetingRow.href },
+        { label: "Quarterly review", href: `/meetings/${meeting.id}` }, "the linked meeting title is the D2 record");
+      for (const theme of ["light", "dark"] as const) {
+        const seen = meetings.observe(meetingRow, { width: 390, theme });
+        assert.equal(seen.sortLabel?.visible, true, `${theme}: the phone sort group is labelled Sort by`);
+        assert.deepEqual(seen.sortGroup.links.map((link) => [link.label, link.href, link.sort]),
+          [
+            ["Title", "/meetings?sort=title", ""],
+            ["Meeting date", "/meetings?sort=date", "descending"],
+            ["Client", "/meetings?sort=client", ""],
+          ],
+          `${theme}: Meetings offers Title, Meeting date and Client, the date marked descending`);
+        const pairs = seen.pairs.filter((one) => one.labelShown);
+        assert.deepEqual(pairs.map((one) => [one.label, one.value]),
+          [
+            ["Status", "—"],
+            ["Owner", "—"],
+            ["Meeting date", "Tue 29 Feb 2028"],
+            ["Client", "Northwind Advisory"],
+          ],
+          `${theme}: the meeting's complete pairs are inside the same record`);
+        assert.ok(seen.pairs.every((one) => one.fits), `${theme}: every meeting pair fits the card`);
+        assert.deepEqual(pairs[2].links, [], `${theme}: the date is words, not a link`);
+        assert.deepEqual(pairs[3].links, [{ label: "Northwind Advisory", href: `/clients/${northwind.clientId}` }],
+          `${theme}: the client value is the client link`);
+      }
+      const meetingClient = await send(app.origin, { path: meetings.observe(meetingRow, { width: 390, theme: "light" }).pairs[4].links[0].href });
+      assert.equal(meetingClient.status, 200, "the meeting's client name opens its client record");
+
+      // D3: at 1366 px the title link carries the whole title, the kind is its
+      // own visible block directly beneath it in the same Title column, and the
+      // desktop headings name each field instead of the hidden phone labels.
+      for (const theme of ["light", "dark"] as const) {
+        const wide = items.observe(itemRow, { width: 1366, theme });
+        assert.deepEqual(wide.pairs[0].links, [{ label: "Draft the quarterly plan", href: `/items/${item.id}` }],
+          `${theme}: the link's full text is the title`);
+        assert.deepEqual(wide.kind, { text: "Decision", visible: true, sameCell: true, beneathTitle: true },
+          `${theme}: Decision is a distinct type on its own line beneath the title`);
+        assert.ok(wide.pairs.every((one) => !one.labelShown), `${theme}: the phone labels are hidden on a desktop`);
+        assert.equal(wide.sortLabel?.visible, false, `${theme}: the phone Sort by label is hidden on a desktop`);
+        assert.ok(wide.horizontalFit, `${theme}: the desktop table fits its card`);
       }
     } finally {
       await app.close();

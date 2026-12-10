@@ -140,9 +140,10 @@ function sortableHeader(
  * query, not this markup, visually hides the Status and Owner headings while
  * keeping them in the accessibility tree.
  */
-function plainHeader(label: string, hook = ""): string {
+function plainHeader(label: string, hook = "", role = ""): string {
   const cls = hook === "" ? "" : ` class="${hook}"`;
-  return `<th scope="col"${cls}>${escapeHtml(label)}</th>`;
+  const roleAttr = role === "" ? "" : ` role="${role}"`;
+  return `<th scope="col"${roleAttr}${cls}>${escapeHtml(label)}</th>`;
 }
 
 /**
@@ -219,28 +220,35 @@ function taskRow(
   ].join("");
 }
 
-/** One work item row: title with its kind beside it, state, two missing fields. */
+/**
+ * One work item row: the linked title alone in its Title cell, then the item's
+ * kind as its own marked block beneath the link, then state, the two missing
+ * fields and the client, each paired with the label a phone shows beside it.
+ */
 function itemRow(item: Snapshot["items"][number], clientNames: ReadonlyMap<string, string>): string {
   return [
-    `<tr data-row data-record-id="${escapeHtml(item.id)}">`,
-    `<td>${fieldValue("Title", `${titleLink(`/items/${encodeURIComponent(item.id)}`, item.title)} ${escapeHtml(enumLabel(item.kind))}`)}</td>`,
-    `<td>${fieldValue("Status", statusBadge(item.state))}</td>`,
-    `<td>${fieldValue("Owner", unavailable("Not applicable"))}</td>`,
-    `<td>${fieldValue("Due date", unavailable("Not applicable"))}</td>`,
-    `<td>${fieldValue("Client", clientCell(clientNames, item.clientId))}</td>`,
+    `<tr role="row" data-row data-record-id="${escapeHtml(item.id)}">`,
+    `<td role="cell" class="cell cell-title">${fieldValue("Title", titleLink(`/items/${encodeURIComponent(item.id)}`, item.title))}<span class="item-kind" data-item-kind>${escapeHtml(enumLabel(item.kind))}</span></td>`,
+    `<td role="cell" class="cell cell-status">${phoneLabel("Status")}${fieldValue("Status", statusBadge(item.state))}</td>`,
+    `<td role="cell" class="cell cell-owner">${phoneLabel("Owner")}${fieldValue("Owner", unavailable("Not applicable"))}</td>`,
+    `<td role="cell" class="cell cell-due">${phoneLabel("Due date")}${fieldValue("Due date", unavailable("Not applicable"))}</td>`,
+    `<td role="cell" class="cell cell-client">${phoneLabel("Client")}${fieldValue("Client", clientCell(clientNames, item.clientId))}</td>`,
     "</tr>",
   ].join("");
 }
 
-/** One meeting row: title, two inapplicable fields, its date, its client. */
+/**
+ * One meeting row: the linked title, two inapplicable fields, its date under the
+ * `Meeting date` label and its client, each paired with its phone label.
+ */
 function meetingRow(meeting: Snapshot["meetings"][number], clientNames: ReadonlyMap<string, string>): string {
   return [
-    `<tr data-row data-record-id="${escapeHtml(meeting.id)}">`,
-    `<td>${fieldValue("Title", titleLink(`/meetings/${encodeURIComponent(meeting.id)}`, meeting.title))}</td>`,
-    `<td>${fieldValue("Status", unavailable("Not applicable"))}</td>`,
-    `<td>${fieldValue("Owner", unavailable("Not applicable"))}</td>`,
-    `<td>${fieldValue("Due date", time(meeting.date))}</td>`,
-    `<td>${fieldValue("Client", clientCell(clientNames, meeting.clientId))}</td>`,
+    `<tr role="row" data-row data-record-id="${escapeHtml(meeting.id)}">`,
+    `<td role="cell" class="cell cell-title">${fieldValue("Title", titleLink(`/meetings/${encodeURIComponent(meeting.id)}`, meeting.title))}</td>`,
+    `<td role="cell" class="cell cell-status">${phoneLabel("Status")}${fieldValue("Status", unavailable("Not applicable"))}</td>`,
+    `<td role="cell" class="cell cell-owner">${phoneLabel("Owner")}${fieldValue("Owner", unavailable("Not applicable"))}</td>`,
+    `<td role="cell" class="cell cell-due">${phoneLabel("Meeting date")}${fieldValue("Meeting date", time(meeting.date))}</td>`,
+    `<td role="cell" class="cell cell-client">${phoneLabel("Client")}${fieldValue("Client", clientCell(clientNames, meeting.clientId))}</td>`,
     "</tr>",
   ].join("");
 }
@@ -251,6 +259,11 @@ function meetingRow(meeting: Snapshot["meetings"][number], clientNames: Readonly
  * only, and one body row per record in selector order. The region is labelled
  * by the family's title and focusable, so a keyboard user can scroll it
  * horizontally to reach the last column.
+ *
+ * The Tasks table keeps its own phone presentation. Work items and Meetings
+ * share the `collection-grid` hook: the same five associated headings in cell
+ * order, a wrapping sort group named `Sort by` for the headers' own links, and
+ * a body row per record whose fields each pair a phone label with its value.
  */
 function tableBody(
   family: WorkspaceListFamily,
@@ -260,17 +273,19 @@ function tableBody(
   active: SortLink,
 ): string {
   const spec = FAMILIES[family];
-  const phone = family === "tasks";
+  const grid = family !== "tasks";
   const links = sortLinks(family);
   const linkFor = (key: WorkspaceSort): SortLink | undefined => links.find((one) => one.sort === key);
   const headerFor = (label: string, sort: SortLink | undefined, hook = ""): string =>
-    sort === undefined
-      ? plainHeader(label, hook)
-      : sortableHeader(family, label, sort, active, hook, phone ? "columnheader" : "");
-  const header = phone
-    ? '<th scope="col" role="columnheader" class="col col-status">Status</th>'
-    : plainHeader("Status");
-  const roleOf = (name: string): string => (phone ? ` role="${name}"` : "");
+    sort === undefined ? plainHeader(label, hook, "columnheader") : sortableHeader(family, label, sort, active, hook, "columnheader");
+  // A heading a family cannot order by is shown in words on a desktop and
+  // visually hidden -- but kept in the accessibility tree -- on a phone, where
+  // the row's own label beside each value names the field instead. Only the two
+  // plain collections carry the extra hook; the Tasks table keeps its own.
+  const plainHook = grid ? " col-plain" : "";
+  const header = plainHeader("Status", `col col-status${plainHook}`, "columnheader");
+  const ownerHook = `col col-owner${plainHook}`;
+  const dateHook = linkFor("date") === undefined ? `col col-due${plainHook}` : "col col-due";
   const clientNames = new Map<string, string>();
   for (const client of snapshot.clients) clientNames.set(client.id, client.name);
   const rows: string[] = [];
@@ -285,16 +300,17 @@ function tableBody(
   }
   return [
     '<div class="collection-table">',
+    grid ? '<p class="collection-sort-label" data-sort-label>Sort by</p>' : "",
     `<div class="table-scroll" role="region" aria-label="${escapeHtml(spec.title)}" tabindex="0" data-collection="${escapeHtml(family)}">`,
-    phone ? '<table class="tasks-table" role="table">' : "<table>",
-    `<thead${roleOf("rowgroup")}><tr${roleOf("row")}>`,
-    headerFor("Title", linkFor("title"), phone ? "col col-title" : ""),
+    family === "tasks" ? '<table class="tasks-table" role="table">' : '<table class="collection-grid" role="table">',
+    `<thead role="rowgroup"><tr role="row"${grid ? ' aria-label="Sort by"' : ""}>`,
+    headerFor("Title", linkFor("title"), "col col-title"),
     header,
-    phone ? '<th scope="col" role="columnheader" class="col col-owner">Owner</th>' : plainHeader("Owner"),
-    headerFor(spec.dateHeading, linkFor("date"), phone ? "col col-due" : ""),
-    headerFor("Client", linkFor("client"), phone ? "col col-client" : ""),
+    plainHeader("Owner", ownerHook, "columnheader"),
+    headerFor(spec.dateHeading, linkFor("date"), dateHook),
+    headerFor("Client", linkFor("client"), "col col-client"),
     "</tr></thead>",
-    `<tbody${roleOf("rowgroup")}>`,
+    '<tbody role="rowgroup">',
     ...rows,
     "</tbody>",
     "</table>",

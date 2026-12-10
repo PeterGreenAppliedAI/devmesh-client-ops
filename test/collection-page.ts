@@ -21,6 +21,7 @@
  * similar-looking link elsewhere on the page.
  */
 import { attrOf, Page, spokenText, visibleText, type PageElement } from "./page-reader.ts";
+import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
 
 /** One anchor as a person reads it: its whole visible name and its destination. */
 export interface CollectionLink {
@@ -62,7 +63,75 @@ export interface RowCell {
   readonly markup: string;
 }
 
-/** Every anchor in one scope, in document order, as a label and a destination. */
+/** One complete label/value pair as a person reads it, and whether it fits. */
+export interface CollectionPair {
+  /** The column the cell sits under, read from the table's own header. */
+  readonly column: string;
+  /** The words the cell shows above its value on a phone, else the column's own name. */
+  readonly label: string;
+  /** The value the cell shows. */
+  readonly value: string;
+  /** The anchors inside the value. */
+  readonly links: readonly CollectionLink[];
+  /** True when the label is shown at this width, so the pair reads complete. */
+  readonly labelShown: boolean;
+  /** True when the whole pair fits the card in the initial horizontal position. */
+  readonly fits: boolean;
+}
+
+/**
+ * One collection table observed at one width and theme: the card's effective
+ * content width after its paddings and borders, the table's own minimum, the
+ * sort group above the rows, every complete label/value pair and where a work
+ * item's kind sits against its title link.
+ */
+export interface CollectionObservation {
+  readonly width: number;
+  readonly theme: "light" | "dark";
+  /** The room the served card gives the table, in px, after padding and borders. */
+  readonly contentWidth: number;
+  /** The table's effective `min-width` in px. */
+  readonly tableMinWidth: number;
+  /** True when the table needs no sideways scroll to show a whole row. */
+  readonly horizontalFit: boolean;
+  /** The visible `Sort by` label above the table, and whether a person sees it. */
+  readonly sortLabel: { readonly text: string; readonly visible: boolean } | undefined;
+  /** The header row's own accessible name and the sort each heading offers. */
+  readonly sortGroup: {
+    readonly label: string;
+    readonly links: readonly (CollectionLink & { readonly sort: string })[],
+  };
+  /** Every cell's complete pair, in cell order. */
+  readonly pairs: readonly CollectionPair[];
+  /** The work item's kind block against the title link in the same cell. */
+  readonly kind:
+    | {
+        readonly text: string;
+        readonly visible: boolean;
+        readonly sameCell: boolean;
+        readonly beneathTitle: boolean;
+      }
+    | undefined;
+}
+
+/** A conservative average glyph advance at the 16 px base type. */
+const GLYPH_PX = 9;
+
+/** Every inline stylesheet of a document, in document order, as a browser applies them. */
+function servedStyle(html: string): string {
+  return [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1] ?? "").join("\n");
+}
+
+/** A resolved length in px, or undefined when the value states none. */
+function lengthPx(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  try {
+    return pxOf(value);
+  } catch {
+    return undefined;
+  }
+}
+
 function linksIn(page: Page, scope: PageElement | undefined): readonly CollectionLink[] {
   return page.links(scope).map((anchor) => ({
     label: spokenText(anchor),
@@ -190,6 +259,19 @@ export class CollectionRow {
   /** The record's own detail destination. */
   get href(): string {
     return this.field("Title")?.links[0]?.href ?? this.links[0]?.href ?? "";
+  }
+
+  /**
+   * The work item's kind: the marked block the Title cell draws beneath its
+   * link, as words, or "" for a record that has no kind.
+   */
+  get kind(): string {
+    return visibleText(this.kindElement);
+  }
+
+  /** The kind's own element, so a test can place it against the title link. */
+  get kindElement(): PageElement | undefined {
+    return this.page.within(this.element, "data-item-kind")[0];
   }
 
   /** The date this row displays, read from the row's own `time` element. */
@@ -520,6 +602,105 @@ export class CollectionPage {
           markup: cell.outer,
         };
       });
+  }
+
+  /**
+   * One row observed at one width and theme, the way a browser lays it out: the
+   * cell the person sees above the value in each column, whether that label is
+   * shown, and whether the whole pair fits the card in the initial horizontal
+   * position. The card's own room is the collection table's width after its
+   * padding and borders; the table's minimum is read through the served sheet,
+   * so a card too narrow for that minimum is what a sideways scroll would hide.
+   * The work item's kind is reported against the title link beside it.
+   */
+  observe(row: CollectionRow, options: { readonly width: number; readonly theme: "light" | "dark" }): CollectionObservation {
+    const style = servedStyle(this.page.html);
+    const scope = this.scope;
+    const table = this.table;
+    const cards = this.page
+      .withAttr("class")
+      .filter((element) => (attrOf(element, "class") ?? "").split(/\s+/).includes("collection-table"));
+    const card = scope?.ancestors.find((element) => cards.includes(element)) ?? cards[0];
+    const cardCss = card === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(card), options);
+    const border = (cardCss.get("border-left-width") ?? "0").replace(/px$/, "");
+    const contentWidth = table === undefined
+      ? 0
+      : (lengthPx(cardCss.get("width")) ?? options.width) -
+        (lengthPx(cardCss.get("padding-left")) ?? 0) -
+        (lengthPx(cardCss.get("padding-right")) ?? 0) -
+        (Number.isFinite(Number(border)) ? Number(border) * 2 : 0);
+    const tableCss = table === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(table), options);
+    const tableMinWidth = lengthPx(tableCss.get("min-width")) ?? 0;
+
+    const head = table === undefined ? undefined : this.page.descendants(table).find((one) => one.tag === "thead");
+    const headRow = head === undefined ? undefined : this.page.descendants(head).find((one) => one.tag === "tr");
+    const sortLabelElement = this.page.withAttr("data-sort-label")[0];
+    const sortLabelCss = sortLabelElement === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(sortLabelElement), options);
+
+    const columns = this.columns;
+    const pairs: CollectionPair[] = this.page
+      .descendants(row.element)
+      .filter((cell) => cell.tag === "td")
+      .map((cell, index) => {
+        const value = this.page.within(cell, "data-field-value")[0] ?? cell;
+        const labelElement = this.page.within(cell, "data-field")[0];
+        const cellCss = effectiveCss(style, frameOf(cell), options);
+        const shown = labelElement !== undefined && effectiveCss(style, frameOf(labelElement), options).get("display") !== "none";
+        const column = columns[index]?.label ?? "";
+        const label = shown && labelElement !== undefined ? visibleText(labelElement) : column;
+        // The pair reads complete when the label is shown and nothing it needs
+        // is pushed out of the card's own width. A value wider than the card is
+        // still readable when its cell wraps anywhere; otherwise it overflows the
+        // initial horizontal position, which is the clipping this change fixes.
+        const needed = (label.length + spokenText(value).length) * GLYPH_PX;
+        const wraps = cellCss.get("overflow-wrap") === "anywhere" || cellCss.get("word-break") === "break-word";
+        return {
+          column,
+          label,
+          value: spokenText(value),
+          links: linksIn(this.page, value),
+          labelShown: shown,
+          fits: contentWidth > 0 && tableMinWidth <= contentWidth && (needed <= contentWidth || wraps),
+        };
+      });
+
+    const titleCell = this.page.descendants(row.element).find((cell) => cell.tag === "td");
+    const kindElement = titleCell === undefined ? undefined : this.page.within(titleCell, "data-item-kind")[0];
+    const titleAnchor = titleCell === undefined ? undefined : this.page.links(titleCell)[0];
+    const kindCss = kindElement === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(kindElement), options);
+
+    return {
+      width: options.width,
+      theme: options.theme,
+      contentWidth,
+      tableMinWidth,
+      horizontalFit: contentWidth > 0 && tableMinWidth <= contentWidth,
+      sortLabel:
+        sortLabelElement === undefined
+          ? undefined
+          : {
+              text: visibleText(sortLabelElement),
+              visible: sortLabelCss.get("display") !== "none",
+            },
+      sortGroup: {
+        label: attrOf(headRow, "aria-label"),
+        links: this.page.links(headRow).map((link) => ({
+          label: spokenText(link),
+          href: link.href ?? "",
+          sort: attrOf(link.ancestors.find((one) => one.tag === "th"), "aria-sort"),
+        })),
+      },
+      pairs,
+      kind:
+        kindElement === undefined || titleAnchor === undefined
+          ? undefined
+          : {
+              text: visibleText(kindElement),
+              visible: kindCss.get("display") !== "none",
+              sameCell: titleCell !== undefined && this.page.descendants(titleCell).includes(kindElement),
+              beneathTitle: kindElement !== titleAnchor && kindElement.ancestors.includes(titleCell!) && titleAnchor.ancestors.includes(titleCell!),
+            },
+    };
   }
 }
 
