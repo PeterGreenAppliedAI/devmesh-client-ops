@@ -1,9 +1,7 @@
-**A · Anchored popover.** Five aligned rows put each task fact beside its label. The destination selector and Move button sit together below them. On a phone, the panel opens beneath the ellipsis.
+# Kanban card options
 
-**B · Lane chooser.** Task facts sit alongside four radio choices in board order. All destinations are visible before committing a move.
+**Kanban** opens with the first task’s options visible for review. The ellipsis anchors a compact panel beside the card. The panel sits outside the board’s layout, so opening or closing it preserves the lane height, card face and priority chip. Use the ellipsis or × to dismiss it.
 
-**C · Docked inspector.** A shelf across the foot of the workspace keeps the lane headings in view. An indigo block identifies the selected task, with linked records and move controls alongside it. The sections stack on a phone.
+Five labelled rows show the linked client, engagement and project, followed by the owner and due date. Choose a destination and press Move to preview the task in that lane with updated counts. On a phone, the panel opens below the ellipsis and the form stays within the screen width.
 
-**Recommendation.** Choose A for routine inspection. Its pointer connects the facts to the selected card, and its narrow footprint keeps more of the board visible.
-
-Each preview starts with options open. Use the ellipsis or × to close it. Move previews the selected lane within the mockup.
+**Tasks** opens in List view. Switching to Board exposes the same card options, initially closed.
