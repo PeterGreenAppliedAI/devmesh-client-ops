@@ -30,7 +30,7 @@ import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { escapeHtml } from "../src/html.ts";
 import { readCollection } from "./collection-page.ts";
 import { readKanban } from "./kanban-page.ts";
-import { Page, controlledPanels, readRadioGroup, spokenText, visibleText } from "./page-reader.ts";
+import { Page, attrOf, controlledPanels, readRadioGroup, spokenText, visibleText } from "./page-reader.ts";
 import { unescapeHtml } from "./fixtures/transcript-http.ts";
 
 const roots: string[] = [];
@@ -1136,7 +1136,9 @@ describe("workspace lists: the phone reflow hooks", () => {
       assert.equal(main.match(/role="columnheader"/g)?.length, 5, "five columnheader roles");
       assert.equal(main.match(/role="cell"/g)?.length, 5, "five cell roles");
       const list = readCollection(reply.body, "tasks");
-      assert.equal(list.table !== undefined, true, "the collection draws one semantic table");
+      assert.ok(list.table !== undefined, "the collection draws one semantic table");
+      assert.equal(attrOf(list.table, "role"), "table",
+        "the Tasks table keeps the table role so a screen reader reads it as one table");
       assert.deepEqual(list.columns.map((column) => column.label),
         ["Title", "Status", "Owner", "Due date", "Client"], "the five columns keep their names");
       const row = list.row(task.id)!;
@@ -1220,7 +1222,10 @@ describe("workspace lists: the phone reflow hooks", () => {
         );
         assert.ok(observed.pairs.every((one) => one.fits), `${family} pairs fit the card at 390 px`);
         assert.equal(list.columns.length, 5, `${family} keeps its five labelled columns`);
-        assert.equal(list.scope !== undefined, true, `${family} draws inside its own named region`);
+        assert.ok(list.scope !== undefined, `${family} draws inside its own named region`);
+        assert.equal(attrOf(list.scope, "role"), "region", `${family} scroll box keeps the region role`);
+        assert.equal(attrOf(list.scope, "tabindex"), "0", `${family} scroll box stays keyboard focusable`);
+        assert.ok((attrOf(list.scope, "aria-label") ?? "") !== "", `${family} scroll box keeps its accessible name`);
       }
     } finally {
       await app.close();

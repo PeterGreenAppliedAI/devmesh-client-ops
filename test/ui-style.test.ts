@@ -1963,6 +1963,24 @@ describe("ui-style: the Tasks phone row reflow", () => {
       // which panel shows depends on a control the static read cannot click;
       // the clip pass below is what proves the chain is not clipped away.
       const unconditional = allRules.filter((one) => !one.selectors.every((sel) => sel.includes(":has(")));
+      // Every one of the five column headers is a real, visible header at 1366 px
+      // under the combined stylesheets in both themes: the phone-only strip this
+      // change adds never hides, clips or overrides a desktop heading.
+      const columnHeaders = documentElements(reply.body).filter(
+        (element) => element.tag === "th" && (element.attrs ?? []).includes("scope") && inside(element, "tasks-table"),
+      );
+      assert.equal(columnHeaders.length, 5, "the table emits its five scope=col headers once each");
+      assert.equal(list.columns.length, 5, "the reader finds the same five labelled columns");
+      for (const theme of THEMES) {
+        const frame = { width: 1366, theme } as const;
+        for (const header of columnHeaders) {
+          assert.ok(shown(unconditional, header, frame), `${theme}: every column header paints at 1366 px`);
+          assert.notEqual(computed(allRules, header, "clip-path", frame), "inset(50%)",
+            `${theme}: no desktop column header is clipped away`);
+          assert.notEqual(computed(allRules, header, "visibility", frame), "hidden",
+            `${theme}: no desktop column header is hidden`);
+        }
+      }
       for (const width of [390, 1366]) {
         for (const theme of THEMES) {
           const frame = { width, theme } as const;
