@@ -1707,7 +1707,13 @@ describe("grouped-form-style: structural links, action hovers and target minima"
       assert.ok(new RegExp(`^- \\*\\*${heading}\\*\\*`, "m").test(standard), `the standard documents the ${heading} layout`);
     }
     assert.match(standard, /Tasks, Work items and Meetings are the responsive exceptions to the table rule/);
-    assert.match(standard, /reflowing at 560px and narrower into divided rows/);
+    // The Tasks phone reflow: one card per record, the linked title and written
+    // status on the first line, then Owner, Due date and Client under one
+    // `Sort by` group. (Wording pinned by issue #323's new presentation.)
+    assert.match(standard, /reflowing at 560px and narrower into one divided card per record/);
+    assert.match(standard, /the linked title and its written status share the card's first line/);
+    assert.match(standard, /exactly three labelled fields follow in reading order — Owner, Due date/);
+    assert.match(standard, /one visible \*\*Sort by\*\* group/);
     // The revised empty-section, duplicate-content and Add-action rules.
     assert.match(standard, /A standalone empty collection says what would be there/);
     assert.match(standard, /An empty dashboard group is suppressed/);

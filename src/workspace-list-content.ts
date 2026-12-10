@@ -131,7 +131,14 @@ function sortableHeader(
     sort.sort === active.sort ? (sort.ascending ? ' aria-sort="ascending"' : ' aria-sort="descending"') : "";
   const cls = hook === "" ? "" : ` class="${hook}"`;
   const roleAttr = role === "" ? "" : ` role="${role}"`;
-  return `<th scope="col"${roleAttr}${arrow}${cls}>${richLink(sortHref(family, sort.sort), "ui-link", `${escapeHtml(label)}${sortIndicator()}`)}</th>`;
+  // The Tasks phone presentation words the effective direction beside the
+  // active anchor. The words are phone-only and `aria-hidden`, because the
+  // column header already announces the same direction through its `aria-sort`.
+  const direction =
+    family === "tasks" && sort.sort === active.sort
+      ? `<span class="sort-direction" aria-hidden="true" data-sort-direction="${sort.ascending ? "ascending" : "descending"}">${sort.ascending ? "ascending" : "descending"}</span>`
+      : "";
+  return `<th scope="col"${roleAttr}${arrow}${cls}>${richLink(sortHref(family, sort.sort), "ui-link", `${escapeHtml(label)}${sortIndicator()}`)}${direction}</th>`;
 }
 
 /**
@@ -300,10 +307,13 @@ function tableBody(
   }
   return [
     '<div class="collection-table">',
-    grid ? '<p class="collection-sort-label" data-sort-label>Sort by</p>' : "",
+    // The sort group's own label above the controls: a phone-only visible strip
+    // on the Tasks table, and the labelled group Work items and Meetings use at
+    // both widths.
+    family === "tasks" ? '<p class="tasks-sort-label" data-sort-label>Sort by</p>' : '<p class="collection-sort-label" data-sort-label>Sort by</p>',
     `<div class="table-scroll" role="region" aria-label="${escapeHtml(spec.title)}" tabindex="0" data-collection="${escapeHtml(family)}">`,
     family === "tasks" ? '<table class="tasks-table" role="table">' : '<table class="collection-grid" role="table">',
-    `<thead role="rowgroup"><tr role="row"${grid ? ' aria-label="Sort by"' : ""}>`,
+    `<thead role="rowgroup"><tr role="row" aria-label="Sort by">`,
     headerFor("Title", linkFor("title"), "col col-title"),
     header,
     plainHeader("Owner", ownerHook, "columnheader"),
