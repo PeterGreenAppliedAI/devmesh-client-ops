@@ -750,7 +750,7 @@ export const BOARD_STYLE = [
   // anchors under the ellipsis and is bounded to the card's own space, so both
   // the status select and the Move submit stay on the screen.
   "@media (max-width:1000px){.board-card .card-options-body{top:calc(100% + var(--space-2));left:auto;right:var(--space-0);width:min(19.25rem,calc((100vw - var(--space-12)) / 2))}.card-options[open] .close-position{top:calc(100% + var(--space-2));left:auto;right:var(--space-0);width:min(19.25rem,calc((100vw - var(--space-12)) / 2))}.column-waiting .card-options-body,.column-done .card-options-body{right:var(--space-0)}.column-waiting .card-options[open] .close-position,.column-done .card-options[open] .close-position{right:var(--space-0)}.card-options-body::before{display:none}}",
-  "@media (max-width:560px){.boardbar{align-items:flex-start}.board-card .card-options-body,.card-options[open] .close-position{width:min(19.25rem,calc(100vw - var(--space-12)));max-width:100%}.board-card .panel-heading{padding-right:var(--space-8)}}",
+  "@media (max-width:560px){.boardbar{align-items:flex-start}.board-card .card-options-body,.card-options[open] .close-position{width:min(19.25rem,calc(100vw - var(--space-12)))}.board-card .panel-heading{padding-right:var(--space-8)}}",
 ].join("");
 
 // ---------------------------------------------------------------------------

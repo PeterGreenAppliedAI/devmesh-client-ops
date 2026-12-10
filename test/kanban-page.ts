@@ -403,7 +403,11 @@ export function cardLayoutOf(
       form !== undefined &&
       !isHidden(style, form, options) &&
       page.descendants(form).filter((one) => one.tag === "select").length === 1 &&
-      page.descendants(form).filter((one) => one.tag === "button").length === 1,
+      page.descendants(form).filter((one) => one.tag === "button").length === 1 &&
+      page
+        .descendants(form)
+        .filter((one) => one.tag === "select" || one.tag === "button")
+        .every((one) => shownWithAncestors(style, one, options)),
     factLabels: page.descendants(card).filter((one) => one.tag === "dt").map((one) => visibleText(one)),
     closeShown: close !== undefined && !isHidden(style, close, options),
     panelWidth,
@@ -418,6 +422,19 @@ function isHidden(
   options: { readonly width: number; readonly theme: "light" | "dark" },
 ): boolean {
   return resolvedStyle(style, element, options.width, options.theme).get("display") === "none";
+}
+
+/**
+ * True when an element is shown together with every ancestor that holds it, so a
+ * control the stylesheet hides inside a wrapper of the opened disclosure cannot
+ * count as shown merely by being present in the markup.
+ */
+function shownWithAncestors(
+  style: string,
+  element: PageElement,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): boolean {
+  return [...element.ancestors, element].every((one) => !isHidden(style, one, options));
 }
 
 /**
