@@ -200,9 +200,40 @@ export const TASK_STYLE = [
   ".avatar{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;border-radius:var(--radius-pill);width:var(--space-6);height:var(--space-6);background:var(--info-bg);color:var(--info-text);font-size:var(--size-xs);flex:none;letter-spacing:.02em;font-weight:var(--weight-bold)}",
   ".tasks-table time,.board-column time{font-variant-numeric:tabular-nums}",
   ".phone-label{display:none}",
+  ".sort-direction{display:none}",
+  ".tasks-sort-label{display:none}",
   // Phone width: the switch stays reachable, the fields group beneath the
   // title, and long stored names wrap instead of clipping.
   "@media (max-width:780px){.hero{min-height:128px;padding:var(--space-4)}.hero h1{font-size:39px}.view-art{width:9.6875rem;max-width:40%}}",
   "@media (max-width:780px){.toolbar{margin:var(--space-3) var(--space-0) var(--space-3)}.view-choice span{padding:var(--space-2) var(--space-3)}}",
-  "@media (max-width:560px){.tasks-table,.tasks-table tbody{display:block}.tasks-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:var(--space-3);gap:var(--space-1);border-bottom:1px solid var(--divider)}.tasks-table td,.tasks-table td:first-child{display:block;padding:var(--space-0);min-width:0;overflow-wrap:anywhere}.tasks-table .cell-title{align-self:center}.tasks-table .cell-status{align-self:center}.tasks-table td.cell-owner,.tasks-table td.cell-due,.tasks-table td.cell-client{display:flex;flex-wrap:wrap;grid-column:1/-1;justify-content:space-between;align-items:baseline;gap:var(--space-1) var(--space-2);min-width:0}.phone-label{display:inline;color:var(--muted);font-size:var(--size-xs);flex:0 0 auto}.task-glyph{display:none}}",
+  // Phone width: one labelled sort group above the cards, then one card per
+  // record whose linked title and written status share its first line and whose
+  // Owner, Due date and Client follow, each with its own visible label.
+  "@media (max-width:560px){" +
+    ".tasks-sort-label{display:none}" +
+    ".tasks-table{display:block;min-width:0;width:100%;max-width:100%}" +
+    ".tasks-table thead,.tasks-table tbody{display:block}" +
+    ".tasks-table thead{padding:var(--space-0) var(--space-3) var(--space-3);margin:var(--space-0) var(--space-0) var(--space-3);border-bottom:1px solid var(--divider)}" +
+    ".tasks-table thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-2) var(--space-2)}" +
+    // Each sort control is one pill: the column's own anchor and, on the active
+    // control, its direction words, in the same bordered box.
+    ".tasks-table thead>tr>th{display:flex;align-items:baseline;gap:var(--space-2);padding:var(--space-1) var(--space-2);background:var(--surface);border:1px solid var(--control-border);border-radius:var(--radius-control);font-size:var(--size-sm)}" +
+    ".tasks-table thead>tr>th a{padding:var(--space-0);border:var(--space-0) solid var(--divider);background:var(--surface);font-weight:var(--weight-semibold);color:var(--muted);gap:var(--space-1)}" +
+    ".tasks-table thead>tr>th a .sort-indicator{display:none}" +
+    ".tasks-table thead>tr>th[aria-sort]{background:var(--surface-muted);border-color:var(--accent)}" +
+    ".tasks-table thead>tr>th[aria-sort] a{background:var(--surface-muted);color:var(--text)}" +
+    ".tasks-sort-label{display:block;margin:var(--space-0);padding:var(--space-3) var(--space-3) var(--space-2);color:var(--muted);font-size:var(--size-xs);font-weight:var(--weight-semibold)}" +
+    ".tasks-table tbody{display:block}" +
+    ".tasks-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-auto-flow:row;align-items:start;column-gap:var(--space-2);row-gap:var(--space-1);padding:var(--space-3);border-bottom:1px solid var(--divider)}" +
+    ".tasks-table td,.tasks-table td:first-child{display:block;padding:var(--space-0);min-width:0;overflow-wrap:anywhere}" +
+    ".tasks-table td.cell-title{grid-column:1;grid-row:1}" +
+    ".tasks-table td.cell-status{grid-column:2;grid-row:1;align-self:start;justify-self:end}" +
+    ".tasks-table td.cell-owner{grid-column:1/-1;grid-row:2}" +
+    ".tasks-table td.cell-due{grid-column:1/-1;grid-row:3}" +
+    ".tasks-table td.cell-client{grid-column:1/-1;grid-row:4}" +
+    ".tasks-table td.cell-owner,.tasks-table td.cell-due,.tasks-table td.cell-client{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:var(--space-1) var(--space-2);padding:var(--space-1) var(--space-0)}" +
+    ".tasks-table .sort-direction{display:inline;margin-left:var(--space-2);padding-left:var(--space-2);border-left:1px solid var(--divider);color:var(--muted);font-size:var(--size-xs);font-weight:var(--weight-semibold)}" +
+    ".phone-label{display:inline;color:var(--muted);font-size:var(--size-xs);flex:0 0 auto}" +
+    ".task-glyph{display:none}" +
+    "}",
 ].join("");

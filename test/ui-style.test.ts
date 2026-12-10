@@ -87,6 +87,7 @@ const EMPTY_LAYOUT: LayoutContext = { clients: [], ancestry: [] };
  * wrap them would push the document wider than the viewport.
  */
 const LONG_CLIENT_NAME = "Client" + "x".repeat(194);
+const LONG_OWNER = "Owner" + "z".repeat(195);
 const LONG_TASK_TITLE = "Task" + "y".repeat(196);
 assert.equal(LONG_CLIENT_NAME.length, 200, "the client name is 200 characters");
 assert.equal(LONG_TASK_TITLE.length, 200, "the task title is 200 characters");
@@ -1842,16 +1843,16 @@ describe("ui-style: Home's panel layout is scoped to Home", () => {
 // ---------------------------------------------------------------------------
 
 describe("ui-style: the Tasks phone row reflow", () => {
-  it("overrides the shared table minimum and shows the phone labels only at 560 px and below", async () => {
+  it("zeroes the shared table minimum, shows the phone labels only at 560 px and below, and lays the card out title-then-status over three labelled fields", async () => {
     const app = await running();
     try {
-      const client = await app.store.createClient({ name: "Clientx".repeat(1) + "x".repeat(194) });
+      const client = await app.store.createClient({ name: LONG_CLIENT_NAME });
       const engagement = await app.store.createEngagement({ clientId: client.id, name: "Work" });
       await app.store.createTask({
         clientId: client.id,
         engagementId: engagement.id,
-        title: "Task" + "y".repeat(196),
-        owner: "Owner" + "z".repeat(195),
+        title: LONG_TASK_TITLE,
+        owner: LONG_OWNER,
         dueDate: "2028-02-29",
       });
       const reply = await send(app.origin, "/tasks");
@@ -1862,15 +1863,21 @@ describe("ui-style: the Tasks phone row reflow", () => {
       const style = blocks[0] ?? "";
       const own = blocks.slice(1).join("");
       const main = /<main id="main">([\s\S]*?)<\/main>/.exec(reply.body)?.[1] ?? "";
-      // The hooks the stylesheet targets are the ones the page actually emits.
-      assert.match(main, /<table class="tasks-table" role="table">/);
-      assert.match(main, /<td role="cell" class="cell cell-title">/);
-      assert.match(main, /<td role="cell" class="cell cell-status">/);
-      // The three phone labels are read from the cells that draw them, and
-      // each is hidden from assistive technology because the column header
-      // already names the field.
       const list = readCollection(reply.body, "tasks");
       const row = list.row(list.ids[0])!;
+
+      // The desktop headings are the five aligned, associated columns: each
+      // header names its column once and the two plain ones offer no sort.
+      assert.deepEqual(list.columns.map((column) => column.label),
+        ["Title", "Status", "Owner", "Due date", "Client"], "five aligned, associated desktop headers");
+      assert.deepEqual(list.columns.map((column) => column.href || "-"),
+        ["/tasks?sort=title", "-", "-", "/tasks?sort=date", "/tasks?sort=client"],
+        "each sortable column links its own sort and the plain ones link none");
+      assert.deepEqual(list.columns.map((column) => column.sort || "-"), ["-", "-", "-", "ascending", "-"],
+        "one effective header carries the direction at desktop width");
+      // The three phone labels are read from the cells that draw them, and each
+      // is hidden from assistive technology because the column header names the
+      // field at both widths.
       const cells = list.cellsOf(row);
       for (const label of ["Owner", "Due date", "Client"]) {
         const cell = cells.find((one) => one.column === label);
@@ -1878,31 +1885,53 @@ describe("ui-style: the Tasks phone row reflow", () => {
         assert.deepEqual(cell.labels, [{ label, hidden: true }],
           `the ${label} phone label reads "${label}" and is aria-hidden`);
       }
-      assert.match(main, /<th scope="col" role="columnheader" class="col col-status">Status<\/th>/);
-      assert.match(main, /<th scope="col" role="columnheader" class="col col-owner">Owner<\/th>/);
-      // At desktop width neither header is hidden: the markup carries no hiding
-      // hook of its own and the sheet's hiding rule lives only inside the
-      // 560 px query, where it targets the two column hooks.
-      // No list heading or cell is hidden at desktop width: the panel's own
-      // markup carries no hiding hook, and the sheet's hiding rule lives only
-      // inside the phone query. The board panel's own visually-hidden card
-      // wording is not this table's.
-      const listPanel = /<section id="task-list"[\s\S]*?<\/section>/.exec(main)?.[0] ?? "";
-      assert.ok(listPanel !== "", "the Tasks document draws its list panel");
-      assert.ok(!/class="[^"]*visually-hidden/.test(listPanel), "no header or cell is hidden at desktop width");
-      // The Tasks document's own addition hides the inactive panel and nothing
-      // else at desktop width: its one clipping rule is the switch's radio.
-      // The document's own additions hide the inactive panel and nothing else
-      // at desktop width, and they never hide the phone sort strip's headings:
-      // the only header-hiding rule is the shared sheet's phone query.
-      assert.ok(!/th\.col-(?:status|owner)|th\.col-/.test(own), "the document addition hides no column heading");
-      assert.ok(!/\.tasks-table thead/.test(own), "the document addition does not clip the header row");
-      // The shared sheet's phone query is the one the Tasks document relies on:
-      // it emits no header-hiding rule of its own, and the table's own phone
-      // grouping rule is scoped and never clips a sort link.
+      // A desktop read shows no phone label: the pairs fall back to the column
+      // names their headers already state, and the long stored values wrap.
+      for (const theme of THEMES) {
+        const wide = list.observe(row, { width: 1366, theme });
+        assert.equal(wide.sortLabel?.visible, false, `${theme}: the Sort by label is phone-only`);
+        assert.deepEqual(wide.sortLinks.map((one) => [one.label, one.visible]),
+          [["Title", true], ["Due date", true], ["Client", true]],
+          `${theme}: the three sort columns stay visible and reachable at 1366 px`);
+        assert.deepEqual(wide.sortLinks.map((one) => one.directionShown), [false, false, false],
+          `${theme}: no direction words show beside the desktop headers`);
+        assert.deepEqual(wide.pairs.map((one) => one.label), ["Title", "Status", "Owner", "Due date", "Client"],
+          `${theme}: the desktop pairs read their column names`);
+        assert.ok(wide.pairs.every((one) => one.fits), `${theme}: the long values wrap inside the card`);
+        assert.ok(!wide.pairs.some((one) => one.labelShown), `${theme}: no phone label paints at desktop width`);
+        assert.deepEqual(wide.rows[0]!.fields, [], `${theme}: no labelled field block is drawn at desktop width`);
+      }
+      // At 390 px the card is title-then-status on its first line, then exactly
+      // Owner, Due date and Client, each with its one visible label; the long
+      // title and owner wrap in their own share of the card instead of clipping.
+      for (const theme of THEMES) {
+        const phone = list.observe(row, { width: 390, theme });
+        assert.equal(phone.sortLabel?.visible, true, `${theme}: the Sort by label shows on a phone`);
+        assert.equal(phone.tableMinWidth, 0, `${theme}: the Tasks minimum is zeroed on a phone`);
+        assert.ok(phone.horizontalFit, `${theme}: the table needs no sideways scroll`);
+        const layout = phone.rows[0]!;
+        assert.deepEqual(layout.tracks, ["minmax(0,1fr)", "auto"],
+          `${theme}: the card is one shrinkable track and the status's own width`);
+        assert.deepEqual(layout.firstLine.leading, "Title", `${theme}: the title leads the first line`);
+        assert.deepEqual(layout.firstLine.trailing, "Status", `${theme}: the status trails the same line`);
+        assert.deepEqual(layout.fields.map((field) => field.label),
+          ["Owner", "Due date", "Client"], `${theme}: Owner, Due date and Client follow, each one label`);
+        assert.deepEqual(layout.labels, ["Owner", "Due date", "Client"],
+          `${theme}: each of the three labels appears exactly once in the card`);
+        assert.deepEqual(phone.sortLinks.filter((one) => one.directionShown).map((one) => [one.label, one.direction]),
+          [["Due date", "ascending"]], `${theme}: only the active control words its direction`);
+        assert.ok(phone.pairs.every((one) => one.fits), `${theme}: the long values wrap inside the card`);
+        // No cell is placed by `order` and none but the first two share a line
+        // with the title: the later fields are in source order on their own lines.
+        assert.deepEqual(layout.cells.map((cell) => [cell.row, cell.columnSpan.join("-"), cell.cssOrder]),
+          [[1, "1-1", "0"], [1, "2-2", "0"], [2, "1-2", "0"], [3, "1-2", "0"], [4, "1-2", "0"]],
+          `${theme}: the five cells keep their source order and no CSS order is authored`);
+      }
+      // Three absolute sort links, once each, in column order.
       assert.equal(main.match(/href="\/tasks\?sort=/g)?.length, 3, "the list panel keeps exactly three absolute sort links");
       const sortHrefs = [...main.matchAll(/href="(\/tasks\?sort=[a-z]+)"/g)].map((m) => m[1]);
-      assert.deepEqual(sortHrefs, ["/tasks?sort=title", "/tasks?sort=date", "/tasks?sort=client"], "the three sort links keep their destinations and order");
+      assert.deepEqual(sortHrefs, ["/tasks?sort=title", "/tasks?sort=date", "/tasks?sort=client"],
+        "the three sort links keep their destinations and order");
       // Every emitted stylesheet is read together, as the browser applies them:
       // the three phone sort links must paint at both widths in both themes, and
       // every ancestor of each must be free of the visually-hidden clip, so a
@@ -1934,6 +1963,24 @@ describe("ui-style: the Tasks phone row reflow", () => {
       // which panel shows depends on a control the static read cannot click;
       // the clip pass below is what proves the chain is not clipped away.
       const unconditional = allRules.filter((one) => !one.selectors.every((sel) => sel.includes(":has(")));
+      // Every one of the five column headers is a real, visible header at 1366 px
+      // under the combined stylesheets in both themes: the phone-only strip this
+      // change adds never hides, clips or overrides a desktop heading.
+      const columnHeaders = documentElements(reply.body).filter(
+        (element) => element.tag === "th" && (element.attrs ?? []).includes("scope") && inside(element, "tasks-table"),
+      );
+      assert.equal(columnHeaders.length, 5, "the table emits its five scope=col headers once each");
+      assert.equal(list.columns.length, 5, "the reader finds the same five labelled columns");
+      for (const theme of THEMES) {
+        const frame = { width: 1366, theme } as const;
+        for (const header of columnHeaders) {
+          assert.ok(shown(unconditional, header, frame), `${theme}: every column header paints at 1366 px`);
+          assert.notEqual(computed(allRules, header, "clip-path", frame), "inset(50%)",
+            `${theme}: no desktop column header is clipped away`);
+          assert.notEqual(computed(allRules, header, "visibility", frame), "hidden",
+            `${theme}: no desktop column header is hidden`);
+        }
+      }
       for (const width of [390, 1366]) {
         for (const theme of THEMES) {
           const frame = { width, theme } as const;
@@ -1948,8 +1995,9 @@ describe("ui-style: the Tasks phone row reflow", () => {
           }
         }
       }
-      // The shared table minimum stands at desktop, and the phone query zeroes
-      // it for the Tasks table alone.
+      // The shared table minimum stands at desktop, and the shared phone query
+      // zeroes it for the Tasks table alone while leaving the row's grid and its
+      // cells to the document's own addition.
       assert.equal(declaration(rule(style, "table"), "min-width"), "32rem");
       assert.match(style, /\.tasks-table\{min-width:0;width:100%;max-width:100%;display:block\}/);
       const phone = topLevelQuery(style, "(max-width:560px)");
@@ -1960,39 +2008,71 @@ describe("ui-style: the Tasks phone row reflow", () => {
         assert.ok(!/th\.col-(?:status|owner)/.test(part), "the header hiding lives only inside the phone query");
         assert.ok(!/col-(?:status|owner)\{[^}]*clip-path/.test(part), "no desktop-width clipping of either header");
       }
-      assert.match(block, /\.tasks-table>thead>tr>th\.col-status,\.tasks-table>thead>tr>th\.col-owner\{position:absolute/, "both header hooks are hidden in the phone query");
+      assert.match(block, /\.tasks-table>thead>tr>th\.col-status,\.tasks-table>thead>tr>th\.col-owner\{position:absolute/,
+        "both header hooks are hidden in the phone query");
       const override = /\.tasks-table\{([^}]*)\}/.exec(block)?.[1] ?? "";
       assert.equal(declaration(override, "min-width"), "0", "the Tasks minimum is zeroed on a phone");
       assert.ok(override.includes("max-width:100%"), "the Tasks table is bounded to the region");
-      assert.match(block, /\.tasks-table>tbody>tr\{display:grid;grid-template-columns:minmax\(0,1fr\)/, "one shrinkable grid per record");
-      assert.match(block, /\.tasks-table>tbody>tr>td\{[^}]*overflow-wrap:anywhere/, "values wrap anywhere");
-      assert.match(block, /\.tasks-table .phone-label\{display:block/, "the phone labels are shown");
       assert.match(block, /\.tasks-table>thead>tr\{display:flex;flex-wrap:wrap/, "the header row is a wrapping sort strip");
-      assert.match(block, /td\.cell-title\{order:1\}/);
-      assert.match(block, /td\.cell-due\{order:3\}/);
+      // The conflicting rules are gone from the shared query: no one-track row
+      // template, no blanket column-one placement and no cell `order`.
+      const rowRule = /\.tasks-table>tbody>tr\{([^}]*)\}/.exec(block)?.[1] ?? "";
+      assert.ok(!/grid-template-columns/.test(rowRule), "the shared row states no one-track template");
+      const cellRule = /\.tasks-table>tbody>tr>td\{([^}]*)\}/.exec(block)?.[1] ?? "";
+      assert.ok(!/(?:^|;)grid-column:/.test(cellRule), "the shared cell states no blanket column placement");
+      assert.ok(!/(?:^|;)order:/.test(cellRule), "the shared cell states no order");
+      assert.ok(!/td\.cell-[a-z]+\{order:/.test(block), "no cell is reordered by CSS order");
+      assert.ok(!/td\.cell-due\{order:3\}/.test(block), "the Due date is not moved ahead of Owner");
       // The labels are hidden outside the query and the header keeps its five
       // sort links at both widths.
       const labels = rule(style, ".tasks-table .phone-label");
       assert.equal(declaration(labels, "display"), "none", "phone labels are hidden at desktop");
+      assert.equal(declaration(rule(own, ".sort-direction"), "display"), "none", "the direction words are hidden at desktop");
+      assert.equal(declaration(rule(own, ".tasks-sort-label"), "display"), "none", "the Sort by label is phone-only");
       for (const sort of ["title", "date", "client"]) {
         assert.ok(main.includes(`href="/tasks?sort=${sort}"`), `the sort link /tasks?sort=${sort} is emitted`);
       }
+      // The document's own 560 px query is the one that places the card: one
+      // shrinkable track and the status's own width, the title in column one of
+      // the first line and the status in column two of it, aligned to the top
+      // trailing edge, then the three later cells spanning both tracks in
+      // source order.
+      const ownPhone = topLevelQuery(own, "(max-width:560px)");
+      const ownEnd = own.indexOf("}}", ownPhone) + 2;
+      const ownBlock = own.slice(ownPhone, ownEnd);
+      const ownRow = /\.tasks-table tbody tr\{([^}]*)\}/.exec(ownBlock)?.[1] ?? "";
+      assert.match(declaration(ownRow, "grid-template-columns"), /minmax\(0,1fr\) auto/,
+        "one shrinkable track per record and one for the status");
+      assert.equal(declaration(ownRow, "grid-auto-flow"), "row", "the later cells stack in source order");
+      const ownTitle = /\.tasks-table td\.cell-title\{([^}]*)\}/.exec(ownBlock)?.[1] ?? "";
+      assert.equal(declaration(ownTitle, "grid-column"), "1", "the title opens the first line");
+      assert.equal(declaration(ownTitle, "grid-row"), "1", "the title sits on the first line");
+      const ownStatus = /\.tasks-table td\.cell-status\{([^}]*)\}/.exec(ownBlock)?.[1] ?? "";
+      assert.equal(declaration(ownStatus, "grid-column"), "2", "the status closes the first line");
+      assert.equal(declaration(ownStatus, "grid-row"), "1", "the status shares the title's line");
+      assert.equal(declaration(ownStatus, "align-self"), "start", "the status aligns to the top trailing edge");
+      assert.equal(declaration(ownStatus, "justify-self"), "end", "the status ends its line");
+      for (const [hook, line] of [["owner", "2"], ["due", "3"], ["client", "4"]] as const) {
+        const ownCell = new RegExp(`\\.tasks-table td\\.cell-${hook}\\{([^}]*)\\}`).exec(ownBlock)?.[1] ?? "";
+        assert.equal(declaration(ownCell, "grid-column"), "1/-1", `the ${hook} cell spans both tracks`);
+        assert.equal(declaration(ownCell, "grid-row"), line, `the ${hook} cell follows on its own line`);
+      }
+      assert.match(ownBlock, /\.tasks-table td,\.tasks-table td:first-child\{[^}]*overflow-wrap:anywhere/, "values wrap anywhere");
+      assert.match(ownBlock, /\.phone-label\{display:inline/, "the phone labels are shown");
+      assert.match(ownBlock, /\.tasks-sort-label\{display:block/, "the Sort by strip shows on a phone");
+      assert.match(ownBlock, /\.tasks-table thead\{[^}]*border-bottom:1px solid var\(--divider\)/, "a divider separates the strip from the first card");
       // No fixed column width, ellipsis or clipped value is used.
       const tasksRules = [...own.matchAll(/[^{}]*tasks-table[^{}]*\{[^}]*\}/g)].map((m) => m[0]);
       assert.ok(tasksRules.length >= 8, "the Tasks rules are emitted");
-      // The one permitted clipped rule is the visually hidden Status and Owner
-      // heading, which stays in the accessibility tree; every other Tasks rule
-      // states no fixed width, ellipsis or masking.
-      // The switch's own radio is visually hidden but focusable, which is the
-      // one intended clip the Tasks document carries; the table itself clips
-      // nothing beyond the phone query.
       for (const one of tasksRules) {
         assert.ok(!one.includes("clip-path:inset(50%)"), `no Tasks table rule clips anything: ${one}`);
         assert.ok(!/width:\d+px|text-overflow|white-space:nowrap|overflow:hidden/.test(one), `no fixed or clipped rule: ${one}`);
       }
+      // The card is a grid of two tracks at both widths and the zero minimum
+      // resolves through the theme tokens.
       for (const theme of THEMES) {
         const map = themeTokens(tokensOf(style), theme);
-        assert.match(resolveStyle(block, map), /grid-template-columns:minmax\(0,1fr\)/, `${theme}: the grid resolves`);
+        assert.match(resolveStyle(ownBlock, map), /grid-template-columns:minmax\(0,1fr\) auto/, `${theme}: the card grid resolves`);
         assert.equal(resolveStyle(`min-width:${declaration(override, "min-width")}`, map), "min-width:0", `${theme}: the zero minimum resolves`);
       }
     } finally {

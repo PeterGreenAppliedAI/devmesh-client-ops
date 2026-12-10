@@ -30,7 +30,7 @@ import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { escapeHtml } from "../src/html.ts";
 import { readCollection } from "./collection-page.ts";
 import { readKanban } from "./kanban-page.ts";
-import { Page, controlledPanels, readRadioGroup, spokenText, visibleText } from "./page-reader.ts";
+import { Page, attrOf, controlledPanels, readRadioGroup, spokenText, visibleText } from "./page-reader.ts";
 import { unescapeHtml } from "./fixtures/transcript-http.ts";
 
 const roots: string[] = [];
@@ -781,6 +781,53 @@ describe("workspace lists: ordering and headers", () => {
       const restored = await send(app.origin, { path: "/tasks" });
       assert.deepEqual(sorts(restored.body, "tasks"), ["-", "-", "-", "ascending", "-"],
         "a bare GET restores the default");
+
+      // D2: the exact fixture, followed from the controls a person sees at 390 px.
+      const d2 = await running(undefined, { fixedClock: true });
+      try {
+        const birch = await seedClient(d2.store, "Birch");
+        const cedar = await seedClient(d2.store, "Cedar");
+        const alder = await seedClient(d2.store, "Alder");
+        await d2.store.createTask({ clientId: birch.clientId, engagementId: birch.engagementId, title: "Alpha", dueDate: "2028-03-03" });
+        await d2.store.createTask({ clientId: cedar.clientId, engagementId: cedar.engagementId, title: "Bravo", dueDate: "2028-03-01" });
+        await d2.store.createTask({ clientId: alder.clientId, engagementId: alder.engagementId, title: "Charlie", dueDate: "2028-03-02" });
+        const arrival = await send(d2.origin, { path: "/tasks" });
+        assert.equal(readRadioGroup(new Page(arrival.body), "Task view")?.selected, "list", "/tasks opens List");
+        const arrivalList = readCollection(arrival.body, "tasks");
+        const controls = arrivalList.observe(arrivalList.rows[0]!, { width: 390, theme: "light" }).sortLinks;
+        assert.deepEqual(controls.map((one) => [one.label, one.href, one.direction, one.directionShown]),
+          [
+            ["Title", "/tasks?sort=title", "", false],
+            ["Due date", "/tasks?sort=date", "ascending", true],
+            ["Client", "/tasks?sort=client", "", false],
+          ],
+          "the phone sort group is Title, Due date and Client, the default due date worded ascending");
+        assert.deepEqual(controls.map((one) => one.sort), ["", "ascending", ""],
+          "one effective header carries the direction, beside the one worded control");
+        for (const [label, order, key] of [
+          ["Title", ["Alpha", "Bravo", "Charlie"], "title"],
+          ["Due date", ["Bravo", "Charlie", "Alpha"], "date"],
+          ["Client", ["Charlie", "Alpha", "Bravo"], "client"],
+        ] as const) {
+          const control = controls.find((one) => one.label === label)!;
+          assert.equal(control.href, `/tasks?sort=${key}`, `the ${label} control leads to its own sort`);
+          const destination = await send(d2.origin, { path: control.href });
+          assert.equal(destination.status, 200, `${control.href} answers`);
+          const page = readCollection(destination.body, "tasks");
+          assert.equal(readRadioGroup(new Page(destination.body), "Task view")?.selected, "list",
+            `${control.href} opens List`);
+          assert.deepEqual(page.rows.map((row) => row.title), [...order],
+            `following ${label} orders the cards ${order.join(", ")}`);
+          const seen = page.observe(page.rows[0]!, { width: 390, theme: "light" });
+          const active = seen.sortLinks.filter((one) => one.sort !== "");
+          assert.deepEqual(active.map((one) => [one.label, one.sort]), [[label, "ascending"]],
+            `${control.href} marks only the chosen key, ascending`);
+          assert.deepEqual(seen.sortLinks.filter((one) => one.directionShown).map((one) => [one.label, one.direction]),
+            [[label, "ascending"]], `${control.href} words the chosen key ascending beside its control`);
+        }
+      } finally {
+        await d2.close();
+      }
     } finally {
       await app.close();
     }
@@ -1039,10 +1086,21 @@ describe("workspace lists: the scroll region", () => {
       const main = mainOf(reply.body);
       assert.equal(main.match(/role="region"/g)?.length, 1, "exactly one named region");
       assert.equal(main.match(/<table[ >]/g)?.length, 1, "exactly one semantic table");
-      assert.match(main, /<div[^>]*class="table-scroll"[^>]*role="region"[^>]*aria-label="Tasks"[^>]*tabindex="0"/);
+      const list = readCollection(reply.body, "tasks");
+      assert.equal(list.scope !== undefined, true, "the collection draws inside its own named region");
+      assert.equal(list.table !== undefined, true, "the collection keeps one semantic table");
+      assert.equal(list.scope!.outer.includes("table-scroll"), true, "the region is the table's own scroll box");
+      assert.equal(visibleText(list.scope), visibleText(list.table), "the region holds the table and nothing else");
       assert.ok(reply.body.includes(".table-scroll{max-width:100%;overflow-x:auto"), "the region scrolls itself");
       assert.ok(reply.body.includes(".table-scroll:focus-visible"), "the region shows visible focus");
       assert.ok(!reply.body.includes("body{overflow-x"), "the page itself never scrolls sideways");
+      // A keyboard user reaches the last column's sort control: the three sort
+      // links paint, no ancestor hides or clips them, and Tab lands on each.
+      const seen = list.observe(list.rows[0]!, { width: 390, theme: "light" });
+      assert.deepEqual(seen.sortLinks.map((link) => [link.label, link.reachable]),
+        [["Title", true], ["Due date", true], ["Client", true]],
+        "the three sort controls are all keyboard reachable at 390 px");
+      assert.equal(seen.sortLinks.filter((link) => link.visible).length, 3, "all three sort controls paint on a phone");
     } finally {
       await app.close();
     }
@@ -1054,7 +1112,7 @@ describe("workspace lists: the scroll region", () => {
 // ---------------------------------------------------------------------------
 
 describe("workspace lists: the phone reflow hooks", () => {
-  it("marks only the Tasks table for the phone grid and keeps every field in its own cell", async () => {
+  it("keeps every field in its own cell and reads the phone card from its own labels", async () => {
     const app = await running(undefined, { fixedClock: true });
     try {
       // The acceptance's local day: 2028-03-01, so a 2028-02-29 due date is overdue.
@@ -1069,31 +1127,48 @@ describe("workspace lists: the phone reflow hooks", () => {
       });
       const reply = await send(app.origin, { path: "/tasks" });
       const main = mainOf(reply.body);
-      // One table, one header row, one body row, one copy of each stored field.
+      // One table, one header row group, one header and one body row, and each
+      // stored field read once from the cell that draws it.
       assert.equal(main.match(/<table/g)?.length, 1, "one table");
       assert.equal(main.match(/<thead role="rowgroup">/g)?.length, 1, "one header row group");
       assert.equal(main.match(/<tr role="row"[^>]*>/g)?.length, 2, "one header and one body row");
-      assert.match(main, /<table class="tasks-table" role="table">/);
-      assert.match(main, /<tbody role="rowgroup">/);
+      assert.match(main, /<tbody role="rowgroup">/, "the body is one row group");
       assert.equal(main.match(/role="columnheader"/g)?.length, 5, "five columnheader roles");
       assert.equal(main.match(/role="cell"/g)?.length, 5, "five cell roles");
       const list = readCollection(reply.body, "tasks");
+      assert.ok(list.table !== undefined, "the collection draws one semantic table");
+      assert.equal(attrOf(list.table, "role"), "table",
+        "the Tasks table keeps the table role so a screen reader reads it as one table");
+      assert.deepEqual(list.columns.map((column) => column.label),
+        ["Title", "Status", "Owner", "Due date", "Client"], "the five columns keep their names");
       const row = list.row(task.id)!;
       assert.deepEqual(
         list.cellsOf(row).map((cell) => cell.text),
         ["Renew", "Open", "Sam", "Tue 29 Feb 2028 Overdue", "A"],
+        "each stored field is read once, in column order",
       );
-      assert.equal(row.datetime, "2028-02-29");
-      assert.deepEqual(badgesOf(row.field("Due date")!.markup), [{ label: "Overdue", tone: "danger" }]);
-      assert.deepEqual({ label: row.title, href: row.href }, { label: "Renew", href: `/tasks/${task.id}` });
-      assert.deepEqual(list.cellsOf(row)[4].links, [{ label: "A", href: `/clients/${a.clientId}` }]);
-      // The phone labels a person reads at 390 px sit beside their own values.
-      assert.deepEqual(
-        ["Owner", "Due date", "Client"].map((label) => row.field(label)?.text),
-        ["Sam", "Tue 29 Feb 2028 Overdue", "A"],
-      );
-      for (const hook of ["cell-title", "cell-status", "cell-owner", "cell-due", "cell-client"]) {
-        assert.equal(main.match(new RegExp(`class="cell ${hook}"`, "g"))?.length, 1, `${hook} appears once`);
+      assert.equal(list.cellsOf(row).length, 5, "each record is one five-cell row");
+      assert.equal(row.datetime, "2028-02-29", "the due date keeps its stored day");
+      assert.deepEqual(badgesOf(row.field("Due date")!.markup), [{ label: "Overdue", tone: "danger" }],
+        "the overdue attention badge keeps its written label and tone");
+      assert.deepEqual({ label: row.title, href: row.href }, { label: "Renew", href: `/tasks/${task.id}` },
+        "the title is the record's own link");
+      assert.deepEqual(list.cellsOf(row)[4].links, [{ label: "A", href: `/clients/${a.clientId}` }],
+        "the client cell links its client");
+      // At 390 px each of the three later fields shows exactly one visible label
+      // beside its own value, and the status and owner headings stay hidden.
+      for (const theme of ["light", "dark"] as const) {
+        const seen = list.observe(row, { width: 390, theme });
+        assert.deepEqual(seen.rows[0]!.fields.map((field) => [field.label, field.value]),
+          [["Owner", "Sam"], ["Due date", "Tue 29 Feb 2028 Overdue"], ["Client", "A"]],
+          `${theme}: the card reads Owner, Due date and Client, each with one label`);
+        assert.deepEqual(seen.rows[0]!.labels, ["Owner", "Due date", "Client"],
+          `${theme}: each of the three labels appears once within the card`);
+        assert.deepEqual(seen.sortLinks.map((link) => [link.label, link.direction, link.directionShown]),
+          [["Title", "", false], ["Due date", "ascending", true], ["Client", "", false]],
+          `${theme}: only the active control words its direction`);
+        assert.deepEqual(seen.rows[0]!.firstLine.leading, "Title", `${theme}: the linked title leads the first line`);
+        assert.deepEqual(seen.rows[0]!.firstLine.trailing, "Status", `${theme}: the written status trails it`);
       }
       // A missing owner and due date each show a visible em dash named Not set.
       const blank = await app.store.createTask({
@@ -1104,10 +1179,13 @@ describe("workspace lists: the phone reflow hooks", () => {
       });
       const second = readCollection((await send(app.origin, { path: "/tasks?sort=title" })).body, "tasks");
       const missing = second.rows.find((one) => one.title === "Blank")!;
-      assert.deepEqual(marksOf(missing.field("Owner")!.markup), ["Not set:\u2014"]);
-      assert.deepEqual(marksOf(missing.field("Due date")!.markup), ["Not set:\u2014"]);
+      assert.deepEqual(marksOf(missing.field("Owner")!.markup), ["Not set:\u2014"], "the missing owner is announced");
+      assert.deepEqual(marksOf(missing.field("Due date")!.markup), ["Not set:\u2014"], "the missing due date is announced");
       assert.equal(missing.datetime, "", "a blank task carries no time element");
       assert.ok(blank.id !== "");
+      assert.deepEqual(second.observe(missing, { width: 390, theme: "light" }).rows[0]!.fields.map((field) => [field.label, field.value]),
+        [["Owner", "\u2014"], ["Due date", "\u2014"], ["Client", "A"]],
+        "the missing values still pair with their labels on a phone");
       // The two plain collections share one responsive hook of their own: the
       // same five associated headers in cell order, a named sort group above the
       // rows and one label/value pair per field in every body row.
@@ -1128,15 +1206,13 @@ describe("workspace lists: the phone reflow hooks", () => {
         const body = (await send(app.origin, { path: `/${family}` })).body;
         const page = mainOf(body);
         assert.ok(!page.includes("tasks-table"), `${family} keeps its own hook, not the Tasks one`);
-        assert.match(page, /<table class="collection-grid" role="table">/);
         assert.equal(page.match(/role="columnheader"/g)?.length, 5, `${family} keeps five columnheader roles`);
-        assert.match(page, /<thead role="rowgroup"><tr role="row" aria-label="Sort by">/,
-          `${family} names its header row as the phone sort group`);
         assert.match(page, /<tbody role="rowgroup">/, `${family} keeps its body row group`);
         const list = readCollection(body, family);
         assert.equal(list.cellsOf(list.rows[0]!).length, 5, `${family} keeps five cells in its row`);
         const pair = list.rows[0]!.kind === "Decision" ? item : meeting;
         const observed = list.observe(list.row(pair.id)!, { width: 390, theme: "light" });
+        assert.deepEqual(observed.sortGroup.label, "Sort by", `${family} names its header row as the sort group`);
         assert.deepEqual(
           observed.pairs.filter((one) => one.labelShown).map((one) => [one.column, one.label]),
           (family === "items"
@@ -1146,7 +1222,10 @@ describe("workspace lists: the phone reflow hooks", () => {
         );
         assert.ok(observed.pairs.every((one) => one.fits), `${family} pairs fit the card at 390 px`);
         assert.equal(list.columns.length, 5, `${family} keeps its five labelled columns`);
-        assert.match(page, /<div class="table-scroll" role="region"/);
+        assert.ok(list.scope !== undefined, `${family} draws inside its own named region`);
+        assert.equal(attrOf(list.scope, "role"), "region", `${family} scroll box keeps the region role`);
+        assert.equal(attrOf(list.scope, "tabindex"), "0", `${family} scroll box stays keyboard focusable`);
+        assert.ok((attrOf(list.scope, "aria-label") ?? "") !== "", `${family} scroll box keeps its accessible name`);
       }
     } finally {
       await app.close();
@@ -1274,6 +1353,89 @@ describe("workspace lists: Work items and Meetings at 390 and 1366 px", () => {
 });
 
 // ---------------------------------------------------------------------------
+// The Tasks List at 390 px: the sort group above the cards and the card's own
+// first line and three labelled fields (D1 and D3)
+// ---------------------------------------------------------------------------
+
+describe("workspace lists: the Tasks List at 390 px", () => {
+  it("labels one Sort by group and keeps each card to a first-line pair and three fields", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      // D3's local day: 2028-03-01, so a 2028-02-29 due date reads Overdue.
+      app.ticks.set(new Date(2028, 2, 1, 12, 0, 0));
+      const northwind = await seedClient(app.store, "Northwind Advisory");
+      const task = await app.store.createTask({
+        clientId: northwind.clientId,
+        engagementId: northwind.engagementId,
+        title: "Draft the quarterly plan",
+        owner: "Sam Rivera",
+        dueDate: "2028-02-29",
+        status: "open",
+      });
+      const reply = await send(app.origin, { path: "/tasks" });
+      assert.equal(reply.status, 200, "GET /tasks answers");
+      assert.equal(readRadioGroup(new Page(reply.body), "Task view")?.selected, "list", "GET /tasks opens List");
+      const list = readCollection(reply.body, "tasks");
+      assert.equal(list.ids.length, 1, "one dated task is drawn");
+      const row = list.row(task.id)!;
+      assert.deepEqual({ label: row.title, href: row.href },
+        { label: "Draft the quarterly plan", href: `/tasks/${task.id}` },
+        "D3: the linked title is the record's own");
+      for (const theme of ["light", "dark"] as const) {
+        const seen = list.observe(row, { width: 390, theme });
+        // D1: one Sort by group, its three controls in column order, the
+        // default due date worded ascending and the cards directly below it.
+        assert.equal(seen.sortLabel?.visible, true, `${theme}: one visible Sort by label above the cards`);
+        assert.equal(seen.sortLabel?.text, "Sort by", `${theme}: the group is labelled Sort by`);
+        assert.deepEqual(seen.sortLinks.map((one) => [one.label, one.href, one.visible, one.reachable]),
+          [
+            ["Title", "/tasks?sort=title", true, true],
+            ["Due date", "/tasks?sort=date", true, true],
+            ["Client", "/tasks?sort=client", true, true],
+          ],
+          `${theme}: Title, Due date and Client are the only visible, reachable controls`);
+        assert.deepEqual(seen.sortLinks.filter((one) => one.sort !== "").map((one) => [one.label, one.sort]),
+          [["Due date", "ascending"]], `${theme}: Due date is the one ascending key`);
+        assert.deepEqual(seen.sortLinks.filter((one) => one.directionShown).map((one) => [one.label, one.direction]),
+          [["Due date", "ascending"]], `${theme}: the ascending direction is worded beside Due date`);
+        // No other visible Title, Due date or Client link sits above the cards:
+        // the three controls are the whole of the sort group.
+        assert.equal(seen.sortLinks.length, 3, `${theme}: the sort group holds exactly three controls`);
+        // D3: the first line pairs the linked title with the written status,
+        // then exactly three labelled fields follow in reading order.
+        const layout = seen.rows[0]!;
+        assert.deepEqual(layout.firstLine.leading, "Title", `${theme}: the linked title leads the first line`);
+        assert.deepEqual(layout.firstLine.trailing, "Status", `${theme}: the written status trails the same line`);
+        assert.deepEqual(layout.firstLine.leadingLink,
+          { label: "Draft the quarterly plan", href: `/tasks/${task.id}` },
+          `${theme}: the left of the first line is the record's own link`);
+        assert.equal(layout.firstLine.trailingText, "Open", `${theme}: the right of the first line reads Open`);
+        assert.deepEqual(layout.fields.map((field) => [field.label, field.value]),
+          [
+            ["Owner", "Sam Rivera"],
+            ["Due date", "Tue 29 Feb 2028 Overdue"],
+            ["Client", "Northwind Advisory"],
+          ],
+          `${theme}: Owner, Due date and Client follow the pair, in that order`);
+        assert.deepEqual(layout.fields[2].links,
+          [{ label: "Northwind Advisory", href: `/clients/${northwind.clientId}` }],
+          `${theme}: the Client field is the client link`);
+        assert.deepEqual(layout.labels, ["Owner", "Due date", "Client"],
+          `${theme}: each of the three labels appears once within the card`);
+        assert.deepEqual(layout.tracks.length >= 2, true, `${theme}: the card keeps two grid tracks`);
+        assert.deepEqual(seen.pairs.every((one) => one.fits), true,
+          `${theme}: every pair fits the card without a sideways scroll`);
+        assert.equal(seen.horizontalFit, true, `${theme}: the table needs no sideways scroll`);
+      }
+      const detail = await send(app.origin, { path: row.href });
+      assert.equal(detail.status, 200, "the linked title opens the record");
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // The composed Tasks document: two views at both entry URLs
 // ---------------------------------------------------------------------------
 
@@ -1365,20 +1527,29 @@ describe("workspace lists: the composed Tasks document", () => {
       assert.deepEqual(list.columns.map((column) => column.href),
         ["/tasks?sort=title", "", "", "/tasks?sort=date", "/tasks?sort=client"],
         "the list panel's sorts are absolute /tasks destinations");
-      for (const [sort, order, marked] of [
-        ["title", ["Alpha", "Beta"], 0],
-        ["date", ["Beta", "Alpha"], 3],
-        ["client", ["Beta", "Alpha"], 4],
+      // From the board entry's own List panel, each displayed control is
+      // followed by its served href, and each destination opens List with its
+      // chosen key ascending, its sole marked header and its ordered cards.
+      const boardList = readCollection(reply.body, "tasks");
+      const controls = boardList.observe(boardList.rows[0]!, { width: 390, theme: "light" }).sortLinks;
+      for (const [label, order, key] of [
+        ["Title", ["Alpha", "Beta"], "title"],
+        ["Due date", ["Beta", "Alpha"], "date"],
+        ["Client", ["Beta", "Alpha"], "client"],
       ] as const) {
-        const sorted = await send(app.origin, { path: `/tasks?sort=${sort}` });
-        assert.equal(sorted.status, 200, `/tasks?sort=${sort}`);
+        const control = controls.find((one) => one.label === label)!;
+        assert.equal(control.href, `/tasks?sort=${key}`, `the board's List panel offers ${label} at ${control.href}`);
+        const sorted = await send(app.origin, { path: control.href });
+        assert.equal(sorted.status, 200, control.href);
         const sortedGroup = readRadioGroup(new Page(sorted.body), "Task view")!;
-        assert.equal(sortedGroup.selected, "list", `/tasks?sort=${sort} opens List`);
+        assert.equal(sortedGroup.selected, "list", `${control.href} opens List`);
         const collection = readCollection(sorted.body, "tasks");
-        assert.deepEqual(collection.rows.map((row) => row.title), [...order], `/tasks?sort=${sort} orders its rows`);
-        assert.deepEqual(collection.columns.map((column) => column.sort || "-"),
-          collection.columns.map((_, index) => (index === marked ? "ascending" : "-")),
-          `/tasks?sort=${sort} marks only its own header`);
+        assert.deepEqual(collection.rows.map((row) => row.title), [...order], `${control.href} orders its rows`);
+        const seen = collection.observe(collection.rows[0]!, { width: 390, theme: "light" });
+        assert.deepEqual(seen.sortLinks.filter((one) => one.sort !== "").map((one) => [one.label, one.sort]),
+          [[label, "ascending"]], `${control.href} marks only its own header, ascending`);
+        assert.deepEqual(seen.sortLinks.filter((one) => one.directionShown).map((one) => one.direction),
+          ["ascending"], `${control.href} words the direction once`);
       }
     } finally {
       await app.close();

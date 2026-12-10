@@ -112,6 +112,72 @@ export interface CollectionObservation {
         readonly beneathTitle: boolean;
       }
     | undefined;
+  /** Every sort control above the records: what it says, where it goes, whether a person sees it. */
+  readonly sortLinks: readonly SortControl[];
+  /** Every row's layout at this width: its tracks, cell placement, first-line pair and fields. */
+  readonly rows: readonly RowLayout[];
+}
+
+/**
+ * One sort control above the records, as a person meets it: the visible words
+ * of the anchor, its destination, whether a keyboard can land on it, and the
+ * direction words the row shows beside it. The direction words are read apart
+ * from the column header's own `aria-sort`, so a page that words the direction
+ * beside the anchor and a page that only marks the header can be told apart.
+ */
+export interface SortControl {
+  /** The anchor's visible words, the column name a person reads. */
+  readonly label: string;
+  /** The anchor's destination, as served. */
+  readonly href: string;
+  /** True when the control paints and no ancestor hides or clips it. */
+  readonly visible: boolean;
+  /** True when Tab can land on the control. */
+  readonly reachable: boolean;
+  /** The direction words shown beside the anchor, or "" when it words none. */
+  readonly direction: string;
+  /** True when those direction words are shown to a person at this width. */
+  readonly directionShown: boolean;
+  /** The `aria-sort` the control's own column header states, or "". */
+  readonly sort: string;
+}
+
+/** One labelled field a person reads after the first line of a card. */
+export interface RowField {
+  /** The visible label the card shows for this field, or "" when it shows none. */
+  readonly label: string;
+  /** True when the label paints at this width. */
+  readonly labelShown: boolean;
+  /** The value the field shows, with the mark words its badges carry. */
+  readonly value: string;
+  /** The anchors inside the value. */
+  readonly links: readonly CollectionLink[];
+}
+
+/**
+ * One row laid out the way a browser places it at one width: the grid tracks
+ * the row resolves, the line each cell lands on, the cell the first line starts
+ * with and the one it ends with, and the labelled fields beneath that pair.
+ */
+export interface RowLayout {
+  readonly tracks: readonly string[];
+  readonly cells: readonly {
+    readonly column: string;
+    readonly row: number;
+    readonly columnSpan: readonly [number, number];
+    readonly cssOrder: string;
+  }[];
+  /** The first line: its leading cell and the cell at its trailing edge. */
+  readonly firstLine: {
+    readonly leading: string;
+    readonly trailing: string;
+    readonly leadingLink: CollectionLink | undefined;
+    readonly trailingText: string;
+  };
+  /** The labelled fields in reading order beneath the first line. */
+  readonly fields: readonly RowField[];
+  /** Every visible label drawn inside the row, so a duplicate is counted. */
+  readonly labels: readonly string[];
 }
 
 /** A conservative average glyph advance at the 16 px base type. */
@@ -634,7 +700,9 @@ export class CollectionPage {
 
     const head = table === undefined ? undefined : this.page.descendants(table).find((one) => one.tag === "thead");
     const headRow = head === undefined ? undefined : this.page.descendants(head).find((one) => one.tag === "tr");
-    const sortLabelElement = this.page.withAttr("data-sort-label")[0];
+    // The sort label is read inside the list panel's own collection region, so a
+    // second label elsewhere on the composed document is never counted here.
+    const sortLabelElement = this.page.within(this.panel, "data-sort-label")[0];
     const sortLabelCss = sortLabelElement === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(sortLabelElement), options);
 
     const columns = this.columns;
@@ -645,7 +713,7 @@ export class CollectionPage {
         const value = this.page.within(cell, "data-field-value")[0] ?? cell;
         const labelElement = this.page.within(cell, "data-field")[0];
         const cellCss = effectiveCss(style, frameOf(cell), options);
-        const shown = labelElement !== undefined && effectiveCss(style, frameOf(labelElement), options).get("display") !== "none";
+        const shown = labelElement !== undefined && shownAt(style, labelElement, options);
         const column = columns[index]?.label ?? "";
         const label = shown && labelElement !== undefined ? visibleText(labelElement) : column;
         // The pair reads complete when the label is shown and nothing it needs
@@ -680,7 +748,7 @@ export class CollectionPage {
           ? undefined
           : {
               text: visibleText(sortLabelElement),
-              visible: sortLabelCss.get("display") !== "none",
+              visible: shownAt(style, sortLabelElement, options),
             },
       sortGroup: {
         label: attrOf(headRow, "aria-label"),
@@ -700,8 +768,164 @@ export class CollectionPage {
               sameCell: titleCell !== undefined && this.page.descendants(titleCell).includes(kindElement),
               beneathTitle: kindElement !== titleAnchor && kindElement.ancestors.includes(titleCell!) && titleAnchor.ancestors.includes(titleCell!),
             },
+      sortLinks: this.sortControls(options),
+      rows: this.rowLayouts(options),
     };
   }
+
+  /**
+   * Every sort control the collection draws above its records, read inside the
+   * list panel's own region: its visible words, its served destination, the
+   * direction words beside it and whether those words paint at this width. A
+   * control inside an ancestor that is hidden, visually clipped or removed from
+   * focus is reported as not visible or not reachable rather than passing on its
+   * presence in the markup alone.
+   */
+  sortControls(options: { readonly width: number; readonly theme: "light" | "dark" }): readonly SortControl[] {
+    const style = servedStyle(this.page.html);
+    const scope = this.scope;
+    if (scope === undefined) return [];
+    // Only the controls above the first record: the header row's own links, so a
+    // record's title or client link is never read as a sort control.
+    const head = this.page.descendants(scope).find((element) => element.tag === "thead");
+    const headRow = head === undefined ? undefined : this.page.descendants(head).find((element) => element.tag === "tr");
+    return this.page.links(headRow).map((anchor) => {
+      const header = anchor.ancestors.find((one) => one.tag === "th");
+      const directionElement = this.page.within(header ?? anchor, "data-sort-direction")[0];
+      const directionCss = directionElement === undefined
+        ? new Map<string, string>()
+        : effectiveCss(style, frameOf(directionElement), options);
+      return {
+        label: visibleText(anchor),
+        href: anchor.href ?? "",
+        visible: shownAt(style, anchor, options),
+        reachable:
+          shownAt(style, anchor, options) &&
+          !anchor.ancestors.some((one) => effectiveCss(style, frameOf(one), options).get("display") === "none") &&
+          attrOf(anchor, "tabindex") !== "-1",
+        direction: directionElement === undefined ? "" : visibleText(directionElement),
+        directionShown:
+          directionElement !== undefined &&
+          directionCss.get("display") !== "none" &&
+          shownAt(style, directionElement, options),
+        sort: attrOf(header, "aria-sort"),
+      };
+    });
+  }
+
+  /**
+   * Every row the collection draws, laid out as a browser places it at this
+   * width: the grid the row resolves, each cell's line, its column span and its
+   * CSS `order`, so the first line and the fields beneath it are read from where
+   * a person actually sees them rather than from the document order alone.
+   */
+  rowLayouts(options: { readonly width: number; readonly theme: "light" | "dark" }): readonly RowLayout[] {
+    const style = servedStyle(this.page.html);
+    const columns = this.columns;
+    return this.rows.map((one) => {
+      const rowCss = effectiveCss(style, frameOf(one.element), options);
+      const tracks = tracksOf(rowCss.get("grid-template-columns") ?? "");
+      const cells = this.page
+        .descendants(one.element)
+        .filter((cell) => cell.tag === "td")
+        .map((cell, index) => {
+          const css = effectiveCss(style, frameOf(cell), options);
+          return {
+            column: columns[index]?.label ?? "",
+            row: lineOf(css.get("grid-row")),
+            columnSpan: spanOf(css.get("grid-column"), tracks.length),
+            cssOrder: css.get("order") ?? "0",
+          };
+        });
+      // The first line is the lowest line the row places a cell on: its leading
+      // cell is the one whose column span starts furthest left, and its trailing
+      // cell the one ending furthest right.
+      const firstLine = cells.length === 0 ? 1 : Math.min(...cells.map((cell) => cell.row));
+      const onFirst = cells.filter((cell) => cell.row === firstLine);
+      const leading = onFirst.reduce((best, cell) => (cell.columnSpan[0] < best.columnSpan[0] ? cell : best), onFirst[0]);
+      const trailing = onFirst.reduce((best, cell) => (cell.columnSpan[1] > best.columnSpan[1] ? cell : best), onFirst[0]);
+      const leadingCell = this.page.descendants(one.element).filter((cell) => cell.tag === "td")[
+        cells.findIndex((cell) => cell === leading)
+      ];
+      const trailingCell = this.page.descendants(one.element).filter((cell) => cell.tag === "td")[
+        cells.findIndex((cell) => cell === trailing)
+      ];
+      const fields: RowField[] = this.page
+        .descendants(one.element)
+        .filter((cell) => cell.tag === "td")
+        .map((cell, index) => {
+          const labelElement = this.page.within(cell, "data-field")[0];
+          const value = this.page.within(cell, "data-field-value")[0] ?? cell;
+          return {
+            column: columns[index]?.label ?? "",
+            label: labelElement === undefined ? "" : visibleText(labelElement),
+            labelShown: labelElement !== undefined && shownAt(style, labelElement, options),
+            value: spokenText(value),
+            links: linksIn(this.page, value),
+          };
+        })
+        .filter((field) => field.labelShown && field.label !== "");
+      return {
+        tracks,
+        cells,
+        firstLine: {
+          leading: leading.column,
+          trailing: trailing.column,
+          leadingLink: leadingCell === undefined ? undefined : linksIn(this.page, leadingCell)[0],
+          trailingText: trailingCell === undefined ? "" : spokenText(this.page.within(trailingCell, "data-field-value")[0] ?? trailingCell),
+        },
+        fields,
+        labels: this.page
+          .within(one.element, "data-field")
+          .filter((element) => shownAt(style, element, options))
+          .map((element) => visibleText(element)),
+      };
+    });
+  }
+}
+
+/** True when an element paints at this width and theme: no `display:none` and no clip on it or an ancestor. */
+function shownAt(
+  style: string,
+  element: PageElement,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): boolean {
+  for (const node of [element, ...element.ancestors]) {
+    const css = effectiveCss(style, frameOf(node), options);
+    if (css.get("display") === "none") return false;
+    if (css.get("clip-path") === "inset(50%)" || /^rect\(0(?:px)?,? 0/.test(css.get("clip") ?? "")) return false;
+  }
+  return true;
+}
+
+/** The grid tracks a `grid-template-columns` value states, as written. */
+function tracksOf(value: string): string[] {
+  if (value === "" || value === "none") return [];
+  return value.split(/\s+/).filter((one) => one !== "");
+}
+
+/** The last line number a `grid-row` value states, defaulting to the first. */
+function lineOf(value: string | undefined): number {
+  if (value === undefined || value === "" || value === "auto") return 1;
+  const parts = value.split("/").map((one) => one.trim());
+  const start = Number.parseInt(parts[0] ?? "1", 10);
+  if (parts.length > 1) {
+    const end = Number.parseInt(parts[1] ?? "", 10);
+    if (Number.isFinite(end)) return end > 0 ? end - 1 : Math.max(1, start);
+  }
+  return Number.isFinite(start) ? Math.max(1, start) : 1;
+}
+
+/** The column span a `grid-column` value states, in whole tracks. */
+function spanOf(value: string | undefined, count: number): [number, number] {
+  if (value === undefined || value === "" || value === "auto") return [1, Math.max(1, count)];
+  const parts = value.split("/").map((one) => one.trim());
+  const start = Number.parseInt(parts[0] ?? "1", 10);
+  if (parts.length > 1) {
+    const end = parts[1] === "-1" ? count + 1 : Number.parseInt(parts[1] ?? "", 10);
+    if (Number.isFinite(end)) return [Math.max(1, start), Math.max(start, end - 1)];
+  }
+  return [Math.max(1, start), Math.max(1, start)];
 }
 
 /** Read one workspace collection page, `/tasks`, `/items` or `/meetings`. */
