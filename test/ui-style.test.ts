@@ -691,6 +691,7 @@ const PHONE_SUMMARY_FILLS: ColourExemption[] = [
 const BOARD_INK_MARKS: ColourExemption[] = [
   { selectors: [".lane-name i"], property: "background", value: "currentColor" },
   { selectors: [".board-card .priority .ico"], property: "color", value: "currentColor" },
+  { selectors: [".card-options[open]>summary .ico"], property: "color", value: "inherit" },
 ];
 
 /** A resolved CSS length in CSS pixels: a rem value times the 16 px root. */
@@ -864,7 +865,7 @@ describe("ui-style: component and board values resolve through the shared tokens
     assert.deepEqual(
       [...tokenBackedColours(BOARD_STYLE, "the board addition", BOARD_INK_MARKS)].sort(),
       BOARD_INK_MARKS.map((one) => `${one.property}:${one.value}`).sort(),
-      "only the board's two inherited-ink marks name no token",
+      "only the board's inherited-ink marks name no token",
     );
     for (const theme of THEMES) {
       const map = themeTokens(tokens, theme);
@@ -1026,7 +1027,10 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     assert.match(BOARD_STYLE, /\.board\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
     assert.match(BOARD_STYLE, /@media \(max-width:1000px\)\{\.board\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}\}/);
     assert.match(BOARD_STYLE, /@media \(max-width:560px\)\{\.board\{grid-template-columns:minmax\(0,1fr\)\}\}/);
-    assert.match(BOARD_STYLE, /\.move-form button\{[^}]*width:100%/);
+    // The move button is a compact outlined action beside its select, never
+    // stretched across the panel: it keeps its words and its arrow glyph.
+    assert.match(BOARD_STYLE, /\.move-form button\{[^}]*width:auto/);
+    assert.match(BOARD_STYLE, /\.move-form \.select-row\{[^}]*display:flex/);
     // Status is never colour alone: every heading keeps its visible text label,
     // and the actionable states pair the info colour while waiting and done
     // take their own pairs.
@@ -1046,9 +1050,20 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     assert.equal(declaration(doneBadge, "color"), "var(--success-text)");
     assert.equal(declaration(doneBadge, "border-color"), "var(--success-line)");
     assert.doesNotMatch(BOARD_STYLE, /\.column-(open|in_progress|waiting|done) \.badge\{/, "no column-wide badge rule");
-    // Long names wrap and grid children shrink.
+    // Long names wrap and grid children shrink, in every lane and in every
+    // fact's own value column.
     assert.match(BOARD_STYLE, /\.board-column\{[^}]*overflow-wrap:anywhere/);
     assert.match(BOARD_STYLE, /\.board-card \.card-options-fields dd\{[^}]*min-width:0/);
+    assert.match(BOARD_STYLE, /\.board-card \.fact\{[^}]*grid-template-columns:5\.25rem minmax\(0,1fr\)/);
+    // The open panel floats beside its card: it is positioned out of the card's
+    // flow and declares its own width, and the open card is raised above its
+    // neighbours so the panel is not covered.
+    assert.match(BOARD_STYLE, /\.board-card \.card-options-body\{[^}]*position:absolute/);
+    assert.match(BOARD_STYLE, /\.board-card \.card-options-body\{[^}]*width:19\.25rem/);
+    assert.match(BOARD_STYLE, /\.column-waiting \.card-options-body,\.column-done \.card-options-body\{[^}]*right:calc\(100% \+ var\(--space-3\)\)/);
+    assert.match(BOARD_STYLE, /:has\(\.card-options\[open\]\)\{z-index:3\}/);
+    // The priority chip never shrinks and never breaks between glyph and word.
+    assert.match(BOARD_STYLE, /\.board-card \.priority\{[^}]*flex:0 0 auto[^}]*white-space:nowrap/);
     assert.match(UI_STYLE, /\.row>\*\{min-width:0;overflow-wrap:anywhere\}/);
     assert.match(UI_STYLE, /\.grid>\*\{min-width:0\}/);
     assert.match(UI_STYLE, /\.table-scroll\{[^}]*overflow-x:auto/);

@@ -658,7 +658,7 @@ describe("workspace lists: ids and free text", () => {
       assert.equal(hrefs[0], `/${one.family}/${encodeURIComponent(one.id)}`, "each raw id is one encoded segment");
       assert.ok(!hrefs[0].includes("<") && !hrefs[0].includes('"'), "the encoded segment carries no raw markup");
       // Only the renderer's own elements appear: nothing stored became a tag.
-      const allowed = "main|a|span|time|div|table|thead|tbody|tr|th|td|h1|p|svg|path|g|rect|circle|fieldset|legend|label|input|section|header|style|nav|ul|li|h2|h3|img|summary|details|select|option|button|form|em|b|i|dl|dt|dd";
+      const allowed = "main|a|span|time|div|table|thead|tbody|tr|th|td|h1|p|svg|path|g|rect|circle|fieldset|legend|label|input|section|header|style|nav|ul|li|h2|h3|h4|img|summary|details|select|option|button|form|em|b|i|dl|dt|dd";
       assert.ok(
         !new RegExp(`<(?!\\/?(?:${allowed})\\b)[^>]*>`).test(main),
         "stored text never becomes an element",

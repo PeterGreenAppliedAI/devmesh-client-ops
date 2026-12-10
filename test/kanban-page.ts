@@ -14,6 +14,7 @@
  * its own card's disclosure, and a missing scope stays empty rather than
  * falling back to a similar-looking control elsewhere on the page.
  */
+import assert from "node:assert/strict";
 import {
   attrOf,
   Page,
@@ -22,6 +23,7 @@ import {
   type Disclosure,
   type PageElement,
 } from "./page-reader.ts";
+import { frameOf, resolveValue, themeTokens, winningDeclarations } from "./style-rules.ts";
 
 /** One card's move form, as a browser would show and submit it. */
 export interface MoveForm {
@@ -77,6 +79,18 @@ export interface BoardCard {
   readonly factLinks: ReadonlyMap<string, string>;
   /** The move form in this card's own disclosure, or undefined. */
   readonly move: MoveForm | undefined;
+  /** True when the card marks exactly one face and exactly one options disclosure. */
+  readonly oneFaceAndOneDisclosure: boolean;
+  /** Every destination linked inside the card's closed face, in document order. */
+  readonly faceHrefs: readonly string[];
+  /** The controls the closed face carries: a face holds none of them. */
+  readonly faceControls: {
+    readonly selects: number;
+    readonly forms: number;
+    readonly factTables: number;
+  };
+  /** True when the priority and options row is read before the face it opens onto. */
+  readonly toolsBeforeFace: boolean;
   /** The card's own raw markup, for the escaping checks that read the bytes emitted. */
   readonly outer: string;
   /** The face's own raw markup, so a test can check what the closed face carries. */
@@ -130,6 +144,9 @@ export interface KanbanPage {
   /** The lanes, in document order. */
   readonly lanes: readonly BoardLane[];
 }
+
+/** The five facts one card's disclosure prints, in the order it prints them. */
+const FACT_NAMES = ["client", "engagement", "project", "owner", "due-date"] as const;
 
 /** The disclosure element a card carries, found inside that card only. */
 function optionsElement(page: Page, card: PageElement): PageElement | undefined {
@@ -191,7 +208,13 @@ function moveFormOf(page: Page, form: PageElement): MoveForm {
 
 /** Read one card's face and its disclosed options. */
 function cardOf(page: Page, element: PageElement): BoardCard {
-  const face = fieldElement(page, element, "face") ?? element;
+  // A card's face is the element the card itself marks; a card that loses it
+  // reads as no title, no client and no date rather than answering with the
+  // whole card, so a lost face fails the assertion that named it.
+  const faces = page
+    .within(element, "data-field")
+    .filter((one) => attrOf(one, "data-field") === "face");
+  const face = faces.length === 1 ? faces[0] : undefined;
   const title = fieldElement(page, face, "title");
   const anchor = page.links(title)[0];
   const options = optionsElement(page, element);
@@ -204,6 +227,8 @@ function cardOf(page: Page, element: PageElement): BoardCard {
   const facts = new Map<string, string>();
   const factLinks = new Map<string, string>();
   for (const field of page.within(options, "data-field")) {
+    // The panel's five labelled facts, and nothing else the panel marks.
+    if (!(FACT_NAMES as readonly string[]).includes(attrOf(field, "data-field"))) continue;
     facts.set(attrOf(field, "data-field"), visibleText(field));
     factLinks.set(attrOf(field, "data-field"), page.links(field)[0]?.href ?? "");
   }
@@ -223,9 +248,176 @@ function cardOf(page: Page, element: PageElement): BoardCard {
     facts,
     factLinks,
     move: form === undefined ? undefined : moveFormOf(page, form),
+    // One face and one disclosure per card, counted rather than assumed: a
+    // duplicate disclosure or a second face fails the count.
+    faceHrefs: page.links(face).map((anchor) => anchor.href ?? ""),
+    faceControls: {
+      selects: page.descendants(face).filter((one) => one.tag === "select").length,
+      forms: page.descendants(face).filter((one) => one.tag === "form").length,
+      factTables: page.descendants(face).filter((one) => one.tag === "dl").length,
+    },
+    toolsBeforeFace:
+      options !== undefined &&
+      face !== undefined &&
+      page.elements.indexOf(options) < page.elements.indexOf(face),
+    oneFaceAndOneDisclosure:
+      faces.length === 1 &&
+      page
+        .within(element, "data-disclosure")
+        .filter((one) => attrOf(one, "data-disclosure") === "options").length === 1,
     outer: element.outer,
-    faceOuter: face.outer,
+    faceOuter: face?.outer ?? "",
   };
+}
+
+/** One element's declared length in pixels, resolving a `rem` value at 16 px. */
+function declaredPx(value: string): number {
+  const match = /^(-?[\d.]+)(px|rem)?$/.exec(value.trim());
+  if (match === null) return Number.NaN;
+  const number = Number(match[1]);
+  return match[2] === "rem" ? number * 16 : number;
+}
+
+/** One element's declarations, resolved through the theme's own token map. */
+function resolvedStyle(
+  style: string,
+  element: PageElement,
+  width: number,
+  theme: "light" | "dark",
+): Map<string, string> {
+  const tokens = themeTokens(style, theme);
+  const resolved = new Map<string, string>();
+  for (const [property, value] of winningDeclarations(style, frameOf(element), width, theme)) {
+    resolved.set(property, resolveValue(value, tokens));
+  }
+  return resolved;
+}
+
+/**
+ * True when one element takes part in the ordinary flow of the card it sits in
+ * and so adds to that card's width or height: it is still displayed, and
+ * neither it nor any ancestor up to the card is positioned out of flow. A panel
+ * anchored absolutely beside the card, or one the stylesheet hides until its
+ * disclosure opens, adds nothing; a panel left in normal flow does.
+ */
+function takesCardSpace(
+  style: string,
+  card: PageElement,
+  element: PageElement,
+  width: number,
+  theme: "light" | "dark",
+): boolean {
+  if (resolvedStyle(style, element, width, theme).get("display") === "none") return false;
+  // `ancestors` reads outermost first, so the elements between the panel and
+  // its own card are the tail of that list, from the card inwards.
+  const inner = element.ancestors.slice(element.ancestors.indexOf(card));
+  for (const one of [element, ...inner]) {
+    const position = resolvedStyle(style, one, width, theme).get("position");
+    if (position === "absolute" || position === "fixed") return false;
+  }
+  return true;
+}
+
+/** One card's disclosed panel, measured against the stylesheet that was served. */
+export interface CardLayout {
+  /** True when a shown fact row would add to the card's own width or height. */
+  readonly factsTakeCardSpace: boolean;
+  /** True when the shown move form would add to the card's own width or height. */
+  readonly moveTakesCardSpace: boolean;
+  /** True when the panel's facts are actually shown, so hiding it cannot pass. */
+  readonly factsShown: boolean;
+  /** True when the panel's form is actually shown and carries its two controls. */
+  readonly moveShown: boolean;
+  /** Every labelled fact the panel prints, in its own order. */
+  readonly factLabels: readonly string[];
+  /** True when the trigger shows its own × dismissal while the panel is open. */
+  readonly closeShown: boolean;
+  /** The declared width of the open panel in pixels, or NaN when it is bounded by a formula. */
+  readonly panelWidth: number;
+  /** True when the panel's own rule declares a width, so it never fits its trigger. */
+  readonly panelDeclaresWidth: boolean;
+}
+
+/** The card carrying one stored id inside a board scope, or undefined. */
+function boardCardIn(page: Page, scope: PageElement | undefined, taskId: string): PageElement | undefined {
+  return page
+    .within(scope, "data-record-id")
+    .find((one) => attrOf(one, "data-record-id") === taskId);
+}
+
+/**
+ * A parsed copy of the served page in which the chosen card's disclosure is the
+ * one open disclosure, plus the served style blocks in source order. Opening is
+ * what a person does and nothing else about the document changes, so the
+ * measurement reads the markup and the stylesheet the server itself sent rather
+ * than a stand-in built for the test.
+ */
+function openOnlyDisclosure(html: string, taskId: string): { readonly html: string; readonly style: string } {
+  const blocks = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)];
+  const style = blocks.map((match) => match[1]).join("\n");
+  const page = new Page(html);
+  const card = boardCardIn(page, boardScope(page), taskId);
+  const details =
+    card === undefined
+      ? undefined
+      : page.within(card, "data-disclosure").find((one) => attrOf(one, "data-disclosure") === "options");
+  const outer = details?.outer ?? "";
+  const opened =
+    outer === "" ? html : html.replace(outer, outer.replace(/^<details/, "<details open"));
+  return { html: opened, style };
+}
+
+/**
+ * Measure one card's panel in its open state: whether the disclosed facts and
+ * the move form take part in the card's own layout, whether they are shown at
+ * all, the facts' own labels in order, the × dismissal's visibility and the
+ * panel's declared width. Both layout participation and visibility are reported
+ * separately, so a stylesheet that merely hides the panel cannot pass.
+ */
+export function cardLayoutOf(
+  html: string,
+  taskId: string,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): CardLayout {
+  const opened = openOnlyDisclosure(html, taskId);
+  const page = new Page(opened.html);
+  const card = boardCardIn(page, boardScope(page), taskId);
+  assert.ok(card !== undefined, `the page shows a card for ${taskId}`);
+  const style = opened.style;
+  // The panel's own five facts, read inside the panel so the closed face's own
+  // repeats of the client and the date are never counted as panel facts.
+  const panel = page.within(card, "data-options-panel")[0];
+  const facts = page
+    .within(panel, "data-field")
+    .filter((one) => FACT_NAMES.includes(attrOf(one, "data-field") as (typeof FACT_NAMES)[number]));
+  const form = page.within(panel, "data-form").find((one) => attrOf(one, "data-form") === "move");
+  const close = page.within(card, "data-close")[0];
+  const width = panel === undefined ? "" : resolvedStyle(style, panel, options.width, options.theme).get("width") ?? "";
+  const panelWidth = declaredPx(width);
+  return {
+    factsTakeCardSpace: facts.some((one) => takesCardSpace(style, card!, one, options.width, options.theme)),
+    moveTakesCardSpace:
+      form !== undefined && takesCardSpace(style, card!, form, options.width, options.theme),
+    factsShown: facts.length === 5 && facts.every((one) => !isHidden(style, one, options)),
+    moveShown:
+      form !== undefined &&
+      !isHidden(style, form, options) &&
+      page.descendants(form).filter((one) => one.tag === "select").length === 1 &&
+      page.descendants(form).filter((one) => one.tag === "button").length === 1,
+    factLabels: page.descendants(card).filter((one) => one.tag === "dt").map((one) => visibleText(one)),
+    closeShown: close !== undefined && !isHidden(style, close, options),
+    panelWidth,
+    panelDeclaresWidth: width !== "",
+  };
+}
+
+/** True when one element is hidden outright by the served stylesheet. */
+function isHidden(
+  style: string,
+  element: PageElement,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): boolean {
+  return resolvedStyle(style, element, options.width, options.theme).get("display") === "none";
 }
 
 /**
