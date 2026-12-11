@@ -669,12 +669,14 @@ export const BOARD_STYLE = [
   // is never the only signal.
   ".lane-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2);padding:var(--space-1) var(--space-1) var(--space-3)}",
   ".lane-name{display:flex;align-items:center;gap:var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--text);margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
-  // The status words keep normal heading ink; the status colour rides in the
-  // h2's own dot, which the visible label span inherits, as it did before.
+  // The status words keep normal heading ink, set on the label span, while the
+  // status colour rides in the h2 itself and is inherited by its dot: neutral
+  // for Open, blue for In progress, amber for Waiting and green for Done.
   ".lane-name span{color:var(--text)}",
   ".lane-name i{width:8px;height:8px;border-radius:var(--radius-pill);background:currentColor;flex:0 0 auto}",
   ".lane-count{color:var(--muted);margin-left:auto;background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-badge);padding:var(--space-0) var(--space-2);font-size:var(--size-xs);font-weight:var(--weight-semibold);font-variant-numeric:tabular-nums}",
-  ".column-open h2,.column-in_progress h2{color:var(--info-text)}",
+  ".column-open h2{color:var(--muted)}",
+  ".column-in_progress h2{color:var(--info-text)}",
   ".column-waiting h2{color:var(--warning-text)}",
   ".column-done h2{color:var(--success-text)}",
   // A short card: the priority and the options control in one top row, then

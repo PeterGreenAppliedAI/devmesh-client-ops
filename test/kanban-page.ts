@@ -15,14 +15,7 @@
  * falling back to a similar-looking control elsewhere on the page.
  */
 import assert from "node:assert/strict";
-import {
-  attrOf,
-  Page,
-  readDisclosure,
-  visibleText,
-  type Disclosure,
-  type PageElement,
-} from "./page-reader.ts";
+import { attrOf, Page, readDisclosure, visibleText, type Disclosure, type PageElement } from "./page-reader.ts";
 import { frameOf, resolveValue, themeTokens, winningDeclarations } from "./style-rules.ts";
 
 /** One card's move form, as a browser would show and submit it. */
@@ -325,6 +318,59 @@ function resolvedStyle(
   }
   return resolved;
 }
+
+/**
+ * The resolved declarations of one rendered element at the laptop width, read
+ * through the theme's own tokens: the colour a reader actually sees.
+ */
+export function drawnStyle(
+  style: string,
+  element: PageElement,
+  theme: "light" | "dark",
+): Map<string, string> {
+  return resolvedStyle(style, element, LAPTOP_WIDTH, theme);
+}
+
+/**
+ * The elements of one rendered document carrying an attribute's value, in
+ * document order: the hook a rendered lane or card is found by.
+ */
+export function pageOf(html: string, attr: string, value: string): PageElement {
+  const found = new Page(html).withAttr(attr).filter((one) => attrOf(one, attr) === value);
+  assert.ok(found.length > 0, `the document renders a ${attr}="${value}" element`);
+  return found[0]!;
+}
+
+/** The lane's own decorative status dot: the hidden glyph inside its heading. */
+export function dotOf(lane: PageElement): PageElement {
+  const dot = new Page(lane.outer).elements.find((one) => one.tag === "i" && attrOf(one, "aria-hidden") === "true");
+  assert.ok(dot !== undefined, "the lane heading draws its status dot");
+  return dot;
+}
+
+/**
+ * The tone a lane's dot paints, read where the reader meets it: the ink the
+ * lane heading itself carries, which the dot takes by `currentColor`. So the
+ * assertion checks the colour a person sees beside the status words, in the
+ * lane the words belong to, rather than a token named in the stylesheet.
+ */
+export function laneInk(style: string, lane: PageElement, theme: "light" | "dark"): string {
+  const parsed = new Page(lane.outer);
+  const heading = parsed.elements.find((one) => one.tag === "h2");
+  assert.ok(heading !== undefined, "the lane heading carries its status words");
+  const ink = drawnStyle(style, heading, theme).get("color");
+  assert.match(ink ?? "", /^#[0-9a-f]{6}$/, `the lane heading paints a resolved ink in ${theme}`);
+  const dot = dotOf(lane);
+  assert.equal(
+    drawnStyle(style, dot, theme).get("background"),
+    "currentColor",
+    "the dot paints the ink its heading carries",
+  );
+  return ink!;
+}
+
+/** The laptop width the four-lane board is drawn at. */
+const LAPTOP_WIDTH = 1366;
 
 /**
  * True when one element takes part in the ordinary flow of the card it sits in

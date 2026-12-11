@@ -12,7 +12,7 @@ import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readMain, readShell } from "./shell-page.ts";
 import { readCollection } from "./collection-page.ts";
-import { readKanban } from "./kanban-page.ts";
+import { laneInk, pageOf, readKanban } from "./kanban-page.ts";
 import { parseRules } from "./style-rules.ts";
 import { homeLayout, readHome, homeCounts, trackFraction } from "./home-groups.ts";
 
@@ -954,6 +954,7 @@ describe("ui-style: both palettes clear WCAG AA", () => {
         ["primary button", "--on-accent", "--accent"],
         ["error", "--danger-text", "--ground"],
         ["board heading", "--info-text", "--surface-muted"],
+        ["open board heading", "--muted", "--surface-muted"],
         ["card text", "--text", "--surface"],
         ["info badge", "--info-text", "--info-bg"],
         ["success badge", "--success-text", "--success-bg"],
@@ -1063,10 +1064,11 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     assert.match(BOARD_STYLE, /\.move-form button\{[^}]*width:auto/);
     assert.match(BOARD_STYLE, /\.move-form \.select-row\{[^}]*display:flex/);
     // Status is never colour alone. The rendered labels keep ordinary heading
-    // ink and are read in board order with their tallies; the lane's h2 keeps
-    // its status pair — blue for Open and In progress, amber for Waiting and
-    // green for Done — which its dot inherits, and each lane keeps a fine top
-    // edge keyed to the same tones.
+    // ink and are read in board order with their tallies; the lane's h2 carries
+    // its own status tone, which its dot inherits — neutral for Open, blue for
+    // In progress, amber for Waiting and green for Done — and each lane keeps a
+    // fine top edge keyed to the same tones. The dots are read where they are
+    // drawn, in the lane the reader meets them in.
     const lanes = renderBoard(
       { clients: [], engagements: [], projects: [], tasks: [], items: [], meetings: [] },
       { kind: "all" },
@@ -1078,9 +1080,23 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     assert.match(BOARD_STYLE, /\.lane-name span\{[^}]*color:var\(--text\)/, "the status words keep heading ink");
     assert.match(BOARD_STYLE, /\.lane-count\{[^}]*margin-left:auto/, "the tally sits at the trailing edge");
     assert.match(BOARD_STYLE, /\.lane-name i\{[^}]*background:currentColor/, "each dot paints the colour its heading carries");
-    assert.match(BOARD_STYLE, /\.column-open h2,\.column-in_progress h2\{color:var\(--info-text\)/);
-    assert.match(BOARD_STYLE, /\.column-waiting h2\{color:var\(--warning-text\)/);
-    assert.match(BOARD_STYLE, /\.column-done h2\{color:var\(--success-text\)/);
+    // Open takes the neutral token and In progress keeps the blue one, so the
+    // two lanes' dots are told apart by tone as well as by their words. Each
+    // lane's ink is read where it is drawn: the rendered heading in the lane
+    // the reader meets it in, with its dot painting that same ink.
+    const style = `${UI_STYLE}${BOARD_STYLE}`;
+    for (const theme of THEMES) {
+      const tokens = themeTokens(tokensOf(UI_STYLE), theme);
+      const ink = new Map<string, string>();
+      for (const lane of ["open", "in_progress", "waiting", "done"]) {
+        ink.set(lane, laneInk(style, pageOf(lanes, "data-lane", lane), theme));
+      }
+      assert.equal(ink.get("open"), resolve("var(--muted)", tokens), `the Open dot is neutral in ${theme}`);
+      assert.equal(ink.get("in_progress"), resolve("var(--info-text)", tokens), `the In progress dot stays blue in ${theme}`);
+      assert.notEqual(ink.get("open"), ink.get("in_progress"), `Open and In progress dots differ in ${theme}`);
+      assert.equal(ink.get("waiting"), resolve("var(--warning-text)", tokens));
+      assert.equal(ink.get("done"), resolve("var(--success-text)", tokens));
+    }
     // A fine top edge, never a thick stripe or a tinted heading band.
     assert.match(BOARD_STYLE, /\.column-open\{border-top:1px solid var\(--divider\)\}/);
     assert.match(BOARD_STYLE, /\.column-in_progress\{border-top:1px solid var\(--info-line\)\}/);
