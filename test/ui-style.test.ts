@@ -1063,9 +1063,10 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     assert.match(BOARD_STYLE, /\.move-form button\{[^}]*width:auto/);
     assert.match(BOARD_STYLE, /\.move-form \.select-row\{[^}]*display:flex/);
     // Status is never colour alone. The rendered labels keep ordinary heading
-    // ink and are read in board order with their tallies; the status colour
-    // rides in each lane's own dot and its fine top edge, keyed in order:
-    // neutral for Open, blue for In progress, amber for Waiting, green for Done.
+    // ink and are read in board order with their tallies; the lane's h2 keeps
+    // its status pair — blue for Open and In progress, amber for Waiting and
+    // green for Done — which its dot inherits, and each lane keeps a fine top
+    // edge keyed to the same tones.
     const lanes = renderBoard(
       { clients: [], engagements: [], projects: [], tasks: [], items: [], meetings: [] },
       { kind: "all" },
@@ -1074,12 +1075,12 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     assert.deepEqual(read.lanes.map((lane) => lane.name), ["Open", "In progress", "Waiting", "Done"],
       "the four statuses read in order");
     assert.deepEqual(read.lanes.map((lane) => lane.count), [0, 0, 0, 0], "each lane shows its tally");
-    assert.match(BOARD_STYLE, /\.lane-name\{[^}]*color:var\(--text\)/, "the status words keep heading ink");
+    assert.match(BOARD_STYLE, /\.lane-name span\{[^}]*color:var\(--text\)/, "the status words keep heading ink");
     assert.match(BOARD_STYLE, /\.lane-count\{[^}]*margin-left:auto/, "the tally sits at the trailing edge");
-    assert.match(BOARD_STYLE, /\.column-open \.lane-name i\{[^}]*color:var\(--muted\)/);
-    assert.match(BOARD_STYLE, /\.column-in_progress \.lane-name i\{[^}]*color:var\(--info-line\)/);
-    assert.match(BOARD_STYLE, /\.column-waiting \.lane-name i\{[^}]*color:var\(--warning-line\)/);
-    assert.match(BOARD_STYLE, /\.column-done \.lane-name i\{[^}]*color:var\(--success-line\)/);
+    assert.match(BOARD_STYLE, /\.lane-name i\{[^}]*background:currentColor/, "each dot paints the colour its heading carries");
+    assert.match(BOARD_STYLE, /\.column-open h2,\.column-in_progress h2\{color:var\(--info-text\)/);
+    assert.match(BOARD_STYLE, /\.column-waiting h2\{color:var\(--warning-text\)/);
+    assert.match(BOARD_STYLE, /\.column-done h2\{color:var\(--success-text\)/);
     // A fine top edge, never a thick stripe or a tinted heading band.
     assert.match(BOARD_STYLE, /\.column-open\{border-top:1px solid var\(--divider\)\}/);
     assert.match(BOARD_STYLE, /\.column-in_progress\{border-top:1px solid var\(--info-line\)\}/);

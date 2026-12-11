@@ -832,11 +832,8 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       assert.doesNotMatch(done.outer, /data-tone="(danger|warning)"/, "a done task earns no attention badge");
       // No column-wide badge rule can recolour them.
       assert.doesNotMatch(document, /\.column-(open|in_progress|waiting|done) \.badge\{/);
-      // The lane headings state the status in normal heading ink, and the status
-      // colour rides in the lane's own dot: amber for Waiting, green for Done.
-      assert.match(document, /\.lane-name\{[^}]*color:var\(--text\)/);
-      assert.match(document, /\.column-waiting \.lane-name i\{[^}]*color:var\(--warning-line\)/);
-      assert.match(document, /\.column-done \.lane-name i\{[^}]*color:var\(--success-line\)/);
+      assert.match(document, /\.column-waiting h2\{color:var\(--warning-text\)\}/);
+      assert.match(document, /\.column-done h2\{color:var\(--success-text\)\}/);
       // The tokens the badges resolve to are declared once per theme.
       assert.match(document, /--warning-bg:#fff6dd/);
       assert.match(document, /@media \(prefers-color-scheme:dark\)\{:root\{[^}]*--warning-bg:#2e2410/);
