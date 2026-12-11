@@ -13,6 +13,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { readMain, readShell } from "./shell-page.ts";
 import { readCollection } from "./collection-page.ts";
 import { parseRules } from "./style-rules.ts";
+import { homeLayout, readHome, homeCounts } from "./home-groups.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -35,7 +36,8 @@ interface Running {
   close(): Promise<void>;
 }
 
-async function running(): Promise<Running> {
+async function running(now?: () => Date): Promise<Running> {
+  const restore = now === undefined ? () => {} : withSystemClock(now);
   const store = await openStore(tempDir());
   const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
   return {
@@ -44,7 +46,35 @@ async function running(): Promise<Running> {
     async close() {
       await server.close();
       await store.close();
+      restore();
     },
+  };
+}
+
+/**
+ * Install one fixed system clock by replacing the global `Date` with a subclass
+ * that answers the injected instant for every no-argument construction and for
+ * `Date.now()`, so a served page reads the reference day under test rather than
+ * whatever day the machine happens to be on.
+ */
+function withSystemClock(read: () => Date): () => void {
+  const Real = Date;
+  class FixedDate extends Real {
+    constructor(...args: unknown[]) {
+      if (args.length === 0) {
+        super(read().getTime());
+      } else {
+        super(...(args as [number]));
+      }
+    }
+
+    static override now(): number {
+      return read().getTime();
+    }
+  }
+  globalThis.Date = FixedDate as unknown as DateConstructor;
+  return () => {
+    globalThis.Date = Real;
   };
 }
 
@@ -1193,28 +1223,80 @@ describe("ui-style: reflow at the specified widths", () => {
     assert.equal(atTopLevel(UI_STYLE, UI_STYLE.length), true, "the stylesheet closes every block");
   });
 
-  it("spans the featured tile across the first phone row only, and stretches each agenda row", () => {
-    // The featured overdue tile takes the whole first row on a phone and one
-    // track of the wider three-track row from 561 px, so the two quieter tiles
-    // share the second row at 390 px in both themes.
-    const phone = topLevelQuery(UI_STYLE, "(max-width:560px)");
-    const phoneBlock = UI_STYLE.slice(phone, UI_STYLE.indexOf("}}", phone) + 2);
-    assert.ok(
-      phoneBlock.includes(".stat-overdue{grid-column:1/-1}"),
-      "the featured tile spans the first phone row",
-    );
-    const wide = topLevelQuery(UI_STYLE, "(min-width:561px)");
-    const wideBlock = UI_STYLE.slice(wide, UI_STYLE.indexOf("}}", wide) + 2);
-    assert.match(wideBlock, /\.stats\{grid-template-columns:minmax\(0,1\.24fr\)/, "each tile keeps one track from 561 px");
-    assert.ok(!wideBlock.includes("grid-column:1/-1"), "the full-row span is narrow-only");
-    for (const part of [UI_STYLE.slice(0, phone), UI_STYLE.slice(UI_STYLE.indexOf("}}", phone) + 2)]) {
-      assert.ok(!part.includes(".stat-overdue{grid-column:1/-1}"), "the full-row span is scoped to the phone query");
+  it("draws three compact phone rows with a readable featured zero, and keeps three desktop tracks", async () => {
+    // D3: on 9 December 2026 one open task is due that day and one undated
+    // waiting task is called `Finance sign-off`, so the served page carries a
+    // real count in each of the three tiles. The strip is measured from the
+    // elements the page emitted and the stylesheet the page served, at 390 px
+    // in both themes; the desktop tracks and the agenda row stretch are checked
+    // beside them.
+    const server = await running(() => new Date(2026, 11, 9, 12, 0, 0));
+    try {
+      const client = await server.store.createClient({ name: "Northwind Advisory" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Website refresh" });
+      await server.store.createTask({
+        clientId: client.id, engagementId: engagement.id, title: "Draft the quarterly plan", status: "open", dueDate: "2026-12-09",
+      });
+      await server.store.createTask({
+        clientId: client.id, engagementId: engagement.id, title: "Finance sign-off", status: "waiting",
+      });
+      const reply = await send(server.origin, "/");
+      assert.equal(reply.status, 200, "the Home page is served");
+      const document = reply.body;
+      const style = styleBlocks(document).join("\n");
+      const home = readHome(document);
+      assert.deepEqual(homeCounts(home), [0, 1, 1], "one open task due that day and one undated waiting task");
+      assert.deepEqual(home.cards.map((one) => one.label), ["Overdue task", "Due this week", "Waiting task"]);
+      assert.deepEqual(home.cards[0]!.hint, "Nothing overdue");
+      assert.equal(home.cards[1]!.hint, "1 due today \u00b7 9 Dec\u201316 Dec", "the due tile prints its subtotal and weekly range");
+      assert.equal(home.cards[2]!.hint, "Finance sign-off", "the waiting tile names its task");
+      // The first row is inert; the second and third open their own groups.
+      assert.equal(home.cards[0]!.href, "", "a zero tile carries no destination");
+      assert.equal(home.cards[1]!.target, "due-soon", "the due tile opens its own group");
+      assert.equal(home.cards[2]!.target, "waiting", "the waiting tile opens its own group");
+
+      for (const theme of THEMES) {
+        const layout = homeLayout(home, style, { width: 390, theme });
+        assert.equal(layout.tracks, 1, `${theme}: the summary keeps one track at 390 px`);
+        assert.deepEqual(layout.tiles.map((one) => one.card), ["overdue", "due", "waiting"], `${theme}: three rows in order`);
+        for (const one of layout.tiles) {
+          assert.equal(one.gridded, true, `${theme}: ${one.card} lays its own contents out as a grid`);
+          assert.equal(one.tracks, 2, `${theme}: ${one.card} keeps a label track and a count track`);
+          assert.equal(one.labelBesideCount, true, `${theme}: ${one.card} puts its label beside the count`);
+          assert.equal(one.hintBelow, true, `${theme}: ${one.card} puts its hint on the lower line`);
+        }
+        // The count sits at the right of every row.
+        for (const one of layout.tiles) {
+          assert.ok(
+            one.countJustify === "end" || one.countAlign === "end" || one.countAlign === "right",
+            `${theme}: ${one.card} right-aligns its count`,
+          );
+        }
+        const featured = layout.tiles[0]!;
+        assert.equal(featured.inert, true, `${theme}: the empty featured tile is inert`);
+        assert.equal(featured.artVisible, true, `${theme}: the featured tile still draws its contours`);
+        assert.equal(featured.surface, resolve("var(--featured)", themeTokens(tokensOf(UI_STYLE), theme)), `${theme}: the featured tile keeps the navy surface`);
+        assert.equal(featured.countInk, resolve("var(--on-nav)", themeTokens(tokensOf(UI_STYLE), theme)), `${theme}: the zero stays in the readable featured ink`);
+        assert.equal(featured.hint, "Nothing overdue", `${theme}: the empty hint reads as ordinary text`);
+        assert.equal(layout.tiles[1]!.rangeUnbroken, true, `${theme}: the weekly range never breaks across lines`);
+      }
+
+      // The breakpoint sits at 561 px: 560 keeps the one-track stack, 561 puts
+      // the three tiles back on one row.
+      assert.equal(homeLayout(home, style, { width: 560, theme: "light" }).tracks, 1, "560 px keeps one track");
+      assert.equal(homeLayout(home, style, { width: 561, theme: "light" }).tracks, 3, "561 px keeps the three-tile row");
+
+      // The desktop keeps the reference's three tracks, the featured one wider.
+      const desktop = homeLayout(home, style, { width: 1366, theme: "light" });
+      assert.equal(desktop.tracks, 3, "three tiles share one row at 1366 px");
+      for (const one of desktop.tiles) assert.equal(one.gridded, false, "a desktop tile is not a phone grid");
+
+      // The agenda rows keep stretching their own lines to the available width.
+      assert.equal(declaration(rule(UI_STYLE, ".group li.row"), "align-items"), "stretch");
+      assert.equal(UI_STYLE.split(".group li.row:last-child{").length - 1, 1, "one copy of the last-row rule");
+    } finally {
+      await server.close();
     }
-    // Each agenda row stretches its own lines to the available width, so the
-    // title and the metadata line both fill the row.
-    assert.equal(declaration(rule(UI_STYLE, ".group li.row"), "align-items"), "stretch");
-    // The last-row rule is authored once.
-    assert.equal(UI_STYLE.split(".group li.row:last-child{").length - 1, 1, "one copy of the last-row rule");
   });
 
   it("keeps the document at the viewport width at 390 and 1366 px", () => {

@@ -453,28 +453,26 @@ export const UI_STYLE = [
   ".stat strong{font-size:var(--size-xl);font-weight:var(--weight-bold);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);font-variant-numeric:tabular-nums;position:relative;z-index:1}",
   ".stat .hint{font-size:var(--size-sm);color:var(--muted);min-width:0;overflow-wrap:anywhere;position:relative;z-index:1}",
   ".stat .hint time{white-space:normal}",
+  // Only the weekly range stays unbroken; every other hint wraps naturally, so
+  // a long overdue or waiting title still wraps inside the tile.
   ".stat .stat-range{display:inline;min-width:0}",
   // The featured overdue tile is the reference's wide navy one: white content
   // over its contour lines, and a written urgency label rather than a colour.
+  // The surface, foreground, icon and contour art hold for every count, so an
+  // empty tile is the same navy tile saying `0` in the same readable ink.
   ".stat-overdue{border-color:var(--featured);background:var(--featured);color:var(--on-nav)}",
   ".stat-overdue:link,.stat-overdue:visited,.stat-overdue:hover{color:var(--on-nav)}",
-  ".stat-overdue .stat-label,.stat-overdue .stat-label .ico,.stat-overdue .hint{color:var(--on-nav)}",
+  ".stat-overdue .stat-label,.stat-overdue .stat-label .ico,.stat-overdue .hint,.stat-overdue strong{color:var(--on-nav)}",
   ".stat-overdue .stat-label .ico{background:var(--featured-icon)}",
-  // An empty featured tile is not an alarm: it falls back to the same quiet
-  // surface as its companions and says nothing beyond its own hint, so no
-  // bordered pill and no second "All clear" line competes with `Nothing
-  // overdue`. Its decorative contour lines are hidden so they cannot cross the
-  // words.
-  ".stat-overdue.is-zero{border-color:var(--divider);background:var(--surface);color:var(--text)}",
-  ".stat-overdue.is-zero .stat-label,.stat-overdue.is-zero .stat-label .ico,.stat-overdue.is-zero .hint{color:var(--muted)}",
-  ".stat-overdue.is-zero .stat-label .ico{color:var(--accent);background:var(--info-bg)}",
-  ".stat-overdue.is-zero .contour{display:none}",
   ".stat-waiting .stat-label .ico{color:var(--warning-text);background:var(--warning-bg)}",
   ".stat-due .stat-label .ico{color:var(--accent);background:var(--info-bg)}",
-  ".contour{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none;stroke:var(--featured-line);stroke-width:1}",
-  ".stat.is-zero{color:var(--text)}",
-  ".stat.is-zero strong{color:var(--muted)}",
-  ".stat-overdue.is-zero strong{color:var(--text)}",
+  // The decorative contour art sits toward the right of the featured tile,
+  // behind the content, at the reference's own density.
+  ".contour{position:absolute;top:var(--space-0);right:var(--space-0);width:60%;height:100%;pointer-events:none;fill:none;stroke:var(--featured-line);stroke-width:1}",
+  // The companion tiles' own zero state keeps the quiet ink pair; the featured
+  // tile is excluded so its count stays readable over the navy surface.
+  ".stat:not(.stat-overdue).is-zero{color:var(--text)}",
+  ".stat:not(.stat-overdue).is-zero strong{color:var(--muted)}",
   // The agenda: one panel of divided groups, each with its own tinted heading
   // rule, then the rows and the footer starts.
   ".panel{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-4);min-width:0;overflow-wrap:anywhere}",
@@ -588,7 +586,18 @@ export const UI_STYLE = [
   ".home-secondary .mini-eng>.badge{margin-left:auto;flex:0 0 auto}",
   ".home-secondary .eng-body .ancestry{margin:var(--space-0)}",
   ".home-empty{font-weight:var(--weight-semibold)}",
-  ".agenda .home-actions{margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid var(--divider)}",
+  // The Home agenda panel: one header and one footer that each span the panel
+  // edge to edge over their own interior padding, with the body inset held by
+  // the group contents and the empty message inside those boundaries. The
+  // first band keeps only the header's own bottom rule, so the two never draw
+  // a doubled line.
+  ".home-work .agenda{padding:var(--space-0)}",
+  ".home-work .agenda>.panelhead{padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--divider);margin:var(--space-0)}",
+  ".home-work .agenda .grouphead{padding:var(--space-2) var(--space-4)}",
+  ".home-work .agenda>.agenda-group:first-of-type,.home-work .agenda>.agenda-group:first-of-type>.grouphead{border-top:var(--space-0) solid var(--divider)}",
+  ".home-work .agenda .group li.row{padding:var(--space-3) var(--space-4)}",
+  ".home-work .agenda>.home-empty{margin:var(--space-0);padding:var(--space-3) var(--space-4)}",
+  ".home-work .agenda>.home-actions{margin:var(--space-0);padding:var(--space-3) var(--space-4);border-top:1px solid var(--divider)}",
   ".table-scroll:focus-visible{scroll-margin:var(--space-2)}",
   // The three workspace collections and the Clients directory: one panel that
   // shrinks inside the content column, a heading paired with the page's filled
@@ -898,5 +907,5 @@ export const UI_STYLE = [
   ...TRANSCRIPT_STYLES,
 
   "@media (min-width:901px){.detail-grid.hierarchy-detail{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-6)}.detail-grid.hierarchy-detail>.grid-span-last{grid-column:1/-1}}",
-  "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0;width:100%;max-width:100%;display:block}.tasks-table>thead,.tasks-table>tbody{display:block;min-width:0;max-width:100%}.tasks-table>thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}.tasks-table>thead>tr>th{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0) var(--space-0) var(--space-1);max-width:100%}.tasks-table>thead>tr>th.col-status,.tasks-table>thead>tr>th.col-owner{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);clip:rect(0 0 0 0);clip-path:inset(50%)}.tasks-table>tbody>tr{display:grid;gap:var(--space-1) var(--space-3);min-width:0;max-width:100%;border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0)}.tasks-table>tbody>tr>td{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0);min-width:0;max-width:100%;overflow-wrap:anywhere}.tasks-table .phone-label{display:block;font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted)}.client-header{grid-template-columns:auto minmax(0,1fr);align-items:start;gap:var(--space-2) var(--space-3)}.client-header>.action-secondary{grid-column:1/-1;justify-self:start}.client-hero{padding:var(--space-3);gap:var(--space-3)}.client-hero h1{font-size:var(--size-h1-phone)}.client-hero .hero-initial{width:50px;height:50px;font-size:var(--size-md);border-radius:var(--radius-control)}.client-jump{gap:var(--space-1) var(--space-2);margin:var(--space-2) 0 var(--space-3);padding:var(--space-0) var(--space-0) var(--space-2)}.client-jump a{padding:var(--space-2) var(--space-1)}.client-jump a.board-link{margin-left:auto;gap:var(--space-1);padding-right:var(--space-0)}.client-grid .project{padding:var(--space-2)}.record-header{grid-template-columns:auto minmax(0,1fr)}.record-header>.record-edit{grid-column:1/-1;justify-self:start}.record-header .record-facts{grid-template-columns:minmax(0,1fr)}.record-header .record-facts dd{border-top:var(--space-0) solid var(--divider);padding-top:var(--space-0)}.stat-overdue{grid-column:1/-1}.source-facts,[data-passage-facts],.conflict-row{grid-template-columns:minmax(0,1fr)}.client-grid .section>.panelhead+*{padding:var(--space-0) var(--space-2)}.client-grid .engagement-content{padding:var(--space-2)}.client-grid .project{padding:var(--space-2);margin-block:var(--space-2)}.client-grid li.row{padding:var(--space-2) var(--space-2)}.client-grid ul.counts[data-count-scope=project]{grid-template-columns:repeat(4,minmax(max-content,1fr));gap:var(--space-1) var(--space-1)}.client-grid ul.counts[data-count-scope=project] li{min-width:max-content}.client-grid .facts{column-gap:var(--space-2);row-gap:var(--space-1)}.client-grid .facts .badge{padding:var(--space-0) var(--space-1)}.client-grid .facts .date{padding-left:var(--space-0);margin-left:auto;gap:var(--space-1);flex-wrap:nowrap;text-wrap:nowrap}.client-grid .facts .date>time{text-wrap:nowrap}.row-content>.facts{column-gap:var(--space-2);row-gap:var(--space-1)}.row-content>.facts .date{padding-left:var(--space-0);gap:var(--space-1);flex-wrap:nowrap;text-wrap:nowrap}.row-content>.facts .date>time{text-wrap:nowrap}}",
+  "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0;width:100%;max-width:100%;display:block}.tasks-table>thead,.tasks-table>tbody{display:block;min-width:0;max-width:100%}.tasks-table>thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}.tasks-table>thead>tr>th{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0) var(--space-0) var(--space-1);max-width:100%}.tasks-table>thead>tr>th.col-status,.tasks-table>thead>tr>th.col-owner{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);clip:rect(0 0 0 0);clip-path:inset(50%)}.tasks-table>tbody>tr{display:grid;gap:var(--space-1) var(--space-3);min-width:0;max-width:100%;border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0)}.tasks-table>tbody>tr>td{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0);min-width:0;max-width:100%;overflow-wrap:anywhere}.tasks-table .phone-label{display:block;font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted)}.client-header{grid-template-columns:auto minmax(0,1fr);align-items:start;gap:var(--space-2) var(--space-3)}.client-header>.action-secondary{grid-column:1/-1;justify-self:start}.client-hero{padding:var(--space-3);gap:var(--space-3)}.client-hero h1{font-size:var(--size-h1-phone)}.client-hero .hero-initial{width:50px;height:50px;font-size:var(--size-md);border-radius:var(--radius-control)}.client-jump{gap:var(--space-1) var(--space-2);margin:var(--space-2) 0 var(--space-3);padding:var(--space-0) var(--space-0) var(--space-2)}.client-jump a{padding:var(--space-2) var(--space-1)}.client-jump a.board-link{margin-left:auto;gap:var(--space-1);padding-right:var(--space-0)}.client-grid .project{padding:var(--space-2)}.record-header{grid-template-columns:auto minmax(0,1fr)}.record-header>.record-edit{grid-column:1/-1;justify-self:start}.record-header .record-facts{grid-template-columns:minmax(0,1fr)}.record-header .record-facts dd{border-top:var(--space-0) solid var(--divider);padding-top:var(--space-0)}.stats{grid-template-columns:minmax(0,1fr)}.stat{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:var(--space-3);row-gap:var(--space-0);padding:var(--space-3) var(--space-4)}.stat-label{grid-column:1;grid-row:1}.stat .hint{grid-column:1;grid-row:2}.stat strong{grid-column:2;grid-row:1/span 2;justify-self:end;align-self:center;text-align:right}.stat .contour{width:45%}.source-facts,[data-passage-facts],.conflict-row{grid-template-columns:minmax(0,1fr)}.client-grid .section>.panelhead+*{padding:var(--space-0) var(--space-2)}.client-grid .engagement-content{padding:var(--space-2)}.client-grid .project{padding:var(--space-2);margin-block:var(--space-2)}.client-grid li.row{padding:var(--space-2) var(--space-2)}.client-grid ul.counts[data-count-scope=project]{grid-template-columns:repeat(4,minmax(max-content,1fr));gap:var(--space-1) var(--space-1)}.client-grid ul.counts[data-count-scope=project] li{min-width:max-content}.client-grid .facts{column-gap:var(--space-2);row-gap:var(--space-1)}.client-grid .facts .badge{padding:var(--space-0) var(--space-1)}.client-grid .facts .date{padding-left:var(--space-0);margin-left:auto;gap:var(--space-1);flex-wrap:nowrap;text-wrap:nowrap}.client-grid .facts .date>time{text-wrap:nowrap}.row-content>.facts{column-gap:var(--space-2);row-gap:var(--space-1)}.row-content>.facts .date{padding-left:var(--space-0);gap:var(--space-1);flex-wrap:nowrap;text-wrap:nowrap}.row-content>.facts .date>time{text-wrap:nowrap}}",
 ].join("");

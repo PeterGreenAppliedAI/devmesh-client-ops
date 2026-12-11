@@ -292,7 +292,7 @@ describe("home feed: target ancestry", () => {
       assert.ok(!clientRow!.links.some((one) => one.href.includes("/engagements/")), "a client target has no engagement link");
       assert.ok(!clientRow!.fields.some((one) => one.name === "ancestry"), "a client target has no ancestry line");
       assert.equal(engagementRow!.links.filter((one) => one.href === `/engagements/${engagement.id}`).length, 1, "an engagement target is linked once");
-      assert.equal(homeText(engagementRow!, "ancestry"), "client North & Co", "an engagement target links its client only");
+      assert.equal(homeText(engagementRow!, "ancestry"), "North & Co", "an engagement target links its client only");
       assert.ok(engagementRow!.links.some((one) => one.href === `/clients/${client.id}` && one.text === "North & Co"));
       // The kind tile names the target's family; the linked title leads the body
       // and the action-with-age line sits beside it.
