@@ -157,6 +157,10 @@ export interface KanbanPage {
   readonly addTask: string;
   /** The `Add task` link's own visible words, or "". */
   readonly addTaskLabel: string;
+  /** True when the creation action sits inside the page's own introduction. */
+  readonly addTaskInIntroduction: boolean;
+  /** Every destination linked inside the introduction, in document order. */
+  readonly introHrefs: readonly string[];
   /** The lanes, in document order. */
   readonly lanes: readonly BoardLane[];
 }
@@ -500,8 +504,13 @@ export function readKanban(html: string): KanbanPage {
   const scope = boardScope(page);
   // The heading, its counted summary and the scope's one creation control are
   // the introduction; the Task board title and the closed picker are its own
-  // header. Each part is found where its own region renders it.
-  const intro = page.withAttr("data-board-intro")[0];
+  // header. Each part is found where its own region renders it: the board's
+  // introduction is the one carrying the page's own h1, so a board entry whose
+  // action still sits in the List toolbar reads as no introduction action
+  // rather than answering with a control from the other view.
+  const intro =
+    page.withAttr("data-board-intro").find((element) => page.descendants(element).some((one) => one.tag === "h1")) ??
+    page.withAttr("data-board-intro")[0];
   const header =
     scope === undefined
       ? undefined
@@ -513,12 +522,15 @@ export function readKanban(html: string): KanbanPage {
     pickerElement === undefined
       ? undefined
       : page.descendants(pickerElement).find((element) => element.tag === "nav");
+  // The List entry's toolbar holds its own creation action beside the switch;
+  // on the Board entry that lookup finds the switch alone, so a Board action
+  // left outside the introduction cannot pass as an introduction action.
   const toolbar = page.withAttr("data-tasks-toolbar")[0];
   const toolbarLinks = toolbar === undefined ? [] : page.links(toolbar);
+  const introLinks = intro === undefined ? [] : page.links(intro);
   const addTaskLink =
-    intro === undefined
-      ? toolbarLinks.find((anchor) => visibleText(anchor) === "Add task")
-      : page.links(intro).find((anchor) => visibleText(anchor) === "Add task");
+    introLinks.find((anchor) => visibleText(anchor) === "Add task") ??
+    toolbarLinks.find((anchor) => visibleText(anchor) === "Add task");
   const groups = navigation === undefined ? [] : groupsOf(page, navigation);
   return {
     page,
@@ -533,6 +545,10 @@ export function readKanban(html: string): KanbanPage {
     scopes: groups.flatMap((group) => group.links),
     addTask: addTaskLink?.href ?? "",
     addTaskLabel: visibleText(addTaskLink),
+    /** True when the creation action sits inside the page's own introduction. */
+    addTaskInIntroduction: introLinks.some((anchor) => visibleText(anchor) === "Add task"),
+    /** Every destination of the links inside the introduction, in order. */
+    introHrefs: introLinks.map((anchor) => anchor.href ?? ""),
     // A board read from its own lane's fragment starts at the lane itself, so
     // the scope is included as well as its descendants.
     lanes: [...(scope !== undefined && attrOf(scope, "data-lane") !== "" ? [scope] : []), ...page.within(scope, "data-lane")]

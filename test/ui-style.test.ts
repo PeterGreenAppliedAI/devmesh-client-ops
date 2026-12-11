@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { escapeHtml, PAGE_HEADERS, renderPage } from "../src/html.ts";
-import { BOARD_STYLE } from "../src/kanban-pages.ts";
+import { BOARD_STYLE, renderBoard } from "../src/kanban-pages.ts";
 import { renderLayoutDocument, type LayoutContext } from "../src/layout.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readMain, readShell } from "./shell-page.ts";
 import { readCollection } from "./collection-page.ts";
+import { readKanban } from "./kanban-page.ts";
 import { parseRules } from "./style-rules.ts";
 import { homeLayout, readHome, homeCounts, trackFraction } from "./home-groups.ts";
 
@@ -1061,14 +1062,31 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     // stretched across the panel: it keeps its words and its arrow glyph.
     assert.match(BOARD_STYLE, /\.move-form button\{[^}]*width:auto/);
     assert.match(BOARD_STYLE, /\.move-form \.select-row\{[^}]*display:flex/);
-    // Status is never colour alone: every heading keeps its visible text label,
-    // and the actionable states pair the info colour while waiting and done
-    // take their own pairs.
-    assert.match(BOARD_STYLE, /\.column-open h2,\.column-in_progress h2\{color:var\(--info-text\)\}/);
-    assert.match(BOARD_STYLE, /\.column-waiting h2\{color:var\(--warning-text\)\}/);
-    // The actionable in-progress column shares the info pair with its heading.
-    assert.match(BOARD_STYLE, /\.column-in_progress\{border-top:var\(--space-1\) solid var\(--info-line\)\}/);
-    assert.match(BOARD_STYLE, /\.column-done h2\{color:var\(--success-text\)\}/);
+    // Status is never colour alone. The rendered labels keep ordinary heading
+    // ink and are read in board order with their tallies; the status colour
+    // rides in each lane's own dot and its fine top edge, keyed in order:
+    // neutral for Open, blue for In progress, amber for Waiting, green for Done.
+    const lanes = renderBoard(
+      { clients: [], engagements: [], projects: [], tasks: [], items: [], meetings: [] },
+      { kind: "all" },
+    ).html;
+    const read = readKanban(lanes);
+    assert.deepEqual(read.lanes.map((lane) => lane.name), ["Open", "In progress", "Waiting", "Done"],
+      "the four statuses read in order");
+    assert.deepEqual(read.lanes.map((lane) => lane.count), [0, 0, 0, 0], "each lane shows its tally");
+    assert.match(BOARD_STYLE, /\.lane-name\{[^}]*color:var\(--text\)/, "the status words keep heading ink");
+    assert.match(BOARD_STYLE, /\.lane-count\{[^}]*margin-left:auto/, "the tally sits at the trailing edge");
+    assert.match(BOARD_STYLE, /\.column-open \.lane-name i\{[^}]*color:var\(--muted\)/);
+    assert.match(BOARD_STYLE, /\.column-in_progress \.lane-name i\{[^}]*color:var\(--info-line\)/);
+    assert.match(BOARD_STYLE, /\.column-waiting \.lane-name i\{[^}]*color:var\(--warning-line\)/);
+    assert.match(BOARD_STYLE, /\.column-done \.lane-name i\{[^}]*color:var\(--success-line\)/);
+    // A fine top edge, never a thick stripe or a tinted heading band.
+    assert.match(BOARD_STYLE, /\.column-open\{border-top:1px solid var\(--divider\)\}/);
+    assert.match(BOARD_STYLE, /\.column-in_progress\{border-top:1px solid var\(--info-line\)\}/);
+    assert.match(BOARD_STYLE, /\.column-waiting\{border-top:1px solid var\(--warning-line\)\}/);
+    assert.match(BOARD_STYLE, /\.column-done\{border-top:1px solid var\(--success-line\)\}/);
+    assert.doesNotMatch(BOARD_STYLE, /\.lane-head\{[^}]*background:/, "no lane heading band is tinted");
+    assert.doesNotMatch(BOARD_STYLE, /border-top:var\(--space-1\) solid/, "no lane carries a thick stripe");
     // No column rule recolours every badge inside it: each status badge takes
     // its own shared tone pair, so a waiting task's Overdue badge stays danger.
     const waitingBadge = rule(UI_STYLE, ".badge-warning");

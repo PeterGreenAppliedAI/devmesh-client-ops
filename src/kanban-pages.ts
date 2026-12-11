@@ -622,16 +622,18 @@ export function renderWorkspaceTaskPage(
  * than one filled primary action.
  */
 export const BOARD_STYLE = [
-  // The board's introduction: the supplied heading and its counted summary on
-  // the left, the scope's one filled creation control on the right, in one row
-  // that wraps when the phone cannot hold both.
-  ".board-intro{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3) var(--space-4);min-width:0;margin:var(--space-0) var(--space-0) var(--space-4)}",
-  ".board-intro-text{min-width:0;flex:1 1 20rem}",
-  ".board-intro h1{margin-bottom:var(--space-1)}",
-  ".board-summary{font-size:var(--size-sm);color:var(--muted);margin:var(--space-0)}",
+  // The board's introduction: the supplied heading and its counted summary in
+  // a shrinkable title column, the scope's one filled creation control in an
+  // intrinsic-width action column opposite it. The two columns stay on one row
+  // at every width, so the phone wraps the count under the title rather than
+  // pushing the action onto a second line.
+  ".board-intro{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:var(--space-2) var(--space-4);min-width:0;margin:var(--space-0) var(--space-0) var(--space-4)}",
+  ".board-intro-text{min-width:0;overflow-wrap:anywhere}",
+  ".board-intro h1{margin-bottom:var(--space-1);overflow-wrap:anywhere}",
+  ".board-summary{font-size:var(--size-sm);color:var(--muted);margin:var(--space-0);max-width:none}",
   ".board-start{min-width:0;max-width:100%}",
   ".board-start p{margin:var(--space-0);display:flex;flex-wrap:wrap;align-items:center}",
-  ".board-start>.action-primary{margin-top:var(--space-0)}",
+  ".board-start>.action-primary{margin-top:var(--space-0);white-space:nowrap}",
   // The board header: the Task board title and its glyph opposite one compact
   // closed scope picker, over a divider, exactly as the reference draws it.
   ".boardbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-4);padding:var(--space-3) var(--space-0);border-top:1px solid var(--divider);margin-bottom:var(--space-1)}",
@@ -645,10 +647,12 @@ export const BOARD_STYLE = [
   ".board-scope>summary .ico,.board-card .card-options>summary .ico{width:16px;height:16px;color:var(--muted);flex:0 0 auto}",
   ".board-scope>summary>span{min-width:0;overflow-wrap:anywhere}",
   ".board-scope[open]>summary{margin-bottom:var(--space-2)}",
-  // The options button is an outlined control like every other in the app, so
-  // its border carries the control-border token and reads at 3:1 or better in
-  // both themes; only its fill stays the card's inset surface.
-  ".board-card .card-options>summary{background:var(--surface-muted);padding:var(--space-1) var(--space-2);border-color:var(--control-border)}",
+  // The card's own trigger is bare on the card surface: its edge and fill take
+  // the card's own surface token so the closed ellipsis reads as a mark rather
+  // than an outlined control, while its padding keeps the hit area and the
+  // shared `summary:focus-visible` ring keeps the keyboard focus visible. The
+  // scope picker keeps its outlined treatment, so the two never look alike.
+  ".board-card .card-options>summary{background:var(--surface);padding:var(--space-1) var(--space-2);border-color:var(--surface)}",
   ".scope-nav{min-width:0;overflow-wrap:anywhere}",
   ".scope-nav h3{font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted);margin:var(--space-2) var(--space-0) var(--space-1)}",
   ".scope-nav ul{list-style:none;margin:var(--space-1) var(--space-0) var(--space-2);padding:var(--space-0)}",
@@ -658,19 +662,19 @@ export const BOARD_STYLE = [
   // Four lanes side by side at the laptop width, two and then one below.
   ".board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-3);align-items:stretch}",
   ".board-column{min-width:0;border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-3);background:var(--surface-muted);overflow-wrap:anywhere}",
-  // A lane's tinted header carries a decorative status dot, the status in
-  // words and its count in its own marked box; the tint is one surface pair
-  // per status, and the words always say the status, never colour alone.
-  ".lane-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:var(--space-2);padding:var(--space-2) var(--space-2) var(--space-3);border-radius:var(--radius-control)}",
-  ".lane-name{display:flex;align-items:center;gap:var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  // A lane's heading sits directly on the neutral lane, with no tinted band:
+  // a decorative status dot, the status in words in ordinary heading ink and
+  // its tally at the trailing edge of the row, including on an empty lane. The
+  // dot carries the status colour, the words always say the status, so colour
+  // is never the only signal.
+  ".lane-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2);padding:var(--space-1) var(--space-1) var(--space-3)}",
+  ".lane-name{display:flex;align-items:center;gap:var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--text);margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
   ".lane-name i{width:8px;height:8px;border-radius:var(--radius-pill);background:currentColor;flex:0 0 auto}",
-  ".lane-count{color:var(--muted);background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-badge);padding:var(--space-0) var(--space-2);font-size:var(--size-xs);font-weight:var(--weight-semibold);font-variant-numeric:tabular-nums}",
-  ".column-open .lane-head,.column-in_progress .lane-head{background:var(--info-bg)}",
-  ".column-waiting .lane-head{background:var(--warning-bg)}",
-  ".column-done .lane-head{background:var(--success-bg)}",
-  ".column-open .lane-name,.column-in_progress .lane-name{color:var(--info-text)}",
-  ".column-waiting .lane-name{color:var(--warning-text)}",
-  ".column-done .lane-name{color:var(--success-text)}",
+  ".lane-count{color:var(--muted);margin-left:auto;font-size:var(--size-xs);font-weight:var(--weight-semibold);font-variant-numeric:tabular-nums}",
+  ".column-open .lane-name i{color:var(--muted)}",
+  ".column-in_progress .lane-name i{color:var(--info-line)}",
+  ".column-waiting .lane-name i{color:var(--warning-line)}",
+  ".column-done .lane-name i{color:var(--success-line)}",
   // A short card: the priority and the options control in one top row, then
   // the linked title, the linked client with its coloured dot, the owner with
   // initials, and the dated foot. Everything wraps rather than clipping.
@@ -682,6 +686,9 @@ export const BOARD_STYLE = [
   ".board-card .priority.high{color:var(--danger-text);background:var(--danger-bg)}",
   ".board-card .card-face{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;overflow-wrap:anywhere}",
   ".board-card .card-title{font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height-tight);margin:var(--space-1) var(--space-0) var(--space-1);overflow-wrap:anywhere}",
+  // The linked record title carries theme text ink whether it has been visited
+  // or not; its hover and focus underlines stay the shared link affordances.
+  ".board-card .card-title a:link,.board-card .card-title a:visited{color:var(--text)}",
   ".board-card .card-client{display:flex;align-items:center;gap:var(--space-2);font-size:var(--size-xs);color:var(--muted);margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
   ".board-card .card-client a{color:var(--muted);text-decoration:none;overflow-wrap:anywhere}",
   ".client-dot{width:8px;height:8px;border-radius:var(--radius-pill);display:inline-block;flex:0 0 auto}",
@@ -737,13 +744,12 @@ export const BOARD_STYLE = [
   ".move-form select{flex:1 1 auto;width:var(--space-0);min-width:0;max-width:none;min-height:var(--space-8);margin:var(--space-0)}",
   ".move-form button{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);flex:0 0 auto;width:auto;margin:var(--space-0);min-height:var(--space-8);padding:var(--space-1) var(--space-3)}",
   ".move-form button .ico{width:15px;height:15px}",
-  ".column-open{border-top:var(--space-1) solid var(--info-line)}",
-  ".column-in_progress{border-top:var(--space-1) solid var(--info-line)}",
-  ".column-waiting{border-top:var(--space-1) solid var(--warning-line)}",
-  ".column-done{border-top:var(--space-1) solid var(--success-line)}",
-  ".column-open h2,.column-in_progress h2{color:var(--info-text)}",
-  ".column-waiting h2{color:var(--warning-text)}",
-  ".column-done h2{color:var(--success-text)}",
+  // A fine top edge keyed to the lane's dot: neutral for Open, blue for In
+  // progress, amber for Waiting and green for Done, in status order.
+  ".column-open{border-top:1px solid var(--divider)}",
+  ".column-in_progress{border-top:1px solid var(--info-line)}",
+  ".column-waiting{border-top:1px solid var(--warning-line)}",
+  ".column-done{border-top:1px solid var(--success-line)}",
   "@media (max-width:1000px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}}",
   "@media (max-width:560px){.board{grid-template-columns:minmax(0,1fr)}}",
   // Below two columns the panel has no neighbouring lane to float over: it
