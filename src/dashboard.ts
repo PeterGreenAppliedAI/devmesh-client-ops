@@ -684,7 +684,7 @@ function engagementActions(context: RenderContext): string {
  */
 function homeActions(context: RenderContext): string {
   return [
-    `<div class="home-actions">`,
+    `<div class="home-actions" data-actions="agenda">`,
     secondaryAddLink(createStartHref("work-item"), "Add work item"),
     engagementActions(context),
     `</div>`,
@@ -731,6 +731,19 @@ function compactDay(day: string, today: string): string {
   const sameYear = day.slice(0, 4) === today.slice(0, 4);
   const text = sameYear ? `${parts[1]} ${parts[2]}` : `${parts[1]} ${parts[2]} ${parts[3]}`;
   return `<time datetime="${escapeHtml(day)}" title="${escapeHtml(readable)}">${escapeHtml(text)}</time>`;
+}
+
+/**
+ * The same compact day with its own spaces written as no-break spaces, for a
+ * written range whose two endpoints must stay on one line: the day and its month
+ * never wrap apart, and the dash between them never opens a second line. The
+ * words still read `9 Dec`, so nothing about the day changes on the page.
+ */
+function solidDay(day: string, today: string): string {
+  return compactDay(day, today).replace(
+    />([^<]+)<\/time>/,
+    (_whole, text: string) => `>${text.replace(/ /g, "\u00a0")}</time>`,
+  );
 }
 
 /**
@@ -937,13 +950,17 @@ function eventIcon(kind: ActivityTargetKind, targetId: string, context: RenderCo
 function renderActivityRow(row: DashboardRow, event: ActivityEvent, context: RenderContext): string {
   const kind = row.targetKind ?? "task";
   const target = titleLink(row.href, row.title);
+  // The context line names the record's own client and, unless the target is
+  // the client itself, its engagement: two real links in stored order joined by
+  // one spaced middle dot, kept apart even when both records share one name, so
+  // neither is mistaken for a repeated word and both stay followable.
   const client = link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName);
   const ancestry =
     row.targetKind === "client"
       ? ""
       : row.targetKind === "engagement"
-        ? `client ${client}`
-        : `client ${client} · engagement ${link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName)}`;
+        ? client
+        : `${client} \u00b7 ${link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName)}`;
   const at = event.at;
   const age = activityAge(at, context.now);
   return [
@@ -1239,10 +1256,10 @@ function tiles(
   const dueToday = dueSoon.filter((row) => row.detail === context.today).length;
   const lastDay = addCalendarDays(context.today, DUE_SOON_DAYS);
   const overdueHint = overdue.length === 0 ? "Nothing overdue" : escapeHtml(overdue[0].title);
-  const dueHint = `${dueToday} due today \u00b7 <span class="stat-range">${compactDay(
+  const dueHint = `${dueToday} due today \u00b7 <span class="stat-range">${solidDay(
     context.today,
     context.today,
-  )}\u2013${compactDay(lastDay, context.today)}</span>`;
+  )}\u2013${solidDay(lastDay, context.today)}</span>`;
   const waitingHint = agendaResult.waitingHint ?? "Nothing waiting";
   return [
     `<div class="stats">`,

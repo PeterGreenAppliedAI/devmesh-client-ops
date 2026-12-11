@@ -27,12 +27,13 @@ import { UI_STYLE } from "../src/ui-style.ts";
 import { registerRoutes } from "../src/index.ts";
 
 import { startServer } from "../src/server.ts";
+import { Page, visibleText } from "./page-reader.ts";
 import { NO_CLIENT_SENTENCE } from "../src/create-start-pages.ts";
 import { renderSearchPassages } from "../src/search-pages.ts";
 import { meetingList } from "../src/meeting-pages.ts";
 import { workList } from "../src/work-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
-import { homeGroup, readHome } from "./home-groups.ts";
+import { homeActionsOf, homeEmptySentence, homeGroup, readHome } from "./home-groups.ts";
 import { laneNamed, readKanban } from "./kanban-page.ts";
 import { ClientPage } from "./client-page.ts";
 import { readDue, readSearch } from "./collection-page.ts";
@@ -415,16 +416,24 @@ function introOfHome(document: string): string {
 }
 
 /**
- * The agenda footer inside `main`, from its own wrapper to its close: the work
- * item start and the client-scoped engagement starts, or the client
- * prerequisite when no client is active.
+ * The raw markup of the agenda's creation footer inside `main`, found by the
+ * hook the renderer writes on it. It is kept for the escaping and disclosure
+ * checks, which must read the bytes the page emitted about itself; every
+ * assertion about which actions the footer offers and where they lead reads
+ * `homeActionsOf` instead.
  */
 function actionsOfHome(document: string): string {
   const main = mainOf(document);
-  const at = main.indexOf('<div class="home-actions">');
+  const at = main.indexOf('data-actions="agenda"');
   assert.ok(at >= 0, "Home carries its agenda creation footer");
+  const start = main.lastIndexOf("<div", at);
   const end = main.indexOf("</div>", at);
-  return main.slice(at, end < 0 ? undefined : end);
+  return main.slice(start, end < 0 ? undefined : end);
+}
+
+/** The actions the agenda footer offers, in order: their labels and destinations. */
+function offeredByHome(document: string): readonly { readonly text: string; readonly href: string }[] {
+  return homeActionsOf(readHome(document));
 }
 
 describe("home: one compact creation area for the whole page", () => {
@@ -1152,19 +1161,28 @@ describe("every offered action is a native focusable anchor after its own headin
           assert.doesNotMatch(anchor.href, /^(javascript|#)/);
         }
       }
-      // Every Home action sits inside a paragraph of its own, in the one compact
-      // creation area after the work, never repeated under a group heading.
-      const area = actionsOfHome(home.body);
-      for (const anchor of addActionsOf(area)) {
-        // A work start is the borderless text action of its own; a
-        // client-scoped engagement start is one row inside the closed
-        // disclosure that groups them.
-        assert.match(
-          area,
-          new RegExp(
-            `(?:<p>|<li class="row"[^>]*>|<div class="home-actions">\\n)<a href="${escapeHtml(anchor.href)}" class="(?:action-secondary|secondary-add) ui-link"[^>]*>`,
-          ),
-        );
+      // Every Home creation action sits in the one compact area after the work,
+      // never repeated under a group heading: the work start leads it, then the
+      // client-scoped engagement starts in the closed disclosure that groups
+      // them, each its own anchor with a real destination.
+      const page = new Page(home.body);
+      const footer = page.having("data-actions", "agenda")[0];
+      assert.notEqual(footer, undefined, "the agenda footer is drawn once");
+      assert.equal(page.having("data-actions", "agenda").length, 1, "one footer for the page");
+      const workStart = footer!.children.find((child) => child.tag === "a");
+      assert.equal(visibleText(workStart), "Add work item", "the work start leads the footer");
+      assert.equal(workStart!.href, "/new/work-item");
+      const disclosure = footer!.children.find((child) => child.tag === "details");
+      assert.notEqual(disclosure, undefined, "the footer holds one engagement disclosure");
+      assert.ok(!disclosure!.outer.startsWith("<details open"), "the disclosure starts closed");
+      const scoped = page.links(disclosure!);
+      assert.deepEqual(
+        scoped.map((one) => visibleText(one)),
+        ["Add engagement for Alpha review", "Add engagement for Beta review"],
+        "one engagement start per active client, in stored order",
+      );
+      for (const anchor of scoped) {
+        assert.ok((anchor.href ?? "").endsWith("/engagements/new"), "each engagement start is a real link");
       }
       assert.equal(mainOf(home.body).split('href="/new/task"').length - 1, 1, "one Add task start");
       assert.equal(mainOf(home.body).split('href="/new/work-item"').length - 1, 1, "one Add work item start");

@@ -20,6 +20,9 @@ import {
   homeField,
   homeIdsOf,
   homeRowsOf,
+  homeGridLayout,
+  homeStylesheet,
+  trackFraction,
 } from "./home-groups.ts";
 
 const roots: string[] = [];
@@ -670,7 +673,10 @@ describe("dashboard rendering", () => {
       assert.ok(document.includes(">Task agenda</h2>"), "the agenda panel keeps its own head");
       // The agenda panel, its starts and its one sentence are always drawn, so
       // the grid is never an empty container.
-      assert.ok(document.includes('<div class="home-grid home-single">'), "the one panel takes the whole grid");
+      // With nothing to show beside it the agenda stands alone: no companion
+      // panel is drawn, and the reading still finds exactly one panel.
+      const alone = readHome(document);
+      assert.equal(alone.panels.length, 0, "the agenda takes the whole grid on its own");
       assert.ok(!document.includes("Recent activity"));
       assert.ok(!document.includes("Engagements in progress"));
       assert.ok(!document.includes("Browse clients"));
@@ -784,8 +790,16 @@ describe("dashboard rendering", () => {
       // ancestry at all, so it is the one row without the line.
       for (const row of rows) {
         const ancestry = homeText(row, "ancestry");
-        assert.ok(ancestry === "" || ancestry.startsWith("client Acme <Ltd>"), "the stored client name is read back decoded");
-        if (ancestry.includes("engagement")) assert.ok(ancestry.endsWith("engagement Discovery & design"));
+        // The context line is the client's name alone or the client and
+        // engagement names joined by one spaced middle dot, in that order.
+        assert.ok(
+          ancestry === "" || ancestry === "Acme <Ltd>" || ancestry === "Acme <Ltd> \u00b7 Discovery & design",
+          "the stored client name is read back decoded",
+        );
+        if (ancestry.includes("\u00b7")) {
+          assert.ok(ancestry.startsWith("Acme <Ltd> \u00b7"), "the client leads the pair");
+          assert.ok(ancestry.endsWith("Discovery & design"), "a task or project event also names its engagement");
+        }
         assert.ok(!ancestry.includes("&amp;") && !ancestry.includes("&lt;"), "the stored name is escaped on the page");
       }
       // The two task events carry their full instant and a relative age.
@@ -820,7 +834,7 @@ describe("dashboard rendering", () => {
       // that engagement's stored link, so every family's target is shown.
       const projectRow = rows.find((one) => one.links.some((link) => link.href === `/projects/${project.id}`));
       assert.notEqual(projectRow, undefined, "a project's create links its detail page");
-      assert.equal(homeText(projectRow!, "ancestry"), "client Acme \u00b7 engagement Delivery", "the project's ancestry reads both links");
+      assert.equal(homeText(projectRow!, "ancestry"), "Acme \u00b7 Delivery", "the project's context reads both linked names");
       for (const href of [
         `/clients/${client.id}`,
         `/engagements/${engagement.id}`,
@@ -1208,12 +1222,34 @@ describe("dashboard composition: one panel page", () => {
       assert.ok(sentenceAt >= 0 && sentenceAt < activityHome.indexOf('<h2>Recent activity</h2>'), "the sentence precedes the panel");
       // The work panel is never empty: the agenda keeps its head, the one sentence
       // and the page's starts even when no attention row survives.
-      assert.ok(activityHome.includes('<p class="home-empty">Nothing needs attention.</p>'), "the sentence sits in the agenda panel");
+      // The sentence sits inside the agenda section, between its head and its
+      // creation starts, so it reads as that panel's own empty state.
+      const agendaAt = activityHome.indexOf('<section class="panel agenda">');
+      const agendaEnd = activityHome.indexOf("</section>", agendaAt);
+      const inside = activityHome.slice(agendaAt, agendaEnd);
+      const at = inside.indexOf("Nothing needs attention.");
+      assert.ok(at >= 0, "the sentence sits in the agenda panel");
+      assert.ok(agendaAt < sentenceAt && sentenceAt < agendaEnd, "the sentence is inside the agenda");
+      assert.ok(at < inside.indexOf("Add work item"), "the sentence precedes the agenda starts");
       assert.ok(!activityHome.includes('<section class="group'), "no attention group is drawn");
-      assert.ok(
-        !activityHome.includes('<div class="home-grid home-single">'),
+      assert.deepEqual(
+        readHome(activityHome).panels.map((one) => one.panel),
+        ["activity"],
         "the agenda and the populated feed share the grid",
       );
+      // On a laptop the companion keeps its own column beside the agenda:
+      // the rendered grid still declares two tracks and places the populated
+      // panel in the second of them, on the agenda's own row.
+      const alone = readHome(activityHome);
+      const activityGrid = homeGridLayout(alone, homeStylesheet(activityHome), { width: 1366, theme: "light" });
+      assert.deepEqual(activityGrid.panels, ["agenda", "activity"], "the agenda leads, the feed follows beside it");
+      assert.equal(activityGrid.tracks, 2, "an activity-only Home keeps the two-track grid at 1366 px");
+      assert.deepEqual(activityGrid.columns, [1, 2], "the feed sits in the second track beside the agenda");
+      assert.equal(activityGrid.rows, 1, "the agenda and the feed share one row");
+      assert.equal(activityGrid.sideBySide, true, "the companion sits beside the agenda, not under it");
+      const workTrack = trackFraction(activityGrid.trackSizes[0]!);
+      const feedTrack = trackFraction(activityGrid.trackSizes[1]!);
+      assert.ok(workTrack > feedTrack, "the agenda keeps the wider of the two tracks");
 
       // An engagements-only workspace: the feed is empty, so only the overview
       // is drawn, again after the one sentence.
@@ -1228,10 +1264,20 @@ describe("dashboard composition: one panel page", () => {
         engagementHome.indexOf("Nothing needs attention.") < engagementHome.indexOf('<h2>Engagements in progress</h2>'),
         "the sentence precedes the overview",
       );
-      assert.ok(
-        !engagementHome.includes('<div class="home-grid home-single">'),
-        "the agenda and the engagement overview share the grid",
+      assert.deepEqual(
+        readHome(engagementHome).panels.map((one) => one.panel),
+        ["engagements"],
+        "the agenda and the populated overview share the grid",
       );
+      // The engagements-only Home composes the same way: the populated
+      // overview keeps its own column beside the agenda at 1366 px.
+      const solo = readHome(engagementHome);
+      const engagementGrid = homeGridLayout(solo, homeStylesheet(engagementHome), { width: 1366, theme: "light" });
+      assert.deepEqual(engagementGrid.panels, ["agenda", "engagements"], "the agenda leads, the overview follows beside it");
+      assert.equal(engagementGrid.tracks, 2, "an engagements-only Home keeps the two-track grid at 1366 px");
+      assert.deepEqual(engagementGrid.columns, [1, 2], "the overview sits in the second track beside the agenda");
+      assert.equal(engagementGrid.rows, 1, "the agenda and the overview share one row");
+      assert.equal(engagementGrid.sideBySide, true, "the companion sits beside the agenda, not under it");
     });
   });
 });

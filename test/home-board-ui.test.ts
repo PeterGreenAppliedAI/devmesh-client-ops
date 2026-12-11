@@ -35,6 +35,11 @@ import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import {
   homeGroup,
   homeGroupTitle,
+  homeLayout,
+  homeAgendaLayout,
+  homeEmptySentence,
+  homeActionsOf,
+  homeStylesheet,
   readHome,
   homeField,
   homeFieldNames,
@@ -627,7 +632,7 @@ describe("home recent activity: past-tense actions and full instants", () => {
         assert.ok(row!.links.some((one) => one.href === `/tasks/${task.id}` && one.text === "Edited"), `${label} links its target`);
         assert.ok(row!.links.some((one) => one.href === `/clients/${client.id}` && one.text === "Acme"), `${label} links its client`);
         assert.ok(row!.links.some((one) => one.href === `/engagements/${engagement.id}` && one.text === "Delivery"), `${label} links its engagement`);
-        assert.equal(homeText(row!, "ancestry"), "client Acme \u00b7 engagement Delivery", `${label} names its ancestry`);
+        assert.equal(homeText(row!, "ancestry"), "Acme \u00b7 Delivery", `${label} reads its client and engagement names, joined once`);
       }
       // Every row carries its full stored instant and a relative age, never an
       // absolute UTC clock, as its visible text.
@@ -1394,8 +1399,21 @@ describe("home tiles: three counts at the request-local day, each naming its wor
         assert.ok(one.label !== "", "each zero tile is ordinary readable content");
       }
       assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence");
-      assert.ok(document.includes(">Task agenda</h2>"), "the agenda head stays");
-      assert.ok(document.includes('href="/kanban"'), "Open board stays available");
+      // The agenda keeps its own section: one heading naming the tasks, the
+      // board control opposite it, the one empty sentence in the body and the
+      // creation actions below them, in that order.
+      const agendaAt = document.indexOf('<section class="panel agenda">');
+      assert.ok(agendaAt >= 0, "the agenda panel is drawn even with nothing in it");
+      const agenda = document.slice(agendaAt, document.indexOf("</section>", agendaAt));
+      const order = ["Task agenda", "Open board", "Nothing needs attention.", "Add work item", "Add a client before adding an engagement."].map(
+        (text) => agenda.indexOf(text),
+      );
+      assert.ok(
+        order.every((at) => at >= 0) && order.every((at, index) => index === 0 || at > order[index - 1]!),
+        "the agenda reads heading, board control, one empty sentence, then its starts",
+      );
+      assert.ok(agenda.includes('href="/kanban"'), "Open board stays available");
+      assert.ok(agenda.includes('href="/new/work-item"'), "Add work item stays in the agenda");
       // The zero-count Due link opens the real Due view.
       const main = document.slice(document.indexOf('<main id="main"'));
       for (const href of ["/new/task", "/new/work-item", "/clients/new"]) {
@@ -1407,6 +1425,104 @@ describe("home tiles: three counts at the request-local day, each naming its wor
       // Home's own heading is the introduction's, in the one h1 inside main.
       assert.match(main, /<h1>Workspace overview<\/h1>/);
       assert.equal(main.split("<h1>").length - 1, 1, "one page heading");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("home composition: one divided agenda bar and one readable featured zero", () => {
+  it("draws a navy zero tile, one empty sentence between the bars, and the meeting's two linked context names", async () => {
+    // D2: on 9 December 2026 the workspace holds one active client and one
+    // engagement that happen to share a name, no task to show, and one meeting
+    // created at the request instant. Two records that share a name still read
+    // as two working links, so the equal-name case is checked by href.
+    const server = await running({ now: clockAt("2026-12-09") });
+    try {
+      const client = await server.store.createClient({ name: "Northwind Advisory" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Northwind Advisory" });
+      const meeting = await server.store.createMeeting({
+        clientId: client.id, engagementId: engagement.id, title: "Draft the quarterly plan", date: "2026-12-09",
+      });
+      assert.equal(client.id, "client-1");
+      assert.equal(engagement.id, "engagement-1");
+      assert.equal(meeting.id, "meeting-1");
+
+      const document = (await send(server.origin, { path: "/" })).body;
+      const home = readHome(document);
+      // Three readable zeros; the featured tile is no dead link either.
+      assert.deepEqual(homeCounts(home), [0, 0, 0], "an empty agenda reads three zeros");
+      assert.deepEqual(home.cards.map((one) => one.href), ["", "", ""], "no zero tile carries a fragment");
+      assert.equal(home.cards[0]!.hint, "Nothing overdue", "the empty hint reads as ordinary text");
+      assert.deepEqual(home.groupOrder, ["recent-activity", "engagements"], "no attention group is drawn");
+
+      // The featured tile keeps the navy surface, the readable count ink and
+      // its contour artwork at both themes and both specified widths.
+      const style = homeStylesheet(document);
+      for (const viewport of [
+        { width: 1366, theme: "light" as const },
+        { width: 390, theme: "light" as const },
+        { width: 390, theme: "dark" as const },
+      ]) {
+        const layout = homeLayout(home, style, viewport);
+        const featured = layout.tiles[0]!;
+        const tokens = new Map(
+          [...style.matchAll(/--([A-Za-z0-9-]+):([^;}]+)/g)].map((match) => [`--${match[1]}`, match[2] ?? ""]),
+        );
+        void tokens;
+        assert.equal(featured.card, "overdue");
+        assert.equal(featured.inert, true, `${viewport.width}/${viewport.theme}: the zero tile is inert`);
+        assert.equal(featured.artVisible, true, `${viewport.width}/${viewport.theme}: the contours are drawn`);
+        assert.equal(featured.surface, "#27386b", `${viewport.width}/${viewport.theme}: the navy featured surface`);
+        assert.equal(featured.countInk, "#ffffff", `${viewport.width}/${viewport.theme}: the count stays readable`);
+      }
+
+      // The agenda's one header and one footer each span the panel edge to
+      // edge, with the inset inside them and one empty sentence between.
+      const agenda = homeAgendaLayout(home, style, { width: 1366, theme: "light" });
+      assert.equal(agenda.panelEdgeToEdge, true, "the bars run to the panel edges");
+      assert.equal(agenda.headerRule.drawn, true, "the header draws its own bottom rule");
+      assert.equal(agenda.headerRule.width, "1px");
+      assert.equal(agenda.footerRule.drawn, true, "the footer draws its own top rule");
+      assert.equal(agenda.footerRule.width, "1px");
+      assert.equal(agenda.bodyInset, true, "the group contents carry the inset");
+      assert.equal(homeEmptySentence(home), "Nothing needs attention.", "the agenda states it once, as its own empty state");
+      assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence only");
+
+      // The agenda head names the tasks opposite its board control, and the
+      // creation actions follow the empty body.
+      const agendaAt = document.indexOf('<section class="panel agenda">');
+      const agendaBody = document.slice(agendaAt, document.indexOf("</section>", agendaAt));
+      const order = ["Task agenda", "Open board", "Nothing needs attention.", "Add work item"].map((text) =>
+        agendaBody.indexOf(text),
+      );
+      assert.ok(order.every((at) => at >= 0), "the agenda reads its heading, board control, sentence and start");
+      assert.ok(order.every((at, index) => index === 0 || at > order[index - 1]!), "in that order");
+      assert.ok(agendaBody.includes('href="/kanban"'), "Open board opens the board");
+      assert.deepEqual(
+        homeActionsOf(home).map((one) => [one.text, one.href]),
+        [
+          ["Add work item", "/new/work-item"],
+          ["Add engagement for Northwind Advisory", "/clients/client-1/engagements/new"],
+        ],
+        "the footer offers the work start and the one client's engagement start, in that order",
+      );
+
+      // The meeting event: its own title link, its two context links in order,
+      // and the past-tense action with the relative age beneath.
+      const rows = home.panels.find((one) => one.panel === "activity")!.rows;
+      const row = rows.find((one) => one.links.some((link) => link.href === "/meetings/meeting-1"));
+      assert.notEqual(row, undefined, "the meeting's create event is listed");
+      assert.equal(homeText(row!, "title"), "Draft the quarterly plan");
+      assert.ok(row!.links.some((one) => one.href === "/meetings/meeting-1" && one.text === "Draft the quarterly plan"));
+      assert.equal(homeText(row!, "ancestry"), "Northwind Advisory \u00b7 Northwind Advisory", "both names, joined once");
+      assert.ok(row!.links.some((one) => one.href === "/clients/client-1" && one.text === "Northwind Advisory"), "the client link");
+      assert.ok(row!.links.some((one) => one.href === "/engagements/engagement-1" && one.text === "Northwind Advisory"), "the engagement link");
+      // The two context links run in that order, client first.
+      const context = row!.links.filter((one) => one.href === "/clients/client-1" || one.href === "/engagements/engagement-1");
+      assert.deepEqual(context.map((one) => one.href), ["/clients/client-1", "/engagements/engagement-1"]);
+      assert.equal(homeText(row!, "meta"), "Created \u00b7 just now", "the action and the relative age share the line");
+      assert.ok(row!.fields.some((one) => one.name === "meta" && one.datetime !== ""), "the stored instant is machine-readable");
     } finally {
       await server.close();
     }

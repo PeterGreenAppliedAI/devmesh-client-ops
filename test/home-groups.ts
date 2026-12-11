@@ -18,7 +18,8 @@
  * keep the selector's stable names, so a test that wants one group names it by
  * the fragment id the page itself links to.
  */
-import { Page, attrOf, fragmentOf, readDisclosure, visibleText, type PageElement } from "./page-reader.ts";
+import { Page, attrOf, exactText, fragmentOf, readDisclosure, visibleText, type PageElement } from "./page-reader.ts";
+import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
 
 /** The selector's section title as the stable fragment id Home renders. */
 export const HOME_GROUP_IDS: Readonly<Record<string, string>> = Object.freeze({
@@ -441,4 +442,302 @@ export function homeGroup(document: string, title: string): string {
 /** Every agenda group's fragment id, in the order the page draws them. */
 export function homeGroupOrder(document: string): readonly string[] {
   return readHome(document).groupOrder;
+}
+
+/** The one inline stylesheet a served page emits, as a browser applies it. */
+export function homeStylesheet(document: string): string {
+  return [...document.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1] ?? "").join("\n");
+}
+
+/** One width and theme a test measures the served Home page at. */
+export interface HomeViewport {
+  readonly width: number;
+  readonly theme: "light" | "dark";
+}
+
+/** How one summary tile actually lays out at a width and theme. */
+export interface HomeTileLayout {
+  /** The card's own key, such as `overdue`. */
+  readonly card: string;
+  /** True when the tile carries no destination, so it is never a link. */
+  readonly inert: boolean;
+  /** The number of tracks the tile's own internal grid declares. */
+  readonly tracks: number;
+  /** True when the tile is laid out as a grid rather than a stack. */
+  readonly gridded: boolean;
+  /** The resolved `justify-self` of the printed count, so `end` means right-aligned. */
+  readonly countJustify: string;
+  /** The resolved `text-align` of the printed count. */
+  readonly countAlign: string;
+  /** True when the label shares the count's line and the hint takes a lower one. */
+  readonly labelBesideCount: boolean;
+  /** True when the hint is drawn on its own lower line, under the label. */
+  readonly hintBelow: boolean;
+  /** True when the decorative contour artwork is drawn rather than hidden. */
+  readonly artVisible: boolean;
+  /** The resolved surface colour the tile paints. */
+  readonly surface: string;
+  /** The resolved colour of the printed count. */
+  readonly countInk: string;
+  /** The visible hint text. */
+  readonly hint: string;
+  /** True when the weekly range's words carry no breakable space, so it never splits. */
+  readonly rangeUnbroken: boolean;
+  /** How many tracks of the summary strip this tile occupies, `1` for a plain tile. */
+  readonly spannedTracks: number;
+}
+
+/** How the summary strip itself lays out at a width and theme. */
+export interface HomeSummaryLayout {
+  /** The number of tracks the strip declares, so three tiles can share one row. */
+  readonly tracks: number;
+  /** The strip's declared track sizes, in order, as the sheet writes them. */
+  readonly trackSizes: readonly string[];
+  /** Each tile, in Overdue, Due and Waiting order. */
+  readonly tiles: readonly HomeTileLayout[];
+}
+
+/** One divider edge of a Home panel: whether it reaches both panel edges. */
+export interface HomeEdgeRule {
+  /** True when the rule is drawn on the element's own edge. */
+  readonly drawn: boolean;
+  /** The resolved edge width, such as `1px`. */
+  readonly width: string;
+  /** True when the edge spans the panel rather than an inset body. */
+  readonly fullWidth: boolean;
+}
+
+/** The agenda's own frame at a width and theme: header, body inset and footer. */
+export interface HomeAgendaLayout {
+  /** True when the panel itself carries no inline padding, so its bars span it. */
+  readonly panelEdgeToEdge: boolean;
+  /** The header bar's bottom rule. */
+  readonly headerRule: HomeEdgeRule;
+  /** The footer bar's top rule. */
+  readonly footerRule: HomeEdgeRule;
+  /** True when the group contents, not the panel, hold the inline inset. */
+  readonly bodyInset: boolean;
+}
+
+/** Tracks of one resolved `grid-template-columns` value, split at its top level. */
+function tracksOf(value: string | undefined): string[] {
+  if (value === undefined || value === "none" || value.trim() === "") return [];
+  const tracks: string[] = [];
+  let depth = 0;
+  let current = "";
+  for (const char of value.trim()) {
+    if (char === "(") depth += 1;
+    else if (char === ")") depth -= 1;
+    if (/\s/.test(char) && depth === 0) {
+      if (current !== "") tracks.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  if (current !== "") tracks.push(current);
+  return tracks;
+}
+
+/** The relative width one declared track size asks for, in `fr` or px. */
+export function trackFraction(value: string): number {
+  const fraction = /([\d.]+)fr/.exec(value);
+  if (fraction !== null) return Number(fraction[1]);
+  if (/px|rem/.test(value)) return pxOf(value);
+  return 0;
+}
+
+/** How many tracks of its row one element's own grid-column declarations span. */
+function spanOf(css: Map<string, string>): number {
+  const shorthand = (css.get("grid-column") ?? "").trim();
+  if (shorthand !== "") {
+    const [start, end] = shorthand.split("/").map((part) => part.trim());
+    if (end === undefined || end === "") return 1;
+    if (end === "-1") return Number.POSITIVE_INFINITY;
+    const from = Number(start);
+    const to = Number(end);
+    if (Number.isFinite(from) && Number.isFinite(to)) return Math.abs(to - from);
+    return 1;
+  }
+  const from = Number(css.get("grid-column-start"));
+  const to = Number(css.get("grid-column-end"));
+  if (Number.isFinite(from) && Number.isFinite(to) && css.get("grid-column-end") !== undefined) {
+    return Math.abs(to - from);
+  }
+  return 1;
+}
+
+/** The tiles of the summary strip, read as the elements the page emitted. */
+function tileElements(home: Home): PageElement[] {
+  return home.page.withAttr("data-card");
+}
+
+/**
+ * Measure Home at one width and theme the way a browser would: the served
+ * stylesheet's winning declarations for the elements the page actually emitted,
+ * with every token resolved. The outcomes below name what a person sees — tiles
+ * on their own rows, a count at the right, artwork still drawn, an unbroken
+ * range, dividers that reach the panel edges — rather than any selector text.
+ */
+export function homeLayout(home: Home, style: string, viewport: HomeViewport): HomeSummaryLayout {
+  const css = (element: PageElement | undefined): Map<string, string> =>
+    element === undefined ? new Map() : effectiveCss(style, frameOf(element), viewport);
+  const strip = css(home.page.elements.find((element) => attrOf(element, "class").split(/\s+/).includes("stats")));
+  const tiles = tileElements(home).map((element) => {
+    const own = css(element);
+    const label = css(home.page.descendants(element).find((child) => attrOf(child, "data-field") === "label"));
+    const count = css(home.page.descendants(element).find((child) => attrOf(child, "data-count") !== ""));
+    const hint = css(home.page.descendants(element).find((child) => attrOf(child, "data-field") === "hint"));
+    const art = css(home.page.descendants(element).find((child) => attrOf(child, "class").split(/\s+/).includes("contour")));
+    const hintText = visibleText(home.page.descendants(element).find((child) => attrOf(child, "data-field") === "hint"));
+    const rangeElement = home.page.descendants(element).find((child) => attrOf(child, "class").split(/\s+/).includes("stat-range"));
+    const rangeText = exactText(rangeElement);
+    const countTrack = count.get("grid-column") ?? count.get("grid-column-start") ?? "";
+    const labelTrack = label.get("grid-column") ?? label.get("grid-column-start") ?? "";
+    return {
+      card: attrOf(element, "data-card"),
+      inert: element.tag !== "a",
+      tracks: tracksOf(own.get("grid-template-columns")).length,
+      gridded: (own.get("display") ?? "") === "grid",
+      countJustify: count.get("justify-self") ?? "auto",
+      countAlign: count.get("text-align") ?? "start",
+      labelBesideCount: labelTrack !== "" && countTrack !== "" && labelTrack !== countTrack,
+      hintBelow: (hint.get("grid-row") ?? "") !== "" && (hint.get("grid-row") ?? "") !== (label.get("grid-row") ?? ""),
+      artVisible: (art.get("display") ?? "") !== "none",
+      surface: own.get("background") ?? own.get("background-color") ?? "",
+      countInk: count.get("color") ?? "",
+      hint: hintText,
+      rangeUnbroken:
+        rangeText !== "" && !/[ \t\n]/.test(rangeText.replace(/\u00a0/g, "")),
+      spannedTracks: spanOf(own),
+    };
+  });
+  const sizes = tracksOf(strip.get("grid-template-columns"));
+  return { tracks: sizes.length, trackSizes: sizes, tiles };
+}
+
+/** True when a resolved length is zero, however the sheet writes it. */
+function zeroLength(value: string | undefined): boolean {
+  return value !== undefined && (value === "0" || /^0(?:px|rem|em)?$/.test(value.trim()));
+}
+
+/** One edge rule, read from an element's own resolved declarations. */
+function edgeRule(css: Map<string, string>, side: "top" | "bottom"): HomeEdgeRule {
+  return {
+    drawn: (css.get(`border-${side}-style`) ?? "none") === "solid",
+    width: css.get(`border-${side}-width`) ?? "0",
+    fullWidth: zeroLength(css.get("margin-left")),
+  };
+}
+
+/**
+ * The agenda's own boundaries at a width and theme: the panel keeps no inline
+ * padding, its header draws a bottom rule and its footer a top rule across the
+ * whole panel, and the group contents carry the inset instead.
+ */
+export function homeAgendaLayout(home: Home, style: string, viewport: HomeViewport): HomeAgendaLayout {
+  const css = (selector: string): Map<string, string> => {
+    const element = home.page.elements.find((one) => {
+      const classes = attrOf(one, "class").split(/\s+/);
+      return selector.split(" ").every((name) => classes.includes(name));
+    });
+    return element === undefined ? new Map() : effectiveCss(style, frameOf(element), viewport);
+  };
+  const panel = css("panel agenda");
+  const header = css("panelhead");
+  const footer = css("home-actions");
+  const group = home.page.elements.find((one) => attrOf(one, "data-group-id") !== "");
+  const groupHead = group === undefined ? undefined : home.page.descendants(group).find((one) => attrOf(one, "class").split(/\s+/).includes("grouphead"));
+  const groupHeadCss = groupHead === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(groupHead), viewport);
+  return {
+    panelEdgeToEdge: zeroLength(panel.get("padding-left")) && zeroLength(panel.get("padding")),
+    headerRule: edgeRule(header, "bottom"),
+    footerRule: edgeRule(footer, "top"),
+    bodyInset: !zeroLength(groupHeadCss.get("padding-left")),
+  };
+}
+
+/** How the Home grid itself lays out at a width and theme. */
+export interface HomeGridLayout {
+  /** The number of content tracks the grid declares. */
+  readonly tracks: number;
+  /** The grid's declared track sizes, in order. */
+  readonly trackSizes: readonly string[];
+  /** Each child panel's key (`agenda`, `activity`, `engagements`), in order. */
+  readonly panels: readonly string[];
+  /** Each child's own placed column, 1-based, auto placement resolved in order. */
+  readonly columns: readonly number[];
+  /** The number of rows the children occupy. */
+  readonly rows: number;
+  /** True when every panel sits in its own column of the one row. */
+  readonly sideBySide: boolean;
+}
+
+/**
+ * Read the Home grid as a browser places it: the strip of panels below the tiles
+ * declares its columns in the served stylesheet, and its children are placed in
+ * order, so a companion panel either keeps its own column beside the agenda or
+ * falls onto a later row under it.
+ */
+export function homeGridLayout(home: Home, style: string, viewport: HomeViewport): HomeGridLayout {
+  const grid = home.page.elements.find((one) => attrOf(one, "class").split(/\s+/).includes("home-grid"));
+  const css = grid === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(grid), viewport);
+  const sizes = tracksOf(css.get("grid-template-columns"));
+  const children = grid === undefined ? [] : grid.children.filter((child) => child.tag === "div");
+  const keys = children.map((child) => {
+    const classes = attrOf(child, "class").split(/\s+/);
+    if (classes.includes("home-work")) return "agenda";
+    return home.page
+      .within(child, "data-panel")
+      .map((one) => attrOf(one, "data-panel"))
+      .join("+");
+  });
+  const placed = children.map((child) => {
+    const own = effectiveCss(style, frameOf(child), viewport);
+    const start = Number(own.get("grid-column-start"));
+    return Number.isFinite(start) && start > 0 ? start : 0;
+  });
+  const columns: number[] = [];
+  let cursor = 1;
+  for (const start of placed) {
+    const column = start > 0 ? start : cursor;
+    columns.push(column);
+    cursor = column + 1;
+    if (sizes.length > 0 && cursor > sizes.length) cursor = 1;
+  }
+  const rows = new Set(columns.map((column) => Math.floor((column - 1) / Math.max(sizes.length, 1)))).size;
+  return {
+    tracks: sizes.length,
+    trackSizes: sizes,
+    panels: keys,
+    columns,
+    rows,
+    sideBySide: children.length > 1 && columns.every((column, index) => columns.indexOf(column) === index) && rows === 1,
+  };
+}
+
+/** One creation action Home offers: its visible label and its destination. */
+export interface HomeAction {
+  readonly text: string;
+  readonly href: string;
+}
+
+/**
+ * The agenda's own creation actions, in the order the footer draws them: the
+ * work-item start and then the client-scoped engagement starts, or the client
+ * start and its prerequisite sentence when no client is active. Read from the
+ * footer's own hook, so a restyle cannot change what a test sees.
+ */
+export function homeActionsOf(home: Home): readonly HomeAction[] {
+  const footer = home.page.having("data-actions", "agenda")[0];
+  if (footer === undefined) return [];
+  return home.page.links(footer).map((anchor) => ({ text: visibleText(anchor), href: anchor.href ?? "" }));
+}
+
+/** The sentence Home states when the agenda has no displayed row, or "". */
+export function homeEmptySentence(home: Home): string {
+  const footer = home.page.having("data-actions", "agenda")[0];
+  const section = footer === undefined ? undefined : footer.ancestors[footer.ancestors.length - 1];
+  const empty = section === undefined ? undefined : home.page.descendants(section).find((one) => attrOf(one, "class").split(/\s+/).includes("home-empty"));
+  return visibleText(empty);
 }

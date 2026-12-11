@@ -142,7 +142,7 @@ describe("home panels: Recent activity and Engagements in progress are separate 
         assert.equal(homeIcon(row), "tasks", "each event carries the family glyph");
         assert.equal(homeText(row, "action"), "Created", "each event reads its past-tense action");
         assert.match(homeField(row, "meta").datetime, /^\d{4}-\d{2}-\d{2}T/);
-        assert.equal(homeText(row, "ancestry"), "client Acme \u00b7 engagement Delivery", "each event links its ancestry");
+        assert.equal(homeText(row, "ancestry"), "Acme \u00b7 Delivery", "each event reads its two linked context names, joined once");
         assert.ok(row.links.some((one) => one.href === "/clients/client-1" && one.text === "Acme"));
         assert.ok(row.links.some((one) => one.href === "/engagements/engagement-1" && one.text === "Delivery"));
       }
