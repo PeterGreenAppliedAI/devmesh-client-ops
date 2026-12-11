@@ -13,11 +13,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { registerRoutes } from "../src/index.ts";
-import { startServer } from "../src/server.ts";
+import { appRoutes, startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { ClientPage, type CountPhrase } from "./client-page.ts";
+import { homeField, homeRowsOf, readHome } from "./home-groups.ts";
 import { readRecord } from "./record-page.ts";
-import { attrOf, visibleText, type Page, type PageElement } from "./page-reader.ts";
+import { attrOf, glyphIn, visibleText, type Page, type PageElement } from "./page-reader.ts";
 import { effectiveCss, frameOf, pxOf, resolveValue, styleElement, themeTokens } from "./style-rules.ts";
 import { icon } from "../src/ui-icons.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
@@ -53,9 +54,13 @@ function send(origin: string, path: string): Promise<Reply> {
   });
 }
 
-async function running(): Promise<{ readonly origin: string; readonly store: Store; close(): Promise<void> }> {
+async function running(now?: () => Date): Promise<{ readonly origin: string; readonly store: Store; close(): Promise<void> }> {
   const store = await openStore(tempDir());
-  const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
+  const server = await startServer({
+    store,
+    port: 0,
+    routes: now === undefined ? registerRoutes(store) : { ...registerRoutes(store), ...appRoutes(store, { now }) },
+  });
   return {
     origin: server.origin,
     store,
@@ -439,12 +444,25 @@ describe("client page: the approved mockup, component for component", () => {
       assert.equal(openRow!.href, `/tasks/${w.open.id}`);
       assert.equal(openRow!.owner, "Sam Rivera", "the owner is read inside its own fact");
       assert.equal(openRow!.ownerInitials, "SR", "the owner fact carries the decorative initials beside the name");
-      assert.match(
-        openRow!.content.outer,
-        /<span class="avatar" aria-hidden="true">SR<\/span><span data-fact="owner">Sam Rivera<\/span>/,
-        "the initials tile and the stored name sit together in the owner fact",
+      // The initials tile and the stored name share one owner container, so a
+      // person reads the avatar beside the name rather than in a row of its own.
+      const ownerFact = openRow!.page
+        .within(openRow!.content, "data-fact")
+        .find((element) => attrOf(element, "data-fact") === "owner");
+      assert.ok(ownerFact !== undefined, "the owner fact is marked where it is rendered");
+      const ownerContainer = ownerFact!.ancestors.find((element) =>
+        (attrOf(element, "class") ?? "").split(/\s+/).includes("owner"),
+      );
+      assert.ok(ownerContainer !== undefined, "the owner fact sits inside the owner container");
+      assert.equal(
+        visibleText(openRow!.page.descendants(ownerContainer).find((element) =>
+          (attrOf(element, "class") ?? "").split(/\s+/).includes("avatar"),
+        )),
+        "SR",
+        "the decorative initials sit inside that same owner container",
       );
       assert.equal(openRow!.priority, "High");
+      assert.equal(openRow!.priorityGlyph, "high", "the stored high priority draws the chevrons");
       assert.equal(openRow!.status, "Open");
       assert.equal(openRow!.datetime, "2001-12-02", "the date is a readable calendar day");
       assert.equal(openRow!.editHref, `/tasks/${w.open.id}/edit`);
@@ -1257,6 +1275,76 @@ describe("client page: the acceptance cases", () => {
       assert.match(edit.body, /<form[^>]*method="POST"/i, "the edit page is a real form");
       assert.ok(edit.body.includes('name="title"'), "the edit form holds the title field");
       assert.notEqual(detail.body, edit.body, "the two destinations are different pages");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("client page: the priority glyphs D1 shares with Home", () => {
+  it("draws the same named glyph beside the same word on the client and on Home", async () => {
+    // Local noon on 5 December 2026: Draft is overdue, Call is due today and
+    // File falls inside Home's seven-day look-ahead.
+    const server = await running(() => new Date(2026, 11, 5, 12, 0, 0));
+    try {
+      const client = await server.store.createClient({ name: "Acme & Co" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery" });
+      assert.equal(client.id, "client-1");
+      const base = { clientId: client.id, engagementId: engagement.id, owner: "Sam", status: "open" as const };
+      const draft = await server.store.createTask({ ...base, title: "Draft", priority: "high", dueDate: "2026-12-04" });
+      const call = await server.store.createTask({ ...base, title: "Call", priority: "normal", dueDate: "2026-12-05" });
+      const file = await server.store.createTask({ ...base, title: "File", priority: "low", dueDate: "2026-12-07" });
+      const expected: Array<[Task, string, string]> = [
+        [draft, "High", "high"],
+        [call, "Normal", "flag"],
+        [file, "Low", "low"],
+      ];
+
+      const clientPage = await send(server.origin, `/clients/${client.id}`);
+      assert.equal(clientPage.status, 200, clientPage.body);
+      const read = new ClientPage(clientPage.body);
+      const tasks = read.section("current-tasks");
+      assert.ok(tasks !== undefined, "the client page draws its Current tasks panel");
+      assert.equal(tasks!.link("Add task")?.href, `/new/task?client=${client.id}`);
+      for (const [task, word, glyph] of expected) {
+        const row = tasks!.row(task.id);
+        assert.ok(row !== undefined, `the client page draws ${task.title}`);
+        assert.equal(row!.title, task.title, `the row links the stored ${task.title}`);
+        assert.equal(row!.href, `/tasks/${task.id}`, `the ${task.title} title links its own detail`);
+        assert.equal(row!.editHref, `/tasks/${task.id}/edit`, `the ${task.title} pencil opens its edit`);
+        assert.equal(row!.priority, word, `the ${task.title} row prints its own priority word`);
+        assert.equal(row!.priorityGlyph, glyph, `the ${task.title} row draws the named ${glyph} glyph`);
+        assert.equal(row!.owner, "Sam", `the ${task.title} row names its owner`);
+        assert.equal(row!.datetime, task.dueDate, `the ${task.title} row states its stored day`);
+      }
+
+      const homePage = await send(server.origin, "/");
+      assert.equal(homePage.status, 200, homePage.body);
+      const home = readHome(homePage.body);
+      const placed: Array<[string, readonly string[]]> = [
+        ["Overdue tasks", [draft.id]],
+        ["Tasks due soon", [call.id, file.id]],
+      ];
+      for (const [title, ids] of placed) {
+        assert.deepEqual(
+          homeRowsOf(home, title).map((row) => row.id),
+          ids,
+          `${title} groups these tasks by their own days on 5 December`,
+        );
+      }
+      for (const [task, word, glyph] of expected) {
+        const title = homeRowsOf(home, "Overdue tasks").some((row) => row.id === task.id)
+          ? "Overdue tasks"
+          : "Tasks due soon";
+        const row = homeRowsOf(home, title).find((one) => one.id === task.id);
+        assert.ok(row !== undefined, `Home shows ${task.title} in ${title}`);
+        assert.equal(homeField(row!, "title").href, `/tasks/${task.id}`, `Home links ${task.title} to its detail`);
+        // Home supplies the word `priority` to assistive technology beside the
+        // shared word, so the field reads the two together.
+        assert.equal(homeField(row!, "priority").text, `${word} priority`, `Home prints ${word} beside ${task.title}`);
+        assert.equal(glyphIn(homeField(row!, "priority").element), glyph,
+          `Home draws the same ${glyph} glyph for ${task.title}`);
+      }
     } finally {
       await server.close();
     }

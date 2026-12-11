@@ -20,7 +20,7 @@
  * visible label. A missing scope stays empty rather than falling back to a
  * similar-looking link elsewhere on the page.
  */
-import { attrOf, Page, spokenText, visibleText, type PageElement } from "./page-reader.ts";
+import { attrOf, glyphIn, Page, spokenText, visibleText, type PageElement } from "./page-reader.ts";
 import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
 
 /** One anchor as a person reads it: its whole visible name and its destination. */
@@ -59,6 +59,8 @@ export interface RowCell {
   readonly labels: readonly CellLabel[];
   /** The cells' accessible marks, such as the visible dash and the reason it stands for. */
   readonly marks: readonly CellMark[];
+  /** The named decorative glyph this value draws, or "" when it draws none. */
+  readonly glyph: string;
   /** The cell's own raw markup, for the escaping and badge checks on the bytes emitted. */
   readonly markup: string;
 }
@@ -295,8 +297,20 @@ export class CollectionRow {
       links: linksIn(this.page, value),
       labels: labelsIn(this.page, value),
       marks: marksIn(this.page, value),
+      glyph: glyphIn(value),
       markup: value.outer,
     };
+  }
+
+  /**
+   * The row's container for that visible label, so a test can place the field
+   * among the facts line's own children and read the layout it earns.
+   */
+  fieldElement(label: string): PageElement | undefined {
+    const containers = this.page
+      .within(this.element, "data-field-label")
+      .filter((element) => this.page.within(element, "data-field-value").length > 0);
+    return this.fieldContainer(containers, label);
   }
 
   /**
@@ -665,6 +679,7 @@ export class CollectionPage {
           links: linksIn(this.page, cell),
           labels: labelsIn(this.page, cell),
           marks: marksIn(this.page, cell),
+          glyph: glyphIn(value),
           markup: cell.outer,
         };
       });
@@ -1023,6 +1038,7 @@ export class SearchHit {
       links: linksIn(this.page, value),
       labels: labelsIn(this.page, value),
       marks: marksIn(this.page, value),
+      glyph: glyphIn(value),
       markup: value.outer,
     };
   }

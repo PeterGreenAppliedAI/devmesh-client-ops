@@ -12,6 +12,13 @@ import { docxBytes } from "./fixtures/transcript-docx.ts";
 import { HOME_GROUP_IDS, homeGroup, homeGroupId, readHome, homeText } from "./home-groups.ts";
 import { ClientPage, type CountPhrase } from "./client-page.ts";
 
+/** The glyph names each priority word earns, listed here independently of the production mapping. */
+const GLYPHS: Readonly<Record<string, string>> = Object.freeze({
+  High: "high",
+  Normal: "flag",
+  Low: "low",
+});
+
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
 // ---------------------------------------------------------------------------
@@ -695,12 +702,35 @@ describe("workspace integration: linked overview and restart", () => {
       }
       assert.ok(!current.includes(`href="/tasks/${ids.tasks[3]}"`)); // done from the start
       assert.ok(!current.includes("Beta done task"));
-      // The task status and priority are shown as text badges beside the title.
-      // A task row shows the shared semantic status badge and the human
-      // priority wording, both from the row's structured fields.
-      assert.match(current, /<a href="\/tasks\/[^"]+"[^>]*>[^<]*<\/a>[\s\S]{0,600}?data-fact="status"[^>]*>[\s\S]{0,200}?<span class="badge badge-info" data-tone="info">Open<\/span>/);
-      assert.match(current, /<span class="[^"]*" data-fact="priority">[\s\S]{0,400}?<span>High<\/span>/);
-      assert.match(current, /<span class="badge badge-info" data-tone="info">In progress<\/span>/);
+      // The Current tasks rows state the same facts a person reads: each title
+      // links its own detail and edit pages, and each row prints its own status
+      // word and tone and its own priority word beside the named glyph.
+      {
+        const read = new ClientPage(overview.body);
+        const section = read.section("current-tasks");
+        assert.ok(section !== undefined, "the client page draws its Current tasks panel");
+        const expected: Array<[string, string, string, string, string]> = [
+          [ids.tasks[0], "Alpha engagement task", "Open", "info", "High"],
+          [ids.tasks[1], "Alpha project task", "In progress", "info", "Normal"],
+          [ids.tasks[2], "Alpha finishing task", "Open", "info", "Low"],
+        ];
+        assert.deepEqual(section!.rows.map((row) => row.id), expected.map((one) => one[0]),
+          "the panel lists the three unfinished tasks in stored order");
+        for (const [id, title, status, tone, priority] of expected) {
+          const row = section!.row(id);
+          assert.ok(row !== undefined, `${id} is drawn by the panel`);
+          assert.equal(row.title, title, `${id} links its stored title`);
+          assert.equal(row.href, `/tasks/${id}`, `${id} links its own detail`);
+          assert.equal(row.editHref, `/tasks/${id}/edit`, `${id} offers its own edit`);
+          // The badge inside this row's own status fact: the word it contains
+          // and the tone it carries, both read from that one badge.
+          const badge: { readonly word: string; readonly tone: string } = row.statusBadge;
+          assert.equal(badge.word, status, `${id} prints its own status word in its badge`);
+          assert.equal(badge.tone, tone, `${id} carries the ${tone} status tone on its badge`);
+          assert.equal(row.priority, priority, `${id} prints its own priority word`);
+          assert.equal(row.priorityGlyph, GLYPHS[priority], `${id} draws the glyph for ${priority}`);
+        }
+      }
       assert.ok(current.includes(escapeHtml("Alpha engagement task")));
       assert.ok(current.includes(escapeHtml("Alpha project task")));
 

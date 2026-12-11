@@ -12,7 +12,7 @@
  * that needs a scope fails when that scope is missing instead.
  */
 import assert from "node:assert/strict";
-import { attrOf, decodeText, fragmentOf, graphicsAround, Page, visibleText, type LinkGraphics, type PageElement } from "./page-reader.ts";
+import { attrOf, decodeText, fragmentOf, glyphIn, graphicsAround, Page, visibleText, type LinkGraphics, type PageElement } from "./page-reader.ts";
 
 /** One anchor as a person reads it: its whole name and its actual destination. */
 export interface ClientLink {
@@ -157,14 +157,41 @@ export class ClientRow {
     return this.page.links(this.content)[0]?.href ?? "";
   }
 
-  /** The workflow status the row badges. */
+  /** The row's own status scope, where its status word and badge sit together. */
+  get statusElement(): PageElement | undefined {
+    return firstMarkedIn(this.page, this.content, "data-fact", "status");
+  }
+
+  /**
+   * The workflow status the row badges: the badge inside the row's own status
+   * fact, as the same element carries both the printed word and its tone. A row
+   * that states no status fact (a decision states its state instead) reads the
+   * badge its row shows.
+   */
+  get statusBadge(): { readonly word: string; readonly tone: string } {
+    const scope = this.statusElement ?? this.content;
+    const badge = this.page.within(scope, "data-tone")[0];
+    return { word: visibleText(badge), tone: attrOf(badge, "data-tone") };
+  }
+
+  /** The workflow status word the row badges. */
   get status(): string {
-    return badgeText(this.page, this.content);
+    return this.statusBadge.word;
   }
 
   /** The displayed priority, read from the row's own priority scope. */
   get priority(): string {
-    return visibleText(firstMarkedIn(this.page, this.content, "data-fact", "priority"));
+    return visibleText(this.priorityElement);
+  }
+
+  /** The row's own priority scope, where the word and its glyph sit together. */
+  get priorityElement(): PageElement | undefined {
+    return firstMarkedIn(this.page, this.content, "data-fact", "priority");
+  }
+
+  /** The decorative glyph the row actually draws beside its priority word. */
+  get priorityGlyph(): string {
+    return glyphIn(this.priorityElement);
   }
 
   /** The owner as printed in the row's own owner scope. */

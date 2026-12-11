@@ -181,15 +181,16 @@ describe("ui-values: Due renders the shared vocabulary", () => {
       assert.equal(due.status, 200, due.body);
 
       const row = rowOf(due.body, "/tasks/task-1");
-      const status = fieldMarkupOf(row, "Status");
+      const status = row.field("Status")!;
+      assert.equal(status.text, "In progress", "the badge reads as the human wording");
       assert.ok(
-        status.includes('<span class="badge badge-info" data-tone="info">In progress</span>'),
+        status.markup.includes('<span class="badge badge-info" data-tone="info">In progress</span>'),
         "the status is a visible info badge",
       );
-      assert.equal(textOf(status), "In progress", "the badge reads as the human wording");
-      const priority = fieldMarkupOf(row, "Priority");
-      assert.equal(textOf(priority), "High", "the priority is plain text");
-      assert.ok(!priority.includes("badge"), "the priority is not a badge");
+      const priority = row.field("Priority")!;
+      assert.equal(priority.text, "High", "the priority reads as its own word");
+      assert.equal(priority.glyph, "high", "the stored high priority draws the high chevrons");
+      assert.ok(!priority.markup.includes("badge"), "the priority is not a badge");
       assert.equal(row.datetime, LEAP_DAY, "the row's own day is readable and stored");
       assert.equal(row.date, "Tue 29 Feb 2028", "the row shows the shared readable text");
       assert.ok(row.outer.includes(`<time datetime="${LEAP_DAY}">Tue 29 Feb 2028</time>`), "the row's day is a semantic time");
@@ -222,6 +223,7 @@ describe("ui-values: Due renders the shared vocabulary", () => {
       // label the row does not show finds nothing rather than a near match.
       assert.equal(row.field("Due date"), undefined, "the Due row shows no Due date field");
       assert.equal(row.field("Due")!.text, "Tue 29 Feb 2028", "the Due field reads the day beside its own label");
+      assert.equal(row.field("Due")!.glyph, "calendar", "the Due value draws its calendar beside the words");
       assert.ok(row.field("Due")!.markup.includes(`<time datetime="${LEAP_DAY}">Tue 29 Feb 2028</time>`),
         "the Due field's value is that same labelled element");
     } finally {

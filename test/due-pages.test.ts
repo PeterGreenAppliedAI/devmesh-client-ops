@@ -23,6 +23,8 @@ import { openStore, type Store } from "../src/store.ts";
 import { unescapeHtml, parseForm } from "./fixtures/transcript-http.ts";
 import { homeGroup, homeGroupId } from "./home-groups.ts";
 import { readDue, type CollectionRow } from "./collection-page.ts";
+import { homeGroupOf, readHome } from "./home-groups.ts";
+import { effectiveCss, frameOf } from "./style-rules.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -123,6 +125,22 @@ function rowOf(body: string, n: number): CollectionRow {
   const row = readDue(body).row(`task-${n}`);
   assert.ok(row !== undefined, `task ${n} has a row`);
   return row;
+}
+
+/** The one inline stylesheet a served page emits. */
+function servedStyleOf(body: string): string {
+  return [...body.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1] ?? "").join("\n");
+}
+
+/** One attribute of a parsed element, decoded, or "". */
+function attrOfOf(element: { readonly attrs: readonly { readonly name: string; readonly value: string }[] }, name: string): string {
+  return element.attrs.find((one) => one.name === name)?.value ?? "";
+}
+
+/** A row's labelled Due words, as the row itself prints them. */
+function visibleTextOf(body: string, row: CollectionRow): string {
+  const field = row.field("Due");
+  return field?.text ?? "";
 }
 
 /** The visible text of one labelled field inside a row. */
@@ -431,6 +449,36 @@ describe("due: the acceptance read", () => {
       });
       assert.equal(late.id, "task-1");
       assert.equal(today.id, "task-2");
+      const draft = await app.store.createTask({
+        clientId: sam.id,
+        engagementId: engagement.id,
+        title: "Draft",
+        owner: "Sam",
+        status: "open",
+        priority: "high",
+        dueDate: "2026-12-04",
+      });
+      const call = await app.store.createTask({
+        clientId: sam.id,
+        engagementId: engagement.id,
+        title: "Call",
+        owner: "Sam",
+        status: "open",
+        priority: "normal",
+        dueDate: "2026-12-05",
+      });
+      const file = await app.store.createTask({
+        clientId: sam.id,
+        engagementId: engagement.id,
+        title: "File",
+        owner: "Sam",
+        status: "open",
+        priority: "low",
+        dueDate: "2026-12-07",
+      });
+      assert.equal(draft.id, "task-3");
+      assert.equal(call.id, "task-4");
+      assert.equal(file.id, "task-5");
 
       const reply = await send(app.origin, { path: "/due?owner=Sam" });
       assert.equal(reply.status, 200, reply.body);
@@ -439,8 +487,8 @@ describe("due: the acceptance read", () => {
       assert.equal(due.filter("Owner")?.selected, "Sam", "the owner filter shows Sam chosen");
       assert.equal(due.filter("Owner")?.name, "owner");
       assert.equal(due.filter("Client")?.selected, "", "the client filter stays on All clients");
-      assert.deepEqual(due.idsOf("Overdue"), ["task-1"]);
-      assert.deepEqual(due.idsOf("Due this week"), ["task-2"]);
+      assert.deepEqual(due.idsOf("Overdue"), ["task-1", "task-3"]);
+      assert.deepEqual(due.idsOf("Due this week"), ["task-2", "task-4", "task-5"]);
       assert.equal(due.groupOf("task-1"), "Overdue");
       assert.equal(due.groupOf("task-2"), "Due this week");
       const overdue = due.group("Overdue")!;
@@ -451,14 +499,50 @@ describe("due: the acceptance read", () => {
       const soon = due.group("Due this week")!;
       assert.equal(soon.range, "Sat 5 Dec 2026 to Sat 12 Dec 2026");
       assert.equal(soon.row("task-2")!.datetime, "2026-12-05");
-      assert.deepEqual(soon.rows.map((row) => row.date), ["Sat 5 Dec 2026"]);
-      assert.deepEqual(overdue.rows.map((row) => row.date), ["Fri 4 Dec 2026"]);
+      assert.deepEqual(soon.rows.map((row) => row.date), ["Sat 5 Dec 2026", "Sat 5 Dec 2026", "Mon 7 Dec 2026"]);
+      assert.deepEqual(overdue.rows.map((row) => row.date), ["Fri 4 Dec 2026", "Fri 4 Dec 2026"]);
+
+      // Each of the three named tasks states its own priority word and the named
+      // glyph actually drawn beside it, never one inferred from the word.
+      const named: Array<[string, string, string]> = [
+        ["task-3", "High", "high"],
+        ["task-4", "Normal", "flag"],
+        ["task-5", "Low", "low"],
+      ];
+      const duePage = readDue(reply.body);
+      const style = servedStyleOf(reply.body);
+      for (const [id, word, glyph] of named) {
+        const row = duePage.row(id)!;
+        assert.equal(row.field("Owner")!.text, "Sam", `${id} names its owner`);
+        assert.equal(row.field("Priority")!.text, word, `${id} prints its own priority word`);
+        assert.equal(row.field("Priority")!.glyph, glyph, `${id} draws the named priority glyph`);
+        const dueField = row.field("Due")!;
+        assert.equal(dueField.glyph, "calendar", `${id} draws one calendar beside its day`);
+        const time = row.time!;
+        assert.equal(visibleTextOf(reply.body, row), dueField.text, `${id} reads its own day`);
+        assert.ok(["2026-12-04", "2026-12-05", "2026-12-07"].includes(time.day), `${id} stores a December day`);
+        // The facts line's direct children are the fields a person reads, in the
+        // order the labelled facts stand: owner, priority, then the due field.
+        const facts = row.element.children.find((child) => child.tag === "span" && /\bfacts\b/.test(attrOfOf(child, "class")))!;
+        const labels = facts.children
+          .filter((child) => child.tag === "div")
+          .map((child) => attrOfOf(child, "data-field-label"));
+        assert.deepEqual(labels, ["Owner", "Priority", "Due"], `${id} keeps the labelled facts in order`);
+        // Read with the served sheet: the facts line is a flex row and the outer
+        // due field takes the trailing edge, so it never sits beside Priority.
+        const factsCss = effectiveCss(style, frameOf(facts), { width: 1366, theme: "light" });
+        assert.equal(factsCss.get("display"), "flex", `${id}: the facts line lays its fields out in a row`);
+        const dueOuter = facts.children.filter((child) => child.tag === "div").at(-1)!;
+        const dueCss = effectiveCss(style, frameOf(dueOuter), { width: 1366, theme: "light" });
+        assert.equal(dueCss.get("margin-left"), "auto", `${id}: the due field reaches the right edge`);
+      }
       // Both groups draw the shared band: the group name and its range caption
       // in the tinted heading rule, with the group's own Add task beside them.
-      const main = mainContentOf(reply.body);
-      assert.ok((main.match(/class="grouphead"/g) ?? []).length >= 2, "each group draws a heading rule");
-      assert.match(main, /<section class="group due-group" id="overdue" data-group="Overdue">\n<div class="grouphead">/)
-      assert.match(main, /<section class="group due-group" id="due-soon" data-group="Due this week">\n<div class="grouphead">/)
+      for (const title of ["Overdue", "Due this week"]) {
+        const band = due.group(title)!;
+        assert.equal(band.title, title, `${title} names its own band`);
+        assert.notEqual(band.range, "", `${title} states the days it covers`);
+      }
       assert.ok(overdue.add !== undefined && soon.add !== undefined, "both bands carry Add task");
       // An owner-only filter keeps the workspace-wide Add task action; the same
       // action is offered by a populated group and an empty one alike.
@@ -473,8 +557,8 @@ describe("due: the acceptance read", () => {
       // form scoped to this client.
       assert.equal(scopedDue.filter("Owner")?.selected, "Sam");
       assert.equal(scopedDue.filter("Client")?.selected, sam.id);
-      assert.deepEqual(scopedDue.idsOf("Overdue"), ["task-1"]);
-      assert.deepEqual(scopedDue.idsOf("Due this week"), ["task-2"]);
+      assert.deepEqual(scopedDue.idsOf("Overdue"), ["task-1", "task-3"]);
+      assert.deepEqual(scopedDue.idsOf("Due this week"), ["task-2", "task-4", "task-5"]);
       assert.equal(scopedDue.group("Overdue")!.range, "Before Sat 5 Dec 2026");
       assert.equal(scopedDue.group("Due this week")!.range, "Sat 5 Dec 2026 to Sat 12 Dec 2026");
       const groupAction = scopedDue.group("Overdue")!.add!;

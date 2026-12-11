@@ -10,7 +10,7 @@
  * only link a form chooses is the optional project, and the choices offered are
  * exactly the projects of the engagement the record belongs to.
  */
-import { icon, type IconName } from "./ui-icons.ts";
+import { icon, priorityGlyph, type IconName } from "./ui-icons.ts";
 import {
   escapeHtml,
   actionLink,
@@ -765,7 +765,7 @@ export function workList(
           const priorityWord = enumLabel(priority);
           const tone = priority === "high" ? "high" : priority === "low" ? "low" : "normal";
           facts.push(
-            `<span class="priority ${tone}" data-fact="priority">${icon(tone === "high" ? "high" : "low")}<span>${escapeHtml(priorityWord)}</span></span>`,
+            `<span class="priority ${tone}" data-fact="priority">${priorityGlyph(priority)}<span>${escapeHtml(priorityWord)}</span></span>`,
           );
         }
         if (known) {

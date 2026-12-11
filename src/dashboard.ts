@@ -36,7 +36,7 @@ import {
 } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import type { Client, Snapshot, Task, WorkItem } from "./store.ts";
-import { icon, type IconName } from "./ui-icons.ts";
+import { icon, priorityGlyph, type IconName } from "./ui-icons.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { link, titleLink } from "./work-pages.ts";
 
@@ -843,22 +843,13 @@ function ownerMarkup(task: Task): string {
   return `<span class="owner" data-field="owner">${tile}${escapeHtml(task.owner)}</span>`;
 }
 
-/** The decorative glyph each stored priority earns in a Home row. */
-const PRIORITY_ICONS: ReadonlyMap<string, IconName> = new Map([
-  ["high", "high"],
-  ["low", "low"],
-  ["normal", "flag"],
-]);
-
 /**
  * One task's priority facts: the priority's own glyph beside its shared enum
  * wording, with the word `priority` supplied to assistive technology so the
  * compact row still says what the glyph and word describe.
  */
 function priorityMarkup(task: Task): string {
-  const glyph = PRIORITY_ICONS.get(task.priority);
-  const drawn = glyph === undefined ? "" : icon(glyph);
-  return `<span class="priority ${escapeHtml(task.priority)}" data-field="priority">${drawn}${escapeHtml(
+  return `<span class="priority ${escapeHtml(task.priority)}" data-field="priority">${priorityGlyph(task.priority)}${escapeHtml(
     enumLabel(task.priority),
   )}<span class="visually-hidden"> priority</span></span>`;
 }
