@@ -19,7 +19,7 @@
  * the fragment id the page itself links to.
  */
 import { Page, attrOf, exactText, fragmentOf, readDisclosure, visibleText, type PageElement } from "./page-reader.ts";
-import { effectiveCss, frameOf } from "./style-rules.ts";
+import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
 
 /** The selector's section title as the stable fragment id Home renders. */
 export const HOME_GROUP_IDS: Readonly<Record<string, string>> = Object.freeze({
@@ -483,12 +483,16 @@ export interface HomeTileLayout {
   readonly hint: string;
   /** True when the weekly range's words carry no breakable space, so it never splits. */
   readonly rangeUnbroken: boolean;
+  /** How many tracks of the summary strip this tile occupies, `1` for a plain tile. */
+  readonly spannedTracks: number;
 }
 
 /** How the summary strip itself lays out at a width and theme. */
 export interface HomeSummaryLayout {
   /** The number of tracks the strip declares, so three tiles can share one row. */
   readonly tracks: number;
+  /** The strip's declared track sizes, in order, as the sheet writes them. */
+  readonly trackSizes: readonly string[];
   /** Each tile, in Overdue, Due and Waiting order. */
   readonly tiles: readonly HomeTileLayout[];
 }
@@ -516,24 +520,51 @@ export interface HomeAgendaLayout {
 }
 
 /** Tracks of one resolved `grid-template-columns` value, split at its top level. */
-function trackCount(value: string | undefined): number {
-  if (value === undefined || value === "none" || value.trim() === "") return 0;
+function tracksOf(value: string | undefined): string[] {
+  if (value === undefined || value === "none" || value.trim() === "") return [];
+  const tracks: string[] = [];
   let depth = 0;
-  let tracks = 0;
-  let inside = false;
+  let current = "";
   for (const char of value.trim()) {
     if (char === "(") depth += 1;
     else if (char === ")") depth -= 1;
     if (/\s/.test(char) && depth === 0) {
-      inside = false;
+      if (current !== "") tracks.push(current);
+      current = "";
       continue;
     }
-    if (!inside) {
-      tracks += 1;
-      inside = true;
-    }
+    current += char;
   }
+  if (current !== "") tracks.push(current);
   return tracks;
+}
+
+/** The relative width one declared track size asks for, in `fr` or px. */
+export function trackFraction(value: string): number {
+  const fraction = /([\d.]+)fr/.exec(value);
+  if (fraction !== null) return Number(fraction[1]);
+  if (/px|rem/.test(value)) return pxOf(value);
+  return 0;
+}
+
+/** How many tracks of its row one element's own grid-column declarations span. */
+function spanOf(css: Map<string, string>): number {
+  const shorthand = (css.get("grid-column") ?? "").trim();
+  if (shorthand !== "") {
+    const [start, end] = shorthand.split("/").map((part) => part.trim());
+    if (end === undefined || end === "") return 1;
+    if (end === "-1") return Number.POSITIVE_INFINITY;
+    const from = Number(start);
+    const to = Number(end);
+    if (Number.isFinite(from) && Number.isFinite(to)) return Math.abs(to - from);
+    return 1;
+  }
+  const from = Number(css.get("grid-column-start"));
+  const to = Number(css.get("grid-column-end"));
+  if (Number.isFinite(from) && Number.isFinite(to) && css.get("grid-column-end") !== undefined) {
+    return Math.abs(to - from);
+  }
+  return 1;
 }
 
 /** The tiles of the summary strip, read as the elements the page emitted. */
@@ -566,7 +597,7 @@ export function homeLayout(home: Home, style: string, viewport: HomeViewport): H
     return {
       card: attrOf(element, "data-card"),
       inert: element.tag !== "a",
-      tracks: trackCount(own.get("grid-template-columns")),
+      tracks: tracksOf(own.get("grid-template-columns")).length,
       gridded: (own.get("display") ?? "") === "grid",
       countJustify: count.get("justify-self") ?? "auto",
       countAlign: count.get("text-align") ?? "start",
@@ -578,9 +609,11 @@ export function homeLayout(home: Home, style: string, viewport: HomeViewport): H
       hint: hintText,
       rangeUnbroken:
         rangeText !== "" && !/[ \t\n]/.test(rangeText.replace(/\u00a0/g, "")),
+      spannedTracks: spanOf(own),
     };
   });
-  return { tracks: trackCount(strip.get("grid-template-columns")), tiles };
+  const sizes = tracksOf(strip.get("grid-template-columns"));
+  return { tracks: sizes.length, trackSizes: sizes, tiles };
 }
 
 /** True when a resolved length is zero, however the sheet writes it. */
@@ -621,6 +654,65 @@ export function homeAgendaLayout(home: Home, style: string, viewport: HomeViewpo
     headerRule: edgeRule(header, "bottom"),
     footerRule: edgeRule(footer, "top"),
     bodyInset: !zeroLength(groupHeadCss.get("padding-left")),
+  };
+}
+
+/** How the Home grid itself lays out at a width and theme. */
+export interface HomeGridLayout {
+  /** The number of content tracks the grid declares. */
+  readonly tracks: number;
+  /** The grid's declared track sizes, in order. */
+  readonly trackSizes: readonly string[];
+  /** Each child panel's key (`agenda`, `activity`, `engagements`), in order. */
+  readonly panels: readonly string[];
+  /** Each child's own placed column, 1-based, auto placement resolved in order. */
+  readonly columns: readonly number[];
+  /** The number of rows the children occupy. */
+  readonly rows: number;
+  /** True when every panel sits in its own column of the one row. */
+  readonly sideBySide: boolean;
+}
+
+/**
+ * Read the Home grid as a browser places it: the strip of panels below the tiles
+ * declares its columns in the served stylesheet, and its children are placed in
+ * order, so a companion panel either keeps its own column beside the agenda or
+ * falls onto a later row under it.
+ */
+export function homeGridLayout(home: Home, style: string, viewport: HomeViewport): HomeGridLayout {
+  const grid = home.page.elements.find((one) => attrOf(one, "class").split(/\s+/).includes("home-grid"));
+  const css = grid === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(grid), viewport);
+  const sizes = tracksOf(css.get("grid-template-columns"));
+  const children = grid === undefined ? [] : grid.children.filter((child) => child.tag === "div");
+  const keys = children.map((child) => {
+    const classes = attrOf(child, "class").split(/\s+/);
+    if (classes.includes("home-work")) return "agenda";
+    return home.page
+      .within(child, "data-panel")
+      .map((one) => attrOf(one, "data-panel"))
+      .join("+");
+  });
+  const placed = children.map((child) => {
+    const own = effectiveCss(style, frameOf(child), viewport);
+    const start = Number(own.get("grid-column-start"));
+    return Number.isFinite(start) && start > 0 ? start : 0;
+  });
+  const columns: number[] = [];
+  let cursor = 1;
+  for (const start of placed) {
+    const column = start > 0 ? start : cursor;
+    columns.push(column);
+    cursor = column + 1;
+    if (sizes.length > 0 && cursor > sizes.length) cursor = 1;
+  }
+  const rows = new Set(columns.map((column) => Math.floor((column - 1) / Math.max(sizes.length, 1)))).size;
+  return {
+    tracks: sizes.length,
+    trackSizes: sizes,
+    panels: keys,
+    columns,
+    rows,
+    sideBySide: children.length > 1 && columns.every((column, index) => columns.indexOf(column) === index) && rows === 1,
   };
 }
 

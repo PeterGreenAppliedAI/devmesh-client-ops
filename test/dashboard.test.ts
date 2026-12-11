@@ -20,6 +20,9 @@ import {
   homeField,
   homeIdsOf,
   homeRowsOf,
+  homeGridLayout,
+  homeStylesheet,
+  trackFraction,
 } from "./home-groups.ts";
 
 const roots: string[] = [];
@@ -1234,6 +1237,19 @@ describe("dashboard composition: one panel page", () => {
         ["activity"],
         "the agenda and the populated feed share the grid",
       );
+      // On a laptop the companion keeps its own column beside the agenda:
+      // the rendered grid still declares two tracks and places the populated
+      // panel in the second of them, on the agenda's own row.
+      const alone = readHome(activityHome);
+      const activityGrid = homeGridLayout(alone, homeStylesheet(activityHome), { width: 1366, theme: "light" });
+      assert.deepEqual(activityGrid.panels, ["agenda", "activity"], "the agenda leads, the feed follows beside it");
+      assert.equal(activityGrid.tracks, 2, "an activity-only Home keeps the two-track grid at 1366 px");
+      assert.deepEqual(activityGrid.columns, [1, 2], "the feed sits in the second track beside the agenda");
+      assert.equal(activityGrid.rows, 1, "the agenda and the feed share one row");
+      assert.equal(activityGrid.sideBySide, true, "the companion sits beside the agenda, not under it");
+      const workTrack = trackFraction(activityGrid.trackSizes[0]!);
+      const feedTrack = trackFraction(activityGrid.trackSizes[1]!);
+      assert.ok(workTrack > feedTrack, "the agenda keeps the wider of the two tracks");
 
       // An engagements-only workspace: the feed is empty, so only the overview
       // is drawn, again after the one sentence.
@@ -1253,6 +1269,15 @@ describe("dashboard composition: one panel page", () => {
         ["engagements"],
         "the agenda and the populated overview share the grid",
       );
+      // The engagements-only Home composes the same way: the populated
+      // overview keeps its own column beside the agenda at 1366 px.
+      const solo = readHome(engagementHome);
+      const engagementGrid = homeGridLayout(solo, homeStylesheet(engagementHome), { width: 1366, theme: "light" });
+      assert.deepEqual(engagementGrid.panels, ["agenda", "engagements"], "the agenda leads, the overview follows beside it");
+      assert.equal(engagementGrid.tracks, 2, "an engagements-only Home keeps the two-track grid at 1366 px");
+      assert.deepEqual(engagementGrid.columns, [1, 2], "the overview sits in the second track beside the agenda");
+      assert.equal(engagementGrid.rows, 1, "the agenda and the overview share one row");
+      assert.equal(engagementGrid.sideBySide, true, "the companion sits beside the agenda, not under it");
     });
   });
 });

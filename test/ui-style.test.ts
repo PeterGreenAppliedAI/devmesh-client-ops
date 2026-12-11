@@ -13,7 +13,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { readMain, readShell } from "./shell-page.ts";
 import { readCollection } from "./collection-page.ts";
 import { parseRules } from "./style-rules.ts";
-import { homeLayout, readHome, homeCounts } from "./home-groups.ts";
+import { homeLayout, readHome, homeCounts, trackFraction } from "./home-groups.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1286,10 +1286,28 @@ describe("ui-style: reflow at the specified widths", () => {
       assert.equal(homeLayout(home, style, { width: 560, theme: "light" }).tracks, 1, "560 px keeps one track");
       assert.equal(homeLayout(home, style, { width: 561, theme: "light" }).tracks, 3, "561 px keeps the three-tile row");
 
-      // The desktop keeps the reference's three tracks, the featured one wider.
-      const desktop = homeLayout(home, style, { width: 1366, theme: "light" });
-      assert.equal(desktop.tracks, 3, "three tiles share one row at 1366 px");
-      for (const one of desktop.tiles) assert.equal(one.gridded, false, "a desktop tile is not a phone grid");
+      // The desktop keeps the reference's three tracks: each tile takes one
+      // track of the one row, and the featured track is wider than either
+      // companion, so the navy tile reads as the strip's leading tile.
+      for (const theme of THEMES) {
+        const desktop = homeLayout(home, style, { width: 1366, theme });
+        assert.equal(desktop.tracks, 3, `${theme}: three tiles share one row at 1366 px`);
+        assert.deepEqual(
+          desktop.tiles.map((one) => one.card),
+          ["overdue", "due", "waiting"],
+          `${theme}: the three tiles stay in order`,
+        );
+        for (const one of desktop.tiles) {
+          assert.equal(one.gridded, false, `${theme}: a desktop tile is not a phone grid`);
+          assert.equal(one.spannedTracks, 1, `${theme}: ${one.card} occupies one track`);
+        }
+        const sizes = desktop.trackSizes;
+        assert.equal(sizes.length, desktop.tiles.length, `${theme}: one declared track per tile`);
+        const widths = sizes.map((size) => trackFraction(size));
+        assert.ok(widths.every((width) => width > 0), `${theme}: every track declares its size`);
+        assert.ok(widths[0]! > widths[1]!, `${theme}: the featured track is wider than the due track`);
+        assert.ok(widths[0]! > widths[2]!, `${theme}: the featured track is wider than the waiting track`);
+      }
 
       // The agenda rows keep stretching their own lines to the available width.
       assert.equal(declaration(rule(UI_STYLE, ".group li.row"), "align-items"), "stretch");
