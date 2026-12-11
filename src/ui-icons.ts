@@ -93,6 +93,20 @@ export function icon(name: IconName): string {
 }
 
 /**
+ * The decorative glyph a stored priority earns in a compact task row: the
+ * double chevron for high, the flag for normal and the descending bars for low.
+ * The stored token is looked up once and the same selected name supplies both
+ * the geometry and the `data-icon` mark beside it, so a reader can name the
+ * glyph actually drawn. An unrecognized token draws nothing and marks nothing.
+ */
+export function priorityGlyph(priority: string): string {
+  const name: IconName | undefined =
+    priority === "high" ? "high" : priority === "normal" ? "flag" : priority === "low" ? "low" : undefined;
+  if (name === undefined) return "";
+  return `<span class="glyph" data-icon="${name}">${icon(name)}</span>`;
+}
+
+/**
  * The drawn DevMesh mark: the reference's indigo tile carrying one white and
  * one pale-blue chevron. Its two fills are the reference's own artwork, not
  * themed ink, so the mark reads the same on the navy rail and the white bar.

@@ -26,7 +26,7 @@ import { initialsOf } from "./dashboard.ts";
 import { layoutContextFor, type LayoutClient } from "./layout.ts";
 import type { Snapshot, Task } from "./store.ts";
 import { link, showValue, titleLink } from "./work-pages.ts";
-import { icon } from "./ui-icons.ts";
+import { icon, priorityGlyph } from "./ui-icons.ts";
 
 /** The board convention for a task without a project. */
 function showProject(name: string | undefined): string {
@@ -42,7 +42,8 @@ function nameOf(
 
 /** One labelled field inside a row, with its label and value marked. */
 function field(labelText: string, value: string): string {
-  const shown = labelText === "Owner" ? "owner" : labelText === "Priority" ? "priority" : labelText;
+  const shown =
+    labelText === "Owner" ? "owner" : labelText === "Priority" ? "priority" : labelText === "Due" ? "date" : labelText;
   return `<div class="field ${shown}" data-field-label="${escapeHtml(labelText)}"><span class="field-label">${escapeHtml(labelText)}</span> <span class="field-value" data-field-value="${escapeHtml(labelText)}">${value}</span></div>`;
 }
 
@@ -107,9 +108,9 @@ function renderTaskRow(task: Task, snapshot: Snapshot): string {
       task.title,
     )}</span></span> ${field("Status", statusBadge(task.status))}</span>`,
     `<span class="ancestry">${ancestry.join(separator)}</span>`,
-    `<span class="facts">${owner} ${field("Priority", escapeHtml(enumLabel(task.priority)))} ${field(
+    `<span class="facts">${owner} ${field("Priority", `${priorityGlyph(task.priority)} ${escapeHtml(enumLabel(task.priority))}`)} ${field(
       "Due",
-      `${icon("calendar")}${time(dueDate)}`,
+      `<span class="glyph" data-icon="calendar">${icon("calendar")}</span>${time(dueDate)}`,
     )}</span>`,
     `</li>`,
   ].join("");

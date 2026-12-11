@@ -383,6 +383,21 @@ export function visibleText(element: PageElement | undefined): string {
 }
 
 /**
+ * The named decorative glyph drawn inside one scope, read from the element the
+ * renderer marked with `data-icon` around the graphic it actually emitted. The
+ * name comes back exactly as the page wrote it, so a test compares the glyph
+ * that was drawn rather than one inferred from the word beside it. "" when the
+ * scope draws no marked glyph.
+ */
+export function glyphIn(scope: PageElement | undefined): string {
+  if (scope === undefined) return "";
+  const found = scope.children
+    .filter((child) => attr(child, "data-icon") !== undefined)
+    .find((child) => child.children.some((one) => one.tag === "svg"));
+  return found === undefined ? "" : attr(found, "data-icon") ?? "";
+}
+
+/**
  * One element's text exactly as served: its own markup's text nodes, decoded
  * once, with every run of whitespace kept. The reader's `text` collapses
  * whitespace for readable sentences, which is right for a label but wrong for a

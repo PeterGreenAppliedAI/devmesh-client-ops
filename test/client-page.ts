@@ -12,7 +12,7 @@
  * that needs a scope fails when that scope is missing instead.
  */
 import assert from "node:assert/strict";
-import { attrOf, decodeText, fragmentOf, graphicsAround, Page, visibleText, type LinkGraphics, type PageElement } from "./page-reader.ts";
+import { attrOf, decodeText, fragmentOf, glyphIn, graphicsAround, Page, visibleText, type LinkGraphics, type PageElement } from "./page-reader.ts";
 
 /** One anchor as a person reads it: its whole name and its actual destination. */
 export interface ClientLink {
@@ -164,7 +164,17 @@ export class ClientRow {
 
   /** The displayed priority, read from the row's own priority scope. */
   get priority(): string {
-    return visibleText(firstMarkedIn(this.page, this.content, "data-fact", "priority"));
+    return visibleText(this.priorityElement);
+  }
+
+  /** The row's own priority scope, where the word and its glyph sit together. */
+  get priorityElement(): PageElement | undefined {
+    return firstMarkedIn(this.page, this.content, "data-fact", "priority");
+  }
+
+  /** The decorative glyph the row actually draws beside its priority word. */
+  get priorityGlyph(): string {
+    return glyphIn(this.priorityElement);
   }
 
   /** The owner as printed in the row's own owner scope. */
