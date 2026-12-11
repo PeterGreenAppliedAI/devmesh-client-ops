@@ -11,7 +11,6 @@ import { openTranscriptStore } from "../src/transcript-store.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
 import { HOME_GROUP_IDS, homeGroup, homeGroupId, readHome, homeText } from "./home-groups.ts";
 import { ClientPage, type CountPhrase } from "./client-page.ts";
-import { attrOf } from "./page-reader.ts";
 
 /** The glyph names each priority word earns, listed here independently of the production mapping. */
 const GLYPHS: Readonly<Record<string, string>> = Object.freeze({
@@ -723,9 +722,11 @@ describe("workspace integration: linked overview and restart", () => {
           assert.equal(row.title, title, `${id} links its stored title`);
           assert.equal(row.href, `/tasks/${id}`, `${id} links its own detail`);
           assert.equal(row.editHref, `/tasks/${id}/edit`, `${id} offers its own edit`);
-          assert.equal(row.status, status, `${id} prints its own status word`);
-          assert.equal(attrOf(row.page.first(row.content, "data-tone"), "data-tone"), tone,
-            `${id} selects the ${tone} status tone`);
+          // The badge inside this row's own status fact: the word it contains
+          // and the tone it carries, both read from that one badge.
+          const badge: { readonly word: string; readonly tone: string } = row.statusBadge;
+          assert.equal(badge.word, status, `${id} prints its own status word in its badge`);
+          assert.equal(badge.tone, tone, `${id} carries the ${tone} status tone on its badge`);
           assert.equal(row.priority, priority, `${id} prints its own priority word`);
           assert.equal(row.priorityGlyph, GLYPHS[priority], `${id} draws the glyph for ${priority}`);
         }
