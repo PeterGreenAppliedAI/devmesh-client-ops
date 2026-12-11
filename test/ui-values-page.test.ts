@@ -183,7 +183,10 @@ describe("ui-values: Due renders the shared vocabulary", () => {
       const row = rowOf(due.body, "/tasks/task-1");
       const status = row.field("Status")!;
       assert.equal(status.text, "In progress", "the badge reads as the human wording");
-      assert.ok(status.markup.includes('data-tone="info"'), "the status is a visible info badge");
+      assert.ok(
+        status.markup.includes('<span class="badge badge-info" data-tone="info">In progress</span>'),
+        "the status is a visible info badge",
+      );
       const priority = row.field("Priority")!;
       assert.equal(priority.text, "High", "the priority reads as its own word");
       assert.equal(priority.glyph, "high", "the stored high priority draws the high chevrons");
