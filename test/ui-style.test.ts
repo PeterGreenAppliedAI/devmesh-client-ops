@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { escapeHtml, PAGE_HEADERS, renderPage } from "../src/html.ts";
-import { BOARD_STYLE } from "../src/kanban-pages.ts";
+import { BOARD_STYLE, renderBoard } from "../src/kanban-pages.ts";
 import { renderLayoutDocument, type LayoutContext } from "../src/layout.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readMain, readShell } from "./shell-page.ts";
 import { readCollection } from "./collection-page.ts";
+import { laneInk, pageOf, readKanban } from "./kanban-page.ts";
 import { parseRules } from "./style-rules.ts";
 import { homeLayout, readHome, homeCounts, trackFraction } from "./home-groups.ts";
 
@@ -953,6 +954,7 @@ describe("ui-style: both palettes clear WCAG AA", () => {
         ["primary button", "--on-accent", "--accent"],
         ["error", "--danger-text", "--ground"],
         ["board heading", "--info-text", "--surface-muted"],
+        ["open board heading", "--muted", "--surface-muted"],
         ["card text", "--text", "--surface"],
         ["info badge", "--info-text", "--info-bg"],
         ["success badge", "--success-text", "--success-bg"],
@@ -1061,14 +1063,47 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     // stretched across the panel: it keeps its words and its arrow glyph.
     assert.match(BOARD_STYLE, /\.move-form button\{[^}]*width:auto/);
     assert.match(BOARD_STYLE, /\.move-form \.select-row\{[^}]*display:flex/);
-    // Status is never colour alone: every heading keeps its visible text label,
-    // and the actionable states pair the info colour while waiting and done
-    // take their own pairs.
-    assert.match(BOARD_STYLE, /\.column-open h2,\.column-in_progress h2\{color:var\(--info-text\)\}/);
-    assert.match(BOARD_STYLE, /\.column-waiting h2\{color:var\(--warning-text\)\}/);
-    // The actionable in-progress column shares the info pair with its heading.
-    assert.match(BOARD_STYLE, /\.column-in_progress\{border-top:var\(--space-1\) solid var\(--info-line\)\}/);
-    assert.match(BOARD_STYLE, /\.column-done h2\{color:var\(--success-text\)\}/);
+    // Status is never colour alone. The rendered labels keep ordinary heading
+    // ink and are read in board order with their tallies; the lane's h2 carries
+    // its own status tone, which its dot inherits — neutral for Open, blue for
+    // In progress, amber for Waiting and green for Done — and each lane keeps a
+    // fine top edge keyed to the same tones. The dots are read where they are
+    // drawn, in the lane the reader meets them in.
+    const lanes = renderBoard(
+      { clients: [], engagements: [], projects: [], tasks: [], items: [], meetings: [] },
+      { kind: "all" },
+    ).html;
+    const read = readKanban(lanes);
+    assert.deepEqual(read.lanes.map((lane) => lane.name), ["Open", "In progress", "Waiting", "Done"],
+      "the four statuses read in order");
+    assert.deepEqual(read.lanes.map((lane) => lane.count), [0, 0, 0, 0], "each lane shows its tally");
+    assert.match(BOARD_STYLE, /\.lane-name span\{[^}]*color:var\(--text\)/, "the status words keep heading ink");
+    assert.match(BOARD_STYLE, /\.lane-count\{[^}]*margin-left:auto/, "the tally sits at the trailing edge");
+    assert.match(BOARD_STYLE, /\.lane-name i\{[^}]*background:currentColor/, "each dot paints the colour its heading carries");
+    // Open takes the neutral token and In progress keeps the blue one, so the
+    // two lanes' dots are told apart by tone as well as by their words. Each
+    // lane's ink is read where it is drawn: the rendered heading in the lane
+    // the reader meets it in, with its dot painting that same ink.
+    const style = `${UI_STYLE}${BOARD_STYLE}`;
+    for (const theme of THEMES) {
+      const tokens = themeTokens(tokensOf(UI_STYLE), theme);
+      const ink = new Map<string, string>();
+      for (const lane of ["open", "in_progress", "waiting", "done"]) {
+        ink.set(lane, laneInk(style, pageOf(lanes, "data-lane", lane), theme));
+      }
+      assert.equal(ink.get("open"), resolve("var(--muted)", tokens), `the Open dot is neutral in ${theme}`);
+      assert.equal(ink.get("in_progress"), resolve("var(--info-text)", tokens), `the In progress dot stays blue in ${theme}`);
+      assert.notEqual(ink.get("open"), ink.get("in_progress"), `Open and In progress dots differ in ${theme}`);
+      assert.equal(ink.get("waiting"), resolve("var(--warning-text)", tokens));
+      assert.equal(ink.get("done"), resolve("var(--success-text)", tokens));
+    }
+    // A fine top edge, never a thick stripe or a tinted heading band.
+    assert.match(BOARD_STYLE, /\.column-open\{border-top:1px solid var\(--divider\)\}/);
+    assert.match(BOARD_STYLE, /\.column-in_progress\{border-top:1px solid var\(--info-line\)\}/);
+    assert.match(BOARD_STYLE, /\.column-waiting\{border-top:1px solid var\(--warning-line\)\}/);
+    assert.match(BOARD_STYLE, /\.column-done\{border-top:1px solid var\(--success-line\)\}/);
+    assert.doesNotMatch(BOARD_STYLE, /\.lane-head\{[^}]*background:/, "no lane heading band is tinted");
+    assert.doesNotMatch(BOARD_STYLE, /border-top:var\(--space-1\) solid/, "no lane carries a thick stripe");
     // No column rule recolours every badge inside it: each status badge takes
     // its own shared tone pair, so a waiting task's Overdue badge stays danger.
     const waitingBadge = rule(UI_STYLE, ".badge-warning");

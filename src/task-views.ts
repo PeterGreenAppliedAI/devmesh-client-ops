@@ -77,9 +77,10 @@ function choice(view: TaskView, label: string, glyph: string, panelId: string, c
 }
 
 /**
- * The document header: the shell's single heading and the counted summary on
- * the left, the paired illustration on the right. It is rendered even when the
- * list is empty, so an empty workspace still reads as Tasks with its count.
+ * The list entry's document header: the shell's single heading and the counted
+ * summary on the left, the paired illustration on the right. It is rendered
+ * even when the list is empty, so an empty workspace still reads as Tasks with
+ * its count.
  */
 function hero(h1Html: string, summary: string): string {
   return [
@@ -92,11 +93,32 @@ function hero(h1Html: string, summary: string): string {
 }
 
 /**
- * The one toolbar under the header: the named Task view switch on the left and
- * the one filled `Add task` action on the right. Both stay in the document at
- * every width and for an empty workspace.
+ * The board entry's compact introduction: the supplied heading and the counted
+ * summary on the left, the scope's one filled creation control on the right, in
+ * one row that keeps the action in its own column at every width. The action is
+ * the document's single creation control: the toolbar it would otherwise sit in
+ * carries the view switch alone on this entry.
  */
-function toolbar(initial: TaskView): string {
+function boardIntro(h1Html: string, summary: string, action: string): string {
+  return [
+    `<div class="board-intro" data-tasks-intro data-board-intro>`,
+    `<div class="board-intro-text">`,
+    h1Html,
+    `<p class="board-summary count" data-field="summary">${escapeHtml(summary)}</p>`,
+    `</div>`,
+    `<div class="board-start" data-collection-action="tasks">${action}</div>`,
+    `</div>`,
+  ].join("");
+}
+
+/**
+ * The one toolbar under the header: the named Task view switch on the left and,
+ * on the List entry, the one filled `Add task` action on the right. The switch
+ * stays in the document at every width and for an empty workspace; on the Board
+ * entry the action is built once and placed in the introduction above instead,
+ * so the document never holds two creation controls in main.
+ */
+function toolbar(initial: TaskView, action: string | undefined): string {
   const listChecked = initial === "list";
   return [
     `<div class="toolbar" data-tasks-toolbar>`,
@@ -105,7 +127,9 @@ function toolbar(initial: TaskView): string {
     choice("list", "List", icon("list"), TASK_LIST_ID, listChecked),
     choice("board", "Board", icon("board"), TASK_BOARD_ID, !listChecked),
     `</fieldset>`,
-    `<div class="toolbar-action" data-collection-action="tasks">${primaryAddLink(createStartHref("task"), "Add task", "add-task")}</div>`,
+    action === undefined
+      ? ""
+      : `<div class="toolbar-action" data-collection-action="tasks">${action}</div>`,
     `</div>`,
   ].join("");
 }
@@ -119,21 +143,28 @@ function panel(one: TaskPanel): string {
  * Compose the Tasks document from its trusted fragments, its initial choice and
  * its summary. The layout is built from the supplied snapshot at the entry
  * path, so the shell's own navigation marks Tasks current at both entry URLs and
- * the address the person opened is kept.
+ * the address the person opened is kept. The entry URL also decides which
+ * introduction the document opens on: the illustrated `Tasks` header on the
+ * List entry, or the compact `Kanban` header carrying the one `Add task` action
+ * on the Board entry. The action is built once here and placed in whichever of
+ * the two regions that entry renders it in, so main holds exactly one of them.
  */
 export function renderTasksDocument(document: TaskDocument): Page {
+  const action = primaryAddLink(createStartHref("task"), "Add task", "add-task");
+  const board = document.initial === "board";
   const body = [
     `<style>${TASK_STYLE}</style>`,
     ...(document.styles ?? []).map((one) => `<style>${one}</style>`),
-    toolbar(document.initial),
+    toolbar(document.initial, board ? undefined : action),
     `<div class="panels" data-tasks-panels>`,
     panel(document.list),
     panel(document.board),
     `</div>`,
   ].join("\n");
-  return renderPage("Tasks", body, {
+  return renderPage(board ? "Kanban" : "Tasks", body, {
     ...layoutContextFor(document.path, document.snapshot),
-    renderHeading: (h1Html: string) => hero(h1Html, document.summary),
+    renderHeading: (h1Html: string) =>
+      board ? boardIntro(h1Html, document.summary, action) : hero(h1Html, document.summary),
   });
 }
 

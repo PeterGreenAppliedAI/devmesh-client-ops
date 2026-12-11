@@ -15,14 +15,7 @@
  * falling back to a similar-looking control elsewhere on the page.
  */
 import assert from "node:assert/strict";
-import {
-  attrOf,
-  Page,
-  readDisclosure,
-  visibleText,
-  type Disclosure,
-  type PageElement,
-} from "./page-reader.ts";
+import { attrOf, Page, readDisclosure, visibleText, type Disclosure, type PageElement } from "./page-reader.ts";
 import { frameOf, resolveValue, themeTokens, winningDeclarations } from "./style-rules.ts";
 
 /** One card's move form, as a browser would show and submit it. */
@@ -157,6 +150,10 @@ export interface KanbanPage {
   readonly addTask: string;
   /** The `Add task` link's own visible words, or "". */
   readonly addTaskLabel: string;
+  /** True when the creation action sits inside the page's own introduction. */
+  readonly addTaskInIntroduction: boolean;
+  /** Every destination linked inside the introduction, in document order. */
+  readonly introHrefs: readonly string[];
   /** The lanes, in document order. */
   readonly lanes: readonly BoardLane[];
 }
@@ -321,6 +318,59 @@ function resolvedStyle(
   }
   return resolved;
 }
+
+/**
+ * The resolved declarations of one rendered element at the laptop width, read
+ * through the theme's own tokens: the colour a reader actually sees.
+ */
+export function drawnStyle(
+  style: string,
+  element: PageElement,
+  theme: "light" | "dark",
+): Map<string, string> {
+  return resolvedStyle(style, element, LAPTOP_WIDTH, theme);
+}
+
+/**
+ * The elements of one rendered document carrying an attribute's value, in
+ * document order: the hook a rendered lane or card is found by.
+ */
+export function pageOf(html: string, attr: string, value: string): PageElement {
+  const found = new Page(html).withAttr(attr).filter((one) => attrOf(one, attr) === value);
+  assert.ok(found.length > 0, `the document renders a ${attr}="${value}" element`);
+  return found[0]!;
+}
+
+/** The lane's own decorative status dot: the hidden glyph inside its heading. */
+export function dotOf(lane: PageElement): PageElement {
+  const dot = new Page(lane.outer).elements.find((one) => one.tag === "i" && attrOf(one, "aria-hidden") === "true");
+  assert.ok(dot !== undefined, "the lane heading draws its status dot");
+  return dot;
+}
+
+/**
+ * The tone a lane's dot paints, read where the reader meets it: the ink the
+ * lane heading itself carries, which the dot takes by `currentColor`. So the
+ * assertion checks the colour a person sees beside the status words, in the
+ * lane the words belong to, rather than a token named in the stylesheet.
+ */
+export function laneInk(style: string, lane: PageElement, theme: "light" | "dark"): string {
+  const parsed = new Page(lane.outer);
+  const heading = parsed.elements.find((one) => one.tag === "h2");
+  assert.ok(heading !== undefined, "the lane heading carries its status words");
+  const ink = drawnStyle(style, heading, theme).get("color");
+  assert.match(ink ?? "", /^#[0-9a-f]{6}$/, `the lane heading paints a resolved ink in ${theme}`);
+  const dot = dotOf(lane);
+  assert.equal(
+    drawnStyle(style, dot, theme).get("background"),
+    "currentColor",
+    "the dot paints the ink its heading carries",
+  );
+  return ink!;
+}
+
+/** The laptop width the four-lane board is drawn at. */
+const LAPTOP_WIDTH = 1366;
 
 /**
  * True when one element takes part in the ordinary flow of the card it sits in
@@ -500,8 +550,13 @@ export function readKanban(html: string): KanbanPage {
   const scope = boardScope(page);
   // The heading, its counted summary and the scope's one creation control are
   // the introduction; the Task board title and the closed picker are its own
-  // header. Each part is found where its own region renders it.
-  const intro = page.withAttr("data-board-intro")[0];
+  // header. Each part is found where its own region renders it: the board's
+  // introduction is the one carrying the page's own h1, so a board entry whose
+  // action still sits in the List toolbar reads as no introduction action
+  // rather than answering with a control from the other view.
+  const intro =
+    page.withAttr("data-board-intro").find((element) => page.descendants(element).some((one) => one.tag === "h1")) ??
+    page.withAttr("data-board-intro")[0];
   const header =
     scope === undefined
       ? undefined
@@ -513,12 +568,15 @@ export function readKanban(html: string): KanbanPage {
     pickerElement === undefined
       ? undefined
       : page.descendants(pickerElement).find((element) => element.tag === "nav");
+  // The List entry's toolbar holds its own creation action beside the switch;
+  // on the Board entry that lookup finds the switch alone, so a Board action
+  // left outside the introduction cannot pass as an introduction action.
   const toolbar = page.withAttr("data-tasks-toolbar")[0];
   const toolbarLinks = toolbar === undefined ? [] : page.links(toolbar);
+  const introLinks = intro === undefined ? [] : page.links(intro);
   const addTaskLink =
-    intro === undefined
-      ? toolbarLinks.find((anchor) => visibleText(anchor) === "Add task")
-      : page.links(intro).find((anchor) => visibleText(anchor) === "Add task");
+    introLinks.find((anchor) => visibleText(anchor) === "Add task") ??
+    toolbarLinks.find((anchor) => visibleText(anchor) === "Add task");
   const groups = navigation === undefined ? [] : groupsOf(page, navigation);
   return {
     page,
@@ -533,6 +591,10 @@ export function readKanban(html: string): KanbanPage {
     scopes: groups.flatMap((group) => group.links),
     addTask: addTaskLink?.href ?? "",
     addTaskLabel: visibleText(addTaskLink),
+    /** True when the creation action sits inside the page's own introduction. */
+    addTaskInIntroduction: introLinks.some((anchor) => visibleText(anchor) === "Add task"),
+    /** Every destination of the links inside the introduction, in order. */
+    introHrefs: introLinks.map((anchor) => anchor.href ?? ""),
     // A board read from its own lane's fragment starts at the lane itself, so
     // the scope is included as well as its descendants.
     lanes: [...(scope !== undefined && attrOf(scope, "data-lane") !== "" ? [scope] : []), ...page.within(scope, "data-lane")]

@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import {
+  boardScope,
   cardLayoutOf,
   cardOfId,
   laneCounts,
@@ -43,7 +44,7 @@ import {
 } from "../src/kanban-pages.ts";
 import { startServer } from "../src/server.ts";
 import { readShell } from "./shell-page.ts";
-import { Page, readRadioGroup, visibleText } from "./page-reader.ts";
+import { attrOf, Page, readRadioGroup, visibleText } from "./page-reader.ts";
 
 /** Every visible h1 in a document, as plain text. */
 function headingsOf(body: string): string[] {
@@ -540,6 +541,97 @@ describe("a board read once, the way an operator meets it", () => {
       restore();
     }
   });
+
+  it("D1 and D2: opens one Kanban introduction with the sole task's lanes, card and move", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Northwind" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery" });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft the brief",
+        priority: "low",
+      });
+      const reply = await send(server.origin, { path: "/kanban" });
+      assert.equal(reply.status, 200);
+      const page = new Page(reply.body);
+      // The introduction is the one region holding the page's own main heading,
+      // and it is where the heading, its count, the one creation destination
+      // and nothing else are read.
+      const intro = page
+        .withAttr("data-board-intro")
+        .find((element) => page.descendants(element).some((one) => one.tag === "h1"));
+      assert.ok(intro !== undefined, "the board entry opens on its own introduction");
+      const heading = page.descendants(intro).find((one) => one.tag === "h1");
+      assert.equal(visibleText(heading), "Kanban", "Kanban heads the introduction");
+      assert.equal(
+        visibleText(page.within(intro, "data-field").find((one) => attrOf(one, "data-field") === "summary")),
+        "1 task across 1 client",
+        "the count sits in the introduction",
+      );
+      const introLinks = page.links(intro);
+      assert.deepEqual(introLinks.map((anchor) => visibleText(anchor)), ["Add task"],
+        "the introduction holds its one creation action");
+      assert.equal(introLinks[0].href, "/new/task", "that action starts a task");
+      assert.equal(mainOf(reply.body).split('class="action-primary primary-add ui-link"').length - 1, 1,
+        "exactly one filled Add task sits in main");
+      // The view and scope controls follow the introduction, with Board chosen
+      // and the scope picker closed.
+      const introAt = page.elements.indexOf(intro);
+      const switchGroup = readRadioGroup(page, "Task view");
+      assert.ok(switchGroup !== undefined, "the switch follows the introduction");
+      assert.equal(switchGroup!.selected, "board", "Board is selected on arrival");
+      const radioAt = page.elements.indexOf(
+        page.byId("view-board")!,
+      );
+      assert.ok(radioAt > introAt, "the switch comes after the introduction");
+      const board = readKanban(reply.body);
+      assert.equal(board.picker, "Scope: All work");
+      assert.equal(board.pickerOpen, false);
+      const pickerAt = page.elements.indexOf(page.withAttr("data-disclosure").find((one) => attrOf(one, "data-disclosure") === "scope")!);
+      assert.ok(pickerAt > introAt, "the scope picker comes after the introduction");
+      // The four lanes in order with their displayed tallies; the empty In
+      // progress lane is its dot, label and trailing zero alone.
+      assert.deepEqual(board.lanes.map((lane) => [lane.name, lane.count]),
+        [["Open", 1], ["In progress", 0], ["Waiting", 0], ["Done", 0]]);
+      const inProgress = laneOfKind(board, "in_progress")!;
+      assert.deepEqual(inProgress.cards, [], "the empty In progress lane holds no card");
+      assert.equal(inProgress.name, "In progress");
+      assert.equal(inProgress.count, 0);
+      // The sole card links its title, prints Low beside one named, native,
+      // keyboard-operable options disclosure.
+      const card = cardOfId(board, task.id)!;
+      assert.equal(card.title, "Draft the brief");
+      assert.equal(card.href, `/tasks/${task.id}`);
+      assert.equal(card.priority, "Low");
+      assert.ok(card.options !== undefined, "the card carries its options disclosure");
+      assert.equal(card.options!.open, false, "the disclosure arrives closed");
+      const details = page.within(page.within(boardScope(page), "data-record-id").find((one) => attrOf(one, "data-record-id") === task.id), "data-disclosure")
+        .find((one) => attrOf(one, "data-disclosure") === "options")!;
+      assert.equal(details.tag, "details", "the one disclosure is a native details");
+      assert.ok(page.descendants(details).some((one) => one.tag === "summary" && attrOf(one, "aria-label") === "Task options for Draft the brief"),
+        "the ellipsis is named for its own task");
+      // Move the card through its own offered Waiting value, then re-read the
+      // board it redirects to.
+      const move = card.move!;
+      const waiting = move.options.find((option) => option.label === "Waiting")!;
+      const moved = await send(server.origin, {
+        method: move.method.toUpperCase(),
+        path: move.action,
+        form: { ...submittedValues(move), status: waiting.value },
+      });
+      assert.equal(moved.status, 303);
+      const location = redirectTarget(moved);
+      assert.equal(location, "/kanban");
+      const after = readKanban((await send(server.origin, { path: location })).body);
+      assert.deepEqual(laneCounts(after), [0, 0, 1, 0], "the tallies follow the move");
+      assert.deepEqual(laneTaskIds(after, "Waiting"), [task.id]);
+      assert.equal(cardOfId(after, task.id)!.title, "Draft the brief");
+    } finally {
+      await server.close();
+    }
+  });
 });
 
 /** One stored task in a named status, for the boards rendered without a store. */
@@ -603,9 +695,25 @@ describe("board pages over HTTP", () => {
       assert.deepEqual(laneTaskIds(board, "In progress"), [inProgress.id]);
       assert.deepEqual(laneTaskIds(board, "Waiting"), [waiting.id]);
       assert.deepEqual(laneTaskIds(board, "Done"), [done.id]);
-      // The board entry is a view of Tasks: one Tasks page heading, one Task
-      // view switch with Board selected and one Add task beside it.
-      assert.deepEqual(headingsOf(reply.body), ["Tasks"], "the board entry has one Tasks heading");
+      // The board entry opens on its own Kanban introduction: one Kanban page
+      // heading, the counted summary beneath it, one creation destination in
+      // the same introduction, and the Task view switch with Board selected
+      // below that introduction.
+      assert.deepEqual(headingsOf(reply.body), ["Kanban"], "the board entry has one Kanban heading");
+      assert.equal(board.heading, "Kanban", "the introduction's heading is Kanban");
+      assert.equal(board.summary, "4 tasks across 1 client", "the introduction counts the visible tasks and clients");
+      assert.equal(board.addTask, "/new/task", "the introduction offers the workspace's Add task");
+      assert.equal(board.addTaskLabel, "Add task");
+      assert.equal(board.addTaskInIntroduction, true, "the one Add task sits inside the introduction");
+      assert.deepEqual(board.introHrefs, ["/new/task"], "the introduction holds that one destination");
+      const main = mainOf(reply.body);
+      assert.equal(main.match(/class="action-primary primary-add ui-link"/g)?.length, 1,
+        "the document holds exactly one filled Add task in main");
+      // The board's own heading and its closed scope picker read together,
+      // before the lanes.
+      assert.equal(board.boardHeading, "Task board", "the board bar names the Task board");
+      assert.equal(board.picker, "Scope: All work");
+      assert.equal(board.pickerOpen, false, "the scope picker arrives closed");
       const switchGroup = readRadioGroup(new Page(reply.body), "Task view");
       assert.ok(switchGroup !== undefined, "the board entry offers the Task view switch");
       assert.deepEqual(switchGroup!.choices.map((one) => one.label), ["List", "Board"]);

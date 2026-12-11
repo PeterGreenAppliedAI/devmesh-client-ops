@@ -233,23 +233,30 @@ function columnOf(document: string, heading: string): string {
 }
 
 /**
- * The board toolbar of a page's `main`: the scope's one creation action beside
- * the view switch. It is the document's own toolbar when the page composes the
- * two views, and the board's introduction paragraph when it is a standalone
- * scoped board.
+ * The board introduction region of a page's `main`: from the element that opens
+ * the introduction to the board bar that follows it. The heading, its counted
+ * summary and the scope's one creation action are read here, so an action left
+ * outside the introduction cannot satisfy an expectation about it.
  */
-function toolbarOf(document: string): string {
+function introOfBoard(document: string): string {
   const main = mainOf(document);
-  const toolbar = main.indexOf("data-tasks-toolbar");
-  if (toolbar >= 0) {
-    const start = main.lastIndexOf("<div", toolbar);
-    const end = main.indexOf("</div>", main.indexOf("</fieldset>", toolbar));
-    return main.slice(start, end < 0 ? undefined : end);
-  }
   const at = main.toLowerCase().indexOf("data-board-intro");
   assert.ok(at >= 0, "the board shows its introduction in main");
   const start = main.lastIndexOf("<div", at);
   const end = main.indexOf('<div class="boardbar', at);
+  return main.slice(start, end < 0 ? undefined : end);
+}
+
+/**
+ * The board toolbar of a page's `main`: the view switch region the composing
+ * document renders under its introduction.
+ */
+function toolbarOf(document: string): string {
+  const main = mainOf(document);
+  const toolbar = main.indexOf("data-tasks-toolbar");
+  assert.ok(toolbar >= 0, "the page renders its toolbar");
+  const start = main.lastIndexOf("<div", toolbar);
+  const end = main.indexOf("</div>", main.indexOf("</fieldset>", toolbar));
   return main.slice(start, end < 0 ? undefined : end);
 }
 
@@ -729,18 +736,26 @@ describe("kanban: every column of an active board offers the scope's Add task", 
       for (const [path, href] of expectations) {
         const board = await get(server.origin, path);
         assert.equal(board.status, 200, path);
-        // One scope-wide Add task sits in the toolbar, before the lanes; no lane
-        // carries a creation control of its own.
-        const toolbarActions = addActionsOf(toolbarOf(board.body)).filter((anchor) => anchor.label === "Add task");
-        assert.equal(toolbarActions.length, 1, `${path} offers one Add task in its toolbar`);
-        assert.equal(toolbarActions[0].href, href, `Add task targets ${href}`);
+        // One scope-wide Add task sits in the board's introduction, ahead of the
+        // board bar and its lanes; no lane carries a creation control of its own.
+        const intro = introOfBoard(board.body);
+        const introActions = addActionsOf(intro).filter((anchor) => anchor.label === "Add task");
+        assert.equal(introActions.length, 1, `${path} offers one Add task in its introduction`);
+        assert.equal(introActions[0].href, href, `Add task targets ${href}`);
+        assert.equal(mainOf(board.body).split('class="action-primary primary-add ui-link"').length - 1, 1,
+          `${path} offers its one filled Add task in main`);
+        const read = readKanban(board.body);
+        assert.deepEqual(read.lanes.map((lane) => [lane.name, lane.count]),
+          [["Open", read.lanes[0].count], ["In progress", read.lanes[1].count],
+            ["Waiting", read.lanes[2].count], ["Done", read.lanes[3].count]],
+          `${path} draws the four lanes in order with a count on each`);
         for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
           const column = columnOf(board.body, heading);
           assert.ok(
             column.includes(`<span data-field="lane-name">${heading}</span>`),
             `${heading} is a named lane`,
           );
-          assert.match(column, /<span class="lane-count" data-field="lane-count">\d+<\/span>/, `${heading} is counted`);
+          assert.match(column, /data-field="lane-count">\d+</, `${heading} is counted`);
           assert.equal(addActionsOf(column).length, 0, `${heading} offers no per-lane Add`);
           assert.doesNotMatch(column, /[?&]status=/, `${heading} names no status`);
         }
@@ -755,9 +770,9 @@ describe("kanban: every column of an active board offers the scope's Add task", 
       assert.ok(rowsOf(allWork.body, "Open").length > 0, "the open lane holds a card");
       assert.equal(addActionsOf(open).length, 0, "the open lane offers no per-lane Add");
 
-      // Following the toolbar's own href opens the form for that project.
+      // Following the introduction's own href opens the form for that project.
       const projectBoard = await get(server.origin, `/projects/${seeded.projectId}/kanban`);
-      const projectAction = addActionsOf(toolbarOf(projectBoard.body)).filter(
+      const projectAction = addActionsOf(introOfBoard(projectBoard.body)).filter(
         (anchor) => anchor.label === "Add task",
       )[0];
       assert.equal(projectAction.href, `/projects/${seeded.projectId}/tasks/new`);
@@ -782,9 +797,9 @@ describe("kanban: every column of an active board offers the scope's Add task", 
       const seeded = await seedBoard(server.store);
       const direct = await get(server.origin, `/projects/${seeded.archivedProjectId}/kanban`);
       assert.equal(direct.status, 200);
-      // The toolbar names the one restoration instruction instead of a scoped
-      // Add link, and no lane repeats it.
-      const directToolbar = toolbarOf(direct.body);
+      // The introduction names the one restoration instruction instead of a
+      // scoped Add link, and no lane repeats it.
+      const directToolbar = introOfBoard(direct.body);
       assert.equal(addActionsOf(directToolbar).length, 0, "a hidden scope offers no scoped Add link");
       assert.ok(directToolbar.includes(escapeHtml(RESTORE_BEFORE_ADDING)), "the toolbar names the restoration prerequisite");
       assert.equal(
@@ -800,7 +815,7 @@ describe("kanban: every column of an active board offers the scope's Add task", 
 
       const inherited = await get(server.origin, `/projects/${seeded.inheritedProjectId}/kanban`);
       assert.equal(inherited.status, 200);
-      const inheritedToolbar = toolbarOf(inherited.body);
+      const inheritedToolbar = introOfBoard(inherited.body);
       assert.equal(addActionsOf(inheritedToolbar).length, 0, "an inherited hidden scope offers no scoped Add link");
       assert.ok(inheritedToolbar.includes(escapeHtml(RESTORE_BEFORE_ADDING)));
       assert.equal(inherited.body.split(escapeHtml(RESTORE_BEFORE_ADDING)).length - 1, 1, "said once");

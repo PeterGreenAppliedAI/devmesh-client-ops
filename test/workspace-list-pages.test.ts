@@ -1454,8 +1454,27 @@ describe("workspace lists: the composed Tasks document", () => {
       for (const [path, choice] of [["/tasks", "list"], ["/kanban", "board"]] as const) {
         const reply = await send(app.origin, { path });
         assert.equal(reply.status, 200, `${path}: ${reply.body}`);
-        assert.deepEqual(headingsOf(reply.body), ["Tasks"], `${path} has the one Tasks heading`);
+        // The entry URL decides the introduction: the List entry keeps the
+        // illustrated Tasks header, the Board entry opens on the compact Kanban
+        // one. Each holds the page's one heading and one counted summary.
+        const entry = choice === "list" ? "Tasks" : "Kanban";
+        assert.deepEqual(headingsOf(reply.body), [entry], `${path} has the one ${entry} heading`);
         const page = new Page(reply.body);
+        const intro = page.withAttr("data-tasks-intro")[0] ?? page.withAttr("data-tasks-hero")[0];
+        assert.ok(intro !== undefined, `${path} opens on its own introduction`);
+        const summary = page.within(intro, "data-field").find((one) => attrOf(one, "data-field") === "summary");
+        assert.equal(visibleText(summary), "1 task across 1 client", `${path} counts one task across one client`);
+        const introLinks = page.links(intro).map((anchor) => [visibleText(anchor), anchor.href]);
+        if (choice === "list") {
+          assert.deepEqual(introLinks, [], `${path} keeps its Add task beside the switch, out of the illustration`);
+          assert.ok(page.descendants(intro).some((one) => attrOf(one, "class").includes("view-art")),
+            `${path} carries the paired illustration`);
+        } else {
+          assert.deepEqual(introLinks, [["Add task", "/new/task"]],
+            `${path} offers its one creation action inside the introduction`);
+          assert.ok(!page.descendants(intro).some((one) => attrOf(one, "class").includes("view-art")),
+            `${path} opens without the List illustration`);
+        }
         const group = readRadioGroup(page, "Task view");
         assert.ok(group !== undefined, `${path} offers the named Task view switch`);
         assert.equal(group!.name, "task-view", `${path} names one radio group`);
@@ -1473,16 +1492,16 @@ describe("workspace lists: the composed Tasks document", () => {
         assert.deepEqual(board.lanes.map((lane) => lane.count), [1, 0, 0, 0],
           `${path} draws the same task in the board panel`);
         assert.equal(board.picker, "Scope: All work", `${path} keeps the closed scope picker`);
-        assert.equal(board.addTask, "/new/task", `${path} keeps one Add task beside the switch`);
-        // One heading, one summary, one Add task and one switch: the same
-        // document at both URLs, differing only in the checked choice.
+        // One heading, one summary, one switch: the same document at both URLs,
+        // differing only in the checked choice and in which entry the creation
+        // action sits in.
         const main = mainOf(reply.body);
         assert.equal(main.match(/<h1>/g)?.length, 1, `${path} has one page heading`);
         assert.equal(main.match(/class="action-primary primary-add ui-link"/g)?.length, 1,
           `${path} has one Add task action`);
-        assert.match(main, /<p class="count" data-field="summary">1 task across 1 client<\/p>/,
-          `${path} counts one task across one client`);
-        assert.match(main, /class="view-art"/, `${path} carries the paired illustration`);
+        assert.equal(board.addTask, "/new/task", `${path} keeps one Add task`);
+        assert.equal(board.addTaskInIntroduction, choice === "board",
+          `${path} places Add task in the ${choice === "board" ? "introduction" : "toolbar"}`);
       }
     } finally {
       await app.close();
@@ -1503,7 +1522,7 @@ describe("workspace lists: the composed Tasks document", () => {
         const board = readKanban(reply.body);
         assert.deepEqual(board.lanes.map((lane) => lane.count), [0, 0, 0, 0],
           `${path} still counts four empty lanes`);
-        assert.match(mainOf(reply.body), /<p class="count" data-field="summary">0 tasks across 0 clients<\/p>/,
+        assert.match(mainOf(reply.body), /<p class="[^"]*" data-field="summary">0 tasks across 0 clients<\/p>/,
           `${path} counts nothing across no client`);
         assert.match(mainOf(reply.body), /<a href="\/new\/task"/, `${path} still offers Add task`);
       }
