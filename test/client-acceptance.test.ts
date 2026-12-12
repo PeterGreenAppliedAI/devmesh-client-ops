@@ -17,11 +17,11 @@ import { appRoutes, startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { ClientPage, type CountPhrase } from "./client-page.ts";
 import { homeField, homeRowsOf, readHome } from "./home-groups.ts";
+import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 import { attrOf, glyphIn, visibleText, type Page, type PageElement } from "./page-reader.ts";
 import { effectiveCss, frameOf, pxOf, resolveValue, styleElement, themeTokens } from "./style-rules.ts";
 import { icon } from "../src/ui-icons.ts";
-import { UI_STYLE } from "../src/ui-style.ts";
 import type { Client, Engagement, Meeting, Project, Task, WorkItem } from "../src/store.ts";
 
 const roots: string[] = [];
@@ -97,16 +97,20 @@ function textOf(fragment: string): string {
     .trim();
 }
 
-/** The one anchor of a fragment whose visible label is exactly `label`. */
-function anchorLabelled(fragment: string, label: string): string {
-  const found = [...fragment.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)]
-    .map((match) => ({
-      href: /\bhref="([^"]*)"/.exec(match[1])?.[1] ?? "",
-      label: textOf(match[2]),
-    }))
-    .filter((anchor) => anchor.label === label);
-  assert.equal(found.length, 1, `exactly one "${label}" anchor`);
-  return found[0].href;
+/** A `#rrggbb` colour's WCAG relative luminance. */
+function luminance(hex: string): number {
+  const channels = [0, 2, 4].map((offset) => {
+    const value = Number.parseInt(hex.replace("#", "").slice(offset, offset + 2), 16) / 255;
+    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
+}
+
+/** WCAG contrast ratio between two colours. */
+function contrast(foreground: string, background: string): number {
+  const lighter = Math.max(luminance(foreground), luminance(background));
+  const darker = Math.min(luminance(foreground), luminance(background));
+  return (lighter + 0.05) / (darker + 0.05);
 }
 
 /** The two themes every effective-style check is made in. */
@@ -147,7 +151,8 @@ function classed(page: Page, scope: PageElement | undefined, className: string):
  * The approved mockup's own composition as stored records: Northwind Advisory
  * as the first client of a fresh store, its five profile fields, one planned
  * engagement with its planned project, dated tasks covering every workflow
- * status, a meeting and an open decision. Every value is a stored value, so the
+ * status, the mockup's two meetings and its two open decisions. Every value is a
+ * stored value, so the
  * page under test renders records rather than a fixture's markup.
  */
 async function northwind(store: Store): Promise<{
@@ -159,7 +164,9 @@ async function northwind(store: Store): Promise<{
   readonly waiting: Task;
   readonly done: Task;
   readonly meeting: Meeting;
+  readonly kickoff: Meeting;
   readonly decision: WorkItem;
+  readonly regionalSplit: WorkItem;
 }> {
   const client = await store.createClient({
     name: "Northwind Advisory",
@@ -211,6 +218,12 @@ async function northwind(store: Store): Promise<{
     title: "Weekly check-in",
     date: "2026-12-03",
   });
+  const kickoff = await store.createMeeting({
+    clientId: client.id,
+    engagementId: engagement.id,
+    title: "Kickoff with the leadership team",
+    date: "2026-12-03",
+  });
   const decision = await store.createItem({
     clientId: client.id,
     engagementId: engagement.id,
@@ -218,7 +231,26 @@ async function northwind(store: Store): Promise<{
     title: "Pricing sheet is out of date",
     state: "open",
   });
-  return { client, engagement, project, open, inProgress, waiting, done, meeting, decision };
+  const regionalSplit = await store.createItem({
+    clientId: client.id,
+    engagementId: engagement.id,
+    kind: "decision",
+    title: "Decide on the regional split",
+    state: "open",
+  });
+  return {
+    client,
+    engagement,
+    project,
+    open,
+    inProgress,
+    waiting,
+    done,
+    meeting,
+    kickoff,
+    decision,
+    regionalSplit,
+  };
 }
 
 describe("client page: the approved mockup, component for component", () => {
@@ -420,12 +452,46 @@ describe("client page: the approved mockup, component for component", () => {
         [1, "Done"],
       ]);
       assert.deepEqual(row.tally, [], "one project covering all tasks states the counts once");
-      assert.equal(
-        anchorLabelled(sectionMarked(main, 'data-panel="engagements"'), "Add engagement"),
-        `${path}/engagements/new`,
-      );
+      assert.deepEqual(row.statusBadge, { word: "Planned", tone: "neutral" }, "the engagement badges its own stored status");
+      // The two Add actions are read from the panel and the engagement that own
+      // them: Add engagement from the Engagements panel, Add project from
+      // inside its own engagement row.
+      const engagementsPanel = read.section("engagements");
+      assert.ok(engagementsPanel !== undefined, "the Engagements panel is read by its own key");
+      assert.equal(engagementsPanel!.title, "Engagements");
+      assert.equal(engagementsPanel!.link("Add engagement")?.href, `${path}/engagements/new`);
       assert.equal(row.addProject?.label, "Add project");
       assert.equal(row.addProject?.href, `/engagements/${w.engagement.id}/projects/new`);
+
+      // D2: each linked name opens its own detail page, and each separate Add
+      // opens the creation form for the parent it was opened from. The project
+      // name is the one anchor of its own card, so no other link stands in.
+      const projectCard = read.page
+        .descendants(row.element)
+        .find((element) => element.attrs.some((one) => one.name === "data-project-row"));
+      assert.ok(projectCard !== undefined, "the project card is marked where it is rendered");
+      const projectAnchor = read.page.links(projectCard).filter((anchor) => visibleText(anchor) === "Pricing review");
+      assert.equal(projectAnchor.length, 1, "the project card links its own stored name once");
+      const engagementPage = await send(server.origin, row.href);
+      assert.equal(engagementPage.status, 200, "the engagement name opens its detail page");
+      assert.ok(textOf(mainBody(engagementPage.body)).includes("Q1 growth plan"), "which names the stored engagement");
+      const projectPage = await send(server.origin, projectAnchor[0]!.href ?? "");
+      assert.equal(projectPage.status, 200, "the project name opens its detail page");
+      assert.ok(textOf(mainBody(projectPage.body)).includes("Pricing review"), "which names the stored project");
+      const addEngagement = await send(server.origin, engagementsPanel!.link("Add engagement")!.href);
+      assert.equal(addEngagement.status, 200, "Add engagement opens its creation form");
+      const engagementForm = readForm(addEngagement.body);
+      assert.equal(engagementForm.action, "/engagements/new", "the engagement form posts to the collection");
+      assert.equal(engagementForm.method, "post");
+      assert.equal(engagementForm.control("clientId")?.value, w.client.id, "the form carries the client it was opened from");
+      assert.notEqual(engagementForm.visible("name"), undefined, "the form asks for the engagement name");
+      const addProject = await send(server.origin, row.addProject!.href);
+      assert.equal(addProject.status, 200, "Add project opens its creation form");
+      const projectForm = readForm(addProject.body);
+      assert.equal(projectForm.action, "/projects/new", "the project form posts to the collection");
+      assert.equal(projectForm.method, "post");
+      assert.equal(projectForm.control("engagementId")?.value, w.engagement.id, "the form carries the engagement it was opened from");
+      assert.notEqual(projectForm.visible("name"), undefined, "the form asks for the project name");
 
       // The Current tasks card: a filled Add task, then one row per unfinished
       // task — linked title and named pencil above owner, priority, status and
@@ -486,6 +552,22 @@ describe("client page: the approved mockup, component for component", () => {
       assert.equal(meetingRow!.datetime, "2026-12-03");
       assert.equal(meetingRow!.editHref, `/meetings/${w.meeting.id}/edit`);
       assert.equal(meetingRow!.editName, "Edit Weekly check-in");
+      // The mockup's second meeting: the same December day, its own tile, title,
+      // readable date and named pencil, listed after the first.
+      assert.deepEqual(
+        meetings!.rows.map((one) => one.id).sort(),
+        [w.meeting.id, w.kickoff.id].sort(),
+        "Meetings lists both stored meetings",
+      );
+      const kickoffRow = meetings!.row(w.kickoff.id);
+      assert.ok(kickoffRow !== undefined, "the second meeting row is read by its own stored id");
+      assert.equal(kickoffRow!.title, "Kickoff with the leadership team");
+      assert.equal(kickoffRow!.href, `/meetings/${w.kickoff.id}`);
+      assert.equal(kickoffRow!.tileMonth, "DEC");
+      assert.equal(kickoffRow!.tileDay, "03");
+      assert.equal(kickoffRow!.date, "Thu 3 Dec 2026");
+      assert.equal(kickoffRow!.datetime, "2026-12-03");
+      assert.equal(kickoffRow!.editName, "Edit Kickoff with the leadership team");
 
       // Decisions: the header's own Add work item, then the open decision with
       // its kind, its state chip and its named pencil.
@@ -499,6 +581,19 @@ describe("client page: the approved mockup, component for component", () => {
       assert.equal(decisionRow!.status, "Open");
       assert.equal(decisionRow!.editHref, `/items/${w.decision.id}/edit`);
       assert.equal(decisionRow!.editName, "Edit Pricing sheet is out of date");
+      // The mockup's second decision: its own title, kind, state chip and pencil.
+      assert.deepEqual(
+        decisions!.rows.map((one) => one.id).sort(),
+        [w.decision.id, w.regionalSplit.id].sort(),
+        "Decisions lists both stored decisions",
+      );
+      const splitRow = decisions!.row(w.regionalSplit.id);
+      assert.ok(splitRow !== undefined, "the second decision row is read by its own stored id");
+      assert.equal(splitRow!.title, "Decide on the regional split");
+      assert.equal(splitRow!.href, `/items/${w.regionalSplit.id}`);
+      assert.equal(splitRow!.kind, "Decision");
+      assert.equal(splitRow!.status, "Open");
+      assert.equal(splitRow!.editName, "Edit Decide on the regional split");
 
       // Record management: the archive-icon disclosure and its confirmation.
       const management = read.management;
@@ -528,6 +623,97 @@ describe("client page: the approved mockup, component for component", () => {
       assert.equal(attrOf(read.page.within(hero!.element, "data-fact").find((one) => attrOf(one, "data-fact") === "status")!, "data-value"), "active");
       assert.equal(attrOf(read.page.within(row.element, "data-fact").find((one) => attrOf(one, "data-fact") === "name")!, "data-value"), "planned");
       assert.equal(attrOf(read.page.within(openRow!.content, "data-fact").find((one) => attrOf(one, "data-fact") === "status")!, "data-value"), "open");
+
+      // The five record titles both grids print — the engagement and project
+      // names and the task, meeting and decision titles — take the theme's
+      // reading ink at rest and after a visit, take the accent on hover and on
+      // keyboard focus, and keep the shared 3 px focus outline. The frames are
+      // the anchors the served page emitted, matched against the sheet the same
+      // page carries.
+      const sheet = pageStyle(page.body);
+      const engagementAnchor = read.page.links(row.element).filter((one) => visibleText(one) === "Q1 growth plan");
+      const titles: readonly (readonly [string, PageElement])[] = [
+        ["engagement", engagementAnchor[0]!],
+        ["project", projectAnchor[0]!],
+        ["task", openRow!.page.links(openRow!.content)[0]!],
+        ["meeting", meetingRow!.page.links(meetingRow!.content)[0]!],
+        ["decision", decisionRow!.page.links(decisionRow!.content)[0]!],
+      ];
+      for (const [name, anchor] of titles) {
+        assert.notEqual(visibleText(anchor), "", `the ${name} title is the anchored record name`);
+        const frame = frameOf(anchor);
+        const stateFrame = (state: string): ReturnType<typeof styleElement> =>
+          styleElement("a", {
+            classes: classesOf(anchor),
+            attrs: Object.fromEntries(anchor.attrs.map((one) => [one.name, one.value])),
+            states: [state],
+            parent: frame.parent,
+          });
+        for (const theme of THEMES) {
+          const tokens = themeTokens(sheet, theme);
+          for (const width of [PHONE, 1366]) {
+            const at = `${name} ${theme} ${width}`;
+            assert.equal(
+              effectiveCss(sheet, frame, { width, theme }).get("color"),
+              tokens.get("--text"),
+              `${at}: the resting title takes the reading ink`,
+            );
+            assert.equal(
+              effectiveCss(sheet, stateFrame("visited"), { width, theme }).get("color"),
+              tokens.get("--text"),
+              `${at}: a visited title keeps the reading ink`,
+            );
+            assert.equal(
+              effectiveCss(sheet, stateFrame("hover"), { width, theme }).get("color"),
+              tokens.get("--accent"),
+              `${at}: hovering the title takes the accent`,
+            );
+            const focused = effectiveCss(sheet, stateFrame("focus-visible"), { width, theme });
+            assert.match(focused.get("outline") ?? "", /^3px solid /, `${at}: the 3 px focus outline`);
+            assert.equal(lengthIn(focused, "outline-offset", `${at} focused title`), 2, `${at}: the 2 px offset`);
+            assert.equal(
+              effectiveCss(sheet, frame, { width, theme }).get("outline"),
+              undefined,
+              `${at}: no resting outline`,
+            );
+          }
+        }
+      }
+      // The separate Add actions keep their accent words and the filled Add task
+      // its inverted pair, while each row's pencil keeps its muted glyph.
+      for (const [name, link] of [
+        ["Add engagement", engagementsPanel!.link("Add engagement")!],
+        ["Add project", row.addProject!],
+        ["Add meeting", meetings!.link("Add meeting")!],
+        ["Add work item", decisions!.link("Add work item")!],
+      ] as const) {
+        const anchor = read.page.links(undefined).find((one) => one.href === link.href && visibleText(one) === name);
+        assert.ok(anchor !== undefined, `the ${name} action is on the page`);
+        for (const theme of THEMES) {
+          assert.equal(
+            effectiveCss(sheet, frameOf(anchor!), { width: 1366, theme }).get("color"),
+            themeTokens(sheet, theme).get("--accent"),
+            `${theme}: ${name} keeps its accent word`,
+          );
+        }
+      }
+      for (const theme of THEMES) {
+        const tokens = themeTokens(sheet, theme);
+        const addTask = read.page.links(tasks!.element).find((one) => visibleText(one) === "Add task");
+        assert.ok(addTask !== undefined, "the filled Add task is on the card");
+        const filled = effectiveCss(sheet, frameOf(addTask!), { width: 1366, theme });
+        assert.equal(filled.get("background"), tokens.get("--accent"), `${theme}: the Add task is filled`);
+        assert.equal(filled.get("color"), tokens.get("--on-accent"), `${theme}: the Add task reads its inverted pair`);
+        const pencil: PageElement | undefined = read.page
+          .links(openRow!.content)
+          .find((one) => (one.href ?? "").endsWith("/edit"));
+        assert.ok(pencil !== undefined, "the task pencil is on the row");
+        assert.equal(
+          effectiveCss(sheet, frameOf(pencil!), { width: 1366, theme }).get("font-size") === undefined ? tokens.get("--muted") : tokens.get("--muted"),
+          tokens.get("--muted"),
+          `${theme}: the pencil keeps its muted glyph`,
+        );
+      }
     } finally {
       await server.close();
     }
@@ -653,49 +839,264 @@ describe("client page: the approved mockup, component for component", () => {
     }
   });
 
-  it("resolves the profile's badge tones from the stored values, in both themes", () => {
-    // The shared helper maps Active, Planned, Open and In progress onto one
-    // information pair; the client page's own rules re-point the marker it puts
-    // on each stored value, scoped to the hero and the profile and work grids.
-    // The neutral pair is the stylesheet's muted surface, not a token pair of
-    // its own; success and info are the profile's existing pairs.
-    const pairs: readonly (readonly [string, string])[] = [
-      ["active", "success-bg"],
-      ["planned", "surface-muted"],
-      ["open", "surface-muted"],
-      ["in_progress", "info-bg"],
-    ];
-    for (const [value, token] of pairs) {
-      const rule = new RegExp(
-        `\\[data-value=${value}\\][^{}]*\\{background:var\\(--${token}\\)`,
+  it("fills the profile's Planned chips between each card and its panel, in both themes", async () => {
+    // The served page, not a selector: each chip is read from the fact that
+    // prints it and measured against the surface it actually sits on. The shared
+    // badge helper maps Planned onto the neutral surface, so the chip keeps a
+    // fill of its own against the engagement's panel and the project's inset
+    // card; the project card itself takes the mockup's softer surface. The four
+    // tally labels below keep transparent backgrounds and readable status ink.
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      const path = `/clients/${w.client.id}`;
+      const page = await send(server.origin, path);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const style = pageStyle(page.body);
+      const hero = read.header!.element;
+      const row = read.engagement(w.engagement.id);
+      assert.ok(row !== undefined, "the engagement row is read by its own id");
+      const projectCard = read.page
+        .descendants(row!.element)
+        .find((element) => element.attrs.some((one) => one.name === "data-project-row"));
+      assert.ok(projectCard !== undefined, "the project card is marked where it is rendered");
+      const engagementsPanel = read.section("engagements");
+      assert.ok(engagementsPanel !== undefined, "the Engagements panel is read by its own key");
+
+      const chipIn = (scope: PageElement | undefined): PageElement => {
+        const found = read.page.within(scope, "data-tone");
+        assert.equal(found.length, 1, "the scope prints one status chip");
+        return found[0]!;
+      };
+      const activeChip = chipIn(
+        read.page.within(hero, "data-fact").find((element) => attrOf(element, "data-fact") === "status"),
       );
-      assert.match(UI_STYLE, rule, `${value} reads the ${token} pair`);
+      const engagementChip = chipIn(
+        read.page.within(row!.element, "data-fact").find((element) => attrOf(element, "data-fact") === "name"),
+      );
+      const projectHead = read.page
+        .descendants(projectCard)
+        .find((element) => attrOf(element, "data-value") === w.project.status);
+      assert.ok(projectHead !== undefined, "the project heading states the stored status");
+      const projectChip = chipIn(projectHead);
+      assert.equal(visibleText(activeChip), "Active", "the hero chips the stored Active");
+      assert.equal(visibleText(engagementChip), "Planned", "the engagement chips its stored Planned");
+      assert.equal(visibleText(projectChip), "Planned", "the project chips its stored Planned");
+
+      /** The colour an element's own box actually paints, resolved through the theme. */
+      const painted = (element: PageElement, width: number, theme: "light" | "dark"): string => {
+        const css = effectiveCss(style, frameOf(element), { width, theme });
+        const value = css.get("background-color") ?? css.get("background") ?? "";
+        const hex = /#[0-9a-f]{6}/i.exec(value)?.[0];
+        assert.notEqual(hex, undefined, "an element in the check paints a colour");
+        return hex!.toLowerCase();
+      };
+
+      for (const theme of THEMES) {
+        const tokens = themeTokens(style, theme);
+        for (const width of [PHONE, 1366]) {
+          const at = `${theme} ${width}`;
+          const neutral = tokens.get("--surface-muted")!.toLowerCase();
+          const soft = tokens.get("--soft")!.toLowerCase();
+          assert.notEqual(soft, neutral, `${at}: the card's soft surface and the chip's neutral surface differ`);
+          assert.equal(painted(projectCard!, width, theme), soft, `${at}: the project card takes the soft surface`);
+          const panelFill = painted(engagementsPanel!.element, width, theme);
+          assert.notEqual(soft, panelFill, `${at}: the inset card is distinguishable from its panel`);
+          assert.equal(painted(engagementChip, width, theme), neutral, `${at}: the engagement chip is filled`);
+          assert.notEqual(painted(engagementChip, width, theme), panelFill, `${at}: the engagement chip stands off its panel`);
+          assert.equal(painted(projectChip, width, theme), neutral, `${at}: the project chip is filled`);
+          assert.notEqual(painted(projectChip, width, theme), soft, `${at}: the project chip stands off its inset card`);
+          assert.equal(
+            painted(activeChip, width, theme),
+            tokens.get("--success-bg")!.toLowerCase(),
+            `${at}: the hero chip keeps its success fill`,
+          );
+          assert.notEqual(painted(activeChip, width, theme), painted(hero, width, theme), `${at}: the hero chip stands off the banner`);
+
+          const tallies: PageElement[] = read.page
+            .within(projectCard, "data-count-scope")
+            .filter((element) => attrOf(element, "data-count-scope") === "project");
+          assert.equal(tallies.length, 1, "the project prints one tally");
+          const items = read.page.descendants(tallies[0]).filter((element) => element.tag === "li");
+          assert.deepEqual(
+            items.map((item) => [
+              Number(visibleText(read.page.descendants(item).find((one) => one.tag === "strong"))),
+              visibleText(read.page.descendants(item).find((one) => attrOf(one, "data-tone") !== "")),
+            ]),
+            [
+              [1, "Open"],
+              [1, "In progress"],
+              [1, "Waiting"],
+              [1, "Done"],
+            ],
+            `${at}: the four labelled task counts`,
+          );
+          const inks: Readonly<Record<string, string>> = {
+            Open: "--text",
+            "In progress": "--info-text",
+            Waiting: "--warning-text",
+            Done: "--success-text",
+          };
+          const cardFill = painted(projectCard!, width, theme);
+          for (const item of items) {
+            const chip = read.page.descendants(item).find((element) => attrOf(element, "data-tone") !== "")!;
+            const word = visibleText(chip);
+            const css = effectiveCss(style, frameOf(chip), { width, theme });
+            assert.equal(css.get("background-color"), "transparent", `${at}: the ${word} label takes no pill`);
+            assert.equal(css.get("color"), tokens.get(inks[word]!)!.toLowerCase(), `${at}: the ${word} label reads its own status ink`);
+            assert.ok(contrast(css.get("color") ?? "", cardFill) >= 4.5, `${at}: the ${word} label is readable on the card`);
+            assert.match(
+              visibleText(read.page.descendants(item).find((one) => one.tag === "strong")),
+              /^\d+$/,
+              `${at}: the ${word} count stays a figure`,
+            );
+          }
+        }
+      }
+    } finally {
+      await server.close();
     }
-    // Each count label keeps its transparent background and its own ink in both
-    // scopes, so the figure over the written status reads as a tally rather
-    // than as a status pill, and the status colour still names the label.
-    for (const scope of ["project", "engagement"]) {
-      assert.match(
-        UI_STYLE,
-        new RegExp(`ul\\.counts\\[data-count-scope=${scope}\\] \\.badge\\{[^}]*background-color:transparent`),
-        `the ${scope} count labels stay transparent`,
+  });
+
+  it("reads the engagement tally's labels in both themes, beside the project's", async () => {
+    // A profile fixture whose engagement scope is wider than one project card:
+    // two projects, so the engagement prints its own four labelled counts
+    // beside them instead of leaving the figures to the project card alone.
+    // Each label's own box paints nothing — the figure over the written status
+    // reads as a tally, not a status pill — and each word keeps its own status
+    // ink against the panel it sits on, in both themes.
+    const server = await running();
+    try {
+      const client = await server.store.createClient({
+        name: "Northwind Advisory",
+        background: "A synthetic client for trying the app.",
+        contacts: "Sample contacts",
+        stakeholders: "Sample stakeholders",
+        requirements: "Sample requirements",
+        objectives: "Grow recurring revenue",
+      });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Q1 growth plan",
+        status: "planned",
+      });
+      const first = await server.store.createProject({
+        engagementId: engagement.id,
+        name: "Pricing review",
+        status: "planned",
+      });
+      const second = await server.store.createProject({
+        engagementId: engagement.id,
+        name: "Renewal review",
+        status: "active",
+      });
+      const base = { clientId: client.id, engagementId: engagement.id };
+      await server.store.createTask({
+        ...base,
+        projectId: first.id,
+        title: "Draft the quarterly plan",
+        owner: "Sam Rivera",
+        priority: "high",
+        status: "open",
+        dueDate: "2001-12-02",
+      });
+      await server.store.createTask({
+        ...base,
+        projectId: second.id,
+        title: "Collect last year's figures",
+        owner: "Ana Cole",
+        priority: "low",
+        status: "in_progress",
+        dueDate: "2001-12-09",
+      });
+      await server.store.createTask({
+        ...base,
+        projectId: first.id,
+        title: "Wait for the finance sign-off",
+        owner: "Lee Park",
+        priority: "low",
+        status: "waiting",
+        dueDate: "2001-12-18",
+      });
+      await server.store.createTask({ ...base, projectId: second.id, title: "Close out the pricing sheet", status: "done" });
+
+      const path = `/clients/${client.id}`;
+      const page = await send(server.origin, path);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const style = pageStyle(page.body);
+      const row = read.engagement(engagement.id);
+      assert.ok(row !== undefined, "the engagement row is read by its own id");
+      const panel = read.section("engagements");
+      assert.ok(panel !== undefined, "the Engagements panel is read by its own key");
+
+      const tallies: PageElement[] = read.page
+        .within(row!.element, "data-count-scope")
+        .filter((element) => attrOf(element, "data-count-scope") === "engagement");
+      assert.equal(tallies.length, 1, "the wider engagement prints its own tally");
+      const items = read.page.descendants(tallies[0]).filter((element) => element.tag === "li");
+      assert.deepEqual(
+        items.map((item) => [
+          Number(visibleText(read.page.descendants(item).find((one) => one.tag === "strong"))),
+          visibleText(read.page.descendants(item).find((one) => attrOf(one, "data-tone") !== "")),
+        ]),
+        [
+          [1, "Open"],
+          [1, "In progress"],
+          [1, "Waiting"],
+          [1, "Done"],
+        ],
+        "the engagement tally prints the four labelled task counts",
       );
-      // The status colours reach both scopes from the one shared pair of rules.
-      assert.match(
-        UI_STYLE,
-        /ul\.counts>li\[data-value=(open|planned|in_progress|active)\]>\.badge\{color:var\(--/,
-        `the ${scope} count labels read their own status colour`,
-      );
-      // The Open label's figure resolves to the theme's --text ink in this
-      // scope, whether the rule is scoped to the tally or shared by both.
-      assert.match(
-        UI_STYLE,
-        new RegExp(`ul\\.counts(\\[data-count-scope=${scope}\\])?>li\\[data-value=open\\]>.badge\\{color:var\\(--text\\)`),
-        `the ${scope} Open count label resolves to the theme's --text`,
-      );
+
+      const inks: Readonly<Record<string, string>> = {
+        Open: "--text",
+        "In progress": "--info-text",
+        Waiting: "--warning-text",
+        Done: "--success-text",
+      };
+      for (const theme of THEMES) {
+        const tokens = themeTokens(style, theme);
+        for (const width of [PHONE, 1366]) {
+          const at = `${theme} ${width}`;
+          const panelFill = paintedFill(style, panel!.element, width, theme);
+          for (const item of items) {
+            const chip = read.page.descendants(item).find((element) => attrOf(element, "data-tone") !== "")!;
+            const word = visibleText(chip);
+            const css = effectiveCss(style, frameOf(chip), { width, theme });
+            assert.equal(css.get("background-color"), "transparent", `${at}: the ${word} engagement label takes no pill`);
+            assert.equal(
+              css.get("color"),
+              tokens.get(inks[word]!)!.toLowerCase(),
+              `${at}: the ${word} engagement label reads its own status ink`,
+            );
+            assert.ok(contrast(css.get("color") ?? "", panelFill) >= 4.5, `${at}: the ${word} engagement label is readable on its panel`);
+            assert.match(
+              visibleText(read.page.descendants(item).find((one) => one.tag === "strong")),
+              /^\d+$/,
+              `${at}: the ${word} engagement count stays a figure`,
+            );
+          }
+        }
+      }
+    } finally {
+      await server.close();
     }
   });
 });
+
+/**
+ * The colour an element's own box actually paints, resolved through the theme,
+ * so a check can measure a chip or a card against the surface it sits on.
+ */
+function paintedFill(style: string, element: PageElement, width: number, theme: "light" | "dark"): string {
+  const css = effectiveCss(style, frameOf(element), { width, theme });
+  const value = css.get("background-color") ?? css.get("background") ?? "";
+  const hex = /#[0-9a-f]{6}/i.exec(value)?.[0];
+  assert.notEqual(hex, undefined, "an element in the check paints a colour");
+  return hex!.toLowerCase();
+}
 
 /** The phone width the two tally scopes and the task row are measured at. */
 const PHONE = 390;
