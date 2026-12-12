@@ -1106,7 +1106,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
       secondaryAddLink(itemHref, "Add work item"),
     ),
     body: [
-      `<div class="scope-tally" data-tally-block="engagement">${scopeTally(store, clientId, { engagementId }, "engagement")}</div>`,
+      `<div class="scope-tally" data-tally-block="engagement"><h3 class="tally-heading">Task counts</h3>${scopeTally(store, clientId, { engagementId }, "engagement")}</div>`,
       scopeHistories(
         taskEntries(only.tasks),
         itemEntries(only.items),

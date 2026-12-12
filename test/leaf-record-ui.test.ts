@@ -913,8 +913,8 @@ describe("leaf record pages: scoped history rows", () => {
       // With a meeting in scope, the engagement's Meetings header leads with
       // Add meeting and its import destination, and its dated history follows.
       const withMeeting = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
-      const history = readRecord(withMeeting.body).section("Meetings");
       const record = readRecord(withMeeting.body);
+      const history = record.section("Meetings");
       assert.deepEqual(
         record.headerActions(history.element).map((action) => [action.label, action.href]),
         [

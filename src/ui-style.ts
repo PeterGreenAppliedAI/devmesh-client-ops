@@ -836,7 +836,7 @@ export const UI_STYLE = [
   ".engagement-detail .counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-1) var(--space-2);margin:var(--space-0);padding:var(--space-0) var(--space-4)}",
   ".engagement-detail .counts li{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}",
   ".engagement-detail .counts .badge{padding:var(--space-0);background-color:transparent;white-space:normal;overflow-wrap:anywhere;text-align:left}",
-  ".engagement-detail>.section>section{margin:var(--space-0);padding:var(--space-2) var(--space-4);border-top:1px solid var(--divider)}",
+  ".engagement-detail>.section>section{margin:var(--space-0);padding:var(--space-2) var(--space-0);border-top:1px solid var(--divider)}",
   ".engagement-detail>.section>section>section{padding:var(--space-2) var(--space-0)}",
   ".engagement-detail>:is(.scope-tally,.section>section)>:is(.counts,p,h2){padding-left:var(--space-4);padding-right:var(--space-4)}",
   ".engagement-detail>.section>section>section>:is(.counts,p,h2){padding-left:var(--space-0);padding-right:var(--space-0)}",
