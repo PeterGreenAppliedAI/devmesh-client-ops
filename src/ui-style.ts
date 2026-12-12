@@ -93,7 +93,7 @@ const TRANSCRIPT_STYLES = [
   ".conflict-row{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-1) var(--space-4);border-top:1px solid var(--divider);padding:var(--space-2) var(--space-0);min-width:0}",
   ".conflict-row>dt{font-weight:var(--weight-semibold);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
   ".conflict-row>dd{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);margin:var(--space-0);min-width:0}",
-  ".conflict-submitted,.conflict-kept{min-width:0;overflow-wrap:anywhere}",
+  ".conflict-submitted,.conflict-kept{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}",
   ".conflict-kept{font-weight:var(--weight-semibold)}",
 ];
 

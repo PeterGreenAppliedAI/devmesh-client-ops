@@ -21,6 +21,7 @@
 import assert from "node:assert/strict";
 import { attrOf, exactText, Page, visibleText, type PageElement } from "./page-reader.ts";
 import { readForm, type FormPage } from "./form-page.ts";
+import { effectiveCss, frameOf } from "./style-rules.ts";
 
 // The exact, whitespace-preserving text accessor lives with the reader so every
 // document reader shares one spelling of it; re-exported here for the callers
@@ -166,21 +167,21 @@ export class TranscriptPage {
    * elements rather than from one sentence.
    */
   conflicts(): ResultConflict[] {
+    const style = servedStyles(this.page.html);
     return this.page.withAttr("data-result-conflict").map((entry) => {
       const field = visibleText(this.page.descendants(entry).find((child) => child.tag === "dt"));
       const submittedElement = this.page.first(entry, "data-conflict-submitted");
       const keptElement = this.page.first(entry, "data-conflict-kept");
       assert.notEqual(submittedElement, undefined, `the ${field} conflict marks its submitted value`);
       assert.notEqual(keptElement, undefined, `the ${field} conflict marks its kept value`);
-      const submitted = visibleText(submittedElement);
-      const kept = visibleText(keptElement);
-      assert.ok(submitted.startsWith("submitted "), `the ${field} conflict labels its submitted value`);
-      assert.ok(kept.startsWith("kept "), `the ${field} conflict labels its kept value`);
+      if (submittedElement === undefined || keptElement === undefined) {
+        throw new Error(`the ${field} conflict marks both of its values`);
+      }
       return {
         field,
         text: visibleText(entry),
-        submitted: submitted.slice("submitted ".length).trim(),
-        kept: kept.slice("kept ".length).trim(),
+        submitted: displayedValue(submittedElement, "submitted ", style, `${field} submitted`),
+        kept: displayedValue(keptElement, "kept ", style, `${field} kept`),
         datetimes: this.page
           .descendants(entry)
           .filter((element) => element.tag === "time")
@@ -357,6 +358,72 @@ export interface PassagesPager {
   readonly next: PagerLink | undefined;
   readonly page: string;
   readonly range: string;
+}
+
+/** The width and theme a conflict value is measured at: the served sheet's own default. */
+const READ_WIDTH = 1366;
+const READ_THEME = "light" as const;
+
+/** Every inline stylesheet a served page carries, joined in source order. */
+function servedStyles(html: string): string {
+  const blocks: string[] = [];
+  for (const match of html.matchAll(/<style>([\s\S]*?)<\/style>/g)) {
+    blocks.push(match[1] ?? "");
+  }
+  assert.ok(blocks.length > 0, "the served page carries its inline stylesheet");
+  return blocks.join("");
+}
+
+/**
+ * The whitespace a browser preserves for one element: its own `white-space`,
+ * or the one it inherits from the nearest ancestor that states it. A page that
+ * states none anywhere collapses runs, as a browser does.
+ */
+function whitespaceOf(element: PageElement, style: string): string {
+  const css = effectiveCss(style, frameOf(element), { width: READ_WIDTH, theme: READ_THEME });
+  if (css.has("white-space")) return css.get("white-space") as string;
+  let ancestor = element.ancestors[element.ancestors.length - 1];
+  while (ancestor !== undefined) {
+    const inherited = effectiveCss(style, frameOf(ancestor), { width: READ_WIDTH, theme: READ_THEME });
+    if (inherited.has("white-space")) return inherited.get("white-space") as string;
+    ancestor = ancestor.ancestors[ancestor.ancestors.length - 1];
+  }
+  return "normal";
+}
+
+/** The whitespace modes that keep a value's own spaces and line breaks. */
+function preservesWhitespace(mode: string): boolean {
+  return ["pre", "pre-wrap", "pre-line", "break-spaces"].includes(mode);
+}
+
+/** The words one mode shows for a run: collapsed outside, exact when preserved. */
+function foldWhitespace(text: string, mode: string): string {
+  if (mode === "pre-line") {
+    // `pre-line` keeps line breaks and folds spaces.
+    return text
+      .split(/\n/)
+      .map((line) => line.replace(/[ \t\f\r]+/g, " ").trim())
+      .filter((line) => line !== "")
+      .join("\n");
+  }
+  if (preservesWhitespace(mode)) return text;
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * One labelled conflict value as a reader sees it: the value element's own text
+ * read exactly as served, folded by the whitespace mode the served stylesheet
+ * gives it (or gives it by inheritance), then the fixed label and its one
+ * separator removed. Collapsing whitespace folds runs to one space and trims
+ * the outside, exactly as a browser does; a preserving mode keeps the text.
+ */
+function displayedValue(element: PageElement, label: string, style: string, what: string): string {
+  const mode = whitespaceOf(element, style);
+  const shown = foldWhitespace(exactText(element), mode);
+  const name = label.trim();
+  assert.ok(shown.startsWith(name), `the ${what} value carries its own ${name} label`);
+  const rest = shown.slice(name.length);
+  return rest.startsWith(" ") ? rest.slice(1) : rest;
 }
 
 /** Read one rendered import result or passages document. */
