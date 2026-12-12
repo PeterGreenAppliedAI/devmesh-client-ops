@@ -35,6 +35,8 @@ import { ClientPage } from "./client-page.ts";
 import { readRecord } from "./record-page.ts";
 import { readMain, readShell } from "./shell-page.ts";
 import { readTranscript } from "./transcript-page.ts";
+import { homeField, readHome, type HomeRow } from "./home-groups.ts";
+import { frameOf, type StyleElement } from "./style-rules.ts";
 import { transcriptService } from "../src/transcript-store.ts";
 
 // ---------------------------------------------------------------------------
@@ -1516,10 +1518,10 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         assert.equal(decorationOf(pages.style, inState(home, ["link", "hover"]), options), "underline", `${theme} ${width}: a plain nav link underlines on hover`);
         assert.equal(decorationOf(pages.style, inState(home, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: a plain nav link underlines on focus`);
         // These structures are the ones the served pages actually emit: the
-        // home board wraps each recent activity's target in `.target`, the
-        // create page carries the plain Home/Cancel pair, and a board's scope
-        // picker is its own navigation.
-        assert.ok(pages.home.includes('class="target"'), "the served home page wraps an activity title in .target");
+        // home board marks each recent activity's target with the title field,
+        // the create page carries the plain Home/Cancel pair, and a board's
+        // scope picker is its own navigation.
+        assert.ok(readHome(pages.home).activityRows.length >= 1, "the served home page lists a recent activity row");
         assert.ok(/<nav>/.test(pages.clientCreate), "the served create page carries a plain nav");
         const scopeNav = element("a", { classes: ["ui-link"], attrs: { href: "/kanban?scope=x" }, states: ["link"], parent: element("nav", { classes: ["scope-nav"], parent: shell() }) });
         assert.equal(decorationOf(pages.style, scopeNav, options), "none", `${theme} ${width}: a scope-picker link has no resting underline`);
@@ -1562,6 +1564,139 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         // navigation: naming the two board destinations keeps it underlined.
         const sentenceLink = element("a", { attrs: { href: "/clients/c" }, states: ["link"], parent: element("p", { parent: shell() }) });
         assert.equal(decorationOf(pages.style, sentenceLink, options), "underline", `${theme} ${width}: a record link in a paragraph stays underlined`);
+      }
+    }
+  });
+
+  it("gives every Home record title the reading colour at rest and after a visit", async () => {
+    const pages = await served();
+    const home = readHome(pages.home);
+    // The anchors the served page actually emits, each one found through the
+    // title field its own row carries: a work item and an event in the agenda,
+    // an engagement name, and the two creation controls beside them.
+    const titles = new Map<string, StyleElement>();
+    const add = (name: string, row: HomeRow): void => {
+      const field = homeField(row, "title");
+      if (field.element === undefined || field.element === null) return;
+      const anchor = home.page.links(field.element)[0];
+      if (anchor !== undefined) titles.set(name, frameOf(anchor));
+    };
+    for (const row of home.agendaRows) add(`agenda ${row.id}`, row);
+    for (const row of [...home.activityRows, ...home.earlierActivityRows]) add(`activity ${row.id}`, row);
+    for (const row of home.engagementRows) add(`engagement ${row.id}`, row);
+    // The agenda's own task and work-item titles come from a workspace with
+    // attention rows: an overdue task and an open follow-up, both served.
+    const agendaServer = await running();
+    let agendaHome: ReturnType<typeof readHome>;
+    try {
+      const ids = await seed(agendaServer.store);
+      await agendaServer.store.createTask({
+        clientId: ids.clientId,
+        engagementId: ids.engagementId,
+        title: "Draft the quarterly plan",
+        status: "open",
+        priority: "normal",
+        owner: "Ada",
+        dueDate: "2026-12-02",
+      });
+      await agendaServer.store.createItem({
+        clientId: ids.clientId,
+        engagementId: ids.engagementId,
+        kind: "follow_up",
+        title: "Chase the figures",
+        state: "open",
+      });
+      agendaHome = readHome((await send(agendaServer.origin, { path: "/" })).body);
+    } finally {
+      await agendaServer.close();
+    }
+    for (const row of agendaHome.agendaRows) add(`agenda ${row.id}`, row);
+    assert.ok(
+      [...titles.keys()].some((name) => name.startsWith("agenda task-")),
+      "the served Home page shows a task's agenda title",
+    );
+    assert.ok(
+      [...titles.keys()].some((name) => name.startsWith("agenda item-")),
+      "the served Home page shows a work item's agenda title",
+    );
+    assert.ok(
+      [...titles.keys()].some((name) => name.startsWith("activity ")),
+      "the served Home page shows a recent activity target",
+    );
+    assert.ok(
+      [...titles.keys()].some((name) => name.startsWith("engagement ")),
+      "the served Home page shows an engagement name",
+    );
+    // Add task and Add work item are the creation controls: their own accent
+    // pair, outside any title field.
+    // The one Add task start and the agenda's Add work item both sit outside
+    // any title field: they are the creation controls, not record names.
+    const main = home.page.byId("main");
+    const addTaskLinks = home.page.links(main).filter((one) => one.href === "/new/task");
+    assert.equal(addTaskLinks.length, 1, "Home's main offers one Add task start");
+    assert.ok(visibleText(addTaskLinks[0]!).includes("Add task"), "the start is named Add task");
+    assert.ok(
+      !home.page.inside(addTaskLinks[0]!, "data-field"),
+      "Add task is never a record title field",
+    );
+    const agendaActions = home.page.having("data-actions", "agenda")[0];
+    const addItemLinks = home.page.links(agendaActions).filter((one) => one.href === "/new/work-item");
+    assert.equal(addItemLinks.length, 1, "the agenda offers one Add work item start");
+    assert.ok(visibleText(addItemLinks[0]!).includes("Add work item"), "the start is named Add work item");
+    assert.ok(home.page.links(agendaActions).length >= 1, "the agenda footer names its own actions");
+    const intro = element("div", { classes: ["home-intro"], parent: shell() });
+    const addTask = element("a", { classes: ["action-primary", "primary-add", "ui-link"], attrs: { href: "/new/task" }, states: ["link"], parent: element("p", { classes: ["home-start"], parent: intro }) });
+    const footer = element("div", { classes: ["home-actions"], attrs: { "data-actions": "agenda" }, parent: element("section", { classes: ["panel", "agenda"], parent: shell() }) });
+    const addItem = element("a", { classes: ["secondary-add", "ui-link"], attrs: { href: "/new/work-item" }, states: ["link"], parent: footer });
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const text = themeTokens(pages.style, theme).get("--text");
+        assert.ok(text !== undefined, `${theme}: the theme resolves a --text token`);
+        const link = themeTokens(pages.style, theme).get("--link");
+        assert.ok(link !== text, `${theme}: the reading ink is not the ordinary link ink`);
+        for (const [name, title] of titles) {
+          for (const states of [["link"], ["link", "visited"]] as const) {
+            const resting = { ...title, states };
+            assert.equal(
+              effectiveCss(pages.style, resting, options).get("color"),
+              text,
+              `${theme} ${width}: ${name} reads as the title ink in state ${states.join("+")}`,
+            );
+            // Following a record and returning to Home leaves the title's own
+            // structural treatment: no resting underline, and a visible focus
+            // ring for the keyboard reader.
+            assert.equal(decorationOf(pages.style, resting, options), "none", `${theme} ${width}: ${name} has no resting underline in state ${states.join("+")}`);
+            const focusCss = effectiveCss(pages.style, { ...title, states: ["link", "focus-visible"] }, options);
+            const outline = focusCss.get("outline") ?? "";
+            assert.match(outline, /^3px solid /, `${theme} ${width}: ${name} keeps a 3 px focus ring`);
+            assert.equal(px(focusCss.get("outline-offset") ?? ""), 2, `${theme} ${width}: ${name} keeps the ring off the title`);
+          }
+          // The existing accent cue on hover is untouched, so the title still
+          // answers the pointer.
+          assert.equal(
+            effectiveCss(pages.style, { ...title, states: ["link", "hover"] }, options).get("color"),
+            themeTokens(pages.style, theme).get("--accent"),
+            `${theme} ${width}: ${name} takes the accent on hover`,
+          );
+          assert.equal(decorationOf(pages.style, { ...title, states: ["link", "hover"] }, options), "underline", `${theme} ${width}: ${name} underlines on hover`);
+        }
+        // The creation controls keep their own action pair, visited included, so
+        // a reader still tells the Add control from a record title: Add task is
+        // the filled primary (on-accent label on the accent fill), Add work item
+        // the outlined secondary-add with an accent label.
+        const tokens = themeTokens(pages.style, theme);
+        for (const states of [["link"], ["link", "visited"]] as const) {
+          const taskCss = effectiveCss(pages.style, { ...addTask, states }, options);
+          assert.equal(taskCss.get("color"), tokens.get("--on-accent"), `${theme} ${width}: Add task keeps its primary label in state ${states.join("+")}`);
+          assert.equal(taskCss.get("background-color"), tokens.get("--accent"), `${theme} ${width}: Add task keeps the accent fill in state ${states.join("+")}`);
+          assert.notEqual(taskCss.get("color"), tokens.get("--text"), `${theme} ${width}: Add task never reads as a title`);
+          assert.equal(
+            effectiveCss(pages.style, { ...addItem, states }, options).get("color"),
+            tokens.get("--accent"),
+            `${theme} ${width}: Add work item keeps the accent in state ${states.join("+")}`,
+          );
+        }
       }
     }
   });

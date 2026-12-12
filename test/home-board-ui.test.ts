@@ -386,7 +386,17 @@ describe("home rows: the same task facts as one compact row", () => {
       const home = readHome(document);
       // Each task is shown once, in the first attention group it qualifies for.
       assert.deepEqual(homeIdsOf(home, "Overdue tasks"), [seeded.reviewId], "Review <A> appears once in Overdue tasks");
-      assert.equal(document.split(`href="/tasks/${seeded.reviewId}"`).length - 1, 2, "once in attention and once in the journal");
+      // Once in the agenda and once as the recent-activity target: two rows,
+      // each linking the record once, found through the page's own readers.
+      const reviewRows = titleRows(home, `/tasks/${seeded.reviewId}`);
+      assert.equal(reviewRows.length, 2, "once in attention and once in the journal");
+      for (const one of reviewRows) {
+        assert.deepEqual(
+          one.links.filter((link) => link.text === "Review <A>").map((link) => link.href),
+          [`/tasks/${seeded.reviewId}`],
+          "each row's title links the record once",
+        );
+      }
       // The dated review task is not repeated in the high-priority group.
       assert.ok(!homeIdsOf(home, "High-priority tasks").includes(seeded.reviewId), "the review task is not repeated in High-priority tasks");
       const review = homeRowsOf(home, "Overdue tasks")[0];
@@ -1097,6 +1107,18 @@ function detailBadge(body: string, label: string): { readonly word: string; read
 }
 
 /** The attention area: Home's main content before the secondary panel. */
+/**
+ * Every row of the Home page — in either the agenda or an activity list, the
+ * disclosed ones included — whose own title links that record. A record shown
+ * once in the agenda and once in the journal reads as two rows here, so a test
+ * counts a record's appearances without pinning a document-wide href string.
+ */
+function titleRows(home: ReturnType<typeof readHome>, href: string) {
+  return [...home.agendaRows, ...home.activityRows, ...home.earlierActivityRows].filter(
+    (row) => homeField(row, "title").href === href,
+  );
+}
+
 function attentionOf(document: string): string {
   const start = document.indexOf('<main id="main"');
   const main = document.slice(start, document.indexOf("</main>", start));
@@ -1288,11 +1310,17 @@ describe("home composition: one row per qualifying record in its first attention
     try {
       const client = await server.store.createClient({ name: "Acme" });
       const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery" });
-      // The Add task start leads to the real chooser and the scoped form.
+      // The Add task start leads to the real chooser and the scoped form: the
+      // one anchor in main whose visible name is Add task, outside any row.
       const home = await send(server.origin, { path: "/" });
-      const addTask = /<a href="([^"]+)" class="action-primary primary-add ui-link">[\s\S]*?<span>Add task<\/span><\/a>/.exec(home.body);
-      assert.notEqual(addTask, null, "Home offers one Add task start");
-      const chooser = await send(server.origin, { path: unescapeHtml(addTask![1]) });
+      const servedHome = readHome(home.body);
+      const main = servedHome.page.byId("main");
+      const addTasks = servedHome.page
+        .links(main)
+        .filter((one) => !servedHome.page.inside(one, "data-field") && visibleText(one).trim() === "Add task");
+      assert.equal(addTasks.length, 1, "Home offers one Add task start");
+      assert.equal(addTasks[0]!.href, "/new/task", "the start leads to the task chooser");
+      const chooser = await send(server.origin, { path: addTasks[0]!.href! });
       assert.equal(chooser.status, 200);
       const chosen = `/engagements/${encodeURIComponent(engagement.id)}/tasks/new`;
       assert.ok(chooser.body.includes(`href="${escapeHtml(chosen)}"`), "the chooser names the scoped form");
@@ -1304,12 +1332,24 @@ describe("home composition: one row per qualifying record in its first attention
       assert.equal(created.status, 303, "the create redirects to the new record");
       const taskId = decodeURIComponent(String(created.headers.location)).split("/").pop()!;
       const after = await send(server.origin, { path: "/" });
-      assert.equal(attentionOf(after.body).split(`href="/tasks/${escapeHtml(taskId)}"`).length - 1, 1, "the new task is shown once");
-      assert.ok(homeGroup(after.body, "Overdue tasks").includes(`href="/tasks/${escapeHtml(taskId)}"`));
+      const afterHome = readHome(after.body);
+      const afterRows = afterHome.agendaRows.filter((one) => one.id === taskId);
+      assert.equal(afterRows.length, 1, "the new task is shown once");
+      assert.deepEqual(
+        afterRows[0]!.links.filter((one) => one.text === "Filed return").map((one) => one.href),
+        [`/tasks/${taskId}`],
+        "its title links its own detail",
+      );
+      assert.deepEqual(homeIdsOf(afterHome, "Overdue tasks"), [taskId], "the new task lands in Overdue");
       // Archiving its ancestor removes the descendant on the next GET /.
       await server.store.setArchived("engagement", engagement.id, true);
       const archived = await send(server.origin, { path: "/" });
-      assert.ok(!attentionOf(archived.body).includes(`href="/tasks/${escapeHtml(taskId)}"`), "the descendant disappears");
+      const archivedHome = readHome(archived.body);
+      assert.deepEqual(
+        archivedHome.agendaRows.filter((one) => one.id === taskId),
+        [],
+        "the descendant disappears from the agenda",
+      );
       assert.equal(archived.body.split("Nothing needs attention.").length - 1, 1, "one sentence remains");
     } finally {
       await server.close();
@@ -1372,7 +1412,7 @@ describe("home tiles: three counts at the request-local day, each naming its wor
       // The waiting group is empty, so the tile names the row it is shown in.
       assert.equal(homeCard(home, "waiting")!.href, `#home-row-${waitingTask.id}`, "the waiting tile names that row");
       assert.ok(cardLandsOn(home, homeCard(home, "waiting")!, waitingTask.id), "the Waiting tile lands on that task");
-      assert.equal(document.split(`href="/tasks/${waitingTask.id}"`).length - 1, 2, "once in the agenda and once in the journal");
+      assert.equal(titleRows(home, `/tasks/${waitingTask.id}`).length, 2, "once in the agenda and once in the journal");
 
       // The undated high task and the blocker keep their own linked rows.
       assert.ok(homeIdsOf(home, "High-priority tasks").includes(highTask.id));

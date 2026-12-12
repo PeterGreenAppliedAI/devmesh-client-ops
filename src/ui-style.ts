@@ -522,6 +522,14 @@ export const UI_STYLE = [
   ".avatar{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:var(--radius-pill);background:var(--info-bg);color:var(--info-text);font-size:var(--size-xs);font-weight:var(--weight-bold);flex:0 0 auto}",
   ".home-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}",
   ".home-grid>*{min-width:0}",
+  // A linked record name inside the Home grid — an agenda task or work item, an
+  // activity target, a finished engagement — is the row's readable title: it
+  // takes the body ink at rest and after a visit, never the ordinary link or
+  // visited colour. The rule names the title field every Home region marks, so
+  // one declaration covers the agenda, both activity lists and the engagements
+  // panel; `:not(:hover)` leaves the shared accent hover and the `ui-link`
+  // underline and focus ring to supply the interaction cues.
+  ".home-grid [data-field=title] a:not(:hover){color:var(--text)}",
   ".home-panel{min-width:0;overflow-wrap:anywhere}",
   ".home-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);margin-top:var(--space-6);min-width:0}",
   ".home-actions>p{margin:var(--space-0)}",
