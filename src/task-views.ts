@@ -63,7 +63,7 @@ export interface TaskDocument {
  * assistive technology, and the heading beside it names the page.
  */
 export function tasksIllustration(): string {
-  return `<svg class="view-art" viewBox="0 0 360 158" fill="none" aria-hidden="true" focusable="false"><g transform="rotate(-10 125 85)" stroke="#a191e2" stroke-width="2"><rect x="40" y="23" width="142" height="105" rx="12" fill="#f7f3ff"/><path d="M40 46h142"/><g fill="#b3a6ec" stroke="none"><circle cx="53" cy="36" r="2.5"/><circle cx="62" cy="36" r="2.5"/><circle cx="71" cy="36" r="2.5"/></g><rect x="53" y="60" width="13" height="13" rx="3" fill="#cfc3ff"/><path d="m56 66 2.5 2.5 4.5-5M77 67h54M77 89h65M77 109h44"/><rect x="53" y="82" width="13" height="13" rx="3"/><rect x="53" y="102" width="13" height="13" rx="3"/></g><g transform="rotate(9 239 82)" stroke="#7062b8" stroke-width="2"><rect x="155" y="24" width="153" height="111" rx="12" fill="#f8f5ff"/><path d="M155 47h153"/><circle cx="169" cy="36" r="2" fill="#9381d4"/><circle cx="178" cy="36" r="2" fill="#9381d4"/><circle cx="187" cy="36" r="2" fill="#9381d4"/><g stroke="none"><rect x="167" y="58" width="37" height="64" rx="4" fill="#ddd4f8"/><rect x="212" y="58" width="37" height="64" rx="4" fill="#e6dff6"/><rect x="257" y="58" width="37" height="64" rx="4" fill="#e6dff6"/><rect x="170" y="65" width="31" height="19" rx="4" fill="#7960c9"/><path d="m180 74 4 4 7-8" stroke="white"/></g></g></svg>`;
+  return `<svg class="view-art" data-tasks-illustration viewBox="0 0 360 158" fill="none" aria-hidden="true" focusable="false"><g transform="rotate(-10 125 85)" stroke="#a191e2" stroke-width="2"><rect x="40" y="23" width="142" height="105" rx="12" fill="#f7f3ff"/><path d="M40 46h142"/><g fill="#b3a6ec" stroke="none"><circle cx="53" cy="36" r="2.5"/><circle cx="62" cy="36" r="2.5"/><circle cx="71" cy="36" r="2.5"/></g><rect x="53" y="60" width="13" height="13" rx="3" fill="#cfc3ff"/><path d="m56 66 2.5 2.5 4.5-5M77 67h54M77 89h65M77 109h44"/><rect x="53" y="82" width="13" height="13" rx="3"/><rect x="53" y="102" width="13" height="13" rx="3"/></g><g transform="rotate(9 239 82)" stroke="#7062b8" stroke-width="2"><rect x="155" y="24" width="153" height="111" rx="12" fill="#f8f5ff"/><path d="M155 47h153"/><circle cx="169" cy="36" r="2" fill="#9381d4"/><circle cx="178" cy="36" r="2" fill="#9381d4"/><circle cx="187" cy="36" r="2" fill="#9381d4"/><g stroke="none"><rect x="167" y="58" width="37" height="64" rx="4" fill="#ddd4f8"/><rect x="212" y="58" width="37" height="64" rx="4" fill="#e6dff6"/><rect x="257" y="58" width="37" height="64" rx="4" fill="#e6dff6"/><rect x="170" y="65" width="31" height="19" rx="4" fill="#7960c9"/><path d="m180 74 4 4 7-8" stroke="white"/></g></g></svg>`;
 }
 
 /** One radio and its visible label, with the panel it controls. */
@@ -93,32 +93,29 @@ function hero(h1Html: string, summary: string): string {
 }
 
 /**
- * The board entry's compact introduction: the supplied heading and the counted
- * summary on the left, the scope's one filled creation control on the right, in
- * one row that keeps the action in its own column at every width. The action is
- * the document's single creation control: the toolbar it would otherwise sit in
- * carries the view switch alone on this entry.
+ * The board entry's introduction: the shared illustrated heading and toolbar
+ * wrapped in one compact region, so the heading, its count, the Task view
+ * switch and the document's one `Add task` action form a single group above the
+ * board's own controls. The marker identifies that region; no standalone layout
+ * class is used, so the later board stylesheet's own introduction grid cannot
+ * take it over.
  */
-function boardIntro(h1Html: string, summary: string, action: string): string {
+function boardIntro(heroHtml: string, toolbarHtml: string): string {
   return [
-    `<div class="board-intro" data-tasks-intro data-board-intro>`,
-    `<div class="board-intro-text">`,
-    h1Html,
-    `<p class="board-summary count" data-field="summary">${escapeHtml(summary)}</p>`,
-    `</div>`,
-    `<div class="board-start" data-collection-action="tasks">${action}</div>`,
+    `<div data-tasks-intro data-board-intro>`,
+    heroHtml,
+    toolbarHtml,
     `</div>`,
   ].join("");
 }
 
 /**
- * The one toolbar under the header: the named Task view switch on the left and,
- * on the List entry, the one filled `Add task` action on the right. The switch
- * stays in the document at every width and for an empty workspace; on the Board
- * entry the action is built once and placed in the introduction above instead,
- * so the document never holds two creation controls in main.
+ * The one toolbar under the header: the named Task view switch on the left and
+ * the document's one filled `Add task` action on the right. Both entries render
+ * the same toolbar, so the switch and the creation action share one row at
+ * every width and an empty workspace keeps both.
  */
-function toolbar(initial: TaskView, action: string | undefined): string {
+function toolbar(initial: TaskView, action: string): string {
   const listChecked = initial === "list";
   return [
     `<div class="toolbar" data-tasks-toolbar>`,
@@ -127,9 +124,7 @@ function toolbar(initial: TaskView, action: string | undefined): string {
     choice("list", "List", icon("list"), TASK_LIST_ID, listChecked),
     choice("board", "Board", icon("board"), TASK_BOARD_ID, !listChecked),
     `</fieldset>`,
-    action === undefined
-      ? ""
-      : `<div class="toolbar-action" data-collection-action="tasks">${action}</div>`,
+    `<div class="toolbar-action" data-collection-action="tasks">${action}</div>`,
     `</div>`,
   ].join("");
 }
@@ -143,19 +138,18 @@ function panel(one: TaskPanel): string {
  * Compose the Tasks document from its trusted fragments, its initial choice and
  * its summary. The layout is built from the supplied snapshot at the entry
  * path, so the shell's own navigation marks Tasks current at both entry URLs and
- * the address the person opened is kept. The entry URL also decides which
- * introduction the document opens on: the illustrated `Tasks` header on the
- * List entry, or the compact `Kanban` header carrying the one `Add task` action
- * on the Board entry. The action is built once here and placed in whichever of
- * the two regions that entry renders it in, so main holds exactly one of them.
+ * the address the person opened is kept. Both entries render the same
+ * illustrated heading and the same toolbar, which the board entry additionally
+ * wraps in its own introduction marker. The action and the toolbar are built
+ * once here, so main holds exactly one creation control at either entry.
  */
 export function renderTasksDocument(document: TaskDocument): Page {
   const action = primaryAddLink(createStartHref("task"), "Add task", "add-task");
   const board = document.initial === "board";
+  const controls = toolbar(document.initial, action);
   const body = [
     `<style>${TASK_STYLE}</style>`,
     ...(document.styles ?? []).map((one) => `<style>${one}</style>`),
-    toolbar(document.initial, board ? undefined : action),
     `<div class="panels" data-tasks-panels>`,
     panel(document.list),
     panel(document.board),
@@ -163,8 +157,10 @@ export function renderTasksDocument(document: TaskDocument): Page {
   ].join("\n");
   return renderPage(board ? "Kanban" : "Tasks", body, {
     ...layoutContextFor(document.path, document.snapshot),
-    renderHeading: (h1Html: string) =>
-      board ? boardIntro(h1Html, document.summary, action) : hero(h1Html, document.summary),
+    renderHeading: (h1Html: string) => {
+      const introduction = hero(h1Html, document.summary);
+      return board ? boardIntro(introduction, controls) : introduction + controls;
+    },
   });
 }
 
@@ -184,24 +180,25 @@ export function renderTasksDocument(document: TaskDocument): Page {
  */
 export const TASK_STYLE = [
   // The header row: heading and summary on the left, artwork on the right.
-  ".hero{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3) var(--space-4);min-width:0}",
-  ".hero .heading{min-width:0;flex:1 1 20rem}",
+  ".hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,20.625rem);align-items:center;gap:var(--space-3) var(--space-4);min-width:0}",
+  ".hero .heading{min-width:0}",
   ".hero h1{margin-bottom:var(--space-1)}",
   ".hero .count{font-size:var(--size-base);color:var(--text);margin:var(--space-0);max-width:none}",
   ".hero{position:relative;isolation:isolate;overflow:hidden;min-height:157px;background:var(--info-bg);color:var(--text);border:1px solid var(--control-border);border-radius:var(--radius-panel);padding:var(--space-4) var(--space-6)}",
   ".hero::after{content:\"\";position:absolute;inset:0 0 0 52%;background-image:radial-gradient(currentColor 1px,transparent 1px);background-size:15px 15px;z-index:-1;opacity:.28;color:var(--muted);mask-image:linear-gradient(90deg,transparent,#000);-webkit-mask-image:linear-gradient(90deg,transparent,#000)}",
-  ".view-art{width:20.625rem;max-width:45%;height:9.125rem;flex:0 0 auto}",
+  ".view-art{display:block;width:100%;height:auto;max-height:9.125rem}",
   // The toolbar: the named switch and the one filled creation action.
-  ".toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3);margin:var(--space-4) var(--space-0) var(--space-4)}",
-  ".views{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);width:fit-content;margin:var(--space-0);min-inline-size:0;padding:var(--space-1);background:var(--surface-muted);border:1px solid var(--control-border);border-radius:var(--radius-control)}",
-    ".view-choice{position:relative;cursor:pointer;display:inline-flex}",
+  ".toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3);margin:var(--space-0) var(--space-0) var(--space-4)}",
+  ".views{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:var(--space-1);width:fit-content;margin:var(--space-0);min-inline-size:0;padding:var(--space-1);background:var(--surface-muted);border:1px solid var(--control-border);border-radius:var(--radius-control)}",
+  ".view-choice{position:relative;cursor:pointer;display:inline-flex;margin-top:0;align-items:center}",
   ".view-choice input{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}",
-  ".view-choice span{display:flex;align-items:center;justify-content:center;gap:var(--space-2);padding:var(--space-2) var(--space-4);border-radius:var(--radius-control);color:var(--muted);font-weight:var(--weight-semibold);font-size:var(--size-sm)}",
+  ".view-choice span{display:flex;align-items:center;justify-content:center;gap:var(--space-2);min-height:var(--space-8);box-sizing:border-box;padding:var(--space-2) var(--space-4);border-radius:var(--radius-control);color:var(--muted);font-weight:var(--weight-semibold);font-size:var(--size-sm)}",
   ".view-choice span .ico{width:17px;height:17px}",
   ".view-choice:hover span{color:var(--accent)}",
   ".view-choice input:focus-visible+span{outline:2px solid var(--accent);outline-offset:1px}",
   ".view-choice input:checked+span{background:var(--surface);color:var(--accent);box-shadow:none}",
-  ".toolbar-action{min-width:0;max-width:100%}",
+  ".toolbar-action{display:flex;align-items:center;min-width:0;max-width:100%}",
+  ".toolbar-action .action-primary{margin-top:0}",
   // The inactive panel is removed from sight, from assistive technology and
   // from sequential focus; the checked radio chooses the visible one.  ".panels{min-width:0}",
   "[data-panel]{min-width:0}",
@@ -241,14 +238,25 @@ export const TASK_STYLE = [
   ".phone-label{display:none}",
   ".sort-direction{display:none}",
   ".tasks-sort-label{display:none}",
-  // Phone width: the switch stays reachable, the fields group beneath the
-  // title, and long stored names wrap instead of clipping.
-  "@media (max-width:780px){.hero{min-height:128px;padding:var(--space-4)}.hero h1{font-size:39px}.view-art{width:9.6875rem;max-width:40%}}",
-  "@media (max-width:780px){.toolbar{margin:var(--space-3) var(--space-0) var(--space-3)}.view-choice span{padding:var(--space-2) var(--space-3)}}",
-  // Phone width: one labelled sort group above the cards, then one card per
-  // record whose linked title and written status share its first line and whose
-  // Owner, Due date and Client follow, each with its own visible label.
+  // Phone width: the heading and its bounded artwork share one row, so the
+  // text can wrap in place while the illustration keeps its own proportional
+  // column, and the composed document's own vertical insets shrink around it.
+  // The same block keeps one labelled sort group above the cards, then one card
+  // per record whose linked title and written status share its first line and
+  // whose Owner, Due date and Client follow, each with its own visible label.
   "@media (max-width:560px){" +
+    "main{padding-top:var(--space-1)}" +
+    ".hero{grid-template-columns:minmax(0,1fr) minmax(0,7.5rem);gap:var(--space-2) var(--space-3);min-height:0;padding:var(--space-1) var(--space-3)}" +
+    ".hero h1{margin-bottom:var(--space-0)}" +
+    ".hero .count{font-size:var(--size-xs)}" +
+    ".view-art{max-height:none}" +
+    ".toolbar{gap:var(--space-2);margin:var(--space-1) var(--space-0) var(--space-1)}" +
+    ".views{padding:var(--space-0) var(--space-1)}" +
+    ".view-choice span{padding:var(--space-1) var(--space-2);min-height:var(--space-8)}" +
+    ".toolbar-action{padding:var(--space-0)}" +
+    // The board's own bar would otherwise keep its board padding and phone
+    // alignment after this sheet; the composed document sets it compact here.
+    "[data-panel=task-board] [data-board-header]{padding:var(--space-1) var(--space-3);margin:var(--space-1) var(--space-0);align-items:center}" +
     ".tasks-sort-label{display:none}" +
     ".tasks-table{display:block;min-width:0;width:100%;max-width:100%}" +
     ".tasks-table thead,.tasks-table tbody{display:block}" +
