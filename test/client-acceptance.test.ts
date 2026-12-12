@@ -958,7 +958,145 @@ describe("client page: the approved mockup, component for component", () => {
       await server.close();
     }
   });
+
+  it("reads the engagement tally's labels in both themes, beside the project's", async () => {
+    // A profile fixture whose engagement scope is wider than one project card:
+    // two projects, so the engagement prints its own four labelled counts
+    // beside them instead of leaving the figures to the project card alone.
+    // Each label's own box paints nothing — the figure over the written status
+    // reads as a tally, not a status pill — and each word keeps its own status
+    // ink against the panel it sits on, in both themes.
+    const server = await running();
+    try {
+      const client = await server.store.createClient({
+        name: "Northwind Advisory",
+        background: "A synthetic client for trying the app.",
+        contacts: "Sample contacts",
+        stakeholders: "Sample stakeholders",
+        requirements: "Sample requirements",
+        objectives: "Grow recurring revenue",
+      });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Q1 growth plan",
+        status: "planned",
+      });
+      const first = await server.store.createProject({
+        engagementId: engagement.id,
+        name: "Pricing review",
+        status: "planned",
+      });
+      const second = await server.store.createProject({
+        engagementId: engagement.id,
+        name: "Renewal review",
+        status: "active",
+      });
+      const base = { clientId: client.id, engagementId: engagement.id };
+      await server.store.createTask({
+        ...base,
+        projectId: first.id,
+        title: "Draft the quarterly plan",
+        owner: "Sam Rivera",
+        priority: "high",
+        status: "open",
+        dueDate: "2001-12-02",
+      });
+      await server.store.createTask({
+        ...base,
+        projectId: second.id,
+        title: "Collect last year's figures",
+        owner: "Ana Cole",
+        priority: "low",
+        status: "in_progress",
+        dueDate: "2001-12-09",
+      });
+      await server.store.createTask({
+        ...base,
+        projectId: first.id,
+        title: "Wait for the finance sign-off",
+        owner: "Lee Park",
+        priority: "low",
+        status: "waiting",
+        dueDate: "2001-12-18",
+      });
+      await server.store.createTask({ ...base, projectId: second.id, title: "Close out the pricing sheet", status: "done" });
+
+      const path = `/clients/${client.id}`;
+      const page = await send(server.origin, path);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const style = pageStyle(page.body);
+      const row = read.engagement(engagement.id);
+      assert.ok(row !== undefined, "the engagement row is read by its own id");
+      const panel = read.section("engagements");
+      assert.ok(panel !== undefined, "the Engagements panel is read by its own key");
+
+      const tallies: PageElement[] = read.page
+        .within(row!.element, "data-count-scope")
+        .filter((element) => attrOf(element, "data-count-scope") === "engagement");
+      assert.equal(tallies.length, 1, "the wider engagement prints its own tally");
+      const items = read.page.descendants(tallies[0]).filter((element) => element.tag === "li");
+      assert.deepEqual(
+        items.map((item) => [
+          Number(visibleText(read.page.descendants(item).find((one) => one.tag === "strong"))),
+          visibleText(read.page.descendants(item).find((one) => attrOf(one, "data-tone") !== "")),
+        ]),
+        [
+          [1, "Open"],
+          [1, "In progress"],
+          [1, "Waiting"],
+          [1, "Done"],
+        ],
+        "the engagement tally prints the four labelled task counts",
+      );
+
+      const inks: Readonly<Record<string, string>> = {
+        Open: "--text",
+        "In progress": "--info-text",
+        Waiting: "--warning-text",
+        Done: "--success-text",
+      };
+      for (const theme of THEMES) {
+        const tokens = themeTokens(style, theme);
+        for (const width of [PHONE, 1366]) {
+          const at = `${theme} ${width}`;
+          const panelFill = paintedFill(style, panel!.element, width, theme);
+          for (const item of items) {
+            const chip = read.page.descendants(item).find((element) => attrOf(element, "data-tone") !== "")!;
+            const word = visibleText(chip);
+            const css = effectiveCss(style, frameOf(chip), { width, theme });
+            assert.equal(css.get("background-color"), "transparent", `${at}: the ${word} engagement label takes no pill`);
+            assert.equal(
+              css.get("color"),
+              tokens.get(inks[word]!)!.toLowerCase(),
+              `${at}: the ${word} engagement label reads its own status ink`,
+            );
+            assert.ok(contrast(css.get("color") ?? "", panelFill) >= 4.5, `${at}: the ${word} engagement label is readable on its panel`);
+            assert.match(
+              visibleText(read.page.descendants(item).find((one) => one.tag === "strong")),
+              /^\d+$/,
+              `${at}: the ${word} engagement count stays a figure`,
+            );
+          }
+        }
+      }
+    } finally {
+      await server.close();
+    }
+  });
 });
+
+/**
+ * The colour an element's own box actually paints, resolved through the theme,
+ * so a check can measure a chip or a card against the surface it sits on.
+ */
+function paintedFill(style: string, element: PageElement, width: number, theme: "light" | "dark"): string {
+  const css = effectiveCss(style, frameOf(element), { width, theme });
+  const value = css.get("background-color") ?? css.get("background") ?? "";
+  const hex = /#[0-9a-f]{6}/i.exec(value)?.[0];
+  assert.notEqual(hex, undefined, "an element in the check paints a colour");
+  return hex!.toLowerCase();
+}
 
 /** The phone width the two tally scopes and the task row are measured at. */
 const PHONE = 390;
