@@ -488,6 +488,7 @@ describe("home rows: the same task facts as one compact row", () => {
       assert.equal(homeText(waitingItems[0]!, "priority"), "Waiting", "the waiting kind is plain text");
       assert.equal(homeText(waitingItems[0]!, "status"), "Open");
       assert.equal(homeTone(waitingItems[0]!, "status"), "neutral", "an open waiting item is neutral");
+      assert.equal(homeText(waitingItems[0]!, "title"), "Wait on_review", "a stored underscore survives literally");
       // The item detail pages carry the same state as their own visible badge,
       // read from each detail's own State fact: the word and its tone together.
       for (const [id, kind] of [
