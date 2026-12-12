@@ -45,6 +45,7 @@ import {
 import { startServer } from "../src/server.ts";
 import { readShell } from "./shell-page.ts";
 import { attrOf, Page, readRadioGroup, visibleText } from "./page-reader.ts";
+import { effectiveCss, frameOf } from "./style-rules.ts";
 
 /** Every visible h1 in a document, as plain text. */
 function headingsOf(body: string): string[] {
@@ -734,6 +735,40 @@ describe("board pages over HTTP", () => {
       for (const href of openCard.faceHrefs) {
         const followed = await send(server.origin, { path: href });
         assert.equal(followed.status, 200, `the face link ${href} opens its record`);
+      }
+      // The client name on the closed face is prose, not a structural title:
+      // the sheet the server itself sent draws it with a resting underline at
+      // both widths and in both themes, so a reader sees it is a link of its
+      // own before pointing at it. This is the served style, not a rule's text:
+      // restoring the structural renderer for the face's client, or a
+      // `text-decoration:none` rule over it, drops the underline and fails here
+      // while the List's own treatment stays checked by its own suite.
+      const served = new Page(reply.body);
+      // The document carries the List panel beside the Board one, and both draw
+      // task rows, so the card is read inside the Board panel only.
+      const boardPanel = served.having("data-panel", "task-board")[0];
+      assert.ok(boardPanel !== undefined, "the document carries its Board panel");
+      const boardCard = served
+        .within(boardPanel, "data-record-id")
+        .find((one) => attrOf(one, "data-record-id") === open.id);
+      assert.ok(boardCard !== undefined, "the served board draws the task's own card");
+      const face = served
+        .within(boardCard, "data-field")
+        .find((one) => attrOf(one, "data-field") === "face");
+      const clientOnFace = served
+        .within(face, "data-field")
+        .filter((one) => attrOf(one, "data-field") === "client")
+        .flatMap((one) => served.links(one))[0];
+      assert.ok(clientOnFace !== undefined, "the closed face carries the client's own anchor");
+      assert.equal(clientOnFace!.href, `/clients/${h.client.id}`, "the face anchor opens the client record");
+      const boardStyle = [...reply.body.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1]).join("\n");
+      assert.ok(boardStyle.includes(BOARD_STYLE), "the served document carries the board's own sheet");
+      for (const width of [390, 1366]) {
+        for (const theme of ["light", "dark"] as const) {
+          const resting = effectiveCss(boardStyle, frameOf(clientOnFace!), { width, theme });
+          assert.equal(resting.get("text-decoration-line") ?? resting.get("text-decoration"), "underline",
+            `${width} px ${theme}: the client name is underlined on the closed face before interaction`);
+        }
       }
       assert.equal(openCard.priority, "High");
       assert.equal(openCard.owner, "Ada");
