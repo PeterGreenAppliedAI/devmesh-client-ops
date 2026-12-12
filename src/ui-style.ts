@@ -102,10 +102,10 @@ export const TRANSCRIPT_STYLE_BYTES = Buffer.byteLength(TRANSCRIPT_STYLES.join("
 
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
-  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-control:#8b94a8;--nav-hover:#2c3850;--nav-current:#34476b;--on-nav:#ffffff;--focus-rail:#91a8ff;--dot-odd:#a99ee3;--dot-even:#65b4ac;--nav-caption:#a5b1c9;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
+  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--soft:#f7f8fb;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-control:#8b94a8;--nav-hover:#2c3850;--nav-current:#34476b;--on-nav:#ffffff;--focus-rail:#91a8ff;--dot-odd:#a99ee3;--dot-even:#65b4ac;--nav-caption:#a5b1c9;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
   // The dark theme resets the native scheme and overrides the same colour
   // properties and the one shadow, once.
-  "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101521;--surface:#1b2131;--surface-muted:#283144;--text:#f1f2fa;--muted:#b0b9cc;--border:#8b94a8;--control-border:#8b94a8;--divider:#364056;--accent:#b1bcff;--on-accent:#101521;--focus:#ffd479;--link:#b1bcff;--visited:#dac2ff;--info-bg:#293857;--info-text:#b3c7ff;--info-line:#b3c7ff;--success-bg:#213d33;--success-text:#9ce1b9;--success-line:#9ce1b9;--warning-bg:#2e2410;--warning-text:#f4cb86;--warning-line:#f4cb86;--danger-bg:#452c38;--danger-text:#ffadba;--danger-line:#ffadba;--nav:#101626;--navtext:#c9d1e1;--navline:#323a50;--nav-control:#8b94a8;--nav-hover:#1f2a40;--nav-current:#26314a;--on-nav:#ffffff;--focus-rail:#91a8ff;--dot-odd:#a99ee3;--dot-even:#65b4ac;--nav-caption:#a5b1c9;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(0,0,0,.24)}}",
+  "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101521;--surface:#1b2131;--surface-muted:#283144;--soft:#1e2637;--text:#f1f2fa;--muted:#b0b9cc;--border:#8b94a8;--control-border:#8b94a8;--divider:#364056;--accent:#b1bcff;--on-accent:#101521;--focus:#ffd479;--link:#b1bcff;--visited:#dac2ff;--info-bg:#293857;--info-text:#b3c7ff;--info-line:#b3c7ff;--success-bg:#213d33;--success-text:#9ce1b9;--success-line:#9ce1b9;--warning-bg:#2e2410;--warning-text:#f4cb86;--warning-line:#f4cb86;--danger-bg:#452c38;--danger-text:#ffadba;--danger-line:#ffadba;--nav:#101626;--navtext:#c9d1e1;--navline:#323a50;--nav-control:#8b94a8;--nav-hover:#1f2a40;--nav-current:#26314a;--on-nav:#ffffff;--focus-rail:#91a8ff;--dot-odd:#a99ee3;--dot-even:#65b4ac;--nav-caption:#a5b1c9;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(0,0,0,.24)}}",
   "*{box-sizing:border-box}",
   "html{font-size:100%;background:var(--ground)}",
   // Headings, body text and controls take the one Inter-first stack through
@@ -795,7 +795,7 @@ export const UI_STYLE = [
   // opposite the stored status, then the project's own tally as four columns of
   // a number over its written status. The card encloses its content on its own
   // soft surface inside the engagement's row.
-  ".client-grid .project{display:block;background:var(--surface-muted);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-3);margin:var(--space-3) 0 var(--space-2);min-width:0}",
+  ".client-grid .project{display:block;background:var(--soft);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-3);margin:var(--space-3) 0 var(--space-2);min-width:0}",
   ".client-grid .project .eng-title{justify-content:space-between;align-items:flex-start;gap:var(--space-2)}",
   ".client-grid .project .eng-title>h4{flex:1 1 auto}",
   ".client-grid .project .eng-title>.badge{flex:0 0 auto;margin-left:auto}",
@@ -871,19 +871,14 @@ export const UI_STYLE = [
   ".client-jump a.board-link:hover,.client-jump a.board-link:focus-visible{background:var(--surface-muted);color:var(--accent);text-decoration:underline}",
   ".client-jump a.board-link>.ico{width:16px;height:16px}",
   ".client-jump a.board-link>span{min-width:0;overflow-wrap:anywhere}",
-  // The client profile's stored statuses keep their own tones: the shared badge
-  // helper maps Active, Planned, Open and In progress onto the same information
-  // pair, so the page re-points the badge at the tone the stored value means,
-  // scoped to the client hero and to the `#profile` and `#work` grids. The
-  // status words, the count labels' transparent backgrounds and the
-  // current-colour dots are unchanged; only the token pair moves.
-  ":is(.client-hero [data-fact=status][data-value=active],.client-grid [data-fact=name][data-value=active],.client-grid [data-fact=status][data-value=active],.client-grid [data-fact=state][data-value=active],.client-grid .project-head[data-value=active])>.badge{background:var(--success-bg);color:var(--success-text);border-color:var(--success-line)}",
-  ":is(.client-hero [data-fact=status][data-value=archived],.client-grid [data-fact=name][data-value=archived],.client-grid [data-fact=status][data-value=archived],.client-grid [data-fact=state][data-value=archived],.client-grid .project-head[data-value=archived])>.badge{background:var(--warning-bg);color:var(--warning-text);border-color:var(--warning-line)}",
-  ":is(.client-grid [data-fact=name][data-value=planned],.client-grid [data-fact=name][data-value=open],.client-grid [data-fact=status][data-value=planned],.client-grid [data-fact=status][data-value=open],.client-grid [data-fact=state][data-value=planned],.client-grid [data-fact=state][data-value=open],.client-grid .project-head[data-value=planned],.client-grid .project-head[data-value=open])>.badge{background:var(--surface-muted);color:var(--text);border-color:var(--border)}",
-  ":is(.client-grid [data-fact=name][data-value=in_progress],.client-grid [data-fact=status][data-value=in_progress],.client-grid [data-fact=state][data-value=in_progress],.client-grid .project-head[data-value=in_progress])>.badge{background:var(--info-bg);color:var(--info-text);border-color:var(--info-line)}",
-  ".client-grid ul.counts>li[data-value=active]>.badge{color:var(--success-text)}",
-  ".client-grid ul.counts>li[data-value=planned]>.badge,.client-grid ul.counts>li[data-value=open]>.badge{color:var(--text)}",
-  ".client-grid ul.counts>li[data-value=in_progress]>.badge{color:var(--info-text)}",
+  // The record titles both client-profile grids print — the engagement and
+  // project names and the task, meeting and decision titles in their rows —
+  // take the theme's reading ink at rest and after a visit, so a stored name
+  // reads as the page's own text rather than as a coloured link. The accent
+  // hover, the hover underline and the shared focus outline are unchanged.
+  ".client-pair .eng-title a,.client-pair .target a,.client-pair .record h3 a{color:var(--text)}",
+  ".client-pair .eng-title a:link,.client-pair .eng-title a:visited,.client-pair .target a:link,.client-pair .target a:visited,.client-pair .record h3 a:link,.client-pair .record h3 a:visited{color:var(--text)}",
+  ".client-pair .eng-title a:hover,.client-pair .target a:hover,.client-pair .record h3 a:hover,.client-pair .eng-title a:focus-visible,.client-pair .target a:focus-visible,.client-pair .record h3 a:focus-visible{color:var(--accent)}",
   // The five record detail pages: one light header card carrying the family's
   // glyph and written label, the shell's own h1, the record's facts as divided
   // label-over-value rows and its visible family-specific Edit action. It shares
