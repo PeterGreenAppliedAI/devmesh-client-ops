@@ -439,10 +439,29 @@ function restorePrerequisite(): string {
   return `<p>${escapeHtml(RESTORE_PREREQUISITE)}</p>`;
 }
 
-/** One nested section of a page section: a heading and its body, as its own `<section>`. */
-function nested(title: string, body: string, marker = ""): string {
+/**
+ * One nested section of a page section: a heading and its body, as its own
+ * `<section>`. A caller that supplies the heading's own action group gets the
+ * heading and those controls in one wrapping header, so a project group reads
+ * as a titled card with its controls beside its title; a caller without one
+ * keeps the plain heading exactly as before.
+ */
+function nested(title: string, body: string, marker = "", action = ""): string {
   const extra = marker === "" ? "" : ` ${marker}`;
-  return `<section${extra}><h2>${escapeHtml(title)}</h2>${body}</section>`;
+  const head =
+    action === ""
+      ? `<h2>${escapeHtml(title)}</h2>`
+      : `<div class="group-head" data-group-head><h2>${escapeHtml(title)}</h2>${action}</div>`;
+  return `<section${extra}>${head}${body}</section>`;
+}
+
+/**
+ * A card head's trailing action group: the trusted link fragments one section
+ * offers, wrapped so they align and wrap together rather than running into the
+ * heading. The fragments are renderer output, never stored text.
+ */
+function headerActions(...actions: readonly string[]): string {
+  return `<div class="header-actions" data-header-actions>${actions.join("\n")}</div>`;
 }
 
 /**
@@ -558,6 +577,22 @@ function scopeWork(
     secondaryAction(taskHref, "Add task", true),
     secondaryAction(itemHref, "Add work item", true),
   ];
+  return [...actions, scopeHistories(taskRows, itemRows, today, headings, empty)].join("\n");
+}
+
+/**
+ * One scope's histories alone: the tasks and work items that have rows, each
+ * under its own subgroup heading, or the one compact line the caller named
+ * when both are empty. It is the half `scopeWork` shares with the engagement
+ * page, whose creation controls sit in its headers instead of above its rows.
+ */
+function scopeHistories(
+  taskRows: readonly WorkEntry[],
+  itemRows: readonly WorkEntry[],
+  today: string,
+  headings: { readonly tasks: string; readonly items: string },
+  empty: string,
+): string {
   const histories: string[] = [];
   if (taskRows.length > 0) {
     histories.push(nested(headings.tasks, workList("/tasks", taskRows, { today, clientRow: true })));
@@ -565,9 +600,23 @@ function scopeWork(
   if (itemRows.length > 0) {
     histories.push(nested(headings.items, workList("/items", itemRows, { today, clientRow: true })));
   }
+  return histories.length === 0 ? `<p>${escapeHtml(empty)}</p>` : histories.join("\n");
+}
+
+/**
+ * One scope's tally: the four labelled task counts in workflow order and the
+ * open work-item sentence beneath them, both read through the shared helpers
+ * so the engagement page's tallies cannot drift from the project page's.
+ */
+function scopeTally(
+  store: Store,
+  clientId: string,
+  selection: { readonly engagementId: string; readonly projectId?: string },
+  scope: "project" | "engagement",
+): string {
   return [
-    ...actions,
-    histories.length === 0 ? `<p>${escapeHtml(empty)}</p>` : histories.join("\n"),
+    labelledCounts(taskStatusCounts(store, clientId, selection), scope),
+    openItemPhrase(openItemCount(store, clientId, selection)),
   ].join("\n");
 }
 
@@ -990,18 +1039,10 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   const detailsSection: PageSection = {
     title: "Details",
     icon: "scope",
-    body: [
+    body:
       objectives === ""
         ? `<p>${escapeHtml("No objectives recorded yet.")}</p>`
         : `<dl><dt>${escapeHtml("Objectives")}</dt><dd>${escapeHtml(engagement.objectives)}</dd></dl>`,
-      nested(
-        "Task counts",
-        [
-          statusTally(taskStatusCounts(store, clientId, { engagementId })),
-          openItemPhrase(openItemCount(store, clientId, { engagementId })),
-        ].join("\n"),
-      ),
-    ].join("\n"),
   };
 
   const projectRows = projects.map((project) =>
@@ -1016,45 +1057,59 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   const projectSection: PageSection = {
     title: "Projects",
     icon: "folder",
-    body: [
-      secondaryAction(newProjectHref(engagementId), "Add project", true),
-      rowsOr(projectRows, "No projects yet."),
-    ].join("\n"),
+    action: headerActions(secondaryAddLink(newProjectHref(engagementId), "Add project")),
+    body: rowsOr(projectRows, "No projects yet."),
   };
 
+  // Each visible project keeps its own group: its encoded Open project link and
+  // its two scoped creation controls sit beside the group's heading, then its
+  // own histories (or the one empty sentence) and finally its Project totals,
+  // so a project task is never counted against the engagement twice.
   const projectSections = projects.map((project) => {
     const work = projectWork(store, clientId, engagementId, project.id);
     const body = [
-      `<p>${titleLink(`/projects/${encodeURIComponent(project.id)}`, "Open project")}</p>`,
-      scopeWork(
+      scopeHistories(
         taskEntries(work.tasks),
         itemEntries(work.items),
-        createStartHref("task", { kind: "project", id: project.id }),
-        createStartHref("work-item", { kind: "project", id: project.id }),
         today,
         { tasks: "Tasks", items: "Work items" },
         "No tasks or work items recorded yet.",
       ),
       nested(
         "Project totals",
-        [
-          statusTally(taskStatusCounts(store, clientId, { engagementId, projectId: project.id })),
-          openItemPhrase(openItemCount(store, clientId, { engagementId, projectId: project.id })),
-        ].join("\n"),
+        scopeTally(store, clientId, { engagementId, projectId: project.id }, "project"),
       ),
     ].join("\n");
-    return nested(`Project ${project.name}`, body, `data-project-scope="${escapeHtml(project.id)}"`);
+    return nested(
+      `Project ${project.name}`,
+      body,
+      `data-project-scope="${escapeHtml(project.id)}"`,
+      headerActions(
+        secondaryAddLink(`/projects/${encodeURIComponent(project.id)}`, "Open project"),
+        secondaryAddLink(createStartHref("task", { kind: "project", id: project.id }), "Add task"),
+        secondaryAddLink(
+          createStartHref("work-item", { kind: "project", id: project.id }),
+          "Add work item",
+        ),
+      ),
+    );
   });
 
+  // Work opens on the engagement-wide tally: the projectless tasks and every
+  // visible project's tasks counted once each, ahead of the projectless
+  // histories and then the project groups in their existing order.
   const workSection: PageSection = {
     title: "Work",
     icon: "tasks",
+    action: headerActions(
+      primaryAddLink(taskHref, "Add task"),
+      secondaryAddLink(itemHref, "Add work item"),
+    ),
     body: [
-      scopeWork(
+      `<div class="scope-tally" data-tally-block="engagement">${scopeTally(store, clientId, { engagementId }, "engagement")}</div>`,
+      scopeHistories(
         taskEntries(only.tasks),
         itemEntries(only.items),
-        taskHref,
-        itemHref,
         today,
         { tasks: "Tasks without a project", items: "Work items without a project" },
         "No tasks or work items without a project.",
@@ -1067,15 +1122,14 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   // The engagement history is inclusive: its engagement-only meetings and its
   // projects' meetings, each once, in the dated tile rows the client profile
   // draws with their named pencil.
-  const meetingSectionContent = {
-    ...meetingSection(
-      "Meetings",
-      meetingHref,
-      meetings,
-      undefined,
-      engagementImportHref(engagement.id),
-    ),
+  const meetingSectionContent: PageSection = {
+    title: "Meetings",
     icon: "meeting" as const,
+    action: headerActions(
+      secondaryAddLink(meetingHref, "Add meeting"),
+      uiLink(engagementImportHref(engagement.id), "Import transcript"),
+    ),
+    body: meetingList(meetings, { editName: true, clientRow: true }),
   };
 
   const managementSection: PageSection = {
@@ -1108,7 +1162,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
     editLabel: "Edit engagement",
     sections: [detailsSection, projectSection, workSection, meetingSectionContent, managementSection],
     layout: layoutContextFor(`/engagements/${encodeURIComponent(engagementId)}`, snapshot),
-    gridClass: " hierarchy-detail",
+    gridClass: " hierarchy-detail engagement-detail",
     spanLast: true,
   });
 }

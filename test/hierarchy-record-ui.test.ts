@@ -173,7 +173,7 @@ function summaryOf(fragment: string): string {
 /** The direct `h2` headings of `main`, in order: one per top-level section. */
 function sectionHeadings(document: string): readonly string[] {
   return [
-    ...mainBody(document).matchAll(/<section\b[^>]*class="section(?: [^"]*)?"[^>]*>\s*(?:<div class="panelhead">\s*(?:<span class="head-icon">[\s\S]*?<\/span>)?)?<h2>([\s\S]*?)<\/h2>/g),
+    ...mainBody(document).matchAll(/<section\b[^>]*class="section(?: [^"]*)?"[^>]*>\s*(?:<div class="panelhead"[^>]*>\s*(?:<span class="head-icon">[\s\S]*?<\/span>)?)?<h2>([\s\S]*?)<\/h2>/g),
   ].map((match) => unescapeHtml(match[1].replace(/<[^>]*>/g, "")));
 }
 
@@ -574,31 +574,51 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       const page = await send(server.origin, `/engagements/${s.e1.id}`);
 
       // The engagement-only task appears once in the unassigned list and the P
-      // task once in P's own list. Each scope's task and work-item actions sit
-      // together above its histories, which are drawn only when they have rows.
-      const work = sectionOf(page.body, "Work");
-      // The project's own scope is the section marked with its stored id, so a
-      // reader picks the scope rather than slicing between two headings.
-      const projectHeading = `<h2>Project ${escapeHtml(s.project.name)}</h2>`;
-      const engagementScope = work.slice(0, work.indexOf(projectHeading));
-      const projectScope = work.slice(work.indexOf(projectHeading));
-      const unassigned = sectionOf(page.body, "Tasks without a project");
+      // task once in P's own list; each scope's creation controls sit in its own
+      // header rather than in the body above the histories.
+      const record = readRecord(page.body);
+      const work = record.section("Work");
+      const unassigned = record.group(work.element, "Tasks without a project");
+      const projectGroup = record.projectGroup(work.element, s.project.id);
       assert.equal(page.body.split(`href="/tasks/${s.onlyTask.id}"`).length - 1, 1);
       assert.equal(page.body.split(`href="/tasks/${s.projectTask.id}"`).length - 1, 1);
-      assert.ok(unassigned.includes(`href="/tasks/${s.onlyTask.id}"`));
-      assert.ok(!unassigned.includes(`href="/tasks/${s.projectTask.id}"`));
-      assert.ok(projectScope.includes(`href="/tasks/${s.projectTask.id}"`));
-      assert.ok(!projectScope.includes(`href="/tasks/${s.onlyTask.id}"`));
-      // The engagement has no projectless work item, so that heading is absent.
-      assert.ok(!work.includes("<h2>Work items without a project</h2>"));
+      assert.deepEqual(unassigned.rows.map((row) => row.id), [s.onlyTask.id], "the unassigned list holds only the projectless task");
+      assert.deepEqual(projectGroup.rows.map((row) => row.id), [s.projectTask.id], "the project group holds only its own task");
+      // The engagement has no projectless work item, so that group is absent.
+      assert.deepEqual(
+        record.groups(work.element).map((group) => group.title),
+        ["Tasks without a project", `Project ${s.project.name}`, "Tasks", "Project totals"],
+      );
 
-      // Each scope's pair of actions names the exact scope.
-      assert.equal(anchorLabelled(engagementScope, "Add task").href, `/engagements/${s.e1.id}/tasks/new`);
-      assert.equal(anchorLabelled(engagementScope, "Add work item").href, `/engagements/${s.e1.id}/items/new`);
-      assert.equal(anchorLabelled(projectScope, "Add task").href, `/projects/${s.project.id}/tasks/new`);
-      assert.equal(anchorLabelled(projectScope, "Add work item").href, `/projects/${s.project.id}/items/new`);
-      assert.equal(anchorLabelled(sectionOf(page.body, "Projects"), "Add project").href, `/engagements/${s.e1.id}/projects/new`);
-      assert.equal(anchorLabelled(sectionOf(page.body, "Meetings"), "Add meeting").href, `/engagements/${s.e1.id}/meetings/new`);
+      // Each scope's pair of actions names the exact scope, in its own header.
+      assert.deepEqual(record.headerActions(work.element), [
+        { label: "Add task", href: `/engagements/${s.e1.id}/tasks/new` },
+        { label: "Add work item", href: `/engagements/${s.e1.id}/items/new` },
+      ]);
+      assert.deepEqual(record.groupHeaderActions(projectGroup.element), [
+        { label: "Open project", href: `/projects/${s.project.id}` },
+        { label: "Add task", href: `/projects/${s.project.id}/tasks/new` },
+        { label: "Add work item", href: `/projects/${s.project.id}/items/new` },
+      ]);
+      assert.deepEqual(record.headerActions(record.section("Projects").element), [
+        { label: "Add project", href: `/engagements/${s.e1.id}/projects/new` },
+      ]);
+      assert.deepEqual(record.headerActions(record.section("Meetings").element), [
+        { label: "Add meeting", href: `/engagements/${s.e1.id}/meetings/new` },
+        { label: "Import transcript", href: `/engagements/${s.e1.id}/transcripts/import` },
+      ]);
+      // Each creation and import destination appears once in the detail content.
+      for (const href of [
+        `/engagements/${s.e1.id}/projects/new`,
+        `/engagements/${s.e1.id}/tasks/new`,
+        `/engagements/${s.e1.id}/items/new`,
+        `/engagements/${s.e1.id}/meetings/new`,
+        `/engagements/${s.e1.id}/transcripts/import`,
+        `/projects/${s.project.id}/tasks/new`,
+        `/projects/${s.project.id}/items/new`,
+      ]) {
+        assert.equal(record.linksTo(href).length, 1, `${href} appears once`);
+      }
       // The project's task form keeps the project preselected.
       const projectTaskForm = await send(server.origin, `/projects/${s.project.id}/tasks/new`);
       assert.equal(projectTaskForm.status, 200);
@@ -981,32 +1001,54 @@ describe("hierarchy: human counts, dates and status badges", () => {
         state: "open",
       });
 
+      // The engagement's tally leads Work, counted once across both scopes; the
+      // Details panel keeps its objectives alone and shows no tally at all.
       const engagement = await send(server.origin, `/engagements/${s.e1.id}`);
-      const overview = sectionOf(engagement.body, "Details");
-      assert.match(overview, /<li>3 open tasks<\/li>/);
-      assert.match(overview, /<li>1 task in progress<\/li>/);
-      assert.match(overview, /<li>0 waiting tasks<\/li>/);
-      assert.match(overview, /1 open work item/);
-      // The tally carries no creation action of its own; the scope's own Add
-      // actions live in their work groups.
-      assert.equal(anchorsOf(overview).filter((a) => a.label.startsWith("Add ")).length, 0);
+      const record = readRecord(engagement.body);
+      const workTally = record.tally(record.section("Work").element);
+      assert.deepEqual(workTally.pairs.map((pair) => [pair.count, pair.label]), [
+        [3, "Open"],
+        [1, "In progress"],
+        [0, "Waiting"],
+        [0, "Done"],
+      ], "the engagement tally counts its projectless and project work once");
+      assert.equal(workTally.openItems, "1 open work item");
+      assert.deepEqual(
+        record.tally(record.section("Details").element).pairs,
+        [],
+        "Details no longer carries a tally",
+      );
+      // The tally block carries no creation action of its own; the scope's own
+      // Add actions live in the panel header, once each.
+      const tallyBlock = record
+        .parts(record.section("Work").element)
+        .find((part) => part.kind === "tally" && part.scope === "")!.element;
+      assert.deepEqual(record.page.links(tallyBlock), [], "the tally block holds no action");
+      assert.deepEqual(
+        record.headerActions(record.section("Work").element).map((action) => action.label),
+        ["Add task", "Add work item"],
+      );
 
-      // The project's own totals are independent of the engagement's.
+      // The standalone project page keeps its own sentence tally, independent
+      // of the engagement's.
       const project = await send(server.origin, `/projects/${s.project.id}`);
-      const projectOverview = sectionOf(project.body, "Details");
-      assert.match(projectOverview, /<li>1 open task<\/li>/);
-      assert.match(projectOverview, /<li>1 task in progress<\/li>/);
-      assert.match(projectOverview, /1 open work item/);
+      const projectDetails = readRecord(project.body).section("Details");
+      assert.deepEqual(projectDetails.counts.slice(0, 4), [
+        "1 open task",
+        "1 task in progress",
+        "0 waiting tasks",
+        "0 done tasks",
+      ]);
+      assert.match(projectDetails.text, /1 open work item/);
 
       // A sibling engagement's tally is its own, all zero and each shown.
       const empty = await server.store.createEngagement({ clientId: s.client.id, name: "Bare" });
       const bare = await send(server.origin, `/engagements/${empty.id}`);
-      const bareOverview = sectionOf(bare.body, "Details");
-      assert.match(bareOverview, /<li>0 open tasks<\/li>/);
-      assert.match(bareOverview, /<li>0 tasks in progress<\/li>/);
-      assert.match(bareOverview, /<li>0 waiting tasks<\/li>/);
-      assert.match(bareOverview, /<li>0 done tasks<\/li>/);
-      assert.match(bareOverview, /0 open work items/);
+      const bareRecord = readRecord(bare.body);
+      const bareTally = bareRecord.tally(bareRecord.section("Work").element);
+      assert.deepEqual(bareTally.pairs.map((pair) => pair.count), [0, 0, 0, 0]);
+      assert.deepEqual(bareTally.pairs.map((pair) => pair.label), ["Open", "In progress", "Waiting", "Done"]);
+      assert.equal(bareTally.openItems, "0 open work items");
     } finally {
       await server.close();
     }
@@ -1099,8 +1141,23 @@ describe("hierarchy: meeting histories", () => {
       assert.ok(!client.body.includes("Foreign"));
 
       const engagement = await send(server.origin, `/engagements/${s.e1.id}`);
-      assert.deepEqual(ids(sectionOf(engagement.body, "Meetings")), order.filter((m) => m.id !== otherEngagement.id).map((m) => m.id));
-      assert.equal(anchorLabelled(sectionOf(engagement.body, "Meetings"), "Import transcript").href, `/engagements/${s.e1.id}/transcripts/import`);
+      const engagementRecord = readRecord(engagement.body);
+      const meetings = engagementRecord.section("Meetings");
+      const expected = order.filter((m) => m.id !== otherEngagement.id);
+      assert.deepEqual(meetings.rows.map((row) => row.id), expected.map((m) => m.id));
+      assert.deepEqual(
+        meetings.rows.map((row) => [row.title, row.detailHref, row.editHref]),
+        expected.map((m) => [m.title, `/meetings/${m.id}`, `/meetings/${m.id}/edit`]),
+      );
+      assert.deepEqual(
+        meetings.rows.map((row) => row.datetime),
+        expected.map((m) => m.date),
+        "each dated row carries its stored calendar day",
+      );
+      assert.equal(
+        engagementRecord.headerActions(meetings.element).find((action) => action.label === "Import transcript")?.href,
+        `/engagements/${s.e1.id}/transcripts/import`,
+      );
 
       const project = await send(server.origin, `/projects/${s.project.id}`);
       assert.deepEqual(ids(sectionOf(project.body, "Meetings")), [inProject.id]);
@@ -1433,15 +1490,35 @@ describe("record reader: engagement and project details", () => {
         [[s.project.id, "Prototype", `/projects/${s.project.id}`]],
         "the project row names its own record and destination",
       );
-      // The scope's counts are read from the tally markers, zero included.
-      assert.deepEqual(record.section("Details").counts.slice(0, 4), [
-        "2 open tasks",
-        "0 tasks in progress",
-        "0 waiting tasks",
-        "0 done tasks",
-      ], "the engagement's tally counts both the unassigned and project work");
+      // Details keeps its objectives alone; the engagement's tally leads Work.
+      assert.deepEqual(record.tally(record.section("Details").element).pairs, [], "Details carries no tally");
+      assert.equal(
+        record.parts(record.section("Details").element).find((part) => part.kind === "text")?.title,
+        "",
+      );
+      assert.match(record.section("Details").text, /No objectives recorded yet\./);
       // The engagement-only work is in its own nested group; the project's task is not.
       const work = record.section("Work");
+      const workTally = record.tally(work.element);
+      assert.deepEqual(workTally.pairs.map((pair) => [pair.count, pair.label]), [
+        [2, "Open"],
+        [0, "In progress"],
+        [0, "Waiting"],
+        [0, "Done"],
+      ], "the engagement's tally counts both the unassigned and project work");
+      assert.equal(workTally.openItems, "1 open work item");
+      // The tally leads the panel, ahead of the projectless histories and the
+      // project groups in their existing order.
+      assert.deepEqual(
+        record.parts(work.element).map((part) => part.kind),
+        ["head", "header-actions", "tally", "open-items", "group", "group", "group"],
+        "Work opens on its tally and its header controls",
+      );
+      assert.deepEqual(
+        record.parts(work.element).filter((part) => part.kind === "group").map((part) => part.scope),
+        ["", "", s.project.id],
+        "the project group is the only project-scoped group and it comes last",
+      );
       const tasks = record.group(work.element, "Tasks without a project");
       assert.deepEqual(
         tasks.rows.map((row) => [row.title, row.detailHref, row.editHref]),
@@ -1451,16 +1528,30 @@ describe("record reader: engagement and project details", () => {
       const items = record.group(work.element, "Work items without a project");
       assert.equal(items.rows[0].title, "Blocked on access", "the item's row keeps its own title");
       assert.equal(items.rows[0].datetime, "", "a work-item row carries no date");
-      // The project scope's own group holds only the project's work.
-      const scope = record.group(work.element, `Project ${s.project.name}`);
+      // The project scope's own group holds only the project's work, ending on
+      // its Project totals: its own tally and its own open-item sentence.
+      const scope = record.projectGroup(work.element, s.project.id);
       assert.deepEqual(scope.rows.map((row) => row.title), ["P task"]);
-      assert.deepEqual(scope.counts.slice(0, 4), [
-        "1 open task",
-        "0 tasks in progress",
-        "0 waiting tasks",
-        "0 done tasks",
+      const projectTally = record.tally(scope.element);
+      assert.deepEqual(projectTally.pairs.map((pair) => [pair.count, pair.label]), [
+        [1, "Open"],
+        [0, "In progress"],
+        [0, "Waiting"],
+        [0, "Done"],
       ], "the project's own tally counts only its own work");
-      assert.match(scope.text, /0 open work items/, "and its own open work-item phrase");
+      assert.equal(projectTally.openItems, "0 open work items", "and its own open work-item phrase");
+      assert.deepEqual(
+        record.parts(scope.element).map((part) => part.kind),
+        ["head", "header-actions", "group", "group"],
+        "the project group ends on its Project totals",
+      );
+      assert.deepEqual(
+        record.parts(scope.element).filter((part) => part.kind === "group").map((part) => part.title),
+        ["Tasks", "Project totals"],
+        "its histories lead and its totals follow",
+      );
+      // The engagement tally never picks up the project's own figures.
+      assert.equal(record.tally(work.element).pairs[0].count, 2);
       // Record management is the last panel and offers the archive control.
       assert.equal(record.sectionTitles().at(-1), "Record management");
       assert.equal(record.management().archive?.action, `/engagements/${s.e1.id}/archive`);

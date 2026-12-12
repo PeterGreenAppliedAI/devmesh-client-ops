@@ -118,6 +118,11 @@ export interface RecordManagement {
   readonly empty: readonly string[];
 }
 
+/** True when the element itself carries that attribute, whatever its value. */
+function marks(element: PageElement, name: string): boolean {
+  return element.attrs.some((entry) => entry.name === name);
+}
+
 /** The first element inside the scope carrying that attribute. */
 function marked(page: Page, scope: PageElement, name: string): PageElement | undefined {
   return page.within(scope, name)[0];
@@ -179,6 +184,96 @@ function readCounts(page: Page, scope: PageElement | undefined): string[] {
     for (const item of items) phrases.push(visibleText(item));
   }
   return phrases;
+}
+
+/** One labelled tally pair: the count above the written status it counts. */
+export interface CountPair {
+  /** The count itself, read from its own number. */
+  readonly count: number;
+  /** The written status label beside the count, as the page words it. */
+  readonly label: string;
+  /** The stored status token the pair is marked with. */
+  readonly status: string;
+  /** The badge's semantic tone, so its colour is checked with its word. */
+  readonly tone: string;
+}
+
+/** One scope's tally: its labelled number-and-label pairs and its item sentence. */
+export interface ScopeTally {
+  readonly pairs: readonly CountPair[];
+  readonly openItems: string;
+}
+
+/** One direct part of a panel or a nested group, in document order. */
+export interface PanelPart {
+  /** `heading`, `group-head`, `header-actions`, `tally`, `open-items`, `rows`, `group` or `text`. */
+  readonly kind: string;
+  /** The heading or group heading this part carries, else "". */
+  readonly title: string;
+  /** The record scope a nested group draws, else "". */
+  readonly scope: string;
+  readonly element: PageElement;
+}
+
+/**
+ * True when the element sits inside a nested section other than the scope
+ * itself: project groups scope their own rows and tallies, so an
+ * engagement-wide reading must never pick up a project's figures.
+ */
+function insideNestedSection(element: PageElement, scope: PageElement): boolean {
+  return element.ancestors.some(
+    (ancestor) =>
+      ancestor.tag === "section" && ancestor !== scope && marks(ancestor, "data-project-scope"),
+  );
+}
+
+/** Every labelled tally pair of a scope, in document order, zero counts included. */
+function readPairs(page: Page, scope: PageElement | undefined): CountPair[] {
+  if (scope === undefined) return [];
+  // The first tally in document order is the scope's own: a scope that shows an
+  // engagement-wide tally before its project groups is read from that one, and
+  // a project's totals never overtake it.
+  const list = page.within(scope, "data-count-scope")[0];
+  if (list === undefined) return [];
+  return page
+    .descendants(list)
+    .filter((element) => element.tag === "li")
+    .map((item) => {
+      const strong = page.descendants(item).find((element) => element.tag === "strong");
+      const badge = page.descendants(item).find((element) => attrOf(element, "data-tone") !== "");
+      return {
+        count: Number(visibleText(strong)),
+        label: visibleText(badge),
+        status: attrOf(item, "data-value"),
+        tone: attrOf(badge, "data-tone"),
+      };
+    });
+}
+
+/** One scope's open work-item sentence, as the page words it. */
+function readOpenItems(page: Page, scope: PageElement | undefined): string {
+  if (scope === undefined) return "";
+  const phrase = page
+    .within(scope, "data-tally")
+    .find((element) => attrOf(element, "data-tally") === "open-items");
+  return phrase === undefined ? "" : visibleText(phrase);
+}
+
+/** The panel's own header actions: the first group outside any nested section. */
+function readHeaderActions(page: Page, scope: PageElement | undefined): RecordAction[] {
+  if (scope === undefined) return [];
+  const group = page
+    .within(scope, "data-header-actions")
+    .find((element) => !insideNestedSection(element, scope));
+  if (group === undefined) return [];
+  return page.links(group).map((anchor) => ({ label: visibleText(anchor), href: anchor.href ?? "" }));
+}
+
+/** One nested group's own header actions, wherever in the group they sit. */
+function readGroupHeaderActions(page: Page, scope: PageElement): RecordAction[] {
+  const group = page.within(scope, "data-header-actions")[0];
+  if (group === undefined) return [];
+  return page.links(group).map((anchor) => ({ label: visibleText(anchor), href: anchor.href ?? "" }));
 }
 
 /** Every form inside the scope, read from its own control and submit label. */
@@ -398,6 +493,141 @@ export class RecordPage {
   /** True when the page renders a panel with that heading. */
   hasSection(title: string): boolean {
     return this.sections().some((section) => section.title === title);
+  }
+
+  /**
+   * One scope's tally: the four labelled number-and-label pairs in the order the
+   * page words them, zero values included, and the open-item sentence beneath
+   * them. A nested project group inside the scope is never read into an
+   * engagement-wide tally.
+   */
+  tally(scope: PageElement): ScopeTally {
+    return {
+      pairs: readPairs(this.page, scope),
+      openItems: readOpenItems(this.page, scope),
+    };
+  }
+
+  /** One panel's own header action group: its labels and destinations, in order. */
+  headerActions(scope: PageElement): RecordAction[] {
+    return readHeaderActions(this.page, scope);
+  }
+
+  /** One nested group's own header actions, such as a project's Open and Add links. */
+  groupHeaderActions(scope: PageElement): RecordAction[] {
+    return readGroupHeaderActions(this.page, scope);
+  }
+
+  /**
+   * The direct parts of a panel or a nested group in document order, so a test
+   * states which part leads the panel and which follows which, without slicing
+   * markup between two headings.
+   */
+  parts(scope: PageElement): PanelPart[] {
+    // A panel head, a project's own head and a tally block each wrap two parts a
+    // reader states separately: the word that names the group and the controls
+    // or figures beside it. So the wrappers are flattened one level, and every
+    // part keeps its place in document order.
+    const parts: PanelPart[] = [];
+    const headingIn = (element: PageElement): PageElement | undefined =>
+      [element, ...this.page.descendants(element)].find((candidate) => candidate.tag === "h2");
+    for (const child of scope.children) {
+      const heading = headingIn(child);
+      const title = heading === undefined ? "" : visibleText(heading);
+      if (child.tag === "h2") {
+        parts.push({ kind: "heading", title, scope: "", element: child });
+        continue;
+      }
+      if (marks(child, "data-header-actions")) {
+        parts.push({ kind: "header-actions", title: "", scope: "", element: child });
+        continue;
+      }
+      if (child.tag === "section") {
+        parts.push({ kind: "group", title, scope: attrOf(child, "data-project-scope"), element: child });
+        continue;
+      }
+      if (marks(child, "data-count-scope")) {
+        parts.push({ kind: "tally", title: "", scope: attrOf(child, "data-count-scope"), element: child });
+        continue;
+      }
+      if (attrOf(child, "data-tally") === "open-items") {
+        parts.push({ kind: "open-items", title: "", scope: "", element: child });
+        continue;
+      }
+      if (marks(child, "data-row-list")) {
+        parts.push({ kind: "rows", title: "", scope: "", element: child });
+        continue;
+      }
+      if (marks(child, "data-tally-block")) {
+        parts.push({ kind: "tally", title: "", scope: "", element: child });
+        const items = child.children.find((inner) => attrOf(inner, "data-tally") === "open-items");
+        if (items !== undefined) {
+          parts.push({ kind: "open-items", title: "", scope: "", element: items });
+        }
+        continue;
+      }
+      if (
+        marks(child, "data-panel-head") ||
+        marks(child, "data-group-head")
+      ) {
+        parts.push({ kind: "head", title, scope: "", element: child });
+      } else if (child.tag === "p" || child.tag === "dl" || child.tag === "ul") {
+        parts.push({ kind: "text", title: "", scope: "", element: child });
+      }
+      const actions = [child, ...child.children].find(
+        (candidate) => marks(candidate, "data-header-actions"),
+      );
+      if (actions !== undefined) {
+        parts.push({ kind: "header-actions", title: "", scope: "", element: actions });
+      }
+      for (const inner of child.children) {
+        if (marks(inner, "data-count-scope")) {
+          parts.push({ kind: "tally", title: "", scope: attrOf(inner, "data-count-scope"), element: inner });
+        } else if (attrOf(inner, "data-tally") === "open-items") {
+          parts.push({ kind: "open-items", title: "", scope: "", element: inner });
+        } else if (marks(inner, "data-row-list")) {
+          parts.push({ kind: "rows", title: "", scope: "", element: inner });
+        } else if (inner.tag === "p") {
+          parts.push({ kind: "text", title: "", scope: "", element: inner });
+        }
+      }
+    }
+    return parts;
+  }
+
+  /** One visible project group of a panel, by the stored id it is scoped to. */
+  projectGroup(scope: PageElement, projectId: string): RecordSection {
+    const element = this.page
+      .having("data-project-scope", projectId)
+      .find((candidate) => candidate.tag === "section" && candidate.ancestors.includes(scope));
+    assert.ok(element !== undefined, `the panel draws one group for ${projectId}`);
+    const group = this.groups(scope).find((candidate) => candidate.element === element);
+    assert.ok(group !== undefined, `the group for ${projectId} is read`);
+    return group;
+  }
+
+  /** One panel's visible project groups, in document order. */
+  projectGroups(scope: PageElement): RecordSection[] {
+    return this.page
+      .within(scope, "data-project-scope")
+      .filter((element) => element.tag === "section")
+      .flatMap((element) => {
+        const group = this.groups(scope).find((candidate) => candidate.element === element);
+        return group === undefined ? [] : [group];
+      });
+  }
+
+  /** Every element of the page in document order, for placement comparisons. */
+  order(element: PageElement): number {
+    return this.page.elements.indexOf(element);
+  }
+
+  /** Every anchor of the main landmark whose destination is exactly that path. */
+  linksTo(href: string): RecordAction[] {
+    return this.page
+      .links(this.main())
+      .filter((anchor) => anchor.href === href)
+      .map((anchor) => ({ label: visibleText(anchor), href: anchor.href ?? "" }));
   }
 
   /** The quiet sentences the page shows before its panels, in document order. */

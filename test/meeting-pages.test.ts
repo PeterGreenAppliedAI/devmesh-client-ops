@@ -1230,12 +1230,20 @@ describe("meeting pages: histories", () => {
       assert.ok(!engagementPage.body.includes("Sibling meeting"));
       assert.ok(!engagementPage.body.includes("Other client meeting"));
       // Dates are ordered descending with a stable tie order (by id descending)
-      // within the rendered history list.
-      const historyStart = engagementPage.body.indexOf("<h2>Meetings</h2>");
-      const historyEnd = engagementPage.body.indexOf("</section>", historyStart);
-      const history = engagementPage.body.slice(historyStart, historyEnd);
-      const allOrder = [inP2, inP, tieNew, tieOld, only].map((meeting) => history.indexOf(`href="/meetings/${meeting.id}"`));
-      for (let i = 1; i < allOrder.length; i += 1) assert.ok(allOrder[i - 1] < allOrder[i], "newest first");
+      // within the rendered Meetings panel, read from its own dated rows.
+      const engagementRecord = readRecord(engagementPage.body);
+      const history = engagementRecord.section("Meetings");
+      assert.deepEqual(
+        history.rows.map((row) => [row.id, row.title, row.detailHref, row.editHref, row.datetime]),
+        [inP2, inP, tieNew, tieOld, only].map((meeting) => [
+          meeting.id,
+          meeting.title,
+          `/meetings/${meeting.id}`,
+          `/meetings/${meeting.id}/edit`,
+          meeting.date,
+        ]),
+        "newest first, ties by descending id, each with its own date and destinations",
+      );
 
       // The project history has only the project's own meetings.
       const projectPage = await send(server.origin, { path: `/projects/${h.project.id}` });
