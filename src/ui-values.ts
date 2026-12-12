@@ -112,17 +112,19 @@ export function dueLabel(
 
 /**
  * The semantic tone of a workflow status: the stylesheet pair the badge
- * selects. Info is an open, in progress, planned or active status; warning is a
- * waiting, on hold, archived or due soon one; success is done, completed or
- * closed; danger is overdue. Anything unknown is the neutral pair, so an
- * unexpected stored value never borrows another status's colour.
+ * selects. Neutral is an open or planned status — a record that is not yet
+ * underway and has nothing urgent to say. Info is the one in progress status.
+ * Success is active, done, completed or closed. Warning is a waiting, on hold,
+ * archived or due soon one; danger is overdue. Anything unknown is the neutral
+ * pair too, so an unexpected stored value never borrows another status's
+ * colour.
  */
 const STATUS_TONES: ReadonlyMap<string, string> = new Map(
   Object.entries({
-    open: "info",
+    open: "neutral",
     in_progress: "info",
-    planned: "info",
-    active: "info",
+    planned: "neutral",
+    active: "success",
     waiting: "warning",
     on_hold: "warning",
     archived: "warning",

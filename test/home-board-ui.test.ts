@@ -54,6 +54,8 @@ import {
   cardLandsOn,
 } from "./home-groups.ts";
 import { Page, attrOf, visibleText } from "./page-reader.ts";
+import { readRecord } from "./record-page.ts";
+import { ClientPage } from "./client-page.ts";
 
 // ---------------------------------------------------------------------------
 // The temporary workspaces and the fixed clock
@@ -480,12 +482,15 @@ describe("home rows: the same task facts as one compact row", () => {
       assert.deepEqual(followUps.map((one) => one.id), [seeded.followUpId]);
       assert.equal(homeText(followUps[0]!, "priority"), "Follow-up", "the kind is plain text");
       assert.equal(homeText(followUps[0]!, "status"), "Open");
+      assert.equal(homeTone(followUps[0]!, "status"), "neutral", "an open follow-up is neutral");
       const waitingItems = homeRowsOf(home, "Open waiting items");
       assert.deepEqual(waitingItems.map((one) => one.id), [seeded.waitingItemId]);
       assert.equal(homeText(waitingItems[0]!, "priority"), "Waiting", "the waiting kind is plain text");
       assert.equal(homeText(waitingItems[0]!, "status"), "Open");
+      assert.equal(homeTone(waitingItems[0]!, "status"), "neutral", "an open waiting item is neutral");
       assert.equal(homeText(waitingItems[0]!, "title"), "Wait on_review", "a stored underscore survives literally");
-      // The item detail pages carry the same state as their own visible badge.
+      // The item detail pages carry the same state as their own visible badge,
+      // read from each detail's own State fact: the word and its tone together.
       for (const [id, kind] of [
         [seeded.followUpId, "Follow-up"],
         [seeded.waitingItemId, "Waiting"],
@@ -493,10 +498,13 @@ describe("home rows: the same task facts as one compact row", () => {
         const detail = await send(server.origin, { path: `/items/${id}` });
         assert.equal(detail.status, 200);
         const page = new Page(detail.body);
-        const badges = page
-          .elements.filter((element) => attrOf(element, "data-tone") !== "")
-          .map((element) => ({ tone: attrOf(element, "data-tone"), text: visibleText(element) }));
-        assert.ok(badges.some((one) => one.tone === "info" && one.text === "Open"), `${kind} carries its own Open state`);
+        // Each detail's own labelled State fact carries one badge: the word a
+        // person reads and the tone it means, read from that same element.
+        const state = readRecord(detail.body).fact("State");
+        assert.equal(state.text, "Open", `${kind} states its Open wording in its own State fact`);
+        const badge = new Page(state.value).withAttr("data-tone")[0];
+        assert.equal(visibleText(badge), "Open", `${kind} badges Open in its State fact`);
+        assert.equal(attrOf(badge, "data-tone"), "neutral", `${kind} carries the neutral tone with that word`);
         assert.ok(page.elements.some((element) => visibleText(element) === kind), `${kind} is the detail page's own kind wording`);
       }
       // An on-hold engagement is a warning badge with its human wording.
@@ -1033,6 +1041,61 @@ function clockAt(date: string): () => Date {
 /** The fixed reference day the composition cases read. */
 const COMPOSED_TODAY = "2026-12-04";
 
+/** The fixed reference day the cross-route status cases read. */
+const STATUS_TODAY = "2026-12-05";
+
+/**
+ * One workspace for the cross-route status cases: Northwind Advisory active with
+ * its planned Q1 growth plan engagement, and a task due 2 December that is Open
+ * beside another that is In progress.
+ */
+async function seedStatusRoutes(store: Store): Promise<{
+  readonly clientId: string;
+  readonly engagementId: string;
+  readonly openTaskId: string;
+  readonly progressTaskId: string;
+}> {
+  const client = await store.createClient({ name: "Northwind Advisory" });
+  const engagement = await store.createEngagement({
+    clientId: client.id,
+    name: "Q1 growth plan",
+    status: "planned",
+  });
+  const openTask = await store.createTask({
+    clientId: client.id,
+    engagementId: engagement.id,
+    title: "Draft the quarterly plan",
+    status: "open",
+    priority: "normal",
+    owner: "Ada",
+    dueDate: "2026-12-02",
+  });
+  const progressTask = await store.createTask({
+    clientId: client.id,
+    engagementId: engagement.id,
+    title: "Collect last year's figures",
+    status: "in_progress",
+    priority: "normal",
+    owner: "Bo",
+  });
+  return {
+    clientId: client.id,
+    engagementId: engagement.id,
+    openTaskId: openTask.id,
+    progressTaskId: progressTask.id,
+  };
+}
+
+/**
+ * One detail page's labelled fact as the same badge shows it: the visible word
+ * and the tone that word carries, read from the one element carrying both.
+ */
+function detailBadge(body: string, label: string): { readonly word: string; readonly tone: string } {
+  const fact = readRecord(body).fact(label);
+  const badge = new Page(fact.value).withAttr("data-tone")[0];
+  return { word: visibleText(badge), tone: attrOf(badge, "data-tone") };
+}
+
 /** The attention area: Home's main content before the secondary panel. */
 function attentionOf(document: string): string {
   const start = document.indexOf('<main id="main"');
@@ -1523,6 +1586,110 @@ describe("home composition: one divided agenda bar and one readable featured zer
       assert.deepEqual(context.map((one) => one.href), ["/clients/client-1", "/engagements/engagement-1"]);
       assert.equal(homeText(row!, "meta"), "Created \u00b7 just now", "the action and the relative age share the line");
       assert.ok(row!.fields.some((one) => one.name === "meta" && one.datetime !== ""), "the stored instant is machine-readable");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("cross-route status: one meaning for a status across Home, the profile and details", () => {
+  it("shows the open task as neutral Open on Home, on the client profile and on its own detail", async () => {
+    const server = await running({ now: clockAt(STATUS_TODAY) });
+    try {
+      const seeded = await seedStatusRoutes(server.store);
+      const document = (await send(server.origin, { path: "/" })).body;
+      const home = readHome(document);
+      // D1: the open task due 2 December leads Overdue at the 5 December day.
+      const overdueRows = homeRowsOf(home, "Overdue tasks");
+      const overdueRow = overdueRows.find((one) => one.id === seeded.openTaskId);
+      assert.notEqual(overdueRow, undefined, "the open task is listed in Overdue");
+      assert.deepEqual(
+        overdueRow!.links.filter((one) => one.text === "Draft the quarterly plan").map((one) => one.href),
+        [`/tasks/${seeded.openTaskId}`],
+        "its title links its own detail",
+      );
+      assert.equal(homeText(overdueRow!, "status"), "Open", "the row prints the word Open");
+      assert.equal(homeTone(overdueRow!, "status"), "neutral", "and carries the neutral tone");
+
+      // The same task on the client profile keeps the same pair.
+      const client = new ClientPage((await send(server.origin, { path: `/clients/${seeded.clientId}` })).body);
+      const taskRow = client.tasks.find((one) => one.id === seeded.openTaskId);
+      assert.notEqual(taskRow, undefined, "the profile lists the task in Current tasks");
+      assert.equal(taskRow!.title, "Draft the quarterly plan", "the row links its stored title");
+      assert.equal(taskRow!.href, `/tasks/${seeded.openTaskId}`, "and its own task detail");
+      assert.deepEqual(taskRow!.statusBadge, { word: "Open", tone: "neutral" }, "Open in the neutral pair");
+
+      // Its linked detail states the same meaning in the Status fact.
+      assert.deepEqual(
+        detailBadge((await send(server.origin, { path: `/tasks/${seeded.openTaskId}` })).body, "Status"),
+        { word: "Open", tone: "neutral" },
+        "the task detail's Status fact keeps Open neutral",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("shows the planned engagement as neutral Planned under Home, on the profile and on its own detail", async () => {
+    const server = await running({ now: clockAt(STATUS_TODAY) });
+    try {
+      const seeded = await seedStatusRoutes(server.store);
+      const document = (await send(server.origin, { path: "/" })).body;
+      const home = readHome(document);
+      // D2: the engagement sits under Engagements in progress as a neutral chip.
+      const panel = home.panels.find((one) => one.heading === "Engagements in progress");
+      assert.notEqual(panel, undefined, "Home draws the Engagements in progress panel");
+      const row = panel!.rows.find((one) => one.id === seeded.engagementId);
+      assert.notEqual(row, undefined, "the planned engagement is listed there");
+      assert.deepEqual(
+        row!.links.filter((one) => one.text === "Q1 growth plan").map((one) => one.href),
+        [`/engagements/${seeded.engagementId}`],
+        "its title links its own engagement detail",
+      );
+      assert.equal(homeText(row!, "status"), "Planned", "the panel prints the word Planned");
+      assert.equal(homeTone(row!, "status"), "neutral", "and the neutral tone");
+
+      // The profile's engagement row shows the same pair on its name line.
+      const client = new ClientPage((await send(server.origin, { path: `/clients/${seeded.clientId}` })).body);
+      const engagement = client.engagement(seeded.engagementId);
+      assert.notEqual(engagement, undefined, "the profile renders the engagement row");
+      assert.equal(engagement!.name, "Q1 growth plan", "the row links its stored name");
+      assert.equal(engagement!.href, `/engagements/${seeded.engagementId}`, "to its own detail");
+      assert.deepEqual(engagement!.statusBadge, { word: "Planned", tone: "neutral" }, "Planned in the neutral pair");
+
+      // Its detail keeps Planned neutral in the Status fact.
+      assert.deepEqual(
+        detailBadge((await send(server.origin, { path: `/engagements/${seeded.engagementId}` })).body, "Status"),
+        { word: "Planned", tone: "neutral" },
+        "the engagement detail's Status fact keeps Planned neutral",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("identifies the active client with success and the in-progress task with information", async () => {
+    const server = await running({ now: clockAt(STATUS_TODAY) });
+    try {
+      const seeded = await seedStatusRoutes(server.store);
+      // D3: the client profile names the client and badges it Active/success.
+      const client = new ClientPage((await send(server.origin, { path: `/clients/${seeded.clientId}` })).body);
+      assert.equal(client.header?.name, "Northwind Advisory", "the header names the client");
+      assert.deepEqual(client.header?.statusBadge, { word: "Active", tone: "success" }, "Active is the success pair");
+
+      // The in-progress task keeps the information pair in the same profile.
+      const taskRow = client.tasks.find((one) => one.id === seeded.progressTaskId);
+      assert.notEqual(taskRow, undefined, "the profile lists the in-progress task");
+      assert.equal(taskRow!.title, "Collect last year's figures", "the row links its stored title");
+      assert.equal(taskRow!.href, `/tasks/${seeded.progressTaskId}`, "to its own task detail");
+      assert.deepEqual(taskRow!.statusBadge, { word: "In progress", tone: "info" }, "In progress in the info pair");
+
+      // Following it states the same meaning in the detail's Status fact.
+      assert.deepEqual(
+        detailBadge((await send(server.origin, { path: `/tasks/${seeded.progressTaskId}` })).body, "Status"),
+        { word: "In progress", tone: "info" },
+        "the task detail's Status fact keeps In progress informative",
+      );
     } finally {
       await server.close();
     }
