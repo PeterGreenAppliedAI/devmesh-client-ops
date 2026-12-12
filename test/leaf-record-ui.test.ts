@@ -910,10 +910,30 @@ describe("leaf record pages: scoped history rows", () => {
       assert.equal(anchorsOf(meetingSection).filter((a) => a.label === "Add meeting").length, 1);
       assert.equal(anchorsOf(meetingSection).filter((a) => a.label === "Import transcript").length, 1);
       assert.equal(anchorLabelled(meetingSection, "Add meeting").href, `/projects/${seeded.projectId}/meetings/new`);
-      // With a meeting in scope, Add meeting sits above its row.
+      // With a meeting in scope, the engagement's Meetings header leads with
+      // Add meeting and its import destination, and its dated history follows.
       const withMeeting = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
-      const history = sectionOf(withMeeting.body, "Meetings");
-      assert.ok(history.indexOf("Add meeting") < history.indexOf('<li class="row">'), "Add meeting sits above the rows");
+      const record = readRecord(withMeeting.body);
+      const history = record.section("Meetings");
+      assert.deepEqual(
+        record.headerActions(history.element).map((action) => [action.label, action.href]),
+        [
+          ["Add meeting", `/engagements/${seeded.engagementId}/meetings/new`],
+          ["Import transcript", `/engagements/${seeded.engagementId}/transcripts/import`],
+        ],
+        "the header groups the creation action ahead of the import",
+      );
+      assert.equal(history.rows.length, 1, "the dated history follows the header");
+      const headerGroup = record.page
+        .within(history.element, "data-header-actions")
+        .find((element) => element.ancestors.every((ancestor) => ancestor.tag !== "section" || ancestor === history.element))!;
+      const meetingLink = record.page.withHref(history.rows[0].detailHref)[0];
+      assert.ok(
+        record.order(headerGroup) < record.order(meetingLink),
+        "the header's actions precede the dated meeting row",
+      );
+      assert.equal(history.rows[0].detailHref, `/meetings/${history.rows[0].id}`);
+      assert.match(history.rows[0].editHref, /\/edit$/);
     } finally {
       await server.close();
     }

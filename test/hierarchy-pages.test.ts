@@ -817,7 +817,7 @@ describe("hierarchy pages", () => {
       assert.equal(main.match(/class="[^"]*collection-panel client-directory/g)?.length, 1,
         "one client directory card");
       assert.match(main, /<span class="head-icon">/, "the card's heading carries its icon");
-      const head = /<div class="panelhead">([\s\S]*?)<\/div>/.exec(main);
+      const head = /<div class="panelhead"[^>]*>([\s\S]*?)<\/div>/.exec(main);
       assert.ok(head !== null, "the card opens with its header");
       assert.match(head[1], /<h2>Client directory<\/h2>/, "the card names its contents once");
       assert.match(head[1], /<a href="\/clients\/new" class="action-primary primary-add ui-link"/,
@@ -1515,19 +1515,21 @@ describe("hierarchy pages", () => {
       );
       // The engagement page's project list shows the status badge too, once.
       const engagementPage = await send(server.origin, { path: `/engagements/${engagement.id}` });
-      const engagementProjects = sectionOf(engagementPage.body, "Projects");
+      const engagementRecord = readRecord(engagementPage.body);
+      const projectRow = engagementRecord.section("Projects").rows[0];
       // The Prototype link keeps its exact project destination, and its own
       // Projects row carries one badge: the word Planned in the neutral tone.
-      const projectRow =
-        new RegExp(`data-record-id="${project.id}"[\\s\\S]*?<\\/li>`).exec(engagementProjects)?.[0] ?? "";
-      assert.match(projectRow, new RegExp(`<a href="/projects/${project.id}" class="ui-link">Prototype</a>`));
-      const rowBadges = [...projectRow.matchAll(/<span class="[^"]*\bbadge\b[^"]*" data-tone="([^"]*)">([^<]*)<\/span>/g)];
-      assert.deepEqual(
-        rowBadges.map((match) => [match[2], match[1]]),
-        [["Planned", "neutral"]],
-        "the project's own row badges Planned once, as neutral",
-      );
-      assert.equal((engagementProjects.match(/<span class="badge/g) ?? []).length, 1);
+      assert.equal(projectRow.id, project.id);
+      assert.equal(projectRow.title, "Prototype");
+      assert.equal(projectRow.detailHref, `/projects/${project.id}`);
+      const rowElement = engagementRecord.page.elements.find(
+        (element) => attrOf(element, "data-record-id") === project.id,
+      )!;
+      const rowBadges = engagementRecord.page
+        .within(rowElement, "data-tone")
+        .map((element) => [visibleText(element), attrOf(element, "data-tone")]);
+      assert.deepEqual(rowBadges, [["Planned", "neutral"]], "the project's own row badges Planned once, as neutral");
+      assert.equal(engagementRecord.section("Projects").rows.length, 1);
       // Reading the page stores nothing: the snapshot is unchanged.
       assert.equal(JSON.stringify(server.store.snapshot()), before);
     } finally {

@@ -7,6 +7,7 @@ import { after, describe, it } from "node:test";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { readForm } from "./form-page.ts";
+import { readRecord } from "./record-page.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import {
@@ -2401,13 +2402,19 @@ describe("work pages: lists and rollups", () => {
       assert.match(page.body, new RegExp(`href="/items/${projectItemClosed.id}"`));
       assert.match(page.body, new RegExp(`href="/items/${projectItemOpen.id}/edit"`));
 
-      // The counts for the first project's explicit scope: one open task, no
-      // in-progress or done task, and one open item (the closed one is listed
-      // but is not counted as open). The second project's counts are zero.
-      assert.match(page.body, /<li>1 open task<\/li>/);
-      assert.match(page.body, /<li>0 tasks in progress<\/li>/);
-      assert.match(page.body, /<li>0 done tasks<\/li>/);
-      assert.match(page.body, /1 open work item/);
+      // The counts for the first project's explicit scope, read from that
+      // project's own group: one open task, no in-progress or done task, and one
+      // open item (the closed one is listed but is not counted as open).
+      const record = readRecord(page.body);
+      const projectGroup = record.projectGroup(record.section("Work").element, h.project.id);
+      const projectTally = record.tally(projectGroup.element);
+      assert.deepEqual(projectTally.pairs.map((pair) => [pair.count, pair.label]), [
+        [1, "Open"],
+        [0, "In progress"],
+        [0, "Waiting"],
+        [0, "Done"],
+      ], "the project's own tally counts only its own work");
+      assert.equal(projectTally.openItems, "1 open work item");
 
       // The sibling's work never appears on this engagement's page.
       assert.ok(!page.body.includes("Sibling task"));
@@ -2445,9 +2452,27 @@ describe("work pages: lists and rollups", () => {
         { label: "done", count: 0 },
       ]);
       assert.equal(openItemCount(server.store, h.client.id, { engagementId: h.engagement.id }), 2);
-      // The rendered engagement-wide tally is visible before the project sections.
-      assert.match(page.body, /<li>1 open task<\/li><li>1 task in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li>/);
-      assert.match(page.body, /2 open work items/);
+      // The rendered engagement-wide tally leads Work, ahead of the project group.
+      const work = record.section("Work");
+      const engagementTally = record.tally(work.element);
+      assert.deepEqual(engagementTally.pairs.map((pair) => [pair.count, pair.label]), [
+        [1, "Open"],
+        [1, "In progress"],
+        [0, "Waiting"],
+        [0, "Done"],
+      ], "the engagement tally counts the projectless and project work once each");
+      assert.equal(engagementTally.openItems, "2 open work items");
+      const kinds = record.parts(work.element).map((part) => part.kind);
+      assert.deepEqual(
+        kinds.slice(0, 4),
+        ["head", "header-actions", "tally", "open-items"],
+        "the engagement tally leads Work, ahead of both projectless histories",
+      );
+      assert.deepEqual(
+        record.parts(work.element).filter((part) => part.kind === "group").map((part) => part.scope),
+        ["", "", h.project.id, h.secondProject.id],
+        "the two projectless histories lead the two project groups",
+      );
     } finally {
       await server.close();
     }
@@ -2491,13 +2516,20 @@ describe("work pages: lists and rollups", () => {
       assert.equal(siblingPage.status, 200);
       // The sibling's own scope is empty: none of the other engagement's work
       // is folded into it, and its counts are all zero, including the
-      // engagement-wide tally before its (absent) project sections.
+      // engagement-wide tally before its (absent) project groups.
       assert.ok(!siblingPage.body.includes("Eng A task"));
       assert.ok(!siblingPage.body.includes("Eng A item"));
-      assert.match(siblingPage.body, /<li>0 open tasks<\/li>/);
-      assert.match(siblingPage.body, /<li>0 done tasks<\/li>/);
-      assert.match(siblingPage.body, /<ul[^>]*><li>0 open tasks<\/li><li>0 tasks in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li><\/ul>/);
-      assert.match(siblingPage.body, /0 open work items/);
+      const siblingRecord = readRecord(siblingPage.body);
+      const siblingWork = siblingRecord.section("Work");
+      const siblingTally = siblingRecord.tally(siblingWork.element);
+      assert.deepEqual(siblingTally.pairs.map((pair) => pair.count), [0, 0, 0, 0]);
+      assert.deepEqual(siblingTally.pairs.map((pair) => pair.label), ["Open", "In progress", "Waiting", "Done"]);
+      assert.equal(siblingTally.openItems, "0 open work items");
+      assert.deepEqual(
+        siblingRecord.projectGroups(siblingWork.element).map((group) => group.text.includes("Eng A task")),
+        [false],
+        "the sibling's own project group holds none of the other engagement's work",
+      );
 
       // An engagement without projects shows its engagement-only rollup: the
       // project-less task and open item count once, in the engagement scope.
@@ -2505,8 +2537,15 @@ describe("work pages: lists and rollups", () => {
       assert.equal(barePage.status, 200);
       assert.ok(containsEscaped(barePage.body, "Bare task"));
       assert.ok(containsEscaped(barePage.body, "Bare item"));
-      assert.match(barePage.body, /<h2>Task counts<\/h2><ul[^>]*><li>0 open tasks<\/li><li>1 task in progress<\/li><li>0 waiting tasks<\/li><li>0 done tasks<\/li><\/ul>/);
-      assert.match(barePage.body, /1 open work item/);
+      const bareRecord = readRecord(barePage.body);
+      const bareTally = bareRecord.tally(bareRecord.section("Work").element);
+      assert.deepEqual(bareTally.pairs.map((pair) => [pair.count, pair.label]), [
+        [0, "Open"],
+        [1, "In progress"],
+        [0, "Waiting"],
+        [0, "Done"],
+      ]);
+      assert.equal(bareTally.openItems, "1 open work item");
       // The sibling's work stays off the bare engagement's page too.
       assert.ok(!barePage.body.includes("Eng A task"));
       assert.ok(!barePage.body.includes("Eng A item"));
@@ -2515,7 +2554,12 @@ describe("work pages: lists and rollups", () => {
       const siblingProjectPage = await send(server.origin, { path: `/projects/${h.siblingProject.id}` });
       assert.equal(siblingProjectPage.status, 200);
       assert.equal(siblingProjectPage.body.includes("Eng A task"), false);
-      assert.match(siblingProjectPage.body, /<li>0 open tasks<\/li>/);
+      assert.deepEqual(readRecord(siblingProjectPage.body).section("Details").counts.slice(0, 4), [
+        "0 open tasks",
+        "0 tasks in progress",
+        "0 waiting tasks",
+        "0 done tasks",
+      ]);
     } finally {
       await server.close();
     }

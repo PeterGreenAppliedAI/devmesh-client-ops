@@ -12,6 +12,7 @@ import { docxBytes } from "./fixtures/transcript-docx.ts";
 import { HOME_GROUP_IDS, homeGroup, homeGroupId, readHome, homeText } from "./home-groups.ts";
 import { ClientPage, type ClientEngagement, type CountPhrase } from "./client-page.ts";
 import { Page, attrOf, visibleText } from "./page-reader.ts";
+import { readRecord } from "./record-page.ts";
 
 /**
  * A project's own heading badge, inside its own row and outside its labelled
@@ -893,14 +894,17 @@ describe("workspace integration: linked overview and restart", () => {
       // -- The engagement history: direct and project meetings once each. ----
       const alphaPage = await send(base, { path: `/engagements/${alpha}` });
       assert.equal(alphaPage.status, 200);
-      const alphaHistory = sectionOf(alphaPage.body, "Meetings");
-      for (const meeting of [alphaEngagementMeeting, alphaProjectMeeting, alphaTieOld, alphaTieNew]) {
-        const occurrences = alphaHistory.split(`href="/meetings/${meeting}"`).length - 1;
-        assert.equal(occurrences, 1, meeting);
+      const alphaMeetings = readRecord(alphaPage.body).section("Meetings");
+      // Each of the engagement's own meetings appears once, and the edited
+      // kickoff is drawn with its edited title.
+      const alphaIds = alphaMeetings.rows.map((row) => row.id);
+      assert.equal(alphaIds.length, 5, "the engagement draws each of its meetings once");
+      for (const meeting of [alphaEngagementMeeting, alphaProjectMeeting, alphaTieOld, alphaTieNew, ids.probe]) {
+        assert.equal(alphaIds.filter((id) => id === meeting).length, 1, meeting);
       }
       // The sibling engagement's meeting is not in this engagement's history.
-      assert.ok(!alphaHistory.includes(`href="/meetings/${betaMeeting}"`));
-      assert.ok(!alphaHistory.includes(`href="/meetings/${ids.otherMeeting}"`));
+      assert.ok(!alphaIds.includes(betaMeeting));
+      assert.ok(!alphaIds.includes(ids.otherMeeting));
 
       // -- The project history: only its meetings. ---------------------------
       const alphaProjectPage = await send(base, { path: `/projects/${alphaProject}` });
@@ -912,10 +916,11 @@ describe("workspace integration: linked overview and restart", () => {
 
       // -- The sibling engagement and project views stay scoped. -------------
       const betaPage = await send(base, { path: `/engagements/${beta}` });
-      const betaHistory = sectionOf(betaPage.body, "Meetings");
-      assert.match(betaHistory, new RegExp(`href="/meetings/${betaMeeting}"`));
+      const betaRows = readRecord(betaPage.body).section("Meetings").rows;
+      assert.deepEqual(betaRows.map((row) => row.id), [betaMeeting]);
+      assert.equal(betaRows[0].detailHref, `/meetings/${betaMeeting}`);
       for (const meeting of [alphaEngagementMeeting, alphaProjectMeeting, alphaTieOld, alphaTieNew]) {
-        assert.ok(!betaHistory.includes(`href="/meetings/${meeting}"`), meeting);
+        assert.ok(!betaRows.some((row) => row.id === meeting), meeting);
       }
       assert.ok(!betaPage.body.includes("Alpha kickoff"));
       const betaProjectPage = await send(base, { path: `/projects/${betaProject}` });
@@ -1158,18 +1163,32 @@ describe("workspace integration: linked overview and restart", () => {
       // The engagement history row carries the meeting's own date and title in
       // one row: the linked title and the readable date are read from the row
       // whose content names that meeting.
-      const engagementHistory = sectionOf(engagementPage.body, "Meetings");
-      const meetingRows = [...engagementHistory.matchAll(/data-record-id="([^"]*)"([\s\S]*?)(?=<li class="row"|$)/g)]
-        .map((match) => ({ id: match[1], markup: match[0] }));
-      const editedRow = meetingRows.find((row) => row.id === ids.meetings[0]);
+      const restoredRecord = readRecord(engagementPage.body);
+      const engagementHistory = restoredRecord.section("Meetings");
+      const editedRow = engagementHistory.rows.find((row) => row.id === ids.meetings[0]);
       assert.notEqual(editedRow, undefined, "the engagement history draws the edited meeting's own row");
+      assert.equal(editedRow!.title, "Alpha kickoff (edited)", "the row links the edited meeting by its title");
+      assert.equal(editedRow!.detailHref, `/meetings/${ids.meetings[0]}`);
+      assert.equal(editedRow!.editHref, `/meetings/${ids.meetings[0]}/edit`);
+      assert.equal(editedRow!.datetime, "2026-01-20", "the row carries its stored edited date");
+      assert.match(editedRow!.text, /Tue 20 Jan 2026/, "and words it readably");
+      // The history's order survives the restart: newest first, ties by
+      // descending id, with the project meeting and the probe in their own
+      // places.
+      const number = (id: string): number => Number(id.replace(/^.*-(\d+)$/, "$1"));
+      const order = engagementHistory.rows.map((row) => [row.datetime, number(row.id)]);
+      for (let index = 1; index < order.length; index += 1) {
+        const [prevDate, prevId] = order[index - 1];
+        const [date, id] = order[index];
+        assert.ok(
+          prevDate > date || (prevDate === date && prevId > id),
+          `row ${index} follows newest-first with ties by descending id`,
+        );
+      }
+      assert.ok(engagementHistory.rows.some((row) => row.id === ids.probe), "the probe meeting is still listed");
       assert.ok(
-        editedRow!.markup.includes(`<a href="/meetings/${ids.meetings[0]}" class="ui-link">Alpha kickoff (edited)</a>`),
-        "the row links the edited meeting by its title",
-      );
-      assert.ok(
-        editedRow!.markup.includes(`<time datetime="2026-01-20">Tue 20 Jan 2026</time>`),
-        "the row carries the edited meeting's readable date",
+        engagementHistory.rows.some((row) => row.id === ids.meetings[1]),
+        "the project's meeting is still in the engagement history",
       );
       assert.match(engagementPage.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
       assert.match(engagementPage.body, new RegExp(`href="/items/${ids.items[2]}"`));
