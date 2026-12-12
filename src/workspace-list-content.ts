@@ -17,7 +17,7 @@
  * URL segment.
  */
 import { createStartHref, type CreateStartFamily } from "./create-start-pages.ts";
-import { escapeHtml, primaryAddLink, richLink, uiLink } from "./html.ts";
+import { escapeHtml, link, primaryAddLink, richLink, uiLink } from "./html.ts";
 import { initialsOf } from "./dashboard.ts";
 import { icon } from "./ui-icons.ts";
 import { titleLink } from "./work-pages.ts";
@@ -171,11 +171,20 @@ function clientName(clientNames: ReadonlyMap<string, string>, clientId: string):
   return clientNames.get(clientId) ?? "";
 }
 
-/** One row's client cell: the client's own page, or the missing-value mark. */
-function clientCell(clientNames: ReadonlyMap<string, string>, clientId: string): string {
+/**
+ * One row's client cell: the client's own page, or the missing-value mark. The
+ * caller owns the link's decoration decision — the Tasks table opts its client
+ * reference into the ordinary underlined prose link, while Items and Meetings
+ * keep the structural title treatment they have always had.
+ */
+function clientCell(
+  clientNames: ReadonlyMap<string, string>,
+  clientId: string,
+  render: (path: string, label: string) => string = titleLink,
+): string {
   const name = clientName(clientNames, clientId);
   if (name === "") return unavailable("Not set");
-  return titleLink(`/clients/${encodeURIComponent(clientId)}`, name);
+  return render(`/clients/${encodeURIComponent(clientId)}`, name);
 }
 
 /** The attention badge a dated, unfinished task earns at the reference day. */
@@ -222,7 +231,7 @@ function taskRow(
     `<td role="cell" class="cell cell-status">${fieldValue("Status", statusBadge(task.status))}</td>`,
     `<td role="cell" class="cell cell-owner">${phoneLabel("Owner")}${fieldValue("Owner", owner)}</td>`,
     `<td role="cell" class="cell cell-due">${phoneLabel("Due date")}${fieldValue("Due date", dateCell)}</td>`,
-    `<td role="cell" class="cell cell-client">${phoneLabel("Client")}${fieldValue("Client", clientCell(clientNames, task.clientId))}</td>`,
+    `<td role="cell" class="cell cell-client">${phoneLabel("Client")}${fieldValue("Client", clientCell(clientNames, task.clientId, link))}</td>`,
     "</tr>",
   ].join("");
 }

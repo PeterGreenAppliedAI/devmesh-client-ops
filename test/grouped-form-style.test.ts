@@ -30,7 +30,7 @@ import { UI_STYLE } from "../src/ui-style.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { Page, visibleText } from "./page-reader.ts";
+import { Page, attrOf, visibleText } from "./page-reader.ts";
 import { ClientPage } from "./client-page.ts";
 import { readRecord } from "./record-page.ts";
 import { readMain, readShell } from "./shell-page.ts";
@@ -2392,5 +2392,94 @@ describe("grouped-form-style: the served design resolves at both widths and them
         assert.equal(px((panel.get("border-radius") ?? "").split(/\s+/)[0] ?? ""), 12, `${theme} ${width}: 12 px panel corners`);
       }
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The Tasks document's two link roles, measured on its own markup
+// ---------------------------------------------------------------------------
+
+/**
+ * The Tasks document restores two link roles on the same row and card. The task
+ * title is the row's primary record: theme ink in both visit states, heavier in
+ * the List; its resting decoration stays absent and the shared anchor supplies
+ * the hover underline and the focus ring. The client name is a secondary
+ * reference: quieter ink at rest, and the ordinary anchor's own resting
+ * underline and visible keyboard focus. Both are read here from the anchors the
+ * served document actually emits, at both widths and in both themes.
+ */
+describe("grouped-form-style: the Tasks document's task title and client links", () => {
+  it("keeps the List title primary and the client a separate resting link at both widths", async () => {
+    const pages = await served();
+    // The document's own stylesheet additions follow the shell's, so the two
+    // documents' rules are read together: the shell supplies the anchor's
+    // decoration and focus, the document its ink and emphasis.
+    const style = pages.style + pages.ownStyle;
+    const document = new Page(pages.tasksList);
+    const tokens = themeTokens(style, "light");
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const options = { width, theme } as const;
+        const themeInk = themeTokens(style, theme);
+        // The row the served List draws, found by its stored id rather than by
+        // its markup, and read inside its own Title and Client values.
+        const row = document.withAttr("data-row").find((one) => attrOf(one, "data-record-id") !== "");
+        assert.ok(row !== undefined, "the served List draws a task row");
+        const titleValue = document.within(row, "data-field-value").find((one) => attrOf(one, "data-field-value") === "Title");
+        const clientValue = document.within(row, "data-field-value").find((one) => attrOf(one, "data-field-value") === "Client");
+        const titleAnchor = document.descendants(titleValue).find((one) => one.tag === "a");
+        const clientAnchor = document.descendants(clientValue).find((one) => one.tag === "a");
+        assert.ok(titleAnchor !== undefined, "the Title value carries its anchor");
+        assert.ok(clientAnchor !== undefined, "the Client value carries its anchor");
+        const titleFrame = frameOf(titleAnchor!) as unknown as Element;
+        const clientFrame = frameOf(clientAnchor!) as unknown as Element;
+        // The title is the primary record in either visit state, at both widths.
+        for (const states of [["link"], ["visited"]] as const) {
+          const seen = effectiveCss(style, inState(titleFrame, [...states]), options);
+          assert.equal(seen.get("color"), themeInk.get("--text"),
+            `${theme} ${width} ${states[0]}: the List title reads in theme ink`);
+          assert.equal(seen.get("font-weight"), "650", `${theme} ${width} ${states[0]}: the List title is weighted 650`);
+          assert.equal(seen.get("text-decoration-line") ?? seen.get("text-decoration"), "none",
+            `${theme} ${width} ${states[0]}: the List title keeps the structural resting treatment`);
+          assert.equal(seen.get("text-decoration") ?? seen.get("text-decoration-line"), "none",
+            `${theme} ${width} ${states[0]}: no resting underline on the title`);
+        }
+        assert.equal(effectiveCss(style, inState(titleFrame, ["link", "hover"]), options).get("text-decoration"),
+          "underline", `${theme} ${width}: the List title underlines on hover`);
+        // The client is the secondary reference: quieter ink, underlined at rest
+        // through the ordinary anchor, and focused with the shared visible ring.
+        for (const states of [["link"], ["visited"]] as const) {
+          const seen = effectiveCss(style, inState(clientFrame, [...states]), options);
+          assert.equal(seen.get("color"), themeInk.get("--muted"),
+            `${theme} ${width} ${states[0]}: the client name reads in muted ink`);
+          assert.equal(seen.get("text-decoration"),
+            "underline", `${theme} ${width} ${states[0]}: the client name is underlined before interaction`);
+        }
+        const focused = effectiveCss(style, inState(clientFrame, ["link", "focus-visible"]), options);
+        assert.equal(focused.get("outline"), "3px solid " + themeInk.get("--focus"),
+          `${theme} ${width}: the client link shows the shared focus outline`);
+        assert.equal(focused.get("text-decoration"), "underline", `${theme} ${width}: the client link stays underlined on focus`);
+      }
+    }
+    // The choice stays at the task call site: in the Tasks document's List
+    // panel every client name is the ordinary, classless prose link, while the
+    // title beside it keeps the structural anchor the rest of the app uses.
+    const listPanel = document.withAttr("data-panel").find((one) => attrOf(one, "data-panel") === "task-list");
+    assert.ok(listPanel !== undefined, "the Tasks document keeps its List panel");
+    const clientAnchors = document
+      .within(listPanel, "data-field-value")
+      .filter((one) => attrOf(one, "data-field-value") === "Client")
+      .flatMap((one) => document.descendants(one))
+      .filter((one) => one.tag === "a");
+    const titleAnchors = document
+      .within(listPanel, "data-field-value")
+      .filter((one) => attrOf(one, "data-field-value") === "Title")
+      .flatMap((one) => document.descendants(one))
+      .filter((one) => one.tag === "a");
+    assert.ok(clientAnchors.length > 0, "the List panel draws a client name");
+    assert.ok(clientAnchors.every((one) => attrOf(one, "class") === ""),
+      "every Tasks client name is the ordinary, classless prose link");
+    assert.ok(titleAnchors.length > 0 && titleAnchors.every((one) => attrOf(one, "class") === "ui-link"),
+      "every Tasks title keeps the structural title anchor");
   });
 });
