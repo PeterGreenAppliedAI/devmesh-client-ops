@@ -420,10 +420,8 @@ function foldWhitespace(text: string, mode: string): string {
 function displayedValue(element: PageElement, label: string, style: string, what: string): string {
   const mode = whitespaceOf(element, style);
   const shown = foldWhitespace(exactText(element), mode);
-  const name = label.trim();
-  assert.ok(shown.startsWith(name), `the ${what} value carries its own ${name} label`);
-  const rest = shown.slice(name.length);
-  return rest.startsWith(" ") ? rest.slice(1) : rest;
+  assert.ok(shown.startsWith(label), `the ${what} value carries its own ${label.trim()} label`);
+  return shown.slice(label.length);
 }
 
 /** Read one rendered import result or passages document. */
