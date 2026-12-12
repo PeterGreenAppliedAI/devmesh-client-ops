@@ -10,7 +10,7 @@ type API = {
 export function contract(impl: API): void {
   const labels = { open: 'Open', in_progress: 'In progress', waiting: 'Waiting', done: 'Done', planned: 'Planned', active: 'Active', on_hold: 'On hold', completed: 'Completed', closed: 'Closed', archived: 'Archived', overdue: 'Overdue', due_soon: 'Due soon', low: 'Low', normal: 'Normal', high: 'High', decision: 'Decision', question: 'Question', blocker: 'Blocker', commitment: 'Commitment', follow_up: 'Follow-up' };
   for (const [value, label] of Object.entries(labels)) assert.equal(impl.enumLabel(value), label);
-  for (const [tone, values] of Object.entries({ info: ['open', 'in_progress', 'planned', 'active'], warning: ['waiting', 'on_hold', 'archived', 'due_soon'], success: ['done', 'completed', 'closed'], danger: ['overdue'] })) {
+  for (const [tone, values] of Object.entries({ neutral: ['open', 'planned'], info: ['in_progress'], success: ['active', 'done', 'completed', 'closed'], warning: ['waiting', 'on_hold', 'archived', 'due_soon'], danger: ['overdue'] })) {
     for (const value of values) {
       const html = impl.statusBadge(value);
       assert.match(html, /class="[^"]*\bbadge\b[^"]*"/);

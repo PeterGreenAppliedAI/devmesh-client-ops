@@ -419,6 +419,15 @@ export class ClientEngagement {
     return badgeText(this.page, firstMarked(this.page, this.element, "data-fact", "name"));
   }
 
+  /**
+   * The engagement's own status badge on its name line: the word a person
+   * reads and the tone that word means, read from the same element.
+   */
+  get statusBadge(): { readonly word: string; readonly tone: string } {
+    const badge = this.page.within(firstMarked(this.page, this.element, "data-fact", "name"), "data-tone")[0];
+    return { word: visibleText(badge), tone: attrOf(badge, "data-tone") };
+  }
+
   /** The labelled tally of this engagement alone, in workflow order. */
   get tally(): readonly CountPhrase[] {
     return labelledCountsIn(this.page, firstMarked(this.page, this.element, "data-fact", "tally"));
@@ -505,6 +514,15 @@ export class ClientHeader {
   /** The workflow status the header badges. */
   get status(): string {
     return badgeText(this.page, this.element);
+  }
+
+  /**
+   * The header's own status badge: the word a person reads beside the name and
+   * the tone that word means, read from the same element.
+   */
+  get statusBadge(): { readonly word: string; readonly tone: string } {
+    const badge = this.page.within(this.element, "data-tone")[0];
+    return { word: visibleText(badge), tone: attrOf(badge, "data-tone") };
   }
 
   /** The visible-engagement count the header words. */

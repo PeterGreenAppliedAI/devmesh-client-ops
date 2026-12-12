@@ -31,6 +31,8 @@ import { startServer, canonicalOrigin } from "../src/server.ts";
 import { openStore, MissingRecordError, type Store } from "../src/store.ts";
 import { readCollection } from "./collection-page.ts";
 import { readShell } from "./shell-page.ts";
+import { readRecord } from "./record-page.ts";
+import { Page, attrOf, visibleText } from "./page-reader.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1363,18 +1365,19 @@ describe("hierarchy pages", () => {
         name: "Prototype",
         status: "completed",
       });
-      for (const [path, status] of [
-        [`/engagements/${engagement.id}`, "active"],
-        [`/projects/${project.id}`, "completed"],
+      for (const [path, status, tone] of [
+        [`/engagements/${engagement.id}`, "Active", "success"],
+        [`/projects/${project.id}`, "Completed", "success"],
       ] as const) {
         const page = await send(server.origin, { path });
         assert.equal(page.status, 200, path);
-        // The status is its own labelled value, shown as a readable badge label.
-        assert.match(
-          page.body,
-          new RegExp(`<dt>Status<\\/dt><dd><span class="badge badge-[a-z]+" data-tone="[a-z]+">${enumLabel(status)}<\\/span><\\/dd>`),
-          path,
-        );
+        // The status is its own labelled value: one badge carrying both the word
+        // a person reads and the tone that word means.
+        const fact = readRecord(page.body).fact("Status");
+        assert.equal(fact.text, status, path);
+        const badge = new Page(fact.value).withAttr("data-tone")[0];
+        assert.equal(attrOf(badge, "data-tone"), tone, `${path} badges ${status} as ${tone}`);
+        assert.equal(visibleText(badge), status, path);
       }
       // A client page groups its sections and asks the user to choose an
       // engagement before adding work.
@@ -1513,9 +1516,16 @@ describe("hierarchy pages", () => {
       // The engagement page's project list shows the status badge too, once.
       const engagementPage = await send(server.origin, { path: `/engagements/${engagement.id}` });
       const engagementProjects = sectionOf(engagementPage.body, "Projects");
-      assert.match(
-        engagementProjects,
-        new RegExp(`<li class="row"[^>]*><a href="/projects/[^"]+" class="ui-link">Prototype</a> <span class="badge badge-info" data-tone="info">Planned</span></li>`),
+      // The Prototype link keeps its exact project destination, and its own
+      // Projects row carries one badge: the word Planned in the neutral tone.
+      const projectRow =
+        new RegExp(`data-record-id="${project.id}"[\\s\\S]*?<\\/li>`).exec(engagementProjects)?.[0] ?? "";
+      assert.match(projectRow, new RegExp(`<a href="/projects/${project.id}" class="ui-link">Prototype</a>`));
+      const rowBadges = [...projectRow.matchAll(/<span class="[^"]*\bbadge\b[^"]*" data-tone="([^"]*)">([^<]*)<\/span>/g)];
+      assert.deepEqual(
+        rowBadges.map((match) => [match[2], match[1]]),
+        [["Planned", "neutral"]],
+        "the project's own row badges Planned once, as neutral",
       );
       assert.equal((engagementProjects.match(/<span class="badge/g) ?? []).length, 1);
       // Reading the page stores nothing: the snapshot is unchanged.

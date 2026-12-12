@@ -10,7 +10,23 @@ import { BusyStoreError, openStore, PersistenceError } from "../src/store.ts";
 import { openTranscriptStore } from "../src/transcript-store.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
 import { HOME_GROUP_IDS, homeGroup, homeGroupId, readHome, homeText } from "./home-groups.ts";
-import { ClientPage, type CountPhrase } from "./client-page.ts";
+import { ClientPage, type ClientEngagement, type CountPhrase } from "./client-page.ts";
+import { Page, attrOf, visibleText } from "./page-reader.ts";
+
+/**
+ * A project's own heading badge, inside its own row and outside its labelled
+ * counts: the word and the tone that word carries.
+ */
+function projectHeadBadge(html: string, projectId: string): { readonly word: string; readonly tone: string } {
+  const page = new Page(html);
+  const rows = page
+    .withAttr("data-record-id")
+    .filter((element) => attrOf(element, "data-record-id") === projectId);
+  assert.equal(rows.length, 1, `project ${projectId} is drawn in its own row`);
+  const badge = page.within(rows[0], "data-tone").find((element) => !page.inside(element, "data-fact"));
+  assert.ok(badge !== undefined, `project ${projectId} badges its own heading`);
+  return { word: visibleText(badge), tone: attrOf(badge, "data-tone") };
+}
 
 /** The glyph names each priority word earns, listed here independently of the production mapping. */
 const GLYPHS: Readonly<Record<string, string>> = Object.freeze({
@@ -648,19 +664,26 @@ describe("workspace integration: linked overview and restart", () => {
         assert.ok(!profile.includes(value), `${value} is escaped`);
       }
 
-      // Engagements with their statuses and projects, each linked.
+      // Engagements with their statuses and projects, each linked. The status is
+      // the badge beside the link on the engagement's own name line, so the word
+      // a person reads and the tone it carries are read from that one badge.
       const engagementSection = sectionOf(overview.body, "Engagements");
       assert.match(engagementSection, new RegExp(`href="/engagements/${alpha}"`));
       assert.match(engagementSection, new RegExp(`href="/engagements/${beta}"`));
-      // The status is a text badge beside the link, escaped from stored text.
-      assert.match(
-        engagementSection,
-        /<a href="\/engagements\/[^"]+" class="ui-link">Alpha<\/a> <span class="badge badge-info" data-tone="info">Active<\/span>/,
-      );
-      assert.match(
-        engagementSection,
-        /<a href="\/engagements\/[^"]+" class="ui-link">Beta<\/a> <span class="badge badge-warning" data-tone="warning">On hold<\/span>/,
-      );
+      {
+        const read = new ClientPage(overview.body);
+        for (const [id, name, word, tone] of [
+          [alpha, "Alpha", "Active", "success"],
+          [beta, "Beta", "On hold", "warning"],
+        ] as const) {
+          const row = read.engagement(id);
+          assert.ok(row !== undefined, `${name} is drawn by its own row`);
+          assert.equal(row!.name, name, `${name} is the linked name`);
+          assert.equal(row!.href, `/engagements/${id}`, `${name} links its own detail`);
+          assert.equal(row!.status, word, `${name}'s name line badges ${word}`);
+          assert.deepEqual(row!.statusBadge, { word, tone }, `${name} carries ${word} in the ${tone} tone`);
+        }
+      }
       // Each engagement row carries its own projects, so a project is listed
       // once inside the engagement that owns it and never in a page-wide list.
       assert.match(engagementSection, new RegExp(`href="/projects/${alphaProject}"`));
@@ -676,13 +699,12 @@ describe("workspace integration: linked overview and restart", () => {
         [alphaProject, "Alpha project"],
         [betaProject, "Beta project"],
       ] as const) {
-        const card = new RegExp(`data-record-id="${id}"[\\s\\S]*?<\\/li>`).exec(engagementSection)?.[0] ?? "";
-        assert.match(card, new RegExp(`<a href="/projects/${id}" class="ui-link">${name}</a>`), `${name} is linked in its own card`);
-        assert.match(
-          card,
-          /<span class="badge badge-info" data-tone="info">Active<\/span>/,
-          `${name}'s card badges its own Active status`,
-        );
+        const owner = new ClientPage(overview.body).engagement(id === alphaProject ? alpha : beta)?.project(id);
+        assert.ok(owner !== undefined, `${name} is listed inside its own engagement`);
+        assert.equal(owner!.name, name, `${name} is the linked name`);
+        assert.equal(owner!.href, `/projects/${id}`, `${name} links its own project`);
+        assert.deepEqual(projectHeadBadge(overview.body, id), { word: "Active", tone: "success" },
+          `${name}'s own heading beside its link badges Active as success`);
       }
       // Each engagement row's tally is its own, and its Add project is scoped.
       assert.match(engagementSection, new RegExp(`href="/engagements/${alpha}/projects/new"`));
@@ -710,9 +732,9 @@ describe("workspace integration: linked overview and restart", () => {
         const section = read.section("current-tasks");
         assert.ok(section !== undefined, "the client page draws its Current tasks panel");
         const expected: Array<[string, string, string, string, string]> = [
-          [ids.tasks[0], "Alpha engagement task", "Open", "info", "High"],
+          [ids.tasks[0], "Alpha engagement task", "Open", "neutral", "High"],
           [ids.tasks[1], "Alpha project task", "In progress", "info", "Normal"],
-          [ids.tasks[2], "Alpha finishing task", "Open", "info", "Low"],
+          [ids.tasks[2], "Alpha finishing task", "Open", "neutral", "Low"],
         ];
         assert.deepEqual(section!.rows.map((row) => row.id), expected.map((one) => one[0]),
           "the panel lists the three unfinished tasks in stored order");
@@ -759,7 +781,7 @@ describe("workspace integration: linked overview and restart", () => {
       // A decision's kind is plain stored vocabulary and its state carries the
       // shared semantic badge, both read from the row's structured fields.
       assert.match(decisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"[^>]*><span class="badge badge-success" data-tone="success">Closed<\/span>/);
-      assert.match(decisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"[^>]*><span class="badge badge-info" data-tone="info">Open<\/span>/);
+      assert.match(decisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"[^>]*><span class="badge" data-tone="neutral">Open<\/span>/);
       // The closed decision is reachable and shows its closed state.
       const closedDecisionPage = await send(base, { path: `/items/${ids.items[6]}` });
       assert.equal(closedDecisionPage.status, 200);
