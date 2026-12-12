@@ -1251,7 +1251,7 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
     editLabel: "Edit project",
     sections: [detailsSection, workSection, meetingSectionContent, managementSection],
     layout: layoutContextFor(`/projects/${encodeURIComponent(projectId)}`, snapshot),
-    gridClass: " hierarchy-detail",
+    gridClass: " hierarchy-detail project-detail",
     spanLast: true,
   });
 }

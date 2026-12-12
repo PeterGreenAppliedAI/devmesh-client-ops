@@ -1241,19 +1241,17 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
           });
           assert.equal(main.get("max-width"), "none", `${name} ${theme} ${width}: main is unbounded`);
           assert.equal(main.get("min-width"), "0", `${name} ${theme} ${width}: main shrinks`);
-          // The detail grid stacks at the phone width and pairs equal tracks
-          // with the 24 px gap at the laptop width. A detail page supplies its
-          // own grid classes here, so one that lost `hierarchy-detail` fails
-          // rather than passing on a probe's assumptions; the Clients index is
-          // a list surface and carries no detail grid of its own.
+          // The Clients index is a list surface: it is measured from the list
+          // and rows it actually serves, so the probe never asserts a grid the
+          // page does not emit. The client detail keeps its own detail grid,
+          // which stacks at the phone width and pairs equal tracks with the
+          // 24 px gap at the laptop width.
           if (name === "GET /clients") {
-            // The list surface is measured from the list and rows it actually
-            // serves, so the probe never asserts a grid the page does not emit.
+            // The row is read from inside the served list, not from the first
+            // list item on the page, which is a navigation destination.
             const servedList = /<ul class="([^"]*)"[^>]*>([\s\S]*?)<\/ul>/.exec(html);
             assert.ok(servedList !== null, `${name}: the page carries its served list`);
             const list = element("ul", { classes: servedList![1].split(/\s+/), parent: shell() });
-            // The row is read from inside the served list, not from the first
-            // list item on the page, which is a navigation destination.
             const servedRow = /<li class="([^"]*)"([^>]*)>([\s\S]*?)<\/li>/.exec(servedList[2]);
             assert.ok(servedRow !== null, `${name}: the served list carries rows`);
             const row = element("li", { classes: servedRow![1].split(/\s+/), parent: list });
@@ -1262,6 +1260,27 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
             const rowAnchor = anchor(/<a\b[^>]*>/.exec(servedRow![3])?.[0] ?? "<a>", row);
             const anchorCss = effectiveCss(pages.style, rowAnchor, { width, theme });
             assert.equal(anchorCss.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: rows wrap`);
+            continue;
+          }
+          if (name !== "GET /clients/:id") {
+            // The engagement and project details are read as the records they
+            // serve: their ordered panels, their complete stored names, their
+            // scoped rows and their one labelled Edit destination. How the two
+            // details compose their panels is checked by the hierarchy suite on
+            // the pages themselves, so no grid class or track is pinned here.
+            const record = readRecord(html);
+            assert.ok(record.title().length > 0, `${name} ${theme} ${width}: the page names its record`);
+            assert.ok(record.sectionTitles().length >= 2, `${name} ${theme} ${width}: the page shows its panels`);
+            assert.equal(record.sectionTitles().at(-1), "Record management", `${name} ${theme} ${width}: management closes the page`);
+            const edit = record.edit();
+            assert.equal(
+              record.linksTo(edit.href).filter((anchor) => anchor.label === edit.label).length,
+              1,
+              `${name} ${theme} ${width}: one labelled Edit destination`,
+            );
+            for (const section of record.sections()) {
+              assert.ok(section.title.length > 0, `${name} ${theme} ${width}: every panel names itself`);
+            }
             continue;
           }
           const gridMatch = /<div class="(detail-grid[^"]*)"/.exec(html);
@@ -1294,7 +1313,8 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
       }
     }
     // The Clients index's main carries its one Add client, and the three
-    // details each carry their one Edit, whatever the width or theme.
+    // details each carry their one labelled Edit of a visible size, whatever
+    // the width or theme.
     const listMain = readMain(pages.clientsList).main;
     assert.equal(
       new Page(pages.clientsList).links(listMain).filter((anchor) => anchor.href === "/clients/new").length,
@@ -1311,6 +1331,16 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
           assert.equal(px(css.get("min-width") ?? ""), 24, `${theme} ${width}: the Edit stays a visible target`);
         }
       }
+    }
+    // The two record details name the record their one Edit belongs to and
+    // lead to that record's own edit form, read from the page's own markers.
+    for (const [html, label] of [
+      [pages.engagementDetail, "Edit engagement"],
+      [pages.projectDetail, "Edit project"],
+    ] as const) {
+      const edit = readRecord(html).edit();
+      assert.equal(edit.label, label, "the Edit names the record it edits");
+      assert.match(edit.href, /^\/[a-z]+\/[^/]+\/edit$/, "the Edit leads to the record's own edit form");
     }
   });
 });

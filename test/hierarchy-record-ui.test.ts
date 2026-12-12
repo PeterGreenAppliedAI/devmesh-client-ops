@@ -22,6 +22,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { statusBadge } from "../src/ui-values.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { ClientPage } from "./client-page.ts";
+import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 
 const roots: string[] = [];
@@ -432,24 +433,48 @@ describe("hierarchy: summaries and direct sections", () => {
         "Record management",
       ]);
 
+      // The engagement opens on its own summary, read through the record
+      // reader: one served heading, the status badge with its tone, the
+      // visible-project count and the one labelled Edit, then its panels in
+      // their documented order.
       const engagement = await send(server.origin, `/engagements/${s.e1.id}`);
-      const engagementSummary = summaryOf(mainBody(engagement.body));
-      assert.equal(unescapeHtml(/<h1>([\s\S]*?)<\/h1>/.exec(mainBody(engagement.body))![1]), s.e1.name);
-      assert.doesNotMatch(engagementSummary, /<dt>Name<\/dt>/);
-      assert.ok(engagementSummary.includes(statusBadge("active")));
-      assert.equal(anchorLabelled(engagementSummary, "Edit engagement").href, `/engagements/${s.e1.id}/edit`);
-      assert.equal(anchorsOf(engagementSummary).filter((a) => a.label === "Edit engagement").length, 1);
-      assert.match(engagementSummary, new RegExp(`${escapeHtml("1 visible project")}`));
-      assert.deepEqual(sectionHeadings(engagement.body), ["Details", "Projects", "Work", "Meetings", "Record management"]);
+      const engagementRecord = readRecord(engagement.body);
+      assert.equal(engagementRecord.title(), s.e1.name, "the one heading names the engagement");
+      assert.ok(engagementRecord.inSummary(engagementRecord.heading()), "the heading sits inside the summary");
+      assert.equal(engagementRecord.hasFact("Name"), false, "the summary repeats no Name fact");
+      const engagementStatus = engagementRecord.fact("Status");
+      assert.equal(engagementStatus.text, "Active", "the status reads as its written word");
+      assert.ok(engagementStatus.value.includes(statusBadge("active")), "the status keeps its shared badge and tone");
+      assert.equal(engagementRecord.fact("Projects").text, "1 visible project");
+      assert.deepEqual(engagementRecord.edit(), {
+        label: "Edit engagement",
+        href: `/engagements/${s.e1.id}/edit`,
+      });
+      assert.equal(
+        engagementRecord.linksTo(`/engagements/${s.e1.id}/edit`).filter((a) => a.label === "Edit engagement").length,
+        1,
+        "one labelled Edit engagement destination in main",
+      );
+      assert.deepEqual(engagementRecord.sectionTitles(), ["Details", "Projects", "Work", "Meetings", "Record management"]);
 
+      // The project page reads the same way, with its own status and Edit.
       const project = await send(server.origin, `/projects/${s.project.id}`);
-      const projectSummary = summaryOf(mainBody(project.body));
-      assert.equal(unescapeHtml(/<h1>([\s\S]*?)<\/h1>/.exec(mainBody(project.body))![1]), s.project.name);
-      assert.doesNotMatch(projectSummary, /<dt>Name<\/dt>/);
-      assert.ok(projectSummary.includes(statusBadge("planned")));
-      assert.equal(anchorLabelled(projectSummary, "Edit project").href, `/projects/${s.project.id}/edit`);
-      assert.equal(anchorsOf(projectSummary).filter((a) => a.label === "Edit project").length, 1);
-      assert.deepEqual(sectionHeadings(project.body), ["Details", "Work", "Meetings", "Record management"]);
+      const projectRecord = readRecord(project.body);
+      assert.equal(projectRecord.title(), s.project.name, "the one heading names the project");
+      assert.equal(projectRecord.hasFact("Name"), false, "the summary repeats no Name fact");
+      const projectStatus = projectRecord.fact("Status");
+      assert.equal(projectStatus.text, "Planned");
+      assert.ok(projectStatus.value.includes(statusBadge("planned")));
+      assert.deepEqual(projectRecord.edit(), {
+        label: "Edit project",
+        href: `/projects/${s.project.id}/edit`,
+      });
+      assert.equal(
+        projectRecord.linksTo(`/projects/${s.project.id}/edit`).filter((a) => a.label === "Edit project").length,
+        1,
+        "one labelled Edit project destination in main",
+      );
+      assert.deepEqual(projectRecord.sectionTitles(), ["Details", "Work", "Meetings", "Record management"]);
 
       // The engagement and project pages keep the shared record summary: it
       // immediately follows the shell heading, and the shell heading is the
@@ -619,17 +644,36 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       ]) {
         assert.equal(record.linksTo(href).length, 1, `${href} appears once`);
       }
-      // The project's task form keeps the project preselected.
+      // The project's task form keeps the project preselected, read through the
+      // form reader's own selected choice.
       const projectTaskForm = await send(server.origin, `/projects/${s.project.id}/tasks/new`);
       assert.equal(projectTaskForm.status, 200);
-      assert.match(projectTaskForm.body, new RegExp(`<option value="${s.project.id}"[^>]*selected`));
+      const chosen = readForm(projectTaskForm.body)
+        .control("projectId")
+        ?.choices.find((choice) => choice.selected);
+      assert.equal(chosen?.value, s.project.id, "the project chooser is preselected");
 
-      const projectPage = await send(server.origin, `/projects/${s.project.id}`);
-      const projectWorkSection = sectionOf(projectPage.body, "Work");
-      assert.equal(anchorLabelled(projectWorkSection, "Add task").href, `/projects/${s.project.id}/tasks/new`);
-      assert.equal(anchorLabelled(projectWorkSection, "Add work item").href, `/projects/${s.project.id}/items/new`);
-      assert.equal(anchorLabelled(sectionOf(projectPage.body, "Meetings"), "Add meeting").href, `/projects/${s.project.id}/meetings/new`);
-      assert.equal(anchorLabelled(sectionOf(projectPage.body, "Meetings"), "Import transcript").href, `/projects/${s.project.id}/transcripts/import`);
+      // The project page keeps its own scoped creation and import destinations
+      // in the panels that own them: each names this project's own scope.
+      const projectRecord = readRecord((await send(server.origin, `/projects/${s.project.id}`)).body);
+      const workActions = projectRecord.section("Work").actions;
+      assert.deepEqual(
+        workActions.filter((action) => ["Add task", "Add work item"].includes(action.label)),
+        [
+          { label: "Add task", href: `/projects/${s.project.id}/tasks/new` },
+          { label: "Add work item", href: `/projects/${s.project.id}/items/new` },
+        ],
+        "the project Work panel offers its own Add task and Add work item",
+      );
+      const meetingActions = projectRecord.section("Meetings").actions;
+      assert.deepEqual(
+        meetingActions.filter((action) => ["Add meeting", "Import transcript"].includes(action.label)),
+        [
+          { label: "Add meeting", href: `/projects/${s.project.id}/meetings/new` },
+          { label: "Import transcript", href: `/projects/${s.project.id}/transcripts/import` },
+        ],
+        "the project Meetings panel offers its own Add meeting and Import transcript",
+      );
     } finally {
       await server.close();
     }
@@ -1686,6 +1730,168 @@ describe("record reader: the client profile's five detail pages carry their own 
       // project history below it stays empty rather than borrowing it.
       const meetingsSection = engagementRecord.sectionTitles();
       assert.deepEqual(meetingsSection, ["Details", "Projects", "Work", "Meetings", "Record management"]);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("record reader: the populated engagement and project example", () => {
+  /**
+   * The issue's own example: one active engagement holding one project with a
+   * short objective, eight open project tasks, one open project work item and
+   * one dated project meeting. It runs in its own store so the shared seed's
+   * projectless work and sibling coverage stay as they are.
+   */
+  async function populated(store: Store) {
+    const client = await store.createClient({ name: "Northwind" });
+    const engagement = await store.createEngagement({
+      clientId: client.id,
+      name: "Retainer",
+      status: "active",
+    });
+    const project = await store.createProject({
+      engagementId: engagement.id,
+      name: "Prototype",
+      objectives: "Prepare launch",
+    });
+    const tasks = [];
+    for (let index = 1; index <= 8; index += 1) {
+      tasks.push(
+        await store.createTask({
+          clientId: client.id,
+          engagementId: engagement.id,
+          projectId: project.id,
+          title: `Draft ${index}`,
+          status: "open",
+        }),
+      );
+    }
+    const item = await store.createItem({
+      clientId: client.id,
+      engagementId: engagement.id,
+      projectId: project.id,
+      kind: "blocker",
+      title: "Access",
+      state: "open",
+    });
+    const meeting = await store.createMeeting({
+      clientId: client.id,
+      engagementId: engagement.id,
+      projectId: project.id,
+      title: "Kickoff",
+      date: "2026-03-01",
+    });
+    return { client, engagement, project, tasks, item, meeting };
+  }
+
+  it("reads the project group's heading, actions, rows and totals inside Work", async () => {
+    const server = await running();
+    try {
+      const s = await populated(server.store);
+      assert.equal(s.engagement.id, "engagement-1", "the first engagement is engagement-1");
+      assert.equal(s.project.id, "project-1", "the first project is project-1");
+      const page = await send(server.origin, `/engagements/${s.engagement.id}`);
+      assert.equal(page.status, 200);
+      const record = readRecord(page.body);
+      const work = record.section("Work");
+      // The engagement keeps its own primary and secondary Add actions in the
+      // Work header, and the project keeps its own three beside its heading.
+      assert.deepEqual(record.headerActions(work.element), [
+        { label: "Add task", href: `/engagements/${s.engagement.id}/tasks/new` },
+        { label: "Add work item", href: `/engagements/${s.engagement.id}/items/new` },
+      ]);
+      const group = record.projectGroup(work.element, s.project.id);
+      assert.ok(group.text.startsWith("Project Prototype"), "the group heading names the project");
+      assert.deepEqual(record.groupHeaderActions(group.element), [
+        { label: "Open project", href: `/projects/${s.project.id}` },
+        { label: "Add task", href: `/projects/${s.project.id}/tasks/new` },
+        { label: "Add work item", href: `/projects/${s.project.id}/items/new` },
+      ]);
+      // The project's work rows in stored order: the eight Draft tasks and the
+      // one open work item, each with its own detail and Edit destination.
+      const rows = record.rowTuples(group.element);
+      assert.deepEqual(
+        rows.map((row) => row[0]),
+        ["Draft 1", "Draft 2", "Draft 3", "Draft 4", "Draft 5", "Draft 6", "Draft 7", "Draft 8", "Access"],
+        "the group shows its tasks then its work item",
+      );
+      assert.deepEqual(
+        rows.map((row) => [row[1], row[2]]),
+        [
+          ...s.tasks.map((task) => [`/tasks/${task.id}`, `/tasks/${task.id}/edit`] as const),
+          [`/items/${s.item.id}`, `/items/${s.item.id}/edit`] as const,
+        ],
+        "each row leads to its own record and its own Edit form",
+      );
+      // The Project totals are the project's own: eight open tasks, nothing in
+      // the other statuses, and its one open work item.
+      const tally = record.tally(group.element);
+      assert.deepEqual(
+        tally.pairs.map((pair) => [pair.count, pair.label]),
+        [[8, "Open"], [0, "In progress"], [0, "Waiting"], [0, "Done"]],
+        "the project totals count only this project's work",
+      );
+      assert.equal(tally.openItems, "1 open work item");
+      // Its histories lead and its totals follow, as before.
+      assert.deepEqual(
+        record.parts(group.element).filter((part) => part.kind === "group").map((part) => part.title),
+        ["Tasks", "Work items", "Project totals"],
+      );
+      assert.deepEqual(record.sectionTitles(), [
+        "Details",
+        "Projects",
+        "Work",
+        "Meetings",
+        "Record management",
+      ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads the project detail's objective, own work and one Kickoff in each Meetings history", async () => {
+    const server = await running();
+    try {
+      const s = await populated(server.store);
+      const projectPage = await send(server.origin, `/projects/${s.project.id}`);
+      assert.equal(projectPage.status, 200);
+      const projectRecord = readRecord(projectPage.body);
+      assert.equal(projectRecord.title(), "Prototype");
+      const details = projectRecord.section("Details");
+      assert.match(details.text, /Prepare launch/, "Details states the stored objective");
+      assert.match(details.text, /8 open tasks/, "Details counts the project's open tasks");
+      assert.match(details.text, /1 open work item/, "Details counts the project's open work item");
+      // Details then Work then Meetings then Record management, unchanged.
+      assert.deepEqual(projectRecord.sectionTitles(), [
+        "Details",
+        "Work",
+        "Meetings",
+        "Record management",
+      ]);
+      // The project's Work holds its own eight tasks and its work item.
+      const work = projectRecord.section("Work");
+      assert.deepEqual(
+        projectRecord.rowTuples(work.element).map((row) => row[0]),
+        ["Draft 1", "Draft 2", "Draft 3", "Draft 4", "Draft 5", "Draft 6", "Draft 7", "Draft 8", "Access"],
+      );
+      // Kickoff appears once in the project's Meetings and once in the
+      // engagement's inclusive Meetings, each with its date, detail and Edit.
+      const expectedRow = [
+        "Kickoff",
+        `/meetings/${s.meeting.id}`,
+        `/meetings/${s.meeting.id}/edit`,
+      ];
+      const projectMeetings = projectRecord.section("Meetings");
+      assert.deepEqual(projectRecord.rowTuples(projectMeetings.element), [expectedRow]);
+      assert.equal(projectMeetings.rows[0].datetime, "2026-03-01");
+      const engagementRecord = readRecord(
+        (await send(server.origin, `/engagements/${s.engagement.id}`)).body,
+      );
+      const engagementMeetings = engagementRecord.section("Meetings");
+      assert.deepEqual(engagementRecord.rowTuples(engagementMeetings.element), [expectedRow]);
+      assert.equal(engagementMeetings.rows[0].datetime, "2026-03-01");
+      assert.ok(!engagementRecord.section("Work").text.includes("Kickoff"));
     } finally {
       await server.close();
     }
