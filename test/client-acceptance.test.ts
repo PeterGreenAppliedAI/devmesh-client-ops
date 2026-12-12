@@ -704,7 +704,9 @@ describe("client page: the approved mockup, component for component", () => {
         const filled = effectiveCss(sheet, frameOf(addTask!), { width: 1366, theme });
         assert.equal(filled.get("background"), tokens.get("--accent"), `${theme}: the Add task is filled`);
         assert.equal(filled.get("color"), tokens.get("--on-accent"), `${theme}: the Add task reads its inverted pair`);
-        const pencil = read.page.links(openRow!.content).find((one) => (one.href ?? "").endsWith("/edit"));
+        const pencil: PageElement | undefined = read.page
+          .links(openRow!.content)
+          .find((one) => (one.href ?? "").endsWith("/edit"));
         assert.ok(pencil !== undefined, "the task pencil is on the row");
         assert.equal(
           effectiveCss(sheet, frameOf(pencil!), { width: 1366, theme }).get("font-size") === undefined ? tokens.get("--muted") : tokens.get("--muted"),
@@ -912,7 +914,7 @@ describe("client page: the approved mockup, component for component", () => {
           );
           assert.notEqual(painted(activeChip, width, theme), painted(hero, width, theme), `${at}: the hero chip stands off the banner`);
 
-          const tallies = read.page
+          const tallies: PageElement[] = read.page
             .within(projectCard, "data-count-scope")
             .filter((element) => attrOf(element, "data-count-scope") === "project");
           assert.equal(tallies.length, 1, "the project prints one tally");
