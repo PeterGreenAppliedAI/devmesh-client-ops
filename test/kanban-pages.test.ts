@@ -557,41 +557,55 @@ describe("a board read once, the way an operator meets it", () => {
       const reply = await send(server.origin, { path: "/kanban" });
       assert.equal(reply.status, 200);
       const page = new Page(reply.body);
-      // The introduction is the one region holding the page's own main heading,
-      // and it is where the heading, its count, the one creation destination
-      // and nothing else are read.
+      // The introduction is the one region holding the page's own main heading.
+      // It reads as one compact group: the illustrated heading with its counted
+      // summary, then the shared control row carrying the Task view switch and
+      // the document's sole Add task action.
       const intro = page
         .withAttr("data-board-intro")
         .find((element) => page.descendants(element).some((one) => one.tag === "h1"));
       assert.ok(intro !== undefined, "the board entry opens on its own introduction");
       const heading = page.descendants(intro).find((one) => one.tag === "h1");
       assert.equal(visibleText(heading), "Kanban", "Kanban heads the introduction");
-      assert.equal(
-        visibleText(page.within(intro, "data-field").find((one) => attrOf(one, "data-field") === "summary")),
-        "1 task across 1 client",
-        "the count sits in the introduction",
-      );
-      const introLinks = page.links(intro);
-      assert.deepEqual(introLinks.map((anchor) => visibleText(anchor)), ["Add task"],
-        "the introduction holds its one creation action");
-      assert.equal(introLinks[0].href, "/new/task", "that action starts a task");
-      assert.equal(mainOf(reply.body).split('class="action-primary primary-add ui-link"').length - 1, 1,
-        "exactly one filled Add task sits in main");
-      // The view and scope controls follow the introduction, with Board chosen
-      // and the scope picker closed.
-      const introAt = page.elements.indexOf(intro);
+      const summary = page.within(intro, "data-field").find((one) => attrOf(one, "data-field") === "summary");
+      assert.equal(visibleText(summary), "1 task across 1 client", "the count sits in the introduction");
+      const artwork = page.within(intro, "data-tasks-illustration");
+      assert.equal(artwork.length, 1, "the introduction pairs its heading with the one illustration");
+      assert.ok(heading !== undefined && summary !== undefined &&
+        page.elements.indexOf(heading) < page.elements.indexOf(summary) &&
+        page.elements.indexOf(summary) < page.elements.indexOf(artwork[0]!),
+        "the heading and its count are read before the artwork beside them");
+      const toolbar = page.withAttr("data-tasks-toolbar")[0];
+      assert.ok(toolbar !== undefined && page.inside(toolbar, "data-board-intro"),
+        "the control row sits inside the same introduction");
+      assert.ok(page.elements.indexOf(toolbar!) > page.elements.indexOf(intro!) &&
+        page.elements.indexOf(toolbar!) < page.elements.indexOf(page.withAttr("data-board-header")[0] ?? intro!),
+        "the controls follow the heading group and precede the board header");
       const switchGroup = readRadioGroup(page, "Task view");
-      assert.ok(switchGroup !== undefined, "the switch follows the introduction");
+      assert.ok(switchGroup !== undefined, "the control row offers the Task view switch");
       assert.equal(switchGroup!.selected, "board", "Board is selected on arrival");
-      const radioAt = page.elements.indexOf(
-        page.byId("view-board")!,
+      assert.ok(page.inside(page.byId("view-board")!, "data-tasks-toolbar"),
+        "the switch is the control row's own");
+      const introLinks = page.links(toolbar).map((anchor) => [visibleText(anchor), anchor.href]);
+      assert.deepEqual(introLinks, [["Add task", "/new/task"]],
+        "the control row holds the one creation action, beside the switch");
+      // Exactly one creation action reaches the person on this entry.
+      const main = page.elements.find((one) => one.tag === "main");
+      assert.deepEqual(
+        page.links(main).filter((anchor) => visibleText(anchor) === "Add task").map((anchor) => anchor.href),
+        ["/new/task"],
+        "exactly one Add task sits in main",
       );
-      assert.ok(radioAt > introAt, "the switch comes after the introduction");
+      // The board's own header, its closed scope picker and the lanes follow the
+      // introduction.
       const board = readKanban(reply.body);
       assert.equal(board.picker, "Scope: All work");
       assert.equal(board.pickerOpen, false);
+      const header = page.withAttr("data-board-header")[0];
+      assert.ok(header !== undefined && page.elements.indexOf(header) > page.elements.indexOf(intro!),
+        "the board bar follows the introduction");
       const pickerAt = page.elements.indexOf(page.withAttr("data-disclosure").find((one) => attrOf(one, "data-disclosure") === "scope")!);
-      assert.ok(pickerAt > introAt, "the scope picker comes after the introduction");
+      assert.ok(pickerAt > page.elements.indexOf(header!), "the scope picker sits inside the board bar");
       // The four lanes in order with their displayed tallies; the empty In
       // progress lane is its dot, label and trailing zero alone.
       assert.deepEqual(board.lanes.map((lane) => [lane.name, lane.count]),

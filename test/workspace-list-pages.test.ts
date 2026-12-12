@@ -543,22 +543,35 @@ describe("workspace lists: the acceptance read", () => {
       assert.deepEqual(collection.add, { label: "Add task", href: "/new/task" });
       // The page pairs its one heading with that filled Add action above the
       // table, and the rows sit in the one named, keyboard-focusable region.
-      const main = mainOf(reply.body);
+      const page = new Page(reply.body);
+      const main = page.elements.find((one) => one.tag === "main")!;
       assert.deepEqual(headingsOf(reply.body), ["Tasks"], "one page heading");
-      // The heading, its counted summary and the one Add task action are above
-      // the table, and the same action is the toolbar's own; the table comes
-      // after them in the document.
-      const tableAt = main.indexOf('data-panel="task-list"');
-      const headingAt = main.indexOf("<h1>Tasks</h1>");
-      const addAt = main.indexOf('<a href="/new/task"');
-      assert.ok(headingAt >= 0 && addAt >= 0 && headingAt < addAt && addAt < tableAt,
-        "the heading and its Add action both open the collection above the table");
-      assert.match(main, /<a href="\/new\/task" class="action-primary primary-add ui-link"/);
-      assert.equal(main.match(/role="region"/g)?.length, 1, "one named region");
-      assert.match(main, /<div[^>]*class="table-scroll"[^>]*role="region"[^>]*aria-label="Tasks"[^>]*tabindex="0"/,
-        "the region is named and keyboard-focusable");
-      assert.ok(collection.scope !== undefined && collection.scope.outer.includes("table-scroll"),
-        "the collection's own scope is that region");
+      // The heading group, its counted summary and the shared control row with
+      // the one Add task are all above the table, in that order.
+      const intro = page.withAttr("data-tasks-hero")[0];
+      const heading = page.descendants(intro).find((one) => one.tag === "h1");
+      const summary = page.within(intro, "data-field").find((one) => attrOf(one, "data-field") === "summary");
+      const toolbar = page.withAttr("data-tasks-toolbar")[0];
+      const add = page.links(toolbar).find((anchor) => visibleText(anchor) === "Add task");
+      assert.ok(intro !== undefined && heading !== undefined && summary !== undefined,
+        "the illustrated heading group opens the collection");
+      assert.equal(visibleText(heading), "Tasks");
+      assert.equal(visibleText(summary), "2 tasks across 2 clients");
+      assert.equal(page.within(intro, "data-tasks-illustration").length, 1, "the heading group keeps its artwork");
+      assert.ok(add !== undefined && add.href === "/new/task", "the control row offers Add task");
+      const tableAt = page.elements.indexOf(page.having("data-panel", "task-list")[0]);
+      assert.ok(page.elements.indexOf(heading!) < page.elements.indexOf(summary!) &&
+        page.elements.indexOf(summary!) < page.elements.indexOf(toolbar!) &&
+        page.elements.indexOf(toolbar!) < tableAt,
+        "the heading, its count, the controls and then the table come in that order");
+      // The rows' region is named, keyboard-focusable and is the collection's scope.
+      const region = page.within(main, "role").find((one) => attrOf(one, "role") === "region");
+      assert.ok(region !== undefined, "one named region holds the table");
+      assert.equal(attrOf(region, "aria-label"), "Tasks", "the region is named Tasks");
+      assert.equal(attrOf(region, "tabindex"), "0", "the region is reachable by keyboard");
+      assert.equal(page.within(main, "role").filter((one) => attrOf(one, "role") === "region").length, 1,
+        "one named region in main");
+      assert.deepEqual(collection.scope?.outer, region!.outer, "the collection's own scope is that region");
       assert.equal(collection.table !== undefined, true, "the collection keeps one semantic table");
     } finally {
       await app.close();
@@ -1460,20 +1473,39 @@ describe("workspace lists: the composed Tasks document", () => {
         const entry = choice === "list" ? "Tasks" : "Kanban";
         assert.deepEqual(headingsOf(reply.body), [entry], `${path} has the one ${entry} heading`);
         const page = new Page(reply.body);
+        // Both entries open on the same illustrated heading: the one heading and
+        // its counted summary on the left, one decorative artwork beside them.
         const intro = page.withAttr("data-tasks-intro")[0] ?? page.withAttr("data-tasks-hero")[0];
         assert.ok(intro !== undefined, `${path} opens on its own introduction`);
+        assert.equal(visibleText(page.descendants(intro).find((one) => one.tag === "h1")), entry,
+          `${path} heads its introduction with ${entry}`);
         const summary = page.within(intro, "data-field").find((one) => attrOf(one, "data-field") === "summary");
         assert.equal(visibleText(summary), "1 task across 1 client", `${path} counts one task across one client`);
-        const introLinks = page.links(intro).map((anchor) => [visibleText(anchor), anchor.href]);
-        if (choice === "list") {
-          assert.deepEqual(introLinks, [], `${path} keeps its Add task beside the switch, out of the illustration`);
-          assert.ok(page.descendants(intro).some((one) => attrOf(one, "class").includes("view-art")),
-            `${path} carries the paired illustration`);
+        const artwork = page.within(intro, "data-tasks-illustration");
+        assert.equal(artwork.length, 1, `${path} pairs the heading with the one illustration`);
+        assert.ok(page.elements.indexOf(summary!) < page.elements.indexOf(artwork[0]!),
+          `${path} reads heading and count before the artwork beside them`);
+        // The switch and the document's one Add task share one control row. The
+        // List entry draws that row under its heading; the Board entry keeps it
+        // inside the same introduction as the heading.
+        const toolbar = page.withAttr("data-tasks-toolbar")[0];
+        assert.ok(toolbar !== undefined, `${path} draws the shared control row`);
+        assert.deepEqual(page.links(toolbar).map((anchor) => [visibleText(anchor), anchor.href]),
+          [["Add task", "/new/task"]], `${path} puts its sole creation action in the control row`);
+        const introAt = page.elements.indexOf(intro);
+        const toolbarAt = page.elements.indexOf(toolbar!);
+        assert.ok(toolbarAt > introAt, `${path} follows the heading group with the controls`);
+        const region = page.withAttr("data-tasks-panels")[0];
+        assert.ok(region !== undefined && toolbarAt < page.elements.indexOf(region),
+          `${path} draws the controls above its two panels`);
+        if (choice === "board") {
+          assert.ok(page.inside(toolbar!, "data-tasks-intro"),
+            `${path} keeps the controls inside its own introduction`);
+          assert.deepEqual(page.links(intro).map((anchor) => anchor.href), ["/new/task"],
+            `${path} offers the one creation destination inside the introduction`);
         } else {
-          assert.deepEqual(introLinks, [["Add task", "/new/task"]],
-            `${path} offers its one creation action inside the introduction`);
-          assert.ok(!page.descendants(intro).some((one) => attrOf(one, "class").includes("view-art")),
-            `${path} opens without the List illustration`);
+          assert.deepEqual(page.links(intro).map((anchor) => anchor.href), [],
+            `${path} keeps Add task beside the switch, out of the heading group`);
         }
         const group = readRadioGroup(page, "Task view");
         assert.ok(group !== undefined, `${path} offers the named Task view switch`);
@@ -1542,11 +1574,13 @@ describe("workspace lists: the composed Tasks document", () => {
         // One heading, one summary, one switch: the same document at both URLs,
         // differing only in the checked choice and in which entry the creation
         // action sits in.
-        const main = mainOf(reply.body);
-        assert.equal(main.match(/<h1>/g)?.length, 1, `${path} has one page heading`);
-        assert.equal(main.match(/class="action-primary primary-add ui-link"/g)?.length, 1,
-          `${path} has one Add task action`);
+        const main = page.elements.find((one) => one.tag === "main");
+        assert.equal(page.descendants(main).filter((one) => one.tag === "h1").length, 1,
+          `${path} has one page heading`);
+        assert.deepEqual(page.links(main).filter((anchor) => visibleText(anchor) === "Add task")
+          .map((anchor) => anchor.href), ["/new/task"], `${path} offers exactly one Add task`);
         assert.equal(board.addTask, "/new/task", `${path} keeps one Add task`);
+        assert.equal(board.addTaskLabel, "Add task");
         assert.equal(board.addTaskInIntroduction, choice === "board",
           `${path} places Add task in the ${choice === "board" ? "introduction" : "toolbar"}`);
       }
@@ -1569,9 +1603,17 @@ describe("workspace lists: the composed Tasks document", () => {
         const board = readKanban(reply.body);
         assert.deepEqual(board.lanes.map((lane) => lane.count), [0, 0, 0, 0],
           `${path} still counts four empty lanes`);
-        assert.match(mainOf(reply.body), /<p class="[^"]*" data-field="summary">0 tasks across 0 clients<\/p>/,
-          `${path} counts nothing across no client`);
-        assert.match(mainOf(reply.body), /<a href="\/new\/task"/, `${path} still offers Add task`);
+        // The illustrated heading, its counted summary and the shared control row
+        // stay in the document with nothing to show.
+        const intro = page.withAttr("data-tasks-intro")[0] ?? page.withAttr("data-tasks-hero")[0];
+        assert.ok(intro !== undefined, `${path} keeps its heading group`);
+        assert.equal(visibleText(page.within(intro, "data-field").find((one) => attrOf(one, "data-field") === "summary")),
+          "0 tasks across 0 clients", `${path} counts nothing across no client`);
+        assert.equal(page.within(intro, "data-tasks-illustration").length, 1, `${path} keeps its artwork`);
+        const toolbar = page.withAttr("data-tasks-toolbar")[0];
+        assert.ok(toolbar !== undefined, `${path} keeps its control row`);
+        assert.deepEqual(page.links(toolbar).map((anchor) => anchor.href), ["/new/task"],
+          `${path} still offers its one Add task in the control row`);
       }
     } finally {
       await app.close();

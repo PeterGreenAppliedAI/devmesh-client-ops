@@ -737,13 +737,36 @@ describe("kanban: every column of an active board offers the scope's Add task", 
         const board = await get(server.origin, path);
         assert.equal(board.status, 200, path);
         // One scope-wide Add task sits in the board's introduction, ahead of the
-        // board bar and its lanes; no lane carries a creation control of its own.
-        const intro = introOfBoard(board.body);
-        const introActions = addActionsOf(intro).filter((anchor) => anchor.label === "Add task");
-        assert.equal(introActions.length, 1, `${path} offers one Add task in its introduction`);
-        assert.equal(introActions[0].href, href, `Add task targets ${href}`);
-        assert.equal(mainOf(board.body).split('class="action-primary primary-add ui-link"').length - 1, 1,
-          `${path} offers its one filled Add task in main`);
+        // board bar and its lanes. On the composed workspace board the
+        // introduction also carries the shared control row, so the workspace
+        // action belongs to that row beside the Task view switch; a scoped board
+        // keeps its own introduction action. Either way main holds exactly one.
+        const page = new Page(board.body);
+        const intro = page
+          .withAttr("data-board-intro")
+          .find((element) => page.descendants(element).some((one) => one.tag === "h1")) ??
+          page.withAttr("data-board-intro")[0];
+        assert.ok(intro !== undefined, `${path} opens on its introduction`);
+        const introActions = page
+          .links(intro)
+          .filter((anchor) => visibleText(anchor) === "Add task")
+          .map((anchor) => anchor.href);
+        assert.deepEqual(introActions, [href], `${path} offers one Add task in its introduction, targeting ${href}`);
+        const toolbar = page.withAttr("data-tasks-toolbar")[0];
+        if (toolbar !== undefined) {
+          assert.ok(page.inside(toolbar, "data-board-intro"),
+            `${path} keeps the control row inside the introduction`);
+          assert.deepEqual(page.links(toolbar).map((anchor) => anchor.href), [href],
+            `${path} puts the workspace action in the row with the switch`);
+          assert.ok(page.inside(page.byId("view-board")!, "data-tasks-toolbar"),
+            `${path} keeps the Task view switch in that row`);
+        }
+        const main = page.elements.find((one) => one.tag === "main");
+        assert.deepEqual(
+          page.links(main).filter((anchor) => visibleText(anchor) === "Add task").map((anchor) => anchor.href),
+          [href],
+          `${path} offers its one Add task in main`,
+        );
         const read = readKanban(board.body);
         assert.deepEqual(read.lanes.map((lane) => [lane.name, lane.count]),
           [["Open", read.lanes[0].count], ["In progress", read.lanes[1].count],
