@@ -31,6 +31,7 @@ import {
 } from "../src/store.ts";
 import { homeGroup } from "./home-groups.ts";
 import { readArchived } from "./collection-page.ts";
+import { readRecord } from "./record-page.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1335,7 +1336,14 @@ describe("overviews and rollups agree with the lists", () => {
       assert.ok(!page.body.includes(`href="/tasks/${s.task.id}"`), "inherited task hidden from engagement work");
       assert.ok(!page.body.includes(`href="/items/${s.item.id}"`), "inherited item hidden");
       assert.ok(!page.body.includes(`href="/meetings/${s.meeting.id}"`), "inherited meeting hidden");
-      assert.match(page.body, /<li>0 open tasks<\/li>/);
+      // The engagement shows no project group at all, and its own Work tally
+      // counts nothing, since every project and task is hidden with it.
+      const record = readRecord(page.body);
+      const work = record.section("Work");
+      assert.deepEqual(record.projectGroups(work.element), [], "the archived project draws no group");
+      const tally = record.tally(work.element);
+      assert.equal(tally.pairs[0].count, 0, "the engagement's own Open count is zero");
+      assert.equal(tally.pairs[0].label, "Open");
       assert.equal(flagOf(server.store, "tasks", s.task.id), undefined, "no cascade to the task");
     } finally {
       await server.close();

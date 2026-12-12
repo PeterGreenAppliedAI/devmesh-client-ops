@@ -211,6 +211,14 @@ export interface PageSection {
   readonly title: string;
   readonly body: string;
   /**
+   * The card's trailing action group, placed beside the escaped heading in the
+   * card head. It carries trusted renderer output only — an anchor built by a
+   * link helper, or a group of them — never stored text, so the caller escapes
+   * every word it puts here. A section without one keeps the empty action slot,
+   * so a caller that only needs a heading and a body is unchanged.
+   */
+  readonly action?: string;
+  /**
    * The card icon the section is drawn with, when its page composes
    * icon-headed cards. A section without one keeps the plain heading rule, so
    * a caller that only needs a heading and a body is unchanged.
@@ -238,7 +246,7 @@ export function cardPanel(
     options.className === undefined || options.className === ""
       ? "section panel"
       : `section panel ${options.className}`;
-  return `<section${marker} class="${className}"><div class="panelhead"><span class="head-icon">${icon(
+  return `<section${marker} class="${className}"><div class="panelhead" data-panel-head><span class="head-icon">${icon(
     card.icon,
   )}</span><h2>${escapeHtml(card.title)}</h2>${card.action}</div>${card.body}</section>`;
 }
@@ -481,7 +489,7 @@ export function recordPage(options: RecordPageOptions): Page {
       {
         title: section.title,
         icon: section.icon ?? options.icon ?? "tasks",
-        action: "",
+        action: section.action ?? "",
         body: section.body,
       },
       {
