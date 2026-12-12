@@ -224,6 +224,14 @@ export const TASK_STYLE = [
   ".tasks-table th a{display:inline-flex;align-items:center;gap:var(--space-1);text-decoration:none;color:var(--muted)}",
   ".tasks-table th .sort-indicator{width:var(--space-3);height:var(--space-3)}",
   ".tasks-table td{padding:var(--space-4) var(--space-3)}",
+  // The task title is the row's primary record: theme ink whether visited or
+  // not and a heavier weight, the same at desktop and phone widths, so it
+  // stands out from the row's other values. The ordinary anchor still supplies
+  // the underline on hover and the focus ring. The client beside it is the
+  // secondary reference: quieter ink, and the ordinary anchor's own resting
+  // underline and keyboard focus outline.
+  ".tasks-table .cell-title a:link,.tasks-table .cell-title a:visited{color:var(--text);font-weight:650}",
+  ".tasks-table .cell-client a:link,.tasks-table .cell-client a:visited{color:var(--muted)}",
   ".tasks-table td:first-child,.tasks-table th:first-child{padding-left:var(--space-4)}",
   ".task-glyph{display:inline-flex;align-items:center;justify-content:center;color:var(--info-text);background:var(--info-bg);border-radius:var(--radius-control);width:var(--space-6);height:var(--space-6);vertical-align:middle;margin-right:var(--space-2)}",
   ".task-glyph .ico{width:17px;height:17px}",

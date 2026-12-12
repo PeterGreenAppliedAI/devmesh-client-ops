@@ -726,6 +726,15 @@ describe("board pages over HTTP", () => {
       assert.equal(openCard.title, "Open <task>");
       assert.equal(openCard.client, "Acme <client>", "the closed face names the client");
       assert.equal(openCard.href, `/tasks/${open.id}`);
+      // The face carries two separately readable links: the task's own title and
+      // the client's name beside it, each reaching its record.
+      assert.equal(openCard.clientHref, `/clients/${h.client.id}`, "the face's client name links its client record");
+      assert.deepEqual(openCard.faceHrefs, [`/tasks/${open.id}`, `/clients/${h.client.id}`],
+        "the closed face holds the task title and the client name, each its own link");
+      for (const href of openCard.faceHrefs) {
+        const followed = await send(server.origin, { path: href });
+        assert.equal(followed.status, 200, `the face link ${href} opens its record`);
+      }
       assert.equal(openCard.priority, "High");
       assert.equal(openCard.owner, "Ada");
       assert.equal(openCard.date, "Tue 30 Jun 2026 Overdue");

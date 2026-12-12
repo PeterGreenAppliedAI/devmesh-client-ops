@@ -741,6 +741,12 @@ describe("kanban cards: the same task facts in compact column rows", () => {
         // its attention badge. Status is the lane heading, never repeated.
         assert.equal(card.title, "Review <A>");
         assert.equal(card.href, `/tasks/${seeded.reviewId}`);
+        // The face's title and the client name beside it are each their own
+        // link, on the closed card the reader meets first.
+        assert.equal(card.client, "Northwind & Sons", `${path} names the client on the closed face`);
+        assert.equal(card.clientHref, `/clients/${seeded.clientId}`, `${path} links that name to the client record`);
+        assert.deepEqual(card.faceHrefs, [`/tasks/${seeded.reviewId}`, `/clients/${seeded.clientId}`],
+          `${path} keeps both face links separate`);
         assert.equal(card.priority, "High");
         assert.equal(card.owner, "on_hold & Co");
         assert.equal(card.date, "Tue 29 Feb 2028 Overdue");

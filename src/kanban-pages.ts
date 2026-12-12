@@ -39,6 +39,7 @@ import { isEffectivelyArchived } from "./archive.ts";
 import {
   escapeHtml,
   fieldErrorsFor,
+  link,
   primaryAddLink,
   uiLink,
   FormError,
@@ -319,6 +320,14 @@ function card(
     client === undefined
       ? "<em>(missing client)</em>"
       : uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name);
+  // The client's destination, built once from the same stored record, so the
+  // closed face's secondary reference and the ancestry link inside the options
+  // disclosure always point at the same page. The face renders it as an
+  // ordinary underlined prose link; the disclosure keeps the structural one.
+  const clientFaceLink =
+    client === undefined
+      ? "<em>(missing client)</em>"
+      : link(`/clients/${encodeURIComponent(client.id)}`, client.name);
   const engagementLink =
     engagement === undefined
       ? "<em>(missing engagement)</em>"
@@ -338,7 +347,7 @@ function card(
   const urgent = task.priority === "high";
   const priority = `<span class="priority${urgent ? " high" : " low"}" data-field="priority">${icon(urgent ? "high" : "low")}<span>${escapeHtml(enumLabel(task.priority))}</span></span>`;
   const dot = client === undefined ? "" : `<i class="client-dot ${escapeHtml(clientTone)}" aria-hidden="true"></i>`;
-  const clientFace = `<p class="card-client" data-field="client">${dot}${clientLink}</p>`;
+  const clientFace = `<p class="card-client" data-field="client">${dot}${clientFaceLink}</p>`;
   // The face is its own element so a reader never has to infer where it ends
   // from the position of the disclosure that follows it: the markup names both
   // regions, and every board that renders a card renders them here. The closed
@@ -694,7 +703,7 @@ export const BOARD_STYLE = [
   // or not; its hover and focus underlines stay the shared link affordances.
   ".board-card .card-title a:link,.board-card .card-title a:visited{color:var(--text)}",
   ".board-card .card-client{display:flex;align-items:center;gap:var(--space-2);font-size:var(--size-xs);color:var(--muted);margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
-  ".board-card .card-client a{color:var(--muted);text-decoration:none;overflow-wrap:anywhere}",
+  ".board-card .card-client a{color:var(--muted);overflow-wrap:anywhere}",
   ".client-dot{width:8px;height:8px;border-radius:var(--radius-pill);display:inline-block;flex:0 0 auto}",
   ".client-dot.dot-info{background:var(--info-line)}",
   ".client-dot.dot-success{background:var(--success-line)}",

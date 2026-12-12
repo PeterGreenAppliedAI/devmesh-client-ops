@@ -1488,10 +1488,57 @@ describe("workspace lists: the composed Tasks document", () => {
           `${path} associates each choice with its own panel`);
         const list = readCollection(reply.body, "tasks");
         assert.deepEqual(list.ids, [task.id], `${path} draws the task in the list panel`);
+        // D1 and D2: the row's two links are read independently, each in its own
+        // field, and both open the record they name. The title is the primary
+        // record; the client is the separate, secondary reference beside it.
+        const listRow = list.row(task.id)!;
+        assert.equal(listRow.id, task.id, `${path} identifies the row by its stored id`);
+        assert.deepEqual(listRow.field("Title")!.links, [
+          { label: "Draft the quarterly plan", href: `/tasks/${task.id}` },
+        ], `${path} links the task title to its own record`);
+        assert.deepEqual(listRow.field("Client")!.links, [
+          { label: "Northwind Advisory", href: `/clients/${a.clientId}` },
+        ], `${path} links the client name separately to the client record`);
+        for (const [label, href] of [
+          [listRow.field("Title")!.links[0], `/tasks/${task.id}`],
+          [listRow.field("Client")!.links[0], `/clients/${a.clientId}`],
+        ] as const) {
+          const followed = await send(app.origin, { path: label.href });
+          assert.equal(followed.status, 200, `${path}: ${label.label} opens ${href}`);
+        }
+        // Add task stays its own action, distinct from both row links.
+        assert.equal(list.add?.href, "/new/task", `${path} keeps Add task as the collection action`);
         const board = readKanban(reply.body);
         assert.deepEqual(board.lanes.map((lane) => lane.count), [1, 0, 0, 0],
           `${path} draws the same task in the board panel`);
         assert.equal(board.picker, "Scope: All work", `${path} keeps the closed scope picker`);
+        // D2: on the closed card face the title is the readable record and the
+        // client name is its own link, both reaching their records.
+        const openLane = board.lanes.find((lane) => lane.kind === "open")!;
+        assert.deepEqual(openLane.cards.map((one) => one.id), [task.id],
+          `${path} places the task in the Open lane`);
+        const card = openLane.cards[0];
+        assert.equal(card.title, "Draft the quarterly plan", `${path} shows the task title on the face`);
+        assert.equal(card.href, `/tasks/${task.id}`, `${path} links the face title to the task`);
+        assert.equal(card.client, "Northwind Advisory", `${path} shows the client name on the face`);
+        assert.equal(card.clientHref, `/clients/${a.clientId}`, `${path} links the face client to the client record`);
+        assert.deepEqual(card.faceHrefs, [`/tasks/${task.id}`, `/clients/${a.clientId}`],
+          `${path} puts exactly the title and the client on the closed face`);
+        for (const [href, name] of [
+          [card.href, "the card title"],
+          [card.clientHref, "the card's client name"],
+        ] as const) {
+          const followed = await send(app.origin, { path: href });
+          assert.equal(followed.status, 200, `${path}: ${name} opens ${href}`);
+        }
+        assert.deepEqual([...card.facts.keys()], ["client", "engagement", "project", "owner", "due-date"],
+          `${path} discloses its five ancestry facts on the same card`);
+        assert.equal(card.factLinks.get("client"), `/clients/${a.clientId}`,
+          `${path} points the disclosed client fact at the same record`);
+        assert.equal(card.options?.name, "Task options for Draft the quarterly plan",
+          `${path} names the options disclosure for the task`);
+        assert.equal(card.move?.action, `/tasks/${task.id}/move`, `${path} keeps the card's own move form`);
+        assert.equal(card.move?.submit, "Move", `${path} keeps the Move control`);
         // One heading, one summary, one switch: the same document at both URLs,
         // differing only in the checked choice and in which entry the creation
         // action sits in.
