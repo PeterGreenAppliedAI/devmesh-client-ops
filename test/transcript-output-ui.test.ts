@@ -254,6 +254,47 @@ describe("transcript output: readable meeting metadata", () => {
     }
   });
 
+  it("shows a repeat's Notes conflict with its own line breaks and repeated spaces", async () => {
+    const { base, app } = await running();
+    try {
+      const clientId = await createChild(base, "/clients/new", CLIENT_VALUES);
+      const engagementId = await createChild(base, `/clients/${clientId}/engagements/new`, {
+        name: "Alpha",
+        objectives: "Test",
+        status: "active",
+      });
+      const engagementImport = `/engagements/${engagementId}/transcripts/import`;
+      // Two notes that differ only in where one line break and one double
+      // space fall; collapsing whitespace would make them the same sentence.
+      const firstNotes = "Call  Ada\nSend email";
+      const repeatNotes = "Call\nAda  Send email";
+      await importThrough(base, engagementImport, {
+        title: "Review",
+        date: "2026-12-08",
+        notes: firstNotes,
+        projectId: "",
+        paste: "Agenda",
+        file: { filename: "", body: "" },
+      });
+      const repeat = await importThrough(base, engagementImport, {
+        title: "Review",
+        date: "2026-12-08",
+        notes: repeatNotes,
+        projectId: "",
+        paste: "Agenda",
+        file: { filename: "", body: "" },
+      });
+      const entries = readTranscript(repeat).conflicts().map((entry) => ({
+        field: entry.field,
+        submitted: entry.submitted,
+        kept: entry.kept,
+      }));
+      assert.deepEqual(entries, [{ field: "Notes", submitted: repeatNotes, kept: firstNotes }]);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("links both sides of a project conflict by name and marks an empty side", async () => {
     const { base, app } = await running();
     try {
