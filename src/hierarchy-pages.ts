@@ -1090,9 +1090,14 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
         { tasks: "Tasks", items: "Work items" },
         "No tasks or work items recorded yet.",
       ),
+      // The totals container is marked where it is rendered, so the sheet never
+      // has to infer which wrapper is a tally from its page position: both of
+      // Work's tally containers carry `data-tally-block`, and the one inline
+      // inset is stated on the lists, headings and sentences inside them.
       nested(
         "Project totals",
         scopeTally(store, clientId, { engagementId, projectId: project.id }, "project"),
+        'data-tally-block="project"',
       ),
     ].join("\n");
     return nested(
