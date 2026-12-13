@@ -860,7 +860,7 @@ export const UI_STYLE = [
   // does not reach, so the inset is stated on the list itself for both scopes.
   ".engagement-detail ul.counts[data-count-scope]{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-1) var(--space-2);padding-inline:var(--space-4)}",
   ".engagement-detail ul.counts[data-count-scope] li{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);min-width:var(--space-0);max-width:100%}",
-  ".engagement-detail ul.counts[data-count-scope] .badge{text-wrap:wrap;overflow-wrap:anywhere;word-break:normal}",
+  ".engagement-detail ul.counts[data-count-scope] .badge{text-wrap:wrap;overflow-wrap:break-word;word-break:normal}",
   ".engagement-detail>.section>section{margin:var(--space-0);padding:var(--space-2) var(--space-0);border-top:1px solid var(--divider)}",
   ".engagement-detail>.section>section>section{padding:var(--space-2) var(--space-0)}",
   // Work's one inline inset across headings, group heads and tally sentences.
