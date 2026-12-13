@@ -26,7 +26,8 @@ import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 import type { PageElement } from "./page-reader.ts";
 import { visibleText } from "./page-reader.ts";
-import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
+import { effectiveCss, frameOf, pairReading, pxOf, recognisableAction } from "./style-rules.ts";
+import { servedStyle as emittedStyle } from "./collection-page.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -378,6 +379,172 @@ async function seed(store: Store): Promise<Seeded> {
   });
   return { client, other, e1, e2, project, onlyTask, projectTask, siblingTask };
 }
+
+describe("hierarchy: the example workspace's record names", () => {
+  /**
+   * The issue's example workspace: Northwind Advisory, its Q1 growth plan and
+   * the Pricing review project holding one task, one decision and one dated
+   * meeting. It runs in its own store so the shared seed's engagement-only work
+   * and sibling coverage stay as they are. The Due reference day is local noon
+   * on 5 December 2026.
+   */
+  async function example(store: Store) {
+    const client = await store.createClient({ name: "Northwind Advisory" });
+    assert.equal(client.id, "client-1", "the client takes the first id");
+    const engagement = await store.createEngagement({ clientId: client.id, name: "Q1 growth plan" });
+    assert.equal(engagement.id, "engagement-1", "the engagement takes the first id");
+    const project = await store.createProject({ engagementId: engagement.id, name: "Pricing review" });
+    assert.equal(project.id, "project-1", "the project takes the first id");
+    const task = await store.createTask({
+      clientId: client.id,
+      engagementId: engagement.id,
+      projectId: project.id,
+      title: "Draft the quarterly plan",
+      status: "open",
+      dueDate: "2026-12-02",
+    });
+    const item = await store.createItem({
+      clientId: client.id,
+      engagementId: engagement.id,
+      projectId: project.id,
+      kind: "decision",
+      title: "Decide on the regional split",
+      state: "open",
+    });
+    const meeting = await store.createMeeting({
+      clientId: client.id,
+      engagementId: engagement.id,
+      projectId: project.id,
+      title: "Weekly check-in",
+      date: "2026-12-03",
+    });
+    return { client, engagement, project, task, item, meeting };
+  }
+
+  /** Every record the example draws: its stored row id, kind, destination and words. */
+  const NAMES = [
+    ["task-1", "task", "/tasks/task-1", "Draft the quarterly plan"],
+    ["item-1", "item", "/items/item-1", "Decide on the regional split"],
+    ["meeting-1", "meeting", "/meetings/meeting-1", "Weekly check-in"],
+  ] as const;
+
+  it("reads the engagement's record names apart from its creation controls at both widths and themes", async () => {
+    const server = await running();
+    try {
+      const s = await example(server.store);
+      const page = await send(server.origin, `/engagements/${s.engagement.id}`);
+      assert.equal(page.status, 200);
+      const record = readRecord(page.body);
+      const style = servedStyle(page.body);
+      const work = record.section("Work");
+      const meetings = record.section("Meetings");
+
+      // Each record name keeps its own destination and its own words.
+      for (const [rowId, , href, name] of NAMES) {
+        const title = record.rowTitleElement(rowId);
+        assert.ok(title !== undefined, `${rowId} draws its own linked name`);
+        assert.equal(visibleText(title), name);
+        assert.equal(title.href, href);
+      }
+
+      // The adjacent creation controls keep their own distinct destinations.
+      const addTask = record.panelActionElement(work.element, "Add task");
+      const addWorkItem = record.panelActionElement(work.element, "Add work item");
+      const addMeeting = record.panelActionElement(meetings.element, "Add meeting");
+      assert.equal(addTask?.href, `/engagements/${s.engagement.id}/tasks/new`);
+      assert.equal(addWorkItem?.href, `/engagements/${s.engagement.id}/items/new`);
+      assert.equal(addMeeting?.href, `/engagements/${s.engagement.id}/meetings/new`);
+
+      // The engagement's project group offers its own scoped controls.
+      const group = record.projectGroup(work.element, s.project.id);
+      const addGroupTask = record.groupActionElement(group.element, "Add task");
+      assert.equal(addGroupTask?.href, `/projects/${s.project.id}/tasks/new`);
+
+      for (const width of [390, 1366] as const) {
+        for (const theme of ["light", "dark"] as const) {
+          const options = { width, theme };
+          for (const [rowId, kind, , name] of NAMES) {
+            const title = record.rowTitleElement(rowId)!;
+            const own = pairReading(style, title, kind === "meeting" ? addMeeting! : addTask!, options);
+            assert.ok(own.titleReads, `${width}/${theme}: ${name} takes the body ink at title weight`);
+            assert.ok(own.visitedReads, `${width}/${theme}: the visited ${name} keeps the body ink`);
+            assert.ok(own.toldApart, `${width}/${theme}: ${name} is told apart from its creation control`);
+            assert.ok(recognisableAction(own.action), `${width}/${theme}: the creation control still reads as an action`);
+          }
+          // On the engagement page the project name in Projects reads as the
+          // record it is, while Open project in Work stays a distinct action,
+          // even though both open the same destination.
+          const projectName = record.projectNameElement(s.project.id)!;
+          const openProject = record.groupActionElement(group.element, "Open project")!;
+          assert.equal(projectName.href, `/projects/${s.project.id}`);
+          assert.equal(openProject.href, `/projects/${s.project.id}`);
+          const projectReading = pairReading(style, projectName, openProject, options);
+          assert.ok(projectReading.titleReads, `${width}/${theme}: Pricing review reads as a record name`);
+          assert.ok(projectReading.toldApart, `${width}/${theme}: Pricing review is told apart from Open project`);
+          assert.ok(
+            recognisableAction(projectReading.titleTreatment) === false,
+            `${width}/${theme}: the record name draws no control surface`,
+          );
+          assert.ok(recognisableAction(projectReading.action), `${width}/${theme}: Open project is an action beside the name`);
+        }
+      }
+      assert.equal((await send(server.origin, "/projects/project-1")).status, 200, "the project name opens the project");
+      assert.equal((await send(server.origin, "/projects/project-1/tasks/new")).status, 200, "the project Add task opens its chooser");
+      assert.equal((await send(server.origin, "/tasks/task-1")).status, 200, "the task name opens the task");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads the project page's record names apart from their creation controls at both widths and themes", async () => {
+    const server = await running();
+    try {
+      const s = await example(server.store);
+      const page = await send(server.origin, `/projects/${s.project.id}`);
+      assert.equal(page.status, 200);
+      const record = readRecord(page.body);
+      const style = servedStyle(page.body);
+      const work = record.section("Work");
+      const meetings = record.section("Meetings");
+      for (const [rowId, , href, name] of NAMES) {
+        const title = record.rowTitleElement(rowId);
+        assert.ok(title !== undefined, `${rowId} draws its own linked name`);
+        assert.equal(visibleText(title), name);
+        assert.equal(title.href, href);
+      }
+      // The project's Work offers its own scoped Add task and Add work item,
+      // rendered above its rows rather than in its header.
+      const addTask = work.actions.find((one) => one.label === "Add task" && one.href === `/projects/${s.project.id}/tasks/new`);
+      assert.ok(addTask !== undefined, "the project offers Add task for its own scope");
+      const addMeet = meetings.actions.find((one) => one.label === "Add meeting");
+      assert.equal(addMeet?.href, `/projects/${s.project.id}/meetings/new`);
+      const addTaskAnchor = record.page
+        .links(work.element)
+        .find((anchor) => visibleText(anchor) === "Add task" && anchor.href === `/projects/${s.project.id}/tasks/new`);
+      const addMeetAnchor = record.page
+        .links(meetings.element)
+        .find((anchor) => visibleText(anchor) === "Add meeting");
+      assert.ok(addTaskAnchor !== undefined && addMeetAnchor !== undefined, "both creation controls are anchors");
+      for (const width of [390, 1366] as const) {
+        for (const theme of ["light", "dark"] as const) {
+          const options = { width, theme };
+          for (const [rowId, kind, , name] of NAMES) {
+            const title = record.rowTitleElement(rowId)!;
+            const other = kind === "meeting" ? addMeetAnchor! : addTaskAnchor!;
+            const own = pairReading(style, title, other, options);
+            assert.ok(own.titleReads, `${width}/${theme}: ${name} takes the body ink at title weight`);
+            assert.ok(own.visitedReads, `${width}/${theme}: the visited ${name} keeps the body ink`);
+            assert.ok(own.toldApart, `${width}/${theme}: ${name} is told apart from its creation control`);
+            assert.ok(recognisableAction(own.action), `${width}/${theme}: the creation control still reads as an action`);
+          }
+        }
+      }
+      assert.equal((await send(server.origin, `/projects/${s.project.id}/tasks/new`)).status, 200);
+    } finally {
+      await server.close();
+    }
+  });
+});
 
 describe("hierarchy: the Clients collection", () => {
   it("leads with one Add client and links exactly the visible clients", async () => {

@@ -396,6 +396,7 @@ export const UI_STYLE = [
   ".due-list{list-style:none;margin:var(--space-0);padding:var(--space-0)}",
   ".due-row{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);min-width:0;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}",
   ".due-row>*{min-width:0;overflow-wrap:anywhere}",
+  ":where(.due-list,.client-directory,.record-grid) a:not(:hover){color:var(--text);font-weight:var(--weight-semibold)}",
   ".group-heading h2{margin-bottom:var(--space-1)}",
   ".field{display:flex;flex-wrap:wrap;gap:0 var(--space-2);min-width:0}",
   ".field-label{font-weight:var(--weight-semibold);color:var(--muted)}",

@@ -28,9 +28,10 @@ import {
 import { renderWorkspaceListPage } from "../src/workspace-list-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { escapeHtml } from "../src/html.ts";
-import { readCollection } from "./collection-page.ts";
+import { readCollection, servedStyle } from "./collection-page.ts";
 import { readKanban } from "./kanban-page.ts";
 import { Page, attrOf, controlledPanels, readRadioGroup, spokenText, visibleText } from "./page-reader.ts";
+import { distinguishable, effectiveCss, linkStates, pairReading, presentationOf, recognisableAction, statefulFrame } from "./style-rules.ts";
 import { unescapeHtml } from "./fixtures/transcript-http.ts";
 
 const roots: string[] = [];
@@ -1359,6 +1360,123 @@ describe("workspace lists: Work items and Meetings at 390 and 1366 px", () => {
         assert.equal(wide.sortLabel?.visible, false, `${theme}: the phone Sort by label is hidden on a desktop`);
         assert.ok(wide.horizontalFit, `${theme}: the desktop table fits its card`);
       }
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The example workspace at both widths and themes: reading titles, distinct
+// from the creation actions and from the client reference
+// ---------------------------------------------------------------------------
+
+describe("workspace lists: the example workspace's reading titles", () => {
+  it("reads each record title apart from its Add action and its Client link at 390 and 1366 px", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      app.ticks.set(new Date(2026, 11, 5, 12, 0, 0));
+      const northwind = await seedClient(app.store, "Northwind Advisory");
+      assert.equal(northwind.clientId, "client-1", "the client takes the first id");
+      const project = await app.store.createProject({ engagementId: northwind.engagementId, name: "Pricing review" });
+      assert.equal(project.id, "project-1", "the project takes the first id");
+      await app.store.createTask({
+        clientId: northwind.clientId,
+        engagementId: northwind.engagementId,
+        projectId: project.id,
+        title: "Draft the quarterly plan",
+        owner: "Sam",
+        status: "open",
+        dueDate: "2026-12-02",
+      });
+      const item = await app.store.createItem({
+        clientId: northwind.clientId,
+        engagementId: northwind.engagementId,
+        projectId: project.id,
+        kind: "decision",
+        title: "Decide on the regional split",
+        state: "open",
+      });
+      assert.equal(item.id, "item-1", "the work item takes the first id");
+      const meeting = await app.store.createMeeting({
+        clientId: northwind.clientId,
+        engagementId: northwind.engagementId,
+        projectId: project.id,
+        title: "Weekly check-in",
+        date: "2026-12-03",
+      });
+      assert.equal(meeting.id, "meeting-1", "the meeting takes the first id");
+
+      const itemsBody = (await send(app.origin, { path: "/items" })).body;
+      const items = readCollection(itemsBody, "items");
+      const itemStyle = servedStyle(itemsBody);
+      const itemRow = items.row("item-1")!;
+      const itemTitle = itemRow.titleElement;
+      const itemAction = items.actionElement;
+      assert.ok(itemTitle !== undefined, "the work item's title is one anchor");
+      assert.ok(itemAction !== undefined, "the collection offers one creation control");
+      assert.equal(visibleText(itemAction), "Add work item");
+      assert.equal(itemAction.href, "/new/work-item");
+      assert.deepEqual(itemRow.field("Title")?.links, [
+        { label: "Decide on the regional split", href: "/items/item-1" },
+      ]);
+
+      const meetingsBody = (await send(app.origin, { path: "/meetings" })).body;
+      const meetings = readCollection(meetingsBody, "meetings");
+      const meetingStyle = servedStyle(meetingsBody);
+      const meetingRow = meetings.row("meeting-1")!;
+      const meetingTitle = meetingRow.titleElement;
+      const meetingAction = meetings.actionElement;
+      const clientLink = meetingRow.field("Client")?.links[0];
+      const clientAnchor = meetingRow.page.links(meetingRow.valueElement("Client"))[0];
+      assert.ok(clientAnchor !== undefined, "the Client value is its own anchor");
+      assert.ok(meetingTitle !== undefined && meetingAction !== undefined);
+      assert.equal(visibleText(meetingAction), "Add meeting");
+      assert.equal(meetingAction.href, "/new/meeting");
+      assert.deepEqual(clientLink, { label: "Northwind Advisory", href: "/clients/client-1" });
+
+      for (const width of [390, 1366] as const) {
+        for (const theme of ["light", "dark"] as const) {
+          const options = { width, theme };
+          const itemReading = pairReading(itemStyle, itemTitle, itemAction, options);
+          assert.ok(itemReading.titleReads, `${width}/${theme}: the item title takes the body ink at title weight`);
+          assert.ok(itemReading.visitedReads, `${width}/${theme}: the visited item title keeps the body ink`);
+          assert.ok(itemReading.distinct, `${width}/${theme}: the item title and Add work item are told apart`);
+          assert.ok(recognisableAction(itemReading.action), `${width}/${theme}: Add work item reads as an action`);
+
+          const meetingReading = pairReading(meetingStyle, meetingTitle, meetingAction, options);
+          assert.ok(meetingReading.titleReads, `${width}/${theme}: the meeting title is the row's reading text`);
+          assert.ok(meetingReading.visitedReads, `${width}/${theme}: the visited meeting title keeps the body ink`);
+          assert.ok(meetingReading.distinct, `${width}/${theme}: the meeting title and Add meeting are told apart`);
+
+          // D2's dark-mode regression: the title and the client reference were
+          // one colour and one weight; now the title is distinct from it.
+          const clientReading = presentationOf(meetingStyle, statefulFrame(clientAnchor, []), options);
+          assert.ok(
+            distinguishable(meetingReading.title, clientReading),
+            `${width}/${theme}: the meeting title is distinct from its Client reference`,
+          );
+          assert.notEqual(
+            clientReading.weight,
+            meetingReading.title.weight,
+            `${width}/${theme}: the client reference keeps its regular weight`,
+          );
+        }
+      }
+      // Both titles still answer hover and keyboard focus with the shared cues:
+      // the accent on hover and the focus ring on keyboard focus.
+      for (const [style, element] of [
+        [itemStyle, itemTitle],
+        [meetingStyle, meetingTitle],
+      ] as const) {
+        const states = linkStates(style, element, { width: 1366, theme: "light" });
+        assert.notEqual(states.hover.colour, states.rest.colour, "a hovered title takes the shared hover colour");
+        const focusCss = effectiveCss(style, statefulFrame(element, ["focus-visible"]), { width: 1366, theme: "light" });
+        assert.match(focusCss.get("outline") ?? "", /^3px solid /, "a focused title keeps the visible focus ring");
+      }
+      assert.equal((await send(app.origin, { path: "/items/item-1" })).status, 200, "the item title opens its record");
+      assert.equal((await send(app.origin, { path: "/meetings/meeting-1" })).status, 200, "the meeting title opens its record");
+      assert.equal((await send(app.origin, { path: "/clients/client-1" })).status, 200, "the client reference opens the client");
     } finally {
       await app.close();
     }

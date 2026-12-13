@@ -186,7 +186,7 @@ export interface RowLayout {
 const GLYPH_PX = 9;
 
 /** Every inline stylesheet of a document, in document order, as a browser applies them. */
-function servedStyle(html: string): string {
+export function servedStyle(html: string): string {
   return [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1] ?? "").join("\n");
 }
 
@@ -336,6 +336,29 @@ export class CollectionRow {
     return this.field("Title")?.links[0]?.label ?? this.links[0]?.label ?? "";
   }
 
+  /**
+   * The row's own title anchor, the element a reader sees as the record's name:
+   * the anchor inside the Title field (a Due row's `Task` value or a table's
+   * marked Title cell), else the row's first anchor. The action a row offers
+   * beside it is never taken here.
+   */
+  get titleElement(): PageElement | undefined {
+    const field = this.field("Task") ?? this.field("Title");
+    const scope = field === undefined ? undefined : this.valueElement(field.column);
+    const anchors = scope === undefined ? [] : this.page.links(scope);
+    return anchors[0] ?? this.page.links(this.element)[0];
+  }
+
+  /**
+   * The marked value element a named field holds, so a test compares the title
+   * the reader sees with the label beside it and with its own ancestors.
+   */
+  valueElement(label: string): PageElement | undefined {
+    const container = this.fieldElement(label);
+    if (container !== undefined) return this.page.first(container, "data-field-value");
+    return marked(this.page, this.element, "data-field-value", label);
+  }
+
   /** The record's own detail destination. */
   get href(): string {
     return this.field("Title")?.links[0]?.href ?? this.links[0]?.href ?? "";
@@ -426,6 +449,27 @@ export class DueGroup {
     return this.page
       .within(this.element, "data-record-id")
       .map((element) => new CollectionRow(this.page, element));
+  }
+
+  /**
+   * The heading element the group draws its name in, so a test reads the
+   * group's own Add action beside it rather than another band's.
+   */
+  get heading(): PageElement | undefined {
+    return this.page
+      .descendants(this.element)
+      .find((element) => element.tag === "h2");
+  }
+
+  /**
+   * The group's own creation control, read beside its name: the anchor the band
+   * draws in its heading, never a title link inside a row it lists. A band that
+   * offers no action has none.
+   */
+  get actionElement(): PageElement | undefined {
+    const rows = this.page.within(this.element, "data-record-id");
+    const inRow = (anchor: PageElement): boolean => rows.some((row) => anchor.ancestors.includes(row));
+    return this.page.links(this.element).filter((anchor) => !inRow(anchor))[0];
   }
 
   /** The one row carrying that stored id inside this group, if it exists. */
@@ -604,6 +648,21 @@ export class CollectionPage {
     const action = marked(this.page, this.main, "data-collection-action", this.collection);
     const found = linksIn(this.page, action);
     return found.length === 1 ? found[0] : undefined;
+  }
+
+  /**
+   * The collection's own creation control, scoped to its own action wrapper.
+   * The wrapper a populated client directory renders also holds its record
+   * links, so a record row's own title anchor is never taken for the control:
+   * only an anchor outside every row counts, and a wrapper that still offers
+   * zero or several yields none rather than a guess.
+   */
+  get actionElement(): PageElement | undefined {
+    const wrapper = marked(this.page, this.main, "data-collection-action", this.collection);
+    const rows = this.page.within(wrapper, "data-record-id");
+    const inRow = (anchor: PageElement): boolean => rows.some((row) => anchor.ancestors.includes(row));
+    const anchors = this.page.links(wrapper).filter((anchor) => !inRow(anchor));
+    return anchors.length === 1 ? anchors[0] : undefined;
   }
 
   /** The collection's missing-record sentence, or "" when it shows rows. */

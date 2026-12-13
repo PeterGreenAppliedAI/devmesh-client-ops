@@ -640,6 +640,64 @@ export class RecordPage {
     return readRows(this.page, this.main());
   }
 
+  /**
+   * The element of one record row's own detail anchor, the name a reader sees
+   * first: the row's linked title, never the pencil beside it.
+   */
+  rowTitleElement(id: string): PageElement | undefined {
+    const holder = this.rowHolder(id);
+    if (holder === undefined) return undefined;
+    const li = rowLiOf(holder);
+    const content = marked(this.page, li, "data-row-content") ?? li;
+    return this.page.links(content)[0];
+  }
+
+  /** The element of one record row's own pencil edit control, if it draws one. */
+  rowEditElement(id: string): PageElement | undefined {
+    const holder = this.rowHolder(id);
+    if (holder === undefined) return undefined;
+    const li = rowLiOf(holder);
+    const content = marked(this.page, li, "data-row-content") ?? li;
+    const title = this.page.links(content)[0];
+    return this.page
+      .links(li)
+      .find((anchor) => anchor !== title && anchor.href !== undefined && anchor.href.endsWith("/edit"));
+  }
+
+  /** The element carrying one stored row id inside this record's main landmark. */
+  private rowHolder(id: string): PageElement | undefined {
+    const holders = this.page
+      .within(this.main(), "data-record-id")
+      .filter((holder) => attrOf(holder, "data-record-id") === id);
+    assert.equal(holders.length, 1, `the page draws one row for ${id}`);
+    return holders[0];
+  }
+
+  /**
+   * One nested project group's own record-name anchor: the linked project name
+   * in the group's summary row, read by the stored id the row is scoped to.
+   */
+  projectNameElement(projectId: string): PageElement | undefined {
+    const holder = this.page
+      .having("data-project-row", "")
+      .find((element) => attrOf(element, "data-record-id") === projectId);
+    return holder === undefined ? undefined : this.page.links(holder)[0];
+  }
+
+  /** One panel's own creation control, from the header action group it draws. */
+  panelActionElement(scope: PageElement, label: string): PageElement | undefined {
+    const head = this.page.within(scope, "data-panel-head")[0];
+    const anchors = this.page.links(head).filter((anchor) => visibleText(anchor) === label);
+    return anchors.length === 1 ? anchors[0] : undefined;
+  }
+
+  /** One nested group's own controls, read from the group head it draws them in. */
+  groupActionElement(scope: PageElement, label: string): PageElement | undefined {
+    const head = this.page.within(scope, "data-group-head")[0];
+    const anchors = this.page.links(head).filter((anchor) => visibleText(anchor) === label);
+    return anchors.length === 1 ? anchors[0] : undefined;
+  }
+
   /** One row by its stored id; a missing row fails here. */
   row(id: string): RecordRow {
     const found = this.rows().filter((row) => row.id === id);
