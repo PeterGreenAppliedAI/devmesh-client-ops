@@ -21,7 +21,7 @@ import { escapeHtml, link, primaryAddLink, richLink, uiLink } from "./html.ts";
 import { initialsOf } from "./dashboard.ts";
 import { icon } from "./ui-icons.ts";
 import { titleLink } from "./work-pages.ts";
-import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
+import { enumLabel, readableDate, statusBadge, taskAttentionBadge } from "./ui-values.ts";
 import { selectWorkspaceRecords } from "./workspace-lists.ts";
 import type { Snapshot } from "./store.ts";
 
@@ -187,14 +187,6 @@ function clientCell(
   return render(`/clients/${encodeURIComponent(clientId)}`, name);
 }
 
-/** The attention badge a dated, unfinished task earns at the reference day. */
-function attention(task: { readonly status: string; readonly dueDate?: string }, today: string): string {
-  const label = dueLabel(task.status, task.dueDate, today);
-  if (label === "Overdue") return statusBadge("overdue");
-  if (label === "Due soon") return statusBadge("due_soon");
-  return "";
-}
-
 /**
  * A visible, `aria-hidden` phone label for one field: real HTML text that the
  * phone layout shows above the value, and that assistive technology ignores
@@ -211,8 +203,8 @@ function fieldValue(label: string, value: string): string {
 
 /**
  * One task row: the task glyph and linked title, status badge, owner with a
- * decorative initials avatar, date with attention, client. The desktop column
- * order stays Title, Status, Owner, Due date, Client.
+ * decorative initials avatar, date with the shared deadline badge, client. The
+ * desktop column order stays Title, Status, Owner, Due date, Client.
  */
 function taskRow(
   task: Snapshot["tasks"][number],
@@ -220,7 +212,8 @@ function taskRow(
   clientNames: ReadonlyMap<string, string>,
 ): string {
   const dueDate = task.dueDate ?? "";
-  const dateCell = dueDate === "" ? unavailable("Not set") : `${time(dueDate)} ${attention(task, today)}`;
+  const attention = dueDate === "" ? "" : taskAttentionBadge(task.status, dueDate, today);
+  const dateCell = dueDate === "" ? unavailable("Not set") : `${time(dueDate)}${attention === "" ? "" : ` ${attention}`}`;
   const owner =
     task.owner === ""
       ? unavailable("Not set")

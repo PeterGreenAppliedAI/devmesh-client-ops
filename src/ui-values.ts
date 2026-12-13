@@ -149,14 +149,36 @@ const TONE_CLASSES: ReadonlyMap<string, string> = new Map([
 ]);
 
 /**
- * A status as escaped, labelled HTML: the common `badge` class, the tone class
- * for the stylesheet's semantic pair and a matching `data-tone`, with the
- * human wording of the status as its visible text. The label is escaped, so an
- * unknown stored value is shown as text and never as markup.
+ * One escaped badge with a plain label and a semantic tone: the common `badge`
+ * class, the tone class for the stylesheet's pair and a matching `data-tone`, so
+ * the class and the attribute always name the same tone. The label is escaped,
+ * so an unexpected stored value is shown as text and never as markup. This is
+ * the one construction every badge on every page goes through.
  */
-export function statusBadge(value: string): string {
-  const tone = STATUS_TONES.get(value) ?? "neutral";
+function badge(label: string, tone: string): string {
   const toneClass = TONE_CLASSES.get(tone);
   const classes = toneClass === undefined ? "badge" : `badge ${toneClass}`;
-  return `<span class="${classes}" data-tone="${tone}">${escapeHtml(enumLabel(value))}</span>`;
+  return `<span class="${classes}" data-tone="${tone}">${escapeHtml(label)}</span>`;
+}
+
+/**
+ * A status as escaped, labelled HTML: its human wording and the semantic tone
+ * the workflow status carries, with an unknown value taking the neutral pair.
+ */
+export function statusBadge(value: string): string {
+  return badge(enumLabel(value), STATUS_TONES.get(value) ?? "neutral");
+}
+
+/**
+ * A dated, unfinished task's own deadline as escaped, labelled HTML: `Due soon`
+ * in the information tone, `Overdue` in the danger tone, or the empty string
+ * when the date earns no attention at the reference day. The Board's card date
+ * and the List's Due date cell both call this, so a waiting task's deadline is
+ * blue while its workflow status stays amber: `statusBadge` alone would give a
+ * due-soon deadline the warning tone its status also takes.
+ */
+export function taskAttentionBadge(status: string, dueDate: string | undefined, today: string): string {
+  const label = dueLabel(status, dueDate, today);
+  if (label === "") return "";
+  return badge(label, label === "Overdue" ? "danger" : "info");
 }

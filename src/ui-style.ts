@@ -866,7 +866,7 @@ export const UI_STYLE = [
   ".client-grid .facts .date .ico{width:14px;height:14px}",
   ".client-grid .urgency{margin:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);text-align:right;min-width:0}",
   ".client-grid .urgency.late{color:var(--danger-text)}",
-  ".client-grid .urgency.soon{color:var(--warning-text)}",
+  ".client-grid .urgency.soon{color:var(--info-text)}",
   // One meeting row: the month-and-day tile beside the linked title over its
   // readable date, with the meeting's own pencil at the far end.
   ".client-meeting-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--space-1) var(--space-3);min-width:0}",

@@ -18,14 +18,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import {
+  boardTracksOf,
+  cardLayoutOf,
   cardOfId,
+  drawnStyle,
+  laneInk,
   laneNamed,
+  laneOfTask,
   laneTaskIds,
+  pageOf,
   readKanban,
   submittedValues,
   type BoardCard,
   type BoardLane,
 } from "./kanban-page.ts";
+import { servedStyle, readCollection } from "./collection-page.ts";
 import { parseForm, unescapeHtml } from "./fixtures/transcript-http.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
@@ -56,7 +63,7 @@ import {
   cardLandsOn,
 } from "./home-groups.ts";
 import { Page, attrOf, visibleText } from "./page-reader.ts";
-import { effectiveCss, frameOf } from "./style-rules.ts";
+import { effectiveCss, frameOf, resolveValue, themeTokens } from "./style-rules.ts";
 import { readRecord } from "./record-page.ts";
 import { ClientPage } from "./client-page.ts";
 
@@ -332,6 +339,12 @@ interface BoardSeed {
   readonly clientId: string;
   readonly engagementId: string;
   readonly projectId: string;
+  /** The waiting task dated yesterday, whose deadline is overdue. */
+  readonly waitingOverdueId: string;
+  /** The in-progress task dated inside the seven-day window. */
+  readonly dueSoonId: string;
+  /** The done task dated yesterday, which earns no deadline badge. */
+  readonly doneId: string;
 }
 
 /** A board fixture: a waiting overdue task, a due-soon unfinished one and a done one dated yesterday. */
@@ -358,7 +371,7 @@ async function seedBoard(store: Store): Promise<BoardSeed> {
     owner: "",
     dueDate: "2028-03-05",
   });
-  await store.createTask({
+  const done = await store.createTask({
     clientId: client.id,
     engagementId: engagement.id,
     title: "Finished",
@@ -367,7 +380,17 @@ async function seedBoard(store: Store): Promise<BoardSeed> {
     owner: "Sam",
     dueDate: "2028-02-29",
   });
-  return { taskId: task.id, clientId: client.id, engagementId: engagement.id, projectId: project.id };
+  const snapshot = store.snapshot();
+  const byTitle = (title: string): string => snapshot.tasks.find((one) => one.title === title)!.id;
+  return {
+    taskId: task.id,
+    clientId: client.id,
+    engagementId: engagement.id,
+    projectId: project.id,
+    waitingOverdueId: task.id,
+    dueSoonId: byTitle("Due soon"),
+    doneId: done.id,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -869,37 +892,79 @@ describe("kanban cards: the same task facts in compact column rows", () => {
   it("keeps each badge's own tone on a board with a waiting overdue task, a due-soon task and a done task", async () => {
     const server = await running({ now: fixedClock() });
     try {
-      await seedBoard(server.store);
+      const seeded = await seedBoard(server.store);
+      // A waiting task dated inside the seven-day window: its lane says Waiting
+      // in amber while its own deadline reads blue, so the two facts are told
+      // apart on one card.
+      const waitingSoon = await server.store.createTask({
+        clientId: seeded.clientId,
+        engagementId: seeded.engagementId,
+        title: "Waiting soon",
+        status: "waiting",
+        priority: "normal",
+        owner: "Sam",
+        dueDate: "2028-03-05",
+      });
       const document = (await send(server.origin, { path: "/kanban" })).body;
       const seen = readKanban(document);
-      const waiting = laneNamed(seen, "Waiting")!.cards[0];
-      // The lane says Waiting in words; the face keeps only the task's own
-      // attention badge, which stays danger even inside the waiting lane.
-      assert.equal(waiting.attention, "Overdue");
-      assert.ok(waiting.outer.includes('<span class="badge badge-danger" data-tone="danger">Overdue</span>'));
-      assert.ok(!waiting.outer.includes("badge-warning"), "status is the lane heading, not a face badge");
-      const soon = laneNamed(seen, "In progress")!.cards[0];
-      assert.equal(soon.attention, "Due soon");
-      assert.ok(soon.outer.includes('<span class="badge badge-warning" data-tone="warning">Due soon</span>'));
-      const done = laneNamed(seen, "Done")!.cards[0];
+
+      // The waiting overdue card: the lane says Waiting in words and amber, and
+      // the face keeps only the task's own deadline badge, which is dangerous.
+      const overdue = cardOfId(seen, seeded.waitingOverdueId)!;
+      assert.equal(laneOfTask(seen, seeded.waitingOverdueId), "waiting");
+      assert.equal(overdue.day, "2028-02-29");
+      assert.equal(overdue.date, "Tue 29 Feb 2028 Overdue");
+      assert.deepEqual({ label: overdue.attention, tone: overdue.attentionTone }, { label: "Overdue", tone: "danger" });
+      assert.deepEqual(overdue.faceBadges, [{ label: "Overdue", tone: "danger" }], "the face carries its deadline badge alone");
+      assert.deepEqual(overdue.disclosedDue, { label: "Overdue", tone: "danger" },
+        "the Task options Due date fact carries the same badge");
+
+      const soon = cardOfId(seen, seeded.dueSoonId)!;
+      assert.equal(laneOfTask(seen, seeded.dueSoonId), "in_progress");
+      assert.equal(soon.date, "Sun 5 Mar 2028 Due soon");
+      assert.deepEqual({ label: soon.attention, tone: soon.attentionTone }, { label: "Due soon", tone: "info" },
+        "a due-soon deadline takes the information tone");
+      assert.deepEqual(soon.faceBadges, [{ label: "Due soon", tone: "info" }]);
+      assert.deepEqual(soon.disclosedDue, { label: "Due soon", tone: "info" });
+
+      // The waiting due-soon card: the workflow state is the lane heading and
+      // keeps its amber ink, while the card's only badge is the blue deadline.
+      const waitingCard = cardOfId(seen, waitingSoon.id)!;
+      assert.equal(laneOfTask(seen, waitingSoon.id), "waiting");
+      assert.equal(waitingCard.title, "Waiting soon");
+      assert.equal(waitingCard.date, "Sun 5 Mar 2028 Due soon");
+      assert.deepEqual(waitingCard.faceBadges, [{ label: "Due soon", tone: "info" }],
+        "no redundant Waiting chip on the face");
+      assert.deepEqual(waitingCard.disclosedDue, { label: "Due soon", tone: "info" });
+
+      const done = cardOfId(seen, seeded.doneId)!;
       assert.equal(done.day, "2028-02-29");
       assert.equal(done.date, "Tue 29 Feb 2028");
       assert.equal(done.attention, "", "a done task earns no attention badge");
-      assert.doesNotMatch(done.outer, /data-tone="(danger|warning)"/, "a done task earns no attention badge");
-      // No column-wide badge rule can recolour them.
-      assert.doesNotMatch(document, /\.column-(open|in_progress|waiting|done) \.badge\{/);
-      assert.match(document, /\.column-waiting h2\{color:var\(--warning-text\)\}/);
-      assert.match(document, /\.column-done h2\{color:var\(--success-text\)\}/);
-      // The tokens the badges resolve to are declared once per theme.
-      assert.match(document, /--warning-bg:#fff6dd/);
-      assert.match(document, /@media \(prefers-color-scheme:dark\)\{:root\{[^}]*--warning-bg:#2e2410/);
-      // Shrinkable columns that reflow to two and then one, wrapping fact
-      // values, and a move form whose select and submit share one reachable row.
-      assert.match(document, /@media \(max-width:1000px\)\{\.board\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}\}/);
-      assert.match(document, /@media \(max-width:560px\)\{\.board\{grid-template-columns:minmax\(0,1fr\)\}\}/);
-      assert.match(document, /\.move-form \.select-row\{[^}]*display:flex/);
-      assert.match(document, /\.move-form button\{[^}]*width:auto/);
-      assert.match(document, /\.board-card \.card-options-fields dd\{[^}]*min-width:0/);
+      assert.deepEqual(done.faceBadges, [], "a done task earns no attention badge");
+      assert.deepEqual(done.disclosedDue, { label: "", tone: "" }, "nor does its Due date fact");
+
+      // The lane inks stay the workflow tones in both themes, so the Waiting
+      // heading is amber however its cards' deadlines are coloured.
+      const style = servedStyle(document);
+      const waitingLane = pageOf(document, "data-lane", "waiting");
+      const waitingInk = laneInk(style, waitingLane, "light");
+      const progressInk = laneInk(style, pageOf(document, "data-lane", "in_progress"), "light");
+      assert.notEqual(waitingInk, progressInk, "Waiting and In progress lanes are told apart");
+
+      // The board reflows from four lanes to two and then one, and the opened
+      // Task options keeps its facts and its form inside the card at each width.
+      assert.equal(boardTracksOf(document, 1366, "light"), 4, "four lanes side by side at 1366 px");
+      assert.equal(boardTracksOf(document, 1000, "light"), 2, "two lanes at 1000 px");
+      assert.equal(boardTracksOf(document, 560, "light"), 1, "one lane at 560 px");
+      for (const width of [1366, 1000, 560]) {
+        const layout = cardLayoutOf(document, seeded.waitingOverdueId, { width, theme: "light" });
+        assert.equal(layout.factsTakeCardSpace, false, `${width}px: the facts take no card space`);
+        assert.equal(layout.moveTakesCardSpace, false, `${width}px: the form takes no card space`);
+        assert.equal(layout.factsShown, true, `${width}px: the facts are shown`);
+        assert.equal(layout.moveShown, true, `${width}px: the move form is shown`);
+        assert.deepEqual(layout.factLabels, ["Client", "Engagement", "Project", "Owner", "Due date"]);
+      }
     } finally {
       await server.close();
     }
@@ -1795,6 +1860,120 @@ describe("cross-route status: one meaning for a status across Home, the profile 
         { word: "In progress", tone: "info" },
         "the task detail's Status fact keeps In progress informative",
       );
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+/**
+ * The badges in one fragment: the words and the semantic tone each element
+ * carries on itself, read through the shared `data-tone` hook.
+ */
+function badgesOfFragment(fragment: string): { label: string; tone: string }[] {
+  const page = new Page(fragment);
+  return page.withAttr("data-tone").map((element) => ({
+    label: visibleText(element),
+    tone: attrOf(element, "data-tone"),
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// D1: one dated waiting task and one in-progress task at 5 December 2026
+// ---------------------------------------------------------------------------
+
+/**
+ * One visible client holding the two D1 tasks: `Confirm the workshop agenda` in
+ * progress and due 9 December, and `Wait for the signed scope` waiting and due
+ * 12 December. Both fall inside the seven-day window from 5 December.
+ */
+async function seedDecemberTasks(store: Store): Promise<{
+  readonly clientId: string;
+  readonly engagementId: string;
+  readonly confirmId: string;
+  readonly waitId: string;
+}> {
+  const client = await store.createClient({ name: "Northwind Advisory" });
+  const engagement = await store.createEngagement({ clientId: client.id, name: "Q1 growth plan" });
+  assert.equal(client.id, "client-1");
+  const base = { clientId: client.id, engagementId: engagement.id, owner: "Ada" };
+  const confirm = await store.createTask({
+    ...base,
+    title: "Confirm the workshop agenda",
+    status: "in_progress",
+    dueDate: "2026-12-09",
+  });
+  const wait = await store.createTask({
+    ...base,
+    title: "Wait for the signed scope",
+    status: "waiting",
+    dueDate: "2026-12-12",
+  });
+  return { clientId: client.id, engagementId: engagement.id, confirmId: confirm.id, waitId: wait.id };
+}
+
+describe("D1: a blue Due soon deadline beside an amber Waiting workflow state", () => {
+  it("keeps the deadline blue in the Board, the List and the profile, and Waiting amber", async () => {
+    const server = await running({ now: clockAt("2026-12-05") });
+    try {
+      const seeded = await seedDecemberTasks(server.store);
+      const restore = withSystemClock(clockAt("2026-12-05"));
+      try {
+        // The Board: each card lands in its own lane and its face and its
+        // disclosed Due date fact carry the same blue deadline badge.
+        const board = readKanban((await send(server.origin, { path: "/kanban" })).body);
+        assert.equal(laneOfTask(board, seeded.confirmId), "in_progress");
+        assert.equal(laneOfTask(board, seeded.waitId), "waiting");
+        const confirmCard = cardOfId(board, seeded.confirmId)!;
+        assert.equal(confirmCard.title, "Confirm the workshop agenda");
+        assert.equal(confirmCard.date, "Wed 9 Dec 2026 Due soon");
+        assert.deepEqual({ label: confirmCard.attention, tone: confirmCard.attentionTone }, { label: "Due soon", tone: "info" });
+        assert.deepEqual(confirmCard.disclosedDue, { label: "Due soon", tone: "info" });
+        const waitCard = cardOfId(board, seeded.waitId)!;
+        assert.equal(waitCard.title, "Wait for the signed scope");
+        assert.equal(waitCard.date, "Sat 12 Dec 2026 Due soon");
+        assert.deepEqual(waitCard.faceBadges, [{ label: "Due soon", tone: "info" }],
+          "the waiting card carries its deadline badge alone, never a second amber cue");
+        assert.deepEqual(waitCard.disclosedDue, { label: "Due soon", tone: "info" });
+
+        // The List: the workflow status and the deadline are separate facts.
+        const list = readCollection((await send(server.origin, { path: "/tasks" })).body, "tasks");
+        const confirmRow = list.row(seeded.confirmId)!;
+        assert.deepEqual(badgesOfFragment(confirmRow.field("Status")!.markup), [{ label: "In progress", tone: "info" }]);
+        assert.deepEqual(badgesOfFragment(confirmRow.field("Due date")!.markup), [{ label: "Due soon", tone: "info" }]);
+        assert.equal(confirmRow.field("Due date")!.text, "Wed 9 Dec 2026 Due soon");
+        const waitRow = list.row(seeded.waitId)!;
+        assert.deepEqual(badgesOfFragment(waitRow.field("Status")!.markup), [{ label: "Waiting", tone: "warning" }],
+          "Waiting keeps its amber workflow chip in Status");
+        assert.deepEqual(badgesOfFragment(waitRow.field("Due date")!.markup), [{ label: "Due soon", tone: "info" }],
+          "while its deadline reads blue in Due date");
+
+        // The profile: each row keeps its workflow chip and states its own
+        // urgency line separately.
+        const profileHtml = (await send(server.origin, { path: `/clients/${seeded.clientId}` })).body;
+        const profile = new ClientPage(profileHtml);
+        const confirmProfile = profile.tasks.find((one) => one.id === seeded.confirmId)!;
+        assert.equal(confirmProfile.title, "Confirm the workshop agenda");
+        assert.deepEqual(confirmProfile.statusBadge, { word: "In progress", tone: "info" });
+        assert.equal(confirmProfile.datetime, "2026-12-09");
+        assert.equal(confirmProfile.urgency, "Due soon");
+        const waitProfile = profile.tasks.find((one) => one.id === seeded.waitId)!;
+        assert.equal(waitProfile.title, "Wait for the signed scope");
+        assert.deepEqual(waitProfile.statusBadge, { word: "Waiting", tone: "warning" });
+        assert.equal(waitProfile.datetime, "2026-12-12");
+        assert.equal(waitProfile.urgency, "Due soon", "the deadline has its own urgency line");
+        // The two facts resolve to different inks in both themes.
+        const style = servedStyle(profileHtml);
+        for (const theme of ["light", "dark"] as const) {
+          const tokens = themeTokens(style, theme);
+          const statusInk = drawnStyle(style, waitProfile.statusBadgeElement!, theme).get("color");
+          const urgencyInk = drawnStyle(style, waitProfile.urgencyElement!, theme).get("color");
+          assert.equal(urgencyInk, resolveValue("var(--info-text)", tokens), `${theme}: the urgency line is blue`);
+          assert.notEqual(statusInk, urgencyInk, `${theme}: Waiting's chip and the deadline line are told apart`);
+        }
+      } finally {
+        restore();
+      }
     } finally {
       await server.close();
     }
