@@ -861,12 +861,16 @@ describe("hierarchy pages", () => {
       const headings = page.descendants(head[0]).filter((one) => one.tag === "h2");
       assert.deepEqual(headings.map((one) => visibleText(one)), ["Client directory"],
         "the card names its contents once");
-      assert.ok(
-        page.descendants(head[0]).some((one) => one.children.some((child) => child.tag === "svg")),
-        "the card's heading carries its icon",
-      );
       const cardAction = collection.actionElement;
       assert.ok(cardAction !== undefined, "the card header carries one creation control");
+      // The glyph is the heading's own decoration, so it is read outside the
+      // Add client anchor: an icon inside that link cannot stand in for it.
+      assert.ok(
+        page.descendants(head[0]).some((one) => one !== cardAction &&
+          !cardAction.ancestors.includes(one) &&
+          one.children.some((child) => child.tag === "svg")),
+        "the card's heading carries its icon",
+      );
       assert.deepEqual({ label: visibleText(cardAction), href: cardAction.href },
         { label: "Add client", href: "/clients/new" },
         "Add client sits in the card header as the filled primary action");
