@@ -21,7 +21,7 @@
  * similar-looking link elsewhere on the page.
  */
 import { attrOf, glyphIn, Page, spokenText, visibleText, type PageElement } from "./page-reader.ts";
-import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
+import { effectiveCss, frameOf, inheritedCss, pxOf } from "./style-rules.ts";
 import { cascadeStyle } from "./stylesheet.ts";
 
 /** One anchor as a person reads it: its whole visible name and its destination. */
@@ -235,6 +235,89 @@ function marked(
   return found.length === 1 ? found[0] : undefined;
 }
 
+/**
+ * One labelled field's own layout, read the way a browser places it at one
+ * width and theme: whether the label and the value sit on one line or stack,
+ * and the positive distance the sheet states between them in the direction the
+ * field flows. A gap a rule leaves at zero is reported as none.
+ */
+export interface FieldLayout {
+  /** The visible label the field shows, or "" when it shows none. */
+  readonly label: string;
+  /** True when the label paints at this width. */
+  readonly labelShown: boolean;
+  /** True when the field lays its label and value out as a flex container. */
+  readonly flex: boolean;
+  /** The field's resolved flex direction, such as `row` or `column`. */
+  readonly direction: string;
+  /** True when the label and the value sit side by side on one line. */
+  readonly sideBySide: boolean;
+  /** True when the value is placed beneath its own label. */
+  readonly stacked: boolean;
+  /** The resolved gap between the label and the value in px, 0 for none. */
+  readonly gap: number;
+  /** True when the label cannot shrink below the words it shows. */
+  readonly labelHolds: boolean;
+  /** True when the value may shrink and wrap inside the field. */
+  readonly valueShrinks: boolean;
+  /** True when the value wraps rather than overflowing its field. */
+  readonly valueWraps: boolean;
+}
+
+/**
+ * One Task or Status pair as a reader meets it: the words of the label and the
+ * value, where each sits, the room the value has to wrap in, and whether the
+ * label is still told apart from the value by the space between them.
+ */
+export interface PairLayout {
+  readonly label: string;
+  readonly value: string;
+  readonly layout: FieldLayout;
+  /** True when the pair's label and value are told apart at all. */
+  readonly separated: boolean;
+}
+
+/**
+ * One row's Due-scoped layout at one width and theme: the Task and Status pairs
+ * that share its first line, which of them leads and trails, how far the whole
+ * title may wrap clear of the badge, the facts line's own order and the
+ * calendar-to-day gap inside the Due value.
+ */
+export interface DueRowLayout {
+  readonly width: number;
+  readonly theme: "light" | "dark";
+  /** The Task pair: the label `Task` and the linked title. */
+  readonly task: PairLayout;
+  /** The Status pair: the label `Status` and its badge. */
+  readonly status: PairLayout;
+  /** True when Task is the leading field of the shared first line. */
+  readonly taskLeads: boolean;
+  /** True when Status is the trailing field of the shared first line. */
+  readonly statusTrails: boolean;
+  /** True when both fields share one parent rather than sitting on their own lines. */
+  readonly sameLine: boolean;
+  /** True when the row's first line is still laid out as a horizontal flex row. */
+  readonly lineHorizontal: boolean;
+  /** The complete linked title, as a person reads it in full. */
+  readonly title: string;
+  /** True when the title may shrink below its container and wrap. */
+  readonly titleWraps: boolean;
+  /** True when the title takes the remaining room beside the badge rather than overlapping it. */
+  readonly titleClearOfBadge: boolean;
+  /** The order the facts line's labelled fields stand in. */
+  readonly facts: readonly string[];
+  /** True when the Due field takes the trailing edge of the facts line. */
+  readonly dateTrails: boolean;
+  /** The marked glyph the Due value draws, such as `calendar`. */
+  readonly calendar: string;
+  /** The semantic day inside the Due value: its visible words and stored day. */
+  readonly day: { readonly label: string; readonly day: string } | undefined;
+  /** The resolved gap between the calendar glyph and its day in px, 0 for none. */
+  readonly calendarGap: number;
+  /** True when the calendar and its day are held apart by that gap. */
+  readonly calendarSeparated: boolean;
+}
+
 /** One row of a collection or a Due group, read through its own marked row. */
 export class CollectionRow {
   readonly page: Page;
@@ -376,6 +459,126 @@ export class CollectionRow {
   /** The kind's own element, so a test can place it against the title link. */
   get kindElement(): PageElement | undefined {
     return this.page.within(this.element, "data-item-kind")[0];
+  }
+
+  /**
+   * The row observed at one width and theme through the served sheet: the Task
+   * and Status pairs on its first line, which side each takes, how far the whole
+   * title may wrap clear of the badge, the facts line's own order and the
+   * calendar-to-day gap inside the Due value. Every judgement is made here from
+   * the emitted elements and the CSS that applies to them, so a page assertion
+   * states the reader-visible outcome rather than a rule's text.
+   */
+  dueLayout(options: { readonly width: number; readonly theme: "light" | "dark" }): DueRowLayout {
+    const style = servedStyle(this.page.html);
+    const task = this.pairLayout("Task", options);
+    const status = this.pairLayout("Status", options);
+    // The two fields share the row's first line: the container that holds both
+    // is the Task container's own parent, and its direct labelled children are
+    // the fields that line draws, in the order a reader meets them.
+    const taskElement = this.fieldElement("Task");
+    const statusElement = this.fieldElement("Status");
+    const lineElement = taskElement === undefined ? undefined : taskElement.ancestors[taskElement.ancestors.length - 1];
+    const onLine = lineElement === undefined
+      ? []
+      : lineElement.children.filter((child) => attrOf(child, "data-field-label").length > 0);
+    const lineCss = lineElement === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(lineElement), options);
+    const taskCss = taskElement === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(taskElement), options);
+    const titleValue = this.valueElement("Task");
+    const titleCss = titleValue === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(titleValue), options);
+    const statusValue = this.valueElement("Status");
+    const badge = statusValue === undefined
+      ? undefined
+      : this.page.descendants(statusValue).find((element) => attrOf(element, "class").split(/\s+/).includes("badge"));
+    const badgeCss = badge === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(badge), options);
+    // The facts line is the row's own marked line after the ancestry: its direct
+    // labelled children are the facts a person reads, in the order they stand.
+    const row = lineElement === undefined ? undefined : lineElement.ancestors[lineElement.ancestors.length - 1];
+    const factsElement = row === undefined
+      ? undefined
+      : row.children.find((child) => attrOf(child, "class").split(/\s+/).includes("facts"));
+    const factFields = factsElement === undefined
+      ? []
+      : factsElement.children.filter((child) => attrOf(child, "data-field-label").length > 0);
+    const dueField = this.fieldElement("Due");
+    const dueCss = dueField === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(dueField), options);
+    const dueValue = this.valueElement("Due");
+    const dueValueCss = dueValue === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(dueValue), options);
+    const dayElement = dueValue === undefined
+      ? undefined
+      : this.page.descendants(dueValue).find((element) => element.tag === "time");
+    const calendarGap = lengthPx(dueValueCss.get("column-gap")) ?? lengthPx(dueValueCss.get("gap")) ?? 0;
+    const shrinks = (css: ReadonlyMap<string, string>): boolean => Number(css.get("flex-shrink") ?? "1") > 0;
+    // A badge keeps its words on one line and its field reserves that whole
+    // width, so the title's flexible track beside it is the room left over.
+    const badgeHolds =
+      badge !== undefined &&
+      badgeCss.get("text-wrap") === "nowrap" &&
+      (statusValue === undefined || (effectiveCss(style, frameOf(statusValue), options).get("flex-shrink") ?? "1") === "0");
+    return {
+      width: options.width,
+      theme: options.theme,
+      task,
+      status,
+      taskLeads: onLine.length > 0 && onLine[0] === taskElement,
+      statusTrails: onLine.length > 0 && onLine[onLine.length - 1] === statusElement,
+      sameLine:
+        taskElement !== undefined &&
+        statusElement !== undefined &&
+        lineElement !== undefined &&
+        onLine.length === 2,
+      lineHorizontal: lineCss.get("display") === "flex" && lineCss.get("flex-direction") !== "column",
+      title: task.value,
+      titleWraps: shrinks(taskCss) && taskCss.get("min-width") === "0" && titleCss.get("overflow-wrap") === "anywhere",
+      titleClearOfBadge: shrinks(taskCss) && badgeHolds,
+      facts: factFields.map((field) => attrOf(field, "data-field-label")),
+      dateTrails:
+        dueField !== undefined &&
+        factFields[factFields.length - 1] === dueField &&
+        dueCss.get("margin-left") === "auto",
+      calendar: dueValue === undefined ? "" : glyphIn(dueValue),
+      day: dayElement === undefined ? undefined : { label: visibleText(dayElement), day: attrOf(dayElement, "datetime") },
+      calendarGap,
+      calendarSeparated: calendarGap > 0 && dueValue !== undefined && glyphIn(dueValue) !== "" && dayElement !== undefined,
+    };
+  }
+
+  /** One labelled field's own layout at one width and theme, as a reader meets it. */
+  fieldLayout(label: string, options: { readonly width: number; readonly theme: "light" | "dark" }): FieldLayout {
+    const style = servedStyle(this.page.html);
+    const container = this.fieldElement(label);
+    const css = container === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(container), options);
+    const labelElement = container === undefined
+      ? undefined
+      : this.page.descendants(container).find((element) => attrOf(element, "class").split(/\s+/).includes("field-label"));
+    const value = this.valueElement(label);
+    const valueCss = value === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(value), options);
+    const labelCss = labelElement === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(labelElement), options);
+    const direction = css.get("flex-direction") ?? "row";
+    const gap = lengthPx(css.get("column-gap")) ?? lengthPx(css.get("gap")) ?? 0;
+    return {
+      label,
+      labelShown: labelElement !== undefined && shownAt(style, labelElement, options),
+      flex: css.get("display") === "flex",
+      direction,
+      sideBySide: direction !== "column",
+      stacked: direction === "column",
+      gap,
+      labelHolds: Number(labelCss.get("flex-shrink") ?? "1") === 0,
+      valueShrinks: Number(valueCss.get("flex-shrink") ?? "1") > 0,
+      valueWraps: valueCss.get("overflow-wrap") === "anywhere" || valueCss.get("word-break") === "break-word",
+    };
+  }
+
+  /** One labelled pair: its words, its layout and whether its two parts are told apart. */
+  pairLayout(label: string, options: { readonly width: number; readonly theme: "light" | "dark" }): PairLayout {
+    const layout = this.fieldLayout(label, options);
+    return {
+      label,
+      value: this.field(label)?.text ?? "",
+      layout,
+      separated: layout.labelShown && (layout.gap > 0 || layout.stacked),
+    };
   }
 
   /** The date this row displays, read from the row's own `time` element. */
