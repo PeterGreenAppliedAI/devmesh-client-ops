@@ -1438,6 +1438,79 @@ describe("client page: the phone tallies and the one task row", () => {
     }
   });
 
+  it("D3: keeps four complete, separated project captions inside the phone card in both themes", async () => {
+    // The phone layout's own regression: the project tally is one row of four
+    // figure-over-caption groups, each caption whole and each group's dot clear
+    // of the caption before it. The room the tally gets is the phone width less
+    // every inline inset above it on the served sheet, and the width the four
+    // whole captions and their gaps need is read from those same rules, so
+    // restoring an inset the project card gave up at a phone width — the old
+    // engagement row's 16 px side padding, or the card's own — takes that room
+    // away and fails on the figures.
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      const page = await send(server.origin, `/clients/${w.client.id}`);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const style = pageStyle(page.body);
+      // Pricing review carries one task in each workflow status, so the project
+      // prints four counts, each whole and in workflow order.
+      assert.deepEqual(
+        projectCounts(read, w.engagement.id, w.project.id).map((one) => [one.count, one.wording]),
+        [
+          [1, "Open"],
+          [1, "In progress"],
+          [1, "Waiting"],
+          [1, "Done"],
+        ],
+        "the project prints its four counts, each complete, in workflow order",
+      );
+      const list = countScopeElement(read.page, "project");
+      assert.ok(list !== undefined, "the project prints its own tally");
+      const groups = read.page.descendants(list!).filter((element) => element.tag === "li");
+      assert.equal(groups.length, 4, "the project tally holds four groups");
+      for (const theme of THEMES) {
+        const tokens = themeTokens(style, theme);
+        const listCss = effectiveCss(style, frameOf(list!), { width: PHONE, theme });
+        assert.match(
+          listCss.get("grid-template-columns") ?? "",
+          /^repeat\(4,/,
+          `${theme}: the project tally keeps four columns in one row`,
+        );
+        // The columns are separated by at least the layout's own gap, so no
+        // caption's dot runs into the caption before it.
+        const gap = columnGap(listCss);
+        assert.ok(
+          gap >= pxOf(resolveValue("var(--space-2)", tokens)),
+          `${theme}: the four columns keep at least the ${pxOf(resolveValue("var(--space-2)", tokens))} px gap, not ${gap} px`,
+        );
+        // The caption groups themselves stack their figure over their caption
+        // and keep the caption on one line, so each is read whole.
+        for (const [index, group] of groups.entries()) {
+          const groupCss = effectiveCss(style, frameOf(group), { width: PHONE, theme });
+          assert.equal(groupCss.get("flex-direction"), "column", `${theme}: group ${index} stacks its figure over its caption`);
+          const badgeElement = read.page.descendants(group).find((element) => attrOf(element, "data-tone") !== "");
+          assert.ok(badgeElement !== undefined, `${theme}: group ${index} prints its caption`);
+          const badgeCss = effectiveCss(style, frameOf(badgeElement!), { width: PHONE, theme });
+          assert.equal(badgeCss.get("text-wrap"), "nowrap", `${theme}: group ${index} keeps its caption on one line`);
+          assert.notEqual(badgeCss.get("display"), "none", `${theme}: group ${index} shows its caption`);
+        }
+        // Every group has to sit inside the card: the room the card leaves,
+        // measured across every inset above the tally, covers the four whole
+        // captions and the three gaps between them.
+        const available = PHONE - inlineInsets(style, list!, PHONE, theme);
+        const needed = tracksNeed(style, list!, PHONE, theme);
+        assert.ok(
+          available >= needed,
+          `${theme}: the four captions need ${Math.ceil(needed)} px of the ${available} px the phone card leaves`,
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
   it("D3: fits the whole metadata line of task-1 on both routes at 390 px", async () => {
     const server = await running();
     try {

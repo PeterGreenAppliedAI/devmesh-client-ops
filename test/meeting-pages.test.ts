@@ -1435,8 +1435,28 @@ describe("meeting pages: client overview", () => {
       assert.ok(!commitments.links.some((one) => one.href === `/items/${followUp.id}`), "commitments hold only commitments");
       assert.ok(waitingGroup.links.some((one) => one.href === `/items/${waiting.id}`), "waiting items hold the waiting item");
       assert.ok(!waitingGroup.links.some((one) => one.href === `/items/${followUp.id}`), "waiting items hold only waiting items");
-      // The closed waiting item is not in the open groups.
-      assert.ok(!waitingGroup.links.some((one) => one.href === `/items/${closedWaiting.id}`), "the closed waiting item is not listed");
+      // The closed waiting item appears nowhere inside the Work jump target:
+      // every group the `#work` destination holds is read, not just the open
+      // waiting group, so a closed item that reappeared under another kind —
+      // or under Current tasks — is caught where the jump link lands.
+      const workScope = overview.jumpTarget("#work");
+      assert.ok(workScope !== undefined, "the Work jump lands on an element");
+      assert.deepEqual(
+        overview.page
+          .links(workScope)
+          .filter((one) => (one.href ?? "").startsWith("/items/") && !(one.href ?? "").endsWith("/edit"))
+          .map((one) => one.href),
+        [`/items/${followUp.id}`, `/items/${commitment.id}`, `/items/${waiting.id}`],
+        "only the three open work items are linked inside the Work destination",
+      );
+      assert.ok(
+        !overview.page.links(workScope).some((one) => one.href === `/items/${closedWaiting.id}`),
+        "the closed waiting item is linked nowhere in the Work destination",
+      );
+      assert.ok(
+        !overview.page.descendants(workScope).some((element) => element.text.includes("Old wait")),
+        "the closed waiting item's title is printed nowhere in the Work destination",
+      );
       // The other client's follow-up is not in this overview.
       assert.ok(!page.body.includes("Other follow"));
       assert.ok(!page.body.includes(`href="/items/${other.id}"`));
