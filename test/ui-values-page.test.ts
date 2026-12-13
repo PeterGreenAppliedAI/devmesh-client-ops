@@ -22,7 +22,7 @@ import { escapeHtml } from "../src/html.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readDue, type CollectionRow } from "./collection-page.ts";
-import { attrOf, Page } from "./page-reader.ts";
+import { attrOf, Page, visibleText } from "./page-reader.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -183,17 +183,26 @@ describe("ui-values: Due renders the shared vocabulary", () => {
       const row = rowOf(due.body, "/tasks/task-1");
       const status = row.field("Status")!;
       assert.equal(status.text, "In progress", "the badge reads as the human wording");
-      assert.ok(
-        status.markup.includes('<span class="badge badge-info" data-tone="info">In progress</span>'),
-        "the status is a visible info badge",
-      );
+      const statusValue = row.valueElement("Status")!;
+      const badge = row.page.descendants(statusValue).find((element) => attrOf(element, "class").split(/\s+/).includes("badge"))!;
+      assert.ok(badge !== undefined, "the status is a visible badge");
+      assert.equal(visibleText(badge), "In progress", "the badge's own word is the one a person reads");
+      assert.equal(attrOf(badge, "data-tone"), "info", "the in-progress badge carries the info tone");
       const priority = row.field("Priority")!;
       assert.equal(priority.text, "High", "the priority reads as its own word");
       assert.equal(priority.glyph, "high", "the stored high priority draws the high chevrons");
-      assert.ok(!priority.markup.includes("badge"), "the priority is not a badge");
+      const priorityValue = row.valueElement("Priority")!;
+      assert.ok(
+        !row.page.descendants(priorityValue).some((element) => attrOf(element, "class").split(/\s+/).includes("badge")),
+        "the priority is not a badge",
+      );
       assert.equal(row.datetime, LEAP_DAY, "the row's own day is readable and stored");
       assert.equal(row.date, "Tue 29 Feb 2028", "the row shows the shared readable text");
-      assert.ok(row.outer.includes(`<time datetime="${LEAP_DAY}">Tue 29 Feb 2028</time>`), "the row's day is a semantic time");
+      const layout = row.dueLayout({ width: 1366, theme: "light" });
+      assert.equal(layout.day?.day, LEAP_DAY, "the Due value's own semantic day is the stored leap day");
+      assert.equal(layout.day?.label, "Tue 29 Feb 2028", "the Due value shows that day readably");
+      assert.equal(layout.calendar, "calendar", "the Due value draws its calendar beside the day");
+      assert.ok(layout.calendarSeparated, "the calendar is held apart from the day it stands beside");
       assert.equal(textOf(fieldMarkupOf(row, "Owner")), OWNER, "the owner reads literally");
       assert.ok(due.body.includes("on_hold &lt;A&gt;"), "the owner's angle brackets are escaped");
       assert.ok(!due.body.includes("on_hold <A>"), "the owner never reaches the document unescaped");
@@ -201,12 +210,14 @@ describe("ui-values: Due renders the shared vocabulary", () => {
 
       // The overdue group's row shows its own badge on the warning pair.
       const late = rowOf(due.body, "/tasks/task-2");
-      assert.ok(
-        fieldMarkupOf(late, "Status").includes(
-          '<span class="badge badge-warning" data-tone="warning">Waiting</span>',
-        ),
-        "the waiting status is a warning badge",
-      );
+      const lateStatus = late.field("Status")!;
+      assert.equal(lateStatus.text, "Waiting");
+      const lateBadge = late.page
+        .descendants(late.valueElement("Status")!)
+        .find((element) => attrOf(element, "class").split(/\s+/).includes("badge"))!;
+      assert.equal(visibleText(lateBadge), "Waiting", "the waiting status reads as its own word");
+      assert.equal(attrOf(lateBadge, "data-tone"), "warning", "the waiting status is a warning badge");
+      assert.equal(late.dueLayout({ width: 1366, theme: "light" }).day?.day, "2028-02-27", "the overdue row stores its own day");
 
       // The introduction and both captions carry the same readable days.
       const page = readDue(due.body);
@@ -224,8 +235,8 @@ describe("ui-values: Due renders the shared vocabulary", () => {
       assert.equal(row.field("Due date"), undefined, "the Due row shows no Due date field");
       assert.equal(row.field("Due")!.text, "Tue 29 Feb 2028", "the Due field reads the day beside its own label");
       assert.equal(row.field("Due")!.glyph, "calendar", "the Due value draws its calendar beside the words");
-      assert.ok(row.field("Due")!.markup.includes(`<time datetime="${LEAP_DAY}">Tue 29 Feb 2028</time>`),
-        "the Due field's value is that same labelled element");
+      assert.equal(row.dueLayout({ width: 1366, theme: "light" }).day?.label, "Tue 29 Feb 2028",
+        "the Due field's value is that same labelled day");
     } finally {
       await app.close();
     }
