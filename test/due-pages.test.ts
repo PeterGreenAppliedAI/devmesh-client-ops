@@ -27,7 +27,7 @@ import { visibleText } from "./page-reader.ts";
 import { attrOf, Page } from "./page-reader.ts";
 import { readShell } from "./shell-page.ts";
 import { homeGroupOf, readHome } from "./home-groups.ts";
-import { actionTreatment, effectiveCss, frameOf, linkStates, pairReading, recognisableAction } from "./style-rules.ts";
+import { actionTreatment, effectiveCss, frameOf, linkStates, pairReading, recognisableAction, themeTokens } from "./style-rules.ts";
 import { cascadeStyle } from "./stylesheet.ts";
 
 const roots: string[] = [];
@@ -1409,6 +1409,23 @@ describe("due: presentation", () => {
       const skip = shell.skipLink();
       assert.equal(skip.label, "Skip to main content");
       assert.ok(skip.target !== undefined && skip.target.id === "main", "the skip link reaches main");
+      // Unfocused, the skip link waits off the visible page: the served sheet
+      // gives it an absolute position above the top edge, and only focus brings
+      // it down to a stated offset, so it never covers the content it skips.
+      const style = servedStyle(due.body);
+      const skipTarget = shell.page.elements.find((element) => element.tag === "a" && visibleText(element) === "Skip to main content")!;
+      for (const theme of ["light", "dark"] as const) {
+        for (const width of [1366, 390]) {
+          const options = { width, theme };
+          const resting = effectiveCss(style, frameOf(skipTarget), options);
+          const top = Number((resting.get("top") ?? "").replace(/rem$/, "")) * 16;
+          assert.equal(resting.get("position"), "absolute", `${theme} ${width}: the skip link leaves the flow`);
+          assert.ok(top < 0, `${theme} ${width}: unfocused, the skip link sits above the page (top ${resting.get("top")})`);
+          const focused = effectiveCss(style, { ...frameOf(skipTarget), states: ["focus"] }, options);
+          const focusedTop = Number((focused.get("top") ?? "").replace(/rem$/, "")) * 16;
+          assert.ok(focusedTop >= 0, `${theme} ${width}: focus brings the skip link onto the page`);
+        }
+      }
       assert.deepEqual(
         shell.copies().map((copy) => [...copy.workspace, ...copy.archived].map((link) => [link.label, link.href])),
         [PRIMARY_PAIRS.map((pair) => [...pair]), PRIMARY_PAIRS.map((pair) => [...pair])],
@@ -1425,7 +1442,6 @@ describe("due: presentation", () => {
       // shown at 1366 px and the phone menu is what a phone reader gets; the
       // content column can shrink and a row's long value wraps rather than
       // running off the page.
-      const style = servedStyle(due.body);
       const rail = shell.scope("rail");
       const menu = shell.scope("phone-menu");
       const laptopRail = effectiveCss(style, frameOf(rail), { width: 1366, theme: "light" });
@@ -1455,16 +1471,57 @@ describe("due: presentation", () => {
               `${theme} ${width} ${id}: the Task label stays told apart from its title`,
             );
           }
+          // Every non-Task field value shrinks and wraps in the served sheet, so
+          // a long owner, priority word or stored day breaks rather than running
+          // past its field: the row is read through each of those fields, not
+          // only through its title.
+          for (const id of ["task-13", "task-2"]) {
+            const row = page.row(id)!;
+            for (const label of ["Owner", "Priority", "Due", "Status"]) {
+              const value = row.valueElement(label);
+              assert.ok(value !== undefined, `${theme} ${width} ${id}: the ${label} field draws its value`);
+              const css = effectiveCss(style, frameOf(value), options);
+              assert.ok(
+                css.get("min-width") === "0" &&
+                  /anywhere|break-word/.test(css.get("overflow-wrap") ?? css.get("word-break") ?? ""),
+                `${theme} ${width} ${id}: the ${label} value shrinks and wraps inside its field`,
+              );
+            }
+          }
         }
       }
-      // A keyboard reader still lands a visible ring, and the phone menu's own
-      // links keep the 44 px target the shell already gives them.
+      // A keyboard reader still lands a visible ring -- a positive width, a
+      // visible style and the shared `--focus` colour together -- and the phone
+      // menu's own links keep the 44 px target the shell already gives them.
       const primary = shell.copy("phone-menu").workspace[0];
       const anchor = shell.page
         .links(shell.scope("phone-menu"))
         .find((element) => (element.href ?? "") === primary.href)!;
-      const ring = effectiveCss(style, { ...frameOf(anchor), states: ["focus-visible"] }, { width: 390, theme: "light" });
-      assert.match(ring.get("outline") ?? "", /var\(--focus\)|solid/, "a focused link draws the shared ring");
+      const rowAnchor = page.row("task-2")!.titleElement!;
+      for (const theme of ["light", "dark"] as const) {
+        for (const width of [1366, 390]) {
+          const options = { width, theme };
+          const ink = themeTokens(style, theme).get("--focus")!;
+          for (const [name, focused] of [["phone menu", anchor], ["row title", rowAnchor]] as const) {
+            const ring = effectiveCss(style, { ...frameOf(focused), states: ["focus-visible"] }, options).get("outline") ?? "";
+            const parts = ring.split(/\s+/);
+            const drawn = parts.find((part) => /^[\d.]+px$/.test(part));
+            assert.ok(
+              drawn !== undefined && Number(drawn.replace("px", "")) > 0,
+              `${theme} ${width}: the ${name} rings at a positive width`,
+            );
+            assert.ok(
+              parts.some((part) => /^(solid|dashed|dotted|double)$/.test(part)),
+              `${theme} ${width}: the ${name} ring is a visible style`,
+            );
+            assert.equal(
+              parts.find((part) => part.startsWith("#")),
+              ink,
+              `${theme} ${width}: the ${name} ring takes the shared focus colour`,
+            );
+          }
+        }
+      }
       const minHeight = effectiveCss(style, frameOf(anchor), { width: 390, theme: "light" }).get("min-height");
       assert.equal(minHeight, "44px", "the phone menu's links keep a usable target");
     } finally {
