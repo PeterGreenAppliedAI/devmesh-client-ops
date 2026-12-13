@@ -27,6 +27,8 @@ import { renderCreateStartPage, type CreateStartFamily } from "./create-start-pa
 import { renderWorkspaceListPage, type WorkspaceListFamily } from "./workspace-list-pages.ts";
 import { renderSearchPage } from "./search-pages.ts";
 import { health } from "./index.ts";
+import { UI_STYLE } from "./ui-style.ts";
+import { UI_STYLESHEET_PATH } from "./ui-stylesheet.ts";
 import {
   layoutContextFor,
   layoutContextForFormError,
@@ -229,9 +231,19 @@ const GENERIC_FAILURE = "An unexpected error occurred.";
 const SHELL_HEADERS: ReadonlySet<string> = new Set(["content-type", "cache-control", "content-length"]);
 
 /**
- * Send one response. `Cache-Control: no-store` is set here for every response,
- * so no route result can omit it or replace it with a cacheable value; the
- * Content-Type is the shell's own too.
+ * The exact UTF-8 bytes of the shared stylesheet, prepared once from the one
+ * `UI_STYLE` string. The buffer stays private to this module: a route never
+ * supplies stylesheet bytes, so nothing can be served under the hashed URL
+ * that is not the current sheet.
+ */
+const STYLESHEET_BYTES = Buffer.from(UI_STYLE, "utf8");
+
+/**
+ * Send one response. `Cache-Control: no-store` is set here for every response
+ * this writer answers — pages, redirects, plain-text errors and downloads — so
+ * no route result can omit it or replace it with a cacheable value; the
+ * Content-Type is the shell's own too. The one cacheable response is the
+ * built-in stylesheet, written by its own private `sendStylesheet`.
  */
 function send(
   res: ServerResponse,
@@ -250,6 +262,24 @@ function send(
   headers["Content-Length"] = String(payload.byteLength);
   res.writeHead(status, headers);
   res.end(payload);
+}
+
+/**
+ * Send the built-in shared stylesheet from memory.
+ *
+ * This is the shell's one private cache exception: the path names the exact
+ * bytes by digest, so the response is immutable and is never revalidated. Every
+ * header here is the shell's own fixed header and no route-supplied header is
+ * merged in, so the exception cannot leak into a route result and a route can
+ * never acquire a cacheable policy.
+ */
+function sendStylesheet(res: ServerResponse): void {
+  res.writeHead(200, {
+    "Content-Type": "text/css; charset=utf-8",
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "Content-Length": String(STYLESHEET_BYTES.byteLength),
+  });
+  res.end(STYLESHEET_BYTES);
 }
 
 function sendPage(res: ServerResponse, status: number, page: Page): void {
@@ -805,6 +835,23 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
   }
 
   /**
+   * Take the final-reply ownership check that every successful response path
+   * shares: another path may already own this request's settlement or the
+   * socket's one closing reply, and it owns the closure too, so this path
+   * returns without touching the socket; a reply that has started, ended or
+   * whose peer has gone is closed instead of written again. True when this path
+   * still owns the reply and may write it.
+   */
+  function claimReply(req: IncomingMessage, res: ServerResponse, state: RequestState): boolean {
+    if (state.settled || closingReplies.has(req.socket)) return false;
+    if (res.headersSent || res.writableEnded || res.destroyed || !req.socket.writable) {
+      res.destroy();
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * Refuse a multipart excess without buffering any further body byte. The
    * connection is reserved synchronously, arriving bytes are drained and
    * discarded, and the one 413 is written with the connection set to close.
@@ -879,9 +926,17 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
       // route by itself: a method refusal there is remembered so it can answer
       // `Allow: GET`, and a matched fixed slot carries the route dispatch
       // selected for it, so nothing below re-resolves the path.
-      const route =
-        matched instanceof MethodRefusal ? undefined : matched instanceof FixedWorkspaceSlot ? matched.route : matched;
+      // The built-in stylesheet destination is named by its own sentinel and
+      // is not a route at all, so it is excluded here and answered directly
+      // after the body guards below, before any ordinary route is invoked.
+      const stylesheet = matched === STYLESHEET;
+      let route: Route | undefined | typeof UNREGISTERED;
+      if (stylesheet) route = undefined;
+      else if (matched instanceof MethodRefusal) route = undefined;
+      else if (matched instanceof FixedWorkspaceSlot) route = matched.route;
+      else route = matched;
       multipart =
+        !stylesheet &&
         route !== UNREGISTERED &&
         route !== undefined &&
         route.method === method &&
@@ -922,8 +977,18 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         form = await readForm(req, DEFAULT_MAX_BODY_BYTES);
       }
 
-      // The body guards above ran whatever the destination; only now is an
-      // unregistered path or a wrong method answered.
+      // The body guards above ran whatever the destination, so a refused Host,
+      // Origin, content type or body keeps its own answer for the stylesheet
+      // too. Only now is the built-in asset sent — directly from memory, with
+      // no route render, layout, snapshot or file read, and none of the
+      // ordinary route result writers' no-store policy.
+      if (stylesheet) {
+        if (!claimReply(req, res, state)) return;
+        sendStylesheet(res);
+        return;
+      }
+
+      // Only now is an unregistered path or a wrong method answered.
       if (route === UNREGISTERED) {
         send(res, 404, "Not found.\n", "text/plain; charset=utf-8");
         return;
@@ -955,16 +1020,11 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         file,
         ...decodedQuery,
       });
-      // Another path may already own this request's settlement or the socket's
-      // one closing reply. It also owns the closure; let its reply finish
-      // instead of destroying the socket underneath it or appending another.
-      if (state.settled || closingReplies.has(req.socket)) return;
-      // This path still owns the request. If its final reply has started or the
-      // peer has gone, close without writing another reply.
-      if (res.headersSent || res.writableEnded || res.destroyed || !req.socket.writable) {
-        res.destroy();
-        return;
-      }
+      // The shared ownership check: another path may already own this
+      // request's settlement or the socket's one closing reply, and this path
+      // must then let its reply finish instead of destroying the socket
+      // underneath it or appending another.
+      if (!claimReply(req, res, state)) return;
       sendRouteResult(res, result, path, options.store);
     } catch (error) {
       // A parser-error fallback or an abort may already have settled this
@@ -1060,6 +1120,15 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
 const UNREGISTERED = Symbol("unregistered");
 
 /**
+ * The sentinel for the built-in shared stylesheet: the content-hashed path that
+ * serves `UI_STYLE`'s bytes. Like `UNREGISTERED` it is private to the shell, so
+ * the asset needs no public route, no route table entry and no route-result
+ * variant; `dispatch` names it only for the exact current path and only for a
+ * `GET`.
+ */
+const STYLESHEET = Symbol("stylesheet");
+
+/**
  * A refusal decided by dispatch: the path named a fixed GET-only slot and the
  * request used another method. The `Allow` header names the one method that
  * slot accepts, so the answer is `405` with `Allow: GET` rather than the
@@ -1093,18 +1162,25 @@ class FixedWorkspaceSlot {
 }
 
 /**
- * Find the guarded route for a path: the fixed `/`, `/health` and (when the
- * table declares it) `/due` routes, then a registered fixed workspace GET slot
- * by exact path, else the extension's route for a matched hierarchy path. An
- * unmatched path is reported separately so the caller answers it as
- * unregistered. The path is matched at most once, and the matched value names
- * the route.
+ * Find the guarded route for a path: the built-in stylesheet, the fixed `/`,
+ * `/health` and (when the table declares it) `/due` routes, then a registered
+ * fixed workspace GET slot by exact path, else the extension's route for a
+ * matched hierarchy path. An unmatched path is reported separately so the
+ * caller answers it as unregistered. The path is matched at most once, and the
+ * matched value names the route.
  */
 function dispatch(
   routes: Routes,
   path: string,
   method: "GET" | "POST",
-): Route | undefined | typeof UNREGISTERED | MethodRefusal | FixedWorkspaceSlot {
+): Route | undefined | typeof UNREGISTERED | typeof STYLESHEET | MethodRefusal | FixedWorkspaceSlot {
+  // The server's own asset is matched on the exact query-free path, before any
+  // route table is read and before the hierarchy extension: it is GET-only, so
+  // another method is refused here with `Allow: GET`, and a different digest or
+  // an extra path segment is a different path that stays unregistered.
+  if (path === UI_STYLESHEET_PATH) {
+    return method === "GET" ? STYLESHEET : new MethodRefusal("GET");
+  }
   if (path === "/due" && routes.due !== undefined) {
     return method === "GET" ? routes.due.get : new MethodRefusal("GET");
   }
