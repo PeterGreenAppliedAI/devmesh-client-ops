@@ -94,6 +94,12 @@ export interface HomeGroup {
   readonly id: string;
   /** The group's own heading text, such as `Overdue`. */
   readonly heading: string;
+  /**
+   * The semantic tone its heading indicator carries, such as `neutral`, or ""
+   * when the heading draws a plain undecorated dot. Read from the decoration
+   * inside that heading alone, so a row's own chip never answers for it.
+   */
+  readonly indicatorTone: string;
   readonly rows: readonly HomeRow[];
   /** The `datetime` values of the group's range endpoints, in order. */
   readonly range: readonly string[];
@@ -287,19 +293,29 @@ export function readHome(html: string): Home {
     };
   });
 
-  const groups: HomeGroup[] = page.withAttr("data-group-id").map((element) => ({
-    id: attrOf(element, "data-group-id"),
-    heading: visibleText(page.descendants(element).find((child) => child.tag === "h2")),
-    rows: rowsIn(page, element),
-    range: [
-      ...page.descendants(
-        page.descendants(element).find((child) => attrOf(child, "data-field") === "range"),
-      ),
-    ]
-      .filter((child) => child.tag === "time")
-      .map((child) => attrOf(child, "datetime")),
-    outer: element.outer,
-  }));
+  const groups: HomeGroup[] = page.withAttr("data-group-id").map((element) => {
+    // The group's heading is located once: its own visible words, and the tone
+    // of the decorative indicator drawn inside that same heading. A row's badge
+    // can never supply the heading's tone, and a heading with no mark reads "".
+    const heading = page.descendants(element).find((child) => child.tag === "h2");
+    const indicator = page
+      .descendants(heading)
+      .find((child) => child.tag === "i" && attrOf(child, "aria-hidden") === "true");
+    return {
+      id: attrOf(element, "data-group-id"),
+      heading: visibleText(heading),
+      indicatorTone: attrOf(indicator, "data-tone"),
+      rows: rowsIn(page, element),
+      range: [
+        ...page.descendants(
+          page.descendants(element).find((child) => attrOf(child, "data-field") === "range"),
+        ),
+      ]
+        .filter((child) => child.tag === "time")
+        .map((child) => attrOf(child, "datetime")),
+      outer: element.outer,
+    };
+  });
 
   const panels: HomePanel[] = page.withAttr("data-panel").map((element) => ({
     panel: attrOf(element, "data-panel"),
@@ -345,6 +361,11 @@ export function readHome(html: string): Home {
 export function homeGroupOf(home: Home, title: string): HomeGroup | undefined {
   const id = homeGroupId(title);
   return home.groups.find((group) => group.id === id);
+}
+
+/** The semantic tone a group's heading indicator carries, or "" for none. */
+export function homeIndicatorTone(home: Home, title: string): string {
+  return homeGroupOf(home, title)?.indicatorTone ?? "";
 }
 
 /** One agenda group's rows by selector title; no group draws no rows. */

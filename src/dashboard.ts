@@ -1112,8 +1112,13 @@ export const GROUP_IDS: Readonly<Record<DashboardSectionKind, string>> = Object.
 function renderGroup(section: DashboardSection, rows: readonly DashboardRow[], context: RenderContext): string {
   const label = GROUP_LABELS[section.kind] ?? section.title;
   const range = rangeMarkup(section, context);
+  const groupId = GROUP_IDS[section.kind];
+  // An Open blocker's own state is the neutral Open tone, so the group's
+  // decorative dot carries that same semantic mark: the heading and the record
+  // it leads state one workflow state. Every other group keeps its plain dot.
+  const tone = groupId === GROUP_IDS.blocker ? ' data-tone="neutral"' : "";
   const rendered = rows.map((row) => renderRow(row as RenderedRow, context)).join("");
-  return `<section class="group agenda-group" id="${GROUP_IDS[section.kind]}" data-group-id="${GROUP_IDS[section.kind]}"><div class="grouphead"><h2><i aria-hidden="true"></i>${escapeHtml(label)}</h2>${range}</div><ul class="rows">${rendered}</ul></section>`;
+  return `<section class="group agenda-group" id="${groupId}" data-group-id="${groupId}"><div class="grouphead"><h2><i aria-hidden="true"${tone}></i>${escapeHtml(label)}</h2>${range}</div><ul class="rows">${rendered}</ul></section>`;
 }
 
 /** The rows each group actually displays, plus the fragments the tiles need. */
