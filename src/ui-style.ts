@@ -863,7 +863,13 @@ export const UI_STYLE = [
   ".engagement-detail :is(.group-head,.header-actions){display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-2);min-width:0}",
   ".engagement-detail .group-head>h2{min-width:0;overflow-wrap:anywhere}",
   ".engagement-detail .panelhead .header-actions{margin-left:auto}",
-  ".engagement-detail .header-actions .ui-link:not(.action-primary){color:var(--accent);font-weight:var(--weight-semibold)}",
+  // Work's project-group controls and Meetings' own actions carry the compact
+  // secondary-Add typography: the same written size, the same vertical target
+  // padding and the accent ink before and after a visit, so a text-only
+  // destination reads beside the plus-marked creation controls rather than as
+  // prose. Wrapping and the shared focus treatment are unchanged.
+  ".engagement-detail :is(.group-head,.panelhead) .header-actions .ui-link:not(.action-primary){display:inline-flex;align-items:center;gap:var(--space-1);padding:var(--space-1) var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);line-height:var(--line-height);color:var(--accent);min-height:24px;max-width:100%;overflow-wrap:anywhere}",
+  ".engagement-detail :is(.group-head,.panelhead) .header-actions .ui-link:not(.action-primary):link,.engagement-detail :is(.group-head,.panelhead) .header-actions .ui-link:not(.action-primary):visited{color:var(--accent)}",
   // Work and Meetings share a top.
   ".engagement-detail>.section,.project-detail>.section{align-self:start;margin-top:var(--space-0)}",
   // Row gutter.
