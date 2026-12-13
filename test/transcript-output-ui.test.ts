@@ -295,6 +295,56 @@ describe("transcript output: readable meeting metadata", () => {
     }
   });
 
+  /**
+   * Import `Agenda` into a fresh engagement once, then repeat it with only the
+   * Notes changed, and read the repeat result's conflict entries through the
+   * direct route renderer. Both imports go through the real route over an
+   * on-disk store, so the page read here is the page the route serves.
+   */
+  async function repeatedNotesConflict(
+    firstNotes: string,
+    repeatNotes: string,
+  ): Promise<{ field: string; submitted: string; kept: string }[]> {
+    const store = await openStore(tempDir());
+    try {
+      const client = await store.createClient(CLIENT_VALUES);
+      const engagement = await store.createEngagement({ clientId: client.id, name: "Alpha" });
+      assert.equal(engagement.id, "engagement-1", "a fresh store names its first engagement engagement-1");
+      const path = `/engagements/${engagement.id}/transcripts/import`;
+      const post = transcriptImportRoutes(store).engagementImport.post!;
+      const importWith = async (notes: string) =>
+        await post.render({
+          method: "POST",
+          path,
+          form: { title: "Review", date: "2026-12-08", notes, projectId: "", paste: "Agenda" },
+          file: null,
+        });
+      await importWith(firstNotes);
+      const repeat = await importWith(repeatNotes);
+      return readTranscript(repeat.html).conflicts().map((entry) => ({
+        field: entry.field,
+        submitted: entry.submitted,
+        kept: entry.kept,
+      }));
+    } finally {
+      await store.close();
+    }
+  }
+
+  it("counts the trailing spaces of the submitted Notes value", async () => {
+    const entries = await repeatedNotesConflict("Call\nOK", "Call\nOK  ");
+    assert.deepEqual(entries, [
+      { field: "Notes", submitted: "Call\nOK  [2 trailing spaces]", kept: "Call\nOK" },
+    ]);
+  });
+
+  it("counts the trailing spaces of the kept Notes value", async () => {
+    const entries = await repeatedNotesConflict("Call\nOK  ", "Call\nOK");
+    assert.deepEqual(entries, [
+      { field: "Notes", submitted: "Call\nOK", kept: "Call\nOK  [2 trailing spaces]" },
+    ]);
+  });
+
   it("links both sides of a project conflict by name and marks an empty side", async () => {
     const { base, app } = await running();
     try {

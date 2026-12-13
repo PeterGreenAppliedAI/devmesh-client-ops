@@ -582,7 +582,15 @@ function conflictItem(conflict: TranscriptConflict, snapshot: Snapshot): string 
   const value = (raw: string): string => {
     if (conflict.field === "date") return timeElement(raw);
     if (conflict.field === "projectId") return conflictProject(raw, snapshot);
-    return escapeHtml(raw);
+    if (conflict.field !== "notes") return escapeHtml(raw);
+    // A notes value keeps its own trailing spaces, which a reader cannot see:
+    // count the run this value (and only this value) ends with and name it
+    // inline, straight after the complete escaped value.
+    let index = raw.length;
+    while (index > 0 && raw[index - 1] === " ") index -= 1;
+    const trailing = raw.length - index;
+    if (trailing === 0) return escapeHtml(raw);
+    return `${escapeHtml(raw)}[${trailing} trailing space${trailing === 1 ? "" : "s"}]`;
   };
   return (
     `<div class="conflict-row" data-result-conflict>` +
