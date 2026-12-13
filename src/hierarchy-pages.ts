@@ -1100,7 +1100,7 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
       body,
       `data-project-scope="${escapeHtml(project.id)}"`,
       headerActions(
-        secondaryAddLink(`/projects/${encodeURIComponent(project.id)}`, "Open project"),
+        uiLink(`/projects/${encodeURIComponent(project.id)}`, "Open project"),
         secondaryAddLink(createStartHref("task", { kind: "project", id: project.id }), "Add task"),
         secondaryAddLink(
           createStartHref("work-item", { kind: "project", id: project.id }),

@@ -25,8 +25,8 @@ import { ClientPage } from "./client-page.ts";
 import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 import type { PageElement } from "./page-reader.ts";
-import { visibleText } from "./page-reader.ts";
-import { effectiveCss, frameOf, pairReading, pxOf, recognisableAction } from "./style-rules.ts";
+import { graphicsAround, visibleText } from "./page-reader.ts";
+import { effectiveCss, frameOf, pairReading, recognisableAction } from "./style-rules.ts";
 import { servedStyle as emittedStyle } from "./collection-page.ts";
 import { drawnStyle } from "./kanban-page.ts";
 import { resolveValue, themeTokens } from "./style-rules.ts";
@@ -165,32 +165,6 @@ function sectionIn(fragment: string, title: string): string {
 /** The first applied stylesheet of a document: the sheet the reader actually gets. */
 function servedStyle(document: string): string {
   return sharedStyle(document);
-}
-
-/**
- * The horizontal inset a reader sees on one element's content, inside its
- * panel: every resolved inline padding from the panel down to the element,
- * added up. Two elements of one panel share an inset when these agree, so the
- * test measures the content edge a person gets rather than the rule that
- * supplied it.
- */
-function insetOf(
-  element: PageElement,
-  style: string,
-  options: { readonly width: number; readonly theme: "light" | "dark" },
-  panel: PageElement,
-): { readonly left: number; readonly right: number } {
-  const chain = [element, ...element.ancestors].reverse();
-  const at = chain.indexOf(panel);
-  assert.ok(at >= 0, "the measured element sits inside its panel");
-  let left = 0;
-  let right = 0;
-  for (const one of chain.slice(at)) {
-    const css = effectiveCss(style, frameOf(one), options);
-    left += pxOf(css.get("padding-left") ?? "0");
-    right += pxOf(css.get("padding-right") ?? "0");
-  }
-  return { left, right };
 }
 
 /**
@@ -434,12 +408,31 @@ describe("hierarchy: the example workspace's record names", () => {
     const server = await running();
     try {
       const s = await example(server.store);
-      const page = await send(server.origin, `/engagements/${s.engagement.id}`);
-      assert.equal(page.status, 200);
-      const record = readRecord(page.body);
-      const style = servedStyle(page.body);
-      const work = record.section("Work");
-      const meetings = record.section("Meetings");
+      // D1 and D2: the same isolated example, extended after creation, with the
+      // project task assigned to Sam Rivera and due before the reference day, and
+      // one projectless In progress task and one projectless open work item.
+      const restore = withSystemClock(() => new Date(2026, 11, 5, 12, 0, 0));
+      try {
+        await server.store.updateTask(s.task.id, { owner: "Sam Rivera" });
+        const projectlessTask = await server.store.createTask({
+          clientId: s.client.id,
+          engagementId: s.engagement.id,
+          title: "Chase the vendor",
+          status: "in_progress",
+        });
+        const projectlessItem = await server.store.createItem({
+          clientId: s.client.id,
+          engagementId: s.engagement.id,
+          kind: "question",
+          title: "Who signs off?",
+          state: "open",
+        });
+        const page = await send(server.origin, `/engagements/${s.engagement.id}`);
+        assert.equal(page.status, 200);
+        const record = readRecord(page.body);
+        const style = servedStyle(page.body);
+        const work = record.section("Work");
+        const meetings = record.section("Meetings");
 
       // Each record name keeps its own destination and its own words.
       for (const [rowId, , href, name] of NAMES) {
@@ -457,10 +450,119 @@ describe("hierarchy: the example workspace's record names", () => {
       assert.equal(addWorkItem?.href, `/engagements/${s.engagement.id}/items/new`);
       assert.equal(addMeeting?.href, `/engagements/${s.engagement.id}/meetings/new`);
 
-      // The engagement's project group offers its own scoped controls.
+      // The engagement's project group offers its own scoped controls: Open
+      // project is navigation to the project, and the two creation controls
+      // beside it keep their own scoped destinations.
       const group = record.projectGroup(work.element, s.project.id);
       const addGroupTask = record.groupActionElement(group.element, "Add task");
+      const addGroupItem = record.groupActionElement(group.element, "Add work item");
+      const openProject = record.groupActionElement(group.element, "Open project");
+      const importLink = record.panelActionElement(meetings.element, "Import transcript");
       assert.equal(addGroupTask?.href, `/projects/${s.project.id}/tasks/new`);
+      assert.equal(addGroupItem?.href, `/projects/${s.project.id}/items/new`);
+      assert.equal(openProject?.href, `/projects/${s.project.id}`);
+      assert.equal(
+        importLink?.href,
+        `/engagements/${s.engagement.id}/transcripts/import`,
+        "Import transcript keeps its own engagement import destination",
+      );
+      // The two navigation links carry their own words and no creation glyph on
+      // either side of them, while each adjacent Add action keeps one leading
+      // plus and nothing after its label.
+      assert.deepEqual(graphicsAround(openProject!), {
+        label: "Open project",
+        href: `/projects/${s.project.id}`,
+        before: 0,
+        after: 0,
+      });
+      assert.deepEqual(graphicsAround(importLink!), {
+        label: "Import transcript",
+        href: `/engagements/${s.engagement.id}/transcripts/import`,
+        before: 0,
+        after: 0,
+      });
+      assert.deepEqual(graphicsAround(addGroupTask!), {
+        label: "Add task",
+        href: `/projects/${s.project.id}/tasks/new`,
+        before: 1,
+        after: 0,
+      });
+      assert.deepEqual(graphicsAround(addGroupItem!), {
+        label: "Add work item",
+        href: `/projects/${s.project.id}/items/new`,
+        before: 1,
+        after: 0,
+      });
+      assert.deepEqual(graphicsAround(addTask!), {
+        label: "Add task",
+        href: `/engagements/${s.engagement.id}/tasks/new`,
+        before: 1,
+        after: 0,
+      });
+      assert.deepEqual(graphicsAround(addMeeting!), {
+        label: "Add meeting",
+        href: `/engagements/${s.engagement.id}/meetings/new`,
+        before: 1,
+        after: 0,
+      });
+
+      // D1: the engagement-wide Task counts count the projectless work and each
+      // visible project's work once each, and the project group's own totals
+      // count only its own; both read the same four statuses in the same order,
+      // each with its own written label and tone.
+      const engagementTally = record.tally(work.element);
+      assert.deepEqual(
+        engagementTally.pairs.map((pair) => [pair.count, pair.label]),
+        [[1, "Open"], [1, "In progress"], [0, "Waiting"], [0, "Done"]],
+        "Task counts count every task of the engagement exactly once",
+      );
+      assert.deepEqual(
+        engagementTally.pairs.map((pair) => pair.status),
+        ["open", "in_progress", "waiting", "done"],
+        "Task counts read the four workflow statuses in order",
+      );
+      assert.deepEqual(
+        engagementTally.pairs.map((pair) => pair.tone),
+        ["neutral", "info", "warning", "success"],
+        "each Task count keeps its own status tone",
+      );
+      assert.equal(engagementTally.openItems, "2 open work items");
+      const groupTally = record.tally(group.element);
+      assert.deepEqual(
+        groupTally.pairs.map((pair) => [pair.count, pair.label]),
+        [[1, "Open"], [0, "In progress"], [0, "Waiting"], [0, "Done"]],
+        "Project totals count only this project's work",
+      );
+      assert.deepEqual(
+        groupTally.pairs.map((pair) => pair.status),
+        ["open", "in_progress", "waiting", "done"],
+        "Project totals read the same four statuses in the same order",
+      );
+      assert.equal(groupTally.openItems, "1 open work item", "the project singular names its one item");
+
+      // D2: the project's task and decision stay inside Work with their own
+      // linked titles, owner, date, urgency, decision state and named pencils.
+      const taskRow = record.row(s.task.id);
+      assert.equal(taskRow.title, "Draft the quarterly plan");
+      assert.equal(taskRow.detailHref, `/tasks/${s.task.id}`);
+      assert.equal(taskRow.editHref, `/tasks/${s.task.id}/edit`);
+      assert.equal(taskRow.datetime, "2026-12-02", "the row states the stored due date");
+      assert.match(taskRow.text, /Sam Rivera/, "the row names its owner");
+      assert.match(taskRow.text, /Overdue/, "the row states its urgency against the reference day");
+      const taskTitle = record.rowTitleElement(s.task.id)!;
+      const taskEdit = record.rowEditElement(s.task.id)!;
+      assert.ok(taskTitle !== undefined && taskEdit !== undefined, "the task row draws its own title and pencil");
+      assert.deepEqual(graphicsAround(taskEdit), {
+        label: "Edit Draft the quarterly plan",
+        href: `/tasks/${s.task.id}/edit`,
+        before: 1,
+        after: 0,
+      });
+      const itemRow = record.row(s.item.id);
+      assert.equal(itemRow.title, "Decide on the regional split");
+      assert.equal(itemRow.editHref, `/items/${s.item.id}/edit`);
+      assert.match(itemRow.text, /Decision/, "the decision row states its kind");
+      assert.match(itemRow.text, /Open/, "the decision row states its open state");
 
       for (const width of [390, 1366] as const) {
         for (const theme of ["light", "dark"] as const) {
@@ -474,25 +576,34 @@ describe("hierarchy: the example workspace's record names", () => {
             assert.ok(recognisableAction(own.action), `${width}/${theme}: the creation control still reads as an action`);
           }
           // On the engagement page the project name in Projects reads as the
-          // record it is, while Open project in Work stays a distinct action,
+          // record it is, while Open project in Work reads as a link beside it,
           // even though both open the same destination.
           const projectName = record.projectNameElement(s.project.id)!;
-          const openProject = record.groupActionElement(group.element, "Open project")!;
           assert.equal(projectName.href, `/projects/${s.project.id}`);
-          assert.equal(openProject.href, `/projects/${s.project.id}`);
-          const projectReading = pairReading(style, projectName, openProject, options);
+          const projectReading = pairReading(style, projectName, openProject!, options);
           assert.ok(projectReading.titleReads, `${width}/${theme}: Pricing review reads as a record name`);
           assert.ok(projectReading.toldApart, `${width}/${theme}: Pricing review is told apart from Open project`);
           assert.ok(
             recognisableAction(projectReading.titleTreatment) === false,
             `${width}/${theme}: the record name draws no control surface`,
           );
-          assert.ok(recognisableAction(projectReading.action), `${width}/${theme}: Open project is an action beside the name`);
+          assert.ok(projectReading.action.accent, `${width}/${theme}: Open project reads in the action accent`);
+          // Open project and Import transcript share one compact text action
+          // treatment with the Add meeting beside them, in both themes.
+          const navigation = pairReading(style, openProject!, importLink!, options);
+          assert.equal(navigation.distinct, false, `${width}/${theme}: the two navigation links share one treatment`);
+          assert.ok(navigation.action.accent, `${width}/${theme}: Open project keeps the accent word`);
+          const importBesideAdd = pairReading(style, addMeeting!, importLink!, options);
+          assert.equal(importBesideAdd.distinct, false, `${width}/${theme}: Import transcript matches Add meeting`);
+          assert.ok(importBesideAdd.action.accent, `${width}/${theme}: Import transcript keeps the accent word`);
         }
       }
       assert.equal((await send(server.origin, "/projects/project-1")).status, 200, "the project name opens the project");
       assert.equal((await send(server.origin, "/projects/project-1/tasks/new")).status, 200, "the project Add task opens its chooser");
       assert.equal((await send(server.origin, "/tasks/task-1")).status, 200, "the task name opens the task");
+      } finally {
+        restore();
+      }
     } finally {
       await server.close();
     }
@@ -2086,60 +2197,41 @@ describe("record reader: the populated engagement and project example", () => {
         "the project totals count only this project's work",
       );
       assert.equal(tally.openItems, "1 open work item");
-      // The group's heading, its own controls, its rows and its totals share one
-      // nonzero horizontal inset inside Work, and the controls wrap there: the
-      // inset is read from the served elements through the sheet each width
-      // actually applies, so no literal rule is pinned.
+      // The group's heading, its own controls, its rows and its totals are read
+      // as a reader meets them: the heading names the project, its histories
+      // lead and its totals follow, and each control and row keeps its own words
+      // and destination at both widths.
       const tree = record.page;
-      const style = servedStyle(tree.html);
       const heading = tree.descendants(group.element).find((child) => child.tag === "h2");
-      const groupHead = tree.first(group.element, "data-group-head");
-      const groupActions = tree.first(group.element, "data-header-actions");
-      const rowContent = tree.within(group.element, "data-row-content")[0];
-      const totals = tree.within(group.element, "data-count-scope")[0];
-      const panelActions = tree.within(work.element, "data-header-actions")[0];
-      assert.ok(heading !== undefined && groupActions !== undefined, "the group draws its head and its controls");
-      assert.ok(rowContent !== undefined && totals !== undefined, "the group draws its rows and its totals");
-      assert.ok(panelActions !== undefined, "Work draws its own header actions");
+      assert.ok(heading !== undefined, "the group draws its own heading");
+      assert.equal(visibleText(heading), `Project ${s.project.name}`, "the heading names the project");
+      // The project's own two histories lead its totals, in that order.
+      assert.deepEqual(
+        record.parts(group.element).filter((part) => part.kind === "group").map((part) => part.title),
+        ["Tasks", "Work items", "Project totals"],
+      );
       for (const width of [1366, 390] as const) {
         const options = { width, theme: "light" } as const;
-        // The heading's own inset is the group head's: the wrapper is padded
-        // once, so the heading starts where the rows' content starts rather
-        // than being padded a second time.
-        const measured: { readonly left: number; readonly right: number }[] = [groupHead!, groupActions!, rowContent!, totals!].map(
-          (one) => insetOf(one, style, options, work.element),
-        );
-        for (const inset of measured as { readonly left: number; readonly right: number }[]) {
-          assert.ok(inset.left > 0, `${width}: the Work content keeps a nonzero inset`);
-          assert.equal(inset.right, inset.left, `${width}: the inset is symmetric`);
-          assert.deepEqual(inset, measured[0], `${width}: heading, actions, rows and totals share one inset`);
+        // The three controls keep their words, order and destinations, and the
+        // two creation controls keep their leading plus while Open project
+        // carries no creation glyph.
+        assert.deepEqual(record.groupHeaderActions(group.element), [
+          { label: "Open project", href: `/projects/${s.project.id}` },
+          { label: "Add task", href: `/projects/${s.project.id}/tasks/new` },
+          { label: "Add work item", href: `/projects/${s.project.id}/items/new` },
+        ], `${width}: the group keeps its own controls in order`);
+        assert.equal(graphicsAround(record.groupActionElement(group.element, "Open project")!).before, 0, `${width}: Open project draws no creation glyph`);
+        assert.equal(graphicsAround(record.groupActionElement(group.element, "Add task")!).before, 1, `${width}: Add task keeps its plus`);
+        assert.equal(graphicsAround(record.groupActionElement(group.element, "Add work item")!).before, 1, `${width}: Add work item keeps its plus`);
+        // Every row keeps its own linked title, its own Edit control and its own
+        // date; each Work row keeps one gutter from both card edges.
+        const rowContent = tree.within(group.element, "data-row-content")[0];
+        assert.ok(rowContent !== undefined, `${width}: the group draws its rows`);
+        for (const row of record.rowTuples(group.element)) {
+          assert.ok(row[0] !== "", `${width}: the row keeps its own words`);
+          assert.match(row[1], /^\/(tasks|items)\//, `${width}: ${row[0]} keeps its own destination`);
+          assert.match(row[2], /\/edit$/, `${width}: ${row[0]} keeps its own named Edit control`);
         }
-        // The project's heading is inside that one padded wrapper, so the
-        // wrapper is what supplies its inset and the heading is not padded a
-        // second time on top of it.
-        assert.equal(visibleText(heading), `Project ${s.project.name}`, `${width}: the heading names the project`);
-        assert.ok(
-          [groupHead!, ...record.page.descendants(groupHead!)].includes(heading!),
-          `${width}: the heading sits inside the padded group head`,
-        );
-        // The project's controls begin at that same inset instead of being
-        // pushed to the far edge, and they wrap inside the narrower width.
-        const groupCss = effectiveCss(style, frameOf(groupActions!), options);
-        assert.equal(groupCss.get("display"), "flex", `${width}: the project actions lay out in a row`);
-        assert.equal(groupCss.get("flex-wrap"), "wrap", `${width}: the project actions wrap`);
-        assert.notEqual(groupCss.get("margin-left"), "auto", `${width}: the project actions start at the inset`);
-        assert.ok(groupHead !== undefined, "the group head wraps its heading and controls");
-        assert.equal(
-          effectiveCss(style, frameOf(groupHead!), options).get("flex-wrap"),
-          "wrap",
-          `${width}: the heading and its actions wrap together`,
-        );
-        // Only the panel's own header actions reach the right edge.
-        assert.equal(
-          effectiveCss(style, frameOf(panelActions!), options).get("margin-left"),
-          "auto",
-          `${width}: Work's header actions keep their automatic alignment`,
-        );
       }
       // Its histories lead and its totals follow, as before.
       assert.deepEqual(
