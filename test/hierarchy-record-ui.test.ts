@@ -28,6 +28,9 @@ import type { PageElement } from "./page-reader.ts";
 import { visibleText } from "./page-reader.ts";
 import { effectiveCss, frameOf, pairReading, pxOf, recognisableAction } from "./style-rules.ts";
 import { servedStyle as emittedStyle } from "./collection-page.ts";
+import { drawnStyle } from "./kanban-page.ts";
+import { resolveValue, themeTokens } from "./style-rules.ts";
+import type { ClientRow } from "./client-page.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -1336,14 +1339,62 @@ describe("hierarchy: human counts, dates and status badges", () => {
         title: "Later task",
         dueDate: "2028-03-09",
       });
+      // A waiting task dated inside the window keeps its own amber workflow
+      // chip beside a separate Due soon urgency line.
+      const waiting = await server.store.createTask({
+        clientId: s.client.id,
+        engagementId: s.e1.id,
+        title: "Waiting task",
+        status: "waiting",
+        owner: "Sam",
+        dueDate: "2028-03-05",
+      });
       const page = await send(server.origin, `/clients/${s.client.id}`);
-      const row = rowFor(sectionIn(clientWorkFragment(mainBody(page.body)), "Current tasks"), `/tasks/${dated.id}`);
-      assert.ok(row.includes(`<time datetime="2028-03-08">Wed 8 Mar 2028</time>`));
-      assert.ok(!row.includes("<time datetime=\"2028-04-01\">"), "a date-shaped owner stays text");
-      assert.ok(row.includes("2028-04-01"), "the owner is shown as text");
-      // +7 is Due soon; +8 is unmarked.
-      assert.match(rowFor(sectionIn(clientWorkFragment(mainBody(page.body)), "Current tasks"), `/tasks/${soon.id}`), /Due soon/);
-      assert.ok(!rowFor(sectionIn(clientWorkFragment(mainBody(page.body)), "Current tasks"), `/tasks/${later.id}`).includes("Due soon"));
+      const client = new ClientPage(page.body);
+      const rowOf = (id: string): ClientRow => {
+        const found = client.tasks.find((one) => one.id === id);
+        assert.ok(found !== undefined, `the Current tasks panel lists ${id}`);
+        return found;
+      };
+
+      const datedRow = rowOf(dated.id);
+      assert.equal(datedRow.title, "Dated task");
+      assert.equal(datedRow.href, `/tasks/${dated.id}`);
+      assert.equal(datedRow.datetime, "2028-03-08", "the stored calendar day is machine-readable");
+      assert.equal(datedRow.date, "Wed 8 Mar 2028", "and reads as an English written date");
+      assert.equal(datedRow.owner, "2028-04-01", "a date-shaped owner is shown as plain text");
+      assert.notEqual(datedRow.ownerInitials, "", "the owner keeps its decorative initials");
+      assert.equal(datedRow.urgency, "Due soon", "+7 days is the last day of the window");
+
+      // Days seven and eight keep their distinction: only +7 earns an urgency.
+      assert.equal(rowOf(soon.id).urgency, "Due soon");
+      assert.equal(rowOf(later.id).urgency, "", "+8 days is unmarked");
+
+      // The waiting task states its workflow status and its deadline apart.
+      const waitingRow = rowOf(waiting.id);
+      assert.deepEqual(waitingRow.statusBadge, { word: "Waiting", tone: "warning" }, "Waiting keeps its amber chip");
+      assert.equal(waitingRow.date, "Sun 5 Mar 2028");
+      assert.equal(waitingRow.datetime, "2028-03-05");
+      assert.equal(waitingRow.urgency, "Due soon", "its deadline states its own urgency line");
+      assert.equal(waitingRow.priority, "Normal", "the row still prints its stored priority word");
+
+      // The profile's urgency line paints the information ink, while the general
+      // work-row rule for engagement and project histories keeps the warning one.
+      const style = emittedStyle(page.body);
+      const urgencyLine = waitingRow.urgencyElement;
+      assert.ok(urgencyLine !== undefined, "the row renders its urgency in its own fact scope");
+      const tokens = themeTokens(UI_STYLE, "light");
+      for (const theme of ["light", "dark"] as const) {
+        const themeTokensFor = themeTokens(style, theme);
+        const ink = drawnStyle(style, urgencyLine, theme).get("color");
+        assert.equal(ink, resolveValue("var(--info-text)", themeTokensFor), `${theme}: the profile's Due soon line takes the information ink`);
+        assert.notEqual(ink, resolveValue("var(--warning-text)", themeTokensFor), `${theme}: and not the warning ink Waiting keeps`);
+      }
+      void tokens;
+      assert.match(UI_STYLE, /\.row-content>\.urgency\.soon\{color:var\(--warning-text\)\}/,
+        "the general work-row rule keeps its warning ink");
+      assert.match(UI_STYLE, /\.client-grid \.urgency\.soon\{color:var\(--info-text\)\}/,
+        "the client grid's own rule takes the information ink");
     } finally {
       restore();
       await server.close();

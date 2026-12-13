@@ -162,6 +162,12 @@ export class ClientRow {
     return firstMarkedIn(this.page, this.content, "data-fact", "status");
   }
 
+  /** The element that carries the row's status word together with its tone. */
+  get statusBadgeElement(): PageElement | undefined {
+    const scope = this.statusElement ?? this.content;
+    return this.page.within(scope, "data-tone")[0];
+  }
+
   /**
    * The workflow status the row badges: the badge inside the row's own status
    * fact, as the same element carries both the printed word and its tone. A row
@@ -169,8 +175,7 @@ export class ClientRow {
    * badge its row shows.
    */
   get statusBadge(): { readonly word: string; readonly tone: string } {
-    const scope = this.statusElement ?? this.content;
-    const badge = this.page.within(scope, "data-tone")[0];
+    const badge = this.statusBadgeElement;
     return { word: visibleText(badge), tone: attrOf(badge, "data-tone") };
   }
 
@@ -216,9 +221,14 @@ export class ClientRow {
     return visibleText(tile);
   }
 
+  /** The row's own urgency scope, where the line and its ink sit together. */
+  get urgencyElement(): PageElement | undefined {
+    return firstMarkedIn(this.page, this.content, "data-fact", "urgency");
+  }
+
   /** The applicable urgency the row prints, or "" when it has none. */
   get urgency(): string {
-    return visibleText(firstMarkedIn(this.page, this.content, "data-fact", "urgency"));
+    return visibleText(this.urgencyElement);
   }
 
   /** The stored kind a decision row states, when its row is not a task. */

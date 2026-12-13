@@ -37,7 +37,7 @@ import {
 import { layoutContextFor } from "./layout.ts";
 import type { Client, Snapshot, Task, WorkItem } from "./store.ts";
 import { icon, priorityGlyph, type IconName } from "./ui-icons.ts";
-import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
+import { dueLabel, enumLabel, readableDate, statusBadge, taskAttentionBadge } from "./ui-values.ts";
 import { link, titleLink } from "./work-pages.ts";
 
 /** The attention sections, in the order the home page shows them. */
@@ -795,8 +795,8 @@ function ancestry(row: DashboardRow): string {
 export function taskDate(task: Task, today: string): string {
   const dueDate = task.dueDate ?? "";
   if (dueDate === "") return `<span class="detail">No due date</span>`;
-  const label = dueLabel(task.status, dueDate, today);
-  return `${dayTime(dueDate)}${label === "" ? "" : ` ${statusBadge(label === "Overdue" ? "overdue" : "due_soon")}`}`;
+  const attention = taskAttentionBadge(task.status, dueDate, today);
+  return `${dayTime(dueDate)}${attention === "" ? "" : ` ${attention}`}`;
 }
 
 /**

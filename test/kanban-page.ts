@@ -60,6 +60,22 @@ export interface BoardCard {
   readonly day: string;
   /** The attention badge's words on the face, or "". */
   readonly attention: string;
+  /**
+   * The tone the face's attention badge carries, read from the same badge the
+   * words come from, or "" when the dated task earns none.
+   */
+  readonly attentionTone: string;
+  /**
+   * The `Due date` fact's own badge inside `Task options`: its words and the
+   * tone it carries, so the face and the disclosure are compared as one pair.
+   */
+  readonly disclosedDue: { readonly label: string; readonly tone: string };
+  /**
+   * Every badge on the closed face, in document order: its words and tone. A
+   * face carries only the task's own deadline badge and no workflow chip, so a
+   * redundant status chip on the face shows up here.
+   */
+  readonly faceBadges: readonly { readonly label: string; readonly tone: string }[];
   /** The `Task options` disclosure: its summary text and open state. */
   readonly options: Disclosure | undefined;
   /** The disclosed ancestry and missing facts, by their marked names. */
@@ -219,6 +235,15 @@ function moveFormOf(page: Page, form: PageElement): MoveForm {
   };
 }
 
+/**
+ * One badge as a person meets it: the words it prints and the semantic tone it
+ * carries on that same element, read through the shared `data-tone` hook.
+ */
+function badgeOf(page: Page, scope: PageElement | undefined): { label: string; tone: string } {
+  const marker = page.within(scope, "data-tone")[0];
+  return { label: visibleText(marker), tone: attrOf(marker, "data-tone") };
+}
+
 /** Read one card's face and its disclosed options. */
 function cardOf(page: Page, element: PageElement): BoardCard {
   // A card's face is the element the card itself marks; a card that loses it
@@ -257,6 +282,11 @@ function cardOf(page: Page, element: PageElement): BoardCard {
     date: visibleText(fieldElement(page, face, "date")),
     day: attrOf(page.descendants(fieldElement(page, face, "date")).find((one) => one.tag === "time"), "datetime"),
     attention: visibleText(page.within(fieldElement(page, face, "date"), "data-tone")[0]),
+    attentionTone: attrOf(page.within(fieldElement(page, face, "date"), "data-tone")[0], "data-tone"),
+    disclosedDue: badgeOf(page, fieldElement(page, options, "due-date")),
+    faceBadges: page
+      .within(face, "data-tone")
+      .map((one) => ({ label: visibleText(one), tone: attrOf(one, "data-tone") })),
     options: readDisclosure(page, options),
     facts,
     factLinks,
@@ -367,6 +397,24 @@ export function laneInk(style: string, lane: PageElement, theme: "light" | "dark
     "the dot paints the ink its heading carries",
   );
   return ink!;
+}
+
+/**
+ * The number of grid tracks the board itself draws at one width and theme, read
+ * from the served stylesheet as the element is laid out: four lanes side by
+ * side at the laptop width, two below 1000 px and one at 560 px and under.
+ */
+export function boardTracksOf(html: string, width: number, theme: "light" | "dark"): number {
+  const blocks = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1] ?? "");
+  const style = blocks.join("\n");
+  const page = new Page(html);
+  const board = page.within(boardScope(page), "role")[0];
+  assert.ok(board !== undefined, "the page draws its named board group");
+  const value = resolvedStyle(style, board, width, theme).get("grid-template-columns") ?? "";
+  const repeated = /^repeat\((\d+),/.exec(value.trim());
+  if (repeated !== null) return Number(repeated[1]);
+  const tracks = value.trim().split(/\s+(?![^(]*\))/).filter((one) => one !== "");
+  return tracks.length;
 }
 
 /** The laptop width the four-lane board is drawn at. */

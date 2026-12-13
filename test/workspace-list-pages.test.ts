@@ -250,11 +250,16 @@ function rowHrefs(main: string, family: "tasks" | "items" | "meetings"): string[
   });
 }
 
-/** The badges in a fragment: visible label and semantic tone. */
+/**
+ * The badges in a fragment: the visible words and the semantic tone a person
+ * meets, read through the page reader's own `data-tone` hook rather than a class.
+ */
 function badgesOf(fragment: string): { label: string; tone: string }[] {
-  return [...fragment.matchAll(/<span class="[^"]*badge[^"]*" data-tone="([^"]*)">([\s\S]*?)<\/span>/g)].map(
-    (m) => ({ label: textOf(m[2]), tone: m[1] }),
-  );
+  const page = new Page(fragment);
+  return page.withAttr("data-tone").map((element) => ({
+    label: visibleText(element),
+    tone: attrOf(element, "data-tone"),
+  }));
 }
 
 /** The missing-value marks in a fragment, with their accessible names. */
@@ -464,7 +469,12 @@ describe("workspace lists: the table, its rows and their links", () => {
     const app = await running(undefined, { fixedClock: true });
     try {
       const a = await seedClient(app.store, "Acme");
-      const make = (title: string, dueDate: string | undefined, owner: string, status: "open" | "done"): Promise<unknown> =>
+      const make = (
+        title: string,
+        dueDate: string | undefined,
+        owner: string,
+        status: "open" | "waiting" | "in_progress" | "done",
+      ): Promise<{ readonly id: string }> =>
         app.store.createTask({
           clientId: a.clientId,
           engagementId: a.engagementId,
@@ -473,28 +483,39 @@ describe("workspace lists: the table, its rows and their links", () => {
           owner,
           status,
         });
-      await make("Overdue now", "2028-02-20", "Sam", "open");
-      await make("Seven days", "2028-03-06", "Sam", "open");
+      const overdue = await make("Overdue now", "2028-02-20", "Sam", "open");
+      const seven = await make("Seven days", "2028-03-06", "Sam", "open");
       await make("Eight days", "2028-03-07", "Sam", "open");
-      await make("Finished", "2028-02-20", "Sam", "done");
-      await make("Undated", undefined, "", "open");
+      const finished = await make("Finished", "2028-02-20", "Sam", "done");
+      const undated = await make("Undated", undefined, "", "open");
+      // A dated waiting task keeps its amber workflow badge in Status and takes
+      // the information tone for its own deadline, so the two facts never share
+      // one colour.
+      const waiting = await make("Waiting soon", "2028-03-06", "Sam", "waiting");
       const reply = await send(app.origin, { path: "/tasks" });
       const collection = readCollection(reply.body, "tasks");
       const byTitle = new Map(collection.rows.map((row) => [row.title, row]));
       assert.deepEqual(badgesOf(byTitle.get("Overdue now")!.field("Due date")!.markup), [{ label: "Overdue", tone: "danger" }]);
-      assert.deepEqual(badgesOf(byTitle.get("Seven days")!.field("Due date")!.markup), [{ label: "Due soon", tone: "warning" }]);
+      assert.deepEqual(badgesOf(byTitle.get("Seven days")!.field("Due date")!.markup), [{ label: "Due soon", tone: "info" }],
+        "a due-soon deadline takes the information tone");
       assert.deepEqual(badgesOf(byTitle.get("Eight days")!.field("Due date")!.markup), []);
       assert.deepEqual(badgesOf(byTitle.get("Finished")!.field("Due date")!.markup), [], "a done task has no attention badge");
       assert.deepEqual(badgesOf(byTitle.get("Finished")!.field("Status")!.markup), [{ label: "Done", tone: "success" }]);
-      const undated = byTitle.get("Undated")!;
-      assert.deepEqual(badgesOf(undated.field("Due date")!.markup), [], "an undated task has no attention badge");
-      assert.deepEqual(marksOf(undated.field("Owner")!.markup), ["Not set:\u2014"]);
-      assert.deepEqual(marksOf(undated.field("Due date")!.markup), ["Not set:\u2014"]);
+      // The same record states its workflow status and its deadline separately.
+      const waitingRow = collection.row(waiting.id)!;
+      assert.deepEqual(badgesOf(waitingRow.field("Status")!.markup), [{ label: "Waiting", tone: "warning" }]);
+      assert.deepEqual(badgesOf(waitingRow.field("Due date")!.markup), [{ label: "Due soon", tone: "info" }]);
+      assert.deepEqual(badgesOf(collection.row(overdue.id)!.field("Status")!.markup), [{ label: "Open", tone: "neutral" }]);
+      const undatedRow = collection.row(undated.id)!;
+      assert.deepEqual(badgesOf(undatedRow.field("Due date")!.markup), [], "an undated task has no attention badge");
+      assert.deepEqual(marksOf(undatedRow.field("Owner")!.markup), ["Not set:\u2014"]);
+      assert.deepEqual(marksOf(undatedRow.field("Due date")!.markup), ["Not set:\u2014"]);
       assert.deepEqual(
-        collection.cellsOf(undated).map((cell) => cell.text),
+        collection.cellsOf(undatedRow).map((cell) => cell.text),
         ["Undated", "Open", "\u2014", "\u2014", "Acme"],
         "an undated, unowned task reads its own words in its own cells",
       );
+      void finished;
     } finally {
       await app.close();
     }
