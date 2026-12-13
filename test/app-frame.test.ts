@@ -26,6 +26,9 @@ import { sourcePageHref } from "../src/transcript-source-pages.ts";
 import { transcriptService } from "../src/transcript-store.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { readShell, type ShellCopy, type ShellLink } from "./shell-page.ts";
+import { servedStyles } from "./stylesheet.ts";
+import { Page, attrOf } from "./page-reader.ts";
+import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 
 const roots: string[] = [];
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -229,10 +232,19 @@ function assertShortcuts(
   );
 }
 
+
+/** True when a link targets this origin: root-relative, with no scheme or authority. */
+function isRootRelative(href: string): boolean {
+  return href.startsWith("/") && !href.startsWith("//") && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href);
+}
+
 /**
  * The shared assertion for every application HTML response, successful or a
- * correctable 400: the existing PAGE_HEADERS content-security policy, no script
- * and no external asset, and a single main landmark with the skip link.
+ * correctable 400: the PAGE_HEADERS content-security policy (which now permits
+ * this origin's own linked stylesheet and inline style blocks), no script, no
+ * off-origin asset, and a single main landmark with the skip link. The one
+ * linked resource is the shared sheet at its content-addressed path, and the
+ * document carries no inline copy of those bytes.
  */
 function assertHtmlResponse(reply: Reply, where: string): void {
   assert.match(String(reply.headers["content-type"]), /^text\/html; charset=utf-8/, `${where} is HTML`);
@@ -240,10 +252,20 @@ function assertHtmlResponse(reply: Reply, where: string): void {
   assert.equal(
     reply.headers["content-security-policy"],
     PAGE_HEADERS["Content-Security-Policy"],
-    `${where} carries the existing PAGE_HEADERS CSP`,
+    `${where} carries the PAGE_HEADERS CSP`,
+  );
+  assert.match(
+    String(reply.headers["content-security-policy"]),
+    /^default-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'$/,
+    `${where} forbids scripts, keeps default-src 'none' and permits this origin's stylesheet`,
   );
   assert.ok(!reply.body.includes("<script"), `${where} loads no script`);
-  assert.ok(!/<link[\s>]/.test(reply.body), `${where} loads no external asset`);
+  const styles = servedStyles(reply.body);
+  assert.equal(styles.href, UI_STYLESHEET_PATH, `${where} links the shared sheet at its content-addressed URL`);
+  assert.ok(!reply.body.includes(styles.shared), `${where} carries no inline copy of the shared sheet`);
+  for (const link of new Page(reply.body).elements.filter((element) => element.tag === "link")) {
+    assert.ok(isRootRelative(attrOf(link, "href")), `${where} links no off-origin asset`);
+  }
   assert.ok(!/\son[a-z]+\s*=/.test(reply.body), `${where} carries no inline event handler`);
   const shell = readShell(reply.body);
   shell.main();

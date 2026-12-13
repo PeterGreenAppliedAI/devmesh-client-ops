@@ -43,7 +43,6 @@
  */
 import { escapeHtml, link, renderPage, uiLink, type Page } from "./html.ts";
 import { layoutContextFor, type LayoutContext } from "./layout.ts";
-import { TRANSCRIPT_STYLE_BYTES } from "./ui-style.ts";
 import { MissingRecordError } from "./model.ts";
 import type { Snapshot, Store, Transcript, TranscriptSource } from "./store.ts";
 import { transcriptService, type TranscriptSourceRead, type TranscriptStore } from "./transcript-store.ts";
@@ -594,17 +593,17 @@ interface LegacyBoundary {
  * The continuation boundaries this reader emitted before it was restyled. They
  * are measured with one frozen byte model — the pre-restyle row
  * (`legacyPassageRowHtml`), header (`legacyPassagesHeader`) and pager against
- * the shared sheet as it stood before the transcript rules were added, which is
- * exactly the sheet the restyle's own rules can be subtracted from
- * (`TRANSCRIPT_STYLE_BYTES`). No page is served from this model: it only names
- * the offsets and fragments an earlier reader published, so those destinations
- * keep resolving whatever the restyled reader holds on its pages.
+ * the base document as rendered today, which is exactly the document the
+ * restyle's own rules can be subtracted from. No page is served from this
+ * model: it only names the offsets and fragments an earlier reader published, so
+ * those destinations keep resolving whatever the restyled reader holds on its
+ * pages. Neither allowance reads CSS: both are the page cap less the rendered
+ * bytes of the base document they measure against.
  */
 function legacyBoundaries(source: PassageSourceMetadata, meetingId: string, title: string, layout?: LayoutContext): readonly LegacyBoundary[] {
   const onePageLink = sourcePageHref(source.meetingId, source.transcriptId, source.sourceId, 1);
   const onePageBody = [legacyPassagesHeader(source, meetingId), `<ol class="passage-list" data-passage-list></ol>`].join("\n");
-  const onePageBudget =
-    PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, onePageBody, layout) + TRANSCRIPT_STYLE_BYTES;
+  const onePageBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, onePageBody, layout);
   const boundaries: LegacyBoundary[] = [];
   if (onePageBudget > 0) {
     const rows = buildPassageRows(source, onePageLink, onePageBudget, [], legacyPassageRowHtml);
@@ -617,8 +616,7 @@ function legacyBoundaries(source: PassageSourceMetadata, meetingId: string, titl
     `<ol class="passage-list" data-passage-list start="${PAGE_NUMBER_PLACEHOLDER}"></ol>`,
     placeholderPager(source, meetingId),
   ].join("\n");
-  const rowBudget =
-    PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, pagedBaseBody, layout) + TRANSCRIPT_STYLE_BYTES;
+  const rowBudget = PASSAGES_PAGE_MAX_BYTES - pageByteLength(title, pagedBaseBody, layout);
   if (rowBudget <= 0) return [];
   const rows = buildPassageRows(source, placeholderLink, rowBudget, [], legacyPassageRowHtml);
   for (const row of rows) {

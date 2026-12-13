@@ -22,6 +22,7 @@
  */
 import { attrOf, glyphIn, Page, spokenText, visibleText, type PageElement } from "./page-reader.ts";
 import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
+import { cascadeStyle } from "./stylesheet.ts";
 
 /** One anchor as a person reads it: its whole visible name and its destination. */
 export interface CollectionLink {
@@ -185,9 +186,9 @@ export interface RowLayout {
 /** A conservative average glyph advance at the 16 px base type. */
 const GLYPH_PX = 9;
 
-/** Every inline stylesheet of a document, in document order, as a browser applies them. */
+/** Every stylesheet of a document, in cascade order, as a browser applies them. */
 export function servedStyle(html: string): string {
-  return [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1] ?? "").join("\n");
+  return cascadeStyle(html);
 }
 
 /** A resolved length in px, or undefined when the value states none. */

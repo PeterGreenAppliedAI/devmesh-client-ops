@@ -1,10 +1,14 @@
 /**
- * The one inline stylesheet both document shells share: the design tokens
+ * The one shared stylesheet both document shells link: the design tokens
  * (palette, type scale, weights, leading, tracking, spacing scale, radii and
  * prose measure) and the shell rules every page uses.
  *
- * The module is dependency-free: it is a string, so a page, the shell and the
- * board can all include it without importing anything else. Colours, type,
+ * The module is dependency-free: it is a string, so a page, the shell, the
+ * board and the stylesheet server can all read it without importing anything
+ * else. `src/ui-stylesheet.ts` names the content-addressed URL the same bytes
+ * are served at and the two document shells link that one asset; no document
+ * carries this string inline, so the sheet is fetched once and cached under
+ * its digest. Colours, type,
  * spacing, radii and the one shadow are authored once as custom properties on
  * `:root`; the dark theme overrides exactly the colour properties and the one
  * masthead shadow once under `prefers-color-scheme: dark`.
@@ -59,10 +63,10 @@
 /**
  * The transcript surfaces' own rules: one row per meeting source, one readable
  * quotation row per passage with its own facts, the pager and the conflict
- * entries. They are kept in their own array so the reader can measure exactly
- * how many bytes this restyle added to the shared sheet: the plan the reader
- * emitted before the restyle measured its chrome against the shorter sheet, and
- * the pages it named are preserved with that measurement.
+ * entries. They are kept in their own array so a reader of the sheet can see
+ * exactly which rules the transcript surfaces own; the passages planner no
+ * longer measures CSS at all, so these bytes are not part of any page allowance
+ * and the pagination is a function of the rendered HTML alone.
  */
 const TRANSCRIPT_STYLES = [
   ".source-list{margin:var(--space-0)}",
@@ -97,7 +101,11 @@ const TRANSCRIPT_STYLES = [
   ".conflict-kept{font-weight:var(--weight-semibold)}",
 ];
 
-/** The UTF-8 size of the rules this restyle added to the shared sheet. */
+/**
+ * The UTF-8 size of the transcript surfaces' own rules. Retained for
+ * compatibility: it describes this array and is not part of any page budget,
+ * because the passages planner accounts only for the HTML it emits.
+ */
 export const TRANSCRIPT_STYLE_BYTES = Buffer.byteLength(TRANSCRIPT_STYLES.join(""), "utf8");
 
 export const UI_STYLE = [

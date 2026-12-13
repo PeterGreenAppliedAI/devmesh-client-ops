@@ -26,6 +26,7 @@ import { readDue, servedStyle, type CollectionRow } from "./collection-page.ts";
 import { visibleText } from "./page-reader.ts";
 import { homeGroupOf, readHome } from "./home-groups.ts";
 import { actionTreatment, effectiveCss, frameOf, linkStates, pairReading, recognisableAction } from "./style-rules.ts";
+import { cascadeStyle } from "./stylesheet.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -128,9 +129,9 @@ function rowOf(body: string, n: number): CollectionRow {
   return row;
 }
 
-/** The one inline stylesheet a served page emits. */
+/** The stylesheets a served page applies, in cascade order. */
 function servedStyleOf(body: string): string {
-  return [...body.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1] ?? "").join("\n");
+  return cascadeStyle(body);
 }
 
 /** One attribute of a parsed element, decoded, or "". */
@@ -1261,17 +1262,20 @@ describe("due: presentation", () => {
       assert.match(due.body, /<form method="get" action="\/due"/);
       assert.ok(!/method="post"/.test(due.body), "the page has no write form");
       assert.match(due.body, /<button type="submit">Apply filters<\/button>/);
-      assert.match(due.body, /\.primary-nav a\{[^}]*min-height:44px/, "the menu stays usable on a phone");
+      // The rules below are the applied cascade: the linked shared sheet, then
+      // any block this page adds of its own, in document order.
+      const style = servedStyleOf(due.body);
+      assert.match(style, /\.primary-nav a\{[^}]*min-height:44px/, "the menu stays usable on a phone");
       // Phone (390 px) and desktop (1366 px) widths share one grid: the content
       // column can shrink to nothing and every value wraps, so the page never
       // scrolls sideways; focus and the skip link are the shell's own.
-      assert.match(due.body, /\.content\{grid-area:content;min-width:0;padding:/);
-      assert.match(due.body, /\.field-value\{min-width:0;overflow-wrap:anywhere\}/);
-      assert.match(due.body, /@media \(min-width:901px\)/, "the laptop sidebar layout is kept");
+      assert.match(style, /\.content\{grid-area:content;min-width:0;padding:/);
+      assert.match(style, /\.field-value\{min-width:0;overflow-wrap:anywhere\}/);
+      assert.match(style, /@media \(min-width:901px\)/, "the laptop sidebar layout is kept");
       // The focus ring resolves through the shared `--focus` token, so this
       // assertion reads the token reference rather than a literal colour.
-      assert.match(due.body, /a:focus-visible[^}]*outline:3px solid var\(--focus\)/);
-      assert.match(due.body, /\.skip-link\{[^}]*top:-3\.5rem/);
+      assert.match(style, /a:focus-visible[^}]*outline:3px solid var\(--focus\)/);
+      assert.match(style, /\.skip-link\{[^}]*top:-3\.5rem/);
     } finally {
       await app.close();
     }

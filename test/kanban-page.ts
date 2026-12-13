@@ -17,6 +17,7 @@
 import assert from "node:assert/strict";
 import { attrOf, Page, readDisclosure, visibleText, type Disclosure, type PageElement } from "./page-reader.ts";
 import { frameOf, resolveValue, themeTokens, winningDeclarations } from "./style-rules.ts";
+import { cascadeStyle } from "./stylesheet.ts";
 
 /** One card's move form, as a browser would show and submit it. */
 export interface MoveForm {
@@ -405,8 +406,7 @@ export function laneInk(style: string, lane: PageElement, theme: "light" | "dark
  * side at the laptop width, two below 1000 px and one at 560 px and under.
  */
 export function boardTracksOf(html: string, width: number, theme: "light" | "dark"): number {
-  const blocks = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1] ?? "");
-  const style = blocks.join("\n");
+  const style = cascadeStyle(html);
   const page = new Page(html);
   const board = page.within(boardScope(page), "role")[0];
   assert.ok(board !== undefined, "the page draws its named board group");
@@ -480,8 +480,7 @@ function boardCardIn(page: Page, scope: PageElement | undefined, taskId: string)
  * than a stand-in built for the test.
  */
 function openOnlyDisclosure(html: string, taskId: string): { readonly html: string; readonly style: string } {
-  const blocks = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)];
-  const style = blocks.map((match) => match[1]).join("\n");
+  const style = cascadeStyle(html);
   const page = new Page(html);
   const card = boardCardIn(page, boardScope(page), taskId);
   const details =

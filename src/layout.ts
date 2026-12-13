@@ -29,7 +29,7 @@ import { escapeHtml, link, uiLink } from "./html.ts";
 import type { Snapshot } from "./store.ts";
 import { matchTranscriptSourcePath, resolveSourceTarget, sourceHref } from "./transcript-source-pages.ts";
 import { devMeshMark, icon, type IconName } from "./ui-icons.ts";
-import { UI_STYLE } from "./ui-style.ts";
+import { UI_STYLESHEET_PATH } from "./ui-stylesheet.ts";
 
 /** One client shortcut: its id and its escaped-by-render name. */
 export interface LayoutClient {
@@ -732,7 +732,10 @@ export function renderLayoutDocument(
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<title>${escapeHtml(title)}</title>`,
-    `<style>${UI_STYLE}</style>`,
+    // The document's one stylesheet: the shared sheet is linked, never inlined,
+    // at its root-relative content-addressed address, so a nested record or a
+    // passages page resolves the same asset and the response's CSP permits it.
+    `<link rel="stylesheet" href="${UI_STYLESHEET_PATH}">`,
     "</head>",
     "<body>",
     link("#main", "Skip to main content", "skip-link ui-link"),
