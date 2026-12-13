@@ -23,6 +23,7 @@ import { attrOf, glyphIn, visibleText, type Page, type PageElement } from "./pag
 import { effectiveCss, frameOf, pxOf, resolveValue, styleElement, themeTokens } from "./style-rules.ts";
 import { icon } from "../src/ui-icons.ts";
 import type { Client, Engagement, Meeting, Project, Task, WorkItem } from "../src/store.ts";
+import { servedStyles } from "./stylesheet.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -121,11 +122,11 @@ function classesOf(element: PageElement): readonly string[] {
   return (attrOf(element, "class") ?? "").split(/\s+/).filter((name) => name !== "");
 }
 
-/** The one inline stylesheet a served page emits, as the reader receives it. */
+/** The one resolved stylesheet a served page applies, as the reader receives it. */
 function pageStyle(document: string): string {
-  const blocks = [...document.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1] ?? "");
-  assert.equal(blocks.length, 1, "the served page carries one inline stylesheet");
-  return blocks[0] ?? "";
+  const styles = servedStyles(document);
+  assert.equal(styles.local.length, 0, "the served page adds no local stylesheet");
+  return styles.shared;
 }
 
 /** The px length one effective declaration resolves to, failing when it is absent. */

@@ -33,6 +33,7 @@ import { readKanban } from "./kanban-page.ts";
 import { Page, attrOf, controlledPanels, readRadioGroup, spokenText, visibleText } from "./page-reader.ts";
 import { distinguishable, effectiveCss, linkStates, pairReading, presentationOf, recognisableAction, statefulFrame } from "./style-rules.ts";
 import { unescapeHtml } from "./fixtures/transcript-http.ts";
+import { cascadeStyle } from "./stylesheet.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -1126,9 +1127,10 @@ describe("workspace lists: the scroll region", () => {
       assert.equal(list.table !== undefined, true, "the collection keeps one semantic table");
       assert.equal(list.scope!.outer.includes("table-scroll"), true, "the region is the table's own scroll box");
       assert.equal(visibleText(list.scope), visibleText(list.table), "the region holds the table and nothing else");
-      assert.ok(reply.body.includes(".table-scroll{max-width:100%;overflow-x:auto"), "the region scrolls itself");
-      assert.ok(reply.body.includes(".table-scroll:focus-visible"), "the region shows visible focus");
-      assert.ok(!reply.body.includes("body{overflow-x"), "the page itself never scrolls sideways");
+      const style = cascadeStyle(reply.body);
+      assert.ok(style.includes(".table-scroll{max-width:100%;overflow-x:auto"), "the region scrolls itself");
+      assert.ok(style.includes(".table-scroll:focus-visible"), "the region shows visible focus");
+      assert.ok(!style.includes("body{overflow-x"), "the page itself never scrolls sideways");
       // A keyboard user reaches the last column's sort control: the three sort
       // links paint, no ancestor hides or clips them, and Tab lands on each.
       const seen = list.observe(list.rows[0]!, { width: 390, theme: "light" });

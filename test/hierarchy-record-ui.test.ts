@@ -31,6 +31,7 @@ import { servedStyle as emittedStyle } from "./collection-page.ts";
 import { drawnStyle } from "./kanban-page.ts";
 import { resolveValue, themeTokens } from "./style-rules.ts";
 import type { ClientRow } from "./client-page.ts";
+import { sharedStyle } from "./stylesheet.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -161,11 +162,9 @@ function sectionIn(fragment: string, title: string): string {
   return rest;
 }
 
-/** The first inline stylesheet of a document: the sheet the reader actually gets. */
+/** The first applied stylesheet of a document: the sheet the reader actually gets. */
 function servedStyle(document: string): string {
-  const block = /<style>([\s\S]*?)<\/style>/.exec(document);
-  assert.ok(block !== null, "the page carries its inline stylesheet");
-  return block[1] ?? "";
+  return sharedStyle(document);
 }
 
 /**

@@ -62,6 +62,7 @@ function mainOf(body: string): string {
 }
 import { openStore, type FileSystem, type Snapshot, type Store } from "../src/store.ts";
 import type { Task } from "../src/model.ts";
+import { cascadeStyle } from "./stylesheet.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -775,7 +776,7 @@ describe("board pages over HTTP", () => {
         .flatMap((one) => served.links(one))[0];
       assert.ok(clientOnFace !== undefined, "the closed face carries the client's own anchor");
       assert.equal(clientOnFace!.href, `/clients/${h.client.id}`, "the face anchor opens the client record");
-      const boardStyle = [...reply.body.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1]).join("\n");
+      const boardStyle = cascadeStyle(reply.body);
       assert.ok(boardStyle.includes(BOARD_STYLE), "the served document carries the board's own sheet");
       for (const width of [390, 1366]) {
         for (const theme of ["light", "dark"] as const) {

@@ -38,6 +38,7 @@ import { readTranscript } from "./transcript-page.ts";
 import { homeField, readHome, type HomeRow } from "./home-groups.ts";
 import { frameOf, type StyleElement } from "./style-rules.ts";
 import { transcriptService } from "../src/transcript-store.ts";
+import { stylesheetBlocks } from "./stylesheet.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -108,9 +109,9 @@ function send(
   });
 }
 
-/** Every inline stylesheet of a document, in document order. */
+/** Every applied stylesheet of a document, in cascade order. */
 function styleBlocks(html: string): string[] {
-  return [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1]);
+  return [...stylesheetBlocks(html)];
 }
 
 /**

@@ -28,6 +28,7 @@ import { startServer } from "../src/server.ts";
 import type { ArchiveKind } from "../src/archive.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readArchived } from "./collection-page.ts";
+import { cascadeStyle } from "./stylesheet.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -616,10 +617,13 @@ describe("archived discovery rows are compact and readable", () => {
       assert.notEqual(clients, undefined, "the Clients family is drawn");
       assert.equal(clients!.rows.length, 1, "one compact row");
       assert.equal(clients!.rows[0].title, longClient.name, "the row shows the whole stored name");
-      assert.ok(reply.body.includes(".row{display:flex;flex-wrap:wrap"), "rows wrap");
-      assert.ok(reply.body.includes(".row>*{min-width:0;overflow-wrap:anywhere}"), "row children break anywhere");
+      // The wrapping and focus rules are read from the applied cascade, not
+      // from the response body: the shared sheet arrives as a linked asset.
+      const style = cascadeStyle(reply.body);
+      assert.ok(style.includes(".row{display:flex;flex-wrap:wrap"), "rows wrap");
+      assert.ok(style.includes(".row>*{min-width:0;overflow-wrap:anywhere"), "row children break anywhere");
       assert.ok(
-        reply.body.includes("summary:focus-visible") && reply.body.includes("outline:3px solid var(--focus)"),
+        style.includes("summary:focus-visible") && style.includes("outline:3px solid var(--focus)"),
         "a summary keeps its focus ring",
       );
       const detail = await send(server.origin, { path: `/tasks/${s.task.id}` });

@@ -20,6 +20,7 @@
  */
 import { Page, attrOf, exactText, fragmentOf, readDisclosure, visibleText, type PageElement } from "./page-reader.ts";
 import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
+import { cascadeStyle } from "./stylesheet.ts";
 
 /** The selector's section title as the stable fragment id Home renders. */
 export const HOME_GROUP_IDS: Readonly<Record<string, string>> = Object.freeze({
@@ -465,9 +466,9 @@ export function homeGroupOrder(document: string): readonly string[] {
   return readHome(document).groupOrder;
 }
 
-/** The one inline stylesheet a served page emits, as a browser applies it. */
+/** The stylesheets a served page applies, in cascade order. */
 export function homeStylesheet(document: string): string {
-  return [...document.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1] ?? "").join("\n");
+  return cascadeStyle(document);
 }
 
 /** One width and theme a test measures the served Home page at. */

@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { escapeHtml, PAGE_HEADERS, renderPage, renderFormError, FormError } from "../src/html.ts";
+import { cascadeStyle, servedStyles } from "./stylesheet.ts";
+import { Page } from "./page-reader.ts";
+import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 import {
   layoutContextFor,
   layoutContextForFormError,
@@ -145,11 +148,9 @@ function mainContentOf(body: string): string {
   return readShell(body).main().outer;
 }
 
-/** The stylesheet embedded in the document. */
+/** The stylesheets the document applies, in cascade order. */
 function styleOf(body: string): string {
-  const style = /<style>([\s\S]*?)<\/style>/.exec(body);
-  assert.ok(style !== null, "page has an inline stylesheet");
-  return style[1];
+  return cascadeStyle(body);
 }
 
 /** A client, engagement, project, task, item and meeting for the HTTP checks. */
@@ -526,7 +527,8 @@ describe("layout: every application page is wrapped in the shared shell", () => 
       assert.equal(reply.headers["cache-control"], "no-store");
       assert.equal(
         reply.headers["content-security-policy"],
-        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        "default-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        "the wrapped page keeps default-src 'none' and permits this origin's linked sheet",
       );
     } finally {
       await server.close();
@@ -998,13 +1000,19 @@ describe("layout: presentation", () => {
         assert.ok(copy.workspace.length > 0, `the ${copy.name} copy carries its Primary landmark`);
       }
       assert.deepEqual(shell.workspaceLinks()[0], shell.workspaceLinks()[1], "both copies carry the same Workspace links");
-      // The content security policy still forbids scripts and external assets.
+      // The content security policy still forbids scripts and every off-origin
+      // asset; it permits only this origin's own stylesheet and inline styles.
       assert.equal(
         reply.headers["content-security-policy"],
-        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        "default-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
       );
       assert.ok(!reply.body.includes("<script"));
-      assert.ok(!reply.body.includes("<link"));
+      const styles = servedStyles(reply.body);
+      assert.equal(styles.href, UI_STYLESHEET_PATH, "the shell links the shared sheet at its content-addressed path");
+      assert.ok(!reply.body.includes(styles.shared), "the shell carries no inline copy of the shared sheet");
+      for (const link of new Page(reply.body).elements.filter((element) => element.tag === "link")) {
+        assert.ok((link.href ?? "").startsWith("/"), "the shell links no off-origin asset");
+      }
     } finally {
       await server.close();
     }

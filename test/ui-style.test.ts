@@ -15,6 +15,8 @@ import { readCollection } from "./collection-page.ts";
 import { laneInk, pageOf, readKanban } from "./kanban-page.ts";
 import { parseRules } from "./style-rules.ts";
 import { homeLayout, readHome, homeCounts, trackFraction } from "./home-groups.ts";
+import { servedStyles, sharedStyle, stylesheetBlocks } from "./stylesheet.ts";
+import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -104,9 +106,9 @@ function send(base: string, path: string): Promise<Reply> {
   });
 }
 
-/** Every inline stylesheet of a document, in document order. */
+/** Every applied stylesheet of a document, in cascade order. */
 function styleBlocks(html: string): string[] {
-  return [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1]);
+  return [...stylesheetBlocks(html)];
 }
 
 /** The minimum layout context: no clients and no ancestry. */
@@ -505,12 +507,16 @@ describe("ui-style: the served documents share one stylesheet", () => {
         pages.set(path, reply.body);
       }
       for (const [name, html] of pages) {
-        const blocks = styleBlocks(html);
-        assert.ok(blocks.length >= 1, `${name} has an inline stylesheet`);
-        // The bare document and every contextual page emit the shared
-        // stylesheet first, and the two shells' text is equal.
-        assert.equal(blocks[0], UI_STYLE, `${name} emits the shared stylesheet as its base`);
-        assert.ok(!html.includes("<link"), `${name} has no external asset`);
+        const styles = servedStyles(html);
+        // The bare document and every contextual page link the same shared
+        // stylesheet first, resolve it to the same bytes, and carry no copy of
+        // those bytes inline. A page's own additions follow the shared sheet.
+        assert.equal(styles.href, UI_STYLESHEET_PATH, `${name} links the shared sheet at its content-addressed URL`);
+        assert.equal(styles.shared, UI_STYLE, `${name} resolves the shared stylesheet as its base`);
+        const expectedLocal = name === "/kanban" ? 2 : 0;
+        assert.equal(styles.local.length, expectedLocal, `${name} adds only its own local sheet blocks`);
+        assert.ok(!html.includes(UI_STYLE), `${name} carries no inline copy of the shared sheet`);
+        assert.equal((html.match(/<link[\s>]/g) ?? []).length, 1, `${name} links one asset and no other`);
         assert.ok(!html.includes("<script"), `${name} has no script`);
       }
       // The bare document is the fallback shell: one main landmark and its one
@@ -1143,7 +1149,7 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
       '<a class="action-secondary" href="/due">Open Due</a>',
     );
     assert.ok(bare.html.includes('<a class="action-secondary" href="/due">Open Due</a>'));
-    assert.ok(bare.html.includes(UI_STYLE), "the bare fixture carries the shared stylesheet");
+    assert.equal(sharedStyle(bare.html), UI_STYLE, "the bare fixture resolves to the shared stylesheet");
     const secondary = rule(UI_STYLE, ".action-secondary");
     assert.equal(declaration(secondary, "border"), "1px solid var(--control-border)");
     // The border is complete in both themes: its colour is the shared token.
@@ -1483,7 +1489,7 @@ describe("ui-style: reflow at the specified widths", () => {
     // The bare fixture offers the reusable selectors the shared stylesheet
     // provides for surfaces, rows, scroll containers, badges and actions.
     const bare = renderPage("Example", '<div role="alert">x</div><span class="badge">open</span>');
-    assert.ok(bare.html.includes(UI_STYLE));
+    assert.equal(sharedStyle(bare.html), UI_STYLE, "the bare fixture resolves to the shared stylesheet");
     for (const selector of [
       ".summary", ".section", ".row", ".table-scroll", ".badge", ".badge-info", ".badge-success",
       ".badge-warning", ".badge-danger", ".action-primary", ".action-secondary", ".action-danger",

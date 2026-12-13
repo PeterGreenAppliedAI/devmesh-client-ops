@@ -22,6 +22,7 @@ import assert from "node:assert/strict";
 import { attrOf, exactText, Page, visibleText, type PageElement } from "./page-reader.ts";
 import { readForm, type FormPage } from "./form-page.ts";
 import { effectiveCss, frameOf } from "./style-rules.ts";
+import { cascadeStyle } from "./stylesheet.ts";
 
 // The exact, whitespace-preserving text accessor lives with the reader so every
 // document reader shares one spelling of it; re-exported here for the callers
@@ -364,14 +365,9 @@ export interface PassagesPager {
 const READ_WIDTH = 1366;
 const READ_THEME = "light" as const;
 
-/** Every inline stylesheet a served page carries, joined in source order. */
+/** Every stylesheet a served page applies, joined in cascade order. */
 function servedStyles(html: string): string {
-  const blocks: string[] = [];
-  for (const match of html.matchAll(/<style>([\s\S]*?)<\/style>/g)) {
-    blocks.push(match[1] ?? "");
-  }
-  assert.ok(blocks.length > 0, "the served page carries its inline stylesheet");
-  return blocks.join("");
+  return cascadeStyle(html);
 }
 
 /**

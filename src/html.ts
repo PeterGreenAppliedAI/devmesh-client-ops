@@ -186,8 +186,8 @@ export function uiLink(path: string, label: string): string {
 }
 
 import { renderLayoutDocument, type LayoutContext } from "./layout.ts";
-import { UI_STYLE } from "./ui-style.ts";
 import { icon } from "./ui-icons.ts";
+import { UI_STYLESHEET_PATH } from "./ui-stylesheet.ts";
 import { enumLabel } from "./ui-values.ts";
 
 /**
@@ -209,13 +209,16 @@ export interface Page {
 
 /**
  * Headers every rendered response carries: HTML with a fixed charset, and a
- * content security policy that forbids scripts, external assets and framing.
- * No caching anywhere: the pages are read-only views of the current store.
+ * content security policy that forbids scripts, external scripts and framing
+ * but permits the document's own stylesheet: the one linked asset is served by
+ * this same origin at its content-hashed path, and `'unsafe-inline'` keeps the
+ * page-local style additions on the pages that emit them. No caching anywhere:
+ * the pages are read-only views of the current store.
  */
 export const PAGE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   "Content-Type": "text/html; charset=utf-8",
   "Cache-Control": "no-store",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  "Content-Security-Policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 });
 
 /**
@@ -240,8 +243,11 @@ export function renderPage(title: string, body: string, layout?: LayoutContext):
   }
   // The bare document and the contextual shell share one stylesheet: the same
   // token definitions, so a page rendered without context is themed and
-  // measured exactly as the shell's pages are. The fallback carries the shell's
-  // token-based page padding instead of a literal margin.
+  // measured exactly as the shell's pages are. It is the one linked asset, at
+  // the same root-relative content-addressed URL the shell uses, so both
+  // documents resolve the same sheet and neither carries it inline. The
+  // fallback carries the shell's token-based page padding instead of a literal
+  // margin.
   const html = [
     "<!doctype html>",
     '<html lang="en">',
@@ -249,7 +255,7 @@ export function renderPage(title: string, body: string, layout?: LayoutContext):
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<title>${escapeHtml(title)}</title>`,
-    `<style>${UI_STYLE}</style>`,
+    `<link rel="stylesheet" href="${UI_STYLESHEET_PATH}">`,
     "</head>",
     "<body>",
     `<main id="main" class="bare"><h1>${escapeHtml(title)}</h1>`,
