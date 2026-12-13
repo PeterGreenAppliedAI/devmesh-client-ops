@@ -2386,7 +2386,6 @@ describe("record reader: the populated engagement and project example", () => {
           .filter((child: PageElement) => child.tag === "h2" && child !== heading);
         const groupTallyCell = tree.descendants(groupList!).find((child) => child.tag === "li");
         assert.ok(groupTallyCell !== undefined, `${width}: the project totals draw a first cell`);
-        if (width===390) { for (let e: PageElement|undefined = rowContent; e!==undefined && e!==work.element; e = e.ancestors[e.ancestors.length-1]) console.error("ROW", e.tag, (attrOf(e,"class")||""), JSON.stringify(inlineEdgesOf(style, e, e.ancestors[e.ancestors.length-1] ?? e, options))); }
         const reference = inlineEdgesOf(style, heading!, work.element, options);
         assert.ok(reference.start > 0 && reference.end > 0, `${width}: the heading keeps a gutter from both edges`);
         assert.equal(reference.end, reference.start, `${width}: the heading's gutter is symmetric`);
