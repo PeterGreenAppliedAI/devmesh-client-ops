@@ -852,7 +852,12 @@ export const UI_STYLE = [
   ".client-grid ul.counts[data-count-scope=engagement] .badge{display:inline-block}",
   ".client-grid .engagements+.caption,.client-grid .caption+.counts{margin-top:var(--space-1)}",
   // Work's tallies: both scopes share one four-column treatment, overriding
-  // the client-grid rules above rather than changing the profile.
+  // the client-grid rules above rather than changing the profile. Each list
+  // takes the one common Work inset and nothing more, so the two tallies of a
+  // card accumulate the same content edge from both card edges at every
+  // breakpoint instead of one list sitting a step further in than the other.
+  // The project's list is two sections deep, where the Work heading rule below
+  // does not reach, so the inset is stated on the list itself for both scopes.
   ".engagement-detail ul.counts[data-count-scope]{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-1) var(--space-2);padding-inline:var(--space-4)}",
   ".engagement-detail ul.counts[data-count-scope] li{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);min-width:var(--space-0);max-width:100%}",
   ".engagement-detail ul.counts[data-count-scope] .badge{text-wrap:wrap;overflow-wrap:anywhere;word-break:normal}",

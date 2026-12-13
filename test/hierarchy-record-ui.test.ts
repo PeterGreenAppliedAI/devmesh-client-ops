@@ -673,6 +673,14 @@ describe("hierarchy: the example workspace's record names", () => {
           // Task counts stand over the project's Project totals in the same
           // places rather than one list sitting beside its labels.
           assert.deepEqual(engagementLayout, groupLayout, `${width}/${theme}: both scopes present the same four-column tally`);
+          // Neither list adds an inline inset of its own beyond the one common
+          // Work inset, so the two tallies of the same card accumulate the same
+          // content edge from both card edges and stand over each other.
+          const engagementEdges = inlineEdgesOf(style, engagementList!, work.element, options);
+          const groupEdges = inlineEdgesOf(style, groupList!, work.element, options);
+          assert.ok(engagementEdges.start > 0 && engagementEdges.end > 0, `${width}/${theme}: Task counts keeps a gutter from both edges`);
+          assert.equal(engagementEdges.end, engagementEdges.start, `${width}/${theme}: Task counts is symmetric`);
+          assert.deepEqual(engagementEdges, groupEdges, `${width}/${theme}: both tallies accumulate the same inline edges`);
           // The four captions of each scope stay distinct words, so the two
           // In progress and Waiting captions at the phone width are read apart
           // rather than run together as one line of labels.
