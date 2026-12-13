@@ -10,7 +10,7 @@ import { BusyStoreError, openStore, PersistenceError } from "../src/store.ts";
 import { openTranscriptStore } from "../src/transcript-store.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
 import { HOME_GROUP_IDS, homeGroup, homeGroupId, readHome, homeText } from "./home-groups.ts";
-import { ClientPage, type ClientEngagement, type CountPhrase } from "./client-page.ts";
+import { ClientPage, type ClientEngagement, type ClientSection, type CountPhrase } from "./client-page.ts";
 import { Page, attrOf, visibleText } from "./page-reader.ts";
 import { readRecord } from "./record-page.ts";
 
@@ -788,34 +788,53 @@ describe("workspace integration: linked overview and restart", () => {
       assert.equal(closedDecisionPage.status, 200);
       assert.match(closedDecisionPage.body, /<dd><span class="badge badge-success" data-tone="success">Closed<\/span><\/dd>/);
 
-      // The open next-step groups sit directly in the client's Work section,
-      // each with its own heading and list, containing only this client's open
-      // items of that kind; there is no extra Next steps wrapper heading.
+      // The open next-step groups sit directly in the client's Work stack, each
+      // with its own heading, list and scope marker, containing only this
+      // client's open items of that kind; there is no extra Next steps wrapper.
+      // They are read through the client page's own reader, so no slice of
+      // markup stands in for a section.
       assert.ok(!overview.body.includes("<h2>Next steps</h2>"), "no extra Next steps layer");
-      const workAt = overview.body.indexOf('id="work"');
-      assert.ok(workAt >= 0, "the page renders the Work pair");
-      const workEnd = overview.body.indexOf('<div class="client-stack" id="meetings">', workAt);
-      assert.ok(workEnd > workAt, "the Work pair closes before the Meetings pair");
-      const work = overview.body.slice(workAt, workEnd);
-      // Decisions lists every decision regardless of its state, and sits beside
-      // the meeting history; the three open next-step groups follow it in Work.
-      assert.match(sectionOf(overview.body, "Decisions"), new RegExp(`href="/items/${ids.items[6]}"`), "Decisions lists the closed decision");
-      const followUps = nextStepGroup(work, "open-follow-ups");
-      const commitments = nextStepGroup(work, "open-commitments");
-      const waiting = nextStepGroup(work, "open-waiting-items");
-      assert.match(followUps, new RegExp(`href="/items/${ids.items[5]}"`));
-      assert.ok(!followUps.includes(`href="/items/${ids.items[3]}"`));
-      assert.match(commitments, new RegExp(`href="/items/${ids.items[3]}"`));
-      assert.ok(!commitments.includes(`href="/items/${ids.items[4]}"`));
-      assert.match(waiting, new RegExp(`href="/items/${ids.items[4]}"`));
+      const clientPage = new ClientPage(overview.body);
+      assert.deepEqual(
+        clientPage.jumpTargetTitles("#work"),
+        ["Current tasks", "Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items"],
+        "the Work destination begins with Current tasks and continues with the populated kinds",
+      );
+      assert.deepEqual(
+        clientPage.jumpTargetTitles("#meetings"),
+        ["Meetings", "Decisions"],
+        "the Meetings destination begins with Meetings, with Decisions after it",
+      );
+      const nextStepGroup = (slug: string): ClientSection => {
+        const found = clientPage.section(slug);
+        assert.ok(found !== undefined, `the page renders the ${slug} group`);
+        return found;
+      };
+      // Decisions lists every decision regardless of its state, and sits in the
+      // meeting group beside the meeting history.
+      const decisionsGroup = clientPage.section("decisions");
+      assert.ok(decisionsGroup !== undefined, "the page renders its Decisions panel");
+      assert.ok(
+        decisionsGroup!.links.some((one) => one.href === `/items/${ids.items[6]}`),
+        "Decisions lists the closed decision",
+      );
+      const followUps = nextStepGroup("open-follow-ups");
+      const commitments = nextStepGroup("open-commitments");
+      const waitingGroup = nextStepGroup("open-waiting-items");
+      const hrefsOf = (group: ClientSection): readonly string[] => group.links.map((one) => one.href);
+      assert.ok(hrefsOf(followUps).includes(`/items/${ids.items[5]}`), "follow-ups hold their own item");
+      assert.ok(!hrefsOf(followUps).includes(`/items/${ids.items[3]}`), "follow-ups hold only follow-ups");
+      assert.ok(hrefsOf(commitments).includes(`/items/${ids.items[3]}`), "commitments hold their own item");
+      assert.ok(!hrefsOf(commitments).includes(`/items/${ids.items[4]}`), "commitments hold only commitments");
+      assert.ok(hrefsOf(waitingGroup).includes(`/items/${ids.items[4]}`), "waiting items hold their own item");
       // Each next-step item is listed exactly once across the three groups.
-      const nextSteps = [followUps, commitments, waiting].join("\n");
+      const nextSteps = [...hrefsOf(followUps), ...hrefsOf(commitments), ...hrefsOf(waitingGroup)];
       for (const index of [3, 4, 5]) {
-        assert.equal(nextSteps.split(`href="/items/${ids.items[index]}"`).length - 1, 1, `item ${index}`);
+        assert.equal(nextSteps.filter((href) => href === `/items/${ids.items[index]}`).length, 1, `item ${index}`);
       }
       // Closed items never appear in the next steps.
-      assert.ok(!nextSteps.includes(`href="/items/${ids.items[2]}"`));
-      assert.ok(!nextSteps.includes(`href="/items/${ids.items[6]}"`));
+      assert.ok(!nextSteps.includes(`/items/${ids.items[2]}`), "a closed item is not a next step");
+      assert.ok(!nextSteps.includes(`/items/${ids.items[6]}`), "a closed decision is not a next step");
       // The overview offers no client-level creation shortcut: creation is
       // scoped under a chosen engagement or project, and the sections have no
       // "New task" or "New item" link.

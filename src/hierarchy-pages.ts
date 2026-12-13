@@ -703,10 +703,16 @@ function clientWorkPanels(
       { marker: 'data-work-group="decisions"', className: "client-decisions" },
     ),
   ];
+  // Two sibling wrappers, never nested in one another: the Work stack carries
+  // the `#work` destination (Current tasks leads it) and the Meetings stack
+  // carries `#meetings` (Meetings leads it, Decisions follows). The page puts
+  // both of them, and the Profile and Engagements panels, in one flow container
+  // whose columns continue independently at a desktop width, so a long
+  // engagement list never pushes Current tasks down and a long work list never
+  // widens the meetings column.
   return [
-    `<div class="detail-grid hierarchy-detail client-pair client-grid lower client-work-area" id="work"><div class="client-stack">${leftStack.join(
-      "\n",
-    )}</div><div class="client-stack" id="meetings">${rightStack.join("\n")}</div></div>`,
+    `<div class="client-stack client-work-area" id="work">${leftStack.join("\n")}</div>`,
+    `<div class="client-stack client-meeting-area" id="meetings">${rightStack.join("\n")}</div>`,
   ].join("\n");
 }
 
@@ -794,7 +800,10 @@ function clientEngagementRow(
   // decides whether a child-creation action belongs on the page — the owning
   // client section does.
   const content = [
-    `<p class="eng-title" data-fact="name" data-value="${escapeHtml(engagement.status)}">${uiLink(href, engagement.name)} ${statusBadge(engagement.status)}</p>`,
+    `<div class="eng-title" data-fact="name" data-value="${escapeHtml(engagement.status)}"><h3>${uiLink(
+      href,
+      engagement.name,
+    )}</h3>${statusBadge(engagement.status)}</div>`,
     projects.length === 0
       ? `<p>${escapeHtml("No projects yet.")}</p>`
       : `<ul class="projects">${projectRows.join("\n")}</ul>`,
@@ -964,15 +973,20 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
     "</nav>",
   ].join("\n");
 
-  // The composed page body: the jump bar, then the card grids. Profile and
-  // Engagements are the upper pair under `#profile`; the work and meeting stacks
-  // carry `#work` and `#meetings`; Record management is last.
+  // The composed page body: the jump bar, then one flow container whose four
+  // children follow the document order the phone reads — Profile, Engagements,
+  // the Work stack and the Meetings stack — and which at a desktop width lets its
+  // two columns continue independently. Profile stays the `#profile`
+  // destination and keeps the same `data-panel` marker. Record management
+  // follows the container and is last.
   const body = [
     jumpBar,
-    `<div class="detail-grid hierarchy-detail client-pair client-grid" id="profile">${panelWith(
+    '<div class="detail-grid hierarchy-detail client-pair client-grid">',
+    panelWith(
       { title: "Profile", icon: "clients", action: "", body: profileSection.body },
-      { marker: 'data-panel="profile"' },
-    )}\n${panelWith(
+      { marker: 'id="profile" data-panel="profile"' },
+    ),
+    panelWith(
       {
         title: "Engagements",
         icon: "items",
@@ -980,7 +994,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
         body: engagementSection.body,
       },
       { marker: 'data-panel="engagements"' },
-    )}</div>`,
+    ),
     clientWorkPanels(
       tasks,
       items,
@@ -992,6 +1006,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
       meetings,
       meetingHref,
     ),
+    "</div>",
     // Record management is the page's footer, not a sixth card: an ordinary
     // section heading over the archive disclosure, whose own summary carries
     // the archive glyph and the `Archive client` label beside it. The archived

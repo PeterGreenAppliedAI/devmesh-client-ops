@@ -829,9 +829,11 @@ describe("client page: the approved mockup, component for component", () => {
           assert.equal(effectiveCss(style, frameOf(board!), { width, theme }).get("margin-left"), "auto", `${theme} ${width}: the board link starts its own row edge`);
           assert.equal(effectiveCss(style, frameOf(board!), { width, theme }).get("flex-wrap"), "nowrap", `${theme} ${width}: its glyphs stay with its label`);
         }
-        // Desktop keeps the larger heading and the trailing Edit action.
+        // Desktop keeps the larger heading — the client-specific token near the
+        // reference's 41 px, above the shared 32 px scale — and the trailing Edit.
         const desktopHeading = effectiveCss(style, frameOf(heading!), { width: 1366, theme });
-        assert.equal(lengthIn(desktopHeading, "font-size", `${theme} desktop heading`), 32, `${theme}: the desktop heading size`);
+        const desktopSize = lengthIn(desktopHeading, "font-size", `${theme} desktop heading`);
+        assert.ok(desktopSize >= 40 && desktopSize <= 42, `${theme}: the desktop client heading is near 41 px (got ${desktopSize})`);
         assert.equal(effectiveCss(style, frameOf(edit!), { width: 1366, theme }).get("justify-self"), "end", `${theme}: the trailing Edit`);
       }
     } finally {
@@ -1436,6 +1438,79 @@ describe("client page: the phone tallies and the one task row", () => {
     }
   });
 
+  it("D3: keeps four complete, separated project captions inside the phone card in both themes", async () => {
+    // The phone layout's own regression: the project tally is one row of four
+    // figure-over-caption groups, each caption whole and each group's dot clear
+    // of the caption before it. The room the tally gets is the phone width less
+    // every inline inset above it on the served sheet, and the width the four
+    // whole captions and their gaps need is read from those same rules, so
+    // restoring an inset the project card gave up at a phone width — the old
+    // engagement row's 16 px side padding, or the card's own — takes that room
+    // away and fails on the figures.
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      const page = await send(server.origin, `/clients/${w.client.id}`);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const style = pageStyle(page.body);
+      // Pricing review carries one task in each workflow status, so the project
+      // prints four counts, each whole and in workflow order.
+      assert.deepEqual(
+        projectCounts(read, w.engagement.id, w.project.id).map((one) => [one.count, one.wording]),
+        [
+          [1, "Open"],
+          [1, "In progress"],
+          [1, "Waiting"],
+          [1, "Done"],
+        ],
+        "the project prints its four counts, each complete, in workflow order",
+      );
+      const list = countScopeElement(read.page, "project");
+      assert.ok(list !== undefined, "the project prints its own tally");
+      const groups = read.page.descendants(list!).filter((element) => element.tag === "li");
+      assert.equal(groups.length, 4, "the project tally holds four groups");
+      for (const theme of THEMES) {
+        const tokens = themeTokens(style, theme);
+        const listCss = effectiveCss(style, frameOf(list!), { width: PHONE, theme });
+        assert.match(
+          listCss.get("grid-template-columns") ?? "",
+          /^repeat\(4,/,
+          `${theme}: the project tally keeps four columns in one row`,
+        );
+        // The columns are separated by at least the layout's own gap, so no
+        // caption's dot runs into the caption before it.
+        const gap = columnGap(listCss);
+        assert.ok(
+          gap >= pxOf(resolveValue("var(--space-2)", tokens)),
+          `${theme}: the four columns keep at least the ${pxOf(resolveValue("var(--space-2)", tokens))} px gap, not ${gap} px`,
+        );
+        // The caption groups themselves stack their figure over their caption
+        // and keep the caption on one line, so each is read whole.
+        for (const [index, group] of groups.entries()) {
+          const groupCss = effectiveCss(style, frameOf(group), { width: PHONE, theme });
+          assert.equal(groupCss.get("flex-direction"), "column", `${theme}: group ${index} stacks its figure over its caption`);
+          const badgeElement = read.page.descendants(group).find((element) => attrOf(element, "data-tone") !== "");
+          assert.ok(badgeElement !== undefined, `${theme}: group ${index} prints its caption`);
+          const badgeCss = effectiveCss(style, frameOf(badgeElement!), { width: PHONE, theme });
+          assert.equal(badgeCss.get("text-wrap"), "nowrap", `${theme}: group ${index} keeps its caption on one line`);
+          assert.notEqual(badgeCss.get("display"), "none", `${theme}: group ${index} shows its caption`);
+        }
+        // Every group has to sit inside the card: the room the card leaves,
+        // measured across every inset above the tally, covers the four whole
+        // captions and the three gaps between them.
+        const available = PHONE - inlineInsets(style, list!, PHONE, theme);
+        const needed = tracksNeed(style, list!, PHONE, theme);
+        assert.ok(
+          available >= needed,
+          `${theme}: the four captions need ${Math.ceil(needed)} px of the ${available} px the phone card leaves`,
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
   it("D3: fits the whole metadata line of task-1 on both routes at 390 px", async () => {
     const server = await running();
     try {
@@ -1676,6 +1751,123 @@ describe("client page: the acceptance cases", () => {
       assert.match(edit.body, /<form[^>]*method="POST"/i, "the edit page is a real form");
       assert.ok(edit.body.includes('name="title"'), "the edit form holds the title field");
       assert.notEqual(detail.body, edit.body, "the two destinations are different pages");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("client page: the four-engagement column flow", () => {
+  it("keeps four engagements in document order, each with one project and its own Add project, while Current tasks follows Profile", async () => {
+    // Northwind with its five populated fields, four visible engagements of one
+    // project each and one current task. The regression this issue exists for:
+    // the four engagement groups must continue down the right column, the Work
+    // group must begin with Current tasks right after Profile, and one of the
+    // engagements shares the client's own name so no lookup can tell them apart
+    // by name alone.
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      const base = { clientId: w.client.id, engagementId: w.engagement.id };
+      // The mockup's other unfinished tasks become done, so Draft the quarterly
+      // plan is the sole current task.
+      await server.store.updateTask(w.inProgress.id, { status: "done" });
+      await server.store.updateTask(w.waiting.id, { status: "done" });
+      // Three more engagement/project pairs, the first named after the client.
+      const names = ["Northwind Advisory", "Renewal planning", "Retention programme"];
+      const extra: { id: string; projectId: string }[] = [];
+      for (const name of names) {
+        const engagement = await server.store.createEngagement({
+          clientId: w.client.id,
+          name,
+          status: "planned",
+        });
+        const project = await server.store.createProject({
+          engagementId: engagement.id,
+          name: `${name} project`,
+          status: "planned",
+        });
+        extra.push({ id: engagement.id, projectId: project.id });
+      }
+      const expected = [
+        { id: w.engagement.id, projectId: w.project.id, name: "Q1 growth plan" },
+        ...extra.map((one, index) => ({ ...one, name: names[index]! })),
+      ];
+
+      const page = await send(server.origin, `/clients/${w.client.id}`);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+
+      // The four stored engagement identities, in stored order.
+      assert.deepEqual(
+        read.engagements.map((one) => one.id),
+        expected.map((one) => one.id),
+        "the four engagements are rendered in stored order",
+      );
+      for (const [index, one] of expected.entries()) {
+        const row = read.engagement(one.id);
+        assert.ok(row !== undefined, `engagement ${index} is read by its own id`);
+        assert.equal(row!.name, one.name, `engagement ${index} prints its stored name`);
+        assert.equal(row!.href, `/engagements/${one.id}`, `engagement ${index} links its own detail`);
+        // One project apiece, linked to its own detail and its own counts.
+        assert.equal(row!.project(one.projectId)?.href, `/projects/${one.projectId}`, `engagement ${index} links its own project`);
+        // Its own scoped Add project, aimed at that engagement.
+        assert.equal(row!.addProject?.label, "Add project", `engagement ${index} offers Add project`);
+        assert.equal(
+          row!.addProject?.href,
+          `/engagements/${one.id}/projects/new`,
+          `engagement ${index} Add project carries its own engagement`,
+        );
+        // The linked engagement is an h3 heading above the linked project h4.
+        const tags = read.page
+          .descendants(row!.element)
+          .filter((element) => /^h[34]$/.test(element.tag))
+          .map((element) => element.tag);
+        assert.deepEqual(tags.slice(0, 2), ["h3", "h4"], `engagement ${index} heads its project`);
+      }
+      // An engagement named after the client keeps its own identity: the shared
+      // name resolves to the engagement row's h3, not to the page's h1.
+      const sameName = read.page
+        .elements.filter((element) => element.tag === "h3" && visibleText(element) === "Northwind Advisory");
+      assert.equal(sameName.length, 1, "the engagement sharing the client's name is one h3");
+      assert.equal(
+        sameName[0]!.ancestors.some((ancestor) => attrOf(ancestor, "data-engagement-id") !== ""),
+        true,
+        "that h3 belongs to an engagement row",
+      );
+      assert.equal(read.header?.name, "Northwind Advisory", "the page's h1 is still the client");
+      const headingTags = read.page
+        .elements.filter((element) => element.tag === "h1")
+        .map((element) => visibleText(element));
+      assert.deepEqual(headingTags, ["Northwind Advisory"], "one h1 on the page");
+
+      // The single current task: linked once.
+      assert.deepEqual(read.tasks.map((one) => one.id), [w.open.id], "Draft the quarterly plan is the sole current task");
+      assert.equal(read.tasks[0]?.title, "Draft the quarterly plan");
+      assert.equal(
+        read.page.links(undefined).filter((one) => one.href === `/tasks/${w.open.id}`).length,
+        1,
+        "Draft the quarterly plan is linked once",
+      );
+
+      // Separate jump destinations: Work begins with Current tasks, Meetings
+      // begins with Meetings and continues with Decisions.
+      assert.deepEqual(read.jumpTargetTitles("#work"), ["Current tasks"], "Work lands on Current tasks");
+      assert.deepEqual(read.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"], "Meetings lands on Meetings");
+      assert.deepEqual(read.jumpTargetTitles("#profile"), ["Profile"], "Profile lands on Profile");
+
+      // The five populated Profile fields, in stored order.
+      assert.deepEqual(
+        read.profile.map((fact) => fact.label),
+        ["Background", "Contacts", "Stakeholders", "Requirements", "Objectives"],
+        "the Profile panel states its five populated fields",
+      );
+      // Four Add project destinations, one per engagement, all distinct.
+      assert.equal(
+        new Set(read.engagements.map((one) => one.addProject?.href)).size,
+        expected.length,
+        "each engagement carries its own Add project",
+      );
     } finally {
       await server.close();
     }

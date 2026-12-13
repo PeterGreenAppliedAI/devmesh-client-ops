@@ -1343,32 +1343,79 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
             assert.equal(rowCss.get("min-width"), "0", `${name} ${theme} ${width}: rows shrink`);
             continue;
           }
-          const gridMatch = /<div class="(detail-grid[^"]*)"/.exec(html);
-          assert.ok(gridMatch !== null, `${name}: the page carries its detail grid`);
-          assert.ok(
-            gridMatch![1].split(/\s+/).includes("hierarchy-detail"),
-            `${name}: the grid names its composition`,
+          // The client detail is the one surface whose composition this issue
+          // changed: its four cards and two stacks sit in one flow container, read
+          // here through the page's own readers. At the phone width it is one
+          // stacked column in document order; at the laptop width each direct
+          // child takes half the container and floats to its own side, so the
+          // columns continue independently and neither can widen the page.
+          const clientPage = new ClientPage(html);
+          assert.deepEqual(
+            clientPage.sections.map((one) => one.title),
+            ["Profile", "Engagements", "Current tasks", "Meetings", "Decisions", "Record management"],
+            `${name} ${theme} ${width}: the panels follow the document order`,
           );
-          const grid = element("div", { classes: gridMatch![1].split(/\s+/), parent: shell() });
-          const gridCss = effectiveCss(pages.style, grid, { width, theme });
-          assert.equal(gridCss.get("display"), "grid", `${name} ${theme} ${width}: the sections are a grid`);
-          const tracks = gridCss.get("grid-template-columns") ?? "";
-          if (width === 390) assert.equal((tracks.match(/minmax/g) ?? []).length, 1, `${name} 390 ${theme}: one stacked track`);
-          else assert.equal((tracks.match(/minmax/g) ?? []).length, 2, `${name} 1366 ${theme}: two paired tracks`);
-          if (width === 1366) assert.equal(px((gridCss.get("gap") ?? "").split(/\s+/)[0] ?? ""), 24, `${name} 1366 ${theme}: the 24 px gap`);
-          // Every section and row keeps a shrinkable track, so a long stored
-          // title wraps rather than overflowing.
-          const section = element("section", { classes: ["section"], parent: shell() });
-          const rowContent = element("div", {
-            classes: ["row-content"],
-            parent: element("li", {
-              classes: ["row"],
-              parent: element("ul", { classes: ["rows"], parent: section }),
-            }),
-          });
-          const rowCss = effectiveCss(pages.style, rowContent, { width, theme });
-          assert.equal(rowCss.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: rows wrap`);
-          assert.equal(rowCss.get("min-width"), "0", `${name} ${theme} ${width}: rows shrink`);
+          const containers = clientPage.page.elements.filter((one) => attrOf(one, "class").includes("client-grid"));
+          assert.equal(containers.length, 1, `${name} ${theme} ${width}: one client composition container`);
+          const inFlow = clientPage.sections.filter((one) =>
+            one.element.ancestors.some((ancestor) => attrOf(ancestor, "class").includes("client-grid")),
+          );
+          assert.equal(inFlow.length, 5, `${name} ${theme} ${width}: four cards and two stacks in the flow`);
+          for (const section of inFlow) {
+            const panelCss = effectiveCss(pages.style, frameOf(section.element) as unknown as Element, { width, theme });
+            assert.equal(panelCss.get("min-width"), "0", `${name} ${theme} ${width}: ${section.title} shrinks`);
+            assert.equal(
+              panelCss.get("overflow-wrap"),
+              "anywhere",
+              `${name} ${theme} ${width}: ${section.title} wraps`,
+            );
+            const direct = section.element.ancestors[section.element.ancestors.length - 1];
+            if (width === 1366 && attrOf(direct, "class").includes("client-grid")) {
+              assert.match(
+                panelCss.get("width") ?? "",
+                /^calc\(50% - [-.\d]+(?:px|rem)\)$/,
+                `${name} ${theme} ${width}: ${section.title} takes its half of the flow`,
+              );
+              const rightSide =
+                attrOf(section.element, "data-panel") === "engagements" || attrOf(section.element, "id") === "meetings";
+              assert.equal(
+                panelCss.get("float"),
+                rightSide ? "right" : "left",
+                `${name} ${theme} ${width}: ${section.title} floats its own side`,
+              );
+            }
+            if (width === 390) {
+              // The composition itself has to be one column on a phone: either a
+              // single grid track or a plain flow whose panels each take the whole
+              // width. `float: none` alone proves nothing, because a grid ignores
+              // float, so the container's own tracks are read here too.
+              const containerCss = effectiveCss(
+                pages.style,
+                frameOf(containers[0]!) as unknown as Element,
+                { width, theme },
+              );
+              const tracks = (containerCss.get("grid-template-columns") ?? "").match(/fr\b/g) ?? [];
+              assert.ok(
+                tracks.length <= 1,
+                `${name} ${theme} ${width}: the client composition is one column, not ${tracks.length}`,
+              );
+              assert.equal(
+                panelCss.get("float") ?? "none",
+                "none",
+                `${name} ${theme} ${width}: ${section.title} stacks in document order`,
+              );
+              assert.doesNotMatch(
+                panelCss.get("width") ?? "",
+                /calc\(\s*50%/,
+                `${name} ${theme} ${width}: ${section.title} takes the whole column, not a half`,
+              );
+            }
+          }
+          for (const rowContent of clientPage.page.withAttr("data-row-content")) {
+            const rowCss = effectiveCss(pages.style, frameOf(rowContent) as unknown as Element, { width, theme });
+            assert.equal(rowCss.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: rows wrap`);
+            assert.equal(rowCss.get("min-width"), "0", `${name} ${theme} ${width}: rows shrink`);
+          }
         }
       }
     }
@@ -1628,7 +1675,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         assert.equal(decorationOf(pages.style, countTitle, options), "none", `${theme} ${width}: a count-list title has no resting underline`);
         assert.equal(decorationOf(pages.style, inState(countTitle, ["link", "hover"]), options), "underline", `${theme} ${width}: a count-list title underlines on hover`);
         assert.equal(decorationOf(pages.style, inState(countTitle, ["link", "focus-visible"]), options), "underline", `${theme} ${width}: a count-list title underlines on focus`);
-        assert.match(pages.clientDetail, /<p[^>]*><a href="\/engagements\/[^"]+" class="ui-link">/, "the served client page states an engagement title as a plain list anchor");
+        assert.match(pages.clientDetail, /<h3><a href="\/engagements\/[^"]+" class="ui-link">/, "the served client page states an engagement title as a heading anchor");
         // A list item whose sentence starts with words, such as an import
         // conflict's `Field: …`, is prose and keeps an underlined link.
         const proseItem = element("a", {
