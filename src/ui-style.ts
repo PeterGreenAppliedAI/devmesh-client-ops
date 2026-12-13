@@ -498,6 +498,10 @@ export const UI_STYLE = [
   "#overdue>.grouphead>h2>i{background:var(--danger-text)}",
   "#due-soon>.grouphead>h2>i{background:var(--info-text)}",
   "#waiting>.grouphead>h2>i{background:var(--warning-text)}",
+  // The Open blockers dot takes the neutral Open state's own foreground, the
+  // same ink the group's rows wear on their Open chip, so the heading and its
+  // record read as one workflow state in both themes.
+  '[data-group-id=blockers]>.grouphead>h2>i[data-tone="neutral"]{background:var(--text)}',
   "#overdue>.grouphead>h2{color:var(--danger-text)}",
   "#due-soon>.grouphead>h2{color:var(--info-text)}",
   "#waiting>.grouphead>h2{color:var(--warning-text)}",

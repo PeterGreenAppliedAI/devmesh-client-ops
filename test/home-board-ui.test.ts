@@ -39,6 +39,8 @@ import {
   homeAgendaLayout,
   homeEmptySentence,
   homeActionsOf,
+  homeGroupOf,
+  homeIndicatorTone,
   homeStylesheet,
   readHome,
   homeField,
@@ -54,6 +56,7 @@ import {
   cardLandsOn,
 } from "./home-groups.ts";
 import { Page, attrOf, visibleText } from "./page-reader.ts";
+import { effectiveCss, frameOf } from "./style-rules.ts";
 import { readRecord } from "./record-page.ts";
 import { ClientPage } from "./client-page.ts";
 
@@ -585,6 +588,7 @@ describe("home rows: the same task facts as one compact row", () => {
       ]);
       assert.deepEqual(home.engagementRows.map((one) => one.id), [seeded.onHoldId, seeded.engagementId]);
       // No empty group heading and no empty-state sentence is drawn at all.
+      assert.equal(homeEmptySentence(home), "", "a populated agenda states no empty case");
       assert.ok(!document.includes("Nothing needs attention here."));
       assert.ok(!document.includes("Nothing needs attention."));
       assert.ok(!document.includes("Browse clients"));
@@ -595,14 +599,42 @@ describe("home rows: the same task facts as one compact row", () => {
     const empty = await running({ now: fixedClock() });
     try {
       const document = (await send(empty.origin, { path: "/" })).body;
-      assert.deepEqual(readHome(document).groupOrder, []);
-      assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence");
-      assert.ok(!document.includes("No recorded activity yet."));
-      assert.ok(document.includes('<h1>Workspace overview</h1>'));
-      assert.ok(document.includes('<time datetime="2028-03-01">Wednesday, 1 March 2028</time>'));
+      const emptyHome = readHome(document);
+      // No group heading is drawn, and the agenda states its empty case once.
+      assert.deepEqual(emptyHome.groupOrder, [], "an empty workspace draws no group");
+      assert.deepEqual(emptyHome.groups, [], "and no group band either");
+      assert.equal(homeEmptySentence(emptyHome), "Nothing needs attention.", "the agenda states its empty case");
+      assert.equal(document.split("Nothing needs attention.").length - 1, 1, "exactly one attention sentence");
+      // The main introduction keeps its heading, its calendar day and its start.
+      const main = emptyHome.page.byId("main");
+      assert.notEqual(main, undefined, "the page carries its main landmark");
+      const headings = emptyHome.page.descendants(main).filter((one) => one.tag === "h1");
+      assert.equal(headings.length, 1, "one page heading inside main");
+      assert.equal(visibleText(headings[0]), "Workspace overview", "the introduction's heading");
+      const day = emptyHome.page.descendants(main).find((one) => one.tag === "time");
+      assert.equal(visibleText(day), "Wednesday, 1 March 2028", "the introduction names the day readably");
+      assert.equal(attrOf(day, "datetime"), "2028-03-01", "and carries it as one semantic date");
+      const addTask = emptyHome.page.links(main).filter((one) => visibleText(one).trim() === "Add task");
+      assert.equal(addTask.length, 1, "Home offers one Add task start");
+      assert.equal(addTask[0]!.href, "/new/task", "and it leads to the task chooser");
+      // The three tiles print their zero counts and name their own labels, and
+      // no separate dated count line stands beside them.
+      assert.deepEqual(homeCounts(emptyHome), [0, 0, 0], "the three tiles print zero");
+      assert.deepEqual(
+        emptyHome.cards.map((one) => one.label),
+        ["Overdue task", "Due this week", "Waiting task"],
+        "each tile names its own tally",
+      );
       assert.ok(!document.includes('class="due-summary"'), "no dated count line is drawn");
+      // No redundant empty-state sentence is drawn beside the agenda's own.
+      assert.ok(!document.includes("No recorded activity yet."));
       // The navigation keeps its live Due destination even with nothing to count.
-      assert.match(document, /<a href="\/due"/);
+      assert.ok(
+        emptyHome.page.elements.some(
+          (one) => one.tag === "a" && one.href === "/due" && visibleText(one).includes("Due"),
+        ),
+        "the live Due destination stays in the navigation",
+      );
     } finally {
       await empty.close();
     }
@@ -1125,13 +1157,6 @@ function titleRows(home: ReturnType<typeof readHome>, href: string) {
   );
 }
 
-function attentionOf(document: string): string {
-  const start = document.indexOf('<main id="main"');
-  const main = document.slice(start, document.indexOf("</main>", start));
-  const at = main.indexOf('<div class="home-panel home-secondary">');
-  return at < 0 ? main : main.slice(0, at);
-}
-
 interface ComposedFixture {
   readonly clientId: string;
   readonly engagementId: string;
@@ -1177,7 +1202,6 @@ describe("home composition: one row per qualifying record in its first attention
       const ids = await seedComposed(server.store);
       const document = (await send(server.origin, { path: "/" })).body;
       const home = readHome(document);
-      const attention = attentionOf(document);
       // The tiles carry the counts, each from the whole selection, and the
       // navigation keeps its live Due destination.
       assert.deepEqual(homeCounts(home), [1, 1, 1], "the counts come from the whole selection");
@@ -1191,7 +1215,6 @@ describe("home composition: one row per qualifying record in its first attention
       assert.equal(home.agendaRows.filter((one) => one.id === ids.renewId).length, 1, "Renew once");
       assert.equal(home.agendaRows.filter((one) => one.id === ids.replyId).length, 1, "Reply once");
       assert.equal(home.agendaRows.filter((one) => one.id === ids.accessId).length, 1, "Access once");
-      void attention;
       assert.deepEqual(homeIdsOf(home, "Overdue tasks"), [ids.renewId]);
       assert.deepEqual(homeIdsOf(home, "Tasks due soon"), [ids.replyId]);
       assert.deepEqual(homeIdsOf(home, "Open blockers"), [ids.accessId]);
@@ -1208,6 +1231,42 @@ describe("home composition: one row per qualifying record in its first attention
       const access = homeRowsOf(home, "Open blockers")[0];
       assert.equal(homeText(access, "priority"), "Blocker", "the kind is plain text");
       assert.equal(homeText(access, "status"), "Open");
+
+      // The Open blockers heading and the blocker it leads state one workflow
+      // state: the group's visible band name, the neutral tone its heading
+      // indicator carries, and Access's own Open chip with that same tone,
+      // read from the group's heading alone so no row's chip answers for it.
+      const blockers = homeGroupOf(home, "Open blockers");
+      assert.notEqual(blockers, undefined, "the Open blockers group is drawn");
+      assert.equal(blockers!.heading, "Open blockers", "the group's band names Open blockers");
+      assert.equal(blockers!.indicatorTone, "neutral", "the heading indicator carries the neutral Open tone");
+      assert.equal(homeTone(access, "status"), "neutral", "Access's Open chip carries the neutral tone");
+      assert.equal(
+        blockers!.indicatorTone,
+        homeTone(access, "status"),
+        "the heading's mark and its record's chip agree on the one Open state",
+      );
+      // Only the blockers heading carries that mark; every other group keeps
+      // its plain dot.
+      assert.equal(homeIndicatorTone(home, "Overdue tasks"), "", "the overdue heading keeps its plain dot");
+      assert.equal(homeIndicatorTone(home, "Tasks due soon"), "", "the due-soon heading keeps its plain dot");
+
+      // The heading's mark is painted in the same ink the Open chip prints in,
+      // in both themes, so a person meets one neutral Open treatment twice:
+      // once on the band and once on the record.
+      const style = homeStylesheet(document);
+      const chip = home.page.descendants(home.page.withAttr("data-group-id").find((one) => attrOf(one, "data-group-id") === "blockers"))
+        .find((one) => attrOf(one, "data-field") === "status" && attrOf(one, "data-tone") === "neutral");
+      assert.notEqual(chip, undefined, "Access shows its own neutral Open chip");
+      const dot = home.page
+        .descendants(home.page.withAttr("data-group-id").find((one) => attrOf(one, "data-group-id") === "blockers"))
+        .find((one) => one.tag === "i" && attrOf(one, "data-tone") === "neutral");
+      assert.notEqual(dot, undefined, "the blockers heading draws the neutral dot");
+      for (const theme of ["light", "dark"] as const) {
+        const dotInk = effectiveCss(style, frameOf(dot!), { width: 1366, theme }).get("background");
+        const chipInk = effectiveCss(style, frameOf(chip!), { width: 1366, theme }).get("color");
+        assert.equal(dotInk, chipInk, `${theme}: the heading dot wears the Open chip's own ink`);
+      }
 
       // The rows keep their ancestry and the tasks their owner and due date.
       assert.ok(renew.links.some((one) => one.href === `/projects/${ids.projectId}` && one.text === "Rollout"));
