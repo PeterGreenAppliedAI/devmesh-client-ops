@@ -102,7 +102,7 @@ export const TRANSCRIPT_STYLE_BYTES = Buffer.byteLength(TRANSCRIPT_STYLES.join("
 
 export const UI_STYLE = [
   // Tokens. The light palette is defined exactly once, here.
-  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--soft:#f7f8fb;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-control:#8b94a8;--nav-hover:#2c3850;--nav-current:#34476b;--on-nav:#ffffff;--focus-rail:#91a8ff;--dot-odd:#a99ee3;--dot-even:#65b4ac;--nav-caption:#a5b1c9;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
+  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--size-h1-client:2.5625rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--soft:#f7f8fb;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-control:#8b94a8;--nav-hover:#2c3850;--nav-current:#34476b;--on-nav:#ffffff;--focus-rail:#91a8ff;--dot-odd:#a99ee3;--dot-even:#65b4ac;--nav-caption:#a5b1c9;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
   // The dark theme resets the native scheme and overrides the same colour
   // properties and the one shadow, once.
   "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101521;--surface:#1b2131;--surface-muted:#283144;--soft:#1e2637;--text:#f1f2fa;--muted:#b0b9cc;--border:#8b94a8;--control-border:#8b94a8;--divider:#364056;--accent:#b1bcff;--on-accent:#101521;--focus:#ffd479;--link:#b1bcff;--visited:#dac2ff;--info-bg:#293857;--info-text:#b3c7ff;--info-line:#b3c7ff;--success-bg:#213d33;--success-text:#9ce1b9;--success-line:#9ce1b9;--warning-bg:#2e2410;--warning-text:#f4cb86;--warning-line:#f4cb86;--danger-bg:#452c38;--danger-text:#ffadba;--danger-line:#ffadba;--nav:#101626;--navtext:#c9d1e1;--navline:#323a50;--nav-control:#8b94a8;--nav-hover:#1f2a40;--nav-current:#26314a;--on-nav:#ffffff;--focus-rail:#91a8ff;--dot-odd:#a99ee3;--dot-even:#65b4ac;--nav-caption:#a5b1c9;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--shadow-masthead:0 2px 5px rgba(0,0,0,.24)}}",
@@ -241,7 +241,6 @@ export const UI_STYLE = [
   // readable on its accent fill in both themes.
   ".archived-nav a[aria-current=page]{background:var(--nav-current);font-weight:var(--weight-bold);color:var(--on-nav)}",
   ".archived-nav a[aria-current=page]:link,.archived-nav a[aria-current=page]:visited{color:var(--on-nav)}",
-  "",
   // The location header is the mockup's crumb: a quiet 13 px muted line over
   // one decorative divider, with its current item in the body ink.
   // The top bar's Location landmark takes a full row of its own when the bar
@@ -773,14 +772,14 @@ export const UI_STYLE = [
   "form[data-form] button[type=submit]:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)):hover{background:var(--surface-muted)}",
   ".chooser-panel>.panelhead>h2{overflow-wrap:anywhere}",
 
-  // The client page's own composition: a patterned hero with its initials, a
-  // two-card upper grid and a lower grid whose left stack leads with Current
-  // tasks and whose right stack holds Meetings above Decisions. Every grid
-  // collapses to one column in document order at a phone width, and every track
-  // shrinks so a long name, a long metadata run or a wide tally wraps inside its
-  // own card instead of widening the page.
+  // The client page's own composition: a patterned hero with its initials, then
+  // one flow container with four children in document order — Profile, the
+  // Engagements list, the Work stack and the Meetings stack. At a phone width
+  // the container is one column, so the reading order is exactly its source
+  // order; at a desktop width its two columns continue independently (see the
+  // desktop rule below). Every track shrinks so a long name, a long metadata run
+  // or a wide tally wraps inside its own card instead of widening the page.
   ".client-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0;margin-bottom:var(--space-4)}",
-  ".client-grid.lower{align-items:start}",
   ".client-stack{display:flex;flex-direction:column;gap:var(--space-4);min-width:0}",
   ".client-grid>.section,.client-stack>.section{min-width:0;overflow-wrap:anywhere;padding:var(--space-0)}",
   ".client-grid .panelhead{padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--divider);margin:var(--space-0);min-width:0}",
@@ -791,22 +790,29 @@ export const UI_STYLE = [
   ".client-grid .section>h2+:not(.panelhead),.client-grid .section>.panelhead+*{padding:var(--space-0) var(--space-4)}",
   ".client-grid .section>.panelhead+p,.client-grid .section>.panelhead+ul,.client-grid .section>.panelhead+div,.client-grid .section>p,.client-grid .section>ul{margin-top:var(--space-0)}",
   ".client-grid .section>p:last-child,.client-grid .section>ul:last-child,.client-grid .section>div:last-child{padding-bottom:var(--space-4)}",
-  ".client-grid .section>p{margin:var(--space-3) var(--space-4)}",
-  // The profile facts: a two-column label/value table, each pair one divided row.
+  ".client-grid .section>p{margin:var(--space-3) var(--space-2)}",
+  // The profile facts: adjoining label and value cells in a two-column grid
+  // with no column gap, so the cell borders form one continuous row divider
+  // from the label edge to the value edge. Ordinary sentence-case muted labels
+  // with their own internal spacing, and a value track that shrinks and wraps.
   ".client-grid .profile{margin:var(--space-0);padding:var(--space-0) var(--space-4) var(--space-2)}",
-  ".client-grid .profile>dl{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);column-gap:var(--space-4);margin:var(--space-0)}",
-  ".client-grid .profile dt{border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-2)}",
+  ".client-grid .profile>dl{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);column-gap:var(--space-0);margin:var(--space-0)}",
+  ".client-grid .profile dt{border-top:1px solid var(--divider);padding:var(--space-3) var(--space-3) var(--space-2) var(--space-0)}",
   ".client-grid .profile dt:first-of-type,.client-grid .profile dd:first-of-type{border-top:var(--space-0) solid var(--divider)}",
-  ".client-grid .profile dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted);text-transform:uppercase;letter-spacing:.08em;min-width:0;overflow-wrap:anywhere}",
-  ".client-grid .profile dd{margin:var(--space-0);border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-2);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .profile dt{font-size:var(--size-sm);font-weight:var(--weight-normal);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .profile dd{margin:var(--space-0);border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-2) var(--space-2);min-width:0;overflow-wrap:anywhere}",
   // One engagement row: its linked name and status, then each project card.
   ".client-grid ul.engagements,.client-grid ul.projects,.client-grid ul.counts,.client-grid ul.rows{margin:var(--space-0);padding:var(--space-0);list-style:none}",
-  ".client-grid .engagement-content{padding:var(--space-3) var(--space-4);min-width:0}",
+  ".client-grid .engagement-content{padding:var(--space-3) var(--space-2);min-width:0}",
   ".client-grid .section>.panelhead+ul.engagements{border-top:var(--space-0) solid var(--divider)}",
   ".client-grid .eng-title{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);min-width:0}",
-  ".client-grid .eng-title>a,.client-grid .eng-title h4>a{flex:1 1 auto;min-width:var(--space-0);max-width:100%;overflow-wrap:anywhere}",
+  ".client-grid .eng-title>a,.client-grid .eng-title h3>a,.client-grid .eng-title h4>a{flex:1 1 auto;min-width:var(--space-0);max-width:100%;overflow-wrap:anywhere}",
   ".client-grid .eng-title>.badge{flex:0 0 auto;margin-left:auto}",
-  ".client-grid .eng-title h3,.client-grid .eng-title h4{margin:var(--space-0);font-size:var(--size-base);min-width:0;overflow-wrap:anywhere}",
+  // The engagement name is a parent heading above its project heading: both take
+  // the bold weight, both may wrap a long stored name, and neither widens the
+  // row it heads.
+  ".client-grid .eng-title h3,.client-grid .eng-title h4{margin:var(--space-0);font-size:var(--size-base);font-weight:var(--weight-bold);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .eng-title h3{flex:1 1 auto}",
   ".client-grid .eng-title h4{display:flex;align-items:center;gap:var(--space-1);font-size:var(--size-sm)}",
   // One nested project card: the `Project` label, the folder-and-name heading
   // opposite the stored status, then the project's own tally as four columns of
@@ -825,17 +831,17 @@ export const UI_STYLE = [
   // tally stays an ordinary list so it can never inherit the project's tracks.
   ".client-grid ul.counts[data-count-scope=project]{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-1) var(--space-1)}",
   ".client-grid ul.counts[data-count-scope=project] li{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);min-width:0;max-width:100%}",
-  ".client-grid ul.counts[data-count-scope=project] li>strong{font-size:var(--size-md);font-weight:var(--weight-bold);line-height:var(--line-height-tight);font-variant-numeric:tabular-nums}",
+  ".client-grid ul.counts li>strong{font-size:var(--size-md);font-weight:var(--weight-bold);line-height:var(--line-height-tight);font-variant-numeric:tabular-nums}",
   // Each project label is one unbroken written status: it never splits mid-word,
   // and its own column is as wide as the label and its dot together.
-  ".client-grid ul.counts[data-count-scope=project] .badge{display:block;padding:var(--space-0);background-color:transparent;white-space:normal;text-wrap:nowrap;overflow-wrap:normal;word-break:keep-all;hyphens:none;max-width:100%;min-width:var(--space-0);font-size:var(--size-xs);line-height:var(--line-height-badge)}",
+  ".client-grid ul.counts .badge{padding:var(--space-0);background-color:transparent;white-space:normal;text-wrap:nowrap;overflow-wrap:normal;word-break:keep-all;hyphens:none;max-width:100%;min-width:var(--space-0);font-size:var(--size-xs);line-height:var(--line-height-badge)}",
+  ".client-grid ul.counts[data-count-scope=project] .badge{display:block}",
   ".client-grid ul.counts[data-count-scope=project] .badge::before{margin-right:var(--space-1);width:4px;height:4px}",
   // The engagement's own tally is a plain wrapping list in document flow, each
   // figure beside its written label, independent of the project's columns.
   ".client-grid ul.counts[data-count-scope=engagement]{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3)}",
   ".client-grid ul.counts[data-count-scope=engagement] li{display:inline-flex;align-items:baseline;gap:var(--space-1);min-width:0;max-width:100%}",
-  ".client-grid ul.counts[data-count-scope=engagement] li>strong{font-size:var(--size-md);font-weight:var(--weight-bold);line-height:var(--line-height-tight);font-variant-numeric:tabular-nums}",
-  ".client-grid ul.counts[data-count-scope=engagement] .badge{display:inline-block;padding:var(--space-0);background-color:transparent;white-space:normal;text-wrap:nowrap;overflow-wrap:normal;word-break:keep-all;hyphens:none;max-width:100%;min-width:var(--space-0);font-size:var(--size-xs);line-height:var(--line-height-badge)}",
+  ".client-grid ul.counts[data-count-scope=engagement] .badge{display:inline-block}",
   ".client-grid .engagements+.caption,.client-grid .caption+.counts{margin-top:var(--space-1)}",
   ".engagement-detail .counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-1) var(--space-2);margin:var(--space-0)}",
   ".engagement-detail .counts li{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}",
@@ -850,7 +856,7 @@ export const UI_STYLE = [
   ".engagement-detail>.section[data-record-panel=Meetings],.project-detail>.section{align-self:start;margin-top:var(--space-0)}",
   // One client work row: the linked title and its pencil above one line of
   // labelled facts, then the urgency when the row has one.
-  ".client-grid li.row{display:block;border-top:1px solid var(--divider);padding:var(--space-3) var(--space-4);min-width:0}",
+  ".client-grid li.row{display:block;border-top:1px solid var(--divider);padding:var(--space-3) var(--space-2);min-width:0}",
   ".client-grid li.row:first-child{border-top:var(--space-0) solid var(--divider)}",
   ".client-grid .row-content{display:flex;flex-direction:column;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
   ".client-grid .rowtop{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-2);min-width:0}",
@@ -879,17 +885,31 @@ export const UI_STYLE = [
   ".client-meeting-row>.meeting-text>small{color:var(--muted);min-width:0;overflow-wrap:anywhere}",
   ".client-meeting-row>.pencil-edit{margin-left:auto;flex:0 0 auto}",
   ".client-grid .section>.rows>li.row{display:block}",
-  "@media (min-width:901px){.client-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-6)}.client-grid.lower{grid-template-columns:minmax(0,1.34fr) minmax(0,1fr)}.record-grid:not(.detail-single){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}",
-  ".client-hero .waves{position:absolute;right:0;top:0;width:40%;height:100%;pointer-events:none;fill:none;stroke:var(--navline);stroke-width:1}",
-  ".client-hero{position:relative;overflow:clip;min-height:6.5rem;padding:var(--space-6);gap:var(--space-4)}",
+  // At a desktop width the client container is a plain flow root: Profile floats
+  // left and Work clears back under it, Engagements floats right and Meetings
+  // clears back under that, so each column grows to its own content and the
+  // panel gap follows whichever column is longer. The four children are half the
+  // container minus half the gutter, and the shared record grid (other pages)
+  // keeps its own two tracks here.
+  "@media (min-width:901px){.client-grid{gap:var(--space-6)}.client-pair{display:flow-root}.client-pair>*{width:calc(50% - var(--space-2));float:left;margin-bottom:var(--space-4);min-width:0}.client-pair>#profile,.client-pair>.client-work-area{clear:left}.client-pair>[data-panel=engagements],.client-pair>.client-meeting-area{float:right;clear:right;margin-left:var(--space-4)}.record-grid:not(.detail-single){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}",
+  // The banner's contour artwork: the reference's 40% width, its negative 8%
+  // right offset and the composited --featured-line stroke, decorative and
+  // clipped to the hero behind every word.
+  ".client-hero .waves{position:absolute;right:-8%;top:0;width:40%;height:100%;pointer-events:none;fill:none;stroke:var(--featured-line);stroke-width:1}",
+  // A generous banner: 172 px tall at rest, a 72 px initials tile, a client-only
+  // heading token near the reference's 41 px and a name that wraps rather than
+  // widening the banner.
+  ".client-hero{position:relative;overflow:clip;min-height:10.75rem;padding:var(--space-6) var(--space-6);gap:var(--space-4) var(--space-6);align-items:center}",
   ".client-hero>*:not(.waves){position:relative;z-index:1}",
   ".client-hero .hero-initial{display:flex;align-items:center;justify-content:center;width:4.5rem;height:4.5rem;border-radius:var(--radius-panel);background:var(--info-bg);color:var(--info-text);font-weight:var(--weight-bold);font-size:var(--size-lg);letter-spacing:var(--tracking-heading);flex:0 0 auto}",
-  ".client-hero h1{font-size:var(--size-xl)}",
+  ".client-hero h1{font-size:var(--size-h1-client);font-weight:var(--weight-bold);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);min-width:0;overflow-wrap:anywhere}",
   // The border uses --focus-rail so the control edge clears 3:1 against the
-// banner while the decorative contours stay subdued.
-".client-hero>.action-secondary{display:inline-flex;align-items:center;gap:var(--space-1);border:1px solid var(--focus-rail);background:var(--featured);color:var(--on-nav);margin-top:var(--space-0)}",
-  ".client-hero>.action-secondary:link,.client-hero>.action-secondary:visited{color:var(--on-nav)}",
-  ".client-hero>.action-secondary:hover,.client-hero>.action-secondary:focus-visible{background:var(--featured-icon);color:var(--on-nav)}",
+  // banner while the decorative contours stay subdued. The control itself takes
+  // the light surface with the reading ink, including after a visit, and keeps a
+  // readable hover and the shared visible focus outline.
+  ".client-hero>.action-secondary{display:inline-flex;align-items:center;gap:var(--space-1);border:1px solid var(--focus-rail);background:var(--surface);color:var(--text);margin-top:var(--space-0)}",
+  ".client-hero>.action-secondary:link,.client-hero>.action-secondary:visited{color:var(--text)}",
+  ".client-hero>.action-secondary:hover,.client-hero>.action-secondary:focus-visible{background:var(--surface-muted);color:var(--text)}",
   ".client-hero>.action-secondary .ico{width:15px;height:15px}",
   // The board destination is the anchor itself, carrying the board glyph, the
   // readable label and the forward arrow: one focus stop, one wrapping unit.

@@ -829,9 +829,11 @@ describe("client page: the approved mockup, component for component", () => {
           assert.equal(effectiveCss(style, frameOf(board!), { width, theme }).get("margin-left"), "auto", `${theme} ${width}: the board link starts its own row edge`);
           assert.equal(effectiveCss(style, frameOf(board!), { width, theme }).get("flex-wrap"), "nowrap", `${theme} ${width}: its glyphs stay with its label`);
         }
-        // Desktop keeps the larger heading and the trailing Edit action.
+        // Desktop keeps the larger heading — the client-specific token near the
+        // reference's 41 px, above the shared 32 px scale — and the trailing Edit.
         const desktopHeading = effectiveCss(style, frameOf(heading!), { width: 1366, theme });
-        assert.equal(lengthIn(desktopHeading, "font-size", `${theme} desktop heading`), 32, `${theme}: the desktop heading size`);
+        const desktopSize = lengthIn(desktopHeading, "font-size", `${theme} desktop heading`);
+        assert.ok(desktopSize >= 40 && desktopSize <= 42, `${theme}: the desktop client heading is near 41 px (got ${desktopSize})`);
         assert.equal(effectiveCss(style, frameOf(edit!), { width: 1366, theme }).get("justify-self"), "end", `${theme}: the trailing Edit`);
       }
     } finally {
@@ -1676,6 +1678,123 @@ describe("client page: the acceptance cases", () => {
       assert.match(edit.body, /<form[^>]*method="POST"/i, "the edit page is a real form");
       assert.ok(edit.body.includes('name="title"'), "the edit form holds the title field");
       assert.notEqual(detail.body, edit.body, "the two destinations are different pages");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("client page: the four-engagement column flow", () => {
+  it("keeps four engagements in document order, each with one project and its own Add project, while Current tasks follows Profile", async () => {
+    // Northwind with its five populated fields, four visible engagements of one
+    // project each and one current task. The regression this issue exists for:
+    // the four engagement groups must continue down the right column, the Work
+    // group must begin with Current tasks right after Profile, and one of the
+    // engagements shares the client's own name so no lookup can tell them apart
+    // by name alone.
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      const base = { clientId: w.client.id, engagementId: w.engagement.id };
+      // The mockup's other unfinished tasks become done, so Draft the quarterly
+      // plan is the sole current task.
+      await server.store.updateTask(w.inProgress.id, { status: "done" });
+      await server.store.updateTask(w.waiting.id, { status: "done" });
+      // Three more engagement/project pairs, the first named after the client.
+      const names = ["Northwind Advisory", "Renewal planning", "Retention programme"];
+      const extra: { id: string; projectId: string }[] = [];
+      for (const name of names) {
+        const engagement = await server.store.createEngagement({
+          clientId: w.client.id,
+          name,
+          status: "planned",
+        });
+        const project = await server.store.createProject({
+          engagementId: engagement.id,
+          name: `${name} project`,
+          status: "planned",
+        });
+        extra.push({ id: engagement.id, projectId: project.id });
+      }
+      const expected = [
+        { id: w.engagement.id, projectId: w.project.id, name: "Q1 growth plan" },
+        ...extra.map((one, index) => ({ ...one, name: names[index]! })),
+      ];
+
+      const page = await send(server.origin, `/clients/${w.client.id}`);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+
+      // The four stored engagement identities, in stored order.
+      assert.deepEqual(
+        read.engagements.map((one) => one.id),
+        expected.map((one) => one.id),
+        "the four engagements are rendered in stored order",
+      );
+      for (const [index, one] of expected.entries()) {
+        const row = read.engagement(one.id);
+        assert.ok(row !== undefined, `engagement ${index} is read by its own id`);
+        assert.equal(row!.name, one.name, `engagement ${index} prints its stored name`);
+        assert.equal(row!.href, `/engagements/${one.id}`, `engagement ${index} links its own detail`);
+        // One project apiece, linked to its own detail and its own counts.
+        assert.equal(row!.project(one.projectId)?.href, `/projects/${one.projectId}`, `engagement ${index} links its own project`);
+        // Its own scoped Add project, aimed at that engagement.
+        assert.equal(row!.addProject?.label, "Add project", `engagement ${index} offers Add project`);
+        assert.equal(
+          row!.addProject?.href,
+          `/engagements/${one.id}/projects/new`,
+          `engagement ${index} Add project carries its own engagement`,
+        );
+        // The linked engagement is an h3 heading above the linked project h4.
+        const tags = read.page
+          .descendants(row!.element)
+          .filter((element) => /^h[34]$/.test(element.tag))
+          .map((element) => element.tag);
+        assert.deepEqual(tags.slice(0, 2), ["h3", "h4"], `engagement ${index} heads its project`);
+      }
+      // An engagement named after the client keeps its own identity: the shared
+      // name resolves to the engagement row's h3, not to the page's h1.
+      const sameName = read.page
+        .elements.filter((element) => element.tag === "h3" && visibleText(element) === "Northwind Advisory");
+      assert.equal(sameName.length, 1, "the engagement sharing the client's name is one h3");
+      assert.equal(
+        sameName[0]!.ancestors.some((ancestor) => attrOf(ancestor, "data-engagement-id") !== ""),
+        true,
+        "that h3 belongs to an engagement row",
+      );
+      assert.equal(read.header?.name, "Northwind Advisory", "the page's h1 is still the client");
+      const headingTags = read.page
+        .elements.filter((element) => element.tag === "h1")
+        .map((element) => visibleText(element));
+      assert.deepEqual(headingTags, ["Northwind Advisory"], "one h1 on the page");
+
+      // The single current task: linked once.
+      assert.deepEqual(read.tasks.map((one) => one.id), [w.open.id], "Draft the quarterly plan is the sole current task");
+      assert.equal(read.tasks[0]?.title, "Draft the quarterly plan");
+      assert.equal(
+        read.page.links(undefined).filter((one) => one.href === `/tasks/${w.open.id}`).length,
+        1,
+        "Draft the quarterly plan is linked once",
+      );
+
+      // Separate jump destinations: Work begins with Current tasks, Meetings
+      // begins with Meetings and continues with Decisions.
+      assert.deepEqual(read.jumpTargetTitles("#work"), ["Current tasks"], "Work lands on Current tasks");
+      assert.deepEqual(read.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"], "Meetings lands on Meetings");
+      assert.deepEqual(read.jumpTargetTitles("#profile"), ["Profile"], "Profile lands on Profile");
+
+      // The five populated Profile fields, in stored order.
+      assert.deepEqual(
+        read.profile.map((fact) => fact.label),
+        ["Background", "Contacts", "Stakeholders", "Requirements", "Objectives"],
+        "the Profile panel states its five populated fields",
+      );
+      // Four Add project destinations, one per engagement, all distinct.
+      assert.equal(
+        new Set(read.engagements.map((one) => one.addProject?.href)).size,
+        expected.length,
+        "each engagement carries its own Add project",
+      );
     } finally {
       await server.close();
     }

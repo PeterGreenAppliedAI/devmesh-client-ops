@@ -18,6 +18,7 @@ import { readForm } from "./form-page.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readRecord } from "./record-page.ts";
+import { ClientPage, type ClientSection } from "./client-page.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1399,46 +1400,49 @@ describe("meeting pages: client overview", () => {
 
       const page = await send(server.origin, { path: `/clients/${h.client.id}` });
       assert.equal(page.status, 200);
-      // The client's Work section holds its populated groups only: Current
-      // tasks, then the open next-step kinds and every decision, each its own
-      // nested heading. An empty group renders no heading at all.
-      // The work panels are located directly: the Work pair holds Current tasks
-      // and the populated open next-step groups, and Decisions sits beside the
-      // meeting history in the Meetings pair.
-      const workAt = page.body.indexOf('id="work"');
-      assert.ok(workAt >= 0, "the page renders the Work pair");
-      const workEnd = page.body.indexOf('<div class="client-stack" id="meetings">', workAt);
-      assert.ok(workEnd > workAt, "the Work pair closes before the Meetings pair");
-      const nextSteps = page.body.slice(workAt, workEnd);
-      const decisionsAt = page.body.indexOf('data-work-group="decisions"');
-      assert.ok(decisionsAt >= 0, "the page renders its Decisions panel");
+      // The client's Work stack holds its populated groups only: Current tasks,
+      // then the open next-step kinds, each its own marked section. An empty
+      // group renders no panel at all. The Work stack and the Meetings stack are
+      // read through the page's own reader, so no slice of markup stands in for
+      // a section.
+      const overview = new ClientPage(page.body);
+      const work = overview.section("current-tasks");
+      assert.ok(work !== undefined, "the page renders the Work stack");
+      assert.deepEqual(
+        overview.jumpTargetTitles("#work"),
+        ["Current tasks", "Open follow-ups", "Open commitments", "Open waiting items"],
+        "the Work group begins with Current tasks and continues with the populated kinds",
+      );
+      assert.deepEqual(
+        overview.jumpTargetTitles("#meetings"),
+        ["Meetings", "Decisions"],
+        "the meeting group leads with Meetings, with Decisions after it",
+      );
       // Each kind is its own labelled group, found by the key the renderer
       // marks it with, so no group depends on the position of another heading.
-      const group = (slug: string): string => {
-        const open = `<section data-work-group="${slug}"`;
-        const from = page.body.indexOf(open);
-        assert.ok(from >= 0, slug);
-        const to = page.body.indexOf("</section>", from + open.length);
-        return page.body.slice(from, to < 0 ? undefined : to);
+      const group = (slug: string): ClientSection => {
+        const found = overview.section(slug);
+        assert.ok(found !== undefined, `the page renders the ${slug} group`);
+        return found;
       };
       const followUps = group("open-follow-ups");
       const commitments = group("open-commitments");
-      const waitings = group("open-waiting-items");
-      assert.match(followUps, new RegExp(`href="/items/${followUp.id}"`));
-      assert.ok(!followUps.includes(`href="/items/${commitment.id}"`));
-      assert.ok(!followUps.includes(`href="/items/${waiting.id}"`));
-      assert.match(commitments, new RegExp(`href="/items/${commitment.id}"`));
-      assert.ok(!commitments.includes(`href="/items/${followUp.id}"`));
-      assert.match(waitings, new RegExp(`href="/items/${waiting.id}"`));
-      assert.ok(!waitings.includes(`href="/items/${followUp.id}"`));
+      const waitingGroup = group("open-waiting-items");
+      assert.ok(followUps.links.some((one) => one.href === `/items/${followUp.id}`), "follow-ups hold the follow-up");
+      assert.ok(!followUps.links.some((one) => one.href === `/items/${commitment.id}`), "follow-ups hold only follow-ups");
+      assert.ok(!followUps.links.some((one) => one.href === `/items/${waiting.id}`), "follow-ups hold only follow-ups");
+      assert.ok(commitments.links.some((one) => one.href === `/items/${commitment.id}`), "commitments hold the commitment");
+      assert.ok(!commitments.links.some((one) => one.href === `/items/${followUp.id}`), "commitments hold only commitments");
+      assert.ok(waitingGroup.links.some((one) => one.href === `/items/${waiting.id}`), "waiting items hold the waiting item");
+      assert.ok(!waitingGroup.links.some((one) => one.href === `/items/${followUp.id}`), "waiting items hold only waiting items");
       // The closed waiting item is not in the open groups.
-      assert.ok(!nextSteps.includes(`href="/items/${closedWaiting.id}"`));
+      assert.ok(!waitingGroup.links.some((one) => one.href === `/items/${closedWaiting.id}`), "the closed waiting item is not listed");
       // The other client's follow-up is not in this overview.
       assert.ok(!page.body.includes("Other follow"));
       assert.ok(!page.body.includes(`href="/items/${other.id}"`));
       // Decisions include the open decision.
       const decisions = group("decisions");
-      assert.match(decisions, new RegExp(`href="/items/${openDecision.id}"`));
+      assert.ok(decisions.links.some((one) => one.href === `/items/${openDecision.id}`), "Decisions lists the open decision");
 
       // The overview offers no client-level creation shortcut: no guessed
       // parent links, so creation stays scoped under a chosen engagement or
