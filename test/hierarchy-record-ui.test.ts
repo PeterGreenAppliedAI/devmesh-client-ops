@@ -25,8 +25,8 @@ import { ClientPage } from "./client-page.ts";
 import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 import type { PageElement } from "./page-reader.ts";
-import { graphicsAround, visibleText } from "./page-reader.ts";
-import { effectiveCss, frameOf, pairReading, recognisableAction } from "./style-rules.ts";
+import { attrOf, graphicsAround, visibleText } from "./page-reader.ts";
+import { effectiveCss, frameOf, pairReading, pxOf, recognisableAction } from "./style-rules.ts";
 import { servedStyle as emittedStyle } from "./collection-page.ts";
 import { drawnStyle } from "./kanban-page.ts";
 import { resolveValue, themeTokens } from "./style-rules.ts";
@@ -165,6 +165,102 @@ function sectionIn(fragment: string, title: string): string {
 /** The first applied stylesheet of a document: the sheet the reader actually gets. */
 function servedStyle(document: string): string {
   return sharedStyle(document);
+}
+
+/**
+ * The effective inline edges a served element's content begins and ends at:
+ * every inline-start and inline-end padding between the element and the panel
+ * it sits in, read through the sheet the width and theme actually apply. A
+ * `padding-inline` shorthand is read before the physical longhand, so a logical
+ * gutter is measured as the logical gutter it is.
+ */
+function inlineEdgesOf(
+  style: string,
+  element: PageElement,
+  container: PageElement,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): { readonly start: number; readonly end: number } {
+  const tokens = themeTokens(style, options.theme);
+  const px = (value: string | undefined): number => {
+    if (value === undefined) return 0;
+    const part = resolveValue(value, tokens).trim().split(/\s+/)[0] ?? "0";
+    try {
+      return pxOf(part);
+    } catch {
+      return 0;
+    }
+  };
+  let start = 0;
+  let end = 0;
+  let scope: PageElement | undefined = element;
+  while (scope !== undefined && scope !== container) {
+    const css = effectiveCss(style, frameOf(scope), options);
+    const shorthand = css.get("padding-inline")?.trim().split(/\s+/);
+    start += px(css.get("padding-inline-start") ?? shorthand?.[0] ?? css.get("padding-left"));
+    end += px(css.get("padding-inline-end") ?? shorthand?.[1] ?? shorthand?.[0] ?? css.get("padding-right"));
+    scope = scope.ancestors[scope.ancestors.length - 1];
+  }
+  return { start, end };
+}
+
+/** One scope's tally as the columns, cells and captions a reader sees. */
+interface TallyLayout {
+  readonly display: string;
+  readonly tracks: string;
+  readonly columnGap: number;
+  readonly cellDirection: string;
+  readonly cellAlign: string;
+  readonly cellMinWidth: number;
+  readonly captionGap: number;
+  readonly captionWrap: string;
+  readonly captionBreak: string;
+  readonly captionFallback: string;
+}
+
+/** Read one served tally list's own columns and its first cell's caption. */
+function tallyLayout(
+  style: string,
+  list: PageElement,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): TallyLayout {
+  const tokens = themeTokens(style, options.theme);
+  const css = effectiveCss(style, frameOf(list), options);
+  const cell = list.children.find((child) => child.tag === "li");
+  assert.ok(cell !== undefined, "the tally draws its four cells");
+  const cellCss = effectiveCss(style, frameOf(cell), options);
+  const caption = cell.children.find((child) => attrOf(child, "data-tone") !== "");
+  assert.ok(caption !== undefined, "the tally cell draws its written caption");
+  const captionCss = effectiveCss(style, frameOf(caption), options);
+  const px = (value: string | undefined): number => {
+    if (value === undefined) return 0;
+    try {
+      return pxOf(resolveValue(value, tokens));
+    } catch {
+      return 0;
+    }
+  };
+  // The `gap` shorthand states the row gap and then the column gap, so a
+  // declared shorthand is read before the single-property longhand.
+  const gapOf = (declared: ReadonlyMap<string, string>, axis: "row" | "column"): number => {
+    const shorthand = (declared.get("gap") ?? declared.get("grid-gap") ?? "").trim().split(/\s+/);
+    const value =
+      axis === "row"
+        ? declared.get("row-gap") ?? declared.get("grid-row-gap") ?? shorthand[0]
+        : declared.get("column-gap") ?? declared.get("grid-column-gap") ?? shorthand[1] ?? shorthand[0];
+    return px(value);
+  };
+  return {
+    display: css.get("display") ?? "",
+    tracks: resolveValue(css.get("grid-template-columns") ?? "", tokens),
+    columnGap: gapOf(css, "column"),
+    cellDirection: cellCss.get("flex-direction") ?? "",
+    cellAlign: cellCss.get("align-items") ?? "",
+    cellMinWidth: px(cellCss.get("min-width")),
+    captionGap: gapOf(cellCss, "row"),
+    captionWrap: captionCss.get("text-wrap") ?? captionCss.get("white-space") ?? "",
+    captionBreak: captionCss.get("word-break") ?? "",
+    captionFallback: captionCss.get("overflow-wrap") ?? "",
+  };
 }
 
 /**
@@ -539,6 +635,56 @@ describe("hierarchy: the example workspace's record names", () => {
         "Project totals read the same four statuses in the same order",
       );
       assert.equal(groupTally.openItems, "1 open work item", "the project singular names its one item");
+
+      // D1 layout: both tallies are served elements with the same four columns,
+      // so corresponding statuses line up across the two scopes, and each
+      // caption sits on its own line beneath its number where it stays
+      // individually readable at both widths and themes. The comparisons read
+      // the sheet each width and theme actually applies, so restoring the
+      // original engagement tally rules (a wrapping one-line list, and the
+      // shared nowrap caption) fails here at the phone width.
+      const engagementList = record.page.within(work.element, "data-count-scope")[0];
+      const groupList = record.page.within(group.element, "data-count-scope")[0];
+      assert.ok(engagementList !== undefined && groupList !== undefined, "both scopes serve their own tally list");
+      assert.equal(attrOf(engagementList, "data-count-scope"), "engagement", "the first Work tally is the engagement's own");
+      assert.equal(attrOf(groupList, "data-count-scope"), "project", "the project group serves its own totals");
+      for (const width of [390, 1366] as const) {
+        for (const theme of ["light", "dark"] as const) {
+          const options = { width, theme };
+          const engagementLayout = tallyLayout(style, engagementList!, options);
+          const groupLayout = tallyLayout(style, groupList!, options);
+          for (const [name, layout] of [
+            ["Task counts", engagementLayout],
+            ["Project totals", groupLayout],
+          ] as const) {
+            assert.equal(layout.display, "grid", `${width}/${theme}: ${name} lays its statuses in columns`);
+            assert.match(layout.tracks, /^repeat\(4,\s*minmax\(0(?:px)?,\s*1fr\)\)$/, `${width}/${theme}: ${name} gives each of its four statuses one shrinkable track`);
+            assert.ok(layout.columnGap > 0, `${width}/${theme}: ${name} separates its columns`);
+            assert.equal(layout.cellDirection, "column", `${width}/${theme}: ${name} stacks each caption below its number`);
+            assert.equal(layout.cellAlign, "flex-start", `${width}/${theme}: ${name} left-aligns number and caption`);
+            assert.equal(layout.cellMinWidth, 0, `${width}/${theme}: ${name} lets its cells shrink`);
+            assert.ok(layout.captionGap > 0, `${width}/${theme}: ${name} keeps its caption off its number`);
+            assert.match(layout.captionWrap, /wrap/, `${width}/${theme}: ${name} wraps its caption at spaces`);
+            assert.match(layout.captionBreak, /^(normal|initial|unset|break-word)$/, `${width}/${theme}: ${name} never keeps a caption's words on one line`);
+            assert.match(layout.captionFallback, /anywhere|break-word/, `${width}/${theme}: ${name} breaks a long caption rather than widening the card`);
+          }
+          // The two scopes share one treatment: same display, tracks and gap, so
+          // the Open, In progress, Waiting and Done columns of the engagement's
+          // Task counts stand over the project's Project totals in the same
+          // places rather than one list sitting beside its labels.
+          assert.deepEqual(engagementLayout, groupLayout, `${width}/${theme}: both scopes present the same four-column tally`);
+          // The four captions of each scope stay distinct words, so the two
+          // In progress and Waiting captions at the phone width are read apart
+          // rather than run together as one line of labels.
+          for (const list of [engagementList!, groupList!] as const) {
+            const captions = record.page
+              .descendants(list)
+              .filter((child) => attrOf(child, "data-tone") !== "")
+              .map((child) => visibleText(child));
+            assert.deepEqual(captions, ["Open", "In progress", "Waiting", "Done"], `${width}/${theme}: each scope words all four statuses on their own`);
+          }
+        }
+      }
 
       // D2: the project's task and decision stay inside Work with their own
       // linked titles, owner, date, urgency, decision state and named pencils.
@@ -2158,6 +2304,7 @@ describe("record reader: the populated engagement and project example", () => {
       const page = await send(server.origin, `/engagements/${s.engagement.id}`);
       assert.equal(page.status, 200);
       const record = readRecord(page.body);
+      const style = servedStyle(page.body);
       const work = record.section("Work");
       // The engagement keeps its own primary and secondary Add actions in the
       // Work header, and the project keeps its own three beside its heading.
@@ -2197,6 +2344,8 @@ describe("record reader: the populated engagement and project example", () => {
         "the project totals count only this project's work",
       );
       assert.equal(tally.openItems, "1 open work item");
+      const groupList = record.page.within(group.element, "data-count-scope")[0];
+      assert.ok(groupList !== undefined, "the project group serves its own totals list");
       // The group's heading, its own controls, its rows and its totals are read
       // as a reader meets them: the heading names the project, its histories
       // lead and its totals follow, and each control and row keeps its own words
@@ -2224,9 +2373,35 @@ describe("record reader: the populated engagement and project example", () => {
         assert.equal(graphicsAround(record.groupActionElement(group.element, "Add task")!).before, 1, `${width}: Add task keeps its plus`);
         assert.equal(graphicsAround(record.groupActionElement(group.element, "Add work item")!).before, 1, `${width}: Add work item keeps its plus`);
         // Every row keeps its own linked title, its own Edit control and its own
-        // date; each Work row keeps one gutter from both card edges.
+        // date; each Work row begins and ends at the same inline edge as the
+        // group's heading, its histories' headings and its Project totals, so the
+        // rows keep one gutter from both card edges rather than a narrower one
+        // of their own. The edges are read through the sheet each width applies,
+        // with logical inline padding counted, so restoring the row's narrow
+        // client-grid gutter fails here without naming a spacing value.
         const rowContent = tree.within(group.element, "data-row-content")[0];
         assert.ok(rowContent !== undefined, `${width}: the group draws its rows`);
+        const historyHeadings: PageElement[] = tree
+          .descendants(group.element)
+          .filter((child: PageElement) => child.tag === "h2" && child !== heading);
+        const groupTallyCell = tree.descendants(groupList!).find((child) => child.tag === "li");
+        assert.ok(groupTallyCell !== undefined, `${width}: the project totals draw a first cell`);
+        const reference = inlineEdgesOf(style, heading!, work.element, options);
+        assert.ok(reference.start > 0 && reference.end > 0, `${width}: the heading keeps a gutter from both edges`);
+        assert.equal(reference.end, reference.start, `${width}: the heading's gutter is symmetric`);
+        const edges: (readonly [string, PageElement])[] = [
+          ["the project heading", heading!],
+          ...historyHeadings.map((child: PageElement) => [`the ${visibleText(child)} heading`, child] as const),
+          ["the first Project totals cell", groupTallyCell],
+          ["the first Work row", rowContent],
+        ];
+        for (const [name, element] of edges) {
+          assert.deepEqual(
+            inlineEdgesOf(style, element, work.element, options),
+            reference,
+            `${width}: ${name} begins and ends at the Work content edge`,
+          );
+        }
         for (const row of record.rowTuples(group.element)) {
           assert.ok(row[0] !== "", `${width}: the row keeps its own words`);
           assert.match(row[1], /^\/(tasks|items)\//, `${width}: ${row[0]} keeps its own destination`);
