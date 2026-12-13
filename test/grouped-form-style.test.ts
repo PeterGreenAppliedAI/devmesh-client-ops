@@ -1385,10 +1385,29 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
               );
             }
             if (width === 390) {
+              // The composition itself has to be one column on a phone: either a
+              // single grid track or a plain flow whose panels each take the whole
+              // width. `float: none` alone proves nothing, because a grid ignores
+              // float, so the container's own tracks are read here too.
+              const containerCss = effectiveCss(
+                pages.style,
+                frameOf(containers[0]!) as unknown as Element,
+                { width, theme },
+              );
+              const tracks = (containerCss.get("grid-template-columns") ?? "").match(/fr\b/g) ?? [];
+              assert.ok(
+                tracks.length <= 1,
+                `${name} ${theme} ${width}: the client composition is one column, not ${tracks.length}`,
+              );
               assert.equal(
                 panelCss.get("float") ?? "none",
                 "none",
                 `${name} ${theme} ${width}: ${section.title} stacks in document order`,
+              );
+              assert.doesNotMatch(
+                panelCss.get("width") ?? "",
+                /calc\(\s*50%/,
+                `${name} ${theme} ${width}: ${section.title} takes the whole column, not a half`,
               );
             }
           }
