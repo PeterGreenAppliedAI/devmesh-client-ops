@@ -22,10 +22,10 @@ import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { unescapeHtml, parseForm } from "./fixtures/transcript-http.ts";
 import { homeGroup, homeGroupId } from "./home-groups.ts";
-import { readDue, type CollectionRow } from "./collection-page.ts";
+import { readDue, servedStyle, type CollectionRow } from "./collection-page.ts";
 import { visibleText } from "./page-reader.ts";
 import { homeGroupOf, readHome } from "./home-groups.ts";
-import { effectiveCss, frameOf } from "./style-rules.ts";
+import { actionTreatment, effectiveCss, frameOf, linkStates, pairReading, recognisableAction } from "./style-rules.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -1160,6 +1160,89 @@ describe("due: read-only behaviour", () => {
       });
     } finally {
       await reopened.close();
+    }
+  });
+});
+
+describe("due: the example workspace's reading titles", () => {
+  /** The issue's example workspace: one active client, engagement and project. */
+  async function example(store: Store): Promise<{ readonly taskId: string }> {
+    const client = await store.createClient({ name: "Northwind Advisory" });
+    assert.equal(client.id, "client-1", "the client takes the first id");
+    const engagement = await store.createEngagement({ clientId: client.id, name: "Q1 growth plan" });
+    assert.equal(engagement.id, "engagement-1", "the engagement takes the first id");
+    const project = await store.createProject({ engagementId: engagement.id, name: "Pricing review" });
+    assert.equal(project.id, "project-1", "the project takes the first id");
+    const task = await store.createTask({
+      clientId: client.id,
+      engagementId: engagement.id,
+      projectId: project.id,
+      title: "Draft the quarterly plan",
+      owner: "Sam",
+      status: "open",
+      dueDate: "2026-12-02",
+    });
+    assert.equal(task.id, "task-1", "the task takes the first id");
+    await store.createItem({
+      clientId: client.id,
+      engagementId: engagement.id,
+      projectId: project.id,
+      kind: "decision",
+      title: "Decide on the regional split",
+      state: "open",
+    });
+    await store.createMeeting({
+      clientId: client.id,
+      engagementId: engagement.id,
+      projectId: project.id,
+      title: "Weekly check-in",
+      date: "2026-12-03",
+    });
+    return { taskId: task.id };
+  }
+
+  it("reads the Overdue title apart from its band's Add task in both themes", async () => {
+    const dir = tempDir();
+    const app = await running(dir, countedClock(new Date(2026, 11, 5, 12, 0, 0)).clock);
+    try {
+      const seeded = await example(app.store);
+      const reply = await send(app.origin, { path: "/due" });
+      assert.equal(reply.status, 200, reply.body);
+      const due = readDue(reply.body);
+      const style = servedStyle(reply.body);
+      const band = due.group("Overdue");
+      assert.ok(band !== undefined, "the draft sits under Overdue");
+      const row = band.row(seeded.taskId);
+      assert.ok(row !== undefined, `${seeded.taskId} is the band's overdue row`);
+      assert.deepEqual(row.field("Task")?.links, [
+        { label: "Draft the quarterly plan", href: "/tasks/task-1" },
+      ]);
+      const title = row.titleElement;
+      const action = band.actionElement;
+      assert.ok(title !== undefined, "the title is one anchor");
+      assert.ok(action !== undefined, "the band draws one Add task beside its name");
+      assert.equal(visibleText(action), "Add task", "the band's control is the Add task word");
+      assert.equal(action.href, "/new/task", "Add task leads to the task chooser");
+      for (const theme of ["light", "dark"] as const) {
+        const options = { width: 1366, theme };
+        const reading = pairReading(style, title, action, options);
+        assert.ok(reading.titleReads, `${theme}: the title takes the body ink at title weight`);
+        assert.ok(reading.visitedReads, `${theme}: the visited title keeps the body ink`);
+        assert.ok(reading.distinct, `${theme}: the title and Add task are told apart`);
+        assert.ok(recognisableAction(reading.action), `${theme}: Add task still reads as an action`);
+        assert.ok(
+          recognisableAction(actionTreatment(style, frameOf(title), options)) === false,
+          `${theme}: the title is not itself drawn as an action`,
+        );
+        const hovered = linkStates(style, title, options).hover;
+        assert.notEqual(hovered.colour, reading.title.colour, `${theme}: the title still answers a hover`);
+      }
+      // The title field keeps its own visible Task label and the gap beside it.
+      assert.equal(visibleText(row.fieldElement("Task")), "Task Draft the quarterly plan");
+      const detail = await send(app.origin, { path: title.href ?? "" });
+      assert.equal(detail.status, 200, "the title opens the task it names");
+    } finally {
+      await app.close();
     }
   });
 });

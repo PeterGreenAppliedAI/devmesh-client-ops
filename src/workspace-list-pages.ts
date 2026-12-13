@@ -56,6 +56,12 @@ export const COLLECTION_GRID_STYLE = [
   ".collection-grid th a{display:inline-flex;align-items:center;gap:var(--space-1);text-decoration:none;color:var(--muted)}",
   ".collection-grid .item-kind{display:block;margin-top:var(--space-1);color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-semibold)}",
   ".collection-grid .phone-label{display:none}",
+  // The row's linked record name is the title a person reads first, so it takes
+  // the body ink at rest and after a visit and the semibold weight of every
+  // other title; the Client field's own reference keeps the ordinary link
+  // treatment, and the shared accent hover and focus feedback still apply.
+  ".collection-grid .cell-title a:not(:hover){color:var(--text)}",
+  ".collection-grid .cell-title a{font-weight:var(--weight-semibold)}",
   ".collection-grid .cell{overflow-wrap:anywhere;min-width:0}",
   ".collection-grid th{background:var(--surface-muted);color:var(--muted);border-bottom:1px solid var(--divider)}",
   ".collection-grid time{font-variant-numeric:tabular-nums}",

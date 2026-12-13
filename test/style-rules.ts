@@ -433,6 +433,201 @@ export function pxOf(value: string): number {
 }
 
 /**
+ * The declarations an element actually inherits, read through the ancestor
+ * chain the served markup puts around it: an inherited property such as the
+ * ink or the weight is taken from the nearest ancestor that states it, and a
+ * chain that states none falls back to the shared `body` rule. So a title is
+ * measured by the colour and weight a browser hands it, not by the rule that
+ * happens to name it.
+ */
+export function inheritedCss(
+  style: string,
+  one: StyleElement,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+  properties: readonly string[] = ["color", "font-weight"],
+): Map<string, string> {
+  const resolved = new Map<string, string>();
+  const root = effectiveCss(style, styleElement("body"), options);
+  for (const property of properties) {
+    let scope: StyleElement | undefined = one;
+    let value: string | undefined;
+    while (scope !== undefined && value === undefined) {
+      value = effectiveCss(style, scope, options).get(property);
+      scope = scope.parent;
+    }
+    const found = value ?? root.get(property);
+    if (found !== undefined) resolved.set(property, found);
+  }
+  return resolved;
+}
+
+/** The frame of one element in a named interaction state, as a browser styles it. */
+export function statefulFrame(element: PageElement, states: readonly string[]): StyleElement {
+  return { ...frameOf(element), states };
+}
+
+/** How one element reads: the ink it takes and the weight it carries. */
+export interface Presentation {
+  readonly colour: string;
+  readonly weight: string;
+}
+
+/** One link's presentation at rest, after a visit, on hover and on keyboard focus. */
+export interface LinkStates {
+  readonly rest: Presentation;
+  readonly visited: Presentation;
+  readonly hover: Presentation;
+  readonly focus: Presentation;
+}
+
+/** One element's ink and weight, resolved through its ancestors, at that state. */
+export function presentationOf(
+  style: string,
+  one: StyleElement,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): Presentation {
+  const css = inheritedCss(style, one, options);
+  return { colour: css.get("color") ?? "", weight: css.get("font-weight") ?? "" };
+}
+
+/** Every interaction state one link is read in, at one width and theme. */
+export function linkStates(
+  style: string,
+  element: PageElement,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): LinkStates {
+  const read = (states: readonly string[]): Presentation =>
+    presentationOf(style, statefulFrame(element, states), options);
+  return {
+    rest: read([]),
+    visited: read(["visited"]),
+    hover: read(["hover"]),
+    focus: read(["focus-visible"]),
+  };
+}
+
+/** True when a presentation takes the theme's own body ink at title weight. */
+export function readsAsTitle(
+  style: string,
+  presentation: Presentation,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): boolean {
+  const tokens = themeTokens(style, options.theme);
+  const ink = tokens.get("--text");
+  const semibold = Number(tokens.get("--weight-semibold") ?? "600");
+  return ink !== undefined && presentation.colour === ink && Number(presentation.weight) >= semibold;
+}
+
+/** True when two presentations are told apart by their ink or by their weight. */
+export function distinguishable(one: Presentation, other: Presentation): boolean {
+  return one.colour !== other.colour || Number(one.weight) !== Number(other.weight);
+}
+
+/** The treatment one control carries: the role it names and the cues it shows. */
+export interface ActionTreatment {
+  /** The action role the element names, such as `action-primary`; "" for none. */
+  readonly role: string;
+  /** True when the control is a filled surface in the theme's accent. */
+  readonly filled: boolean;
+  /** True when the control draws its own visible edge. */
+  readonly outlined: boolean;
+  /** True when the control's word is the theme's accent and it draws no edge. */
+  readonly accent: boolean;
+}
+
+const ACTION_ROLES = ["action-primary", "action-secondary", "action-danger", "secondary-add"] as const;
+
+/** How one control reads as an action at rest, at the requested width and theme. */
+export function actionTreatment(
+  style: string,
+  element: StyleElement,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): ActionTreatment {
+  const role = ACTION_ROLES.find((name) => element.classes.includes(name)) ?? "";
+  const css = effectiveCss(style, element, options);
+  const tokens = themeTokens(style, options.theme);
+  const accent = tokens.get("--accent");
+  const presentation = presentationOf(style, element, options);
+  const border = pxOfSafely(css.get("border-top-width"));
+  return {
+    role,
+    filled: css.get("background-color") === accent || css.get("background") === accent,
+    outlined: border !== undefined && border > 0 && css.get("border-top-style") === "solid",
+    accent: accent !== undefined && presentation.colour === accent,
+  };
+}
+
+/** True when the control names an action role and shows one of its cues. */
+export function recognisableAction(treatment: ActionTreatment): boolean {
+  return treatment.role !== "" && (treatment.filled || treatment.outlined || treatment.accent);
+}
+
+/** One title beside the control that competes with it, read as a reader meets them. */
+export interface PairReading {
+  /** The record title's own ink and weight at rest. */
+  readonly title: Presentation;
+  /** The title's presentation after a visit. */
+  readonly visited: Presentation;
+  /** The other control's ink and weight at rest. */
+  readonly other: Presentation;
+  /** True when the title takes the body ink at title weight. */
+  readonly titleReads: boolean;
+  /** True when the title is still the body ink after a visit. */
+  readonly visitedReads: boolean;
+  /** True when the title and the other control differ in ink or in weight. */
+  readonly distinct: boolean;
+  /**
+   * True when a reader can still tell the two apart where an outlined action
+   * shares the reading ink with the title: either the inks or weights differ,
+   * or the title draws no control surface while the other one does.
+   */
+  readonly toldApart: boolean;
+  /** How the title itself reads as a control: it draws none on a record name. */
+  readonly titleTreatment: ActionTreatment;
+  /** How the other control reads as an action. */
+  readonly action: ActionTreatment;
+}
+
+/**
+ * One record title compared with the control beside it: the title's ink and
+ * weight at rest and after a visit, the other control's at rest, and whether a
+ * reader can tell the two apart and still see the other as an action.
+ */
+export function pairReading(
+  style: string,
+  title: PageElement,
+  other: PageElement,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): PairReading {
+  const states = linkStates(style, title, options);
+  const otherStates = linkStates(style, other, options);
+  const titleTreatment = actionTreatment(style, frameOf(title), options);
+  const action = actionTreatment(style, frameOf(other), options);
+  const distinct = distinguishable(states.rest, otherStates.rest);
+  return {
+    title: states.rest,
+    visited: states.visited,
+    other: otherStates.rest,
+    titleReads: readsAsTitle(style, states.rest, options),
+    visitedReads: readsAsTitle(style, states.visited, options),
+    distinct,
+    toldApart: distinct || (recognisableAction(action) && !recognisableAction(titleTreatment)),
+    titleTreatment,
+    action,
+  };
+}
+
+/** A resolved length in px, or undefined when the value states none. */
+function pxOfSafely(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  try {
+    return pxOf(value);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * One rendered element as the frame a selector matches: its tag, its classes
  * and attributes as written, and the parent chain the document actually puts
  * around it. So a rule is measured against the markup that was served rather

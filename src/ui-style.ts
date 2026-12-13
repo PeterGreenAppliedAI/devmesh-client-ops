@@ -165,7 +165,7 @@ export const UI_STYLE = [
   // so the control is a compact glyph at the leading edge rather than a labelled
   // button, and it keeps a 44 px target. Both summaries take the bar's ink on
   // the bar's own surface.
-  ".phone-menu>summary{display:flex;align-items:center;justify-content:center;gap:var(--space-1);min-width:44px;min-height:44px;padding:var(--space-1);cursor:pointer;border:1px solid var(--nav-control);border-radius:var(--radius-control);background:transparent;color:var(--on-nav)}",
+  ".phone-menu>summary{justify-content:center}",
   ".new-menu{margin-left:auto}",
   // The desktop Location is the phone Menu's sibling in the top bar: the phone
   // keeps one row of three controls and the 901 px query shows this copy, which
@@ -178,7 +178,7 @@ export const UI_STYLE = [
   // The client shortcuts are a visible, named block under one divider: their
   // heading is the same quiet caption as the Workspace one, and each compact
   // link carries a decorative dot painted in the current ink.
-  ".client-shortcuts{border-top:1px solid var(--divider);margin-top:var(--space-2);padding-top:var(--space-2);min-width:0}",
+  ".client-shortcuts{border-top:1px solid var(--divider);padding-top:var(--space-2)}",
   ".client-shortcuts .nav-title{margin:var(--space-1) var(--space-3) var(--space-2)}",
   // The header disclosures read as the mockup's `.btn` and `.dropdown
   // summary`: one outlined surface, 8 px corners, 37 px minimum height, a
@@ -371,7 +371,6 @@ export const UI_STYLE = [
   "th{overflow-wrap:normal;text-wrap:nowrap}",
   "th{font-weight:var(--weight-semibold);background:var(--surface-muted);color:var(--muted)}",
   "time,small,dd,.field-value{font-variant-numeric:tabular-nums}",
-  ".due-filter{max-width:32rem}",
   // The Due filter is a panel holding a labelled GET form; its controls take
   // the shared surface, text, control-border and focus tokens, so both themes
   // keep usable selects.
@@ -396,6 +395,13 @@ export const UI_STYLE = [
   ".due-list{list-style:none;margin:var(--space-0);padding:var(--space-0)}",
   ".due-row{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);min-width:0;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}",
   ".due-row>*{min-width:0;overflow-wrap:anywhere}",
+  // A linked record name is the title a person reads first: it takes the body
+  // ink at rest and after a visit (following the Home resting-state
+  // precedent) and the semibold weight of every other title, while the shared
+  // hover rule still paints the accent. The selector names only the record
+  // names each page draws, so the compact accent actions beside them keep
+  // their own treatment and the weight stays stable on hover.
+  ".due-list .target a:not(:hover),.client-directory li a:not(:hover),:where(.engagement-detail,.project-detail) :is(.target,[data-project-row]) a:not(:hover){color:var(--text);font-weight:var(--weight-semibold)}",
   ".group-heading h2{margin-bottom:var(--space-1)}",
   ".field{display:flex;flex-wrap:wrap;gap:0 var(--space-2);min-width:0}",
   ".field-label{font-weight:var(--weight-semibold);color:var(--muted)}",
@@ -431,7 +437,6 @@ export const UI_STYLE = [
   // the introduction is the heading with its request-local date beside one
   // primary start, the tiles are a two-column grid whose featured overdue tile
   // spans both tracks on a phone, and the agenda is a panel of divided groups.
-  ".home-intro{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:var(--space-3) var(--space-4);min-width:0;margin-bottom:var(--space-4)}",
   ".home-intro-text{min-width:0;flex:1 1 20rem}",
   ".home-intro h1{margin-bottom:var(--space-1)}",
   ".home-day{margin:var(--space-0);color:var(--muted);font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
@@ -727,7 +732,7 @@ export const UI_STYLE = [
   // surface inherits the composition.
   ".chooser-panel{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-0);margin:var(--space-0) 0 var(--space-4);min-width:0;max-width:100%}",
   ".chooser-panel>.panelhead{padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--divider);margin:var(--space-0);min-width:0}",
-  ".chooser-panel>.panelhead>h2{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-0);font-size:var(--size-md);font-weight:var(--weight-semibold);line-height:var(--line-height-tight);min-width:0;overflow-wrap:anywhere}",
+  ".chooser-panel>.panelhead>h2{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-0);font-size:var(--size-md);font-weight:var(--weight-semibold);line-height:var(--line-height-tight);min-width:0}",
   ".chooser-panel>.panelhead .ico{width:19px;height:19px;color:var(--muted)}",
   ".chooser-choices{list-style:none;margin:var(--space-0);padding:var(--space-0);min-width:0}",
   // One whole-row selection control: the client and engagement names on the
@@ -786,7 +791,7 @@ export const UI_STYLE = [
   // The profile facts: a two-column label/value table, each pair one divided row.
   ".client-grid .profile{margin:var(--space-0);padding:var(--space-0) var(--space-4) var(--space-2)}",
   ".client-grid .profile>dl{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);column-gap:var(--space-4);margin:var(--space-0)}",
-  ".client-grid .profile dt{border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-2);min-width:0}",
+  ".client-grid .profile dt{border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-2)}",
   ".client-grid .profile dt:first-of-type,.client-grid .profile dd:first-of-type{border-top:var(--space-0) solid var(--divider)}",
   ".client-grid .profile dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--muted);text-transform:uppercase;letter-spacing:.08em;min-width:0;overflow-wrap:anywhere}",
   ".client-grid .profile dd{margin:var(--space-0);border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-2);min-width:0;overflow-wrap:anywhere}",
