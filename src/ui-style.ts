@@ -845,27 +845,23 @@ export const UI_STYLE = [
   ".client-grid ul.counts .badge{padding:var(--space-0);background-color:transparent;white-space:normal;text-wrap:nowrap;overflow-wrap:normal;word-break:keep-all;hyphens:none;max-width:100%;min-width:var(--space-0);font-size:var(--size-xs);line-height:var(--line-height-badge)}",
   ".client-grid ul.counts[data-count-scope=project] .badge{display:block}",
   ".client-grid ul.counts[data-count-scope=project] .badge::before{margin-right:var(--space-1);width:4px;height:4px}",
-  // The client profile's tally stays a wrapping list.
   ".client-grid ul.counts[data-count-scope=engagement]{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3)}",
   ".client-grid ul.counts[data-count-scope=engagement] li{display:inline-flex;align-items:baseline;gap:var(--space-1);min-width:0;max-width:100%}",
   ".client-grid ul.counts[data-count-scope=engagement] .badge{display:inline-block}",
   ".client-grid .engagements+.caption,.client-grid .caption+.counts{margin-top:var(--space-1)}",
-  // Both Work tallies: four columns, figure over caption.
-  ".engagement-detail [data-record-panel=Work] ul.counts[data-count-scope]{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-1) var(--space-2)}",
-  ".engagement-detail [data-record-panel=Work] ul.counts[data-count-scope] li{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);min-width:0}",
-  ".engagement-detail [data-record-panel=Work] ul.counts[data-count-scope] .badge{text-wrap:wrap;overflow-wrap:anywhere;word-break:normal}",
-  // Work shares its rows' inset with its nested headings, tallies and controls.
+  ".engagement-detail .section ul.counts[data-count-scope]{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-1) var(--space-2)}",
+  ".engagement-detail .section ul.counts[data-count-scope] li{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);min-width:0}",
+  ".engagement-detail .section ul.counts[data-count-scope] .badge{text-wrap:wrap;overflow-wrap:anywhere;word-break:normal}",
   ".engagement-detail>.section>section{margin:var(--space-0);padding:var(--space-2) var(--space-0);border-top:1px solid var(--divider)}",
   ".engagement-detail>.section>section>section{padding:var(--space-2) var(--space-0)}",
   ".engagement-detail section>:is(h2,.group-head,.counts,p){padding:var(--space-0) var(--space-4)}",
   ".engagement-detail :is(.group-head,.header-actions){display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-2);min-width:0}",
   ".engagement-detail .group-head>h2{min-width:0;overflow-wrap:anywhere}",
   ".engagement-detail .panelhead .header-actions{margin-left:auto}",
-  // A heading's navigation anchor: compact secondary action.
-  ".engagement-detail .header-actions .ui-link:not(.action-primary){font-size:var(--size-xs);font-weight:var(--weight-semibold)}",
-  // Work and Meetings share a top edge.
+  ".engagement-detail .header-actions .ui-link:not(.action-primary){font-size:var(--size-xs);font-weight:var(--weight-semibold);line-height:var(--line-height);color:var(--accent)}",
+  // Work and Meetings share a top.
   ".engagement-detail>[data-record-panel=Work],.engagement-detail>[data-record-panel=Meetings],.project-detail>.section{align-self:start;margin-top:var(--space-0)}",
-  // One row gutter per history row.
+  // Row gutter.
   ".client-grid li.row{display:block;border-top:1px solid var(--divider);padding:var(--space-3) var(--space-2);min-width:0}",
   ".client-grid li.row:first-child{border-top:var(--space-0) solid var(--divider)}",
   ".engagement-detail li.row{padding-inline:var(--space-4)}",
