@@ -23,6 +23,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { unescapeHtml, parseForm } from "./fixtures/transcript-http.ts";
 import { homeGroup, homeGroupId } from "./home-groups.ts";
 import { readDue, type CollectionRow } from "./collection-page.ts";
+import { visibleText } from "./page-reader.ts";
 import { homeGroupOf, readHome } from "./home-groups.ts";
 import { effectiveCss, frameOf } from "./style-rules.ts";
 
@@ -418,6 +419,59 @@ describe("due: the full list and its rows", () => {
       const detail = await send(app.origin, { path: "/tasks/task-1" });
       assert.equal(detail.status, 200, detail.body);
       assert.match(detail.body, /Review &lt;draft&gt;/);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps a visible gap between the Task label and each linked title in both groups", async () => {
+    const dir = tempDir();
+    const app = await running(dir, countedClock(new Date(2026, 11, 5, 12, 0, 0)).clock);
+    try {
+      const client = await app.store.createClient({ name: "Acme" });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Delivery" });
+      const draft = await app.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft the quarterly plan",
+        owner: "Sam",
+        status: "open",
+        dueDate: "2026-12-02",
+      });
+      const call = await app.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Call the client",
+        owner: "Sam",
+        status: "open",
+        dueDate: "2026-12-05",
+      });
+      assert.deepEqual([draft.id, call.id], ["task-1", "task-2"], "the two tasks take the first ids");
+
+      const reply = await send(app.origin, { path: "/due" });
+      assert.equal(reply.status, 200, reply.body);
+      const due = readDue(reply.body);
+      // Both result groups use the one shared row renderer, so both are read.
+      const cases: Array<[string, string, string]> = [
+        ["Overdue", "task-1", "Draft the quarterly plan"],
+        ["Due this week", "task-2", "Call the client"],
+      ];
+      for (const [group, id, title] of cases) {
+        const row = due.group(group)?.row(id);
+        assert.ok(row !== undefined, `task ${id} sits under ${group}`);
+        // The complete visible field: the label, then the title as its value.
+        assert.equal(
+          visibleText(row.fieldElement("Task")),
+          `Task ${title}`,
+          `task ${id} keeps a visible word gap between Task and its title`,
+        );
+        // The title is the link, and the label sits outside it.
+        assert.deepEqual(
+          row.field("Task")?.links,
+          [{ label: title, href: `/tasks/${id}` }],
+          `task ${id} links exactly its own title to its detail page`,
+        );
+      }
     } finally {
       await app.close();
     }
