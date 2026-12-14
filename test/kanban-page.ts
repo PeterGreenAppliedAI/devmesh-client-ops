@@ -15,8 +15,8 @@
  * falling back to a similar-looking control elsewhere on the page.
  */
 import assert from "node:assert/strict";
-import { attrOf, Page, readDisclosure, visibleText, type Disclosure, type PageElement } from "./page-reader.ts";
-import { frameOf, resolveValue, themeTokens, winningDeclarations } from "./style-rules.ts";
+import { attrOf, glyphIn, Page, readDisclosure, visibleText, type Disclosure, type PageElement } from "./page-reader.ts";
+import { frameOf, presentationOf, resolveValue, statefulFrame, themeTokens, winningDeclarations } from "./style-rules.ts";
 import { cascadeStyle } from "./stylesheet.ts";
 
 /** One card's move form, as a browser would show and submit it. */
@@ -49,6 +49,13 @@ export interface BoardCard {
   readonly titleId: string;
   /** The plain priority words on the face. */
   readonly priority: string;
+  /**
+   * The named glyph drawn beside the priority words, read from the mark the
+   * renderer puts around the graphic it emitted inside the card's own marked
+   * priority field, such as `flag` for Normal and `low` for Low. A card that
+   * draws the wrong glyph names it here, so a word-only comparison cannot pass.
+   */
+  readonly priorityGlyph: string;
   /** The linked client's own words on the closed face, or "" when none. */
   readonly client: string;
   /** The client link's destination on the closed face, or "". */
@@ -277,6 +284,7 @@ function cardOf(page: Page, element: PageElement): BoardCard {
     href: anchor?.href ?? "",
     titleId: attrOf(title, "id"),
     priority: visibleText(fieldElement(page, element, "priority")),
+    priorityGlyph: glyphIn(fieldElement(page, element, "priority")),
     client: visibleText(fieldElement(page, face, "client")),
     clientHref: page.links(fieldElement(page, face, "client"))[0]?.href ?? "",
     owner: visibleText(fieldElement(page, face, "owner-name")),
@@ -417,7 +425,76 @@ export function boardTracksOf(html: string, width: number, theme: "light" | "dar
   return tracks.length;
 }
 
-/** The laptop width the four-lane board is drawn at. */
+/** One lane's heading as a person scans it: where its dot, words and tally sit. */
+export interface LaneHeadingGroup {
+  /** True when the heading's own contents are packed at the leading edge. */
+  readonly atLeadingEdge: boolean;
+  /** The resolved ink of the status words inside the heading. */
+  readonly nameInk: string;
+  /** The resolved ink the tally prints beside those words. */
+  readonly countInk: string;
+}
+
+/**
+ * Read one lane's heading grouping at a width and theme from the complete served
+ * cascade: a heading whose contents are spaced apart by the stylesheet, or whose
+ * tally is pushed to the trailing edge by a margin, does not group, however the
+ * markup nests them. Both the board's own rule and the composed Tasks document's
+ * addition are in the cascade, so a leftover trailing-count override is caught.
+ */
+export function laneHeadingGroupOf(
+  style: string,
+  page: Page,
+  lane: PageElement,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): LaneHeadingGroup {
+  const inner = page.descendants(lane);
+  const header = inner.find((one) => one.tag === "header");
+  assert.ok(header !== undefined, "the lane heading is its own header");
+  const heading = resolvedStyle(style, header, options.width, options.theme);
+  const count = inner.find((one) => attrOf(one, "data-field") === "lane-count");
+  assert.ok(count !== undefined, "the lane heading prints its tally");
+  const tally = resolvedStyle(style, count, options.width, options.theme);
+  const name = inner.find((one) => attrOf(one, "data-field") === "lane-name");
+  assert.ok(name !== undefined, "the lane heading prints its status words");
+  const margin = tally.get("margin-left") ?? "";
+  return {
+    atLeadingEdge:
+      heading.get("justify-content") !== "space-between" &&
+      (margin === "" || margin === "0px" || margin === "0"),
+    nameInk: resolvedStyle(style, name, options.width, options.theme).get("color") ?? "",
+    countInk: tally.get("color") ?? "",
+  };
+}
+
+/** One card title's ink before and after a visit, at one width and theme. */
+export interface TitleInk {
+  readonly rest: string;
+  readonly visited: string;
+}
+
+/**
+ * The ink one card's linked title paints at rest and after a visit, read from
+ * the complete served cascade in the lane the card sits in, so the Waiting cue
+ * is measured where the reader meets it rather than from a token's name.
+ */
+export function cardTitleInkOf(
+  style: string,
+  page: Page,
+  card: PageElement,
+  options: { readonly width: number; readonly theme: "light" | "dark" },
+): TitleInk {
+  const inner = page.descendants(card);
+  const title = inner.find((one) => attrOf(one, "data-field") === "title");
+  assert.ok(title !== undefined, "the card prints its title");
+  const anchor = page.links(title)[0];
+  assert.ok(anchor !== undefined, "the title is a link");
+  // An unvisited anchor matches `:link`, so the resting ink is read there rather
+  // than from an unmatched bare rule; the visited ink comes from `:visited`.
+  const rest = presentationOf(style, statefulFrame(anchor, ["link"]), options);
+  const visited = presentationOf(style, statefulFrame(anchor, ["visited"]), options);
+  return { rest: rest.colour, visited: visited.colour };
+}
 const LAPTOP_WIDTH = 1366;
 
 /**

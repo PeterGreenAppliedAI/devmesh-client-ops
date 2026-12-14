@@ -202,34 +202,9 @@ function sectionOf(document: string, title: string): string {
   return main.slice(at, end < 0 ? undefined : end);
 }
 
-/** How many cards one board lane holds, read by the shared board reader. */
-function cardsOfLane(document: string, heading: string): number {
-  return laneNamed(readKanban(document), heading)?.cards.length ?? 0;
-}
-
-/** The board cards of one lane, in document order, read by the shared reader. */
-function rowsOf(document: string, heading: string): readonly string[] {
-  return (laneNamed(readKanban(document), heading)?.cards ?? []).map((card) => card.outer);
-}
-
 /** The compact engagement tiles of one section, in document order. */
 function tilesOf(section: string): string[] {
   return [...section.matchAll(/<div class="mini-eng"[^>]*>([\s\S]*?)<\/div>/g)].map((match) => match[1]);
-}
-
-/**
- * One board column, from its own `<section class="board-column">` to its close,
- * read inside `main` so a shell region can never satisfy the expectation. The
- * lane is found by the name its header prints, never by a count.
- */
-function columnOf(document: string, heading: string): string {
-  const main = mainOf(document);
-  const at = main.indexOf(`<span data-field="lane-name">${escapeHtml(heading)}</span>`);
-  assert.ok(at >= 0, `the board shows the ${heading} lane in main`);
-  const start = main.lastIndexOf('<section class="board-column', at);
-  assert.ok(start >= 0, `the ${heading} heading sits inside its lane`);
-  const end = main.indexOf("</section>", at);
-  return main.slice(start, end < 0 ? undefined : end);
 }
 
 /**
@@ -773,25 +748,26 @@ describe("kanban: every column of an active board offers the scope's Add task", 
             ["Waiting", read.lanes[2].count], ["Done", read.lanes[3].count]],
           `${path} draws the four lanes in order with a count on each`);
         for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
-          const column = columnOf(board.body, heading);
-          assert.ok(
-            column.includes(`<span data-field="lane-name">${heading}</span>`),
-            `${heading} is a named lane`,
-          );
-          assert.match(column, /data-field="lane-count">\d+</, `${heading} is counted`);
-          assert.equal(addActionsOf(column).length, 0, `${heading} offers no per-lane Add`);
-          assert.doesNotMatch(column, /[?&]status=/, `${heading} names no status`);
+          const lane = laneNamed(read, heading);
+          assert.ok(lane !== undefined, `${path} draws the named ${heading} lane`);
+          assert.equal(lane.name, heading, `${heading} is a named lane`);
+          assert.ok(Number.isInteger(lane.count), `${heading} is counted`);
+          assert.equal(addActionsOf(lane.outer).length, 0, `${heading} offers no per-lane Add`);
+          assert.doesNotMatch(lane.outer, /[?&]status=/, `${heading} names no status`);
         }
-        // An empty lane is its header alone: no sentence, no action.
-        assert.equal(cardsOfLane(board.body, "Done"), 0, `${path} shows an empty Done lane`);
-        assert.doesNotMatch(columnOf(board.body, "Done"), /No completed tasks|action-secondary/);
-        assert.doesNotMatch(columnOf(board.body, "Waiting"), /No waiting tasks|action-secondary/);
+        // An empty lane is its heading alone: no sentence, no action.
+        const doneLane = laneNamed(read, "Done")!;
+        assert.equal(doneLane.cards.length, 0, `${path} shows an empty Done lane`);
+        assert.equal(doneLane.count, 0, "the empty lane still shows its zero");
+        assert.doesNotMatch(doneLane.outer, /No completed tasks|action-secondary/);
+        assert.doesNotMatch(laneNamed(read, "Waiting")!.outer, /No waiting tasks|action-secondary/);
       }
       // A populated lane holds its cards and no action of its own.
       const allWork = await get(server.origin, "/kanban");
-      const open = columnOf(allWork.body, "Open");
-      assert.ok(rowsOf(allWork.body, "Open").length > 0, "the open lane holds a card");
-      assert.equal(addActionsOf(open).length, 0, "the open lane offers no per-lane Add");
+      const allRead = readKanban(allWork.body);
+      const openLane = laneNamed(allRead, "Open")!;
+      assert.ok(openLane.cards.length > 0, "the open lane holds a card");
+      assert.equal(addActionsOf(openLane.outer).length, 0, "the open lane offers no per-lane Add");
 
       // Following the introduction's own href opens the form for that project.
       const projectBoard = await get(server.origin, `/projects/${seeded.projectId}/kanban`);

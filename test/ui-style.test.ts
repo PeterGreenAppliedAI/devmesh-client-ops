@@ -12,7 +12,7 @@ import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readMain, readShell } from "./shell-page.ts";
 import { readCollection } from "./collection-page.ts";
-import { laneInk, pageOf, readKanban } from "./kanban-page.ts";
+import { drawnStyle, laneInk, pageOf, readKanban, laneOfKind } from "./kanban-page.ts";
 import { parseRules } from "./style-rules.ts";
 import { homeLayout, readHome, homeCounts, trackFraction } from "./home-groups.ts";
 import { servedStyles, sharedStyle, stylesheetBlocks } from "./stylesheet.ts";
@@ -1084,7 +1084,6 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
       "the four statuses read in order");
     assert.deepEqual(read.lanes.map((lane) => lane.count), [0, 0, 0, 0], "each lane shows its tally");
     assert.match(BOARD_STYLE, /\.lane-name span\{[^}]*color:var\(--text\)/, "the status words keep heading ink");
-    assert.match(BOARD_STYLE, /\.lane-count\{[^}]*margin-left:auto/, "the tally sits at the trailing edge");
     assert.match(BOARD_STYLE, /\.lane-name i\{[^}]*background:currentColor/, "each dot paints the colour its heading carries");
     // Open takes the neutral token and In progress keeps the blue one, so the
     // two lanes' dots are told apart by tone as well as by their words. Each
@@ -1103,11 +1102,19 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
       assert.equal(ink.get("waiting"), resolve("var(--warning-text)", tokens));
       assert.equal(ink.get("done"), resolve("var(--success-text)", tokens));
     }
-    // A fine top edge, never a thick stripe or a tinted heading band.
-    assert.match(BOARD_STYLE, /\.column-open\{border-top:1px solid var\(--divider\)\}/);
-    assert.match(BOARD_STYLE, /\.column-in_progress\{border-top:1px solid var\(--info-line\)\}/);
-    assert.match(BOARD_STYLE, /\.column-waiting\{border-top:1px solid var\(--warning-line\)\}/);
-    assert.match(BOARD_STYLE, /\.column-done\{border-top:1px solid var\(--success-line\)\}/);
+    // A neutral outline around every lane, top edge included: the lane border is
+    // the same `--divider` on all four sides and the same in every lane and
+    // theme, so no status-coloured top edge separates one lane from the next.
+    for (const theme of THEMES) {
+      const tokens = themeTokens(tokensOf(UI_STYLE), theme);
+      for (const lane of ["open", "in_progress", "waiting", "done"]) {
+        const drawn = drawnStyle(style, pageOf(lanes, "data-lane", lane), theme);
+        assert.equal(drawn.get("border-top-color"), resolve("var(--divider)", tokens), `the ${lane} top edge is neutral in ${theme}`);
+        assert.equal(drawn.get("border-top-width"), "1px", `the ${lane} top edge is one hairline in ${theme}`);
+        assert.equal(drawn.get("border-left-color"), resolve("var(--divider)", tokens), `the ${lane} side edge matches its top in ${theme}`);
+      }
+    }
+    assert.doesNotMatch(BOARD_STYLE, /\.column-(open|in_progress|waiting|done)\{border-top/, "no lane overrides its own top edge");
     assert.doesNotMatch(BOARD_STYLE, /\.lane-head\{[^}]*background:/, "no lane heading band is tinted");
     assert.doesNotMatch(BOARD_STYLE, /border-top:var\(--space-1\) solid/, "no lane carries a thick stripe");
     // No column rule recolours every badge inside it: each status badge takes

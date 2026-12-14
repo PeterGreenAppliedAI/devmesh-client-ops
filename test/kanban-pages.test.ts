@@ -23,14 +23,19 @@ import {
   boardScope,
   cardLayoutOf,
   cardOfId,
+  cardTitleInkOf,
   laneCounts,
+  laneHeadingGroupOf,
+  laneInk,
   laneOfKind,
   laneOfTask,
   laneNamed,
   laneTaskIds,
+  pageOf,
   readKanban,
   submittedValues,
 } from "./kanban-page.ts";
+import { readDue } from "./collection-page.ts";
 import { escapeHtml } from "../src/html.ts";
 import { readForm } from "./form-page.ts";
 import { registerRoutes } from "../src/index.ts";
@@ -44,8 +49,9 @@ import {
 } from "../src/kanban-pages.ts";
 import { startServer } from "../src/server.ts";
 import { readShell } from "./shell-page.ts";
-import { attrOf, Page, readRadioGroup, visibleText } from "./page-reader.ts";
-import { effectiveCss, frameOf } from "./style-rules.ts";
+import { attrOf, Page, readRadioGroup, visibleText, type PageElement } from "./page-reader.ts";
+import { cascadeStyle } from "./stylesheet.ts";
+import { effectiveCss, frameOf, themeTokens, resolveValue } from "./style-rules.ts";
 
 /** Every visible h1 in a document, as plain text. */
 function headingsOf(body: string): string[] {
@@ -62,7 +68,6 @@ function mainOf(body: string): string {
 }
 import { openStore, type FileSystem, type Snapshot, type Store } from "../src/store.ts";
 import type { Task } from "../src/model.ts";
-import { cascadeStyle } from "./stylesheet.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1799,6 +1804,170 @@ describe("board navigation", () => {
       assert.match(overview.body, /<strong>1<\/strong><span class="badge[^"]*"[^>]*>Waiting<\/span>/);
     } finally {
       await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The lane group, the priority glyph and the deadline foot as a reader meets them
+// ---------------------------------------------------------------------------
+
+/**
+ * The board a reader meets on 5 December 2026: the D1 pair and one Open,
+ * High-priority December task, all from the one unchanged store that also serves
+ * `/due`. Both pages read the same fixed local noon, so their words, glyphs and
+ * dates are compared without any clock drift between the two reads.
+ */
+async function decemberBoard(server: Running) {
+  const client = await server.store.createClient({ name: "Northwind" });
+  const engagement = await server.store.createEngagement({ clientId: client.id, name: "Delivery" });
+  const base = { clientId: client.id, engagementId: engagement.id };
+  const progress = await server.store.createTask({
+    ...base,
+    title: "Confirm the workshop agenda",
+    status: "in_progress",
+    priority: "normal",
+    dueDate: "2026-12-09",
+  });
+  const waiting = await server.store.createTask({
+    ...base,
+    title: "Wait for the signed scope",
+    status: "waiting",
+    priority: "low",
+    dueDate: "2026-12-12",
+  });
+  const open = await server.store.createTask({
+    ...base,
+    title: "Draft the quarterly plan",
+    status: "open",
+    priority: "high",
+    dueDate: "2026-12-02",
+  });
+  return { client, engagement, progress, waiting, open };
+}
+
+describe("the board's priority glyph, lane group and deadline foot", () => {
+  it("D1: matches the board's priority glyph and word to the same record's Due row", async () => {
+    const restore = withSystemClock(() => new Date(2026, 11, 5, 12, 0, 0));
+    try {
+      const server = await running();
+      try {
+        const seeded = await decemberBoard(server);
+        const board = readKanban((await send(server.origin, { path: "/kanban" })).body);
+        const due = readDue((await send(server.origin, { path: "/due" })).body);
+        // Normal is checked first: on incoming main the board drew the Low bars
+        // beside Normal, so this pair is the regression the repair is about.
+        const cases = [
+          [seeded.progress.id, "Normal", "flag"],
+          [seeded.waiting.id, "Low", "low"],
+          [seeded.open.id, "High", "high"],
+        ] as const;
+        for (const [id, word, glyph] of cases) {
+          const card = cardOfId(board, id);
+          assert.ok(card !== undefined, `${word} card is on the board`);
+          const row = due.row(id);
+          assert.ok(row !== undefined, `${word} task has a Due row`);
+          const priority = row.field("Priority");
+          assert.ok(priority !== undefined, `${word} Due row prints its priority`);
+          assert.equal(card.priority, word, `the board names ${word}`);
+          assert.equal(card.priorityGlyph, glyph, `the board draws ${glyph} beside ${word}`);
+          assert.equal(priority.glyph, glyph, `the Due row draws ${glyph} beside ${word}`);
+          assert.equal(
+            card.priorityGlyph,
+            priority.glyph,
+            `the board and Due draw the same glyph for ${word}`,
+          );
+        }
+      } finally {
+        await server.close();
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("D2: groups each lane's dot, words and count at the leading edge and fits one dated footer", async () => {
+    const restore = withSystemClock(() => new Date(2026, 11, 5, 12, 0, 0));
+    try {
+      const server = await running();
+      try {
+        const seeded = await decemberBoard(server);
+        const html = (await send(server.origin, { path: "/kanban" })).body;
+        const board = readKanban(html);
+        // The four lanes keep their order, their displayed counts and their
+        // membership, including the empty Done lane's zero.
+        assert.deepEqual(
+          board.lanes.map((lane) => [lane.name, lane.count]),
+          [["Open", 1], ["In progress", 1], ["Waiting", 1], ["Done", 0]],
+        );
+        assert.deepEqual(laneTaskIds(board, "Open"), [seeded.open.id]);
+        assert.deepEqual(laneTaskIds(board, "In progress"), [seeded.progress.id]);
+        assert.deepEqual(laneTaskIds(board, "Waiting"), [seeded.waiting.id]);
+        assert.deepEqual(laneTaskIds(board, "Done"), []);
+        // Every dated footer reads its full day, carries that day machine-readably
+        // and prints the urgency its own status and date earn.
+        const footers = [
+          [seeded.open.id, "Wed 2 Dec 2026", "2026-12-02", "Overdue", "danger"],
+          [seeded.progress.id, "Wed 9 Dec 2026", "2026-12-09", "Due soon", "info"],
+          [seeded.waiting.id, "Sat 12 Dec 2026", "2026-12-12", "Due soon", "info"],
+        ] as const;
+        for (const [id, day, datetime, word, tone] of footers) {
+          const card = cardOfId(board, id);
+          assert.ok(card !== undefined, `${day} card is on the board`);
+          assert.equal(card.date, `${day} ${word}`, `the footer reads ${day} and ${word}`);
+          assert.equal(card.day, datetime, "the footer date is machine-readable");
+          assert.equal(card.attention, word, `the chip says ${word}`);
+          assert.equal(card.attentionTone, tone, `the chip takes the ${tone} tone`);
+          // The deadline badge is independent of the workflow: the Waiting card's
+          // Due soon chip keeps the information tone, not the waiting tone.
+          assert.equal(card.faceBadges.length, 1, "the closed face carries only its deadline chip");
+        }
+        // The heading group holds together at the phone and the laptop width, in
+        // both themes, and the tally stays a separate box beside the words.
+        const style = cascadeStyle(html);
+        const page = board.page;
+        // Cards are read inside the Board panel, so the hidden List panel's own
+        // table rows can never stand in for a card.
+        const cardElement = (id: string): PageElement => {
+          const found = page
+            .within(boardScope(page), "data-record-id")
+            .filter((one) => attrOf(one, "data-record-id") === id);
+          assert.ok(found.length > 0, `the board shows a card for ${id}`);
+          return found[0]!;
+        };
+        for (const width of [390, 1366]) {
+          for (const theme of ["light", "dark"] as const) {
+            const tokens = themeTokens(style, theme);
+            for (const lane of ["open", "in_progress", "waiting", "done"]) {
+              const group = laneHeadingGroupOf(style, page, pageOf(html, "data-lane", lane), { width, theme });
+              assert.equal(group.atLeadingEdge, true, `the ${lane} heading groups at ${width} px in ${theme}`);
+              assert.equal(group.nameInk, resolveValue("var(--text)", tokens), `the ${lane} words keep ordinary ink at ${width} px in ${theme}`);
+              assert.equal(group.countInk, resolveValue("var(--muted)", tokens), `the ${lane} tally keeps its quiet ink at ${width} px in ${theme}`);
+            }
+            // Each lane's dot keeps its own status tone, so the four are told apart
+            // by colour as well as by their words.
+            const inks = new Set(
+              ["open", "in_progress", "waiting", "done"].map((kind) =>
+                laneInk(style, pageOf(html, "data-lane", kind), theme),
+              ),
+            );
+            assert.equal(inks.size, 4, `the four status dots differ in ${theme}`);
+            // The Waiting card's title carries the waiting ink before and after a
+            // visit; every other title keeps the ordinary text ink.
+            const waitingTitle = cardTitleInkOf(style, page, cardElement(seeded.waiting.id), { width, theme });
+            assert.equal(waitingTitle.rest, resolveValue("var(--warning-text)", tokens), `the Waiting title takes the waiting ink at ${width} px in ${theme}`);
+            assert.equal(waitingTitle.visited, resolveValue("var(--warning-text)", tokens), `the visited Waiting title keeps it at ${width} px in ${theme}`);
+            const openTitle = cardTitleInkOf(style, page, cardElement(seeded.open.id), { width, theme });
+            assert.equal(openTitle.rest, resolveValue("var(--text)", tokens), `an ordinary title keeps text ink at ${width} px in ${theme}`);
+            assert.equal(openTitle.visited, resolveValue("var(--text)", tokens), `a visited ordinary title keeps text ink at ${width} px in ${theme}`);
+            assert.notEqual(openTitle.rest, waitingTitle.rest, `the Waiting cue is distinguishable at ${width} px in ${theme}`);
+          }
+        }
+      } finally {
+        await server.close();
+      }
+    } finally {
+      restore();
     }
   });
 });
