@@ -1345,11 +1345,12 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
             continue;
           }
           // The client detail is the one surface whose composition this issue
-          // changed: its four cards and two stacks sit in one flow container, read
-          // here through the page's own readers. At the phone width it is one
-          // stacked column in document order; at the laptop width each direct
-          // child takes half the container and floats to its own side, so the
-          // columns continue independently and neither can widen the page.
+          // changed: its panels are read through the page's own readers, at every
+          // width and theme, as the sequence a person meets and as the contents
+          // each labelled jump lands on. The narrow page stacks one column in
+          // document order; the laptop page pairs Profile with Engagements and
+          // continues each column with its own records, all without widening the
+          // page.
           const clientPage = new ClientPage(html);
           assert.deepEqual(
             clientPage.sections.map((one) => one.title),
@@ -1370,21 +1371,6 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
               "anywhere",
               `${name} ${theme} ${width}: ${section.title} wraps`,
             );
-            const direct = section.element.ancestors[section.element.ancestors.length - 1];
-            if (width === 1366 && attrOf(direct, "class").includes("client-grid")) {
-              assert.match(
-                panelCss.get("width") ?? "",
-                /^calc\(50% - [-.\d]+(?:px|rem)\)$/,
-                `${name} ${theme} ${width}: ${section.title} takes its half of the flow`,
-              );
-              const rightSide =
-                attrOf(section.element, "data-panel") === "engagements" || attrOf(section.element, "id") === "meetings";
-              assert.equal(
-                panelCss.get("float"),
-                rightSide ? "right" : "left",
-                `${name} ${theme} ${width}: ${section.title} floats its own side`,
-              );
-            }
             if (width === 390) {
               // The composition itself has to be one column on a phone: either a
               // single grid track or a plain flow whose panels each take the whole
@@ -1412,6 +1398,17 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
               );
             }
           }
+          // Each labelled jump lands on its own contents, read through the page.
+          assert.deepEqual(clientPage.jump.map((one) => one.label), ["Profile", "Work", "Meetings", "Client board"],
+            `${name} ${theme} ${width}: the jump bar names its destinations`);
+          assert.deepEqual(clientPage.jump.map((one) => one.href)[0], "#profile",
+            `${name} ${theme} ${width}: Profile is the first jump`);
+          assert.deepEqual(clientPage.jumpTargetTitles("#profile"), ["Profile"],
+            `${name} ${theme} ${width}: Profile lands on the Profile card`);
+          assert.deepEqual(clientPage.jumpTargetTitles("#work"), ["Current tasks"],
+            `${name} ${theme} ${width}: Work lands on Current tasks`);
+          assert.deepEqual(clientPage.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"],
+            `${name} ${theme} ${width}: Meetings lands on Meetings then Decisions`);
           for (const rowContent of clientPage.page.withAttr("data-row-content")) {
             const rowCss = effectiveCss(pages.style, frameOf(rowContent) as unknown as Element, { width, theme });
             assert.equal(rowCss.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: rows wrap`);

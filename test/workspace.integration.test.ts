@@ -758,15 +758,32 @@ describe("workspace integration: linked overview and restart", () => {
       assert.ok(current.includes(escapeHtml("Alpha project task")));
 
       // Open blockers and questions; the closed blocker is gone from them.
-      const blockers = sectionOf(overview.body, "Open blockers");
-      assert.ok(!blockers.includes(`href="/items/${ids.items[2]}"`));
-      // Beta's open blocker belongs to the same client, so it is listed once
-      // here as well; Alpha's closed blocker is gone.
+      // The blocker card is read through the client page's own section reader,
+      // so its one row, its identity and its two destinations are checked
+      // without slicing heading strings out of the markup.
+      assert.ok(!overview.body.includes(`href="/items/${ids.items[2]}"`), "the closed blocker is absent");
       const betaBlocker = ids.items[9];
-      assert.match(blockers, new RegExp(`href="/items/${betaBlocker}"`));
-      // There is exactly one blocker card, and it links its record once.
-      assert.equal(blockers.split('class="row"').length - 1, 1);
-      assert.equal(blockers.split(`href="/items/${betaBlocker}"`).length - 1, 1);
+      {
+        const read = new ClientPage(overview.body);
+        const blockers = read.section("open-blockers");
+        assert.ok(blockers !== undefined, "the client page draws its Open blockers panel");
+        assert.equal(blockers!.title, "Open blockers", "the panel names itself Open blockers");
+        assert.deepEqual(blockers!.rows.map((row) => row.id), [betaBlocker], "the sole open blocker is Beta's");
+        const row = blockers!.row(betaBlocker);
+        assert.ok(row !== undefined, "the blocker row is read by its stored id");
+        assert.equal(row!.href, `/items/${betaBlocker}`, "the blocker links its own detail");
+        assert.equal(row!.editHref, `/items/${betaBlocker}/edit`, "the blocker offers its own edit");
+        assert.equal(row!.kind, "Blocker", "the row names its kind");
+        assert.equal(row!.status, "Open", "the row badges its open state");
+        const detailOccurrences = read.page
+          .links(undefined)
+          .filter((one) => one.href === `/items/${betaBlocker}`).length;
+        assert.equal(detailOccurrences, 1, "the blocker links its record once on the page");
+        assert.ok(
+          !read.page.links(undefined).some((one) => one.href === `/items/${ids.items[2]}`),
+          "the closed Alpha blocker is absent from the page",
+        );
+      }
       const questions = sectionOf(overview.body, "Open questions");
       assert.match(questions, new RegExp(`href="/items/${ids.items[1]}"`));
       assert.ok(!questions.includes(`href="/items/${ids.items[7]}"`)); // beta question

@@ -1336,7 +1336,7 @@ function countItems(page: Page, scope: "project" | "engagement"): readonly (read
 }
 
 describe("client page: the phone tallies and the one task row", () => {
-  it("D2: gives only the project four columns, each label complete, and the engagement its own list", async () => {
+  it("D2: gives both scopes the same four columns, each label complete, and the engagement its own tally", async () => {
     const server = await running();
     try {
       const w = await northwind(server.store);
@@ -1362,8 +1362,8 @@ describe("client page: the phone tallies and the one task row", () => {
       const style = pageStyle(page.body);
 
       // One project row of four figures, each immediately above its complete
-      // label, in workflow order; the engagement states its own wider tally
-      // beside the project as an ordinary list.
+      // label, in workflow order, and the engagement's own wider tally beneath
+      // it in the same order.
       assert.deepEqual(projectCounts(read, w.engagement.id, w.project.id).map((one) => [one.count, one.wording]), [
         [1, "Open"],
         [1, "In progress"],
@@ -1377,60 +1377,42 @@ describe("client page: the phone tallies and the one task row", () => {
         [1, "Done"],
       ]);
 
-      // Read the two scopes as the page emits them: the project's list is a
-      // four-track grid whose figure sits over its label, and the engagement's
-      // own list is in ordinary flow with the figure beside its label.
-      const projectList = countScopeElement(read.page, "project");
-      const engagementList = countScopeElement(read.page, "engagement");
-      assert.ok(projectList !== undefined, "the project prints its own counts");
-      assert.ok(engagementList !== undefined, "the engagement prints its own counts");
-      for (const theme of THEMES) {
-        const projectCss = effectiveCss(style, frameOf(projectList!), { width: PHONE, theme });
-        assert.equal(projectCss.get("display"), "grid", `${theme}: the project tally is a grid`);
-        // Four tracks, each at least as wide as its label and its dot, so no
-        // label is squeezed into a second line or clipped.
-        const tracks = projectCss.get("grid-template-columns") ?? "";
-        assert.match(tracks, /^repeat\(4,/, `${theme}: the project tally keeps four tracks`);
-        assert.match(tracks, /max-content/, `${theme}: each track is at least its own label's width`);
-        const item = read.page.descendants(projectList!).find((element) => element.tag === "li");
-        assert.ok(item !== undefined, `${theme}: the project tally has its items`);
-        const itemCss = effectiveCss(style, frameOf(item!), { width: PHONE, theme });
-        assert.equal(itemCss.get("flex-direction"), "column", `${theme}: the figure sits over its label`);
-        const badgeElement = read.page.descendants(item!).find((element) => attrOf(element, "data-tone") !== "");
-        assert.ok(badgeElement !== undefined);
-        const badgeCss = effectiveCss(style, frameOf(badgeElement!), { width: PHONE, theme });
-        assert.equal(badgeCss.get("text-wrap"), "nowrap", `${theme}: each project label stays on one line`);
-        assert.notEqual(badgeCss.get("display"), "none", `${theme}: the label is visible`);
-        // The engagement's own list is not the project's grid: it is an
-        // ordinary wrapping list with each figure beside its label.
-        const engagementCss = effectiveCss(style, frameOf(engagementList!), { width: PHONE, theme });
-        assert.equal(engagementCss.get("display"), "flex", `${theme}: the engagement tally is a list`);
-        assert.equal(engagementCss.get("flex-wrap"), "wrap", `${theme}: and it wraps rather than overflowing`);
-        assert.equal(engagementCss.get("grid-template-columns"), undefined, `${theme}: it takes no project tracks`);
-        const engagementItem = read.page.descendants(engagementList!).find((element) => element.tag === "li");
-        assert.ok(engagementItem !== undefined);
-        const engagementItemCss = effectiveCss(style, frameOf(engagementItem!), { width: PHONE, theme });
-        assert.match(
-          engagementItemCss.get("display") ?? "",
-          /^inline-flex$/,
-          `${theme}: its figure sits beside its label on one line`,
-        );
-        assert.equal(engagementItemCss.get("flex-direction"), undefined, `${theme}: and stacks nothing`);
-        // The project's four tracks fit the phone card that carries them: the
-        // room the card leaves, measured across every inset above the tally, is
-        // compared with the width the four figures and their four whole labels
-        // need side by side, gaps included. Restoring any inset the card gave
-        // up, or letting a label spill past its track, fails on those figures.
-        const projectCard = [...projectList!.ancestors]
-          .reverse()
-          .find((one) => one.attrs.some((attr) => attr.name === "data-project-row"));
-        assert.ok(projectCard !== undefined, "the tally sits inside its project card");
-        const available = PHONE - inlineInsets(style, projectList!, PHONE, theme);
-        const needed = tracksNeed(style, projectList!, PHONE, theme);
-        assert.ok(
-          available >= needed,
-          `${theme}: the four track tally needs ${Math.ceil(needed)} px of the ${available} px the card leaves`,
-        );
+      // Read the two scopes as the page emits them: both take the same
+      // four-track grid of a figure over its complete written caption.
+      for (const scope of ["project", "engagement"] as const) {
+        const list = countScopeElement(read.page, scope);
+        assert.ok(list !== undefined, `the ${scope} prints its own counts`);
+        for (const theme of THEMES) {
+          const listCss = effectiveCss(style, frameOf(list!), { width: PHONE, theme });
+          assert.equal(listCss.get("display"), "grid", `${theme}: the ${scope} tally is a grid`);
+          // Four tracks, each at least as wide as its own caption and its dot,
+          // so no label is squeezed into a second line or clipped.
+          assert.match(
+            listCss.get("grid-template-columns") ?? "",
+            /^repeat\(4,/,
+            `${theme}: the ${scope} tally keeps four tracks`,
+          );
+          const item = read.page.descendants(list!).find((element) => element.tag === "li");
+          assert.ok(item !== undefined, `${theme}: the ${scope} tally has its items`);
+          const itemCss = effectiveCss(style, frameOf(item!), { width: PHONE, theme });
+          assert.equal(itemCss.get("flex-direction"), "column", `${theme}: the ${scope} figure sits over its caption`);
+          const badgeElement = read.page.descendants(item!).find((element) => attrOf(element, "data-tone") !== "");
+          assert.ok(badgeElement !== undefined, `${theme}: the ${scope} tally prints its captions`);
+          const badgeCss = effectiveCss(style, frameOf(badgeElement!), { width: PHONE, theme });
+          assert.equal(badgeCss.get("text-wrap"), "nowrap", `${theme}: each ${scope} caption stays on one line`);
+          assert.notEqual(badgeCss.get("display"), "none", `${theme}: the ${scope} caption is visible`);
+          // The tracks fit the phone card that carries them: the room the card
+          // leaves, measured across every inset above the tally, covers the four
+          // whole captions and the gaps between them side by side. Restoring an
+          // inset the card gave up, or letting a caption spill past its track,
+          // fails on those figures.
+          const available = PHONE - inlineInsets(style, list!, PHONE, theme);
+          const needed = tracksNeed(style, list!, PHONE, theme);
+          assert.ok(
+            available >= needed,
+            `${theme}: the four ${scope} tracks need ${Math.ceil(needed)} px of the ${available} px the card leaves`,
+          );
+        }
       }
       // The extra Open task is counted once, in the engagement's scope only.
       assert.equal(loose.status, "open");
@@ -1774,6 +1756,42 @@ describe("client page: the four-engagement column flow", () => {
       // plan is the sole current task.
       await server.store.updateTask(w.inProgress.id, { status: "done" });
       await server.store.updateTask(w.waiting.id, { status: "done" });
+
+      // The first state keeps one engagement and one project but gives the
+      // client a Background far taller than its upper neighbour, so the two
+      // columns are unequal: Profile continues down the left while Meetings
+      // begins directly under Engagements on the right.
+      const longBackground = "Review the quarterly delivery plan. ".repeat(100);
+      await server.store.updateClient(w.client.id, { background: longBackground });
+      const longPage = await send(server.origin, `/clients/${w.client.id}`);
+      assert.equal(longPage.status, 200);
+      const longRead = new ClientPage(longPage.body);
+      assert.deepEqual(
+        longRead.sections.map((one) => one.title),
+        ["Profile", "Engagements", "Current tasks", "Meetings", "Decisions", "Record management"],
+        "the long Background state reads Profile, Engagements, Current tasks, Meetings, Decisions, management",
+      );
+      assert.deepEqual(
+        longRead.profile.map((fact) => [fact.label, fact.value]),
+        [
+          ["Background", longBackground.trim()],
+          ["Contacts", "Sample contacts"],
+          ["Stakeholders", "Sample stakeholders"],
+          ["Requirements", "Sample requirements"],
+          ["Objectives", "Grow recurring revenue"],
+        ],
+        "the five profile facts are printed in stored order with the long Background escaped once",
+      );
+      assert.equal(longRead.engagements.length, 1, "the long state shows its one engagement");
+      assert.deepEqual(longRead.jumpTargetTitles("#profile"), ["Profile"], "Profile lands on Profile");
+      assert.deepEqual(longRead.jumpTargetTitles("#work"), ["Current tasks"], "Work lands on Current tasks");
+      assert.deepEqual(longRead.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"], "Meetings lands on Meetings");
+      assert.deepEqual(longRead.tasks.map((one) => one.id), [w.open.id], "the one current task is printed");
+
+      // The second state is the short Background with four engagement/project
+      // pairs: Current tasks still begins beneath Profile while Engagements
+      // continues down the right, and Meetings begins directly beneath it.
+      await server.store.updateClient(w.client.id, { background: "Quarterly planning." });
       // Three more engagement/project pairs, the first named after the client.
       const names = ["Northwind Advisory", "Renewal planning", "Retention programme"];
       const extra: { id: string; projectId: string }[] = [];
@@ -1798,6 +1816,19 @@ describe("client page: the four-engagement column flow", () => {
       const page = await send(server.origin, `/clients/${w.client.id}`);
       assert.equal(page.status, 200);
       const read = new ClientPage(page.body);
+
+      // The short Background replaces the long one in this state.
+      assert.equal(read.profile[0]?.label, "Background", "Background leads the profile facts");
+      assert.equal(read.profile[0]?.value, "Quarterly planning.", "the second state prints the short Background");
+      // The same panel sequence and jump destinations in this state.
+      assert.deepEqual(
+        read.sections.map((one) => one.title),
+        ["Profile", "Engagements", "Current tasks", "Meetings", "Decisions", "Record management"],
+        "the four-engagement state keeps the same panel sequence",
+      );
+      assert.deepEqual(read.jumpTargetTitles("#profile"), ["Profile"], "Profile lands on Profile");
+      assert.deepEqual(read.jumpTargetTitles("#work"), ["Current tasks"], "Work lands on Current tasks");
+      assert.deepEqual(read.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"], "Meetings lands on Meetings");
 
       // The four stored engagement identities, in stored order.
       assert.deepEqual(
@@ -1939,6 +1970,119 @@ describe("client page: the priority glyphs D1 shares with Home", () => {
         assert.equal(glyphIn(homeField(row!, "priority").element), glyph,
           `Home draws the same ${glyph} glyph for ${task.title}`);
       }
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("client page: the blocker panel and both tally scopes", () => {
+  it("D3: shows one alert-headed Open blockers card after Current tasks and both four-column tallies", async () => {
+    // A fresh fixture: Await finance approval is the client's first work item,
+    // so it holds item-1; Pricing review then carries one task in each workflow
+    // status and Q1 growth plan carries one direct Open task, giving the
+    // project four counts of 1 and the engagement 2, 1, 1, 1.
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Northwind Advisory" });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Q1 growth plan",
+        status: "planned",
+      });
+      const project = await server.store.createProject({
+        engagementId: engagement.id,
+        name: "Pricing review",
+        status: "planned",
+      });
+      const blocker = await server.store.createItem({
+        clientId: client.id,
+        engagementId: engagement.id,
+        kind: "blocker",
+        title: "Await finance approval",
+        state: "open",
+      });
+      assert.equal(blocker.id, "item-1", "the blocker holds the first work item id");
+      const projectBase = { clientId: client.id, engagementId: engagement.id, projectId: project.id };
+      for (const status of ["open", "in_progress", "waiting", "done"] as const) {
+        await server.store.createTask({ ...projectBase, title: `Pricing ${status}`, status });
+      }
+      const direct = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Book the review room",
+        status: "open",
+      });
+      assert.equal(direct.status, "open");
+
+      const page = await send(server.origin, `/clients/${client.id}`);
+      assert.equal(page.status, 200, "the client page is served");
+      const read = new ClientPage(page.body);
+
+      // The two scopes' counts, read by stored id.
+      assert.deepEqual(projectCounts(read, engagement.id, project.id).map((one) => [one.count, one.wording]), [
+        [1, "Open"],
+        [1, "In progress"],
+        [1, "Waiting"],
+        [1, "Done"],
+      ], "the project counts one task in each status");
+      assert.deepEqual(engagementTally(read, engagement.id).map((one) => [one.count, one.wording]), [
+        [2, "Open"],
+        [1, "In progress"],
+        [1, "Waiting"],
+        [1, "Done"],
+      ], "the engagement counts its direct Open task as well");
+
+      // The whole panel sequence, with the blocker card between Current tasks
+      // and Meetings.
+      assert.deepEqual(
+        read.sections.map((one) => one.title),
+        ["Profile", "Engagements", "Current tasks", "Open blockers", "Meetings", "Decisions", "Record management"],
+        "the panels read down the page with Open blockers after Current tasks",
+      );
+
+      // The blocker card's own heading: one panel head carrying an alert glyph
+      // that is decorative, and the single linked row with its kind, its state
+      // and its pencil.
+      const blockers = read.section("open-blockers");
+      assert.ok(blockers !== undefined, "the page draws its Open blockers panel");
+      assert.equal(blockers!.title, "Open blockers");
+      const heads = read.page.within(blockers!.element, "data-panel-head");
+      assert.equal(heads.length, 1, "the blocker card carries one panel head");
+      // The heading's glyph is the shared alert icon, drawn decoratively: the
+      // same rendered glyph the icon renderer supplies, inside an aria-hidden
+      // tile that assistive technology skips.
+      assert.ok(heads[0]!.outer.includes(icon("alert")), "the heading draws the shared alert glyph");
+      const glyphTile = heads[0]!.children.find((one) => one.children.some((child) => child.tag === "svg"));
+      assert.ok(glyphTile !== undefined, "the heading carries its glyph tile");
+      const glyph = read.page.descendants(glyphTile).find((one) => one.tag === "svg");
+      assert.equal(attrOf(glyph, "aria-hidden"), "true", "the heading's glyph is decorative");
+      assert.deepEqual(blockers!.rows.map((one) => one.id), [blocker.id], "the card holds the single open blocker");
+      const row = blockers!.row(blocker.id);
+      assert.ok(row !== undefined, "the blocker row is read by its stored id");
+      assert.equal(row!.title, "Await finance approval", "the row links the stored title");
+      assert.equal(row!.href, `/items/${blocker.id}`, "the row links its own detail");
+      assert.equal(row!.kind, "Blocker", "the row names its kind");
+      assert.equal(row!.status, "Open", "the row badges its open state");
+      assert.equal(row!.editHref, `/items/${blocker.id}/edit`, "the row's pencil opens its edit");
+      // Exactly one action offers a work item, and it lives in Decisions.
+      assert.equal(read.section("decisions")?.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+      assert.equal(blockers!.link("Add work item"), undefined, "the blocker card carries no creation action");
+      assert.equal(read.sections.at(-1)?.title, "Record management", "Record management closes the page");
+
+      // The same page with no open blocker omits the panel entirely, and the
+      // Work destination still begins with Current tasks.
+      await server.store.updateItem(blocker.id, { state: "closed" });
+      const closedPage = await send(server.origin, `/clients/${client.id}`);
+      assert.equal(closedPage.status, 200);
+      const closedRead = new ClientPage(closedPage.body);
+      assert.equal(closedRead.section("open-blockers"), undefined, "an empty blocker group is omitted");
+      assert.deepEqual(closedRead.jumpTargetTitles("#work"), ["Current tasks"], "Work still lands on Current tasks");
+      assert.deepEqual(
+        closedRead.sections.map((one) => one.title),
+        ["Profile", "Engagements", "Current tasks", "Meetings", "Decisions", "Record management"],
+        "the closed blocker leaves no card behind",
+      );
     } finally {
       await server.close();
     }
