@@ -1672,6 +1672,50 @@ describe("hierarchy: human counts, dates and status badges", () => {
       assert.equal(items.rows[0].detailHref, `/items/${access.id}`);
       assert.equal(items.rows[1].detailHref, `/items/${signoff.id}`);
       assert.equal(items.rows[1].editHref, `/items/${signoff.id}/edit`);
+
+      // D3 layout: the Work heading, each history's own heading and the Draft,
+      // Access and Sign-off rows all begin and end at one inset from the Work
+      // card's edges, in both themes at the laptop and the phone width. The
+      // insets are read through the sheet each width and theme actually applies,
+      // so restoring the base Work layout — the wider card gutter on the heading
+      // with the narrower row gutter beneath it — fails here without naming a
+      // spacing value.
+      const style = servedStyle(page.body);
+      const workHeading = record.page
+        .descendants(work.element)
+        .find((element) => element.tag === "h2");
+      assert.ok(workHeading !== undefined, "the Work card draws its own heading");
+      const tasksGroup = record.group(work.element, "Tasks");
+      for (const width of [1366, 390] as const) {
+        for (const theme of ["light", "dark"] as const) {
+          const options = { width, theme } as const;
+          const reference = inlineEdgesOf(style, workHeading!, work.element, options);
+          assert.ok(
+            reference.start > 0 && reference.end > 0,
+            `${width}/${theme}: the Work heading keeps a gutter from both edges`,
+          );
+          assert.equal(
+            reference.end,
+            reference.start,
+            `${width}/${theme}: the Work heading's gutter is symmetric`,
+          );
+          const edges: (readonly [string, PageElement | undefined])[] = [
+            ["the Tasks heading", tasksGroup.element.children.find((child) => child.tag === "h2")],
+            ["the Work items heading", items.element.children.find((child) => child.tag === "h2")],
+            ["the Draft row", record.rowTitleElement(draft.id)],
+            ["the Access row", record.rowTitleElement(access.id)],
+            ["the Sign-off row", record.rowTitleElement(signoff.id)],
+          ];
+          for (const [name, element] of edges) {
+            assert.ok(element !== undefined, `${width}/${theme}: ${name} is drawn`);
+            assert.deepEqual(
+              inlineEdgesOf(style, element!, work.element, options),
+              reference,
+              `${width}/${theme}: ${name} begins and ends at the Work content edge`,
+            );
+          }
+        }
+      }
       const workGroup = record.page
         .within(work.element, "data-header-actions")
         .find((element) => element.ancestors.every((ancestor) => ancestor.tag !== "section" || ancestor === work.element))!;
