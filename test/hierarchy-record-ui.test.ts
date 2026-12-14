@@ -26,7 +26,7 @@ import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 import type { PageElement } from "./page-reader.ts";
 import { attrOf, graphicsAround, visibleText } from "./page-reader.ts";
-import { effectiveCss, frameOf, pairReading, pxOf, recognisableAction } from "./style-rules.ts";
+import { effectiveCss, frameOf, pairReading, pxOf, recognisableAction, statefulFrame } from "./style-rules.ts";
 import { servedStyle as emittedStyle } from "./collection-page.ts";
 import { drawnStyle } from "./kanban-page.ts";
 import { resolveValue, themeTokens } from "./style-rules.ts";
@@ -1565,7 +1565,7 @@ describe("hierarchy: human counts, dates and status badges", () => {
         title: "Progress",
         status: "in_progress",
       });
-      await server.store.createTask({
+      const finished = await server.store.createTask({
         clientId: client.id,
         engagementId: engagement.id,
         projectId: project.id,
@@ -1588,7 +1588,7 @@ describe("hierarchy: human counts, dates and status badges", () => {
         title: "Sign-off",
         state: "closed",
       });
-      await server.store.createMeeting({
+      const kickoff = await server.store.createMeeting({
         clientId: client.id,
         engagementId: engagement.id,
         projectId: project.id,
@@ -1599,6 +1599,12 @@ describe("hierarchy: human counts, dates and status badges", () => {
       const page = await send(server.origin, "/projects/project-1");
       assert.equal(page.status, 200, "the project name opens the project");
       const record = readRecord(page.body);
+      // The page opens on its four labelled panels in reading order.
+      assert.deepEqual(
+        record.sectionTitles(),
+        ["Details", "Work", "Meetings", "Record management"],
+        "the project page shows its four panels in order",
+      );
       const details = record.section("Details");
       // D1: four labelled count-and-caption pairs, in workflow order, beside the
       // project's own open-item sentence.
@@ -1681,11 +1687,19 @@ describe("hierarchy: human counts, dates and status badges", () => {
       // with the narrower row gutter beneath it — fails here without naming a
       // spacing value.
       const style = servedStyle(page.body);
-      const workHeading = record.page
-        .descendants(work.element)
-        .find((element) => element.tag === "h2");
-      assert.ok(workHeading !== undefined, "the Work card draws its own heading");
+      // The Work card's own header is the alignment reference: its icon tile,
+      // heading and actions sit inside the one inset the header owns, so the
+      // heading's edges are the card's content edges a reader compares with.
+      const workHeading = record.page.first(work.element, "data-panel-head");
+      assert.ok(workHeading !== undefined, "the Work card draws its own header");
       const tasksGroup = record.group(work.element, "Tasks");
+      // The meeting history keeps the same one content inset as the Work rows
+      // beside it: Kickoff's row begins and ends at Meetings' own content edge,
+      // which is the edge Draft's row takes in Work, at both widths and themes.
+      // Restoring the shared list gutter under the Meetings rows fails here.
+      const draftEdge = record.rowTitleElement(draft.id);
+      const kickoffEdge = record.rowTitleElement(kickoff.id);
+      assert.ok(draftEdge !== undefined && kickoffEdge !== undefined, "both the Draft and Kickoff rows draw their titles");
       for (const width of [1366, 390] as const) {
         for (const theme of ["light", "dark"] as const) {
           const options = { width, theme } as const;
@@ -1714,8 +1728,65 @@ describe("hierarchy: human counts, dates and status badges", () => {
               `${width}/${theme}: ${name} begins and ends at the Work content edge`,
             );
           }
+          assert.deepEqual(
+            inlineEdgesOf(style, kickoffEdge!, meetings.element, options),
+            inlineEdgesOf(style, draftEdge!, work.element, options),
+            `${width}/${theme}: Kickoff begins and ends at the Meetings content edge, as Draft does in Work`,
+          );
         }
       }
+      // D2: the meeting row carries its own dated tile, the linked title, the
+      // readable date and its edit control; D3: Finished closes Tasks before the
+      // Work items heading, and Access opens Work items after it.
+      const meetingRow = record.row(kickoff.id);
+      assert.equal(meetingRow.datetime, "2026-12-03", "the Kickoff row carries its stored date");
+      assert.ok(
+        meetingRow.text.includes("Thu 3 Dec 2026"),
+        "the Kickoff row words its date readably beside the tile",
+      );
+      assert.equal(meetingRow.detailHref, `/meetings/${kickoff.id}`, "Kickoff links to its record");
+      assert.equal(meetingRow.editHref, `/meetings/${kickoff.id}/edit`, "Kickoff links to its edit form");
+      const finishedRow = record.row(finished.id);
+      assert.equal(finishedRow.title, "Finished", "the last task keeps its own row");
+      // D3: the final task of a populated history closes without a bottom rule,
+      // and the Work items section that follows supplies the one visible divider
+      // between them. The final row is read in its real last-child state and the
+      // section through the sheet each width and theme applies, so restoring the
+      // duplicate bottom border on the last row fails here.
+      const finishedLi = record
+        .rowTitleElement(finished.id)!
+        .ancestors.find((ancestor) => ancestor.tag === "li");
+      assert.ok(finishedLi !== undefined, "Finished sits in its own list item");
+      const siblings = finishedLi!.ancestors[finishedLi!.ancestors.length - 1]?.children.filter(
+        (child) => child.tag === "li",
+      );
+      assert.equal(siblings?.[siblings.length - 1], finishedLi, "Finished is actually its list's last row");
+      for (const width of [1366, 390] as const) {
+        for (const theme of ["light", "dark"] as const) {
+          const options = { width, theme } as const;
+          const rowCss = effectiveCss(style, statefulFrame(finishedLi!, ["last-child"]), options);
+          assert.equal(
+            pxOf(rowCss.get("border-bottom-width") ?? "0"),
+            0,
+            `${width}/${theme}: Finished draws no bottom divider of its own`,
+          );
+          const sectionCss = effectiveCss(style, frameOf(items.element), options);
+          assert.ok(
+            pxOf(sectionCss.get("border-top-width") ?? "0") > 0 &&
+              sectionCss.get("border-top-style") === "solid",
+            `${width}/${theme}: the Work items section supplies the single top divider after Finished`,
+          );
+        }
+      }
+      assert.ok(
+        record.order(record.rowTitleElement(finished.id)!) < record.order(items.element),
+        "Finished precedes the Work items heading",
+      );
+      assert.ok(
+        record.order(record.rowTitleElement(access.id)!) > record.order(items.element),
+        "Access follows the Work items heading",
+      );
+
       const workGroup = record.page
         .within(work.element, "data-header-actions")
         .find((element) => element.ancestors.every((ancestor) => ancestor.tag !== "section" || ancestor === work.element))!;
@@ -1726,9 +1797,8 @@ describe("hierarchy: human counts, dates and status badges", () => {
       const meetingGroup = record.page
         .within(meetings.element, "data-header-actions")
         .find((element) => element.ancestors.every((ancestor) => ancestor.tag !== "section" || ancestor === meetings.element))!;
-      const meetingRow = record.page.withHref(meetings.rows[0].detailHref)[0];
       assert.ok(
-        record.order(meetingGroup) < record.order(meetingRow),
+        record.order(meetingGroup) < record.order(record.rowTitleElement(kickoff.id)!),
         "the Meetings header's actions precede its history",
       );
     } finally {
