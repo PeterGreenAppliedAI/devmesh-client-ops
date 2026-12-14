@@ -70,7 +70,7 @@ import { createStartHref } from "./create-start-pages.ts";
 import { layoutContextFor } from "./layout.ts";
 import { initialsOf, localCalendarToday, taskDate } from "./dashboard.ts";
 import { enumLabel } from "./ui-values.ts";
-import { icon } from "./ui-icons.ts";
+import { icon, priorityGlyph } from "./ui-icons.ts";
 import { titleLink } from "./work-pages.ts";
 
 /** The result of rendering one board page, or a fixed redirect after a move. */
@@ -344,8 +344,11 @@ function card(
   const date = dated
     ? `<p class="card-bottom" data-field="date">${icon("calendar")}${taskDate(task, today)}</p>`
     : "";
-  const urgent = task.priority === "high";
-  const priority = `<span class="priority${urgent ? " high" : " low"}" data-field="priority">${icon(urgent ? "high" : "low")}<span>${escapeHtml(enumLabel(task.priority))}</span></span>`;
+  // The stored priority token supplies both the chip's own tone class and the
+  // glyph beside the words, exactly as the dashboard draws it: double chevrons
+  // for High, a flag for Normal and bars for Low, so a Normal task never takes
+  // the Low glyph. The words stay the escaped shared enum label.
+  const priority = `<span class="priority ${escapeHtml(task.priority)}" data-field="priority">${priorityGlyph(task.priority)}<span>${escapeHtml(enumLabel(task.priority))}</span></span>`;
   const dot = client === undefined ? "" : `<i class="client-dot ${escapeHtml(clientTone)}" aria-hidden="true"></i>`;
   const clientFace = `<p class="card-client" data-field="client">${dot}${clientFaceLink}</p>`;
   // The face is its own element so a reader never has to infer where it ends
@@ -673,17 +676,19 @@ export const BOARD_STYLE = [
   ".board-column{min-width:0;border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-3);background:var(--surface-muted);overflow-wrap:anywhere}",
   // A lane's heading sits directly on the neutral lane, with no tinted band:
   // a decorative status dot, the status in words in ordinary heading ink and
-  // its tally at the trailing edge of the row, including on an empty lane. The
-  // dot carries the status colour, the words always say the status, so colour
-  // is never the only signal.
-  ".lane-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2);padding:var(--space-1) var(--space-1) var(--space-3)}",
+  // its tally in a small separate count box. The three group together at the
+  // leading edge of the lane, including the zero of an empty lane, so a reader
+  // compares the tallies across lanes instead of scanning two edges. The dot
+  // carries the status colour and the words always say the status, so colour is
+  // never the only signal.
+  ".lane-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-1) var(--space-3)}",
   ".lane-name{display:flex;align-items:center;gap:var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--text);margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
   // The status words keep normal heading ink, set on the label span, while the
   // status colour rides in the h2 itself and is inherited by its dot: neutral
   // for Open, blue for In progress, amber for Waiting and green for Done.
   ".lane-name span{color:var(--text)}",
   ".lane-name i{width:8px;height:8px;border-radius:var(--radius-pill);background:currentColor;flex:0 0 auto}",
-  ".lane-count{color:var(--muted);margin-left:auto;background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-badge);padding:var(--space-0) var(--space-2);font-size:var(--size-xs);font-weight:var(--weight-semibold);font-variant-numeric:tabular-nums}",
+  ".lane-count{color:var(--muted);background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-badge);padding:var(--space-0) var(--space-2);font-size:var(--size-xs);font-weight:var(--weight-semibold);font-variant-numeric:tabular-nums}",
   ".column-open h2{color:var(--muted)}",
   ".column-in_progress h2{color:var(--info-text)}",
   ".column-waiting h2{color:var(--warning-text)}",
@@ -702,6 +707,12 @@ export const BOARD_STYLE = [
   // The linked record title carries theme text ink whether it has been visited
   // or not; its hover and focus underlines stay the shared link affordances.
   ".board-card .card-title a:link,.board-card .card-title a:visited{color:var(--text)}",
+  // A Waiting card's title carries the workflow's waiting ink in both its
+  // link and visited states, so the card's own state cue reads beside the lane
+  // heading. Only the title anchor takes it: the client link, the shared hover
+  // and focus affordances, and the deadline badge's own urgency tone (Due soon
+  // keeps information, Overdue keeps danger) stay independent of the cue.
+  ".column-waiting .board-card .card-title a:link,.column-waiting .board-card .card-title a:visited{color:var(--warning-text)}",
   ".board-card .card-client{display:flex;align-items:center;gap:var(--space-2);font-size:var(--size-xs);color:var(--muted);margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
   ".board-card .card-client a{color:var(--muted);overflow-wrap:anywhere}",
   ".client-dot{width:8px;height:8px;border-radius:var(--radius-pill);display:inline-block;flex:0 0 auto}",
@@ -710,9 +721,15 @@ export const BOARD_STYLE = [
   ".client-dot.dot-warning{background:var(--warning-line)}",
   ".client-dot.dot-danger{background:var(--danger-line)}",
   ".board-card .card-owner{display:inline-flex;align-items:center;gap:var(--space-2);font-size:var(--size-xs);color:var(--muted);margin:var(--space-2) var(--space-0);min-width:0;overflow-wrap:anywhere}",
-  ".board-card .card-bottom{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);padding-top:var(--space-2);border-top:1px solid var(--divider);font-size:var(--size-xs);color:var(--muted);margin:var(--space-0)}",
-  ".board-card .card-bottom .ico{width:14px;height:14px}",
-  ".board-card .card-bottom .badge{margin-left:auto}",
+  // The dated foot keeps the calendar and the full semantic date together at
+  // the leading edge with the urgency chip trailing, on the compact type scale
+  // and compact gaps, so a four-column lane fits `Wed 9 Dec 2026` and its chip
+  // on one line at the laptop width. It still wraps rather than clipping when
+  // the card is narrow, and the badge's own horizontal padding stays small.
+  ".board-card .card-bottom{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);padding-top:var(--space-2);border-top:1px solid var(--divider);font-size:var(--size-xs);line-height:var(--line-height-badge);color:var(--muted);margin:var(--space-0);min-width:0}",
+  ".board-card .card-bottom .ico{width:14px;height:14px;flex:0 0 auto}",
+  ".board-card .card-bottom time{white-space:nowrap}",
+  ".board-card .card-bottom .badge{margin-left:auto;padding:var(--space-0) var(--space-1);white-space:nowrap}",
   // The options disclosure never joins the card's flow: it is a positioned
   // anchor for the panel, sized to its own trigger, so the card and its lane
   // keep the height their ordinary contents need whichever state it is in.
@@ -757,12 +774,6 @@ export const BOARD_STYLE = [
   ".move-form select{flex:1 1 auto;width:var(--space-0);min-width:0;max-width:none;min-height:var(--space-8);margin:var(--space-0)}",
   ".move-form button{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);flex:0 0 auto;width:auto;margin:var(--space-0);min-height:var(--space-8);padding:var(--space-1) var(--space-3)}",
   ".move-form button .ico{width:15px;height:15px}",
-  // A fine top edge keyed to the lane's dot: neutral for Open, blue for In
-  // progress, amber for Waiting and green for Done, in status order.
-  ".column-open{border-top:1px solid var(--divider)}",
-  ".column-in_progress{border-top:1px solid var(--info-line)}",
-  ".column-waiting{border-top:1px solid var(--warning-line)}",
-  ".column-done{border-top:1px solid var(--success-line)}",
   "@media (max-width:1000px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}}",
   "@media (max-width:560px){.board{grid-template-columns:minmax(0,1fr)}}",
   // Below two columns the panel has no neighbouring lane to float over: it

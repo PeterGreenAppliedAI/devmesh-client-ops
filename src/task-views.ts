@@ -202,11 +202,6 @@ export const TASK_STYLE = [
   // The inactive panel is removed from sight, from assistive technology and
   // from sequential focus; the checked radio chooses the visible one.  ".panels{min-width:0}",
   "[data-panel]{min-width:0}",
-  // The workspace Board panel's lane head: each lane's count is pushed to the
-  // trailing edge, so the four tallies line up across its columns. The rule
-  // names the composed document's board panel, so a client, engagement or
-  // project board keeps its own lane headers exactly as before.
-  "[data-panel=task-board] .lane-count{margin-left:auto}",
   "main:has(#view-list:checked) [data-panel=task-board],main:has(#view-board:checked) [data-panel=task-list]{display:none}",
   // The list panel's own surface, table and phone grouping.
   ".collection-table{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);overflow:hidden}",

@@ -43,7 +43,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { readKanban } from "./kanban-page.ts";
+import { laneNamed, readKanban, type BoardLane } from "./kanban-page.ts";
 import { appRoutes, startServer, type StartedServer } from "../src/server.ts";
 import { registerRoutes } from "../src/index.ts";
 import { escapeHtml } from "../src/html.ts";
@@ -345,15 +345,20 @@ function boardCards(board: string): ReadonlyMap<string, string> {
 }
 
 /**
- * The board column of one group, from its header to its closing tag, found by
- * the name the lane prints rather than by its count.
+ * One board lane read by the shared board reader: its status in words, its
+ * displayed count, its cards in board order and the lane's own markup, so a
+ * caller compares a count with the membership it counts. A lane the page does
+ * not draw answers as no lane at all.
  */
-function columnOf(board: string, title: string): string {
-  const at = board.indexOf(`<span data-field="lane-name">${escapeHtml(title)}</span>`);
-  if (at < 0) return "";
-  const start = board.lastIndexOf("<section", at);
-  const end = board.indexOf("</section>", at);
-  return board.slice(start, end < 0 ? undefined : end);
+function laneIn(board: string, title: string): BoardLane | undefined {
+  return laneNamed(readKanban(board), title);
+}
+
+/**
+ * The task ids one lane displays, in board order; no lane shows no ids.
+ */
+function laneIds(board: string, title: string): readonly string[] {
+  return laneIn(board, title)?.cards.map((card) => card.id) ?? [];
 }
 
 /**
@@ -1056,13 +1061,15 @@ describe("F2 daily operations integration", () => {
           "Done": "done",
         };
         for (const title of Object.keys(groupStatus)) {
-          const column = columnOf(board, title);
-          assert.ok(column !== "", `${path} has the ${title} column`);
-          for (const [id, card] of boardCards(column)) {
-            assert.ok(!cards.has(id), `${id} appears once`);
-            cards.set(id, card);
-            // The card's movement form starts on its column's own status.
-            assert.equal(parseForm(card, `/tasks/${id}/move`).controls.get("status"), groupStatus[title]);
+          const lane = laneIn(board, title);
+          assert.ok(lane !== undefined, `${path} has the ${title} column`);
+          // The displayed count is the lane's own membership, card for card.
+          assert.equal(lane.count, lane.cards.length, `${path}: ${title} shows the count it holds`);
+          for (const card of lane.cards) {
+            assert.ok(!cards.has(card.id), `${card.id} appears once`);
+            cards.set(card.id, card.outer);
+            // The card's movement form starts on its lane's own status.
+            assert.equal(parseForm(card.outer, `/tasks/${card.id}/move`).controls.get("status"), groupStatus[title]);
           }
         }
         assert.deepEqual([...cards.keys()].sort(), [...expectedTasks[path]].sort(), `${path} shows its own tasks`);
@@ -1152,7 +1159,7 @@ describe("F2 daily operations integration", () => {
       // -- A high-priority actionable task to waiting, then to done. --------
       const beforeMove = app.store.snapshot();
       const allBoard = await readPage(base, app.store, "/kanban");
-      const card = boardCards(columnOf(allBoard.body, "Open")).get(ids.high);
+      const card = boardCards(laneIn(allBoard.body, "Open")?.outer ?? "").get(ids.high);
       assert.ok(card !== undefined, "the high task is actionable on all work");
       const moveForm = parseForm(card, `/tasks/${ids.high}/move`);
       // The rendered select offers every status the milestone uses, on the
@@ -1220,8 +1227,8 @@ describe("F2 daily operations integration", () => {
       );
       // The board shows it in the waiting column.
       const waitingBoard = await readPage(base, app.store, "/kanban");
-      assert.ok(boardCards(columnOf(waitingBoard.body, "Waiting")).has(ids.high));
-      assert.ok(!boardCards(columnOf(waitingBoard.body, "Open")).has(ids.high));
+      assert.ok(laneIds(waitingBoard.body, "Waiting").includes(ids.high));
+      assert.ok(!laneIds(waitingBoard.body, "Open").includes(ids.high));
 
       // A movement that the scope check refuses leaves the records and the
       // journal untouched. The stale card's form asserts the task's identity,
@@ -1256,7 +1263,7 @@ describe("F2 daily operations integration", () => {
 
       // -- Then to done, from the freshly rendered waiting card. -------------
       const doneForm = parseForm(
-        boardCards(columnOf(waitingBoard.body, "Waiting")).get(ids.high)!,
+        boardCards(laneIn(waitingBoard.body, "Waiting")?.outer ?? "").get(ids.high)!,
         `/tasks/${ids.high}/move`,
       );
       assert.equal(doneForm.controls.get("status"), "waiting", "the waiting card starts on waiting");
