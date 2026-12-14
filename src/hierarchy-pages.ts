@@ -528,13 +528,16 @@ interface WorkGroup {
  * among the headings or by slicing the page between two heading strings.
  */
 function workGroup(group: WorkGroup, today: string): string {
-  return sectionPanel(
-    {
-      title: group.title,
-      body: workList(group.base, group.entries, { today, editName: true, clientRow: true }),
-    },
-    { marker: `data-work-group="${escapeHtml(group.slug)}"` },
-  );
+  const marker = `data-work-group="${escapeHtml(group.slug)}"`;
+  const body = workList(group.base, group.entries, { today, editName: true, clientRow: true });
+  // Open blockers is a record panel like Current tasks and Decisions: an
+  // alert-icon heading over the same shared bordered card, with no action of
+  // its own because the one Add work item chooser lives in Decisions. The
+  // other optional work groups stay plain headed sections.
+  if (group.slug === "open-blockers") {
+    return panelWith({ title: group.title, icon: "alert", action: "", body }, { marker });
+  }
+  return sectionPanel({ title: group.title, body }, { marker });
 }
 
 /**
