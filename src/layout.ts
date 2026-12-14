@@ -105,6 +105,25 @@ export interface LayoutContext {
   readonly renderHeading?: (h1Html: string) => string;
 }
 
+/**
+ * The private context subtype the renderer reads for detail-route collision
+ * handling. The exported `LayoutContext` and every exported signature stay as
+ * they were; this flag only ever travels from `layoutContextFor` to the shared
+ * Location builder inside this module.
+ */
+interface DetailLayoutContext extends LayoutContext {
+  readonly qualifyAncestry?: boolean;
+}
+
+/** The five record detail families whose Location chain can repeat a name. */
+const DETAIL_FAMILIES: ReadonlySet<string> = new Set([
+  "engagements",
+  "projects",
+  "tasks",
+  "items",
+  "meetings",
+]);
+
 /** A record that can name an ancestor chain. */
 interface LinkedRecord {
   readonly id: string;
@@ -442,12 +461,26 @@ export function layoutContextFor(path: string, snapshot: Snapshot): LayoutContex
   const ancestry = ancestryFor(pathname, segments, snapshot);
   const activeClientId = ancestry.length > 0 ? ancestry[0].id : undefined;
   const section = sectionFor(pathname, segments);
-  return {
+  // Only the two-segment engagement, project, task, item and meeting detail
+  // paths may qualify a repeated name: an edit form, a board, a creation path
+  // or a transcript source view is not a detail route and keeps literal names.
+  const detail = detailRoute(segments);
+  const context: DetailLayoutContext = {
     clients: navigationClients(snapshot),
     ...(activeClientId === undefined ? {} : { activeClientId }),
     ancestry,
     ...(section === undefined ? {} : { section }),
+    ...(detail ? { qualifyAncestry: true } : {}),
   };
+  return context;
+}
+
+/** Whether the accepted path is one of the five record detail shapes. */
+function detailRoute(segments: readonly string[]): boolean {
+  if (segments.length !== 2) return false;
+  const [family, rawId] = segments;
+  if (family === undefined || rawId === undefined || rawId === "new") return false;
+  return DETAIL_FAMILIES.has(family);
 }
 
 /** A hidden control that carries a server-chosen parent id. */
@@ -631,6 +664,19 @@ function newMenu(): string {
 }
 
 /**
+ * The destination family a canonical ancestry href names, from its collection
+ * segment alone, so the qualifier always agrees with the link it is inside.
+ * Any other shape contributes no qualifier.
+ */
+function destinationFamily(href: string): string {
+  const collection = href.split("/")[1];
+  if (collection === "clients") return "client";
+  if (collection === "engagements") return "engagement";
+  if (collection === "projects") return "project";
+  return "";
+}
+
+/**
  * The Location landmark of the top bar: the Workspace root, the section the
  * accepted path belongs to and the known ancestry chain, in order. A section
  * is the page's own place, so it is text marked as the current page; the
@@ -655,11 +701,32 @@ function locationHeader(context: LayoutContext, title: string): string {
   } else if (context.ancestry.length === 0) {
     items.push(`<li><span class="crumb-title">${escapeHtml(title)}</span></li>`);
   }
+  // The distinct destinations of the chain, in order, deduplicated by href so
+  // two records that happen to share a name each keep their own link.
+  const destinations: LayoutAncestryLink[] = [];
   const seen = new Set<string>();
   for (const ancestor of context.ancestry) {
     if (seen.has(ancestor.href)) continue;
     seen.add(ancestor.href);
-    items.push(`<li>${uiLink(ancestor.href, ancestor.name)}</li>`);
+    destinations.push(ancestor);
+  }
+  // On the five record detail routes only, and across those distinct
+  // destinations only, a stored name carried by two or three of them is
+  // qualified by the family its own canonical href names. The comparison is on
+  // the raw stored strings; a matching name elsewhere in the workspace is not
+  // in the chain and so changes nothing.
+  const qualifying = (context as DetailLayoutContext).qualifyAncestry === true;
+  const occurrences = new Map<string, number>();
+  if (qualifying) {
+    for (const destination of destinations) {
+      occurrences.set(destination.name, (occurrences.get(destination.name) ?? 0) + 1);
+    }
+  }
+  for (const destination of destinations) {
+    const repeated = qualifying && (occurrences.get(destination.name) ?? 0) > 1;
+    const family = repeated ? destinationFamily(destination.href) : "";
+    const label = family === "" ? destination.name : `${destination.name} (${family})`;
+    items.push(`<li>${uiLink(destination.href, label)}</li>`);
   }
   // The chevron between consecutive entries is drawn by the renderer as a
   // fixed decorative glyph, never by the stylesheet's generated content.
