@@ -970,6 +970,29 @@ describe("leaf record pages: scoped history rows", () => {
       assert.ok(record.order(meetingGroup) < record.order(meetingLink), "the header's actions precede the dated meeting row");
       assert.equal(meetings.rows[0].detailHref, `/meetings/${meetings.rows[0].id}`);
       assert.match(meetings.rows[0].editHref, /\/edit$/);
+      // With a meeting in scope, the engagement's own Meetings header leads with
+      // Add meeting and its import destination, and its dated history follows.
+      const withMeeting = readRecord((await send(server.origin, { path: `/engagements/${seeded.engagementId}` })).body);
+      const history = withMeeting.section("Meetings");
+      assert.deepEqual(
+        withMeeting.headerActions(history.element).map((action) => [action.label, action.href]),
+        [
+          ["Add meeting", `/engagements/${seeded.engagementId}/meetings/new`],
+          ["Import transcript", `/engagements/${seeded.engagementId}/transcripts/import`],
+        ],
+        "the header groups the creation action ahead of the import",
+      );
+      assert.equal(history.rows.length, 1, "the dated history follows the header");
+      const headerGroup = withMeeting.page
+        .within(history.element, "data-header-actions")
+        .find((element) => element.ancestors.every((ancestor) => ancestor.tag !== "section" || ancestor === history.element))!;
+      const historyLink = withMeeting.page.withHref(history.rows[0].detailHref)[0];
+      assert.ok(
+        withMeeting.order(headerGroup) < withMeeting.order(historyLink),
+        "the header's actions precede the dated meeting row",
+      );
+      assert.equal(history.rows[0].detailHref, `/meetings/${history.rows[0].id}`);
+      assert.match(history.rows[0].editHref, /\/edit$/);
     } finally {
       await server.close();
     }
