@@ -26,7 +26,7 @@ import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 import type { PageElement } from "./page-reader.ts";
 import { attrOf, graphicsAround, visibleText } from "./page-reader.ts";
-import { effectiveCss, frameOf, pairReading, pxOf, recognisableAction } from "./style-rules.ts";
+import { effectiveCss, frameOf, pairReading, pxOf, recognisableAction, statefulFrame } from "./style-rules.ts";
 import { servedStyle as emittedStyle } from "./collection-page.ts";
 import { drawnStyle } from "./kanban-page.ts";
 import { resolveValue, themeTokens } from "./style-rules.ts";
@@ -1693,6 +1693,13 @@ describe("hierarchy: human counts, dates and status badges", () => {
       const workHeading = record.page.first(work.element, "data-panel-head");
       assert.ok(workHeading !== undefined, "the Work card draws its own header");
       const tasksGroup = record.group(work.element, "Tasks");
+      // The meeting history keeps the same one content inset as the Work rows
+      // beside it: Kickoff's row begins and ends at Meetings' own content edge,
+      // which is the edge Draft's row takes in Work, at both widths and themes.
+      // Restoring the shared list gutter under the Meetings rows fails here.
+      const draftEdge = record.rowTitleElement(draft.id);
+      const kickoffEdge = record.rowTitleElement(kickoff.id);
+      assert.ok(draftEdge !== undefined && kickoffEdge !== undefined, "both the Draft and Kickoff rows draw their titles");
       for (const width of [1366, 390] as const) {
         for (const theme of ["light", "dark"] as const) {
           const options = { width, theme } as const;
@@ -1721,6 +1728,11 @@ describe("hierarchy: human counts, dates and status badges", () => {
               `${width}/${theme}: ${name} begins and ends at the Work content edge`,
             );
           }
+          assert.deepEqual(
+            inlineEdgesOf(style, kickoffEdge!, meetings.element, options),
+            inlineEdgesOf(style, draftEdge!, work.element, options),
+            `${width}/${theme}: Kickoff begins and ends at the Meetings content edge, as Draft does in Work`,
+          );
         }
       }
       // D2: the meeting row carries its own dated tile, the linked title, the
@@ -1736,6 +1748,36 @@ describe("hierarchy: human counts, dates and status badges", () => {
       assert.equal(meetingRow.editHref, `/meetings/${kickoff.id}/edit`, "Kickoff links to its edit form");
       const finishedRow = record.row(finished.id);
       assert.equal(finishedRow.title, "Finished", "the last task keeps its own row");
+      // D3: the final task of a populated history closes without a bottom rule,
+      // and the Work items section that follows supplies the one visible divider
+      // between them. The final row is read in its real last-child state and the
+      // section through the sheet each width and theme applies, so restoring the
+      // duplicate bottom border on the last row fails here.
+      const finishedLi = record
+        .rowTitleElement(finished.id)!
+        .ancestors.find((ancestor) => ancestor.tag === "li");
+      assert.ok(finishedLi !== undefined, "Finished sits in its own list item");
+      const siblings = finishedLi!.ancestors[finishedLi!.ancestors.length - 1]?.children.filter(
+        (child) => child.tag === "li",
+      );
+      assert.equal(siblings?.[siblings.length - 1], finishedLi, "Finished is actually its list's last row");
+      for (const width of [1366, 390] as const) {
+        for (const theme of ["light", "dark"] as const) {
+          const options = { width, theme } as const;
+          const rowCss = effectiveCss(style, statefulFrame(finishedLi!, ["last-child"]), options);
+          assert.equal(
+            pxOf(rowCss.get("border-bottom-width") ?? "0"),
+            0,
+            `${width}/${theme}: Finished draws no bottom divider of its own`,
+          );
+          const sectionCss = effectiveCss(style, frameOf(items.element), options);
+          assert.ok(
+            pxOf(sectionCss.get("border-top-width") ?? "0") > 0 &&
+              sectionCss.get("border-top-style") === "solid",
+            `${width}/${theme}: the Work items section supplies the single top divider after Finished`,
+          );
+        }
+      }
       assert.ok(
         record.order(record.rowTitleElement(finished.id)!) < record.order(items.element),
         "Finished precedes the Work items heading",
