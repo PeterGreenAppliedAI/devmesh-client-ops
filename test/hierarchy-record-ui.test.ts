@@ -1565,7 +1565,7 @@ describe("hierarchy: human counts, dates and status badges", () => {
         title: "Progress",
         status: "in_progress",
       });
-      await server.store.createTask({
+      const finished = await server.store.createTask({
         clientId: client.id,
         engagementId: engagement.id,
         projectId: project.id,
@@ -1588,7 +1588,7 @@ describe("hierarchy: human counts, dates and status badges", () => {
         title: "Sign-off",
         state: "closed",
       });
-      await server.store.createMeeting({
+      const kickoff = await server.store.createMeeting({
         clientId: client.id,
         engagementId: engagement.id,
         projectId: project.id,
@@ -1599,6 +1599,12 @@ describe("hierarchy: human counts, dates and status badges", () => {
       const page = await send(server.origin, "/projects/project-1");
       assert.equal(page.status, 200, "the project name opens the project");
       const record = readRecord(page.body);
+      // The page opens on its four labelled panels in reading order.
+      assert.deepEqual(
+        record.sectionTitles(),
+        ["Details", "Work", "Meetings", "Record management"],
+        "the project page shows its four panels in order",
+      );
       const details = record.section("Details");
       // D1: four labelled count-and-caption pairs, in workflow order, beside the
       // project's own open-item sentence.
@@ -1681,10 +1687,11 @@ describe("hierarchy: human counts, dates and status badges", () => {
       // with the narrower row gutter beneath it — fails here without naming a
       // spacing value.
       const style = servedStyle(page.body);
-      const workHeading = record.page
-        .descendants(work.element)
-        .find((element) => element.tag === "h2");
-      assert.ok(workHeading !== undefined, "the Work card draws its own heading");
+      // The Work card's own header is the alignment reference: its icon tile,
+      // heading and actions sit inside the one inset the header owns, so the
+      // heading's edges are the card's content edges a reader compares with.
+      const workHeading = record.page.first(work.element, "data-panel-head");
+      assert.ok(workHeading !== undefined, "the Work card draws its own header");
       const tasksGroup = record.group(work.element, "Tasks");
       for (const width of [1366, 390] as const) {
         for (const theme of ["light", "dark"] as const) {
@@ -1716,6 +1723,28 @@ describe("hierarchy: human counts, dates and status badges", () => {
           }
         }
       }
+      // D2: the meeting row carries its own dated tile, the linked title, the
+      // readable date and its edit control; D3: Finished closes Tasks before the
+      // Work items heading, and Access opens Work items after it.
+      const meetingRow = record.row(kickoff.id);
+      assert.equal(meetingRow.datetime, "2026-12-03", "the Kickoff row carries its stored date");
+      assert.ok(
+        meetingRow.text.includes("Thu 3 Dec 2026"),
+        "the Kickoff row words its date readably beside the tile",
+      );
+      assert.equal(meetingRow.detailHref, `/meetings/${kickoff.id}`, "Kickoff links to its record");
+      assert.equal(meetingRow.editHref, `/meetings/${kickoff.id}/edit`, "Kickoff links to its edit form");
+      const finishedRow = record.row(finished.id);
+      assert.equal(finishedRow.title, "Finished", "the last task keeps its own row");
+      assert.ok(
+        record.order(record.rowTitleElement(finished.id)!) < record.order(items.element),
+        "Finished precedes the Work items heading",
+      );
+      assert.ok(
+        record.order(record.rowTitleElement(access.id)!) > record.order(items.element),
+        "Access follows the Work items heading",
+      );
+
       const workGroup = record.page
         .within(work.element, "data-header-actions")
         .find((element) => element.ancestors.every((ancestor) => ancestor.tag !== "section" || ancestor === work.element))!;
@@ -1726,9 +1755,8 @@ describe("hierarchy: human counts, dates and status badges", () => {
       const meetingGroup = record.page
         .within(meetings.element, "data-header-actions")
         .find((element) => element.ancestors.every((ancestor) => ancestor.tag !== "section" || ancestor === meetings.element))!;
-      const meetingRow = record.page.withHref(meetings.rows[0].detailHref)[0];
       assert.ok(
-        record.order(meetingGroup) < record.order(meetingRow),
+        record.order(meetingGroup) < record.order(record.rowTitleElement(kickoff.id)!),
         "the Meetings header's actions precede its history",
       );
     } finally {
