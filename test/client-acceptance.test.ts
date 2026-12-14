@@ -1904,6 +1904,70 @@ describe("client page: the four-engagement column flow", () => {
       await server.close();
     }
   });
+
+  it("D2: keeps the initials tile readable against the banner in both themes", async () => {
+    // The tile is read the way a browser paints it: its own effective fill and
+    // ink resolved through the served sheet, checked as a WCAG contrast ratio
+    // against the banner it actually sits on, in both themes. The banner keeps
+    // its navy ground in either theme, so the check fails when the tile takes
+    // the base information fill — in the dark theme that fill (#293857) sits at
+    // 1.04:1 on the banner (#27386b) and the whole tile disappears — and passes
+    // with the client-only palette pair the banner's ground needs.
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      const page = await send(server.origin, `/clients/${w.client.id}`);
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const style = pageStyle(page.body);
+      const hero = read.header!.element;
+      const tile = classed(read.page, hero, "hero-initial");
+      assert.ok(tile !== undefined, "the hero carries the initials tile");
+      assert.equal(visibleText(tile!), "NA", "the tile spells the stored name's initials");
+      for (const theme of THEMES) {
+        const banner = effectiveCss(style, frameOf(hero), { width: 1366, theme });
+        const bannerFill = (banner.get("background-color") ?? banner.get("background") ?? "").toLowerCase();
+        assert.match(bannerFill, /^#[0-9a-f]{6}$/, `${theme}: the banner paints a colour`);
+        const tileCss = effectiveCss(style, frameOf(tile!), { width: 1366, theme });
+        const fill = (tileCss.get("background-color") ?? tileCss.get("background") ?? "").toLowerCase();
+        const ink = (tileCss.get("color") ?? "").toLowerCase();
+        assert.match(fill, /^#[0-9a-f]{6}$/, `${theme}: the tile keeps its own fill`);
+        assert.match(ink, /^#[0-9a-f]{6}$/, `${theme}: the tile keeps its own ink`);
+        // The tile stands visibly apart from the banner it sits on.
+        assert.ok(
+          contrast(fill, bannerFill) >= 3,
+          `${theme}: the initials tile stands apart from the banner (got ${contrast(fill, bannerFill).toFixed(2)}:1)`,
+        );
+        assert.notEqual(fill, bannerFill, `${theme}: the tile does not disappear into the banner`);
+        // Its letters stay readable on its own fill.
+        assert.ok(
+          contrast(ink, fill) >= 4.5,
+          `${theme}: the initials letters are readable on their tile (got ${contrast(ink, fill).toFixed(2)}:1)`,
+        );
+        // The semantic information colours stay untouched by the client pair,
+        // and in the dark theme they are exactly what the check above would
+        // reject: the base information fill sinks into the banner. So the tile's
+        // contrast is a real regression — undoing the client palette fails it.
+        const tokens = themeTokens(style, theme);
+        assert.notEqual(tokens.get("--client-initial-bg"), tokens.get("--info-bg"), `${theme}: the tile fill is not the shared information fill`);
+        assert.notEqual(tokens.get("--client-initial-text"), tokens.get("--info-text"), `${theme}: the tile ink is not the shared information ink`);
+        if (theme === "dark") {
+          const baseFill = tokens.get("--info-bg")!.toLowerCase();
+          const baseInk = tokens.get("--info-text")!.toLowerCase();
+          assert.ok(
+            contrast(baseFill, bannerFill) < 3,
+            `dark: the base information fill would sink into the banner (got ${contrast(baseFill, bannerFill).toFixed(2)}:1)`,
+          );
+          assert.ok(
+            contrast(baseInk, baseFill) >= 4.5,
+            "dark: the base pair was readable on itself, so only the pair's ground was wrong",
+          );
+        }
+      }
+    } finally {
+      await server.close();
+    }
+  });
 });
 
 describe("client page: the priority glyphs D1 shares with Home", () => {
