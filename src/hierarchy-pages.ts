@@ -15,7 +15,6 @@ import {
   renderForm,
   renderPage,
   recordPresentation,
-  secondaryAction,
   secondaryLink,
   richLink,
   uiLink,
@@ -68,7 +67,6 @@ import {
   engagementImportHref,
   engagementMeetings,
   meetingList,
-  meetingSection,
   projectImportHref,
   projectMeetings,
 } from "./meeting-pages.ts";
@@ -356,22 +354,6 @@ function tallyPhrase(count: number, singular: string, plural: string): string {
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-/** The status tally of one scope as number-first phrases; a zero is shown. */
-function statusTally(rows: readonly { readonly label: string; readonly count: number }[]): string {
-  const words: Readonly<Record<string, readonly [string, string]>> = {
-    open: ["open task", "open tasks"],
-    in_progress: ["task in progress", "tasks in progress"],
-    waiting: ["waiting task", "waiting tasks"],
-    done: ["done task", "done tasks"],
-  };
-  return `<ul data-tally="tasks">${rows
-    .map((row) => {
-      const [singular, plural] = words[row.label] ?? [row.label, row.label];
-      return `<li>${escapeHtml(tallyPhrase(row.count, singular, plural))}</li>`;
-    })
-    .join("")}</ul>`;
-}
-
 /** The readable label of each task status, in workflow order. */
 const STATUS_COUNT_LABELS: Readonly<Record<string, string>> = {
   open: "Open",
@@ -556,35 +538,11 @@ function workGroup(group: WorkGroup, today: string): string {
 }
 
 /**
- * One scope's work: its task and work-item actions together, then only the
- * histories that have rows, each under its own subgroup heading. When both
- * histories are empty the scope shows the one compact line its own render site
- * named, so no empty heading is ever emitted and the sentence is never guessed
- * from a heading's spelling.
- */
-function scopeWork(
-  taskRows: readonly WorkEntry[],
-  itemRows: readonly WorkEntry[],
-  taskHref: string,
-  itemHref: string,
-  today: string,
-  headings: { readonly tasks: string; readonly items: string },
-  empty: string,
-): string {
-  // Both callers pass a scoped chooser, so each action is rendered directly:
-  // a scope that has no creation action never reaches this renderer.
-  const actions = [
-    secondaryAction(taskHref, "Add task", true),
-    secondaryAction(itemHref, "Add work item", true),
-  ];
-  return [...actions, scopeHistories(taskRows, itemRows, today, headings, empty)].join("\n");
-}
-
-/**
  * One scope's histories alone: the tasks and work items that have rows, each
  * under its own subgroup heading, or the one compact line the caller named
- * when both are empty. It is the half `scopeWork` shares with the engagement
- * page, whose creation controls sit in its headers instead of above its rows.
+ * when both are empty. Both the engagement page and the project page call it
+ * for their own histories, and both keep their creation controls in the panel
+ * headers beside the heading instead of above the rows.
  */
 function scopeHistories(
   taskRows: readonly WorkEntry[],
@@ -1201,6 +1159,10 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
   const today = localCalendarToday();
   const work = projectWork(store, clientId, engagementId, projectId);
 
+  const taskHref = createStartHref("task", { kind: "project", id: projectId });
+  const itemHref = createStartHref("work-item", { kind: "project", id: projectId });
+  const meetingHref = createStartHref("meeting", { kind: "project", id: projectId });
+
   const objectives = project.objectives.trim();
   const detailsSection: PageSection = {
     title: "Details",
@@ -1211,22 +1173,23 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
         : `<dl><dt>${escapeHtml("Objectives")}</dt><dd>${escapeHtml(project.objectives)}</dd></dl>`,
       nested(
         "Task counts",
-        [
-          statusTally(taskStatusCounts(store, clientId, { engagementId, projectId })),
-          openItemPhrase(openItemCount(store, clientId, { engagementId, projectId })),
-        ].join("\n"),
+        scopeTally(store, clientId, { engagementId, projectId }, "project"),
+        'data-tally-block="project"',
       ),
     ].join("\n"),
   };
 
+  // The project's own creation controls sit in its panel headers, exactly as
+  // the engagement page's do: the one filled Add task leads Work's group and
+  // the quieter Add work item follows it, while Meetings leads with Add meeting
+  // and ends with the scoped transcript import.
   const workSection: PageSection = {
     title: "Work",
     icon: "tasks",
-    body: scopeWork(
+    action: headerActions(primaryAddLink(taskHref, "Add task"), secondaryAddLink(itemHref, "Add work item")),
+    body: scopeHistories(
       taskEntries(work.tasks),
       itemEntries(work.items),
-      createStartHref("task", { kind: "project", id: projectId }),
-      createStartHref("work-item", { kind: "project", id: projectId }),
       today,
       { tasks: "Tasks", items: "Work items" },
       "No tasks or work items recorded yet.",
@@ -1234,15 +1197,14 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
   };
 
   const meetings = projectMeetings(store, clientId, engagementId, projectId);
-  const meetingSectionContent = {
-    ...meetingSection(
-      "Meetings",
-      createStartHref("meeting", { kind: "project", id: projectId }),
-      meetings,
-      undefined,
-      projectImportHref(projectId),
+  const meetingSectionContent: PageSection = {
+    title: "Meetings",
+    icon: "meeting",
+    action: headerActions(
+      secondaryAddLink(meetingHref, "Add meeting"),
+      uiLink(projectImportHref(projectId), "Import transcript"),
     ),
-    icon: "meeting" as const,
+    body: meetingList(meetings, { editName: true, clientRow: true }),
   };
 
   const managementSection: PageSection = {

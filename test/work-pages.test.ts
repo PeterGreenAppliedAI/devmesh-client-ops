@@ -2304,11 +2304,32 @@ describe("work pages: lists and rollups", () => {
       // Work outside the project is not listed.
       assert.ok(!page.body.includes("Engagement task"));
       assert.ok(!page.body.includes("Sibling task"));
-      // Counts: two tasks, one open and one done; no open items.
-      assert.match(page.body, /<li>1 open task<\/li>/);
-      assert.match(page.body, /<li>0 tasks in progress<\/li>/);
-      assert.match(page.body, /<li>1 done task<\/li>/);
-      assert.match(page.body, /0 open work items/);
+      // Counts: two tasks, one open and one done, read from the labelled tally
+      // in Details, zeroes included, then the project's open-item phrase.
+      const record = readRecord(page.body);
+      const tally = record.tally(record.section("Details").element);
+      assert.deepEqual(
+        tally.pairs.map((pair) => pair.count),
+        [1, 0, 0, 1],
+        "one open and one done task, with the two zeroes shown",
+      );
+      assert.deepEqual(
+        tally.pairs.map((pair) => pair.label),
+        ["Open", "In progress", "Waiting", "Done"],
+      );
+      assert.equal(tally.openItems, "0 open work items");
+      // The closed item stays in the project's own Work history, in its own
+      // Work items subgroup, beside the two tasks.
+      const work = record.section("Work");
+      assert.deepEqual(
+        record.groups(work.element).map((group) => group.title),
+        ["Tasks", "Work items"],
+      );
+      assert.deepEqual(
+        record.group(work.element, "Work items").rows.map((row) => row.title),
+        ["Closed project item"],
+        "the closed item is listed too",
+      );
       // Creation links are offered.
       assert.match(page.body, new RegExp(`href="/projects/${h.project.id}/tasks/new"`));
       assert.match(page.body, new RegExp(`href="/projects/${h.project.id}/items/new"`));
@@ -2554,12 +2575,21 @@ describe("work pages: lists and rollups", () => {
       const siblingProjectPage = await send(server.origin, { path: `/projects/${h.siblingProject.id}` });
       assert.equal(siblingProjectPage.status, 200);
       assert.equal(siblingProjectPage.body.includes("Eng A task"), false);
-      assert.deepEqual(readRecord(siblingProjectPage.body).section("Details").counts.slice(0, 4), [
-        "0 open tasks",
-        "0 tasks in progress",
-        "0 waiting tasks",
-        "0 done tasks",
-      ]);
+      const siblingProjectRecord = readRecord(siblingProjectPage.body);
+      const siblingProjectTally = siblingProjectRecord.tally(
+        siblingProjectRecord.section("Details").element,
+      );
+      assert.deepEqual(
+        siblingProjectTally.pairs.map((pair) => [pair.count, pair.label]),
+        [
+          [0, "Open"],
+          [0, "In progress"],
+          [0, "Waiting"],
+          [0, "Done"],
+        ],
+        "the sibling project's four zeroes, each shown",
+      );
+      assert.equal(siblingProjectTally.openItems, "0 open work items");
     } finally {
       await server.close();
     }
