@@ -27,6 +27,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { ClientPage } from "./client-page.ts";
 import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
+import { visibleText } from "./page-reader.ts";
 
 // ---------------------------------------------------------------------------
 // The temporary workspaces and HTTP helpers
@@ -883,68 +884,103 @@ describe("leaf record pages: scoped history rows", () => {
     }
   });
 
-  it("puts one correctly labelled Add link above the rows of a list given a creation destination", async () => {
+  it("puts the scope's creation links in its panel headers, ahead of the rows they create", async () => {
     const server = await running({ now: fixedClock() });
     try {
       const seeded = await seedWorkspace(server.store);
       const project = await send(server.origin, { path: `/projects/${seeded.projectId}` });
       assert.equal(project.status, 200);
-      const work = sectionOf(project.body, "Work");
-      assert.equal((work.match(/Add task/g) ?? []).length, 1, "one Add task for the scope");
-      assert.equal(
-        anchorLabelled(work, "Add task").href,
-        `/projects/${seeded.projectId}/tasks/new`,
-        "Add task names the scoped creation destination",
-      );
-      assert.equal((work.match(/Add work item/g) ?? []).length, 1);
-      // The scope's task and work-item actions sit together above the
-      // histories, which follow under their own subgroup headings.
-      assert.ok(work.indexOf("Add task") < work.indexOf("Add work item"));
-      assert.ok(
-        project.body.indexOf(`/projects/${seeded.projectId}/tasks/new`) < project.body.indexOf(`href="/tasks/${seeded.taskId}"`),
-        "the actions precede the rows",
-      );
-      // The meeting history leads with its own Add meeting when it can create
-      // one, and keeps the scoped import destination beside it.
-      const meetingSection = sectionOf(project.body, "Meetings");
-      assert.equal(anchorsOf(meetingSection).filter((a) => a.label === "Add meeting").length, 1);
-      assert.equal(anchorsOf(meetingSection).filter((a) => a.label === "Import transcript").length, 1);
-      assert.equal(anchorLabelled(meetingSection, "Add meeting").href, `/projects/${seeded.projectId}/meetings/new`);
-      // With a meeting in scope, the engagement's Meetings header leads with
-      // Add meeting and its import destination, and its dated history follows.
-      const withMeeting = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
-      const record = readRecord(withMeeting.body);
-      const history = record.section("Meetings");
+      const record = readRecord(project.body);
+      const work = record.section("Work");
+      // One compact group in Work's header: the filled Add task, then the quiet
+      // Add work item, each naming this project's own creation destination.
       assert.deepEqual(
-        record.headerActions(history.element).map((action) => [action.label, action.href]),
+        record.headerActions(work.element).map((action) => [action.label, action.href]),
         [
-          ["Add meeting", `/engagements/${seeded.engagementId}/meetings/new`],
-          ["Import transcript", `/engagements/${seeded.engagementId}/transcripts/import`],
+          ["Add task", `/projects/${seeded.projectId}/tasks/new`],
+          ["Add work item", `/projects/${seeded.projectId}/items/new`],
+        ],
+        "Work groups its two scoped creation actions in that order",
+      );
+      assert.equal(record.linksTo(`/projects/${seeded.projectId}/tasks/new`).length, 1, "Add task appears once");
+      assert.equal(record.linksTo(`/projects/${seeded.projectId}/items/new`).length, 1, "Add work item appears once");
+      // The histories follow the actions: Tasks above Work items, each holding
+      // only this project's own records, in the order they were stored.
+      const access = await server.store.createItem({
+        clientId: seeded.clientId,
+        engagementId: seeded.engagementId,
+        projectId: seeded.projectId,
+        kind: "commitment",
+        title: "Access",
+        state: "open",
+      });
+      const signoff = await server.store.createItem({
+        clientId: seeded.clientId,
+        engagementId: seeded.engagementId,
+        projectId: seeded.projectId,
+        kind: "commitment",
+        title: "Sign-off",
+        state: "closed",
+      });
+      const withItems = readRecord((await send(server.origin, { path: `/projects/${seeded.projectId}` })).body);
+      const workWithItems = withItems.section("Work");
+      assert.deepEqual(
+        withItems.groups(workWithItems.element).map((group) => group.title),
+        ["Tasks", "Work items"],
+        "the populated histories follow in order",
+      );
+      const tasks = withItems.group(workWithItems.element, "Tasks");
+      assert.deepEqual(
+        tasks.rows.map((row) => row.title),
+        ["Write <brief>", "Draft the brief"],
+        "Tasks holds only this project's own tasks, in stored order",
+      );
+      assert.equal(tasks.rows[0].detailHref, `/tasks/${seeded.taskId}`);
+      assert.match(tasks.rows[0].editHref, /\/edit$/);
+      const items = withItems.group(workWithItems.element, "Work items");
+      assert.deepEqual(
+        items.rows.map((row) => [row.title, row.detailHref]),
+        [
+          ["Access", `/items/${access.id}`],
+          ["Sign-off", `/items/${signoff.id}`],
+        ],
+        "the closed item stays in this project's own history",
+      );
+      const draftLink = record.page.withHref(`/tasks/${seeded.taskId}`)[0];
+      const addTaskGroup = record.page
+        .within(work.element, "data-header-actions")
+        .find((element) => element.ancestors.every((ancestor) => ancestor.tag !== "section" || ancestor === work.element))!;
+      assert.ok(record.order(addTaskGroup) < record.order(draftLink), "the header's actions precede the rows");
+      // The Meetings header leads with Add meeting and keeps the scoped import
+      // beside it, ahead of the dated history.
+      const meetings = record.section("Meetings");
+      assert.deepEqual(
+        record.headerActions(meetings.element).map((action) => [action.label, action.href]),
+        [
+          ["Add meeting", `/projects/${seeded.projectId}/meetings/new`],
+          ["Import transcript", `/projects/${seeded.projectId}/transcripts/import`],
         ],
         "the header groups the creation action ahead of the import",
       );
-      assert.equal(history.rows.length, 1, "the dated history follows the header");
-      const headerGroup = record.page
-        .within(history.element, "data-header-actions")
-        .find((element) => element.ancestors.every((ancestor) => ancestor.tag !== "section" || ancestor === history.element))!;
-      const meetingLink = record.page.withHref(history.rows[0].detailHref)[0];
-      assert.ok(
-        record.order(headerGroup) < record.order(meetingLink),
-        "the header's actions precede the dated meeting row",
-      );
-      assert.equal(history.rows[0].detailHref, `/meetings/${history.rows[0].id}`);
-      assert.match(history.rows[0].editHref, /\/edit$/);
+      assert.equal(meetings.rows.length, 1, "the dated history follows the header");
+      const meetingLink = record.page.withHref(meetings.rows[0].detailHref)[0];
+      const meetingGroup = record.page
+        .within(meetings.element, "data-header-actions")
+        .find((element) => element.ancestors.every((ancestor) => ancestor.tag !== "section" || ancestor === meetings.element))!;
+      assert.ok(record.order(meetingGroup) < record.order(meetingLink), "the header's actions precede the dated meeting row");
+      assert.equal(meetings.rows[0].detailHref, `/meetings/${meetings.rows[0].id}`);
+      assert.match(meetings.rows[0].editHref, /\/edit$/);
     } finally {
       await server.close();
     }
   });
 
-  it("names the missing records of an empty scoped list next to its single Add action", async () => {
+  it("names the missing records of an empty scoped list beside its header actions", async () => {
     const server = await running({ now: fixedClock() });
     try {
       const seeded = await seedWorkspace(server.store);
       // A fresh project has no work at all: the scope shows one compact line
-      // beside its two actions, and no empty subgroup headings.
+      // beside its two header actions, and no empty subgroup headings.
       const empty = await server.store.createProject({
         engagementId: seeded.engagementId,
         name: "Nothing yet",
@@ -952,16 +988,36 @@ describe("leaf record pages: scoped history rows", () => {
       });
       const page = await send(server.origin, { path: `/projects/${empty.id}` });
       assert.equal(page.status, 200);
-      const work = sectionOf(page.body, "Work");
-      assert.equal(
-        sectionText(page.body, "Work"),
-        "Add task\nAdd work item\nNo tasks or work items recorded yet.",
+      const record = readRecord(page.body);
+      const work = record.section("Work");
+      assert.equal(visibleText(work.element).includes("No tasks or work items recorded yet."), true, "Work names its empty history");
+      assert.deepEqual(work.rows, [], "an empty Work has no rows");
+      // The header actions sit above the one empty sentence: the head, its
+      // action group, then the quiet line, in that document order.
+      assert.deepEqual(
+        record.parts(work.element).map((part) => part.kind),
+        ["head", "header-actions", "text"],
+        "the header actions sit above the one empty sentence",
       );
-      assert.ok(!work.includes("<h2>Tasks</h2>"), "no empty Tasks heading");
-      assert.ok(!work.includes("<h2>Work items</h2>"), "no empty Work items heading");
-      assert.equal(sectionText(page.body, "Meetings"), "Add meeting\nImport transcript\nNo meetings recorded yet.");
+      assert.equal(visibleText(record.parts(work.element).at(-1)!.element), "No tasks or work items recorded yet.");
+      assert.deepEqual(record.groups(work.element), [], "an empty Work has no subgroup headings");
+      assert.deepEqual(
+        work.actions.map((action) => [action.label, action.href]),
+        [
+          ["Add task", `/projects/${empty.id}/tasks/new`],
+          ["Add work item", `/projects/${empty.id}/items/new`],
+        ],
+        "the one Add task is this project's own",
+      );
+      const meetings = record.section("Meetings");
+      assert.deepEqual(
+        record.parts(meetings.element).map((part) => part.kind),
+        ["head", "header-actions", "text"],
+        "the empty meeting history keeps its header actions above its sentence",
+      );
+      assert.equal(visibleText(record.parts(meetings.element).at(-1)!.element), "No meetings recorded yet.");
       assert.ok(!page.body.includes("None yet."), "an empty work list never says None yet.");
-      assert.equal(anchorsOf(work).filter((a) => a.label === "Add task").length, 1);
+      assert.equal(record.linksTo(`/projects/${empty.id}/tasks/new`).length, 1, "Add task appears once");
     } finally {
       await server.close();
     }

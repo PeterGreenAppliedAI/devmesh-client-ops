@@ -930,8 +930,21 @@ describe("visible views agree on hidden records", () => {
       assert.equal(projectPage.status, 200);
       assert.ok(!projectPage.body.includes(`href="/tasks/${s.task.id}"`), "archived task hidden");
       assert.ok(projectPage.body.includes(`href="/tasks/${siblingTask.id}"`), "active task shown");
-      // The project page's counts agree with its list: only the active task.
-      assert.match(projectPage.body, /<li>1 open task<\/li>/);
+      // The project page's counts agree with its list: only the active task,
+      // read from the Details panel's labelled tally.
+      const projectRecord = readRecord(projectPage.body);
+      const tally = projectRecord.tally(projectRecord.section("Details").element);
+      assert.deepEqual(
+        tally.pairs.map((pair) => [pair.count, pair.label]),
+        [
+          [1, "Open"],
+          [0, "In progress"],
+          [0, "Waiting"],
+          [0, "Done"],
+        ],
+        "one open task beside its zeroes",
+      );
+      assert.equal(tally.openItems, "1 open work item");
       // The item and meeting stay visible: archival of the task did not cascade.
       assert.ok(projectPage.body.includes(`href="/items/${s.item.id}"`));
       assert.ok(projectPage.body.includes(`href="/meetings/${s.meeting.id}"`));
@@ -958,7 +971,19 @@ describe("visible views agree on hidden records", () => {
       assert.ok(!projectPage.body.includes(`href="/tasks/${s.task.id}"`));
       assert.ok(!projectPage.body.includes(`href="/items/${s.item.id}"`));
       assert.ok(!projectPage.body.includes(`href="/meetings/${s.meeting.id}"`));
-      assert.match(projectPage.body, /<li>0 open tasks<\/li>/);
+      const archivedRecord = readRecord(projectPage.body);
+      const archivedTally = archivedRecord.tally(archivedRecord.section("Details").element);
+      assert.deepEqual(
+        archivedTally.pairs.map((pair) => [pair.count, pair.label]),
+        [
+          [0, "Open"],
+          [0, "In progress"],
+          [0, "Waiting"],
+          [0, "Done"],
+        ],
+        "no open task while the project is archived",
+      );
+      assert.equal(archivedTally.openItems, "0 open work items");
       assert.equal(flagOf(server.store, "tasks", s.task.id), undefined, "the task keeps no flag");
       assert.equal(flagOf(server.store, "items", s.item.id), undefined, "the item keeps no flag");
       assert.equal(flagOf(server.store, "engagements", s.engagement.id), undefined);
