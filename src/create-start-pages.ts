@@ -19,6 +19,7 @@ import { isEffectivelyArchived } from "./archive.ts";
 import { escapeHtml, renderPage, secondaryLink, type Page } from "./html.ts";
 import { icon } from "./ui-icons.ts";
 import { layoutContextFor } from "./layout.ts";
+import { collisionIds, numberedLabel } from "./record-labels.ts";
 import { MissingRecordError, type Client, type Engagement, type Snapshot } from "./store.ts";
 import { link, titleLink } from "./work-pages.ts";
 
@@ -86,29 +87,25 @@ interface ClientChoices {
 }
 
 /**
- * The eligible clients, in stored order, narrowed to one requested client when
- * the query names a nonempty id. A requested id that names no active client is
- * a missing record, answered as 404 by the shell.
+ * The whole active workspace, prepared once before the requested client filter
+ * narrows it: every effectively active client in stored order with its
+ * effectively active engagements, plus the client and engagement ids whose
+ * stored names collide inside their own family. Collisions are detected over
+ * the full eligible workspace, so a filter keeps the numbers a name earns.
  */
-function eligibleClients(snapshot: Snapshot, requestedId: string): readonly Client[] {
-  const active = snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client));
-  if (requestedId === "") return active;
-  const matched = active.find((client) => client.id === requestedId);
-  if (matched === undefined) {
-    throw new MissingRecordError(`client: ${JSON.stringify(requestedId)} is not an active client`);
-  }
-  return [matched];
+interface PreparedChooser {
+  readonly groups: readonly ClientChoices[];
+  readonly clientCollisions: ReadonlySet<string>;
+  readonly engagementCollisions: ReadonlySet<string>;
 }
 
 /**
  * Group every active engagement of the eligible clients by its client id in one
  * pass over the stored engagements, keeping stored order both between clients
- * and inside one client's group.
+ * and inside one client's group, and mark the ids whose names collide.
  */
-function choicesFor(
-  snapshot: Snapshot,
-  clients: readonly Client[],
-): readonly ClientChoices[] {
+function choicesFor(snapshot: Snapshot): PreparedChooser {
+  const clients = snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client));
   const eligible = new Set(clients.map((client) => client.id));
   const grouped = new Map<string, Engagement[]>();
   for (const engagement of snapshot.engagements) {
@@ -118,15 +115,47 @@ function choicesFor(
     if (group === undefined) grouped.set(engagement.clientId, [engagement]);
     else group.push(engagement);
   }
-  return clients.map((client) => ({
+  const groups = clients.map((client) => ({
     client,
     engagements: grouped.get(client.id) ?? [],
   }));
+  return {
+    groups,
+    clientCollisions: collisionIds(clients),
+    engagementCollisions: collisionIds(groups.flatMap((group) => group.engagements)),
+  };
 }
 
-/** The label of one choice: both names, so the anchor reads on its own. */
-function choiceLabel(client: Client, engagement: Engagement): string {
-  return `${client.name} — ${engagement.name}`;
+/**
+ * The prepared groups narrowed to one requested client when the query names a
+ * nonempty id. A requested id that names no active client is a missing record,
+ * answered as 404 by the shell.
+ */
+function eligibleClients(
+  prepared: PreparedChooser,
+  requestedId: string,
+): readonly ClientChoices[] {
+  if (requestedId === "") return prepared.groups;
+  const matched = prepared.groups.find((group) => group.client.id === requestedId);
+  if (matched === undefined) {
+    throw new MissingRecordError(`client: ${JSON.stringify(requestedId)} is not an active client`);
+  }
+  return [matched];
+}
+
+/**
+ * The label of one choice: both names, so the anchor reads on its own. A pair
+ * of coinciding names, or a name that repeats inside its own family anywhere in
+ * the eligible workspace, numbers both members with their own stable suffix;
+ * every other pair keeps the plain `Client name — Engagement name`.
+ */
+function choiceLabel(client: Client, engagement: Engagement, prepared: PreparedChooser): string {
+  const numbered =
+    client.name === engagement.name ||
+    prepared.clientCollisions.has(client.id) ||
+    prepared.engagementCollisions.has(engagement.id);
+  if (!numbered) return `${client.name} — ${engagement.name}`;
+  return `${numberedLabel("Client", client.id, client.name)} — ${numberedLabel("Engagement", engagement.id, engagement.name)}`;
 }
 
 /** The chooser's page body for one family, snapshot and decoded client filter. */
@@ -135,8 +164,9 @@ function chooserBody(
   snapshot: Snapshot,
   requestedId: string,
 ): string {
-  const clients = eligibleClients(snapshot, requestedId);
-  if (clients.length === 0) {
+  const prepared = choicesFor(snapshot);
+  const choices = eligibleClients(prepared, requestedId);
+  if (choices.length === 0) {
     // The prerequisite paragraph is marked once, so a test reader can tell this
     // next-step link from the shell's own navigation.
     return [
@@ -144,13 +174,12 @@ function chooserBody(
       `<p class="chooser-prerequisite" data-chooser-prerequisite>${titleLink("/clients/new", ADD_CLIENT_LABEL)}</p>`,
     ].join("\n");
   }
-  const choices = choicesFor(snapshot, clients);
   const rows = choices.flatMap((entry) =>
     entry.engagements.map(
       (engagement) =>
         `<li class="row chooser-choice" data-chooser-choice>${secondaryLink(
           createStartHref(family, { kind: "engagement", id: engagement.id }),
-          choiceLabel(entry.client, engagement),
+          choiceLabel(entry.client, engagement, prepared),
           true,
         )}</li>`,
     ),

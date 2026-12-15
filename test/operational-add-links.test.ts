@@ -1123,11 +1123,15 @@ describe("following the rendered workspace Add links reaches the real creation f
           assert.equal(form.method, "post");
           assert.equal(form.controls.get("engagementId")?.value, expected[index], `${destination} names its own engagement`);
         }
-        // A client-scoped Add link narrows the chooser to that one client.
+        // A client-scoped Add link narrows the chooser to that one client. Its
+        // engagement shares the client's name, so both members carry their own
+        // stable record number and the reader can tell the pair apart.
         const scoped = await get(server.origin, `${href}?client=${seeded.betaId}`);
         assert.equal(scoped.status, 200);
         const scopedRows = anchorsOf(scoped.body).filter((anchor) => anchor.href.includes(`/${family}/new`));
-        assert.deepEqual(scopedRows.map((anchor) => anchor.label), ["Beta review — Beta review"]);
+        assert.deepEqual(scopedRows.map((anchor) => anchor.label), [
+          `Beta review (Client #${seeded.betaId.split("-")[1]}) — Beta review (Engagement #${seeded.betaEngagementId.split("-")[1]})`,
+        ]);
       }
       assert.equal(stored(server.store), before, "following a creation link writes nothing");
     } finally {
