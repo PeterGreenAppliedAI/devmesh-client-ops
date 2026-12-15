@@ -395,7 +395,7 @@ function meetingTitleLink(
           const parent = / \([A-Z][a-z]+ #[^)]*\)$/.exec(secondary)?.[0] ?? "";
           const words = parent === "" ? secondary : secondary.slice(0, secondary.length - parent.length);
           return `<span class="meeting-context" data-meeting-context>${escapeHtml(words)}${
-            parent === "" ? "" : idSuffix(parent.slice(1))
+            parent === "" ? "" : ` ${idSuffix(parent.slice(1))}`
           }</span>`;
         })();
   const lead = head === "" ? "" : `<span data-title-head>${escapeHtml(head)}</span>`;
