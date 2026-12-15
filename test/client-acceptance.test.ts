@@ -12,7 +12,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { chromium, type Browser, type Locator } from "playwright-core";
+import type { Locator } from "playwright-core";
 import { registerRoutes } from "../src/index.ts";
 import { appRoutes, startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -25,6 +25,17 @@ import { effectiveCss, frameOf, pxOf, resolveValue, styleElement, themeTokens } 
 import { icon } from "../src/ui-icons.ts";
 import type { Client, Engagement, Meeting, Project, Task, WorkItem } from "../src/store.ts";
 import { servedStyles } from "./stylesheet.ts";
+import {
+  browserStyles,
+  computedColorAlpha,
+  computedPixel,
+  computedStyle,
+  sameComputedColor,
+  type BrowserPage,
+} from "./browser-styles.ts";
+
+/** The file-scoped lazy Chromium fixture this file shares across its cases. */
+const browserFixture = browserStyles();
 
 const roots: string[] = [];
 after(() => {
@@ -122,9 +133,6 @@ const THEMES = ["light", "dark"] as const;
 // Live browser observation of the client page's Meetings panel
 // ---------------------------------------------------------------------------
 
-/** The fixed viewport height every live browser observation uses. */
-const LIVE_VIEWPORT_HEIGHT = 900;
-
 /** The tolerance, in CSS pixels, that fractional layout rounding may spend. */
 const LAYOUT_EPSILON = 0.5;
 
@@ -153,19 +161,6 @@ interface RowGeometry {
   readonly fragments: readonly Box[];
   readonly clips: readonly Clip[];
   readonly viewport: { readonly width: number; readonly height: number };
-}
-
-/**
- * Launch the provided headless Chromium once: the environment's configured
- * executable when it names one, otherwise the browser the driver already finds
- * installed locally. A missing browser fails the test rather than being
- * downloaded.
- */
-function launchChromium(): Promise<Browser> {
-  const configured = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? process.env.CHROMIUM_EXECUTABLE_PATH ?? "";
-  return configured === ""
-    ? chromium.launch({ headless: true })
-    : chromium.launch({ headless: true, executablePath: configured });
 }
 
 /**
@@ -286,6 +281,156 @@ function classed(page: Page, scope: PageElement | undefined, className: string):
     .filter((element) => attrOf(element, "class") === className);
   return found.length === 1 ? found[0] : undefined;
 }
+
+/** One upper-pair card's raw browser readings, as Chromium serializes them. */
+interface UpperCardReadings {
+  readonly name: string;
+  readonly heading: string;
+  readonly marginTop: string;
+  readonly paddingTop: string;
+  readonly borderTopWidth: string;
+  readonly borderTopStyle: string;
+  readonly borderTopColor: string;
+  readonly headMinBlockSize: string;
+  readonly headBottomWidth: string;
+  readonly headBottomStyle: string;
+  readonly headBottomColor: string;
+  readonly cardTopEdge: number;
+  readonly headTop: number;
+  readonly headBottom: number;
+}
+
+/** The two upper-pair cards, read by their panel marker. */
+interface UpperPairReadings {
+  readonly profile: UpperCardReadings;
+  readonly engagements: UpperCardReadings;
+}
+
+/** Read one element's rendered top or bottom edge in viewport coordinates. */
+function rectEdge(locator: Locator, edge: "top" | "bottom"): Promise<number> {
+  return locator.evaluate((element, which) => element.getBoundingClientRect()[which], edge);
+}
+
+/**
+ * Measure both upper-pair cards and their own header bars live: each card is
+ * found by its panel marker and its header by the direct panel-head child, so
+ * no class name or simulated rule takes part. Every style value is the raw
+ * string the browser's own `getComputedStyle` returned.
+ */
+async function readUpperPair(view: BrowserPage): Promise<UpperPairReadings> {
+  const read = async (key: "profile" | "engagements", heading: string): Promise<UpperCardReadings> => {
+    const card = view.locator(`[data-panel="${key}"]`);
+    assert.equal(await card.count(), 1, `the page carries exactly one ${key} card`);
+    const head = card.locator(":scope > [data-panel-head]");
+    assert.equal(await head.count(), 1, `${key}: the card opens on its own panel header`);
+    const headHeading = head.locator("h2");
+    assert.equal(await headHeading.count(), 1, `${key}: the header carries its one heading`);
+    assert.equal(await headHeading.innerText(), heading, `${key}: the header names its card`);
+    const cardStyle = await computedStyle(card, [
+      "margin-top",
+      "padding-top",
+      "border-top-width",
+      "border-top-style",
+      "border-top-color",
+    ]);
+    const headStyle = await computedStyle(head, [
+      "min-block-size",
+      "border-bottom-width",
+      "border-bottom-style",
+      "border-bottom-color",
+    ]);
+    return {
+      name: heading,
+      heading: await headHeading.innerText(),
+      marginTop: cardStyle["margin-top"] ?? "",
+      paddingTop: cardStyle["padding-top"] ?? "",
+      borderTopWidth: cardStyle["border-top-width"] ?? "",
+      borderTopStyle: cardStyle["border-top-style"] ?? "",
+      borderTopColor: cardStyle["border-top-color"] ?? "",
+      headMinBlockSize: headStyle["min-block-size"] ?? "",
+      headBottomWidth: headStyle["border-bottom-width"] ?? "",
+      headBottomStyle: headStyle["border-bottom-style"] ?? "",
+      headBottomColor: headStyle["border-bottom-color"] ?? "",
+      cardTopEdge: await rectEdge(card, "top"),
+      headTop: await rectEdge(head, "top"),
+      headBottom: await rectEdge(head, "bottom"),
+    };
+  };
+  return {
+    profile: await read("profile", "Profile"),
+    engagements: await read("engagements", "Engagements"),
+  };
+}
+
+/**
+ * The shared equal-divider requirement: a card's upper divider must weigh the
+ * same as the divider beneath its own header. Both readings are the browser's
+ * raw strings, so a zero width is `0px` and is rejected against the header's
+ * `1px`.
+ */
+function assertEqualDivider(theme: string, card: UpperCardReadings): void {
+  const cardWidth = computedPixel(card.borderTopWidth, `${theme} ${card.name}'s top border`);
+  const headWidth = computedPixel(card.headBottomWidth, `${theme} ${card.name}'s header divider`);
+  assert.equal(
+    cardWidth,
+    headWidth,
+    `${theme}: ${card.name}'s upper divider must match the divider beneath its header ` +
+      `(card ${card.borderTopWidth}, header ${card.headBottomWidth})`,
+  );
+}
+
+/**
+ * Assert every upper-pair requirement for one theme against the browser's own
+ * measurements: no top spacing, 64 px minimum header bars, visible nontransparent
+ * dividers of equal weight and exactly 1 px each, and aligned rendered tops.
+ */
+async function assertUpperPair(view: BrowserPage, theme: string): Promise<void> {
+  const readings = await readUpperPair(view);
+  for (const card of [readings.profile, readings.engagements]) {
+    const name = card.name;
+    assert.equal(computedPixel(card.marginTop, `${theme} ${name} margin-top`), 0,
+      `${theme}: ${name} takes no top margin of its own`);
+    assert.equal(computedPixel(card.paddingTop, `${theme} ${name} padding-top`), 0,
+      `${theme}: ${name} pads above its header evenly`);
+    assert.notEqual(card.borderTopStyle, "none", `${theme}: ${name} keeps a visible top border`);
+    assert.notEqual(card.borderTopStyle, "hidden", `${theme}: ${name}'s top border paints`);
+    assert.ok(computedColorAlpha(card.borderTopColor) > 0,
+      `${theme}: ${name}'s top divider is visible, not transparent (${card.borderTopColor})`);
+    assert.equal(computedPixel(card.headMinBlockSize, `${theme} ${name}'s header min-block-size`), 64,
+      `${theme}: the 64 px header bar`);
+    assert.notEqual(card.headBottomStyle, "none", `${theme}: ${name}'s header keeps a visible divider`);
+    assert.notEqual(card.headBottomStyle, "hidden", `${theme}: ${name}'s header divider paints`);
+    assert.ok(computedColorAlpha(card.headBottomColor) > 0,
+      `${theme}: ${name}'s header divider is visible, not transparent (${card.headBottomColor})`);
+    assertEqualDivider(theme, card);
+    assert.equal(computedPixel(card.borderTopWidth, `${theme} ${name}'s top border`), 1,
+      `${theme}: ${name}'s upper divider is exactly 1 px`);
+    assert.equal(computedPixel(card.headBottomWidth, `${theme} ${name}'s header divider`), 1,
+      `${theme}: ${name}'s header divider is exactly 1 px`);
+    assert.ok(
+      sameComputedColor(card.borderTopColor, card.headBottomColor),
+      `${theme}: ${name}'s upper divider matches its header divider's colour ` +
+        `(${card.borderTopColor} vs ${card.headBottomColor})`,
+    );
+  }
+  // Both cards and both header bars share one rendered top and one header bar
+  // height, so neither card lifts its own divider above its neighbour's.
+  assert.equal(readings.profile.heading, "Profile", `${theme}: the first card is Profile`);
+  assert.equal(readings.engagements.heading, "Engagements", `${theme}: the second card is Engagements`);
+  assert.ok(
+    Math.abs(readings.profile.cardTopEdge - readings.engagements.cardTopEdge) <= LAYOUT_EPSILON,
+    `${theme}: the pair shares its top edge (${readings.profile.cardTopEdge} vs ${readings.engagements.cardTopEdge})`,
+  );
+  assert.ok(
+    Math.abs(readings.profile.headTop - readings.engagements.headTop) <= LAYOUT_EPSILON,
+    `${theme}: the pair's header bars start together (${readings.profile.headTop} vs ${readings.engagements.headTop})`,
+  );
+  assert.ok(
+    Math.abs(readings.profile.headBottom - readings.engagements.headBottom) <= LAYOUT_EPSILON,
+    `${theme}: the pair's header bars end together (${readings.profile.headBottom} vs ${readings.engagements.headBottom})`,
+  );
+}
+
 
 /**
  * The approved mockup's own composition as stored records: Northwind Advisory
@@ -860,61 +1005,84 @@ describe("client page: the approved mockup, component for component", () => {
   });
 
   it("aligns the upper pair's two cards and their header bars at 1366 px", async () => {
-    // The two direct cards of `#profile` share a top edge and a header divider
-    // line: both take the same top margin, top padding and top border, and both
-    // header bars the same minimum block size, so neither card lifts its own
-    // divider above its neighbour's. Measured from the served sheet at the
-    // laptop width in both themes, against the markup the page actually emits.
+    // The two direct cards of the upper pair share a top edge and a header
+    // divider line: both take the same top margin, top padding and top border,
+    // and both header bars the same minimum block size, so neither card lifts
+    // its own divider above its neighbour's. Measured live in Chromium against
+    // the served client page at the laptop width in both themes.
     const server = await running();
     try {
       const w = await northwind(server.store);
-      const page = await send(server.origin, `/clients/${w.client.id}`);
-      assert.equal(page.status, 200);
-      const read = new ClientPage(page.body);
-      const style = pageStyle(page.body);
-      const cards = read.sections
-        .filter((section) => section.key === "profile" || section.key === "engagements")
-        .map((section) => section.element);
-      assert.equal(cards.length, 2, "the upper pair holds two cards");
-      const heads = cards.map((card) => classed(read.page, card, "panelhead"));
-      for (const head of heads) assert.ok(head !== undefined, "each card opens on its own panel header");
       for (const theme of THEMES) {
-        for (let index = 0; index < cards.length; index += 1) {
-          const card = cards[index]!;
-          const css = effectiveCss(style, frameOf(card), { width: 1366, theme });
-          const name = read.sections.filter((one) => one.element === card)[0]!.title;
-          assert.equal(lengthIn(css, "margin-top", name), 0, `${theme}: ${name} takes no top margin of its own`);
-          assert.notEqual(
-            css.get("border-top-style") ?? "none",
-            "none",
-            `${theme}: ${name} keeps a top border for its divider`,
-          );
-          assert.equal(lengthIn(css, "padding-top", name), 0, `${theme}: ${name} pads above its header evenly`);
-          const headCss = effectiveCss(style, frameOf(heads[index]!), { width: 1366, theme });
-          assert.equal(lengthIn(headCss, "min-block-size", `${name}'s header`), 64, `${theme}: the 64 px header bar`);
-          assert.notEqual(headCss.get("border-bottom-style") ?? "none", "none", `${theme}: ${name}'s header carries its divider`);
-          assert.equal(
-            lengthIn(headCss, "border-bottom-width", `${name}'s header`),
-            lengthIn(css, "border-top-width", name),
-            `${theme}: both dividers are the same weight`,
-          );
-        }
-        // Both cards land on the same top coordinate, so neither is pushed down.
-        assert.equal(
-          lengthIn(effectiveCss(style, frameOf(cards[0]!), { width: 1366, theme }), "margin-top", "Profile"),
-          lengthIn(effectiveCss(style, frameOf(cards[1]!), { width: 1366, theme }), "margin-top", "Engagements"),
-          `${theme}: the pair shares its top edge`,
-        );
-        assert.equal(
-          lengthIn(effectiveCss(style, frameOf(heads[0]!), { width: 1366, theme }), "min-block-size", "Profile's header"),
-          lengthIn(effectiveCss(style, frameOf(heads[1]!), { width: 1366, theme }), "min-block-size", "Engagements' header"),
-          `${theme}: the pair shares its header bar height`,
+        await browserFixture.withPage(
+          { origin: server.origin, path: `/clients/${w.client.id}` },
+          { width: 1366, theme },
+          async (view) => assertUpperPair(view, theme),
         );
       }
     } finally {
       await server.close();
     }
   });
+
+  it("D2: measures a zero-width override on the upper pair's top border and rejects it as unequal", async () => {
+    // The same served page in a fresh 1366 px light context, with one test-only
+    // style setting the Profile card's top border to `var(--space-0) solid
+    // var(--divider)`: the browser then measures that divider at 0px while the
+    // header's own bottom divider stays 1px, and the shared equal-divider
+    // requirement rejects the page with its specific message. The override is
+    // confined to this one context.
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      await browserFixture.withPage(
+        { origin: server.origin, path: `/clients/${w.client.id}` },
+        { width: 1366, theme: "light" },
+        async (view) => {
+          await view.addStyleTag({
+            content: '[data-panel="profile"]{border-top:var(--space-0) solid var(--divider)}',
+          });
+          await view.evaluate(async () => {
+            await document.fonts.ready;
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            });
+          });
+          const readings = await readUpperPair(view);
+          const profile = readings.profile;
+          assert.equal(profile.borderTopWidth, "0px", "the override measures a zero-width top border");
+          assert.equal(readings.engagements.borderTopWidth, "1px",
+            "the untouched neighbour keeps its 1 px top border");
+          assert.equal(profile.headBottomWidth, "1px", "the header's own divider stays 1 px");
+          assert.throws(
+            () => assertEqualDivider("light", profile),
+            /light: Profile's upper divider must match the divider beneath its header/,
+            "the equal-divider requirement rejects the zero-width page",
+          );
+        },
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("leaves no override behind in a fresh context on the upper pair", async () => {
+    // A second fresh context on the same seeded route sees the untouched sheet:
+    // the test-only override never leaked into another page.
+    const server = await running();
+    try {
+      const w = await northwind(server.store);
+      await browserFixture.withPage(
+        { origin: server.origin, path: `/clients/${w.client.id}` },
+        { width: 1366, theme: "light" },
+        (view) => assertUpperPair(view, "light"),
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+
 
   it("lays the phone header out with the NA tile beside the name and Edit on its own row at 390 px", async () => {
     // The phone rules are read the way the browser resolves them: the Edit
@@ -1963,56 +2131,21 @@ describe("client page: the acceptance cases", () => {
       // widths in both themes, observed live in Chromium against the served
       // client page: four fresh browser contexts, each requesting its own
       // viewport and colour scheme before the page loads.
-      const browser = await launchChromium();
-      try {
-        for (const width of [390, 1366] as const) {
-          for (const theme of THEMES) {
-            const where = `${width}px ${theme}`;
-            const context = await browser.newContext({
-              viewport: { width, height: LIVE_VIEWPORT_HEIGHT },
-              colorScheme: theme,
-            });
-            try {
-              const view = await context.newPage();
-              const url = new URL(path, server.origin).href;
-              const response = await view.goto(url, { waitUntil: "load" });
-              assert.ok(response !== null, `${where}: the live browser receives a response for ${url}`);
-              assert.equal(response!.status(), 200, `${where}: the client page answers 200`);
-
+      for (const width of [390, 1366] as const) {
+        for (const theme of THEMES) {
+          const where = `${width}px ${theme}`;
+          await browserFixture.withPage(
+            { origin: server.origin, path },
+            { width, theme },
+            async (view, observations) => {
               // The served page's one content-addressed stylesheet is loaded and
               // carries rules, so the presentation under test is the real cascade.
               const sharedHref = servedStyles(page.body).href;
-              const sheets = await view.evaluate(() =>
-                Array.from(document.styleSheets).map((sheet) => ({
-                  path: sheet.href === null ? "" : new URL(sheet.href).pathname,
-                  rules: sheet.cssRules.length,
-                })),
+              assert.deepEqual(
+                observations.sheets,
+                [{ path: sharedHref, origin: new URL(server.origin).origin, rules: observations.sheets[0]?.rules ?? 0 }],
+                `${where}: the page applies its one shared stylesheet from ${sharedHref}`,
               );
-              assert.deepEqual(sheets, [{ path: sharedHref, rules: sheets[0]?.rules ?? 0 }],
-                `${where}: the page applies its one shared stylesheet from ${sharedHref}`);
-              assert.ok((sheets[0]?.rules ?? 0) > 0, `${where}: the linked stylesheet carries rules`);
-
-              // Settle layout and fonts, then confirm the live window really has
-              // the requested width and the requested colour scheme applied.
-              await view.evaluate(async () => {
-                await document.fonts.ready;
-                await new Promise<void>((resolve) => {
-                  requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-                });
-              });
-              const live = await view.evaluate((wanted) => ({
-                innerWidth: window.innerWidth,
-                innerHeight: window.innerHeight,
-                requested: window.matchMedia(`(prefers-color-scheme: ${wanted})`).matches,
-                opposite: window.matchMedia(`(prefers-color-scheme: ${wanted === "dark" ? "light" : "dark"})`).matches,
-                colorScheme: getComputedStyle(document.documentElement).colorScheme,
-              }), theme);
-              assert.equal(live.innerWidth, width, `${where}: the live window is ${width}px wide`);
-              assert.ok(live.innerHeight > 0, `${where}: the live window has a height`);
-              assert.equal(live.requested, true, `${where}: the browser matches prefers-color-scheme: ${theme}`);
-              assert.equal(live.opposite, false, `${where}: the browser does not match the other colour scheme`);
-              assert.ok(live.colorScheme.split(/\s+/).includes(theme),
-                `${where}: the document root applies color-scheme: ${theme}, got ${JSON.stringify(live.colorScheme)}`);
 
               // The one Meetings panel and the two rows in the dated history order.
               const panel = view.locator('[data-panel="meetings"]');
@@ -2105,13 +2238,9 @@ describe("client page: the acceptance cases", () => {
                 await titleLink.click({ trial: true });
                 await pencilLink.click({ trial: true });
               }
-            } finally {
-              await context.close();
-            }
-          }
+            },
+          );
         }
-      } finally {
-        await browser.close();
       }
     } finally {
       await server.close();
