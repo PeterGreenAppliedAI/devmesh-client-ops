@@ -6,13 +6,19 @@
  * isolation and cleanup.
  */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { renderPage } from "../src/html.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 import { browserStyles, computedStyle } from "./browser-styles.ts";
 
 /** The file-scoped lazy Chromium fixture this file shares across its cases. */
 const browserFixture = browserStyles();
+
+/** The repository checkout the child regression runs from. */
+const REPOSITORY = dirname(dirname(fileURLToPath(import.meta.url)));
 
 /** A rendered document: the shared shell's markup, a local override block. */
 function emittedDocument(): string {
@@ -106,5 +112,42 @@ describe("browser styles: emitted documents and local style blocks", () => {
       const scheme = await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
       assert.ok(scheme.split(/\s+/).includes("dark"), "the requested colour scheme is applied in the fresh context");
     });
+  });
+});
+
+describe("browser styles: a missing configured Chromium executable", () => {
+  it("fails the client alignment test in a child process with the launch diagnostic and the install command", () => {
+    // The client upper-pair alignment test is run in its own Node process with
+    // PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH naming a nonexistent executable. The
+    // launcher must not retry another browser, download or skip: the child
+    // exits nonzero and its output carries the underlying executable
+    // diagnostic (with the configured path) and the installation hint.
+    const missing = "/nonexistent/devmesh-chromium";
+    const env: NodeJS.ProcessEnv = { ...process.env, PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: missing };
+    // A nested test runner must not inherit its parent's test-isolation context.
+    delete env.NODE_TEST_CONTEXT;
+    delete env.CHROMIUM_EXECUTABLE_PATH;
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--experimental-strip-types",
+        "--test",
+        "--test-name-pattern=aligns the upper pair",
+        "test/client-acceptance.test.ts",
+      ],
+      { cwd: REPOSITORY, encoding: "utf8", timeout: 120_000, env },
+    );
+    const output = `${child.stdout ?? ""}\n${child.stderr ?? ""}`;
+    assert.equal(child.signal, null, "the child process exits on its own rather than hanging");
+    assert.notEqual(child.status, 0, `the child test fails with a missing executable:\n${output}`);
+    assert.match(
+      output,
+      /Failed to launch chromium because executable doesn't exist at \/nonexistent\/devmesh-chromium/,
+      "the child's output carries the underlying executable diagnostic",
+    );
+    assert.ok(
+      output.includes("npx playwright install chromium"),
+      "the child's output carries the installation command",
+    );
   });
 });
