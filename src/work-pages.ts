@@ -1944,7 +1944,7 @@ export function workRoutes(
     task: Task,
     ancestry: readonly LayoutAncestryLink[],
   ): readonly TaskParent[] {
-    const require = (id: string, kind: string): LayoutAncestryLink => {
+    const resolveParent = (id: string, kind: string): LayoutAncestryLink => {
       const found = ancestry.find((entry) => entry.id === id);
       if (found === undefined) {
         throw new MissingRecordError(`No ${kind} ancestry with id ${JSON.stringify(id)}`);
@@ -1952,11 +1952,11 @@ export function workRoutes(
       return found;
     };
     const parents: TaskParent[] = [
-      { family: "Client", link: require(task.clientId, "client") },
-      { family: "Engagement", link: require(task.engagementId, "engagement") },
+      { family: "Client", link: resolveParent(task.clientId, "client") },
+      { family: "Engagement", link: resolveParent(task.engagementId, "engagement") },
     ];
     if (task.projectId !== undefined) {
-      parents.push({ family: "Project", link: require(task.projectId, "project") });
+      parents.push({ family: "Project", link: resolveParent(task.projectId, "project") });
     }
     return parents;
   }
