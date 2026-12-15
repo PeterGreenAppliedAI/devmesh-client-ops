@@ -37,24 +37,31 @@ import type { Snapshot } from "./store.ts";
 export type WorkspaceListFamily = import("./workspace-list-content.ts").WorkspaceListFamily;
 
 /**
- * The responsive styles of the two plain workspace collections, Work items and
- * Meetings: page-local, so the shared sheet and every passage document keeps
- * exactly the table defaults it had. The rules name the two collection tables'
- * own `collection-grid` hook and their sort label.
+ * The responsive styles of the Meetings collection: page-local, so the shared
+ * sheet, the Work items panel and every passage document keep exactly the
+ * table defaults they had. The rules name the Meetings table's own
+ * `collection-grid` hook and its sort label.
  *
- * At every width the title is the row's first cell and the work item's kind is a
- * muted block beneath the link. The phone labels a row carries are hidden on a
- * desktop, where the column headings already name each field. At 560 px and
- * narrower the table's shared `32rem` minimum is replaced by `min-width:0` and
- * `width:100%`, the sort headings wrap as one group, and each body row becomes
- * one `minmax(0,1fr)` track: title first, then the label/value pairs in column
- * order, each pair wrapping inside the card's own width instead of scrolling
- * sideways. Every colour and every measure is an existing token.
+ * At every width the title is the row's first cell, with the linked primary
+ * text carrying the semibold body ink and the generated parent context on its
+ * own quieter, regular-weight line beneath it. The native automatic table layout
+ * keeps the meeting date on one line, gives the client the room its name and
+ * intact identifier need, and leaves the remaining room to the title: earlier
+ * title words wrap freely, while the final title word and the generated
+ * meeting identifier share one shrink-to-fit block that may wrap inside only
+ * when an exceptionally long stored word has nowhere else to go. Generated
+ * parenthesised identifiers never break. The phone labels a row carries are
+ * hidden on a desktop, where the column headings already name each field. At
+ * 560 px and narrower the table's shared `32rem` minimum is replaced by
+ * `min-width:0` and `width:100%`, the sort headings wrap as one group, and each
+ * body row becomes one `minmax(0,1fr)` track: title first, then the labelled
+ * date and client values, each wrapping inside the card's own width. Every
+ * colour and every measure is an existing token.
  */
 export const COLLECTION_GRID_STYLE = [
   ".collection-sort-label{display:none;margin:var(--space-0) 0 var(--space-2);padding:var(--space-2) var(--space-3) var(--space-0);color:var(--muted);font-size:var(--size-xs);font-weight:var(--weight-semibold)}",
+  ".collection-grid{table-layout:auto}",
   ".collection-grid th a{display:inline-flex;align-items:center;gap:var(--space-1);text-decoration:none;color:var(--muted)}",
-  ".collection-grid .item-kind{display:block;margin-top:var(--space-1);color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-semibold)}",
   ".collection-grid .phone-label{display:none}",
   // The row's linked record name is the title a person reads first, so it takes
   // the body ink at rest and after a visit and the semibold weight of every
@@ -63,24 +70,40 @@ export const COLLECTION_GRID_STYLE = [
   ".collection-grid .cell-title a:not(:hover){color:var(--text)}",
   ".collection-grid .cell-title a{font-weight:var(--weight-semibold)}",
   ".collection-grid .cell{overflow-wrap:anywhere;min-width:0}",
+  ".collection-grid td.cell-title{min-width:0}",
+  // The final title word and the generated meeting identifier travel together in
+  // one shrink-to-fit block bounded by the column, so an ordinary title keeps
+  // them on the same line while an exceptionally long stored word still wraps
+  // inside the available width and the identifier never separates from it.
+  ".collection-grid .title-tail{display:inline-block;max-width:100%;overflow-wrap:anywhere}",
+  ".collection-grid .meeting-primary{min-width:0;overflow-wrap:anywhere}",
+  // The generated parent context sits beneath the primary title on its own line
+  // in the shared muted, small, regular-weight tokens, separated by the space a
+  // reader expects before the middle dot the label helper generated.
+  ".collection-grid .meeting-context{display:block;margin-top:var(--space-1);color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-normal)}",
+  // Generated parenthesised identifiers are protected runs: the meeting, project,
+  // engagement and client numbers never split internally at any width.
+  ".collection-grid .id-suffix{white-space:nowrap}",
+  // The readable meeting date stays on one line at desktop widths; it is a short,
+  // content-sized column, so the title keeps the remaining room for wrapping.
+  ".collection-grid td.cell-due{white-space:nowrap}",
+  ".collection-grid td.cell-client{min-width:0}",
   ".collection-grid th{background:var(--surface-muted);color:var(--muted);border-bottom:1px solid var(--divider)}",
   ".collection-grid time{font-variant-numeric:tabular-nums}",
   "@media (max-width:560px){" +
-    ".collection-grid{min-width:0;width:100%;max-width:100%;display:block;border-spacing:0}" +
+    ".collection-grid{min-width:0;width:100%;max-width:100%;display:block;border-spacing:0;table-layout:auto}" +
     ".collection-grid>thead,.collection-grid>tbody{display:block;min-width:0;max-width:100%}" +
     ".collection-grid>thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-6);min-width:0;padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--divider)}" +
     ".collection-grid>thead>tr>th{display:block;flex:0 0 auto;padding:var(--space-0);background:var(--surface);border-bottom:var(--space-0) solid var(--divider);font-size:var(--size-xs);max-width:100%}" +
-    ".collection-grid>thead>tr>th.col-plain{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);clip:rect(0 0 0 0);clip-path:inset(50%)}" +
     ".collection-sort-label{display:block}" +
     ".collection-grid>tbody>tr{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0;max-width:100%;padding:var(--space-3) var(--space-3);border-bottom:1px solid var(--divider)}" +
-    ".collection-grid>tbody>tr>td{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--space-1) var(--space-2);grid-column:1;min-width:0;max-width:100%;padding:var(--space-0);border-bottom:var(--space-0) solid var(--divider);overflow-wrap:anywhere}" +
+    ".collection-grid>tbody>tr>td{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--space-1) var(--space-2);grid-column:1;min-width:0;max-width:100%;padding:var(--space-0);border-bottom:var(--space-0) solid var(--divider);overflow-wrap:anywhere;white-space:normal}" +
     ".collection-grid>tbody>tr>td.cell-title{display:block;justify-content:flex-start}" +
+    ".collection-grid .meeting-context{display:block}" +
     ".collection-grid .phone-label{display:inline-flex;flex:0 0 auto;color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-semibold)}" +
     ".collection-grid td.cell-title{order:1}" +
-    ".collection-grid td.cell-status{order:2}" +
-    ".collection-grid td.cell-due{order:3}" +
-    ".collection-grid td.cell-owner{order:4}" +
-    ".collection-grid td.cell-client{order:5}" +
+    ".collection-grid td.cell-due{order:2}" +
+    ".collection-grid td.cell-client{order:3}" +
     "}",
 ].join("");
 

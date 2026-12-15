@@ -337,8 +337,94 @@ function itemRow(
 }
 
 /**
- * One meeting row: the linked title, two inapplicable fields, its date under the
- * `Meeting date` label and its client, each paired with its phone label.
+ * The text of one protected, generated identifier such as `(Meeting #2)` or
+ * `(Project #1)` inside an otherwise qualified label, kept on one line so a
+ * reader never mistakes which record a suffix belongs to. The text is escaped
+ * once here; the surrounding fragments are the caller's own escaped text.
+ */
+function idSuffix(text: string): string {
+  return `<span class="id-suffix" data-id-suffix>${escapeHtml(text)}</span>`;
+}
+
+/**
+ * One qualified meeting's two presentation fragments, split on the boundaries
+ * the shared label helpers generated rather than on any punctuation the stored
+ * text may carry: the primary fragment is the stored title, followed by the
+ * generated `(Meeting #N)` when there is a collision, and the secondary is the
+ * generated `· Parent (Kind #M)` context, or "" when the meeting is a singleton.
+ */
+function meetingFragments(
+  meeting: Snapshot["meetings"][number],
+  label: string,
+): { readonly primary: string; readonly secondary: string } {
+  if (label === meeting.title) return { primary: meeting.title, secondary: "" };
+  const head = numberedLabel("Meeting", meeting.id, meeting.title);
+  // `meetingLabels` builds the qualified label as `${head} · ${parent}`, so the
+  // generated separator is found at the exact boundary `head` ends at.
+  const rest = label.startsWith(head) && label.slice(head.length).startsWith(" · ")
+    ? label.slice(head.length + 3)
+    : "";
+  if (rest === "") return { primary: label, secondary: "" };
+  return { primary: head, secondary: `· ${rest}` };
+}
+
+/**
+ * One composed meeting title: the escaped primary fragment as the linked
+ * primary text with its final title word and generated meeting identifier
+ * grouped in one shrink-to-fit block, followed by the quieter secondary
+ * context on its own line, all inside the one meeting link. Each text fragment
+ * is escaped exactly once and the identifier is encoded exactly once.
+ */
+function meetingTitleLink(
+  path: string,
+  meeting: Snapshot["meetings"][number],
+  label: string,
+): string {
+  const { primary, secondary } = meetingFragments(meeting, label);
+  const generated = / \(Meeting #[^)]*\)$/.exec(primary)?.[0] ?? "";
+  const body = generated === "" ? primary : primary.slice(0, primary.length - generated.length);
+  const cut = body.lastIndexOf(" ");
+  const head = cut < 0 ? "" : body.slice(0, cut + 1);
+  const finalWord = cut < 0 ? body : body.slice(cut + 1);
+  const suffix = generated === "" ? "" : ` ${idSuffix(generated.slice(1))}`;
+  const tail = `<span class="title-tail" data-title-tail>${escapeHtml(finalWord)}${suffix}</span>`;
+  const context =
+    secondary === ""
+      ? ""
+      : (() => {
+          const parent = / \([A-Z][a-z]+ #[^)]*\)$/.exec(secondary)?.[0] ?? "";
+          const words = parent === "" ? secondary : secondary.slice(0, secondary.length - parent.length);
+          return `<span class="meeting-context" data-meeting-context>${escapeHtml(words)}${
+            parent === "" ? "" : idSuffix(parent.slice(1))
+          }</span>`;
+        })();
+  const lead = head === "" ? "" : `<span data-title-head>${escapeHtml(head)}</span>`;
+  const content = `<span class="meeting-primary" data-meeting-primary>${lead} ${tail}</span>${context}`;
+  return richLink(path, "ui-link", content);
+}
+
+/**
+ * One meeting's client reference: the client's own link, qualified the same way
+ * the client directory qualifies a duplicate active name so the generated
+ * `(Client #N)` stays together while the stored name wraps independently.
+ */
+function meetingClientCell(
+  clientNames: ReadonlyMap<string, string>,
+  clientLabels: ReadonlyMap<string, string>,
+  clientId: string,
+): string {
+  const name = clientName(clientNames, clientId);
+  if (name === "") return unavailable("Not set");
+  const label = clientLabels.get(clientId) ?? name;
+  const suffix = label.startsWith(name) && label.length > name.length ? label.slice(name.length) : "";
+  const content = suffix === "" ? escapeHtml(label) : `${escapeHtml(name)} ${idSuffix(suffix.trim())}`;
+  return richLink(`/clients/${encodeURIComponent(clientId)}`, "ui-link", content);
+}
+
+/**
+ * One meeting row: its grouped title link, its date under the `Meeting date`
+ * phone label and its client under the `Client` one. Meetings carry no status
+ * or owner, so the row is exactly these three associated fields.
  */
 function meetingRow(
   meeting: Snapshot["meetings"][number],
@@ -348,11 +434,9 @@ function meetingRow(
 ): string {
   return [
     `<tr role="row" data-row data-record-id="${escapeHtml(meeting.id)}">`,
-    `<td role="cell" class="cell cell-title">${fieldValue("Title", titleLink(`/meetings/${encodeURIComponent(meeting.id)}`, meetingTitles.get(meeting.id) ?? meeting.title))}</td>`,
-    `<td role="cell" class="cell cell-status">${phoneLabel("Status")}${fieldValue("Status", unavailable("Not applicable"))}</td>`,
-    `<td role="cell" class="cell cell-owner">${phoneLabel("Owner")}${fieldValue("Owner", unavailable("Not applicable"))}</td>`,
+    `<td role="cell" class="cell cell-title">${fieldValue("Title", meetingTitleLink(`/meetings/${encodeURIComponent(meeting.id)}`, meeting, meetingTitles.get(meeting.id) ?? meeting.title))}</td>`,
     `<td role="cell" class="cell cell-due">${phoneLabel("Meeting date")}${fieldValue("Meeting date", time(meeting.date))}</td>`,
-    `<td role="cell" class="cell cell-client">${phoneLabel("Client")}${fieldValue("Client", clientCell(clientLabels, meeting.clientId))}</td>`,
+    `<td role="cell" class="cell cell-client">${phoneLabel("Client")}${fieldValue("Client", meetingClientCell(clientNames, clientLabels, meeting.clientId))}</td>`,
     "</tr>",
   ].join("");
 }
@@ -440,13 +524,19 @@ function tableBody(
           ...(showsDue ? [plainHeader("Due date", "col col-due col-plain", "columnheader")] : []),
           headerFor("Client", linkFor("client"), "col col-client"),
         ]
-      : [
-          headerFor("Title", linkFor("title"), "col col-title"),
-          header,
-          plainHeader("Owner", ownerHook, "columnheader"),
-          headerFor(spec.dateHeading, linkFor("date"), dateHook),
-          headerFor("Client", linkFor("client"), "col col-client"),
-        ];
+      : family === "meetings"
+        ? [
+            headerFor("Title", linkFor("title"), "col col-title"),
+            headerFor(spec.dateHeading, linkFor("date"), "col col-due"),
+            headerFor("Client", linkFor("client"), "col col-client"),
+          ]
+        : [
+            headerFor("Title", linkFor("title"), "col col-title"),
+            header,
+            plainHeader("Owner", ownerHook, "columnheader"),
+            headerFor(spec.dateHeading, linkFor("date"), dateHook),
+            headerFor("Client", linkFor("client"), "col col-client"),
+          ];
   return [
     `<div class="collection-table${family === "items" ? " items-panel" : ""}">`,
     // The sort group's own label above the controls: a phone-only visible strip

@@ -439,23 +439,25 @@ describe("workspace lists: the table, its rows and their links", () => {
       assert.deepEqual(headingsOf(meetings.body), ["Meetings"]);
       const meetingList = readCollection(meetings.body, "meetings");
       assert.deepEqual(meetingList.columns.map((column) => column.label),
-        ["Title", "Status", "Owner", "Meeting date", "Client"]);
+        ["Title", "Meeting date", "Client"],
+        "Meetings carries exactly its three associated fields");
       const meetingRow = meetingList.row(meeting.id)!;
       const meetingCells = meetingList.cellsOf(meetingRow);
-      assert.equal(meetingCells.length, 5, "every meeting row has five cells");
-      assert.deepEqual(meetingCells.map((cell) => cell.text),
-        ["Kick <off>", "\u2014", "\u2014", "Tue 29 Feb 2028", "A & B"]);
-      // A meeting's Status and Owner are unavailable, named as such beside the dash.
-      for (const index of [1, 2]) {
-        assert.deepEqual(meetingCells[index].marks, [{ name: "Not applicable", text: "\u2014" }],
-          `the ${meetingCells[index].column} cell names the dash Not applicable`);
-      }
+      assert.equal(meetingCells.length, 3, "every meeting row has three cells");
+      assert.deepEqual(meetingCells.map((cell) => [cell.column, cell.text]),
+        [
+          ["Title", "Kick <off>"],
+          ["Meeting date", "Tue 29 Feb 2028"],
+          ["Client", "A & B"],
+        ],
+        "each meeting cell reads its own value under its own header, with no placeholder fields");
+      assert.ok(!meetingMain.includes("Not applicable"), "a meeting row draws no inapplicable-field mark");
       assert.equal(meetingRow.datetime, "2028-02-29");
       assert.match(meetingMain, /<time datetime="2028-02-29">Tue 29 Feb 2028<\/time>/);
       assert.deepEqual(badgesOf(meetingRow.outer), [], "a meeting carries no attention badge");
       const meetingDetail = await send(app.origin, { path: meetingRow.href });
       assert.equal(meetingDetail.status, 200, "the meeting title opens its record");
-      const meetingClient = await send(app.origin, { path: meetingCells[4].links[0].href });
+      const meetingClient = await send(app.origin, { path: meetingCells[2].links[0].href });
       assert.equal(meetingClient.status, 200, "the meeting's client opens the client");
     } finally {
       await app.close();
@@ -676,7 +678,7 @@ describe("workspace lists: ids and free text", () => {
       assert.deepEqual(collection.ids, [one.id], "the stored id is stated on its own row, once");
       const row = collection.rows[0];
       const cells = collection.cellsOf(row);
-      const expectedCells = one.family === "items" ? 4 : 5;
+      const expectedCells = one.family === "tasks" ? 5 : one.family === "items" ? 4 : 3;
       assert.equal(cells.length, expectedCells, "the injected markup never adds a cell");
       assert.deepEqual({ label: row.title, href: row.href }, {
         href: `/${one.family}/${encodeURIComponent(one.id)}`,
@@ -698,8 +700,15 @@ describe("workspace lists: ids and free text", () => {
         "stored text never becomes an element",
       );
       assert.ok(!/<[^>]*\son\w+=/.test(main), "stored text never becomes an event-handler attribute");
-      assert.ok(row.field("Title")!.markup.includes(escapeHtml(one.titleText)),
-        "the title appears as literal escaped text in its own cell");
+      const titleMarkup = row.field("Title")!.markup;
+      for (const fragment of one.titleText.split(" ")) {
+        assert.ok(titleMarkup.includes(escapeHtml(fragment)),
+          `each stored fragment is escaped in its own cell: ${fragment}`);
+      }
+      if (one.family !== "meetings") {
+        assert.ok(titleMarkup.includes(escapeHtml(one.titleText)),
+          "the title appears as literal escaped text in its own cell");
+      }
       assert.ok(!row.field("Title")!.markup.includes(one.titleText.replace(/</g, "<")),
         "the title never reaches the document as markup");
     }
@@ -795,7 +804,13 @@ describe("workspace lists: ordering and headers", () => {
       assert.equal(undatedLast[2], "Undated", "an undated task sorts last");
 
       const meetings = await send(app.origin, { path: "/meetings" });
-      assert.deepEqual(sorts(meetings.body, "meetings"), ["-", "-", "-", "descending", "-"],
+      const meetingColumns = readCollection(meetings.body, "meetings").columns;
+      assert.deepEqual(meetingColumns.map((column) => column.label),
+        ["Title", "Meeting date", "Client"], "Meetings carries its three sortable fields");
+      assert.deepEqual(meetingColumns.map((column) => column.href),
+        ["/meetings?sort=title", "/meetings?sort=date", "/meetings?sort=client"],
+        "the three meeting header destinations are unchanged");
+      assert.deepEqual(sorts(meetings.body, "meetings"), ["-", "descending", "-"],
         "the meeting date header is descending on the default");
 
       const items = await send(app.origin, { path: "/items" });
@@ -1242,7 +1257,7 @@ describe("workspace lists: the phone reflow hooks", () => {
         const body = (await send(app.origin, { path: `/${family}` })).body;
         const page = mainOf(body);
         assert.ok(!page.includes("tasks-table"), `${family} keeps its own hook, not the Tasks one`);
-        const headers = family === "items" ? 4 : 5;
+        const headers = family === "items" ? 4 : 3;
         assert.equal(page.match(/role="columnheader"/g)?.length, headers, `${family} keeps one columnheader role per column`);
         assert.match(page, /<tbody role="rowgroup">/, `${family} keeps its body row group`);
         const list = readCollection(body, family);
@@ -1254,7 +1269,7 @@ describe("workspace lists: the phone reflow hooks", () => {
           observed.pairs.filter((one) => one.labelShown).map((one) => [one.column, one.label]),
           (family === "items"
             ? []
-            : [["Status", "Status"], ["Owner", "Owner"], ["Meeting date", "Meeting date"], ["Client", "Client"]]),
+            : [["Meeting date", "Meeting date"], ["Client", "Client"]]),
           `${family} shows a phone label only where its phone card words one`,
         );
         assert.ok(observed.pairs.every((one) => one.fits), `${family} pairs fit the card at 390 px`);
@@ -1363,18 +1378,29 @@ describe("workspace lists: Work items and Meetings at 390 and 1366 px", () => {
         const pairs = seen.pairs.filter((one) => one.labelShown);
         assert.deepEqual(pairs.map((one) => [one.label, one.value]),
           [
-            ["Status", "—"],
-            ["Owner", "—"],
             ["Meeting date", "Tue 29 Feb 2028"],
             ["Client", "Northwind Advisory"],
           ],
-          `${theme}: the meeting's complete pairs are inside the same record`);
+          `${theme}: exactly the two labelled values follow the linked title`);
+        assert.deepEqual(seen.pairs.map((one) => [one.column, one.value]),
+          [
+            ["Title", "Quarterly review"],
+            ["Meeting date", "Tue 29 Feb 2028"],
+            ["Client", "Northwind Advisory"],
+          ],
+          `${theme}: the three meeting fields carry the D1 record`);
         assert.ok(seen.pairs.every((one) => one.fits), `${theme}: every meeting pair fits the card`);
-        assert.deepEqual(pairs[2].links, [], `${theme}: the date is words, not a link`);
-        assert.deepEqual(pairs[3].links, [{ label: "Northwind Advisory", href: `/clients/${northwind.clientId}` }],
+        assert.deepEqual(pairs[0].links, [], `${theme}: the date is words, not a link`);
+        assert.deepEqual(pairs[1].links, [{ label: "Northwind Advisory", href: `/clients/${northwind.clientId}` }],
           `${theme}: the client value is the client link`);
+        assert.deepEqual(seen.rows[0]!.labels, ["Meeting date", "Client"],
+          `${theme}: only the two labelled values paint inside the phone card`);
+        assert.equal(seen.rows[0]!.firstLine.leading, "Title", `${theme}: the linked title leads the card`);
+        assert.deepEqual(seen.meeting?.title, "Quarterly review", `${theme}: the singleton keeps its stored title`);
+        assert.equal(seen.meeting?.secondary, "", `${theme}: a singleton carries no secondary context`);
+        assert.equal(seen.meeting?.date, "Tue 29 Feb 2028", `${theme}: the readable date includes the year`);
       }
-      const meetingClient = await send(app.origin, { path: meetings.observe(meetingRow, { width: 390, theme: "light" }).pairs[4].links[0].href });
+      const meetingClient = await send(app.origin, { path: meetings.observe(meetingRow, { width: 390, theme: "light" }).pairs[2].links[0].href });
       assert.equal(meetingClient.status, 200, "the meeting's client name opens its client record");
 
       // D3: at 1366 px the title link carries the whole title, the kind is a
@@ -1392,6 +1418,71 @@ describe("workspace lists: Work items and Meetings at 390 and 1366 px", () => {
         assert.ok(wide.pairs.every((one) => !one.labelShown), `${theme}: the phone labels are hidden on a desktop`);
         assert.equal(wide.sortLabel?.visible, false, `${theme}: the phone Sort by label is hidden on a desktop`);
         assert.ok(wide.horizontalFit, `${theme}: the desktop table fits its card`);
+      }
+
+      // D1 at 1366 px: exactly the three sortable headings and one corresponding
+      // row, the date and client sized to their content with the title wrapping.
+      for (const theme of ["light", "dark"] as const) {
+        const wide = meetings.observe(meetingRow, { width: 1366, theme });
+        assert.deepEqual(meetings.columns.map((column) => column.label),
+          ["Title", "Meeting date", "Client"], `${theme}: the desktop table shows exactly the three fields`);
+        assert.deepEqual(meetings.columns.map((column) => [column.label, column.href, column.sort]),
+          [
+            ["Title", "/meetings?sort=title", ""],
+            ["Meeting date", "/meetings?sort=date", "descending"],
+            ["Client", "/meetings?sort=client", ""],
+          ],
+          `${theme}: the three desktop headings link their absolute sorts with Meeting date the single effective one`);
+        assert.deepEqual(wide.pairs.map((one) => [one.column, one.value]),
+          [
+            ["Title", "Quarterly review"],
+            ["Meeting date", "Tue 29 Feb 2028"],
+            ["Client", "Northwind Advisory"],
+          ],
+          `${theme}: the desktop row reads the three associated values`);
+        assert.ok(wide.pairs.every((one) => !one.labelShown), `${theme}: the phone labels are hidden on a desktop`);
+        assert.equal(wide.sortLabel?.visible, false, `${theme}: the phone Sort by label is hidden on a desktop`);
+        assert.equal(wide.meeting?.primary, "Quarterly review", `${theme}: the linked title is the stored title`);
+        assert.equal(wide.meeting?.secondary, "", `${theme}: a singleton carries no secondary line`);
+        assert.equal(wide.meeting?.date, "Tue 29 Feb 2028", `${theme}: the date includes the year`);
+        assert.equal(wide.meeting?.dateOneLine, true, `${theme}: the date stays on one line`);
+        assert.equal(wide.meeting?.titleReflows, true, `${theme}: the title column keeps room to wrap`);
+        assert.equal(wide.meeting?.fits, true, `${theme}: the record fits the card`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("D2: keeps a duplicate active client's identifier together and the date column on one line at 1366 px", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      app.ticks.set(new Date(2026, 11, 5, 12, 0, 0));
+      const first = await app.store.createClient({ name: "Northwind Advisory" });
+      const duplicate = await app.store.createClient({ name: "Northwind Advisory" });
+      assert.deepEqual([first.id, duplicate.id], ["client-1", "client-2"]);
+      const engagement = await app.store.createEngagement({ clientId: first.id, name: "Q1 growth plan" });
+      const meeting = await app.store.createMeeting({
+        clientId: first.id,
+        engagementId: engagement.id,
+        title: "Board check-in",
+        date: "2026-12-30",
+      });
+      const body = (await send(app.origin, { path: "/meetings" })).body;
+      const list = readCollection(body, "meetings");
+      const row = list.row(meeting.id)!;
+      assert.deepEqual(row.field("Client")!.links,
+        [{ label: "Northwind Advisory (Client #1)", href: "/clients/client-1" }],
+        "the complete client link reads the qualified name");
+      for (const theme of ["light", "dark"] as const) {
+        const seen = list.observe(row, { width: 1366, theme });
+        assert.equal(seen.meeting?.date, "Wed 30 Dec 2026", `${theme}: the readable date includes the year`);
+        assert.equal(seen.meeting?.dateOneLine, true, `${theme}: the date stays on one line at 1366 px`);
+        assert.ok(seen.meeting?.identifiers.some((one) => one.text === "(Client #1)" && one.intact),
+          `${theme}: the generated client identifier is kept together`);
+        assert.ok((seen.meeting?.titleRoomPx ?? 0) >= 80,
+          `${theme}: the title column keeps room to wrap beside the date and the client`);
+        assert.equal(seen.meeting?.fits, true, `${theme}: the date and identifier fit their columns`);
       }
     } finally {
       await app.close();
@@ -2089,29 +2180,23 @@ describe("workspace lists: collision-qualified meetings and clients", () => {
         "each row qualifies its own meeting and its own project and links its own record",
       );
       assert.deepEqual(list.columns.map((column) => column.label),
-        ["Title", "Status", "Owner", "Meeting date", "Client"],
-        "the Meetings table keeps its five associated columns");
+        ["Title", "Meeting date", "Client"],
+        "the Meetings table keeps its three associated columns");
       assert.deepEqual(list.add, { label: "Add meeting", href: "/new/meeting" },
         "the collection keeps its one Add meeting action");
       for (const row of list.rows) {
         const cells = list.cellsOf(row);
-        assert.equal(cells.length, 5, "every meeting row has five cells");
+        assert.equal(cells.length, 3, "every meeting row has three cells");
         assert.deepEqual(cells.map((cell) => cell.text), [
           row.title,
-          "\u2014",
-          "\u2014",
           "Thu 3 Dec 2026",
           "Northwind Advisory (Client #1)",
-        ], `${row.id}: the row reads its own qualified title, two inapplicable fields, its date and its qualified client`);
-        for (const index of [1, 2]) {
-          assert.deepEqual(cells[index].marks, [{ name: "Not applicable", text: "\u2014" }],
-            `${row.id}: the ${cells[index].column} cell names the dash Not applicable`);
-        }
+        ], `${row.id}: the row reads its own qualified title, its date and its qualified client`);
         assert.equal(row.datetime, "2026-12-03", `${row.id}: the stored day is the row's own`);
         assert.equal(row.field("Meeting date")!.links.length, 0, `${row.id}: the date is words, not a link`);
         // The duplicate active client has no meetings of its own, and still
         // qualifies the Client cell: the rule is over the visible client list.
-        assert.deepEqual(cells[4].links, [
+        assert.deepEqual(cells[2].links, [
           { label: "Northwind Advisory (Client #1)", href: "/clients/client-1" },
         ], `${row.id}: the Client value is that client's own qualified link`);
       }
@@ -2122,8 +2207,25 @@ describe("workspace lists: collision-qualified meetings and clients", () => {
         for (const width of [390, 1366] as const) {
           for (const theme of ["light", "dark"] as const) {
             const seen = list.observe(row, { width, theme });
+            const number = row.id === "meeting-2" ? "#2" : "#1";
             assert.deepEqual(seen.pairs[0].links, [{ label: row.title, href: row.href }],
-              `${row.id} ${width}/${theme}: the whole qualified label is the title link`);
+              `${row.id} ${width}/${theme}: the whole qualified label is the one title link`);
+            assert.deepEqual(seen.meeting?.primary, `Review (Meeting ${number})`,
+              `${row.id} ${width}/${theme}: the primary text is the title and its meeting number`);
+            assert.equal(seen.meeting?.secondary, "· Pricing review (Project #1)",
+              `${row.id} ${width}/${theme}: the parent context is its own secondary text with the middle dot`);
+            assert.equal(seen.meeting?.secondaryOwnLine, true,
+              `${row.id} ${width}/${theme}: the parent context sits on its own line`);
+            assert.equal(seen.meeting?.primaryProminent, true,
+              `${row.id} ${width}/${theme}: the primary text is heavier and stronger than its context`);
+            assert.deepEqual(seen.meeting?.tail, `Review (Meeting ${number})`,
+              `${row.id} ${width}/${theme}: the final title word travels with the meeting identifier`);
+            assert.ok(seen.meeting?.identifiers.every((one) => one.intact),
+              `${row.id} ${width}/${theme}: every generated identifier is kept together`);
+            assert.ok(seen.meeting?.identifiers.some((one) => one.text === `(Meeting ${number})`),
+              `${row.id} ${width}/${theme}: the meeting identifier is drawn`);
+            assert.ok(seen.meeting?.identifiers.some((one) => one.text === "(Project #1)"),
+              `${row.id} ${width}/${theme}: the project identifier is drawn`);
             assert.ok(seen.pairs.every((pair) => pair.fits),
               `${row.id} ${width}/${theme}: every pair fits the card, so no identifier is clipped`);
           }
@@ -2146,7 +2248,7 @@ describe("workspace lists: collision-qualified meetings and clients", () => {
       const byTitle = await send(app.origin, { path: "/meetings?sort=title" });
       const sorted = readCollection(byTitle.body, "meetings");
       assert.deepEqual(sorted.columns.map((column) => column.sort || "-"),
-        ["ascending", "-", "-", "-", "-"], "the Title header is the one marked as sorted");
+        ["ascending", "-", "-"], "the Title header is the one marked as sorted");
       assert.deepEqual(
         sorted.rows.map((row) => [row.id, row.title, row.href]),
         [
@@ -2252,8 +2354,12 @@ describe("workspace lists: collision-qualified meetings and clients", () => {
         `Review <b> & "q" (Meeting #1) · Board <work> (Engagement #1)`,
       ], "the qualified label is plain text for the reader");
       const main = mainOf(body);
-      assert.ok(main.includes("Review &lt;b&gt; &amp; &quot;q&quot; (Meeting #2) · Board &lt;work&gt; (Engagement #1)"),
-        "the qualified label is escaped exactly once in the emitted markup");
+      assert.ok(main.includes("Review &lt;b&gt;"), "the stored title's own markup characters are escaped");
+      assert.ok(main.includes("&amp;"), "the stored ampersand is escaped once");
+      assert.ok(main.includes("&quot;q&quot;"), "the stored quotes are escaped once");
+      assert.ok(main.includes("· Board &lt;work&gt;"), "the generated middle dot precedes the escaped parent name");
+      assert.ok(main.includes("(Meeting #2)"), "the generated meeting identifier is plain escaped text");
+      assert.ok(main.includes("(Engagement #1)"), "the generated engagement identifier is plain escaped text");
       assert.ok(!main.includes(title), "the stored title never reaches the document as markup");
       assert.deepEqual(list.rows.map((row) => row.href), ["/meetings/meeting-2", "/meetings/meeting-1"]);
       assert.ok(!/<[^>]*\son\w+=/.test(main), "no stored text becomes an event handler");

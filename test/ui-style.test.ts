@@ -12,6 +12,7 @@ import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readMain, readShell } from "./shell-page.ts";
 import { readCollection } from "./collection-page.ts";
+import { attrOf } from "./page-reader.ts";
 import { drawnStyle, laneInk, pageOf, readKanban, laneOfKind } from "./kanban-page.ts";
 import { parseRules } from "./style-rules.ts";
 import { homeLayout, readHome, homeCounts, trackFraction } from "./home-groups.ts";
@@ -2514,10 +2515,10 @@ describe("ui-style: the approved mockup's palette and typography", () => {
     try {
       const client = await app.store.createClient({ name: "Acme" });
       const engagement = await app.store.createEngagement({ clientId: client.id, name: "Work" });
-      // A long unbroken title is the widest a cell ever gets, so the 390 px
+      // A long unbroken title is the widest a cell ever gets, so the reflow
       // rules are checked against the region this row is actually drawn in.
       const longTitle = `Kickoff${"x".repeat(120)}`;
-      await app.store.createMeeting({
+      const meeting = await app.store.createMeeting({
         clientId: client.id,
         engagementId: engagement.id,
         title: longTitle,
@@ -2528,9 +2529,21 @@ describe("ui-style: the approved mockup's palette and typography", () => {
       const style = styleBlocks(reply.body)[0] ?? "";
       assert.match(style, /\.table-scroll\{max-width:100%;overflow-x:auto/);
       const meetings = readCollection(reply.body, "meetings");
-      assert.match(reply.body, /<div[^>]*class="table-scroll"[^>]*role="region"[^>]*aria-label="Meetings"[^>]*tabindex="0"/);
-      assert.equal(meetings.columns.length, 5, "the wide table keeps its five labelled columns");
-      assert.deepEqual(meetings.rows.map((row) => row.title), [longTitle], "the whole title is served");
+      // The named, focusable region keeps the three associated fields.
+      assert.equal(attrOf(meetings.scope, "role"), "region", "the table sits in its own region");
+      assert.equal(attrOf(meetings.scope, "tabindex"), "0", "the region is keyboard focusable");
+      assert.equal(attrOf(meetings.scope, "aria-label"), "Meetings", "the region is named by the family");
+      assert.equal(meetings.table !== undefined, true, "the collection draws one semantic table");
+      assert.equal(attrOf(meetings.table, "role"), "table", "the table keeps its table role");
+      assert.deepEqual(meetings.columns.map((column) => column.label),
+        ["Title", "Meeting date", "Client"], "the wide table keeps exactly its three labelled columns");
+      assert.deepEqual(meetings.columns.map((column) => column.href),
+        ["/meetings?sort=title", "/meetings?sort=date", "/meetings?sort=client"],
+        "all three sortable fields stay reachable");
+      assert.ok(meetings.rows.some((row) => row.id === meeting.id), "the record is served once");
+      const row = meetings.rows.find((one) => one.id === meeting.id)!;
+      assert.deepEqual({ label: row.title, href: row.href }, { label: longTitle, href: `/meetings/${meeting.id}` },
+        "the whole unbroken title is served as the linked title");
       assert.equal(declaration(rule(style, "table"), "min-width"), "32rem");
       assert.ok(!/overflow-x:hidden/.test(style), "no horizontal overflow is hidden");
       // A long unbroken title reflows inside the region: the region itself, the
@@ -2542,34 +2555,49 @@ describe("ui-style: the approved mockup's palette and typography", () => {
       assert.match(panelRule, /min-width:0/, "the collection panel shrinks inside the content column");
       assert.match(panelRule, /max-width:100%/);
       const cells = /\.table-scroll,[^}]*|th,td\{([^}]*)\}/.exec(style)?.[1] ?? "";
-      assert.match(rule(style, "th,td"), /overflow-wrap:anywhere/, "a cell's text wraps anywhere");
+      assert.match(cells, /overflow-wrap:anywhere/, "a cell's text wraps anywhere");
       assert.match(rule(style, "main"), /overflow-wrap:anywhere/);
       assert.ok(!/body\{[^}]*overflow-x/.test(style), "the document never scrolls sideways");
       // The page's own stylesheet is served after the shared one, and it is what
-      // makes this collection fit a phone: at 390 px the whole record, its pairs
-      // and its kind block fit the card without leaving the initial position.
+      // makes this collection fit a phone.
       assert.equal(styleBlocks(reply.body).length, 2, "the page adds exactly one local stylesheet");
-      const row = meetings.rows[0]!;
       for (const theme of ["light", "dark"] as const) {
         const phone = meetings.observe(row, { width: 390, theme });
         assert.equal(phone.tableMinWidth, 0, `${theme}: the 390 px rule overrides the 32rem table minimum`);
         assert.ok(phone.horizontalFit, `${theme}: the narrow card holds the whole table`);
         assert.equal(phone.sortLabel?.visible, true, `${theme}: the sort group is named Sort by on a phone`);
-        assert.deepEqual(phone.pairs.map((one) => one.label),
-          ["Title", "Status", "Owner", "Meeting date", "Client"], `${theme}: each field is read under its own label`);
-        assert.deepEqual(phone.pairs[0].value, longTitle, `${theme}: the full unbroken title is the title pair`);
-        assert.deepEqual(phone.pairs[3].label, "Meeting date", `${theme}: the date is labelled Meeting date`);
+        assert.deepEqual(phone.sortLinks.map((link) => [link.label, link.href, link.reachable]),
+          [
+            ["Title", "/meetings?sort=title", true],
+            ["Meeting date", "/meetings?sort=date", true],
+            ["Client", "/meetings?sort=client", true],
+          ],
+          `${theme}: all three sort controls stay reachable on a phone`);
+        assert.deepEqual(phone.pairs.map((one) => one.column),
+          ["Title", "Meeting date", "Client"], `${theme}: each field is read under its own column`);
+        assert.deepEqual(phone.pairs.map((one) => one.value),
+          [longTitle, "Wed 1 Mar 2028", "Acme"], `${theme}: the three associated values are the record's own`);
         assert.ok(phone.pairs.every((one) => one.fits), `${theme}: every pair wraps inside the card`);
+        assert.equal(phone.meeting?.primary, longTitle, `${theme}: the full unbroken title is the primary text`);
+        assert.equal(phone.meeting?.secondary, "", `${theme}: a singleton carries no secondary context`);
+        assert.equal(phone.meeting?.titleReflows, true, `${theme}: the title wraps inside its card`);
         const wide = meetings.observe(row, { width: 1366, theme });
         assert.equal(wide.tableMinWidth, 512, `${theme}: a desktop keeps the shared 32rem minimum`);
         assert.ok(wide.horizontalFit, `${theme}: a desktop card holds the table`);
         assert.ok(wide.pairs.every((one) => !one.labelShown), `${theme}: the phone labels are hidden on a desktop`);
         assert.equal(wide.sortLabel?.visible, false, `${theme}: the phone sort label is hidden on a desktop`);
+        assert.equal(wide.meeting?.dateOneLine, true, `${theme}: the readable date stays on one line at 1366 px`);
+        assert.equal(wide.meeting?.titleReflows, true, `${theme}: the title column keeps room to wrap`);
+        assert.equal(wide.meeting?.fits, true, `${theme}: the date, client and title fit the wide card`);
+        assert.equal(wide.meeting?.tail, longTitle, `${theme}: the unbroken title remains one bounded block`);
+        assert.equal(wide.meeting?.tailBounded, true, `${theme}: that block is bounded by the column width`);
       }
       // Both destinations in the served document are reachable: the title link
       // and the collection's own Add meeting action.
-      assert.match(meetings.rows[0].href, /^\/meetings\/meeting-\d+$/, "the row links its own meeting");
+      assert.match(row.href, /^\/meetings\/meeting-\d+$/, "the row links its own meeting");
       assert.deepEqual(meetings.add, { label: "Add meeting", href: "/new/meeting" });
+      const detail = await send(app.origin, row.href);
+      assert.equal(detail.status, 200, "the title link opens its meeting");
     } finally {
       await app.close();
     }
