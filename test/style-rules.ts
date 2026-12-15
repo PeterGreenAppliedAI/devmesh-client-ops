@@ -334,7 +334,7 @@ export function winningDeclarations(
   width: number,
   theme: "light" | "dark",
 ): Map<string, string> {
-  const winners = new Map<string, { value: string; a: number; b: number; order: number; from: string }>();
+  const winners = new Map<string, { value: string; a: number; b: number; order: number }>();
   // `order` counts declarations in source order, so a later declaration in the
   // same rule also beats an earlier one at equal specificity.
   let order = 0;
@@ -348,7 +348,7 @@ export function winningDeclarations(
     ) {
       return;
     }
-    winners.set(property, { value, a: specificity.a, b: specificity.b, order: at, from: property });
+    winners.set(property, { value, a: specificity.a, b: specificity.b, order: at });
   };
   // A border shorthand sets each side's width, style and colour as longhands,
   // and each derived longhand enters the same winner comparison as a written
@@ -364,7 +364,7 @@ export function winningDeclarations(
     "border-left": ["left"],
   };
   const tokens = themeTokens(style, theme);
-  const setBorder = (property: string, source: string, sides: readonly string[], specificity: Match): void => {
+  const setBorder = (source: string, sides: readonly string[], specificity: Match): void => {
     // A shorthand's width may name a token; the token map the page serves
     // resolves it here, so `border-top:var(--space-0) solid var(--divider)`
     // competes with a real zero width and keeps the divider as its colour
@@ -390,23 +390,10 @@ export function winningDeclarations(
     const widthValue = width ?? "0";
     const styleValue = style_ ?? "none";
     const colourValue = colour ?? "currentColor";
-    // A side shorthand that resets a width to zero (the spacing token resolves
-    // to `0`) does not erase an edge another shorthand already draws: the
-    // client-pair reset keeps the panel's own hairline. A later rule of the same
-    // property — the last row's own `border-bottom:0` — still wins.
-    const zero = (value: string): boolean => /^-?(?:0+(?:\.0+)?|\.0+)(?:px|rem|em|%)?$/.test(value.trim());
     for (const side of sides) {
-      const name = `border-${side}-width`;
-      const held = winners.get(name);
-      const reset = zero(widthValue) && held !== undefined && held.from !== property;
-      if (!reset) {
-        set(name, widthValue, specificity, (order += 1));
-        winners.get(name)!.from = property;
-      }
+      set(`border-${side}-width`, widthValue, specificity, (order += 1));
       set(`border-${side}-style`, styleValue, specificity, (order += 1));
-      winners.get(`border-${side}-style`)!.from = property;
       set(`border-${side}-color`, colourValue, specificity, (order += 1));
-      winners.get(`border-${side}-color`)!.from = property;
     }
   };
   for (const rule of parseRules(style)) {
@@ -422,7 +409,7 @@ export function winningDeclarations(
     for (const [property, value] of declarationsOf(rule.body)) {
       set(property, value, specificity, (order += 1));
       const sides = BORDER_PARTS[property];
-      if (sides !== undefined) setBorder(property, value, sides, specificity);
+      if (sides !== undefined) setBorder(value, sides, specificity);
     }
   }
   // A shorthand fills in the longhands it sets; a longhand the sheet states for
@@ -436,7 +423,7 @@ export function winningDeclarations(
       [sides[3]!]: parts[3] ?? parts[1] ?? parts[2] ?? parts[0] ?? "0",
     };
     for (const [name, value] of Object.entries(boxSides)) {
-      if (!winners.has(name)) winners.set(name, { value, a: 0, b: 0, order: -1, from: property });
+      if (!winners.has(name)) winners.set(name, { value, a: 0, b: 0, order: -1 });
     }
     void property;
   };
