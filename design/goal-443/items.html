@@ -18,46 +18,46 @@
 <table class="collection-grid panel" role="table" aria-label="Work items">
 <thead role="rowgroup">
 <tr role="row">
-  <th scope="col" role="columnheader" class="col-title" aria-sort="ascending"><span class="sort-label">Sort by</span><a class="sort active" href="#" aria-label="Sort by title, currently ascending">Title<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 20V4m-6.5 6.5L12 4l6.5 6.5"/></svg></a></th>
-  <th scope="col" role="columnheader" class="col-type">Type</th>
-  <th scope="col" role="columnheader" class="col-status">Status</th>
-  <th scope="col" role="columnheader" class="col-owner">Owner</th>
-  <th scope="col" role="columnheader" class="col-due">Due date</th>
-  <th scope="col" role="columnheader" class="col-client"><a class="sort" href="#" aria-label="Sort by client">Client<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/></svg></a></th>
+  <th scope="col" role="columnheader" id="heading-title" class="col-title" aria-sort="ascending"><span class="sort-label" aria-hidden="true">Sort by</span><a class="sort active" href="#" aria-label="Sort by title, currently ascending">Title<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 20V4m-6.5 6.5L12 4l6.5 6.5"/></svg></a></th>
+  <th scope="col" role="columnheader" id="heading-type" class="col-type">Type</th>
+  <th scope="col" role="columnheader" id="heading-status" class="col-status">Status</th>
+  <th scope="col" role="columnheader" id="heading-owner" class="col-owner owner-column">Owner</th>
+  <th scope="col" role="columnheader" id="heading-due" class="col-due due-column">Due date</th>
+  <th scope="col" role="columnheader" id="heading-client" class="col-client"><a class="sort" href="#" aria-label="Sort by client">Client<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/></svg></a></th>
 </tr>
 </thead>
 <tbody role="rowgroup">
 <tr role="row" data-row="" data-record-id="item-2" class="question">
-  <td role="cell" class="cell-title"><a href="#" class="title ui-link" data-field-value="Title">Confirm the workshop agenda</a></td>
-  <td role="cell" class="cell-type"><span class="item-kind"><span class="glyph"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.1a2.65 2.65 0 1 1 4 2.35c-1.05.6-1.4.88-1.4 2.05m0 3h.01"/></svg></span>Question</span></td>
-  <td role="cell" class="cell-status"><span class="badge badge-success" data-field-value="Status">Closed</span></td>
-  <td role="cell" class="cell-owner"><span class="field">Owner</span><span data-field-value="Owner"></span></td>
-  <td role="cell" class="cell-due"><span class="field">Due date</span><span data-field-value="Due date"></span></td>
-  <td role="cell" class="cell-client"><a href="#" class="client ui-link" data-field-value="Client">Northwind Advisory</a></td>
+  <td role="cell" headers="heading-title" class="cell-title"><a href="#" class="title ui-link" data-field-value="Title">Confirm the workshop agenda</a></td>
+  <td role="cell" headers="heading-type" class="cell-type"><span class="item-kind" data-item-kind=""><span class="glyph"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.1a2.65 2.65 0 1 1 4 2.35c-1.05.6-1.4.88-1.4 2.05m0 3h.01"/></svg></span>Question</span></td>
+  <td role="cell" headers="heading-status" class="cell-status"><span class="badge badge-success" data-field-value="Status">Closed</span></td>
+  <td role="cell" headers="heading-owner" class="cell-owner owner-column"><span class="field" aria-hidden="true">Owner</span><span class="optional-value" data-field-value="Owner"></span></td>
+  <td role="cell" headers="heading-due" class="cell-due due-column"><span class="field" aria-hidden="true">Due date</span><span class="optional-value" data-field-value="Due date"></span></td>
+  <td role="cell" headers="heading-client" class="cell-client"><a href="#" class="client ui-link" data-field-value="Client">Northwind Advisory</a></td>
 </tr>
 <tr role="row" data-row="" data-record-id="item-1" class="decision">
-  <td role="cell" class="cell-title"><a href="#" class="title ui-link" data-field-value="Title">Draft the quarterly plan</a></td>
-  <td role="cell" class="cell-type"><span class="item-kind"><span class="glyph"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 21v-6a5 5 0 0 0-5-5H4m4-4-4 4 4 4m4 2v-4a6 6 0 0 1 6-6h2m-4-4 4 4-4 4"/></svg></span>Decision</span></td>
-  <td role="cell" class="cell-status"><span class="badge" data-field-value="Status">Open</span></td>
-  <td role="cell" class="cell-owner"><span class="field">Owner</span><span data-field-value="Owner"></span></td>
-  <td role="cell" class="cell-due"><span class="field">Due date</span><span data-field-value="Due date"></span></td>
-  <td role="cell" class="cell-client"><a href="#" class="client ui-link" data-field-value="Client">Northwind Advisory</a></td>
+  <td role="cell" headers="heading-title" class="cell-title"><a href="#" class="title ui-link" data-field-value="Title">Draft the quarterly plan</a></td>
+  <td role="cell" headers="heading-type" class="cell-type"><span class="item-kind" data-item-kind=""><span class="glyph"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 21v-6a5 5 0 0 0-5-5H4m4-4-4 4 4 4m4 2v-4a6 6 0 0 1 6-6h2m-4-4 4 4-4 4"/></svg></span>Decision</span></td>
+  <td role="cell" headers="heading-status" class="cell-status"><span class="badge" data-field-value="Status">Open</span></td>
+  <td role="cell" headers="heading-owner" class="cell-owner owner-column"><span class="field" aria-hidden="true">Owner</span><span class="optional-value" data-field-value="Owner"></span></td>
+  <td role="cell" headers="heading-due" class="cell-due due-column"><span class="field" aria-hidden="true">Due date</span><span class="optional-value" data-field-value="Due date"></span></td>
+  <td role="cell" headers="heading-client" class="cell-client"><a href="#" class="client ui-link" data-field-value="Client">Northwind Advisory</a></td>
 </tr>
 <tr role="row" data-row="" data-record-id="item-4" class="commitment">
-  <td role="cell" class="cell-title"><a href="#" class="title ui-link" data-field-value="Title">Prepare the year-end review</a></td>
-  <td role="cell" class="cell-type"><span class="item-kind"><span class="glyph"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="9" height="4" x="7.5" y="2" rx="1.5"/><path d="M7 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-1M8.5 13l2.5 2.5 5-5"/></svg></span>Commitment</span></td>
-  <td role="cell" class="cell-status"><span class="badge badge-success" data-field-value="Status">Closed</span></td>
-  <td role="cell" class="cell-owner"><span class="field">Owner</span><span data-field-value="Owner"></span></td>
-  <td role="cell" class="cell-due"><span class="field">Due date</span><span data-field-value="Due date"></span></td>
-  <td role="cell" class="cell-client"><a href="#" class="client ui-link" data-field-value="Client">Northwind Advisory</a></td>
+  <td role="cell" headers="heading-title" class="cell-title"><a href="#" class="title ui-link" data-field-value="Title">Prepare the year-end review</a></td>
+  <td role="cell" headers="heading-type" class="cell-type"><span class="item-kind" data-item-kind=""><span class="glyph"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="9" height="4" x="7.5" y="2" rx="1.5"/><path d="M7 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-1M8.5 13l2.5 2.5 5-5"/></svg></span>Commitment</span></td>
+  <td role="cell" headers="heading-status" class="cell-status"><span class="badge badge-success" data-field-value="Status">Closed</span></td>
+  <td role="cell" headers="heading-owner" class="cell-owner owner-column"><span class="field" aria-hidden="true">Owner</span><span class="optional-value" data-field-value="Owner"></span></td>
+  <td role="cell" headers="heading-due" class="cell-due due-column"><span class="field" aria-hidden="true">Due date</span><span class="optional-value" data-field-value="Due date"></span></td>
+  <td role="cell" headers="heading-client" class="cell-client"><a href="#" class="client ui-link" data-field-value="Client">Northwind Advisory</a></td>
 </tr>
 <tr role="row" data-row="" data-record-id="item-3" class="blocker">
-  <td role="cell" class="cell-title"><a href="#" class="title ui-link" data-field-value="Title">Wait for the signed scope</a></td>
-  <td role="cell" class="cell-type"><span class="item-kind"><span class="glyph"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M7.5 12h9"/></svg></span>Blocker</span></td>
-  <td role="cell" class="cell-status"><span class="badge" data-field-value="Status">Open</span></td>
-  <td role="cell" class="cell-owner"><span class="field">Owner</span><span data-field-value="Owner"></span></td>
-  <td role="cell" class="cell-due"><span class="field">Due date</span><span data-field-value="Due date"></span></td>
-  <td role="cell" class="cell-client"><a href="#" class="client ui-link" data-field-value="Client">Northwind Advisory</a></td>
+  <td role="cell" headers="heading-title" class="cell-title"><a href="#" class="title ui-link" data-field-value="Title">Wait for the signed scope</a></td>
+  <td role="cell" headers="heading-type" class="cell-type"><span class="item-kind" data-item-kind=""><span class="glyph"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M7.5 12h9"/></svg></span>Blocker</span></td>
+  <td role="cell" headers="heading-status" class="cell-status"><span class="badge" data-field-value="Status">Open</span></td>
+  <td role="cell" headers="heading-owner" class="cell-owner owner-column"><span class="field" aria-hidden="true">Owner</span><span class="optional-value" data-field-value="Owner"></span></td>
+  <td role="cell" headers="heading-due" class="cell-due due-column"><span class="field" aria-hidden="true">Due date</span><span class="optional-value" data-field-value="Due date"></span></td>
+  <td role="cell" headers="heading-client" class="cell-client"><a href="#" class="client ui-link" data-field-value="Client">Northwind Advisory</a></td>
 </tr>
 </tbody>
 </table>

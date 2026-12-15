@@ -144,49 +144,44 @@ h1 { font-size: 32px; line-height: 1.2; letter-spacing: -.03em }
 time { font-variant-numeric: tabular-nums }
 .empty { display: none; padding: 28px 16px; text-align: center; color: var(--muted); font-size: 15px }
 .collection:not(:has([data-row])) .empty { display: block }
-.collection:not(:has([data-row])) > :not(.empty) { display: none }
-.collection { container-type: inline-size }
-.sorts { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); margin-bottom: 14px }
-.sorts span { margin-right: 6px }
-.sorts .sort { padding: 0 11px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel) }
-.sorts .active { border-color: color-mix(in srgb,var(--link) 32%,var(--panel)); background: var(--blue-bg); color: var(--blue) }
-.account { display: flex; align-items: center; gap: 6px; color: var(--muted) }
-.account .ico { width: 16px; height: 16px }
-.meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; font-size: 14px }
-.meta > span { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 6px }
-.field { font-weight: 600; color: var(--muted); font-size: 13px }
-.meta:not(:has([data-field-value]:not(:empty))),.meta > span:has([data-field-value]:empty) { display: none }
-@media (max-width: 560px) {
-  .sorts { margin-bottom: 12px }
-  .client,.meta { font-size: 13px }
+.collection:not(:has([data-row])) > .collection-grid { display: none }
+.collection-grid { width: 100%; border-spacing: 0; text-align: left }
+th,td { padding: 12px 18px; font-size: 14px; vertical-align: middle }
+th { padding-block: 5px; background: var(--soft); color: var(--muted); font-weight: 600 }
+th:first-child { border-radius: 11px 0 0 0 }
+th:last-child { border-radius: 0 11px 0 0 }
+td { border-top: 1px solid var(--line); height: 57px }
+td:first-child { font-size: 16px }
+td:last-child { width: 24% }
+tbody tr:hover { background: var(--hover) }
+.item-kind { display: inline-flex; align-items: center; gap: 9px; vertical-align: middle; color: var(--muted) }
+.sort-label,.field,[data-field-value]:empty { display: none }
+.collection-grid:not(:has([data-field-value="Owner"]:not(:empty))) .owner-column,
+.collection-grid:not(:has([data-field-value="Due date"]:not(:empty))) .due-column { display: none }
+@media (min-width: 761px) and (max-width: 960px), (min-width: 1080px) {
+  .collection-grid:has(.optional-value:not(:empty)) tr > * { padding-inline: 10px }
+  .collection-grid:has(.optional-value:not(:empty)) td:last-child { width: 18% }
 }
-.collection { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 18px; align-items: start }
-.sorts { grid-column: 1/-1 }
-.group { margin-bottom: 14px }
-.group:not(:has([data-row])) { display: none }
-.open { --status-color: var(--blue); --band: var(--blue-bg) }
-.closed { --status-color: var(--green); --band: var(--green-bg) }
-h2 { display: flex; align-items: center; gap: 9px; padding: 12px 16px; font-size: 17px; color: var(--status-color); border-radius: 11px 11px 0 0; background: var(--band) }
-h2 .ico { width: 20px; height: 20px; stroke-width: 2 }
-.count { margin-left: auto; font-size: 14px; padding: 1px 9px; background: var(--panel); border-radius: 6px }
-.group li { display: grid; grid-template-columns: auto minmax(0,1fr) minmax(0,max-content); grid-template-rows: auto auto; gap: 5px 12px; padding: 16px; border-top: 1px solid var(--line) }
-.group li:hover { background: var(--hover) }
-.group li:last-child { border-radius: 0 0 11px 11px }
-.glyph { width: 36px; height: 36px; grid-row: 1/3; margin-top: 2px; background: var(--soft); color: var(--muted); border-radius: 10px }
-.glyph .ico { width: 21px; height: 21px }
-.entry { display: contents }
-h3 { grid-area: 1/2/2/4; font-size: 16px; line-height: 1.35 }
-.item-kind { grid-area: 2/2/3/3; font-size: 14px; color: var(--muted) }
-.account { grid-area: 2/3/3/4; justify-self: end }
-.meta { grid-column: 2/4; margin-top: 4px }
-@media (max-width: 750px), (min-width: 961px) and (max-width: 1030px) {
-  .collection { grid-template-columns: 1fr }
-}
-@container (max-width: 840px) {
-  .group li { padding: 13px 12px; gap: 5px 10px }
-  .account .ico { display: none }
-  .account,.item-kind { font-size: 13px }
-  .client { font-size: inherit }
-  .glyph { width: 32px; height: 32px }
+@media (max-width: 760px), (min-width: 961px) and (max-width: 1079px) {
+  .collection-grid,thead,tbody { display: block }
+  thead tr { display: flex; flex-wrap: wrap; align-items: center; gap: 0 22px; background: var(--soft); border-radius: 11px 11px 0 0; padding: 3px 13px }
+  th { padding: 0 }
+  .sort-label { display: inline-block; margin-right: 18px; font-weight: 400 }
+  th:not(.col-title,.col-client) { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+  tbody tr { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 6px 10px; border-top: 1px solid var(--line); padding: 12px 13px }
+  td,td:last-child { width: auto; height: auto; padding: 0; border: 0; font-size: 13px }
+  td:first-child { font-size: 15px; line-height: 1.35; grid-column: 1/3; grid-row: 1 }
+  .cell-type { grid-row: 2; grid-column: 1 }
+  .item-kind { gap: 5px }
+  .title,.client { position: relative }
+  .title::after,.client::after { content: ""; position: absolute; inset: -4px 0 }
+  .glyph { width: 21px; height: 21px; border-radius: 6px }
+  .glyph .ico { width: 15px; height: 15px }
+  td.cell-client { grid-row: 2; grid-column: 2/4; line-height: 1.1; border-left: 1px solid var(--outline); padding-left: 10px }
+  .client,.badge { font-size: 13px }
+  .cell-status { grid-row: 1; grid-column: 3; justify-self: end }
+  .cell-due,.cell-owner { grid-column: 1/-1; display: grid; grid-template-columns: 60px minmax(0,1fr); gap: 8px; align-items: baseline }
+  .field { display: inline; color: var(--muted); font-weight: 600; min-width: 60px }
+  :is(.cell-owner,.cell-due):has([data-field-value]:empty) { display: none }
 }
 
