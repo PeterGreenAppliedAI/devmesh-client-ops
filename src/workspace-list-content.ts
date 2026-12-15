@@ -18,7 +18,7 @@
  */
 import { createStartHref, type CreateStartFamily } from "./create-start-pages.ts";
 import { escapeHtml, link, primaryAddLink, richLink, uiLink } from "./html.ts";
-import { initialsOf } from "./dashboard.ts";
+import { initialsOf, isCalendarDate } from "./dashboard.ts";
 import { icon } from "./ui-icons.ts";
 import { titleLink } from "./work-pages.ts";
 import { enumLabel, readableDate, statusBadge, taskAttentionBadge } from "./ui-values.ts";
@@ -63,7 +63,7 @@ export const FAMILIES: Readonly<Record<WorkspaceListFamily, FamilySpec>> = Objec
     title: "Work items",
     add: "work-item",
     addLabel: "Add work item",
-    empty: "No work items in this workspace yet.",
+    empty: "No work items",
     dateHeading: "Due date",
     dateSortDescending: false,
   },
@@ -116,9 +116,10 @@ export function sortHref(family: WorkspaceListFamily, sort: WorkspaceSort): stri
   return `${FAMILIES[family].path}?sort=${sort}`;
 }
 
-/** The decorative sort indicator a sortable heading carries. */
-function sortIndicator(): string {
-  return `<svg class="ico sort-indicator" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8 10 4-4 4 4m-8 4 4 4 4-4"/></svg>`;
+/** The decorative sort indicator a sortable heading carries: one arrow when active, else chevrons. */
+function sortIndicator(active = false): string {
+  const geometry = active ? "M12 20V4m-6.5 6.5L12 4l6.5 6.5" : "m8 10 4-4 4 4m-8 4 4 4 4-4";
+  return `<svg class="ico sort-indicator" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${geometry}"/></svg>`;
 }
 
 /** A column heading that is also a sort link, escaped, marked when active. */
@@ -141,7 +142,9 @@ function sortableHeader(
     family === "tasks" && sort.sort === active.sort
       ? `<span class="sort-direction" aria-hidden="true" data-sort-direction="${sort.ascending ? "ascending" : "descending"}">${sort.ascending ? "ascending" : "descending"}</span>`
       : "";
-  return `<th scope="col"${roleAttr}${arrow}${cls}>${richLink(sortHref(family, sort.sort), "ui-link", `${escapeHtml(label)}${sortIndicator()}`)}${direction}</th>`;
+  const marked = sort.sort === active.sort;
+  const indicator = sortIndicator(family === "items" && marked && sort.ascending);
+  return `<th scope="col"${roleAttr}${arrow}${cls}>${richLink(sortHref(family, sort.sort), "ui-link", `${escapeHtml(label)}${indicator}`)}${direction}</th>`;
 }
 
 /**
@@ -233,20 +236,104 @@ function taskRow(
 }
 
 /**
- * One work item row: the linked title alone in its Title cell, then the item's
- * kind as its own marked block beneath the link, then state, the two missing
- * fields and the client, each paired with the label a phone shows beside it.
+ * One item as this renderer presents it: the stored item, optionally enriched
+ * with two presentation-only optional strings, `owner` and `dueDate`. Neither
+ * is persisted or parsed by the store, so an ordinary stored item carries
+ * neither and a supplied value is read directly from the record.
  */
-function itemRow(item: Snapshot["items"][number], clientNames: ReadonlyMap<string, string>): string {
-  return [
+type ItemPresentation = Snapshot["items"][number] & {
+  readonly owner?: string;
+  readonly dueDate?: string;
+};
+
+/** A supplied optional string, trimmed; an absent or blank value reads as "". */
+function supplied(value: string | undefined): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** The item's supplied owner, or "" when absent or blank. */
+function itemOwner(item: ItemPresentation): string {
+  return supplied(item.owner);
+}
+
+/** The item's supplied due date when it is a real calendar day, else "". */
+function itemDueDate(item: ItemPresentation): string {
+  const day = supplied(item.dueDate);
+  return isCalendarDate(day) ? day : "";
+}
+
+/** The fixed, private decorative geometry of the four item kinds the mockup draws. */
+const ITEM_GLYPHS: Readonly<Record<string, string>> = Object.freeze({
+  question:
+    '<circle cx="12" cy="12" r="9"/><path d="M9.4 9.1a2.65 2.65 0 1 1 4 2.35c-1.05.6-1.4.88-1.4 2.05m0 3h.01"/>',
+  decision:
+    '<path d="M12 21v-6a5 5 0 0 0-5-5H4m4-4-4 4 4 4m4 2v-4a6 6 0 0 1 6-6h2m-4-4 4 4-4 4"/>',
+  commitment:
+    '<rect width="9" height="4" x="7.5" y="2" rx="1.5"/><path d="M7 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-1M8.5 13l2.5 2.5 5-5"/>',
+  blocker: '<circle cx="12" cy="12" r="9"/><path d="M7.5 12h9"/>',
+});
+
+/** The decorative name of an item kind's glyph, or "" when it draws none. */
+function itemGlyphName(kind: string): string {
+  if (Object.hasOwn(ITEM_GLYPHS, kind)) return kind;
+  if (kind === "waiting") return "clock";
+  if (kind === "follow_up") return "arrow";
+  return "";
+}
+
+/** The hidden, unfocusable decorative glyph of an item kind. */
+function itemGlyph(kind: string): string {
+  const name = itemGlyphName(kind);
+  if (name === "") return "";
+  const drawn =
+    kind === "waiting"
+      ? icon("clock")
+      : kind === "follow_up"
+        ? icon("arrow")
+        : `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ITEM_GLYPHS[kind]}</svg>`;
+  return `<span class="glyph" data-icon="${name}" aria-hidden="true">${drawn}</span>`;
+}
+
+/**
+ * One work item row: the linked title, a separate Type cell holding the
+ * decorative type tile and the escaped kind word, the state badge, the
+ * optional Owner and Due date cells the displayed collection retains, and the
+ * underlined Client link. A retained optional column this record leaves blank
+ * keeps its alignment cell marked empty, with no phone label and no
+ * missing-value mark.
+ */
+function itemRow(
+  item: ItemPresentation,
+  clientNames: ReadonlyMap<string, string>,
+  columns: { readonly owner: boolean; readonly due: boolean },
+): string {
+  const owner = itemOwner(item);
+  const due = itemDueDate(item);
+  const cells: string[] = [
     `<tr role="row" data-row data-record-id="${escapeHtml(item.id)}">`,
-    `<td role="cell" class="cell cell-title">${fieldValue("Title", titleLink(`/items/${encodeURIComponent(item.id)}`, item.title))}<span class="item-kind" data-item-kind>${escapeHtml(enumLabel(item.kind))}</span></td>`,
-    `<td role="cell" class="cell cell-status">${phoneLabel("Status")}${fieldValue("Status", statusBadge(item.state))}</td>`,
-    `<td role="cell" class="cell cell-owner">${phoneLabel("Owner")}${fieldValue("Owner", unavailable("Not applicable"))}</td>`,
-    `<td role="cell" class="cell cell-due">${phoneLabel("Due date")}${fieldValue("Due date", unavailable("Not applicable"))}</td>`,
-    `<td role="cell" class="cell cell-client">${phoneLabel("Client")}${fieldValue("Client", clientCell(clientNames, item.clientId))}</td>`,
+    `<td role="cell" class="cell cell-title">${fieldValue("Title", titleLink(`/items/${encodeURIComponent(item.id)}`, item.title))}</td>`,
+    `<td role="cell" class="cell cell-type">${fieldValue("Type", `${itemGlyph(item.kind)}<span class="item-kind" data-item-kind>${escapeHtml(enumLabel(item.kind))}</span>`)}</td>`,
+    `<td role="cell" class="cell cell-status">${fieldValue("Status", statusBadge(item.state))}</td>`,
+  ];
+  if (columns.owner) {
+    cells.push(
+      owner === ""
+        ? `<td role="cell" class="cell cell-owner cell-empty"><span class="empty-value" data-field-value="Owner"></span></td>`
+        : `<td role="cell" class="cell cell-owner">${phoneLabel("Owner")}${fieldValue("Owner", escapeHtml(owner))}</td>`,
+    );
+  }
+  if (columns.due) {
+    cells.push(
+      due === ""
+        ? `<td role="cell" class="cell cell-due cell-empty"><span class="empty-value" data-field-value="Due date"></span></td>`
+        : `<td role="cell" class="cell cell-due">${phoneLabel("Due date")}${fieldValue("Due date", time(due))}</td>`,
+    );
+  }
+  cells.push(
+    `<td role="cell" class="cell cell-client">${fieldValue("Client", clientCell(clientNames, item.clientId, link))}</td>`,
     "</tr>",
-  ].join("");
+  );
+  return cells.join("");
 }
 
 /**
@@ -303,6 +390,13 @@ function tableBody(
   const header = plainHeader("Status", `col col-status${plainHook}`, "columnheader");
   const ownerHook = `col col-owner${plainHook}`;
   const dateHook = linkFor("date") === undefined ? `col col-due${plainHook}` : "col col-due";
+  // Work items derive each optional column independently from the displayed
+  // collection, so Owner and Due date appear only when at least one visible
+  // record carries that value. Both flags come from the same records the rows
+  // draw, so a column can never head a list in which nothing supplies it.
+  const displayedItems = family === "items" ? (records as readonly ItemPresentation[]) : [];
+  const showsOwner = displayedItems.some((item) => itemOwner(item) !== "");
+  const showsDue = displayedItems.some((item) => itemDueDate(item) !== "");
   const clientNames = new Map<string, string>();
   for (const client of snapshot.clients) clientNames.set(client.id, client.name);
   // The Meetings table reads the same collision rule the client directory and
@@ -329,27 +423,44 @@ function tableBody(
     if (family === "tasks") {
       rows.push(taskRow(record as Snapshot["tasks"][number], today, clientNames));
     } else if (family === "items") {
-      rows.push(itemRow(record as Snapshot["items"][number], clientNames));
+      rows.push(itemRow(record as ItemPresentation, clientNames, { owner: showsOwner, due: showsDue }));
     } else {
       rows.push(
         meetingRow(record as Snapshot["meetings"][number], clientNames, clientLabels, meetingTitles),
       );
     }
   }
+  const headerCells: string[] =
+    family === "items"
+      ? [
+          headerFor("Title", linkFor("title"), "col col-title"),
+          plainHeader("Type", "col col-type col-plain", "columnheader"),
+          plainHeader("Status", "col col-status col-plain", "columnheader"),
+          ...(showsOwner ? [plainHeader("Owner", "col col-owner col-plain", "columnheader")] : []),
+          ...(showsDue ? [plainHeader("Due date", "col col-due col-plain", "columnheader")] : []),
+          headerFor("Client", linkFor("client"), "col col-client"),
+        ]
+      : [
+          headerFor("Title", linkFor("title"), "col col-title"),
+          header,
+          plainHeader("Owner", ownerHook, "columnheader"),
+          headerFor(spec.dateHeading, linkFor("date"), dateHook),
+          headerFor("Client", linkFor("client"), "col col-client"),
+        ];
   return [
-    '<div class="collection-table">',
+    `<div class="collection-table${family === "items" ? " items-panel" : ""}">`,
     // The sort group's own label above the controls: a phone-only visible strip
     // on the Tasks table, and the labelled group Work items and Meetings use at
     // both widths.
     family === "tasks" ? '<p class="tasks-sort-label" data-sort-label>Sort by</p>' : '<p class="collection-sort-label" data-sort-label>Sort by</p>',
     `<div class="table-scroll" role="region" aria-label="${escapeHtml(spec.title)}" tabindex="0" data-collection="${escapeHtml(family)}">`,
-    family === "tasks" ? '<table class="tasks-table" role="table">' : '<table class="collection-grid" role="table">',
+    family === "tasks"
+      ? '<table class="tasks-table" role="table">'
+      : family === "items"
+        ? '<table class="collection-grid items-table" role="table">'
+        : '<table class="collection-grid" role="table">',
     `<thead role="rowgroup"><tr role="row" aria-label="Sort by">`,
-    headerFor("Title", linkFor("title"), "col col-title"),
-    header,
-    plainHeader("Owner", ownerHook, "columnheader"),
-    headerFor(spec.dateHeading, linkFor("date"), dateHook),
-    headerFor("Client", linkFor("client"), "col col-client"),
+    ...headerCells,
     "</tr></thead>",
     '<tbody role="rowgroup">',
     ...rows,
@@ -395,7 +506,9 @@ export function renderWorkspaceCollectionContent(
   )}</div>`;
   const body =
     records.length === 0
-      ? `<p data-collection-empty="${escapeHtml(family)}">${escapeHtml(spec.empty)}</p>`
+      ? family === "items"
+        ? `<p class="collection-empty items-empty" data-collection-empty="items">${escapeHtml(spec.empty)}</p>`
+        : `<p data-collection-empty="${escapeHtml(family)}">${escapeHtml(spec.empty)}</p>`
       : tableBody(family, records, today, snapshot, active);
   return { body, action, active, records };
 }
