@@ -572,6 +572,7 @@ describe("dashboard rendering", () => {
       assert.deepEqual(soonRows.map((row) => row.id), [ids.dueSoon]);
       assert.equal(homeText(soonRows[0]!, "title"), "Soon & task");
       assert.ok(soonRows[0]!.links.some((one) => one.href === `/tasks/${ids.dueSoon}` && one.text === "Soon & task"));
+      assert.ok(soonRows[0]!.outer.includes("Soon &amp; task"), "the stored title is escaped");
       // Each record link appears exactly once across the attention area.
       for (const id of [ids.overdue, ids.dueSoon, ids.blocker, ids.question]) {
         const family = id === ids.blocker || id === ids.question ? "items" : "tasks";
@@ -785,12 +786,14 @@ describe("dashboard rendering", () => {
       const blockerRows = homeRowsOf(home, "Open blockers");
       assert.deepEqual(blockerRows.map((row) => row.id), [item.id]);
       assert.deepEqual(
-        blockerRows[0]!.links.slice(1).map((one) => [one.href, one.text]),
+        blockerRows[0]!.links.map((one) => [one.href, one.text]),
         [
+          [`/items/${item.id}`, "Project blocker"],
           [`/clients/${client.id}`, "Acme"],
           [`/engagements/${engagement.id}`, "Delivery"],
           [`/projects/${project.id}`, "Phase <one>"],
         ],
+        "the blocker row links its record, then its client, engagement and project",
       );
     } finally {
       await store.close();
