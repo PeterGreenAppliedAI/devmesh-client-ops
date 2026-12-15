@@ -2289,7 +2289,8 @@ describe("workspace lists: collision-qualified meetings and clients", () => {
         title: "Review",
         date: "2026-12-03",
       });
-      // The same title on another date is a singleton, and stays plain.
+      // A third projectless meeting shares the title on another date, so it is
+      // a visible singleton and stays plain.
       const otherDay = await app.store.createMeeting({
         clientId: client.id,
         engagementId: engagement.id,
@@ -2297,27 +2298,33 @@ describe("workspace lists: collision-qualified meetings and clients", () => {
         date: "2026-12-04",
       });
       // A namesake hidden behind an archived project never enters the visible
-      // collection, so it can never qualify a visible meeting: it shares the
-      // title and date of the two projectless ones above.
-      await app.store.createMeeting({
+      // collection, so it can never qualify a visible meeting: it shares both
+      // the title and the exact stored date of that visible singleton, so only
+      // the archival rule keeps it from making the singleton a collision.
+      const hiddenNamesake = await app.store.createMeeting({
         clientId: client.id,
         engagementId: engagement.id,
         projectId: archivedProject.id,
         title: "Review",
-        date: "2026-12-03",
+        date: "2026-12-04",
       });
+      assert.deepEqual(
+        [one.id, two.id, otherDay.id, hiddenNamesake.id],
+        ["meeting-1", "meeting-2", "meeting-3", "meeting-4"],
+        "the fixture takes the ids the qualified labels are numbered from",
+      );
 
       const body = (await send(app.origin, { path: "/meetings" })).body;
       const list = readCollection(body, "meetings");
-      assert.deepEqual(new Set(list.ids), new Set([one.id, two.id, otherDay.id]),
-        "the archived project's namesake is hidden from the list");
-      const label = (id: string): string => list.row(id)!.title;
-      assert.equal(label(one.id), "Review (Meeting #1) · Q1 growth plan (Engagement #1)",
-        "a projectless colliding meeting names its own engagement and number");
-      assert.equal(label(two.id), "Review (Meeting #2) · Q1 growth plan (Engagement #1)",
-        "the identical parent still leaves the meeting number distinct");
-      assert.equal(label(otherDay.id), "Review",
-        "the same title on a different date stays a plain singleton");
+      assert.deepEqual(
+        list.rows.map((row) => [row.id, row.title, row.href]),
+        [
+          ["meeting-3", "Review", "/meetings/meeting-3"],
+          ["meeting-2", "Review (Meeting #2) · Q1 growth plan (Engagement #1)", "/meetings/meeting-2"],
+          ["meeting-1", "Review (Meeting #1) · Q1 growth plan (Engagement #1)", "/meetings/meeting-1"],
+        ],
+        "the archived project's namesake is hidden, the dated singleton stays plain and the earlier pair is numbered",
+      );
       assert.equal(list.row(otherDay.id)!.datetime, "2026-12-04", "the singleton keeps its own stored day");
 
       // The archived namesake client causes no collision: the one active

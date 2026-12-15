@@ -12,6 +12,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { chromium, type Browser, type Locator } from "playwright-core";
 import { registerRoutes } from "../src/index.ts";
 import { appRoutes, startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -116,6 +117,144 @@ function contrast(foreground: string, background: string): number {
 
 /** The two themes every effective-style check is made in. */
 const THEMES = ["light", "dark"] as const;
+
+// ---------------------------------------------------------------------------
+// Live browser observation of the client page's Meetings panel
+// ---------------------------------------------------------------------------
+
+/** The fixed viewport height every live browser observation uses. */
+const LIVE_VIEWPORT_HEIGHT = 900;
+
+/** The tolerance, in CSS pixels, that fractional layout rounding may spend. */
+const LAYOUT_EPSILON = 0.5;
+
+/** One measured rectangle in CSS pixels, in viewport coordinates. */
+interface Box {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** One clipping ancestor and the padding box it clips its content to. */
+interface Clip {
+  readonly name: string;
+  readonly box: Box;
+}
+
+/** Everything one live meeting row measures in one viewport and theme. */
+interface RowGeometry {
+  readonly row: Box;
+  readonly title: Box;
+  readonly pencil: Box;
+  readonly glyph: Box;
+  readonly fragments: readonly Box[];
+  readonly clips: readonly Clip[];
+  readonly viewport: { readonly width: number; readonly height: number };
+}
+
+/**
+ * Launch the provided headless Chromium once: the environment's configured
+ * executable when it names one, otherwise the browser the driver already finds
+ * installed locally. A missing browser fails the test rather than being
+ * downloaded.
+ */
+function launchChromium(): Promise<Browser> {
+  const configured = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? process.env.CHROMIUM_EXECUTABLE_PATH ?? "";
+  return configured === ""
+    ? chromium.launch({ headless: true })
+    : chromium.launch({ headless: true, executablePath: configured });
+}
+
+/**
+ * Measure one meeting row as the browser laid it out: the row itself, its
+ * title link, its pencil link and the pencil glyph, every nonempty title text
+ * fragment from `Range.getClientRects()` (a wrapped title yields one per line
+ * or run), the viewport, and every ancestor that clips its content.
+ *
+ * This runs inside the page and reads only rendered geometry; it names no
+ * class, simulates no rule and imposes no spacing expectation.
+ */
+function measureRowInPage(
+  row: Element,
+  hrefs: { readonly titleHref: string; readonly editHref: string },
+): RowGeometry {
+  const boxOf = (rect: DOMRect | DOMRectReadOnly): Box => ({
+    left: rect.left,
+    top: rect.top,
+    right: rect.right,
+    bottom: rect.bottom,
+    width: rect.width,
+    height: rect.height,
+  });
+  const anchors = Array.from(row.querySelectorAll("a"));
+  const title = anchors.find((anchor) => anchor.getAttribute("href") === hrefs.titleHref);
+  const pencil = anchors.find((anchor) => anchor.getAttribute("href") === hrefs.editHref);
+  if (title === undefined) throw new Error(`no anchor in the row leads to ${hrefs.titleHref}`);
+  if (pencil === undefined) throw new Error(`no anchor in the row leads to ${hrefs.editHref}`);
+  const svg = pencil.querySelector("svg");
+  if (svg === null) throw new Error("the pencil anchor draws no glyph");
+
+  const fragments: Box[] = [];
+  const walker = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if ((node.textContent ?? "").trim() === "") continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    for (const rect of Array.from(range.getClientRects())) {
+      if (rect.width > 0 && rect.height > 0) fragments.push(boxOf(rect));
+    }
+  }
+
+  const clips: Clip[] = [];
+  for (let ancestor: Element | null = row.parentElement, index = 0;
+    ancestor !== null;
+    ancestor = ancestor.parentElement, index += 1) {
+    const style = getComputedStyle(ancestor);
+    if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+    const rect = ancestor.getBoundingClientRect();
+    const left = rect.left + ancestor.clientLeft;
+    const top = rect.top + ancestor.clientTop;
+    clips.push({
+      name: `${ancestor.tagName.toLowerCase()}#${index}`,
+      box: { left, top, right: left + ancestor.clientWidth, bottom: top + ancestor.clientHeight, width: ancestor.clientWidth, height: ancestor.clientHeight },
+    });
+  }
+
+  return {
+    row: boxOf(row.getBoundingClientRect()),
+    title: boxOf(title.getBoundingClientRect()),
+    pencil: boxOf(pencil.getBoundingClientRect()),
+    glyph: boxOf(svg.getBoundingClientRect()),
+    fragments,
+    clips,
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+  };
+}
+
+/** One box's containment inside another, allowing fractional layout rounding. */
+function inside(inner: Box, outer: Box): boolean {
+  return (
+    inner.left >= outer.left - LAYOUT_EPSILON &&
+    inner.right <= outer.right + LAYOUT_EPSILON &&
+    inner.top >= outer.top - LAYOUT_EPSILON &&
+    inner.bottom <= outer.bottom + LAYOUT_EPSILON
+  );
+}
+
+/** True when two boxes share no area beyond fractional rounding. */
+function clears(first: Box, second: Box): boolean {
+  const apartHorizontally = first.right <= second.left + LAYOUT_EPSILON || first.left >= second.right - LAYOUT_EPSILON;
+  const apartVertically = first.bottom <= second.top + LAYOUT_EPSILON || first.top >= second.bottom + LAYOUT_EPSILON;
+  return apartHorizontally || apartVertically;
+}
+
+/** True when a box paints with nonzero width and height. */
+function draws(box: Box): boolean {
+  return box.width > 0 && box.height > 0;
+}
 
 /** One element's own class names, split as the markup writes them. */
 function classesOf(element: PageElement): readonly string[] {
@@ -1821,24 +1960,158 @@ describe("client page: the acceptance cases", () => {
       }
 
       // The qualified labels stay readable beside their own pencils at both
-      // widths in both themes: the row shows the printed label once inside its
-      // shrinkable text track, and the pencil remains the row's own edit control.
-      for (const want of expected) {
-        const row = read.meeting(want.id)!;
+      // widths in both themes, observed live in Chromium against the served
+      // client page: four fresh browser contexts, each requesting its own
+      // viewport and colour scheme before the page loads.
+      const browser = await launchChromium();
+      try {
         for (const width of [390, 1366] as const) {
           for (const theme of THEMES) {
-            const links = row.page.links(row.content);
-            const titled = links.filter((anchor) => !(anchor.href ?? "").endsWith("/edit"));
-            assert.deepEqual(titled.map((anchor) => [visibleText(anchor), anchor.href]), [[want.label, want.href]],
-              `${want.id} ${width}/${theme}: the row prints the one qualified label and its own destination`);
-            assert.equal(visibleText(row.page.first(row.content, "data-row-content") ?? row.content).includes(want.label),
-              true, `${want.id} ${width}/${theme}: the label is the row's visible text`);
-            const pencil = row.edit;
-            assert.ok(pencil !== undefined, `${want.id} ${width}/${theme}: the row keeps its own pencil`);
-            assert.deepEqual([pencil!.label, pencil!.href], [want.editName, want.editHref],
-              `${want.id} ${width}/${theme}: the pencil keeps its accessible name and destination`);
+            const where = `${width}px ${theme}`;
+            const context = await browser.newContext({
+              viewport: { width, height: LIVE_VIEWPORT_HEIGHT },
+              colorScheme: theme,
+            });
+            try {
+              const view = await context.newPage();
+              const url = new URL(path, server.origin).href;
+              const response = await view.goto(url, { waitUntil: "load" });
+              assert.ok(response !== null, `${where}: the live browser receives a response for ${url}`);
+              assert.equal(response!.status(), 200, `${where}: the client page answers 200`);
+
+              // The served page's one content-addressed stylesheet is loaded and
+              // carries rules, so the presentation under test is the real cascade.
+              const sharedHref = servedStyles(page.body).href;
+              const sheets = await view.evaluate(() =>
+                Array.from(document.styleSheets).map((sheet) => ({
+                  path: sheet.href === null ? "" : new URL(sheet.href).pathname,
+                  rules: sheet.cssRules.length,
+                })),
+              );
+              assert.deepEqual(sheets, [{ path: sharedHref, rules: sheets[0]?.rules ?? 0 }],
+                `${where}: the page applies its one shared stylesheet from ${sharedHref}`);
+              assert.ok((sheets[0]?.rules ?? 0) > 0, `${where}: the linked stylesheet carries rules`);
+
+              // Settle layout and fonts, then confirm the live window really has
+              // the requested width and the requested colour scheme applied.
+              await view.evaluate(async () => {
+                await document.fonts.ready;
+                await new Promise<void>((resolve) => {
+                  requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                });
+              });
+              const live = await view.evaluate((wanted) => ({
+                innerWidth: window.innerWidth,
+                innerHeight: window.innerHeight,
+                requested: window.matchMedia(`(prefers-color-scheme: ${wanted})`).matches,
+                opposite: window.matchMedia(`(prefers-color-scheme: ${wanted === "dark" ? "light" : "dark"})`).matches,
+                colorScheme: getComputedStyle(document.documentElement).colorScheme,
+              }), theme);
+              assert.equal(live.innerWidth, width, `${where}: the live window is ${width}px wide`);
+              assert.ok(live.innerHeight > 0, `${where}: the live window has a height`);
+              assert.equal(live.requested, true, `${where}: the browser matches prefers-color-scheme: ${theme}`);
+              assert.equal(live.opposite, false, `${where}: the browser does not match the other colour scheme`);
+              assert.ok(live.colorScheme.split(/\s+/).includes(theme),
+                `${where}: the document root applies color-scheme: ${theme}, got ${JSON.stringify(live.colorScheme)}`);
+
+              // The one Meetings panel and the two rows in the dated history order.
+              const panel = view.locator('[data-panel="meetings"]');
+              assert.equal(await panel.count(), 1, `${where}: the client page carries its one Meetings panel`);
+              const rows = panel.locator("[data-record-id]");
+              const shown = await rows.evaluateAll((elements) =>
+                elements.map((element) => element.getAttribute("data-record-id") ?? ""),
+              );
+              assert.deepEqual(shown, expected.map((want) => want.id),
+                `${where}: the Meetings panel lists both meetings in dated history order, once each`);
+
+              for (const want of expected) {
+                const at = `${where} ${want.id}`;
+                const marked = panel.locator(`[data-record-id="${want.id}"]`);
+                assert.equal(await marked.count(), 1, `${at}: the row is marked with its own stored id`);
+                const rowElement = marked.locator("xpath=ancestor::li[1]");
+                assert.equal(await rowElement.count(), 1, `${at}: the marked row sits in one list row`);
+
+                // Exact accessible names find the title link and the pencil; the
+                // row carries one of each and no second title link.
+                const titleLink = rowElement.getByRole("link", { name: want.label, exact: true });
+                const pencilLink = rowElement.getByRole("link", { name: want.editName, exact: true });
+                assert.equal(await titleLink.count(), 1, `${at}: the row prints the one qualified title link`);
+                assert.equal(await pencilLink.count(), 1, `${at}: the row carries its one named pencil`);
+                assert.equal(await rowElement.getByRole("link").count(), 2,
+                  `${at}: the row carries exactly the title link and the pencil, no extra link`);
+                assert.equal(await titleLink.innerText(), want.label,
+                  `${at}: the rendered title reads the whole qualified label`);
+                assert.equal(await titleLink.getAttribute("href"), want.href,
+                  `${at}: the title link leads to its own meeting`);
+                assert.equal(await pencilLink.getAttribute("href"), want.editHref,
+                  `${at}: the pencil leads to its own meeting's edit form`);
+
+                // Bring the row into view, then measure what the browser drew.
+                // Centring keeps a fractional-height row wholly inside the
+                // viewport, where a minimal scroll can leave its last subpixel
+                // hanging below the fold.
+                await rowElement.evaluate((element) => element.scrollIntoView({ block: "center", inline: "nearest" }));
+                await view.evaluate(() => new Promise<void>((resolve) => {
+                  requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                }));
+                const geometry = await rowElement.evaluate(measureRowInPage, {
+                  titleHref: want.href,
+                  editHref: want.editHref,
+                });
+                const viewport: Box = {
+                  left: 0,
+                  top: 0,
+                  right: geometry.viewport.width,
+                  bottom: geometry.viewport.height,
+                  width: geometry.viewport.width,
+                  height: geometry.viewport.height,
+                };
+                assert.ok(inside(geometry.row, viewport), `${at}: the row sits inside the scrolled viewport`);
+                assert.deepEqual(
+                  [draws(geometry.title), draws(geometry.pencil), draws(geometry.glyph)],
+                  [true, true, true],
+                  `${at}: the title link, its pencil and the pencil glyph each have nonzero bounds`,
+                );
+                for (const [what, box] of [
+                  ["title link", geometry.title],
+                  ["pencil link", geometry.pencil],
+                  ["pencil glyph", geometry.glyph],
+                ] as const) {
+                  assert.ok(inside(box, geometry.row), `${at}: the ${what} stays inside its row`);
+                  assert.ok(inside(box, viewport), `${at}: the ${what} stays inside the viewport`);
+                  for (const clip of geometry.clips) {
+                    assert.ok(inside(box, clip.box), `${at}: the ${what} stays inside the ${clip.name} clip`);
+                  }
+                }
+                assert.ok(inside(geometry.glyph, geometry.pencil),
+                  `${at}: the visible pencil glyph sits inside its pencil link`);
+
+                // Every nonempty title text fragment is drawn, inside its row,
+                // viewport and clipping ancestors, and clear of the pencil.
+                assert.ok(geometry.fragments.length > 0, `${at}: the title prints at least one nonempty fragment`);
+                for (const fragment of geometry.fragments) {
+                  assert.ok(draws(fragment), `${at}: every title fragment has nonzero bounds`);
+                  assert.ok(inside(fragment, geometry.row), `${at}: every title fragment stays inside its row`);
+                  assert.ok(inside(fragment, viewport), `${at}: every title fragment stays inside the viewport`);
+                  for (const clip of geometry.clips) {
+                    assert.ok(inside(fragment, clip.box), `${at}: every title fragment stays inside the ${clip.name} clip`);
+                  }
+                  assert.ok(clears(fragment, geometry.pencil),
+                    `${at}: every title fragment stays clear of the pencil`);
+                }
+
+                // Both links are actionable in the browser: a trial click runs
+                // the full actionability checks without navigating away.
+                await titleLink.click({ trial: true });
+                await pencilLink.click({ trial: true });
+              }
+            } finally {
+              await context.close();
+            }
           }
         }
+      } finally {
+        await browser.close();
       }
     } finally {
       await server.close();

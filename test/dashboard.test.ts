@@ -945,31 +945,47 @@ describe("dashboard rendering", () => {
   it("leaves archived records out of the duplicate detection", async () => {
     const store = await openStore(tempDir());
     try {
-      const client = await store.createClient({ name: "Coincident" });
-      const engagement = await store.createEngagement({ clientId: client.id, name: "Coincident" });
+      // The visible pair carries two distinct names, so the only way either
+      // ancestry link could gain a number is if a duplicate that should have
+      // been filtered out of the collision families leaked back in.
+      const client = await store.createClient({ name: "Harbor" });
+      const engagement = await store.createEngagement({ clientId: client.id, name: "Retainer" });
       const task = await store.createTask({
         clientId: client.id, engagementId: engagement.id, title: "Shown", dueDate: "2026-12-04",
       });
-      // A directly archived client shares the name but is not visible.
-      const direct = await store.createClient({ name: "Coincident" });
+      // A directly archived client shares the visible client's name and is not
+      // visible, so it must not make Harbor a collision.
+      const direct = await store.createClient({ name: "Harbor" });
       await store.setArchived("client", direct.id, true);
-      // An indirectly archived one is hidden through its archived client.
+      // An indirectly archived engagement is hidden through its archived client
+      // and shares the visible engagement's name, so it must not make Retainer
+      // a collision either.
       const hiddenClient = await store.createClient({ name: "Hidden" });
-      const indirect = await store.createEngagement({ clientId: hiddenClient.id, name: "Coincident" });
+      const indirect = await store.createEngagement({ clientId: hiddenClient.id, name: "Retainer" });
       await store.setArchived("client", hiddenClient.id, true);
-      void indirect;
-      const rows = homeRowsOf(readHome(renderDashboard(store.snapshot(), fixedClock("2026-12-05")).html), "Overdue tasks");
       assert.deepEqual(
-        rows[0]!.links.slice(1).map((one) => [one.href, one.text]),
-        [
-          [`/clients/${client.id}`, "Coincident (Client #1)"],
-          [`/engagements/${engagement.id}`, "Coincident (Engagement #1)"],
-        ],
-        "the two visible levels are still told apart and no archived id joins their families",
+        [client.id, engagement.id, direct.id, hiddenClient.id],
+        ["client-1", "engagement-1", "client-2", "client-3"],
+        "the fixture takes the ids its archived namesakes would be numbered after",
       );
-      assert.equal(rows[0]!.id, task.id);
-      assert.ok(!rows[0]!.outer.includes("Client #2"), "the directly archived namesake adds no label");
-      assert.ok(!rows[0]!.outer.includes("Engagement #2"), "the indirectly archived namesake adds no label");
+
+      const rows = homeRowsOf(readHome(renderDashboard(store.snapshot(), fixedClock("2026-12-05")).html), "Overdue tasks");
+      assert.deepEqual(rows.map((row) => row.id), ["task-1"], "the Overdue tasks group shows the one visible task once");
+      const row = rows[0]!;
+      assert.equal(homeText(row, "title"), "Shown", "the task keeps its stored title");
+      assert.equal(homeField(row, "date").datetime, "2026-12-04", "the task keeps its stored due date");
+      assert.deepEqual(
+        row.links.slice(1).map((one) => [one.text, one.href]),
+        [
+          ["Harbor", "/clients/client-1"],
+          ["Retainer", "/engagements/engagement-1"],
+        ],
+        "the two visible levels stay plain: no archived namesake joins their families",
+      );
+      assert.ok(!row.outer.includes("Client #"), "the directly archived client adds no qualifier to the client link");
+      assert.ok(!row.outer.includes("Engagement #"), "the indirectly archived engagement adds no qualifier to the engagement link");
+      void indirect;
+      void task;
     } finally {
       await store.close();
     }
