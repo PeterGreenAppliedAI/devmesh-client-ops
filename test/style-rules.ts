@@ -365,20 +365,35 @@ export function winningDeclarations(
   };
   const tokens = themeTokens(style, theme);
   const setBorder = (source: string, sides: readonly string[], specificity: Match): void => {
-    const parts = source.split(/\s+/);
     // A shorthand's width may name a token; the token map the page serves
-    // resolves it here, so `border-bottom:var(--space-0) solid ...` competes
-    // with a real zero width rather than with a missing length.
+    // resolves it here, so `border-top:var(--space-0) solid var(--divider)`
+    // competes with a real zero width and keeps the divider as its colour
+    // rather than mistaking the width token for the colour.
+    const parts = source.split(/\s+/);
     const resolved = resolveValue(source, tokens).split(/\s+/);
-    const width =
-      resolved.find((part) => /^-?(?:\d|\.\d)/.test(part) && /(px|rem|em|%|pt|ch)?$/.test(part)) ?? "0";
-    const style_ =
-      parts.find((part) => /^(none|hidden|dotted|dashed|solid|double)$/.test(part)) ?? "none";
-    const colour = parts.find((part) => part.startsWith("var(") || part.startsWith("#")) ?? "currentColor";
+    let width: string | undefined;
+    let style_: string | undefined;
+    let colour: string | undefined;
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = parts[index] ?? "";
+      const value = resolved[index] ?? part;
+      if (style_ === undefined && /^(none|hidden|dotted|dashed|solid|double)$/.test(part)) {
+        style_ = part;
+        continue;
+      }
+      if (width === undefined && /^-?(?:\d|\.\d)/.test(value)) {
+        width = value;
+        continue;
+      }
+      if (colour === undefined && part.length > 0) colour = part;
+    }
+    const widthValue = width ?? "0";
+    const styleValue = style_ ?? "none";
+    const colourValue = colour ?? "currentColor";
     for (const side of sides) {
-      set(`border-${side}-width`, width, specificity, (order += 1));
-      set(`border-${side}-style`, style_, specificity, (order += 1));
-      set(`border-${side}-color`, colour, specificity, (order += 1));
+      set(`border-${side}-width`, widthValue, specificity, (order += 1));
+      set(`border-${side}-style`, styleValue, specificity, (order += 1));
+      set(`border-${side}-color`, colourValue, specificity, (order += 1));
     }
   };
   for (const rule of parseRules(style)) {

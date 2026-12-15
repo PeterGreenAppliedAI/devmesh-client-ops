@@ -730,8 +730,8 @@ export const UI_STYLE = [
   // shrinkable tracks side by side from the shell's desktop breakpoint, so a
   // long name, a long row or a wide tally never widens the document.
   ".client-pair{min-width:0}",
-  ".client-pair>.section{border-top:var(--space-0) solid var(--divider);padding-top:var(--space-0);margin-top:var(--space-0)}",
-  ".client-pair .section:first-child{border-top:var(--space-0) solid var(--divider);padding-top:var(--space-0);margin-top:var(--space-0)}",
+  ".client-pair>.section{padding-top:var(--space-0);margin-top:var(--space-0)}",
+  ".client-pair .section:first-child{padding-top:var(--space-0);margin-top:var(--space-0)}",
   // Both cards of the upper pair share their header bar's own height: the one
   // card with an extra action in its head does not lift its divider above its
   // neighbour's.
