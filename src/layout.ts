@@ -26,6 +26,7 @@
 import { isEffectivelyArchived } from "./archive.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import { escapeHtml, link, uiLink } from "./html.ts";
+import { collisionIds, numberedLabel } from "./record-labels.ts";
 import type { Snapshot } from "./store.ts";
 import { matchTranscriptSourcePath, resolveSourceTarget, sourceHref } from "./transcript-source-pages.ts";
 import { devMeshMark, icon, type IconName } from "./ui-icons.ts";
@@ -638,13 +639,15 @@ function clientShortcuts(context: LayoutContext): string {
   // filtering and the active page never repaint it. The tone class is appended
   // to the shared anchor markup only where the id earns the second tone, so a
   // typical document adds nothing.
+  const collisions = collisionIds(context.clients);
   const items = context.clients
     .map((client) => {
       const current = client.id === context.activeClientId ? ' aria-current="location"' : "";
       // The dot's own tone is a stable hook on the anchor, emitted only where
       // the id earns the second tone, so a typical document adds no bytes.
       const tone = clientDotTone(client.id) === "teal" ? ' data-dot-tone="teal"' : "";
-      return `<a href="/clients/${encodeURIComponent(client.id)}"${current}${tone} class="ui-link">${escapeHtml(client.name)}</a>`;
+      const label = collisions.has(client.id) ? numberedLabel("Client", client.id, client.name) : client.name;
+      return `<a href="/clients/${encodeURIComponent(client.id)}"${current}${tone} class="ui-link">${escapeHtml(label)}</a>`;
     })
     .join("");
   return `<nav class="client-shortcuts" aria-label="Client shortcuts"><div class="nav-title">Client shortcuts</div>${items}</nav>`;

@@ -1376,3 +1376,55 @@ describe("app frame: the shell reader's three acceptance cases", () => {
     }
   });
 });
+
+describe("app frame: same-named clients in the shared shortcuts", () => {
+  const NAME = "Northwind Advisory";
+  const expected = [
+    [`${NAME} (Client #1)`, "/clients/client-1"],
+    [`${NAME} (Client #2)`, "/clients/client-2"],
+    [`${NAME} (Client #3)`, "/clients/client-3"],
+    [`${NAME} (Client #4)`, "/clients/client-4"],
+  ] as const;
+
+  it("numbers each same-named shortcut in both presentations across the shell", async () => {
+    const server = await running();
+    try {
+      for (let n = 1; n <= 4; n += 1) {
+        const client = await server.store.createClient({ name: NAME });
+        assert.equal(client.id, `client-${n}`);
+      }
+
+      const paths: readonly [string, string | null][] = [
+        ["/clients", null],
+        ["/clients/client-1", "client-1"],
+        ["/meetings", null],
+        ["/new/task", null],
+        ["/archived", null],
+        ["/kanban", null],
+        ["/new/work-item", null],
+        ["/new/meeting", null],
+      ];
+      for (const [path, currentClient] of paths) {
+        const reply = await send(server.origin, { path });
+        assert.equal(reply.status, 200, `${path}: ${reply.body}`);
+        const copies = readShell(reply.body).copies();
+        assert.equal(copies.length, 2, `${path}: one visible copy per presentation`);
+        for (const copy of copies) {
+          assert.equal(copy.shortcutTitle, "Client shortcuts", `${path}: ${copy.name} titles its shortcuts`);
+          assert.deepEqual(
+            copy.shortcuts.map((link) => [link.label, link.href]),
+            expected,
+            `${path}: the ${copy.name} copy numbers the same-named clients in stored order`,
+          );
+          assert.deepEqual(
+            copy.shortcuts.filter((link) => link.current === "location").map((link) => link.href),
+            currentClient === null ? [] : [`/clients/${currentClient}`],
+            `${path}: the ${copy.name} copy marks exactly the current client`,
+          );
+        }
+      }
+    } finally {
+      await server.close();
+    }
+  });
+});
