@@ -1738,6 +1738,112 @@ describe("client page: the acceptance cases", () => {
       await server.close();
     }
   });
+
+  it("D2: qualifies identical meetings in the Meetings panel and follows each one's own title and pencil", async () => {
+    const server = await running();
+    try {
+      // A separate fixture from the ordinary Northwind mockup sample: two
+      // identically named active clients, one project-1 named Pricing review,
+      // and the two identical Review meetings on 2026-12-03 under project-1.
+      const client = await server.store.createClient({ name: "Northwind Advisory" });
+      const namesake = await server.store.createClient({ name: "Northwind Advisory" });
+      assert.deepEqual([client.id, namesake.id], ["client-1", "client-2"],
+        "the pair of identically named clients takes the first two ids");
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Q1 growth plan" });
+      const project = await server.store.createProject({ engagementId: engagement.id, name: "Pricing review" });
+      assert.equal(project.id, "project-1");
+      const one = await server.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        projectId: project.id,
+        title: "Review",
+        date: "2026-12-03",
+      });
+      const two = await server.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        projectId: project.id,
+        title: "Review",
+        date: "2026-12-03",
+      });
+      assert.deepEqual([one.id, two.id], ["meeting-1", "meeting-2"]);
+
+      const path = `/clients/${client.id}`;
+      const page = await send(server.origin, path);
+      assert.equal(page.status, 200, path);
+      const read = new ClientPage(page.body);
+      const section = read.meetingsSection;
+      assert.ok(section !== undefined, "the client page carries its one Meetings panel");
+      assert.deepEqual(section.rows.map((row) => row.id), ["meeting-2", "meeting-1"],
+        "both meetings are drawn in the dated history order, once each");
+
+      const expected = [
+        {
+          id: two.id,
+          label: "Review (Meeting #2) · Pricing review (Project #1)",
+          href: "/meetings/meeting-2",
+          editHref: "/meetings/meeting-2/edit",
+          editName: "Edit Review (Meeting #2) · Pricing review (Project #1)",
+        },
+        {
+          id: one.id,
+          label: "Review (Meeting #1) · Pricing review (Project #1)",
+          href: "/meetings/meeting-1",
+          editHref: "/meetings/meeting-1/edit",
+          editName: "Edit Review (Meeting #1) · Pricing review (Project #1)",
+        },
+      ];
+      for (const want of expected) {
+        const row = read.meeting(want.id);
+        assert.ok(row !== undefined, `${want.id}: the row is read by its own stored id`);
+        // The visible title and the accessible edit name are read apart, and
+        // both carry the same qualified label.
+        assert.equal(row!.title, want.label, `${want.id}: the linked title is qualified`);
+        assert.equal(row!.editName, want.editName, `${want.id}: the pencil is named with the same label`);
+        assert.equal(row!.href, want.href, `${want.id}: the title leads to its own meeting`);
+        assert.equal(row!.editHref, want.editHref, `${want.id}: the pencil leads to its own edit`);
+        // The date tile and readable date keep their December 03 wording.
+        assert.equal(row!.tileMonth, "DEC", `${want.id}: the month tile`);
+        assert.equal(row!.tileDay, "03", `${want.id}: the day tile`);
+        assert.equal(row!.date, "Thu 3 Dec 2026", `${want.id}: the readable date`);
+        assert.equal(row!.datetime, "2026-12-03", `${want.id}: the stored date beside it`);
+
+        // Following both destinations from their own rows: the detail page
+        // names the meeting, and the edit form still holds the stored title.
+        const detail = await send(server.origin, row!.href);
+        assert.equal(detail.status, 200, `${row!.href} opens the meeting`);
+        assert.ok(textOf(mainBody(detail.body)).includes("Review"), `${want.id}: the detail page names the meeting`);
+        assert.ok(detail.body.includes("2026-12-03"), `${want.id}: the detail page keeps the stored date`);
+        const edit = await send(server.origin, row!.editHref);
+        assert.equal(edit.status, 200, `${row!.editHref} opens the edit form`);
+        assert.equal(readForm(edit.body).controlLabeled("Title")?.value, "Review",
+          `${want.id}: the opened Title control holds the original stored title, never the qualified label`);
+      }
+
+      // The qualified labels stay readable beside their own pencils at both
+      // widths in both themes: the row shows the printed label once inside its
+      // shrinkable text track, and the pencil remains the row's own edit control.
+      for (const want of expected) {
+        const row = read.meeting(want.id)!;
+        for (const width of [390, 1366] as const) {
+          for (const theme of THEMES) {
+            const links = row.page.links(row.content);
+            const titled = links.filter((anchor) => !(anchor.href ?? "").endsWith("/edit"));
+            assert.deepEqual(titled.map((anchor) => [visibleText(anchor), anchor.href]), [[want.label, want.href]],
+              `${want.id} ${width}/${theme}: the row prints the one qualified label and its own destination`);
+            assert.equal(visibleText(row.page.first(row.content, "data-row-content") ?? row.content).includes(want.label),
+              true, `${want.id} ${width}/${theme}: the label is the row's visible text`);
+            const pencil = row.edit;
+            assert.ok(pencil !== undefined, `${want.id} ${width}/${theme}: the row keeps its own pencil`);
+            assert.deepEqual([pencil!.label, pencil!.href], [want.editName, want.editHref],
+              `${want.id} ${width}/${theme}: the pencil keeps its accessible name and destination`);
+          }
+        }
+      }
+    } finally {
+      await server.close();
+    }
+  });
 });
 
 describe("client page: the four-engagement column flow", () => {

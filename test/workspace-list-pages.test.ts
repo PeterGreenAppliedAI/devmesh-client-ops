@@ -1837,3 +1837,228 @@ describe("workspace lists: the composed Tasks document", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Collision-qualified meetings and clients: identical titles and dates are
+// told apart in the Meetings table before a visitor opens one, and a duplicate
+// active client is qualified in the Client cell
+// ---------------------------------------------------------------------------
+
+describe("workspace lists: collision-qualified meetings and clients", () => {
+  it("D1: qualifies identical meetings with their meeting and project numbers and follows each row's own links", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      app.ticks.set(new Date(2026, 11, 5, 12, 0, 0));
+      const first = await app.store.createClient({ name: "Northwind Advisory" });
+      const duplicate = await app.store.createClient({ name: "Northwind Advisory" });
+      assert.deepEqual([first.id, duplicate.id], ["client-1", "client-2"],
+        "the pair of identically named clients takes the first two client ids");
+      const engagement = await app.store.createEngagement({ clientId: first.id, name: "Q1 growth plan" });
+      assert.equal(engagement.id, "engagement-1");
+      const project = await app.store.createProject({ engagementId: engagement.id, name: "Pricing review" });
+      assert.equal(project.id, "project-1");
+      const one = await app.store.createMeeting({
+        clientId: first.id,
+        engagementId: engagement.id,
+        projectId: project.id,
+        title: "Review",
+        date: "2026-12-03",
+      });
+      const two = await app.store.createMeeting({
+        clientId: first.id,
+        engagementId: engagement.id,
+        projectId: project.id,
+        title: "Review",
+        date: "2026-12-03",
+      });
+      assert.deepEqual([one.id, two.id], ["meeting-1", "meeting-2"], "the pair takes meeting-1 and meeting-2");
+
+      const body = (await send(app.origin, { path: "/meetings" })).body;
+      const list = readCollection(body, "meetings");
+      // Meetings order latest date first, ties by descending id, so the second
+      // meeting leads; each row carries its own qualified label and its own
+      // detail destination.
+      assert.deepEqual(list.ids, ["meeting-2", "meeting-1"],
+        "the two identical meetings are drawn in the selector's order, once each");
+      assert.deepEqual(
+        list.rows.map((row) => [row.title, row.href]),
+        [
+          ["Review (Meeting #2) · Pricing review (Project #1)", "/meetings/meeting-2"],
+          ["Review (Meeting #1) · Pricing review (Project #1)", "/meetings/meeting-1"],
+        ],
+        "each row qualifies its own meeting and its own project and links its own record",
+      );
+      assert.deepEqual(list.columns.map((column) => column.label),
+        ["Title", "Status", "Owner", "Meeting date", "Client"],
+        "the Meetings table keeps its five associated columns");
+      assert.deepEqual(list.add, { label: "Add meeting", href: "/new/meeting" },
+        "the collection keeps its one Add meeting action");
+      for (const row of list.rows) {
+        const cells = list.cellsOf(row);
+        assert.equal(cells.length, 5, "every meeting row has five cells");
+        assert.deepEqual(cells.map((cell) => cell.text), [
+          row.title,
+          "\u2014",
+          "\u2014",
+          "Thu 3 Dec 2026",
+          "Northwind Advisory (Client #1)",
+        ], `${row.id}: the row reads its own qualified title, two inapplicable fields, its date and its qualified client`);
+        for (const index of [1, 2]) {
+          assert.deepEqual(cells[index].marks, [{ name: "Not applicable", text: "\u2014" }],
+            `${row.id}: the ${cells[index].column} cell names the dash Not applicable`);
+        }
+        assert.equal(row.datetime, "2026-12-03", `${row.id}: the stored day is the row's own`);
+        assert.equal(row.field("Meeting date")!.links.length, 0, `${row.id}: the date is words, not a link`);
+        // The duplicate active client has no meetings of its own, and still
+        // qualifies the Client cell: the rule is over the visible client list.
+        assert.deepEqual(cells[4].links, [
+          { label: "Northwind Advisory (Client #1)", href: "/clients/client-1" },
+        ], `${row.id}: the Client value is that client's own qualified link`);
+      }
+
+      // The identifiers stay readable inside their own rows at both widths in
+      // both themes: the label is the row's whole linked title and the pair fits.
+      for (const row of list.rows) {
+        for (const width of [390, 1366] as const) {
+          for (const theme of ["light", "dark"] as const) {
+            const seen = list.observe(row, { width, theme });
+            assert.deepEqual(seen.pairs[0].links, [{ label: row.title, href: row.href }],
+              `${row.id} ${width}/${theme}: the whole qualified label is the title link`);
+            assert.ok(seen.pairs.every((pair) => pair.fits),
+              `${row.id} ${width}/${theme}: every pair fits the card, so no identifier is clipped`);
+          }
+        }
+      }
+
+      // Following each row's own detail link opens that meeting's record, whose
+      // heading is the stored title, untouched.
+      for (const row of list.rows) {
+        const detail = await send(app.origin, { path: row.href });
+        assert.equal(detail.status, 200, `${row.href} opens the meeting the row names`);
+        assert.deepEqual(headingsOf(detail.body), ["Review"],
+          `${row.href} heads the stored title alone`);
+        assert.ok(!detail.body.includes(row.title),
+          `${row.href} never stores or displays the qualified presentation label as its title`);
+      }
+
+      // Sorting by Title still compares the stored titles and then the ids, so
+      // the ascending pair puts meeting-1 first, each with its own qualified label.
+      const byTitle = await send(app.origin, { path: "/meetings?sort=title" });
+      const sorted = readCollection(byTitle.body, "meetings");
+      assert.deepEqual(sorted.columns.map((column) => column.sort || "-"),
+        ["ascending", "-", "-", "-", "-"], "the Title header is the one marked as sorted");
+      assert.deepEqual(
+        sorted.rows.map((row) => [row.id, row.title, row.href]),
+        [
+          ["meeting-1", "Review (Meeting #1) · Pricing review (Project #1)", "/meetings/meeting-1"],
+          ["meeting-2", "Review (Meeting #2) · Pricing review (Project #1)", "/meetings/meeting-2"],
+        ],
+        "?sort=title orders meeting-1 before meeting-2 on the stored title and id",
+      );
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("falls back to the engagement for projectless collisions and qualifies only the visible collection", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      const client = await app.store.createClient({ name: "Northwind Advisory" });
+      const archivedNamesake = await app.store.createClient({ name: "Northwind Advisory" });
+      await app.store.setArchived("client", archivedNamesake.id, true);
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Q1 growth plan" });
+      assert.equal(engagement.id, "engagement-1");
+      const archivedProject = await app.store.createProject({
+        engagementId: engagement.id,
+        name: "Pricing review",
+      });
+      await app.store.setArchived("project", archivedProject.id, true);
+
+      // Two projectless meetings colliding on the same title and date.
+      const one = await app.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Review",
+        date: "2026-12-03",
+      });
+      const two = await app.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Review",
+        date: "2026-12-03",
+      });
+      // The same title on another date is a singleton, and stays plain.
+      const otherDay = await app.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Review",
+        date: "2026-12-04",
+      });
+      // A namesake hidden behind an archived project never enters the visible
+      // collection, so it can never qualify a visible meeting: it shares the
+      // title and date of the two projectless ones above.
+      await app.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        projectId: archivedProject.id,
+        title: "Review",
+        date: "2026-12-03",
+      });
+
+      const body = (await send(app.origin, { path: "/meetings" })).body;
+      const list = readCollection(body, "meetings");
+      assert.deepEqual(new Set(list.ids), new Set([one.id, two.id, otherDay.id]),
+        "the archived project's namesake is hidden from the list");
+      const label = (id: string): string => list.row(id)!.title;
+      assert.equal(label(one.id), "Review (Meeting #1) · Q1 growth plan (Engagement #1)",
+        "a projectless colliding meeting names its own engagement and number");
+      assert.equal(label(two.id), "Review (Meeting #2) · Q1 growth plan (Engagement #1)",
+        "the identical parent still leaves the meeting number distinct");
+      assert.equal(label(otherDay.id), "Review",
+        "the same title on a different date stays a plain singleton");
+      assert.equal(list.row(otherDay.id)!.datetime, "2026-12-04", "the singleton keeps its own stored day");
+
+      // The archived namesake client causes no collision: the one active
+      // Northwind Advisory is a singleton in the visible client list.
+      for (const id of [one.id, two.id, otherDay.id]) {
+        const row = list.row(id)!;
+        assert.deepEqual(row.field("Client")!.links, [
+          { label: "Northwind Advisory", href: `/clients/${client.id}` },
+        ], `${id}: the Client cell stays plain when only archived namesakes share the name`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps colliding meeting labels escaped once and their destinations encoded", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      const client = await app.store.createClient({ name: "Escaped & Co" });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Board <work>" });
+      const title = "Review <b> & \"q\"";
+      for (let n = 0; n < 2; n++) {
+        await app.store.createMeeting({
+          clientId: client.id,
+          engagementId: engagement.id,
+          title,
+          date: "2026-12-03",
+        });
+      }
+      const body = (await send(app.origin, { path: "/meetings" })).body;
+      const list = readCollection(body, "meetings");
+      assert.deepEqual(list.rows.map((row) => row.title), [
+        `Review <b> & "q" (Meeting #2) · Board <work> (Engagement #1)`,
+        `Review <b> & "q" (Meeting #1) · Board <work> (Engagement #1)`,
+      ], "the qualified label is plain text for the reader");
+      const main = mainOf(body);
+      assert.ok(main.includes("Review &lt;b&gt; &amp; &quot;q&quot; (Meeting #2) · Board &lt;work&gt; (Engagement #1)"),
+        "the qualified label is escaped exactly once in the emitted markup");
+      assert.ok(!main.includes(title), "the stored title never reaches the document as markup");
+      assert.deepEqual(list.rows.map((row) => row.href), ["/meetings/meeting-2", "/meetings/meeting-1"]);
+      assert.ok(!/<[^>]*\son\w+=/.test(main), "no stored text becomes an event handler");
+    } finally {
+      await app.close();
+    }
+  });
+});
