@@ -119,6 +119,43 @@ export interface CollectionObservation {
   readonly sortLinks: readonly SortControl[];
   /** Every row's layout at this width: its tracks, cell placement, first-line pair and fields. */
   readonly rows: readonly RowLayout[];
+  /** The Meetings presentation the observed record carries: its grouped title, protected identifiers and date room. */
+  readonly meeting: MeetingObservation | undefined;
+}
+
+/**
+ * One meeting record's presentation at one width and theme: the primary and
+ * secondary text of its grouped title link, how prominently each is drawn, the
+ * protected identifier runs, the last title word's attachment and whether its
+ * readable date stays on one line while the title column keeps room to wrap.
+ */
+export interface MeetingObservation {
+  /** The whole linked label, as a person reads it in full. */
+  readonly title: string;
+  /** The primary text, carrying the title and any generated meeting identifier. */
+  readonly primary: string;
+  /** The quieter parent context on its own line, or "" for a singleton. */
+  readonly secondary: string;
+  /** True when the secondary context is a block after the primary text. */
+  readonly secondaryOwnLine: boolean;
+  /** True when the primary text carries the heavier weight and stronger ink. */
+  readonly primaryProminent: boolean;
+  /** The final title word and generated identifier when they travel together as one block. */
+  readonly tail: string;
+  /** Every protected identifier run the record draws, with whether it is kept on one line. */
+  readonly identifiers: readonly { readonly text: string; readonly intact: boolean }[];
+  /** The readable date as a person reads it. */
+  readonly date: string;
+  /** True when the date is kept on one line at this width. */
+  readonly dateOneLine: boolean;
+  /** True when the title column keeps room to wrap beside the date and client columns. */
+  readonly titleReflows: boolean;
+  /** True when the final title word and identifier can wrap inside their own bounded block. */
+  readonly tailBounded: boolean;
+  /** The room left to the title column after the content-sized date and client columns, in px. */
+  readonly titleRoomPx: number;
+  /** True when the date, intact identifiers and title room all fit the available width. */
+  readonly fits: boolean;
 }
 
 /**
@@ -959,6 +996,7 @@ export class CollectionPage {
    */
   observe(row: CollectionRow, options: { readonly width: number; readonly theme: "light" | "dark" }): CollectionObservation {
     const style = servedStyle(this.page.html);
+    const meeting = this.meetingObservation(row, options, cascadeStyle(this.page.html));
     const scope = this.scope;
     const table = this.table;
     const cards = this.page
@@ -1057,6 +1095,117 @@ export class CollectionPage {
             },
       sortLinks: this.sortControls(options),
       rows: this.rowLayouts(options),
+      meeting,
+    };
+  }
+
+  /**
+   * One meeting row's presentation as a browser lays it out at one width and
+   * theme: the grouped title link's primary and secondary text, their relative
+   * prominence and line grouping, the protected identifier runs, the final
+   * title word's attachment, the date's single line and the room the title
+   * column keeps for wrapping. A row that draws no grouped meeting link yields
+   * no meeting observation rather than a guess.
+   */
+  private meetingObservation(
+    row: CollectionRow,
+    options: { readonly width: number; readonly theme: "light" | "dark" },
+    style: string,
+  ): MeetingObservation | undefined {
+    const td = this.page.descendants(row.element).filter((cell) => cell.tag === "td");
+    const titleCell = td[0];
+    const primary = this.page.within(titleCell, "data-meeting-primary")[0];
+    if (titleCell === undefined || primary === undefined) return undefined;
+    const tail = this.page.within(titleCell, "data-title-tail")[0];
+    const context = this.page.within(titleCell, "data-meeting-context")[0];
+    const anchor = this.page.links(titleCell)[0];
+    const cellCss = effectiveCss(style, frameOf(titleCell), options);
+    const primaryCss = inheritedCss(style, frameOf(primary), options, ["color", "font-weight"]);
+    const contextCss = context === undefined ? undefined : effectiveCss(style, frameOf(context), options);
+    const tailCss = tail === undefined ? undefined : effectiveCss(style, frameOf(tail), options);
+    const primaryWeight = Number(primaryCss.get("font-weight") ?? "400");
+    const secondaryWeight = Number(contextCss?.get("font-weight") ?? primaryWeight);
+    const primaryProminent =
+      context === undefined ||
+      (primaryWeight > secondaryWeight &&
+        primaryCss.get("color") !== contextCss?.get("color") &&
+        contextCss?.get("display") === "block");
+    const identifiers = this.page.within(row.element, "data-id-suffix").map((element) => ({
+      text: visibleText(element),
+      intact: effectiveCss(style, frameOf(element), options).get("white-space") === "nowrap",
+    }));
+    const timeElement = this.page.descendants(row.element).find((element) => element.tag === "time");
+    const dateText = visibleText(timeElement);
+    const dateCss = timeElement === undefined ? undefined : effectiveCss(style, frameOf(timeElement), options);
+    const dateCellCss = td[1] === undefined ? undefined : effectiveCss(style, frameOf(td[1]), options);
+    const dateOneLine =
+      dateCellCss?.get("white-space") === "nowrap" || dateCss?.get("white-space") === "nowrap";
+    // The card's own room: the collection table's content width after its
+    // padding, read the same way the pair check reads it.
+    const style2 = style;
+    const cards = this.page
+      .withAttr("class")
+      .filter((element) => (attrOf(element, "class") ?? "").split(/\s+/).includes("collection-table"));
+    const scope = this.scope;
+    const card = scope?.ancestors.find((element) => cards.includes(element)) ?? cards[0];
+    const cardCss = card === undefined ? new Map<string, string>() : effectiveCss(style2, frameOf(card), options);
+    const border = (cardCss.get("border-left-width") ?? "0").replace(/px$/, "");
+    const contentWidth = (lengthPx(cardCss.get("width")) ?? options.width) -
+      (lengthPx(cardCss.get("padding-left")) ?? 0) -
+      (lengthPx(cardCss.get("padding-right")) ?? 0) -
+      (Number.isFinite(Number(border)) ? Number(border) * 2 : 0);
+    const cellPadding = 2 * (lengthPx(cellCss.get("padding-left")) ?? 0);
+    // The date column is content-sized, so its unbreakable floor is the whole
+    // readable date when it is kept on one line; the client column's floor is
+    // its widest unbreakable unit, each protected identifier counting whole.
+    const dateFloor = dateOneLine ? dateText.length * GLYPH_PX : 0;
+    const clientValue = td[2] === undefined ? undefined : this.page.first(td[2], "data-field-value");
+    const clientUnits: string[] = [];
+    const walk = (element: PageElement | undefined, whole: boolean): void => {
+      if (element === undefined) return;
+      const isProtected = whole || attrOf(element, "data-id-suffix") !== undefined;
+      if (isProtected) {
+        const text = visibleText(element);
+        if (text !== "") clientUnits.push(text);
+        return;
+      }
+      for (const child of element.children) walk(child, false);
+      const own = element.text;
+      if (element.children.length === 0 && own !== "") {
+        for (const word of own.split(/\s+/)) if (word !== "") clientUnits.push(word);
+      }
+    };
+    walk(clientValue, false);
+    if (clientUnits.length === 0 && clientValue !== undefined) {
+      for (const word of visibleText(clientValue).split(/\s+/)) if (word !== "") clientUnits.push(word);
+    }
+    const clientFloor = clientUnits.reduce((best, unit) => Math.max(best, unit.length * GLYPH_PX), 0);
+    const titleRoomPx = contentWidth - dateFloor - clientFloor - cellPadding * 2;
+    const table = this.table;
+    const tableCss = table === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(table), options);
+    const tableMinWidth = lengthPx(tableCss.get("min-width")) ?? 0;
+    const titleReflows =
+      cellCss.get("overflow-wrap") === "anywhere" ||
+      cellCss.get("word-break") === "break-word" ||
+      cellCss.get("white-space") === "normal";
+    return {
+      title: spokenText(anchor),
+      primary: spokenText(primary),
+      secondary: context === undefined ? "" : spokenText(context),
+      secondaryOwnLine: context !== undefined && contextCss?.get("display") === "block",
+      primaryProminent,
+      tail: tail === undefined ? "" : spokenText(tail),
+      identifiers,
+      date: dateText,
+      dateOneLine,
+      titleReflows,
+      tailBounded:
+        tail !== undefined &&
+        tailCss?.get("display") === "inline-block" &&
+        tailCss?.get("max-width") !== undefined &&
+        tailCss?.get("max-width") !== "none",
+      titleRoomPx,
+      fits: contentWidth > 0 && tableMinWidth <= contentWidth && titleRoomPx >= GLYPH_PX * 4,
     };
   }
 
