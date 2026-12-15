@@ -27,7 +27,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { ClientPage } from "./client-page.ts";
 import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
-import { visibleText } from "./page-reader.ts";
+import { attrOf, visibleText } from "./page-reader.ts";
 
 // ---------------------------------------------------------------------------
 // The temporary workspaces and HTTP helpers
@@ -512,32 +512,63 @@ describe("leaf record pages: the task summary at a fixed reference day", () => {
       const page = await send(server.origin, { path: `/tasks/${seeded.taskId}` });
       assert.equal(page.status, 200);
       const summary = summaryOf(page.body);
+      const record = readRecord(page.body);
       // The title's angle brackets are text, never markup, and it is stated
       // once: by the shell's single h1.
       assert.equal(headingText(page.body), "Write <brief>", "the h1 carries the escaped title");
-      assert.equal(factOf(page.body, "Title"), null, "the summary has no Title fact");
+      assert.equal(record.hasFact("Title"), false, "the summary has no Title fact");
       assert.ok(!page.body.includes("<brief>"), "the title's angle brackets never become markup");
       // The shell states the title once in its h1 inside the record header; the
       // facts below it never repeat it, so the summary carries no Title fact.
       assert.equal(mainBody(page.body).split("Write &lt;brief&gt;").length - 1, 1, "the title is stated once, by the h1");
       assert.ok(!sectionOf(page.body, "Context").includes("Write &lt;brief&gt;"), "the panels do not repeat the title");
-      // Waiting is a workflow state: the shared warning badge, human wording.
-      assert.match(summary, /<span class="badge badge-warning" data-tone="warning">Waiting<\/span>/);
+      // Every fact in the record header, in the order a person reads it: the
+      // stored fields, then the semantic due date, then the task's linked
+      // placement, then the attention marker the fixed day earns.
+      assert.deepEqual(
+        record.facts().map((fact) => [fact.label, fact.text]),
+        [
+          ["Status", "Waiting"],
+          ["Priority", "High"],
+          ["Owner", "Sam"],
+          ["Due date", "Tue 29 Feb 2028"],
+          ["Client", "Northwind"],
+          ["Engagement", "Retainer"],
+          ["Project", "Rollout"],
+          ["Attention", "Overdue"],
+        ],
+        "the header states the stored fields, the due date, its linked parents and its attention",
+      );
+      // Waiting is a workflow state: the shared warning badge, human wording and tone.
+      const summaryBadges = record.page
+        .descendants(record.factsScope())
+        .filter((element) => attrOf(element, "data-tone") !== "")
+        .map((element) => [visibleText(element), attrOf(element, "data-tone")]);
+      assert.deepEqual(
+        summaryBadges,
+        [["Waiting", "warning"], ["Overdue", "danger"]],
+        "the two badge facts carry their words with their tones",
+      );
       // Priority is neutral plain text, never a status badge.
       assert.equal(factText(page.body, "Priority"), "High");
       assert.doesNotMatch(factOf(page.body, "Priority")!, /<span class="badge/, "priority is not a badge");
       assert.equal(factText(page.body, "Owner"), "Sam");
-      // The project is the task's linked ancestry, stated once by the shell's
-      // Location breadcrumb; the summary carries no Project fact for a placed
-      // task, so the page names no missing project either.
-      assert.equal(factOf(page.body, "Project"), null, "a placed task has no Project fact");
+      // The task's placement is stated once in its own header, as real links to
+      // the stored client, engagement and project, with the plain stored names
+      // because nothing in this task's chain repeats a name.
+      const parentLinks = ["Client", "Engagement", "Project"].map((label) => {
+        const fact = record.fact(label);
+        const anchors = record.page.links(record.factsScope()).filter((anchor) => fact.value.includes(anchor.outer));
+        assert.equal(anchors.length, 1, `the ${label} fact is one link`);
+        return [label, visibleText(anchors[0]), anchors[0].href];
+      });
+      assert.deepEqual(parentLinks, [
+        ["Client", "Northwind", `/clients/${seeded.clientId}`],
+        ["Engagement", "Retainer", `/engagements/${seeded.engagementId}`],
+        ["Project", "Rollout", `/projects/${seeded.projectId}`],
+      ]);
       assert.ok(!summary.includes("No project"), "a placed task states no missing project");
-      assert.ok(!summary.includes("/projects/"), "the summary repeats no project link");
-      assert.ok(
-        summary.includes('<time datetime="2028-02-29">Tue 29 Feb 2028</time>'),
-        "the due date is a semantic time element with readable text",
-      );
-      assert.match(summary, /<span class="badge badge-danger" data-tone="danger">Overdue<\/span>/);
+      assert.equal(record.fact("Due date").datetime, "2028-02-29", "the due date carries its machine value");
       assert.equal(anchorLabelled(summary, "Edit task").href, `/tasks/${seeded.taskId}/edit`);
       // The context below the summary is exactly the stored text, once.
       assert.equal(sectionText(page.body, "Context"), "Keep 2027-01-01");
@@ -1479,10 +1510,28 @@ describe("record reader: the leaf pages read through test/record-page.ts", () =>
           ["Priority", "High"],
           ["Owner", "Sam"],
           ["Due date", "Wed 2 Dec 2026"],
+          ["Client", "Northwind"],
+          ["Engagement", "Retainer"],
           ["Project", "No project"],
           ["Attention", "Overdue"],
         ],
         "the summary states every fact with its own label",
+      );
+      // The task's linked parents sit in the summary above the attention
+      // marker, and only the client and engagement are links: this task has no
+      // project to link, so the same label carries the plain absence once.
+      const summaryLinks = record.page
+        .links(record.factsScope())
+        .map((anchor) => [visibleText(anchor), anchor.href]);
+      assert.deepEqual(summaryLinks, [
+        ["Northwind", `/clients/${client.id}`],
+        ["Retainer", `/engagements/${engagement.id}`],
+      ]);
+      assert.equal(record.fact("Project").text, "No project", "the projectless task states the absence once");
+      assert.equal(
+        record.page.descendants(record.factsScope()).filter((element) => element.tag === "a").length,
+        2,
+        "the projectless task links only its client and engagement",
       );
       assert.equal(record.fact("Due date").datetime, "2026-12-02", "the displayed date carries its machine value");
       assert.deepEqual(record.edit(), { label: "Edit task", href: "/tasks/task-1/edit" });
@@ -1592,6 +1641,8 @@ describe("record reader: the acceptance items for the extended record pages", ()
           ["Priority", "High"],
           ["Owner", "Sam"],
           ["Due date", "(none)"],
+          ["Client", "Northwind"],
+          ["Engagement", "Retainer"],
           ["Project", "No project"],
         ],
         "the header states the status, priority, owner and placement",
@@ -1666,6 +1717,339 @@ describe("record reader: the acceptance items for the extended record pages", ()
         assert.equal(served.status, 200, `${route} is readable`);
       }
       assert.equal(transcript.sources.length, 1, "the import committed one source");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The task's linked parent hierarchy in its own summary
+// ---------------------------------------------------------------------------
+
+/**
+ * Seed the two acceptance tasks in one workspace: `task-1` titled `Draft` under
+ * `client-1` / `engagement-1` / `project-1`, all named `Northwind Advisory`, so
+ * every level of that chain repeats the same name and the summary numbers all
+ * three; then `task-2` titled `Follow up` under `client-2` named `Harbor`, an
+ * intervening engagement of its own distinct name, and `engagement-3` named
+ * `Delivery`, with no project at all.
+ */
+async function seedLinkedNames(store: Store): Promise<{
+  readonly client1: string;
+  readonly engagement1: string;
+  readonly project1: string;
+  readonly client2: string;
+  readonly engagement3: string;
+}> {
+  const client1 = await store.createClient({ name: "Northwind Advisory" });
+  const engagement1 = await store.createEngagement({
+    clientId: client1.id,
+    name: "Northwind Advisory",
+    status: "active",
+  });
+  const project1 = await store.createProject({
+    engagementId: engagement1.id,
+    name: "Northwind Advisory",
+    status: "active",
+  });
+  const draft = await store.createTask({
+    clientId: client1.id,
+    engagementId: engagement1.id,
+    projectId: project1.id,
+    title: "Draft",
+    status: "waiting",
+    priority: "high",
+    owner: "Sam",
+  });
+  assert.equal(draft.id, "task-1", "the first task is task-1");
+  const client2 = await store.createClient({ name: "Harbor" });
+  // An intervening engagement of its own name keeps the two engagements apart:
+  // the second client's engagement is the third stored, and nothing in its own
+  // chain repeats a name, so its links keep the plain stored words.
+  await store.createEngagement({
+    clientId: client2.id,
+    name: "Discovery",
+    status: "active",
+  });
+  const engagement3 = await store.createEngagement({
+    clientId: client2.id,
+    name: "Delivery",
+    status: "active",
+  });
+  const followUp = await store.createTask({
+    clientId: client2.id,
+    engagementId: engagement3.id,
+    title: "Follow up",
+    status: "open",
+    priority: "normal",
+    owner: "Sam",
+  });
+  assert.equal(followUp.id, "task-2", "the projectless follow-up is task-2");
+  return {
+    client1: client1.id,
+    engagement1: engagement1.id,
+    project1: project1.id,
+    client2: client2.id,
+    engagement3: engagement3.id,
+  };
+}
+
+describe("task summary: the linked client, engagement and project facts", () => {
+  it("D1 and D2: states the ordered parent links, qualifies a repeated chain, links a projectless absence and edits each task", async () => {
+    const server = await running({ now: () => new Date(2026, 11, 5, 12, 0, 0) });
+    try {
+      const seeded = await seedLinkedNames(server.store);
+      assert.equal(seeded.client1, "client-1", "the first client is client-1");
+      assert.equal(seeded.engagement1, "engagement-1", "the first engagement is engagement-1");
+      assert.equal(seeded.project1, "project-1", "the first project is project-1");
+      assert.equal(seeded.client2, "client-2", "the second client is client-2");
+      assert.equal(seeded.engagement3, "engagement-3", "the delivery engagement is engagement-3");
+
+      // D1: every level of the chain repeats one stored name, so the summary's
+      // three facts sit in order after Due date, each linking its own record
+      // with the qualified label that distinguishes the level.
+      const draftPage = await send(server.origin, { path: "/tasks/task-1" });
+      assert.equal(draftPage.status, 200);
+      const draft = readRecord(draftPage.body);
+      assert.deepEqual(
+        draft.facts().map((fact) => [fact.label, fact.text]),
+        [
+          ["Status", "Waiting"],
+          ["Priority", "High"],
+          ["Owner", "Sam"],
+          ["Due date", "(none)"],
+          ["Client", "Northwind Advisory (Client #1)"],
+          ["Engagement", "Northwind Advisory (Engagement #1)"],
+          ["Project", "Northwind Advisory (Project #1)"],
+        ],
+        "the task's own summary states its placement in that order after the due date",
+      );
+      assert.deepEqual(
+        draft.page.links(draft.factsScope()).map((anchor) => [visibleText(anchor), anchor.href]),
+        [
+          ["Northwind Advisory (Client #1)", "/clients/client-1"],
+          ["Northwind Advisory (Engagement #1)", "/engagements/engagement-1"],
+          ["Northwind Advisory (Project #1)", "/projects/project-1"],
+        ],
+        "each parent fact links its own encoded detail destination",
+      );
+      assert.deepEqual(draft.edit(), { label: "Edit task", href: "/tasks/task-1/edit" });
+      // The links the header shows reach the records they name.
+      for (const [label, href] of [
+        ["Client", "/clients/client-1"],
+        ["Engagement", "/engagements/engagement-1"],
+        ["Project", "/projects/project-1"],
+      ] as const) {
+        const target = await send(server.origin, { path: href });
+        assert.equal(target.status, 200, `${label} ${href} answers`);
+        assert.equal(readRecord(target.body).title(), "Northwind Advisory", `${label} is the record linked`);
+      }
+      // Location keeps its own copy of the same chain, in both presentations:
+      // the desktop masthead outside the Menu and the phone Menu's own row.
+      for (const where of ["masthead", "menu"] as const) {
+        assert.deepEqual(
+          draft.shell.ancestry(where).map((entry) => entry.href),
+          ["/clients/client-1", "/engagements/engagement-1", "/projects/project-1"],
+          `the ${where} Location links the task's actual chain`,
+        );
+        assert.equal(
+          draft.shell.location(where).find((entry) => entry.current === "page")?.label,
+          "Tasks",
+          `the ${where} Location marks the Tasks section current`,
+        );
+      }
+      const draftForm = await send(server.origin, { path: draft.edit().href });
+      assert.equal(draftForm.status, 200);
+      assert.equal(readForm(draftForm.body).value("title"), "Draft", "Edit task opens Draft's own form");
+
+      // D2: a projectless task keeps the plain stored names for the two links
+      // it has and states the missing project exactly once.
+      const followPage = await send(server.origin, { path: "/tasks/task-2" });
+      assert.equal(followPage.status, 200);
+      const follow = readRecord(followPage.body);
+      assert.deepEqual(
+        follow.facts().map((fact) => [fact.label, fact.text]),
+        [
+          ["Status", "Open"],
+          ["Priority", "Normal"],
+          ["Owner", "Sam"],
+          ["Due date", "(none)"],
+          ["Client", "Harbor"],
+          ["Engagement", "Delivery"],
+          ["Project", "No project"],
+        ],
+        "the projectless summary keeps plain names and one plain absence",
+      );
+      assert.deepEqual(
+        follow.page.links(follow.factsScope()).map((anchor) => [visibleText(anchor), anchor.href]),
+        [
+          ["Harbor", "/clients/client-2"],
+          ["Delivery", "/engagements/engagement-3"],
+        ],
+        "the projectless task links only its client and engagement",
+      );
+      assert.equal(followPage.body.split("No project").length - 1, 1, "No project appears once on the page");
+      assert.deepEqual(follow.edit(), { label: "Edit task", href: "/tasks/task-2/edit" });
+      const followForm = await send(server.origin, { path: follow.edit().href });
+      assert.equal(followForm.status, 200, "Edit task serves the follow-up's form");
+      assert.equal(readForm(followForm.body).value("title"), "Follow up", "the form carries the stored title");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("qualifies only on a repeated name in a visible family, never on an archived namesake or a distinct chain", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      // The seeded chain (Northwind / Retainer / Rollout) shares no stored name
+      // and no family duplicates it, so its plain names stay untouched.
+      const plain = readRecord((await send(server.origin, { path: `/tasks/${seeded.taskId}` })).body);
+      assert.deepEqual(
+        plain.page.links(plain.factsScope()).map((anchor) => [visibleText(anchor), anchor.href]),
+        [
+          ["Northwind", `/clients/${seeded.clientId}`],
+          ["Retainer", `/engagements/${seeded.engagementId}`],
+          ["Rollout", `/projects/${seeded.projectId}`],
+        ],
+        "a distinct chain keeps the plain stored names",
+      );
+
+      // A second visible client named exactly Northwind repeats the seeded
+      // client's name in its family, so both colliding clients qualify and
+      // one ambiguous level numbers the whole chain it belongs to, each level
+      // with its own family, record id and stored name.
+      const namesake = await server.store.createClient({ name: "Northwind" });
+      const sameName = await server.store.createEngagement({
+        clientId: namesake.id,
+        name: "Separate",
+        status: "active",
+      });
+      const qualified = await server.store.createTask({
+        clientId: namesake.id,
+        engagementId: sameName.id,
+        title: "Same named client",
+        status: "open",
+      });
+      const qualifiedPage = readRecord((await send(server.origin, { path: `/tasks/${qualified.id}` })).body);
+      assert.deepEqual(
+        qualifiedPage.page.links(qualifiedPage.factsScope()).map((anchor) => [visibleText(anchor), anchor.href]),
+        [
+          [`Northwind (Client #${namesake.id.split("-")[1]})`, `/clients/${namesake.id}`],
+          [`Separate (Engagement #${sameName.id.split("-")[1]})`, `/engagements/${sameName.id}`],
+        ],
+        "a visible namesake makes the whole chain ambiguous, numbered with each level's own id",
+      );
+      const seededAgain = readRecord((await send(server.origin, { path: `/tasks/${seeded.taskId}` })).body);
+      assert.deepEqual(
+        seededAgain.page.links(seededAgain.factsScope()).map((anchor) => [visibleText(anchor), anchor.href]),
+        [
+          [`Northwind (Client #${seeded.clientId.split("-")[1]})`, `/clients/${seeded.clientId}`],
+          [`Retainer (Engagement #${seeded.engagementId.split("-")[1]})`, `/engagements/${seeded.engagementId}`],
+          [`Rollout (Project #${seeded.projectId.split("-")[1]})`, `/projects/${seeded.projectId}`],
+        ],
+        "the other colliding chain numbers too, with its own record ids",
+      );
+
+      // An effectively archived namesake is not visible, so it never causes
+      // qualification: archiving the duplicate returns the chain to plain
+      // stored names, and the archived task still renders its own links.
+      await server.store.setArchived("client", namesake.id, true);
+      const archivedNamesake = readRecord(
+        (await send(server.origin, { path: `/tasks/${qualified.id}` })).body,
+      );
+      assert.deepEqual(
+        archivedNamesake.page.links(archivedNamesake.factsScope()).map((anchor) => [visibleText(anchor), anchor.href]),
+        [
+          ["Northwind", `/clients/${namesake.id}`],
+          ["Separate", `/engagements/${sameName.id}`],
+        ],
+        "an archived namesake never qualifies a visible chain",
+      );
+
+      // A directly opened archived task keeps its actual ancestry: the same
+      // links, never qualified by a chain that repeats nothing, with its
+      // Restore still offered and its placement still stated.
+      await server.store.setArchived("task", seeded.taskId, true);
+      const archived = readRecord((await send(server.origin, { path: `/tasks/${seeded.taskId}` })).body);
+      assert.deepEqual(
+        archived.page.links(archived.factsScope()).map((anchor) => [visibleText(anchor), anchor.href]),
+        [
+          ["Northwind", `/clients/${seeded.clientId}`],
+          ["Retainer", `/engagements/${seeded.engagementId}`],
+          ["Rollout", `/projects/${seeded.projectId}`],
+        ],
+        "a directly opened archived task keeps its actual links",
+      );
+      assert.equal(archived.management().noticePresent, true, "an archived task keeps its notice");
+      assert.ok(archived.management().restore !== undefined, "and its one Restore");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("qualifies a directly archived task whose parent names repeat and escapes hostile parent text once", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const client = await server.store.createClient({ name: "Acme <Ltd>" });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Acme <Ltd>",
+        status: "active",
+      });
+      const project = await server.store.createProject({
+        engagementId: engagement.id,
+        name: "Acme <Ltd>",
+        status: "active",
+      });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        projectId: project.id,
+        title: "Hostile",
+        status: "open",
+      });
+      await server.store.setArchived("task", task.id, true);
+      const page = await send(server.origin, { path: `/tasks/${task.id}` });
+      assert.equal(page.status, 200, "an archived task stays reachable");
+      const record = readRecord(page.body);
+      // The repeated name qualifies every actual parent, and each stored
+      // name's angle brackets arrive as text, never as markup.
+      assert.deepEqual(
+        record.page.links(record.factsScope()).map((anchor) => [visibleText(anchor), anchor.href]),
+        [
+          ["Acme <Ltd> (Client #1)", `/clients/${client.id}`],
+          ["Acme <Ltd> (Engagement #1)", `/engagements/${engagement.id}`],
+          ["Acme <Ltd> (Project #1)", `/projects/${project.id}`],
+        ],
+        "a repeated chain numbers its actual parents, escaped as text",
+      );
+      assert.ok(!page.body.includes("<Ltd>"), "the parent name's angle brackets never become markup");
+      assert.ok(
+        page.body.includes("Acme &lt;Ltd&gt; (Client #1)"),
+        "the qualified label reaches the document escaped once",
+      );
+      assert.equal(record.management().noticePresent, true, "the archived task keeps its notice");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps a single qualified chain out of its plain sibling and preserves every detail section", async () => {
+    const server = await running({ now: fixedClock() });
+    try {
+      const seeded = await seedWorkspace(server.store);
+      const page = await send(server.origin, { path: `/tasks/${seeded.taskId}` });
+      const record = readRecord(page.body);
+      // The summary's three new facts sit above the detail panels and never
+      // displace the record's own sections or its one Edit action.
+      assert.deepEqual(record.sectionTitles(), ["Context", "Record management"]);
+      assert.equal(record.edit().label, "Edit task");
+      assert.ok(
+        record.order(record.factsScope()) < record.order(record.section("Context").element),
+        "the summary precedes the detail panels",
+      );
     } finally {
       await server.close();
     }
