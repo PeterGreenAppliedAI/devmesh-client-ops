@@ -221,6 +221,24 @@ async function seed(store: Store): Promise<Seed> {
   };
 }
 
+/** Four active clients and their engagements, all named Northwind Advisory. */
+interface Northwind {
+  readonly clients: readonly string[];
+  readonly engagements: readonly string[];
+}
+
+async function northwind(store: Store): Promise<Northwind> {
+  const clients: string[] = [];
+  const engagements: string[] = [];
+  for (let n = 1; n <= 4; n += 1) {
+    const client = await store.createClient({ name: "Northwind Advisory" });
+    const engagement = await store.createEngagement({ clientId: client.id, name: "Northwind Advisory" });
+    clients.push(client.id);
+    engagements.push(engagement.id);
+  }
+  return { clients, engagements };
+}
+
 /** One chooser's links for a seeded fixture, in rendered order. */
 function expectedChoices(seedIds: Seed, collection: FamilyCase["collection"]): { href: string; label: string }[] {
   return [
@@ -674,6 +692,183 @@ describe("create start: the three choosers", () => {
       for (const unregistered of ["/tasks/new", "/items/new", "/meetings/new", "/new/unknown"]) {
         assert.equal((await get(app.origin, unregistered)).status, 404, `${unregistered} stays unregistered`);
       }
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Coincident names identify their pair of records
+// ---------------------------------------------------------------------------
+
+describe("create start: coincident client and engagement names", () => {
+  it("numbers both members of every Northwind Advisory pair on all three choosers (D1)", async () => {
+    const app = await running();
+    try {
+      const ids = await northwind(app.store);
+      assert.deepEqual(ids.clients, ["client-1", "client-2", "client-3", "client-4"]);
+      assert.deepEqual(ids.engagements, ["engagement-1", "engagement-2", "engagement-3", "engagement-4"]);
+      for (const { path, collection } of FAMILIES) {
+        const reply = await get(app.origin, path);
+        assert.equal(reply.status, 200, `${path} is served`);
+        const expected = [1, 2, 3, 4].map((n) => ({
+          label: `Northwind Advisory (Client #${n}) — Northwind Advisory (Engagement #${n})`,
+          href: `/engagements/engagement-${n}/${collection}/new`,
+        }));
+        assert.deepEqual(readChooser(reply.body).choices, expected, `${path} offers the four numbered pairs in order`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps the numbers under a client filter and stores the followed D2 item", async () => {
+    const app = await running();
+    try {
+      const ids = await northwind(app.store);
+      const fifth = await app.store.createEngagement({ clientId: ids.clients[2]!, name: "Northwind Advisory" });
+      assert.equal(fifth.id, "engagement-5", "the second engagement of client-3 takes the fifth id");
+      const reply = await get(app.origin, "/new/work-item?client=client-3");
+      assert.equal(reply.status, 200, reply.body);
+      assert.deepEqual(readChooser(reply.body).choices, [
+        {
+          label: "Northwind Advisory (Client #3) — Northwind Advisory (Engagement #3)",
+          href: "/engagements/engagement-3/items/new",
+        },
+        {
+          label: "Northwind Advisory (Client #3) — Northwind Advisory (Engagement #5)",
+          href: "/engagements/engagement-5/items/new",
+        },
+      ], "the filter keeps both of client-3's numbered choices in stored order");
+      const [, second] = readChooser(reply.body).choices;
+      const { path: target } = splitLink(app.origin, "/new/work-item", second!.href);
+      assert.equal(target, "/engagements/engagement-5/items/new");
+      const formReply = await get(app.origin, target);
+      assert.equal(formReply.status, 200, `${target} is served`);
+      const form = readForm(formReply.body);
+      assert.equal(form.action, target, "the form posts to its own scoped action");
+      assert.equal(form.value("engagementId"), "engagement-5", "the hidden engagement is the followed one");
+      assert.deepEqual(
+        form.control("projectId")?.choices.map((choice) => choice.value),
+        [""],
+        "the engagement offers no project yet, only the empty choice",
+      );
+      const submitted = await submit(app.origin, target, asParsedForm(form), { title: "Follow up" });
+      assert.equal(submitted.status, 303, "the valid work item redirects");
+      const location = String(submitted.headers["location"]);
+      assert.equal((await get(app.origin, location)).status, 200, `${location} is the new item's detail page`);
+      const stored = app.store.snapshot().items.filter((item) => item.title === "Follow up");
+      assert.equal(stored.length, 1, "exactly one Follow up item was stored");
+      assert.equal(stored[0]!.clientId, "client-3", "stored under client-3");
+      assert.equal(stored[0]!.engagementId, "engagement-5", "stored under engagement-5");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("numbers a client and engagement that share one name even with no namesake", async () => {
+    const app = await running();
+    try {
+      const client = await app.store.createClient({ name: "Solo" });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Solo" });
+      const reply = await get(app.origin, "/new/task");
+      assert.equal(reply.status, 200, reply.body);
+      assert.deepEqual(readChooser(reply.body).choices, [
+        {
+          label: "Solo (Client #1) — Solo (Engagement #1)",
+          href: `/engagements/${encodeURIComponent(engagement.id)}/tasks/new`,
+        },
+      ], "a coinciding pair is numbered on both sides");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("numbers same-named clients from the full workspace even when a filter hides the other", async () => {
+    const app = await running();
+    try {
+      const one = await app.store.createClient({ name: "Dup" });
+      const first = await app.store.createEngagement({ clientId: one.id, name: "Alpha" });
+      const two = await app.store.createClient({ name: "Dup" });
+      const second = await app.store.createEngagement({ clientId: two.id, name: "Beta" });
+      const unfiltered = await get(app.origin, "/new/task");
+      assert.equal(unfiltered.status, 200, unfiltered.body);
+      assert.deepEqual(readChooser(unfiltered.body).choices, [
+        {
+          label: "Dup (Client #1) — Alpha (Engagement #1)",
+          href: `/engagements/${encodeURIComponent(first.id)}/tasks/new`,
+        },
+        {
+          label: "Dup (Client #2) — Beta (Engagement #2)",
+          href: `/engagements/${encodeURIComponent(second.id)}/tasks/new`,
+        },
+      ], "duplicate client names number both clients and their engagements");
+      const filtered = await get(app.origin, `/new/task?client=${encodeURIComponent(one.id)}`);
+      assert.equal(filtered.status, 200, filtered.body);
+      assert.deepEqual(readChooser(filtered.body).choices, [
+        {
+          label: "Dup (Client #1) — Alpha (Engagement #1)",
+          href: `/engagements/${encodeURIComponent(first.id)}/tasks/new`,
+        },
+      ], "a filter that hides the namesake keeps the number");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("numbers same-named engagements across distinct clients and under a filter", async () => {
+    const app = await running();
+    try {
+      const acme = await app.store.createClient({ name: "Acme" });
+      const kickoffA = await app.store.createEngagement({ clientId: acme.id, name: "Kickoff" });
+      const beta = await app.store.createClient({ name: "Beta" });
+      const kickoffB = await app.store.createEngagement({ clientId: beta.id, name: "Kickoff" });
+      assert.equal(kickoffA.id, "engagement-1");
+      assert.equal(kickoffB.id, "engagement-2");
+      const unfiltered = await get(app.origin, "/new/work-item");
+      assert.equal(unfiltered.status, 200, unfiltered.body);
+      assert.deepEqual(readChooser(unfiltered.body).choices, [
+        {
+          label: "Acme (Client #1) — Kickoff (Engagement #1)",
+          href: "/engagements/engagement-1/items/new",
+        },
+        {
+          label: "Beta (Client #2) — Kickoff (Engagement #2)",
+          href: "/engagements/engagement-2/items/new",
+        },
+      ], "a repeated engagement name numbers both members");
+      const filtered = await get(app.origin, `/new/work-item?client=${encodeURIComponent(beta.id)}`);
+      assert.equal(filtered.status, 200, filtered.body);
+      assert.deepEqual(readChooser(filtered.body).choices, [
+        {
+          label: "Beta (Client #2) — Kickoff (Engagement #2)",
+          href: "/engagements/engagement-2/items/new",
+        },
+      ], "the other client's namesake still qualifies this one under a filter");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("ignores archived records when deciding collisions", async () => {
+    const app = await running();
+    try {
+      const active = await app.store.createClient({ name: "Same" });
+      const engagement = await app.store.createEngagement({ clientId: active.id, name: "E" });
+      const archivedClient = await app.store.createClient({ name: "Same" });
+      await app.store.createEngagement({ clientId: archivedClient.id, name: "E" });
+      await app.store.setArchived("client", archivedClient.id, true);
+      const archivedSibling = await app.store.createEngagement({ clientId: active.id, name: "E" });
+      await app.store.setArchived("engagement", archivedSibling.id, true);
+      const reply = await get(app.origin, "/new/meeting");
+      assert.equal(reply.status, 200, reply.body);
+      assert.deepEqual(readChooser(reply.body).choices, [
+        {
+          label: "Same — E",
+          href: `/engagements/${encodeURIComponent(engagement.id)}/meetings/new`,
+        },
+      ], "archived namesakes never qualify an active pair");
     } finally {
       await app.close();
     }
