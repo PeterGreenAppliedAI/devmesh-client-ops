@@ -24,6 +24,11 @@ jobs:
         run: npm ci --ignore-scripts
       - name: verify-installed
         run: node scripts/verify-installed.mjs
+      - name: browser
+        # the factory's checks run tests with a real headless Chromium; a project that depends on playwright-core gets the
+        # build its lockfile pins (nothing is fetched otherwise)
+        shell: bash
+        run: if [ -f node_modules/playwright-core/cli.js ]; then node node_modules/playwright-core/cli.js install --only-shell chromium; fi
       - name: test
         run: npm test
       - name: build
