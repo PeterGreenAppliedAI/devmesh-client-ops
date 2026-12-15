@@ -37,10 +37,11 @@ import {
   type Redirect,
 } from "./html.ts";
 import { isEffectivelyArchived, type ArchiveRecord } from "./archive.ts";
-import { layoutContextFor, type LayoutContext } from "./layout.ts";
+import { layoutContextFor, type LayoutAncestryLink, type LayoutContext } from "./layout.ts";
 import { initialsOf, localCalendarToday } from "./dashboard.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
 import { archiveControl, archiveNotice, archiveNoticeFor, visibleRecords, type ArchiveFamily } from "./archive-pages.ts";
+import { collisionIds, numberedLabel } from "./record-labels.ts";
 import {
   ITEM_KINDS,
   ITEM_STATES,
@@ -1918,12 +1919,81 @@ export function workRoutes(
     );
   }
 
+  /** One task detail parent's own family and its resolved ancestry link. */
+  interface TaskParent {
+    readonly family: "Client" | "Engagement" | "Project";
+    readonly link: LayoutAncestryLink;
+  }
+
+  /** The workspace-wide records whose names one hierarchy family can repeat. */
+  function familyRecords(
+    snap: Snapshot,
+    family: TaskParent["family"],
+  ): readonly { readonly id: string; readonly name: string }[] {
+    if (family === "Client") return snap.clients;
+    if (family === "Engagement") return snap.engagements;
+    return snap.projects;
+  }
+
+  /**
+   * The task's actual client, engagement and optional project, read from the
+   * ancestry the layout already resolved for this path: the stored names and
+   * the encoded detail destinations the record carries, archived or not.
+   */
+  function taskParents(
+    task: Task,
+    ancestry: readonly LayoutAncestryLink[],
+  ): readonly TaskParent[] {
+    const require = (id: string, kind: string): LayoutAncestryLink => {
+      const found = ancestry.find((entry) => entry.id === id);
+      if (found === undefined) {
+        throw new MissingRecordError(`No ${kind} ancestry with id ${JSON.stringify(id)}`);
+      }
+      return found;
+    };
+    const parents: TaskParent[] = [
+      { family: "Client", link: require(task.clientId, "client") },
+      { family: "Engagement", link: require(task.engagementId, "engagement") },
+    ];
+    if (task.projectId !== undefined) {
+      parents.push({ family: "Project", link: require(task.projectId, "project") });
+    }
+    return parents;
+  }
+
+  /**
+   * Home's hierarchy qualification rule, applied to the task's actual parents: a
+   * repeated exact name inside the chain, or a parent id whose name repeats in
+   * its own workspace-wide visible family, numbers every parent the task links;
+   * otherwise the plain stored names stand. The within-chain comparison uses the
+   * actual resolved parents, so an archived task keeps the links it really has.
+   */
+  function taskParentLabels(
+    parents: readonly TaskParent[],
+    snap: Snapshot,
+  ): readonly string[] {
+    const names = new Set(parents.map((parent) => parent.link.name));
+    const ambiguous =
+      names.size < parents.length ||
+      parents.some((parent) =>
+        collisionIds(visibleRecords(snap, familyRecords(snap, parent.family))).has(parent.link.id),
+      );
+    return parents.map((parent) =>
+      ambiguous ? numberedLabel(parent.family, parent.link.id, parent.link.name) : parent.link.name,
+    );
+  }
+
   /** The summary facts of a task, from its stored fields and the one day. */
-  function taskSummaryFacts(task: Task, today: string): readonly SummaryFact[] {
-    // The title is the shell's single h1, never a summary fact: the record's
-    // name is stated by the shell and its linked ancestry, including an
-    // assigned project, by the Location breadcrumb. The one Project fact is the
-    // absence Location cannot state.
+  function taskSummaryFacts(
+    task: Task,
+    today: string,
+    ancestry: readonly LayoutAncestryLink[],
+    snap: Snapshot,
+  ): readonly SummaryFact[] {
+    // The title is the shell's single h1, never a summary fact. The task's
+    // linked placement is stated once by the summary's own Client, Engagement
+    // and Project facts, immediately after the due date, so a person arriving
+    // directly at the task reads where it sits without opening anything.
     const facts: SummaryFact[] = [
       { label: "Status", value: statusBadge(task.status) },
       { label: "Priority", value: escapeHtml(enumLabel(task.priority)) },
@@ -1936,6 +2006,11 @@ export function workRoutes(
             : `<time datetime="${escapeHtml(task.dueDate)}">${escapeHtml(readableDate(task.dueDate))}</time>`,
       },
     ];
+    const parents = taskParents(task, ancestry);
+    const labels = taskParentLabels(parents, snap);
+    parents.forEach((parent, at) => {
+      facts.push({ label: parent.family, value: link(parent.link.href, labels[at]!) });
+    });
     if (task.projectId === undefined) {
       facts.push({ label: "Project", value: escapeHtml("No project") });
     }
@@ -1958,14 +2033,17 @@ export function workRoutes(
     // One reference day for this page: the summary's attention marker and
     // every marker its sections carry are resolved from it.
     const day = today();
+    // One layout for this page: the shared shell and the summary's linked
+    // parent facts read the very same resolved ancestry.
+    const layout = layoutContextFor(request.path, snap);
     return recordPage({
       title: task.title,
       family: "Task",
       icon: "tasks",
-      facts: taskSummaryFacts(task, day),
+      facts: taskSummaryFacts(task, day, layout.ancestry, snap),
       editHref: `/tasks/${encodeURIComponent(task.id)}/edit`,
       editLabel: "Edit task",
-      layout: layoutContextFor(request.path, snap),
+      layout,
       sections: [
         // A stored context is prose under its own heading; a blank one is the
         // single quiet sentence, with no empty heading or placeholder pair.

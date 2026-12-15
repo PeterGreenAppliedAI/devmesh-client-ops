@@ -2416,17 +2416,28 @@ describe("grouped-form-style: the served design resolves at both widths and them
       }
     }
     // A task's labelled parent paragraphs were moved to the shell's Location
-    // breadcrumb, so no summary repeats them and no paragraph is left behind.
+    // breadcrumb and its summary facts, so no Identity paragraph is left
+    // behind; the one marked navigation value is the summary's own Project
+    // link, at the task's real project destination.
     const taskParent = /<section><h2>Identity<\/h2>([\s\S]*?)<\/section>/.exec(pages.taskDetail)?.[1] ?? "";
     assert.equal(taskParent, "", "a leaf record page has no Identity block");
-    // A task's linked parent ancestry, including its project, is the shell's
-    // Location breadcrumb now, so the summary repeats no Project fact; the
-    // breadcrumb's own project link is the marked navigation value.
+    // The placed task's summary states its linked parents, each a plain link to
+    // its record's own destination; Location keeps its own copy of the chain.
     assert.ok(
       readShell(pages.taskDetail).ancestry().some((entry) => entry.href.startsWith("/projects/")),
       "the task's Location project link is a real destination",
     );
-    assert.equal(/<dt>Project<\/dt>/.test(pages.taskDetail), false, "a placed task carries no Project fact");
+    const taskRecord = readRecord(pages.taskDetail);
+    assert.deepEqual(
+      taskRecord.page.links(taskRecord.factsScope()).map((anchor) => anchor.href),
+      [
+        `/clients/${taskRecord.shell.ancestry()[0].href.split("/")[2]}`,
+        `/engagements/${taskRecord.shell.ancestry()[1].href.split("/")[2]}`,
+        `/projects/${taskRecord.shell.ancestry()[2].href.split("/")[2]}`,
+      ],
+      "the placed task's summary links its actual client, engagement and project in order",
+    );
+    assert.equal(taskRecord.fact("Project").text, taskRecord.shell.ancestry()[2].label, "the Project fact names the linked project");
     assert.match(boardAnchor[0].outer, /class="[^"]*ui-link[^"]*"/, "the client board link is marked");
     assert.equal(summaryField(pages.meetingDetail, "Project"), "No project", "an engagement-only meeting's Project fact states the missing project");
     // An anchor that stays prose stays classless: a row's ancestry link and a
