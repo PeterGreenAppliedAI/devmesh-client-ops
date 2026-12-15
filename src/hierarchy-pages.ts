@@ -28,6 +28,7 @@ import { isEffectivelyArchived } from "./archive.ts";
 import { ENGAGEMENT_STATUSES, MissingRecordError, ValidationError } from "./model.ts";
 import { statusBadge } from "./ui-values.ts";
 import { collisionIds, numberedLabel } from "./record-labels.ts";
+import { meetingLabels } from "./meeting-labels.ts";
 import { icon, type IconName } from "./ui-icons.ts";
 import { secondaryAddLink, pencilEditLink, primaryAddLink } from "./html.ts";
 import { initialsOf, localCalendarToday } from "./dashboard.ts";
@@ -907,6 +908,15 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
   };
 
   const meetings = clientMeetings(store, clientId);
+  // The client's meetings panel qualifies two identical meetings the same way
+  // the workspace Meetings table does, so a visitor can tell the title and its
+  // pencil apart before opening either. The labels are presentation copies only:
+  // the stored records and the edit form's title stay untouched.
+  const meetingTitleLabels = meetingLabels(meetings, snapshot);
+  const labelledMeetings = meetings.map((meeting) => ({
+    ...meeting,
+    title: meetingTitleLabels.get(meeting.id) ?? meeting.title,
+  }));
 
   const managementSection: PageSection = {
     title: "Record management",
@@ -970,7 +980,7 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
         item: archived ? "" : createStartHref("work-item", { kind: "client", id: clientId }),
       },
       today,
-      meetings,
+      labelledMeetings,
       meetingHref,
     ),
     "</div>",

@@ -23,6 +23,9 @@ import { icon } from "./ui-icons.ts";
 import { titleLink } from "./work-pages.ts";
 import { enumLabel, readableDate, statusBadge, taskAttentionBadge } from "./ui-values.ts";
 import { selectWorkspaceRecords } from "./workspace-lists.ts";
+import { meetingLabels } from "./meeting-labels.ts";
+import { collisionIds, numberedLabel } from "./record-labels.ts";
+import { visibleRecords } from "./archive-pages.ts";
 import type { Snapshot } from "./store.ts";
 
 /** The three workspace collection families this module renders. */
@@ -250,14 +253,19 @@ function itemRow(item: Snapshot["items"][number], clientNames: ReadonlyMap<strin
  * One meeting row: the linked title, two inapplicable fields, its date under the
  * `Meeting date` label and its client, each paired with its phone label.
  */
-function meetingRow(meeting: Snapshot["meetings"][number], clientNames: ReadonlyMap<string, string>): string {
+function meetingRow(
+  meeting: Snapshot["meetings"][number],
+  clientNames: ReadonlyMap<string, string>,
+  clientLabels: ReadonlyMap<string, string>,
+  meetingTitles: ReadonlyMap<string, string>,
+): string {
   return [
     `<tr role="row" data-row data-record-id="${escapeHtml(meeting.id)}">`,
-    `<td role="cell" class="cell cell-title">${fieldValue("Title", titleLink(`/meetings/${encodeURIComponent(meeting.id)}`, meeting.title))}</td>`,
+    `<td role="cell" class="cell cell-title">${fieldValue("Title", titleLink(`/meetings/${encodeURIComponent(meeting.id)}`, meetingTitles.get(meeting.id) ?? meeting.title))}</td>`,
     `<td role="cell" class="cell cell-status">${phoneLabel("Status")}${fieldValue("Status", unavailable("Not applicable"))}</td>`,
     `<td role="cell" class="cell cell-owner">${phoneLabel("Owner")}${fieldValue("Owner", unavailable("Not applicable"))}</td>`,
     `<td role="cell" class="cell cell-due">${phoneLabel("Meeting date")}${fieldValue("Meeting date", time(meeting.date))}</td>`,
-    `<td role="cell" class="cell cell-client">${phoneLabel("Client")}${fieldValue("Client", clientCell(clientNames, meeting.clientId))}</td>`,
+    `<td role="cell" class="cell cell-client">${phoneLabel("Client")}${fieldValue("Client", clientCell(clientLabels, meeting.clientId))}</td>`,
     "</tr>",
   ].join("");
 }
@@ -297,6 +305,25 @@ function tableBody(
   const dateHook = linkFor("date") === undefined ? `col col-due${plainHook}` : "col col-due";
   const clientNames = new Map<string, string>();
   for (const client of snapshot.clients) clientNames.set(client.id, client.name);
+  // The Meetings table reads the same collision rule the client directory and
+  // the shared shortcuts use, so a duplicate active client is qualified in its
+  // Client cell. Tasks and Work items keep the plain stored client name.
+  const clientLabels = new Map<string, string>();
+  if (family === "meetings") {
+    const visibleClients = visibleRecords(snapshot, snapshot.clients);
+    const clientCollisions = collisionIds(visibleClients);
+    for (const client of snapshot.clients) {
+      clientLabels.set(
+        client.id,
+        clientCollisions.has(client.id) ? numberedLabel("Client", client.id, client.name) : client.name,
+      );
+    }
+  }
+  const meetingTitles = new Map<string, string>();
+  if (family === "meetings") {
+    const labels = meetingLabels(records as readonly Snapshot["meetings"][number][], snapshot);
+    for (const [id, label] of labels) meetingTitles.set(id, label);
+  }
   const rows: string[] = [];
   for (const record of records) {
     if (family === "tasks") {
@@ -304,7 +331,9 @@ function tableBody(
     } else if (family === "items") {
       rows.push(itemRow(record as Snapshot["items"][number], clientNames));
     } else {
-      rows.push(meetingRow(record as Snapshot["meetings"][number], clientNames));
+      rows.push(
+        meetingRow(record as Snapshot["meetings"][number], clientNames, clientLabels, meetingTitles),
+      );
     }
   }
   return [
