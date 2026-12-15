@@ -35,7 +35,8 @@ import {
   type Page,
 } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
-import type { Client, Snapshot, Task, WorkItem } from "./store.ts";
+import { collisionIds, numberedLabel } from "./record-labels.ts";
+import type { Client, Engagement, Meeting, Project, Snapshot, Task, WorkItem } from "./store.ts";
 import { icon, priorityGlyph, type IconName } from "./ui-icons.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge, taskAttentionBadge } from "./ui-values.ts";
 import { link, titleLink } from "./work-pages.ts";
@@ -643,6 +644,14 @@ interface RenderContext {
   readonly tasks: ReadonlyMap<string, Task>;
   readonly items: ReadonlyMap<string, WorkItem>;
   readonly events: ReadonlyMap<string, ActivityEvent>;
+  /** The engagements, projects and meetings the snapshot holds, by stored id. */
+  readonly engagements: ReadonlyMap<string, Engagement>;
+  readonly projects: ReadonlyMap<string, Project>;
+  readonly meetings: ReadonlyMap<string, Meeting>;
+  /** The ids whose exact stored name occurs on two visible records of one family. */
+  readonly collidingClients: ReadonlySet<string>;
+  readonly collidingEngagements: ReadonlySet<string>;
+  readonly collidingProjects: ReadonlySet<string>;
   /** The active clients, in stored order, an engagement action can start from. */
   readonly activeClients: readonly Client[];
 }
@@ -773,14 +782,96 @@ function rangeMarkup(section: DashboardSection, context: RenderContext): string 
  * through the engagement to the project, exactly as the approved Home reference
  * writes it.
  */
-function ancestry(row: DashboardRow): string {
-  const parts = [
-    link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName),
-    link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName),
-  ];
+/** The three hierarchy families a record's ancestry is made of. */
+type HierarchyFamily = "Client" | "Engagement" | "Project";
+
+/** One hierarchy level: its family, stored id, unmodified name and detail route. */
+interface HierarchyLevel {
+  readonly family: HierarchyFamily;
+  readonly id: string;
+  readonly name: string;
+  readonly href: string;
+}
+
+/** One hierarchy with its resolved display labels, kept apart from the stored names. */
+interface Hierarchy {
+  readonly levels: readonly HierarchyLevel[];
+  readonly labels: readonly string[];
+  /** True when at least two levels share a name or a level collides in its family. */
+  readonly ambiguous: boolean;
+}
+
+/**
+ * The colliding ids of one hierarchy family, computed once per render from the
+ * effectively visible records of that family alone.
+ */
+function collisionsOf(family: HierarchyFamily, context: RenderContext): ReadonlySet<string> {
+  if (family === "Client") return context.collidingClients;
+  if (family === "Engagement") return context.collidingEngagements;
+  return context.collidingProjects;
+}
+
+/**
+ * Resolve one hierarchy's display labels from its actual levels. A hierarchy is
+ * ambiguous when fewer distinct exact names survive than it has levels, so two
+ * of its own levels share a name, or when any represented level belongs to its
+ * family's duplicate set; an ambiguous hierarchy numbers every level it shows,
+ * and an ordinary one keeps the unmodified stored names.
+ */
+function hierarchyOf(levels: readonly HierarchyLevel[], context: RenderContext): Hierarchy {
+  const names = new Set(levels.map((level) => level.name));
+  const ambiguous =
+    names.size < levels.length ||
+    levels.some((level) => collisionsOf(level.family, context).has(level.id));
+  const labels = levels.map((level) =>
+    ambiguous ? numberedLabel(level.family, level.id, level.name) : level.name,
+  );
+  return { levels, labels, ambiguous };
+}
+
+/** One record's actual client, engagement and optional project, in that order. */
+function clientLevel(row: DashboardRow): HierarchyLevel {
+  return {
+    family: "Client",
+    id: row.clientId,
+    name: row.clientName,
+    href: `/clients/${encodeURIComponent(row.clientId)}`,
+  };
+}
+
+function engagementLevel(row: DashboardRow): HierarchyLevel {
+  return {
+    family: "Engagement",
+    id: row.engagementId,
+    name: row.engagementName,
+    href: `/engagements/${encodeURIComponent(row.engagementId)}`,
+  };
+}
+
+function projectLevel(project: { readonly id: string; readonly name: string }): HierarchyLevel {
+  return {
+    family: "Project",
+    id: project.id,
+    name: project.name,
+    href: `/projects/${encodeURIComponent(project.id)}`,
+  };
+}
+
+/**
+ * The record's ancestry as one slash-separated line of working links: its actual
+ * client, its engagement and, when it has one, its project. The separators are
+ * decorative spans, so a reader following the line moves from the client
+ * through the engagement to the project, exactly as the approved Home reference
+ * writes it. The labels are resolved from the render's request-local collision
+ * sets, so coincident levels name themselves and ordinary ones stay unchanged.
+ */
+function ancestry(row: DashboardRow, context: RenderContext): string {
+  const levels: HierarchyLevel[] = [clientLevel(row), engagementLevel(row)];
   if (row.projectId !== undefined) {
-    parts.push(link(`/projects/${encodeURIComponent(row.projectId)}`, row.projectName ?? ""));
+    levels.push(projectLevel({ id: row.projectId, name: row.projectName ?? "" }));
   }
+  const hierarchy = hierarchyOf(levels, context);
+  const parts = hierarchy.levels.map((level, at) => link(level.href, hierarchy.labels[at]!));
   const separator = '<span aria-hidden="true">/</span>';
   return `<span class="ancestry" data-field="ancestry">${parts.join(separator)}</span>`;
 }
@@ -890,7 +981,7 @@ function renderTaskRow(row: DashboardRow, task: Task, context: RenderContext): s
       row.href,
       row.title,
     )}</span> ${homeStatusBadge(task.status)}</span>`,
-    ` ${ancestry(row)}`,
+    ` ${ancestry(row, context)}`,
     `<span class="facts" data-field="facts">${ownerMarkup(task)} ${priorityMarkup(task)} ${homeTaskDate(
       task,
       context.today,
@@ -903,14 +994,14 @@ function renderTaskRow(row: DashboardRow, task: Task, context: RenderContext): s
  * One work-item row: the linked title with its state badge opposite, the
  * slash-separated ancestry links and, at the right, the item's plain kind.
  */
-function renderItemRow(row: DashboardRow, item: WorkItem): string {
+function renderItemRow(row: DashboardRow, item: WorkItem, context: RenderContext): string {
   return [
     `<li class="row" data-row data-record-id="${escapeHtml(String(row.id))}">`,
     `<span class="rowtop"><span class="target" id="${rowDomId(row)}" data-field="title">${titleLink(
       row.href,
       row.title,
     )}</span> ${homeStatusBadge(item.state)}</span>`,
-    ` ${ancestry(row)}`,
+    ` ${ancestry(row, context)}`,
     `<span class="facts" data-field="facts"><span class="priority" data-field="priority">${escapeHtml(enumLabel(item.kind))}</span></span>`,
     `</li>`,
   ].join("");
@@ -947,20 +1038,71 @@ function eventIcon(kind: ActivityTargetKind, targetId: string, context: RenderCo
  * stored instant as a machine-readable `time` element whose visible text is the
  * relative age against the request clock.
  */
+/**
+ * One activity target's complete hierarchy: its client, its engagement and the
+ * current optional project the target's own record carries, resolved by stored
+ * id from the render's request-local maps. A client, engagement or project is
+ * itself one of the hierarchy levels, so it is represented exactly once and its
+ * index is returned; a task, item or meeting sits outside the hierarchy itself
+ * and yields -1.
+ */
+function activityHierarchyOf(
+  row: DashboardRow,
+  event: ActivityEvent,
+  context: RenderContext,
+): { readonly hierarchy: Hierarchy; readonly targetIndex: number } {
+  const kind = row.targetKind ?? "task";
+  const levels: HierarchyLevel[] = [clientLevel(row)];
+  if (kind === "client") {
+    return { hierarchy: hierarchyOf(levels, context), targetIndex: 0 };
+  }
+  levels.push(engagementLevel(row));
+  if (kind === "engagement") {
+    return { hierarchy: hierarchyOf(levels, context), targetIndex: 1 };
+  }
+  if (kind === "project") {
+    const project = context.projects.get(event.targetId);
+    levels.push(projectLevel({ id: event.targetId, name: project?.name ?? row.projectName ?? row.title }));
+    return { hierarchy: hierarchyOf(levels, context), targetIndex: 2 };
+  }
+  const record =
+    kind === "task"
+      ? context.tasks.get(event.targetId)
+      : kind === "item"
+        ? context.items.get(event.targetId)
+        : context.meetings.get(event.targetId);
+  const projectId = record?.projectId;
+  const project = projectId === undefined ? undefined : context.projects.get(projectId);
+  if (project !== undefined) levels.push(projectLevel(project));
+  return { hierarchy: hierarchyOf(levels, context), targetIndex: -1 };
+}
+
+/**
+ * One recent-activity row: a decorative tile naming the target's kind, then the
+ * connected event body — the current target's record link, the target's
+ * ancestry links and one metadata line holding the past-tense action and the
+ * stored instant as a machine-readable `time` element whose visible text is the
+ * relative age against the request clock.
+ */
 function renderActivityRow(row: DashboardRow, event: ActivityEvent, context: RenderContext): string {
   const kind = row.targetKind ?? "task";
-  const target = titleLink(row.href, row.title);
-  // The context line names the record's own client and, unless the target is
-  // the client itself, its engagement: two real links in stored order joined by
-  // one spaced middle dot, kept apart even when both records share one name, so
-  // neither is mistaken for a repeated word and both stay followable.
-  const client = link(`/clients/${encodeURIComponent(row.clientId)}`, row.clientName);
-  const ancestry =
-    row.targetKind === "client"
-      ? ""
-      : row.targetKind === "engagement"
-        ? client
-        : `${client} \u00b7 ${link(`/engagements/${encodeURIComponent(row.engagementId)}`, row.engagementName)}`;
+  const { hierarchy, targetIndex } = activityHierarchyOf(row, event, context);
+  // A client, engagement or project target names itself through the hierarchy's
+  // own display label, so a coincident level is qualified; a task, item or
+  // meeting keeps its stored title. Its ancestry is every level before the
+  // target when the target is a level, or the whole hierarchy for a leaf, whose
+  // optional project appears only when the hierarchy is ambiguous.
+  const target = titleLink(
+    row.href,
+    targetIndex >= 0 ? hierarchy.labels[targetIndex]! : row.title,
+  );
+  const ancestors =
+    targetIndex >= 0
+      ? hierarchy.levels.slice(0, targetIndex).map((level, at) => ({ level, label: hierarchy.labels[at]! }))
+      : hierarchy.levels
+          .slice(0, hierarchy.ambiguous ? hierarchy.levels.length : 2)
+          .map((level, at) => ({ level, label: hierarchy.labels[at]! }));
+  const ancestry = ancestors.map(({ level, label }) => link(level.href, label)).join(" \u00b7 ");
   const at = event.at;
   const age = activityAge(at, context.now);
   return [
@@ -998,7 +1140,7 @@ function renderRow(row: RenderedRow, context: RenderContext): string {
     }
     case "item": {
       const item = context.items.get(row.id);
-      return item === undefined ? "" : renderItemRow(row, item);
+      return item === undefined ? "" : renderItemRow(row, item, context);
     }
     case "activity": {
       const event = context.events.get(row.id);
@@ -1345,13 +1487,22 @@ export function renderDashboard(
   now: Date = new Date(),
 ): Page {
   const dashboard = selectDashboard(snapshot, localCalendarToday(now));
+  const activeClients = snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client));
+  const visibleEngagements = snapshot.engagements.filter((one) => !isEffectivelyArchived(snapshot, one));
+  const visibleProjects = snapshot.projects.filter((one) => !isEffectivelyArchived(snapshot, one));
   const context: RenderContext = {
     today: dashboard.today,
     tasks: byId(snapshot.tasks),
     items: byId(snapshot.items),
     events: new Map((snapshot.activity ?? []).map((event) => [String(event.id), event])),
+    engagements: byId(snapshot.engagements),
+    projects: byId(snapshot.projects),
+    meetings: byId(snapshot.meetings),
+    collidingClients: collisionIds(activeClients),
+    collidingEngagements: collisionIds(visibleEngagements),
+    collidingProjects: collisionIds(visibleProjects),
     now,
-    activeClients: snapshot.clients.filter((client) => !isEffectivelyArchived(snapshot, client)),
+    activeClients,
   };
   // The section index is built once here and read by the agenda, the tiles and
   // the Due summary, so no part of the page re-scans the selection.

@@ -304,4 +304,116 @@ describe("home feed: target ancestry", () => {
       await store.close();
     }
   });
+
+  it("qualifies every coincident family's own target title and keeps the preceding levels as ancestors", async () => {
+    // Three coincident levels and a fourth distinct name: every target family
+    // is read by its own title link, so a project's appearance as an ancestor
+    // can never satisfy a project-event assertion, and each row names its own
+    // target once.
+    const { renderDashboard } = await import("../src/dashboard.ts");
+    const store = await openStore(tempDir());
+    try {
+      const client = await store.createClient({ name: "Northwind Advisory" });
+      const engagement = await store.createEngagement({ clientId: client.id, name: "Northwind Advisory" });
+      const project = await store.createProject({ engagementId: engagement.id, name: "Northwind Advisory" });
+      const task = await store.createTask({
+        clientId: client.id, engagementId: engagement.id, projectId: project.id,
+        title: "Draft", dueDate: "2026-11-21",
+      });
+      const item = await store.createItem({
+        clientId: client.id, engagementId: engagement.id, projectId: project.id,
+        kind: "blocker", title: "Blocker", state: "open",
+      });
+      const meeting = await store.createMeeting({
+        clientId: client.id, engagementId: engagement.id, title: "Kickoff", date: "2026-11-22",
+      });
+      const html = renderDashboard(store.snapshot(), new Date(2026, 10, 22, 12, 0, 0)).html;
+      const feed = readFeed(html)!;
+      const rows = [...feed.initial, ...feed.earlier];
+      const titleOfTarget = (href: string): HomeRow | undefined =>
+        rows.find((row) => row.links.some((one) => one.href === href && one.text === homeText(row, "title")));
+      const qualified = "Northwind Advisory";
+      const titles: [string, string, string, string[]][] = [
+        ["/clients/client-1", qualified, "", ["/clients/client-1"]],
+        ["/engagements/engagement-1", `${qualified} (Engagement #1)`, `${qualified} (Client #1)`,
+          ["/engagements/engagement-1", "/clients/client-1"]],
+        ["/projects/project-1", `${qualified} (Project #1)`, `${qualified} (Client #1) \u00b7 ${qualified} (Engagement #1)`,
+          ["/projects/project-1", "/clients/client-1", "/engagements/engagement-1"]],
+        ["/tasks/task-1", "Draft",
+          `${qualified} (Client #1) \u00b7 ${qualified} (Engagement #1) \u00b7 ${qualified} (Project #1)`,
+          ["/tasks/task-1", "/clients/client-1", "/engagements/engagement-1", "/projects/project-1"]],
+        ["/items/item-1", "Blocker",
+          `${qualified} (Client #1) \u00b7 ${qualified} (Engagement #1) \u00b7 ${qualified} (Project #1)`,
+          ["/items/item-1", "/clients/client-1", "/engagements/engagement-1", "/projects/project-1"]],
+        ["/meetings/meeting-1", "Kickoff",
+          `${qualified} (Client #1) \u00b7 ${qualified} (Engagement #1)`,
+          ["/meetings/meeting-1", "/clients/client-1", "/engagements/engagement-1"]],
+      ];
+      for (const [href, title, ancestry, links] of titles) {
+        const row = titleOfTarget(href);
+        assert.notEqual(row, undefined, `${href} has its own row, identified by its title link`);
+        assert.equal(homeText(row!, "title"), title, `${href} names its own target, qualified when it is a hierarchy level`);
+        assert.equal(homeText(row!, "ancestry"), ancestry, `${href} shows only its actual ancestors`);
+        assert.deepEqual(row!.links.map((one) => one.href), links, `${href} links its target once, then its parents in order`);
+      }
+      // A task names its target once: the project never repeats as a title.
+      assert.equal(homeText(titleOfTarget("/tasks/task-1")!, "title"), "Draft");
+      assert.equal(titles.length, 6, "all six target families are covered");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("keeps the abbreviated context for distinct names and discloses an ambiguous older event", async () => {
+    // Six events: the newest five are ordinary unique names, so their ancestry
+    // is abbreviated to client and engagement as before, and the sixth is an
+    // ambiguous project event inside the closed earlier-events disclosure.
+    const { renderDashboard } = await import("../src/dashboard.ts");
+    const store = await openStore(tempDir());
+    try {
+      // The coincident hierarchy is created first, so its project event is the
+      // oldest and lands inside the closed earlier-events disclosure.
+      const ambiguousClient = await store.createClient({ name: "Northwind Advisory" });
+      const ambiguousEngagement = await store.createEngagement({ clientId: ambiguousClient.id, name: "Northwind Advisory" });
+      const ambiguousProject = await store.createProject({ engagementId: ambiguousEngagement.id, name: "Northwind Advisory" });
+      const client = await store.createClient({ name: "Harbor" });
+      const engagement = await store.createEngagement({ clientId: client.id, name: "Retainer" });
+      const project = await store.createProject({ engagementId: engagement.id, name: "Rollout" });
+      for (let index = 1; index <= 5; index += 1) {
+        await store.createTask({
+          clientId: client.id, engagementId: engagement.id, projectId: project.id,
+          title: `Task ${index}`, dueDate: "2026-11-21",
+        });
+      }
+      const html = renderDashboard(store.snapshot(), new Date(2026, 10, 22, 12, 0, 0)).html;
+      const feed = readFeed(html)!;
+      // Ordinary names keep the abbreviated client-and-engagement context, with
+      // no project exposed and no qualifier added.
+      const taskRow = feed.initial.find((row) => homeText(row, "title") === "Task 5");
+      assert.notEqual(taskRow, undefined, "an ordinary task event is in the lead rows");
+      assert.equal(homeText(taskRow!, "ancestry"), "Harbor \u00b7 Retainer");
+      assert.deepEqual(
+        taskRow!.links.slice(1).map((one) => one.href),
+        [`/clients/${client.id}`, `/engagements/${engagement.id}`],
+      );
+      // The coincident project event is the oldest, so it sits in the closed
+      // earlier-events disclosure and still carries its qualified target.
+      const earlierProject = feed.earlier.find(
+        (row) => homeText(row, "title") === "Northwind Advisory (Project #1)" &&
+          row.links.some((one) => one.href === "/projects/project-1"),
+      );
+      assert.notEqual(earlierProject, undefined, "the ambiguous project event is disclosed with its qualified title");
+      assert.equal(
+        homeText(earlierProject!, "ancestry"),
+        "Northwind Advisory (Client #1) \u00b7 Northwind Advisory (Engagement #1)",
+      );
+      assert.ok(feed.earlier.length >= 1, "the earlier-events disclosure holds the older event");
+      assert.equal(feed.summary, `${feed.earlier.length} earlier ${feed.earlier.length === 1 ? "event" : "events"}`);
+      assert.equal(ambiguousEngagement.id, "engagement-1");
+      assert.equal(ambiguousProject.id, "project-1");
+      assert.equal(feed.initial.length, 5, "the lead keeps its five rows");
+    } finally {
+      await store.close();
+    }
+  });
 });

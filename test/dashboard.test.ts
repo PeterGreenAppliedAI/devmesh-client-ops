@@ -536,10 +536,26 @@ describe("dashboard rendering", () => {
       assert.deepEqual(tiles.map((tile) => tile.count), [1, 1, 0], "the tiles count 1 overdue, 1 due this week and 0 waiting");
 
       const overdue = homeGroup(document, "Overdue tasks");
-      // The row links to its record and names its client and engagement, linked.
-      assert.match(overdue, new RegExp(`<a href="/tasks/${ids.overdue}"[^>]*>Overdue &lt;task&gt;</a>`));
-      assert.match(overdue, new RegExp(`<a href="/clients/${ids.client}"[^>]*>Acme &lt;Ltd&gt; &amp; &quot;partners&quot;</a>`));
-      assert.match(overdue, new RegExp(`<a href="/engagements/${ids.engagement}"[^>]*>Discovery &lt;phase&gt;</a>`));
+      // The row links to its record and names its client and engagement, linked,
+      // in that order, read from the row's own facts and anchors.
+      const home = readHome(document);
+      const overdueRows = homeRowsOf(home, "Overdue tasks");
+      assert.deepEqual(overdueRows.map((row) => row.id), [ids.overdue], "the overdue task appears once");
+      const overdueRow = overdueRows[0]!;
+      assert.equal(homeText(overdueRow, "title"), "Overdue <task>");
+      assert.deepEqual(
+        overdueRow.links.map((one) => [one.href, one.text]),
+        [
+          [`/tasks/${ids.overdue}`, "Overdue <task>"],
+          [`/clients/${ids.client}`, 'Acme <Ltd> & "partners"'],
+          [`/engagements/${ids.engagement}`, "Discovery <phase>"],
+        ],
+        "the row links its record, then its client and then its engagement",
+      );
+      // Stored names are escaped on the page, never emitted raw.
+      assert.ok(overdueRow.outer.includes("Overdue &lt;task&gt;"), "the stored title is escaped");
+      assert.ok(overdueRow.outer.includes("Acme &lt;Ltd&gt; &amp; &quot;partners&quot;"), "the client name is escaped");
+      assert.ok(overdueRow.outer.includes("Discovery &lt;phase&gt;"), "the engagement name is escaped");
       // The actual due date is a semantic time with the compact written day.
       assert.ok(overdue.includes('<time datetime="2026-11-21" title="Sat 21 Nov 2026">21 Nov</time>'));
       // The band names the real calendar range, each endpoint its own time.
@@ -552,26 +568,57 @@ describe("dashboard rendering", () => {
       assert.ok(!document.includes('<span class="badge" data-tone="danger">overdue'));
 
       const soon = homeGroup(document, "Tasks due soon");
-      assert.match(soon, new RegExp(`<a href="/tasks/${ids.dueSoon}"[^>]*>Soon &amp; task</a>`));
+      const soonRows = homeRowsOf(home, "Tasks due soon");
+      assert.deepEqual(soonRows.map((row) => row.id), [ids.dueSoon]);
+      assert.equal(homeText(soonRows[0]!, "title"), "Soon & task");
+      assert.ok(soonRows[0]!.links.some((one) => one.href === `/tasks/${ids.dueSoon}` && one.text === "Soon & task"));
+      assert.ok(soonRows[0]!.outer.includes("Soon &amp; task"), "the stored title is escaped");
       // Each record link appears exactly once across the attention area.
       for (const id of [ids.overdue, ids.dueSoon, ids.blocker, ids.question]) {
         const family = id === ids.blocker || id === ids.question ? "items" : "tasks";
         const count = document.split(`href="/${family}/${id}"`).length - 1;
         assert.ok(count >= 1, `${id} is shown`);
       }
-      assert.match(soon, new RegExp(`<a href="/clients/${ids.otherClient}"[^>]*>Other &lt;client&gt;</a>`));
+      assert.deepEqual(
+        soonRows[0]!.links.slice(1).map((one) => [one.href, one.text]),
+        [
+          [`/clients/${ids.otherClient}`, "Other <client>"],
+          [`/engagements/${ids.otherEngagement}`, "Other & engagement"],
+        ],
+        "the due-soon row names its actual client and engagement in order",
+      );
       assert.ok(
         soon.includes('<time datetime="2026-11-22" title="Sun 22 Nov 2026">22 Nov</time>\u2013<time datetime="2026-11-29" title="Sun 29 Nov 2026">29 Nov</time>'),
         "the due-soon band names its own inclusive range",
       );
       assert.ok(soon.includes('<time datetime="2026-11-25" title="Wed 25 Nov 2026">25 Nov</time>'));
 
-      const blockers = homeGroup(document, "Open blockers");
-      assert.match(blockers, new RegExp(`<a href="/items/${ids.blocker}"[^>]*>Blocked &quot;today&quot;</a>`));
-      assert.match(blockers, new RegExp(`<a href="/engagements/${ids.engagement}"[^>]*>`));
-      const questions = homeGroup(document, "Open questions");
-      assert.match(questions, new RegExp(`<a href="/items/${ids.question}"[^>]*>Question\\?</a>`));
-      assert.match(questions, new RegExp(`<a href="/clients/${ids.otherClient}"[^>]*>`));
+      const blockers = homeRowsOf(home, "Open blockers");
+      assert.deepEqual(blockers.map((row) => row.id), [ids.blocker]);
+      assert.equal(homeText(blockers[0]!, "title"), 'Blocked "today"');
+      assert.deepEqual(
+        blockers[0]!.links.map((one) => [one.href, one.text]),
+        [
+          [`/items/${ids.blocker}`, 'Blocked "today"'],
+          [`/clients/${ids.client}`, 'Acme <Ltd> & "partners"'],
+          [`/engagements/${ids.engagement}`, "Discovery <phase>"],
+        ],
+        "the blocker row links its record, client and engagement",
+      );
+      assert.ok(blockers[0]!.outer.includes("Blocked &quot;today&quot;"), "the stored title is escaped");
+      const questions = homeRowsOf(home, "Open questions");
+      assert.deepEqual(questions.map((row) => row.id), [ids.question]);
+      assert.equal(homeText(questions[0]!, "title"), "Question?");
+      assert.deepEqual(
+        questions[0]!.links.map((one) => [one.href, one.text]),
+        [
+          [`/items/${ids.question}`, "Question?"],
+          [`/clients/${ids.otherClient}`, "Other <client>"],
+          [`/engagements/${ids.otherEngagement}`, "Other & engagement"],
+        ],
+        "the question row links its own client and engagement",
+      );
+      assert.ok(questions[0]!.outer.includes("Other &lt;client&gt;"), "the other client's name is escaped");
     } finally {
       await store.close();
     }
@@ -720,17 +767,209 @@ describe("dashboard rendering", () => {
       });
       const document = renderDashboard(store.snapshot(), fixedClock("2026-11-22")).html;
       // The high-priority dated task is shown once, in its first qualifying
-      // group: Overdue tasks.
-      const overdue = homeGroup(document, "Overdue tasks");
-      assert.match(overdue, new RegExp(`href="/tasks/${task.id}"`));
-      assert.match(overdue, new RegExp(`<a href="/projects/${project.id}"[^>]*>Phase &lt;one&gt;</a>`));
-      assert.equal(overdue.split(`href="/tasks/${task.id}"`).length - 1, 1, "the task appears once in its first group");
-      assert.equal(document.indexOf('<h2>High-priority tasks</h2>'), -1, "no duplicate high-priority group");
-      assert.match(
-        homeGroup(document, "Open blockers"),
-        new RegExp(`<a href="/projects/${project.id}"[^>]*>Phase &lt;one&gt;</a>`),
+      // group: Overdue tasks, and the project is the last link it carries.
+      const home = readHome(document);
+      const overdueRows = homeRowsOf(home, "Overdue tasks");
+      assert.deepEqual(overdueRows.map((row) => row.id), [task.id], "the task appears once in its first group");
+      assert.deepEqual(
+        overdueRows[0]!.links.map((one) => [one.href, one.text]),
+        [
+          [`/tasks/${task.id}`, "Project task"],
+          [`/clients/${client.id}`, "Acme"],
+          [`/engagements/${engagement.id}`, "Delivery"],
+          [`/projects/${project.id}`, "Phase <one>"],
+        ],
+        "the task's own path ends with its actual project",
       );
-      assert.match(homeGroup(document, "Open blockers"), new RegExp(`href="/items/${item.id}"`));
+      assert.ok(overdueRows[0]!.outer.includes("Phase &lt;one&gt;"), "the project name is escaped on the page");
+      assert.equal(document.indexOf('<h2>High-priority tasks</h2>'), -1, "no duplicate high-priority group");
+      const blockerRows = homeRowsOf(home, "Open blockers");
+      assert.deepEqual(blockerRows.map((row) => row.id), [item.id]);
+      assert.deepEqual(
+        blockerRows[0]!.links.map((one) => [one.href, one.text]),
+        [
+          [`/items/${item.id}`, "Project blocker"],
+          [`/clients/${client.id}`, "Acme"],
+          [`/engagements/${engagement.id}`, "Delivery"],
+          [`/projects/${project.id}`, "Phase <one>"],
+        ],
+        "the blocker row links its record, then its client, engagement and project",
+      );
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("qualifies a coincident agenda path and leaves ordinary distinct names unqualified", async () => {
+    const store = await openStore(tempDir());
+    try {
+      // Three names that coincide across every level, so the task's path can
+      // only be told apart by its numbered labels.
+      const client = await store.createClient({ name: "Northwind Advisory" });
+      const engagement = await store.createEngagement({ clientId: client.id, name: "Northwind Advisory" });
+      const project = await store.createProject({ engagementId: engagement.id, name: "Northwind Advisory" });
+      const task = await store.createTask({
+        clientId: client.id, engagementId: engagement.id, projectId: project.id,
+        title: "Draft", dueDate: "2026-12-04",
+      });
+      const item = await store.createItem({
+        clientId: client.id, engagementId: engagement.id, projectId: project.id,
+        kind: "blocker", title: "Blocker", state: "open",
+      });
+      // Distinct names stay plain, and a projectless row ends at its engagement.
+      const plainClient = await store.createClient({ name: "Harbor" });
+      const plainEngagement = await store.createEngagement({ clientId: plainClient.id, name: "Retainer" });
+      const plainProject = await store.createProject({ engagementId: plainEngagement.id, name: "Rollout" });
+      const plainTask = await store.createTask({
+        clientId: plainClient.id, engagementId: plainEngagement.id, projectId: plainProject.id,
+        title: "Plain", dueDate: "2026-12-04",
+      });
+      const projectless = await store.createTask({
+        clientId: plainClient.id, engagementId: plainEngagement.id,
+        title: "Projectless", dueDate: "2026-12-04",
+      });
+      const document = renderDashboard(store.snapshot(), fixedClock("2026-12-05")).html;
+      const home = readHome(document);
+      const overdue = homeRowsOf(home, "Overdue tasks");
+      const rowById = (id: string) => overdue.find((row) => row.id === id);
+      const qualified = [
+        [`/clients/${client.id}`, "Northwind Advisory (Client #1)"],
+        [`/engagements/${engagement.id}`, "Northwind Advisory (Engagement #1)"],
+        [`/projects/${project.id}`, "Northwind Advisory (Project #1)"],
+      ];
+      assert.deepEqual(
+        rowById(task.id)!.links.slice(1).map((one) => [one.href, one.text]),
+        qualified,
+        "a coincident hierarchy qualifies every level it shows, in order",
+      );
+      assert.ok(
+        rowById(task.id)!.outer.includes("Northwind Advisory (Client #1)"),
+        "the qualifier is plain visible text inside its own link",
+      );
+      const blockers = homeRowsOf(home, "Open blockers");
+      assert.deepEqual(
+        blockers[0]!.links.slice(1).map((one) => [one.href, one.text]),
+        qualified,
+        "a work item's path is qualified the same way",
+      );
+      assert.deepEqual(
+        rowById(plainTask.id)!.links.slice(1).map((one) => [one.href, one.text]),
+        [
+          [`/clients/${plainClient.id}`, "Harbor"],
+          [`/engagements/${plainEngagement.id}`, "Retainer"],
+          [`/projects/${plainProject.id}`, "Rollout"],
+        ],
+        "ordinary distinct names are not qualified",
+      );
+      assert.deepEqual(
+        rowById(projectless.id)!.links.slice(1).map((one) => [one.href, one.text]),
+        [
+          [`/clients/${plainClient.id}`, "Harbor"],
+          [`/engagements/${plainEngagement.id}`, "Retainer"],
+        ],
+        "a projectless record ends with its engagement",
+      );
+      // The selector still hands back the stored names and its own due-date order.
+      const selected = selectDashboard(store.snapshot(), "2026-12-05");
+      const overdueRows = selected.sections.find((one) => one.kind === "overdue")!.rows;
+      assert.deepEqual(
+        overdueRows.map((row) => row.id),
+        [task.id, plainTask.id, projectless.id],
+        "the selector keeps its own due-date order and tie break",
+      );
+      assert.deepEqual(
+        overdueRows.map((row) => [row.clientName, row.engagementName, row.projectName ?? ""]),
+        [
+          ["Northwind Advisory", "Northwind Advisory", "Northwind Advisory"],
+          ["Harbor", "Retainer", "Rollout"],
+          ["Harbor", "Retainer", ""],
+        ],
+        "the selection keeps the stored names, never the qualified labels",
+      );
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("detects a two-level coincidence and same-family duplicates across the visible snapshot", async () => {
+    const store = await openStore(tempDir());
+    try {
+      // Two clients share one name; only one of them owns the task, so the
+      // duplicate lives outside the row's own path and still qualifies it.
+      const twins = await store.createClient({ name: "Twin" });
+      await store.createClient({ name: "Twin" });
+      const engagement = await store.createEngagement({ clientId: twins.id, name: "Unique engagement" });
+      const task = await store.createTask({
+        clientId: twins.id, engagementId: engagement.id, title: "Twinned", dueDate: "2026-12-04",
+      });
+      // Two levels of one hierarchy sharing one exact name, with no duplicate
+      // inside either family.
+      const pair = await store.createClient({ name: "Same" });
+      const pairEngagement = await store.createEngagement({ clientId: pair.id, name: "Same" });
+      const pairTask = await store.createTask({
+        clientId: pair.id, engagementId: pairEngagement.id, title: "Paired", dueDate: "2026-12-04",
+      });
+      // A project whose name repeats another visible project's, forcing every
+      // level of its path to be qualified even though the client and engagement
+      // are unique.
+      const solo = await store.createClient({ name: "Solo" });
+      const soloEngagement = await store.createEngagement({ clientId: solo.id, name: "Sole engagement" });
+      const otherSolo = await store.createEngagement({ clientId: solo.id, name: "Second engagement" });
+      const firstProject = await store.createProject({ engagementId: soloEngagement.id, name: "Repeated project" });
+      await store.createProject({ engagementId: otherSolo.id, name: "Repeated project" });
+      const soloTask = await store.createTask({
+        clientId: solo.id, engagementId: soloEngagement.id, projectId: firstProject.id,
+        title: "Solo task", dueDate: "2026-12-04",
+      });
+      const rows = homeRowsOf(readHome(renderDashboard(store.snapshot(), fixedClock("2026-12-05")).html), "Overdue tasks");
+      const linksOf = (id: string) =>
+        rows.find((row) => row.id === id)!.links.slice(1).map((one) => [one.href, one.text]);
+      assert.deepEqual(linksOf(task.id), [
+        [`/clients/${twins.id}`, "Twin (Client #1)"],
+        [`/engagements/${engagement.id}`, "Unique engagement (Engagement #1)"],
+      ], "a same-family duplicate outside the row's own path still qualifies every level it shows");
+      assert.deepEqual(linksOf(pairTask.id), [
+        [`/clients/${pair.id}`, "Same (Client #3)"],
+        [`/engagements/${pairEngagement.id}`, "Same (Engagement #2)"],
+      ], "two levels sharing one exact name are told apart");
+      assert.deepEqual(linksOf(soloTask.id), [
+        [`/clients/${solo.id}`, "Solo (Client #4)"],
+        [`/engagements/${soloEngagement.id}`, "Sole engagement (Engagement #3)"],
+        [`/projects/${firstProject.id}`, "Repeated project (Project #1)"],
+      ], "a duplicated project name qualifies the whole path it appears on");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("leaves archived records out of the duplicate detection", async () => {
+    const store = await openStore(tempDir());
+    try {
+      const client = await store.createClient({ name: "Coincident" });
+      const engagement = await store.createEngagement({ clientId: client.id, name: "Coincident" });
+      const task = await store.createTask({
+        clientId: client.id, engagementId: engagement.id, title: "Shown", dueDate: "2026-12-04",
+      });
+      // A directly archived client shares the name but is not visible.
+      const direct = await store.createClient({ name: "Coincident" });
+      await store.setArchived("client", direct.id, true);
+      // An indirectly archived one is hidden through its archived client.
+      const hiddenClient = await store.createClient({ name: "Hidden" });
+      const indirect = await store.createEngagement({ clientId: hiddenClient.id, name: "Coincident" });
+      await store.setArchived("client", hiddenClient.id, true);
+      void indirect;
+      const rows = homeRowsOf(readHome(renderDashboard(store.snapshot(), fixedClock("2026-12-05")).html), "Overdue tasks");
+      assert.deepEqual(
+        rows[0]!.links.slice(1).map((one) => [one.href, one.text]),
+        [
+          [`/clients/${client.id}`, "Coincident (Client #1)"],
+          [`/engagements/${engagement.id}`, "Coincident (Engagement #1)"],
+        ],
+        "the two visible levels are still told apart and no archived id joins their families",
+      );
+      assert.equal(rows[0]!.id, task.id);
+      assert.ok(!rows[0]!.outer.includes("Client #2"), "the directly archived namesake adds no label");
+      assert.ok(!rows[0]!.outer.includes("Engagement #2"), "the indirectly archived namesake adds no label");
     } finally {
       await store.close();
     }
