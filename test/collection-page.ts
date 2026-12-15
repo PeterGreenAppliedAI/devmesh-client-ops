@@ -1011,9 +1011,13 @@ export class CollectionPage {
       });
 
     const titleCell = this.page.descendants(row.element).find((cell) => cell.tag === "td");
-    const kindElement = titleCell === undefined ? undefined : this.page.within(titleCell, "data-item-kind")[0];
+    // The kind is located through its own row hook, independently of the
+    // Title cell: the items renderer draws it in a separate Type cell, while
+    // other collections may keep it beside the title.
+    const kindElement = this.page.within(row.element, "data-item-kind")[0];
     const titleAnchor = titleCell === undefined ? undefined : this.page.links(titleCell)[0];
     const kindCss = kindElement === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(kindElement), options);
+    const kindCell = kindElement?.ancestors.find((one) => one.tag === "td");
 
     return {
       width: options.width,
@@ -1038,13 +1042,18 @@ export class CollectionPage {
       },
       pairs,
       kind:
-        kindElement === undefined || titleAnchor === undefined
+        kindElement === undefined
           ? undefined
           : {
               text: visibleText(kindElement),
-              visible: kindCss.get("display") !== "none",
-              sameCell: titleCell !== undefined && this.page.descendants(titleCell).includes(kindElement),
-              beneathTitle: kindElement !== titleAnchor && kindElement.ancestors.includes(titleCell!) && titleAnchor.ancestors.includes(titleCell!),
+              visible: kindCss.get("display") !== "none" && shownAt(style, kindElement, options),
+              sameCell: titleCell !== undefined && kindCell === titleCell,
+              beneathTitle:
+                titleCell !== undefined &&
+                titleAnchor !== undefined &&
+                kindCell === titleCell &&
+                kindElement !== titleAnchor &&
+                titleAnchor.ancestors.includes(titleCell),
             },
       sortLinks: this.sortControls(options),
       rows: this.rowLayouts(options),
@@ -1103,39 +1112,44 @@ export class CollectionPage {
     return this.rows.map((one) => {
       const rowCss = effectiveCss(style, frameOf(one.element), options);
       const tracks = tracksOf(rowCss.get("grid-template-columns") ?? "");
-      const cells = this.page
+      // Every cell is associated with the heading at its own position first, so a
+      // cell hidden at this width -- an empty alignment cell, or a field a phone
+      // record omits -- never shifts the later columns into a neighbour's slot.
+      const associated = this.page
         .descendants(one.element)
         .filter((cell) => cell.tag === "td")
         .map((cell, index) => {
           const css = effectiveCss(style, frameOf(cell), options);
           return {
+            cell,
             column: columns[index]?.label ?? "",
+            css,
+            visible: css.get("display") !== "none" && shownAt(style, cell, options),
             row: lineOf(css.get("grid-row")),
             columnSpan: spanOf(css.get("grid-column"), tracks.length),
             cssOrder: css.get("order") ?? "0",
           };
         });
+      const laid = associated.filter((entry) => entry.visible);
+      const cells = laid.map((entry) => ({
+        column: entry.column,
+        row: entry.row,
+        columnSpan: entry.columnSpan,
+        cssOrder: entry.cssOrder,
+      }));
       // The first line is the lowest line the row places a cell on: its leading
       // cell is the one whose column span starts furthest left, and its trailing
       // cell the one ending furthest right.
-      const firstLine = cells.length === 0 ? 1 : Math.min(...cells.map((cell) => cell.row));
-      const onFirst = cells.filter((cell) => cell.row === firstLine);
-      const leading = onFirst.reduce((best, cell) => (cell.columnSpan[0] < best.columnSpan[0] ? cell : best), onFirst[0]);
-      const trailing = onFirst.reduce((best, cell) => (cell.columnSpan[1] > best.columnSpan[1] ? cell : best), onFirst[0]);
-      const leadingCell = this.page.descendants(one.element).filter((cell) => cell.tag === "td")[
-        cells.findIndex((cell) => cell === leading)
-      ];
-      const trailingCell = this.page.descendants(one.element).filter((cell) => cell.tag === "td")[
-        cells.findIndex((cell) => cell === trailing)
-      ];
-      const fields: RowField[] = this.page
-        .descendants(one.element)
-        .filter((cell) => cell.tag === "td")
-        .map((cell, index) => {
-          const labelElement = this.page.within(cell, "data-field")[0];
-          const value = this.page.within(cell, "data-field-value")[0] ?? cell;
+      const firstLine = laid.length === 0 ? 1 : Math.min(...laid.map((entry) => entry.row));
+      const onFirst = laid.filter((entry) => entry.row === firstLine);
+      const leading = onFirst.reduce((best, entry) => (entry.columnSpan[0] < best.columnSpan[0] ? entry : best), onFirst[0]);
+      const trailing = onFirst.reduce((best, entry) => (entry.columnSpan[1] > best.columnSpan[1] ? entry : best), onFirst[0]);
+      const fields: RowField[] = laid
+        .map((entry) => {
+          const labelElement = this.page.within(entry.cell, "data-field")[0];
+          const value = this.page.within(entry.cell, "data-field-value")[0] ?? entry.cell;
           return {
-            column: columns[index]?.label ?? "",
+            column: entry.column,
             label: labelElement === undefined ? "" : visibleText(labelElement),
             labelShown: labelElement !== undefined && shownAt(style, labelElement, options),
             value: spokenText(value),
@@ -1147,10 +1161,13 @@ export class CollectionPage {
         tracks,
         cells,
         firstLine: {
-          leading: leading.column,
-          trailing: trailing.column,
-          leadingLink: leadingCell === undefined ? undefined : linksIn(this.page, leadingCell)[0],
-          trailingText: trailingCell === undefined ? "" : spokenText(this.page.within(trailingCell, "data-field-value")[0] ?? trailingCell),
+          leading: leading?.column ?? "",
+          trailing: trailing?.column ?? "",
+          leadingLink: leading === undefined ? undefined : linksIn(this.page, leading.cell)[0],
+          trailingText:
+            trailing === undefined
+              ? ""
+              : spokenText(this.page.within(trailing.cell, "data-field-value")[0] ?? trailing.cell),
         },
         fields,
         labels: this.page

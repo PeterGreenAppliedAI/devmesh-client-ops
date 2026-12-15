@@ -85,6 +85,78 @@ export const COLLECTION_GRID_STYLE = [
 ].join("");
 
 /**
+ * The private responsive styles of the Work items collection: page-local, so
+ * the shared sheet, the Meetings table and every passage document keep exactly
+ * the table defaults they had. Every rule is scoped to the items renderer's
+ * own `items-panel` / `items-table` hooks.
+ *
+ * On a desktop the panel is one rounded table: a muted header over fine row
+ * dividers, semibold title links, underlined client links, a tinted glyph tile
+ * beside the type word, compact dotted status badges, an active sort control in
+ * the accent and blank alignment cells in any retained optional column. On the
+ * mockup's narrow ranges (up to 760 px and 961–1079 px, which cover the reduced
+ * content width beside the navigation rail) each record becomes a three-track
+ * grid: the title across the first two tracks with the status at the trailing
+ * edge, then the type beside the client link across a short divider, then any
+ * populated Owner and Due date lines spanning the full width in that order.
+ * Empty alignment cells leave no space there, plain headings stay in the
+ * accessibility tree while being clipped for sight, and the named Sort by
+ * strip keeps its two reachable header links above the records.
+ */
+export const ITEMS_GRID_STYLE = [
+  ".items-panel{overflow:hidden}",
+  ".items-panel>p.collection-sort-label{display:none;margin:var(--space-0);padding:var(--space-2) var(--space-3) var(--space-0);color:var(--muted);font-size:var(--size-xs);font-weight:var(--weight-semibold)}",
+  ".items-panel>p.items-empty{display:block;margin:var(--space-0);padding:var(--space-6) var(--space-4);text-align:center;color:var(--muted);font-size:var(--size-sm)}",
+  ".items-table{min-width:0;width:100%;max-width:100%;border-collapse:collapse;border-spacing:0}",
+  ".items-table th{background:var(--surface-muted);color:var(--muted);border-bottom:1px solid var(--divider);padding:var(--space-2) var(--space-3);font-size:var(--size-xs);font-weight:var(--weight-semibold);text-align:left}",
+  ".items-table th a{display:inline-flex;align-items:center;gap:var(--space-1);text-decoration:none;color:var(--muted);font-weight:var(--weight-semibold)}",
+  ".items-table th[aria-sort] a{color:var(--accent)}",
+  ".items-table .sort-indicator{width:var(--space-4);height:var(--space-4)}",
+  ".items-table td{padding:var(--space-3);border-bottom:1px solid var(--divider);vertical-align:middle;font-size:var(--size-sm);overflow-wrap:anywhere;min-width:0}",
+  ".items-table tbody tr:last-child>td{border-bottom:0}",
+  ".items-table td.cell-title{font-size:var(--size-base)}",
+  ".items-table td.cell-title a{font-weight:var(--weight-semibold);color:var(--text);text-decoration:none}",
+  ".items-table td.cell-title a:hover{color:var(--accent);text-decoration:underline}",
+  ".items-table td.cell-type{white-space:nowrap}",
+  ".items-table td.cell-type,.items-table .item-kind{display:inline-flex;align-items:center;gap:var(--space-2);vertical-align:middle;color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-semibold)}",
+  ".items-table .glyph{display:inline-grid;place-items:center;width:28px;height:28px;flex:none;border-radius:var(--radius-control);background:var(--surface-muted);color:var(--muted)}",
+  ".items-table .glyph .ico{width:18px;height:18px}",
+  ".items-table .glyph[data-icon=question]{background:var(--info-bg);color:var(--info-text)}",
+  ".items-table .glyph[data-icon=decision]{background:var(--client-initial-bg);color:var(--client-initial-text)}",
+  ".items-table .glyph[data-icon=commitment]{background:var(--success-bg);color:var(--success-text)}",
+  ".items-table .glyph[data-icon=blocker]{background:var(--danger-bg);color:var(--danger-text)}",
+  ".items-table .glyph[data-icon=clock]{background:var(--warning-bg);color:var(--warning-text)}",
+  ".items-table .glyph[data-icon=arrow]{background:var(--surface-muted);color:var(--muted)}",
+  ".items-table td.cell-client a{font-size:var(--size-sm);text-decoration:underline}",
+  ".items-table td.cell-empty{padding-inline:var(--space-3)}",
+  ".items-table .phone-label{display:none}",
+  ".items-table time{font-variant-numeric:tabular-nums}",
+  "@media (max-width:760px){" +
+    ".items-panel>p.collection-sort-label{display:block}" +
+    ".items-table{display:block;border-spacing:0}" +
+    ".items-table>thead,.items-table>tbody{display:block;min-width:0;max-width:100%}" +
+    ".items-table>thead>tr{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-4);min-width:0;padding:var(--space-2) var(--space-3);background:var(--surface-muted);border-bottom:1px solid var(--divider)}" +
+    ".items-table>thead>tr>th{display:block;flex:0 0 auto;padding:var(--space-0);background:var(--surface-muted);border-bottom:0;font-size:var(--size-xs);max-width:100%}" +
+    ".items-table>thead>tr>th.col-plain{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%)}" +
+    ".items-table>tbody>tr{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--space-1) var(--space-3);min-width:0;max-width:100%;padding:var(--space-3);border-bottom:1px solid var(--divider)}" +
+    ".items-table>tbody>tr:last-child{border-bottom:0}" +
+    ".items-table>tbody>tr>td{display:block;min-width:0;max-width:100%;padding:var(--space-0);border-bottom:var(--space-0) solid var(--divider);font-size:var(--size-sm);overflow-wrap:anywhere}" +
+    ".items-table td.cell-title{grid-row:1;grid-column:1/3;font-size:var(--size-base);line-height:var(--line-height-tight)}" +
+    ".items-table td.cell-status{grid-row:1;grid-column:3;justify-self:end;align-self:start}" +
+    ".items-table td.cell-type{grid-row:2;grid-column:1;white-space:normal}" +
+    ".items-table td.cell-client{grid-row:2;grid-column:2/4;border-left:1px solid var(--border);padding-left:var(--space-3)}" +
+    ".items-table td.cell-owner,.items-table td.cell-due{grid-column:1/-1;display:grid;grid-template-columns:4rem minmax(0,1fr);align-items:baseline;gap:var(--space-2)}" +
+    ".items-table td.cell-empty{display:none}" +
+    ".items-table .phone-label{display:inline;color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-semibold)}" +
+    ".items-table .glyph{width:21px;height:21px;border-radius:var(--radius-badge)}" +
+    ".items-table .glyph .ico{width:15px;height:15px}" +
+    "}",
+].join("");
+/** The narrow-layout rules of the two ranges the rail leaves shallow. */
+const ITEMS_NARROW = ITEMS_GRID_STYLE.slice(ITEMS_GRID_STYLE.indexOf("@media (max-width:760px){"));
+const ITEM_STYLES = ITEMS_GRID_STYLE + ITEMS_NARROW.replace("@media (max-width:760px){", "@media (min-width:961px) and (max-width:1079px){");
+
+/**
  * Render one workspace collection list from one snapshot, the request's
  * injected clock and its optional decoded query. The first `sort` value is read
  * once and handed to the selector, so a repeated parameter reads like a browser
@@ -108,7 +180,8 @@ export function renderWorkspaceListPage(
   const spec = FAMILIES[family];
   const today = localCalendarToday(now);
   const content = renderWorkspaceCollectionContent(family, snapshot, today, query);
-  const body = `<style>${COLLECTION_GRID_STYLE}</style>\n${content.body}`;
+  const style = family === "items" ? ITEM_STYLES : COLLECTION_GRID_STYLE;
+  const body = `<style>${style}</style>\n${content.body}`;
   return renderPage(spec.title, body, {
     ...layoutContextFor(spec.path, snapshot),
     renderHeading: (h1Html: string) => collectionIntro(h1Html, content.action),
