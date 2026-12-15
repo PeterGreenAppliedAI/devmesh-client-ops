@@ -27,6 +27,7 @@ import {
 import { isEffectivelyArchived } from "./archive.ts";
 import { ENGAGEMENT_STATUSES, MissingRecordError, ValidationError } from "./model.ts";
 import { statusBadge } from "./ui-values.ts";
+import { collisionIds, numberedLabel } from "./record-labels.ts";
 import { icon, type IconName } from "./ui-icons.ts";
 import { secondaryAddLink, pencilEditLink, primaryAddLink } from "./html.ts";
 import { initialsOf, localCalendarToday } from "./dashboard.ts";
@@ -479,10 +480,15 @@ function rowsOr(rows: readonly string[], empty: string): string {
 function clientsListPage(snapshot: Snapshot): Page {
   // Effectively archived clients are hidden from the normal list; an archived
   // client stays reachable through its own URL and the Archived page.
-  const rows = visibleRecords(snapshot, snapshot.clients).map(
-    (client) =>
-      `<li class="row" data-row data-record-id="${escapeHtml(client.id)}">${uiLink(`/clients/${encodeURIComponent(client.id)}`, client.name)}</li>`,
-  );
+  const clients = visibleRecords(snapshot, snapshot.clients);
+  // Two active clients sharing a name would otherwise be indistinguishable in
+  // the directory, so each colliding row carries its stable, id-derived
+  // reference. A name that is unique in the visible list stays plain.
+  const collisions = collisionIds(clients);
+  const rows = clients.map((client) => {
+    const label = collisions.has(client.id) ? numberedLabel("Client", client.id, client.name) : client.name;
+    return `<li class="row" data-row data-record-id="${escapeHtml(client.id)}">${uiLink(`/clients/${encodeURIComponent(client.id)}`, label)}</li>`;
+  });
   const body = [
     `<div data-collection-action="clients">${panelWith(
       {

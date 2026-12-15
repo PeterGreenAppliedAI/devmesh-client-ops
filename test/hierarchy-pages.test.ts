@@ -2232,3 +2232,133 @@ describe("hierarchy route matching", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Same-named active clients: the directory and the shared shortcuts both
+// disambiguate with a stable, id-derived reference, and drop it again once the
+// collision is gone (archived clients are not in the visible list).
+// ---------------------------------------------------------------------------
+describe("hierarchy pages: colliding client names", () => {
+  const NAME = "Northwind Advisory";
+
+  async function fourClients(server: Awaited<ReturnType<typeof running>>) {
+    for (let n = 1; n <= 4; n += 1) {
+      const client = await server.store.createClient({ name: NAME });
+      assert.equal(client.id, `client-${n}`);
+    }
+  }
+
+  it("labels every same-named client in the directory and in the shortcuts", async () => {
+    const server = await running();
+    try {
+      await fourClients(server);
+      const reply = await send(server.origin, { path: "/clients" });
+      assert.equal(reply.status, 200, reply.body);
+
+      const expected = [
+        [`${NAME} (Client #1)`, "/clients/client-1"],
+        [`${NAME} (Client #2)`, "/clients/client-2"],
+        [`${NAME} (Client #3)`, "/clients/client-3"],
+        [`${NAME} (Client #4)`, "/clients/client-4"],
+      ] as const;
+
+      const collection = readCollection(reply.body, "clients");
+      assert.deepEqual(collection.ids, ["client-1", "client-2", "client-3", "client-4"]);
+      assert.deepEqual(
+        collection.ids.map((id) => {
+          const row = collection.row(id)!;
+          assert.equal(row.links.length, 1, "each directory row links to its own client");
+          return [row.links[0].label, row.links[0].href];
+        }),
+        expected,
+        "the directory distinguishes the four rows in stored order",
+      );
+      for (const [index, id] of collection.ids.entries()) {
+        const row = collection.row(id)!;
+        assert.ok(row.titleElement !== undefined, "the row title is one anchor");
+        assert.equal(visibleText(row.titleElement), expected[index][0]);
+      }
+
+      const shell = readShell(reply.body);
+      const copies = shell.copies();
+      assert.equal(copies.length, 2, "one visible copy per presentation");
+      for (const copy of copies) {
+        assert.equal(copy.shortcutTitle, "Client shortcuts");
+        assert.deepEqual(
+          copy.shortcuts.map((link) => [link.label, link.href]),
+          expected,
+          `the ${copy.name} copy distinguishes the four shortcuts in stored order`,
+        );
+        assert.deepEqual(
+          copy.shortcuts.filter((link) => link.current === "location"),
+          [],
+          "the directory itself is no client's detail page",
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("drops the archived client from both lists and leaves a new unique name plain", async () => {
+    const server = await running();
+    try {
+      await fourClients(server);
+      await server.store.setArchived("client", "client-2", true);
+      const harbor = await server.store.createClient({ name: "Harbor" });
+      assert.equal(harbor.id, "client-5");
+
+      const reply = await send(server.origin, { path: "/clients" });
+      assert.equal(reply.status, 200, reply.body);
+      const expected = [
+        [`${NAME} (Client #1)`, "/clients/client-1"],
+        [`${NAME} (Client #3)`, "/clients/client-3"],
+        [`${NAME} (Client #4)`, "/clients/client-4"],
+        ["Harbor", "/clients/client-5"],
+      ] as const;
+
+      const collection = readCollection(reply.body, "clients");
+      assert.deepEqual(collection.ids, ["client-1", "client-3", "client-4", "client-5"]);
+      assert.deepEqual(
+        collection.ids.map((id) => {
+          const row = collection.row(id)!;
+          return [row.links[0].label, row.links[0].href];
+        }),
+        expected,
+        "an archived client does not keep a surviving collision numbered, and a unique name stays plain",
+      );
+
+      for (const copy of readShell(reply.body).copies()) {
+        assert.deepEqual(
+          copy.shortcuts.map((link) => [link.label, link.href]),
+          expected,
+          `the ${copy.name} copy matches the directory`,
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps a unique active client's plain name and escapes it once", async () => {
+    const server = await running();
+    try {
+      await server.store.createClient({ name: "Northwind <&> Advisory" });
+      const reply = await send(server.origin, { path: "/clients" });
+      assert.equal(reply.status, 200, reply.body);
+      const collection = readCollection(reply.body, "clients");
+      assert.deepEqual(collection.row("client-1")!.links, [
+        { label: "Northwind <&> Advisory", href: "/clients/client-1" },
+      ]);
+      for (const copy of readShell(reply.body).copies()) {
+        assert.deepEqual(
+          copy.shortcuts.map((link) => [link.label, link.href]),
+          [["Northwind <&> Advisory", "/clients/client-1"]],
+        );
+      }
+      assert.ok(!reply.body.includes("Northwind <&>"), "the raw name is escaped at render time");
+    } finally {
+      await server.close();
+    }
+  });
+});
