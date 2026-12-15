@@ -1748,14 +1748,132 @@ describe("home composition: one divided agenda bar and one readable featured zer
       assert.notEqual(row, undefined, "the meeting's create event is listed");
       assert.equal(homeText(row!, "title"), "Draft the quarterly plan");
       assert.ok(row!.links.some((one) => one.href === "/meetings/meeting-1" && one.text === "Draft the quarterly plan"));
-      assert.equal(homeText(row!, "ancestry"), "Northwind Advisory \u00b7 Northwind Advisory", "both names, joined once");
-      assert.ok(row!.links.some((one) => one.href === "/clients/client-1" && one.text === "Northwind Advisory"), "the client link");
-      assert.ok(row!.links.some((one) => one.href === "/engagements/engagement-1" && one.text === "Northwind Advisory"), "the engagement link");
+      // The client and engagement share one exact name, so the hierarchy is
+      // ambiguous and both labels are qualified while both destinations stay.
+      assert.equal(
+        homeText(row!, "ancestry"),
+        "Northwind Advisory (Client #1) \u00b7 Northwind Advisory (Engagement #1)",
+        "both names, joined once and qualified so the two are told apart",
+      );
+      assert.ok(row!.links.some((one) => one.href === "/clients/client-1" && one.text === "Northwind Advisory (Client #1)"), "the client link");
+      assert.ok(row!.links.some((one) => one.href === "/engagements/engagement-1" && one.text === "Northwind Advisory (Engagement #1)"), "the engagement link");
       // The two context links run in that order, client first.
       const context = row!.links.filter((one) => one.href === "/clients/client-1" || one.href === "/engagements/engagement-1");
-      assert.deepEqual(context.map((one) => one.href), ["/clients/client-1", "/engagements/engagement-1"]);
+      assert.deepEqual(
+        context.map((one) => [one.href, one.text]),
+        [
+          ["/clients/client-1", "Northwind Advisory (Client #1)"],
+          ["/engagements/engagement-1", "Northwind Advisory (Engagement #1)"],
+        ],
+      );
       assert.equal(homeText(row!, "meta"), "Created \u00b7 just now", "the action and the relative age share the line");
       assert.ok(row!.fields.some((one) => one.name === "meta" && one.datetime !== ""), "the stored instant is machine-readable");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("qualifies the agenda path and each activity row's own target across three coincident levels", async () => {
+    // D1 and D2: one client, one engagement and one project all share the name
+    // Northwind Advisory. A draft task sits under all three, a project event
+    // names the project itself and a projectless meeting names the engagement,
+    // so each row says which levels it belongs to and which one it is.
+    const server = await running({ now: clockAt("2026-12-05") });
+    try {
+      const client = await server.store.createClient({ name: "Northwind Advisory" });
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Northwind Advisory" });
+      const project = await server.store.createProject({ engagementId: engagement.id, name: "Northwind Advisory" });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        projectId: project.id,
+        title: "Draft",
+        dueDate: "2026-12-04",
+      });
+      const meeting = await server.store.createMeeting({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Kickoff",
+        date: "2026-12-05",
+      });
+      assert.deepEqual([client.id, engagement.id, project.id, task.id, meeting.id], [
+        "client-1",
+        "engagement-1",
+        "project-1",
+        "task-1",
+        "meeting-1",
+      ]);
+
+      const home = readHome((await send(server.origin, { path: "/" })).body);
+      // The Overdue group holds the draft once, with its whole qualified path.
+      const overdue = homeRowsOf(home, "Overdue tasks");
+      assert.deepEqual(overdue.map((row) => row.id), ["task-1"], "the draft task appears once in Overdue");
+      const draftRow = overdue[0]!;
+      assert.equal(homeText(draftRow, "title"), "Draft");
+      assert.equal(
+        homeText(draftRow, "ancestry"),
+        "Northwind Advisory (Client #1)Northwind Advisory (Engagement #1)Northwind Advisory (Project #1)",
+        "every level of the agenda path is qualified",
+      );
+      assert.deepEqual(
+        draftRow.links.map((one) => [one.href, one.text]),
+        [
+          ["/tasks/task-1", "Draft"],
+          ["/clients/client-1", "Northwind Advisory (Client #1)"],
+          ["/engagements/engagement-1", "Northwind Advisory (Engagement #1)"],
+          ["/projects/project-1", "Northwind Advisory (Project #1)"],
+        ],
+        "the path links the client, engagement and project in that order",
+      );
+
+      // Each activity row identifies its own target by its title link, so a
+      // project's appearance as an ancestor can never satisfy the assertion.
+      const activity = home.activityRows;
+      const byTarget = (href: string) =>
+        activity.find((row) =>
+          row.links.some((one) => one.href === href && one.text === homeText(row, "title")),
+        );
+      const draftEvent = byTarget("/tasks/task-1");
+      assert.notEqual(draftEvent, undefined, "the draft task's event is listed");
+      assert.equal(homeText(draftEvent!, "title"), "Draft", "a task keeps its stored title");
+      assert.equal(
+        homeText(draftEvent!, "ancestry"),
+        "Northwind Advisory (Client #1) · Northwind Advisory (Engagement #1) · Northwind Advisory (Project #1)",
+        "an ambiguous task event exposes its project beside the client and engagement",
+      );
+      assert.deepEqual(
+        draftEvent!.links.slice(1).map((one) => one.href),
+        ["/clients/client-1", "/engagements/engagement-1", "/projects/project-1"],
+      );
+
+      const projectEvent = activity.find(
+        (row) => homeText(row, "title") === "Northwind Advisory (Project #1)" &&
+          row.links.some((one) => one.href === "/projects/project-1" && one.text === "Northwind Advisory (Project #1)"),
+      );
+      assert.notEqual(projectEvent, undefined, "the project event names its own target");
+      assert.equal(
+        homeText(projectEvent!, "ancestry"),
+        "Northwind Advisory (Client #1) · Northwind Advisory (Engagement #1)",
+        "only the project's actual ancestors follow its title",
+      );
+      assert.deepEqual(
+        projectEvent!.links.map((one) => one.href),
+        ["/projects/project-1", "/clients/client-1", "/engagements/engagement-1"],
+        "the project is linked once, then its two parents in order",
+      );
+
+      const kickoffEvent = byTarget("/meetings/meeting-1");
+      assert.notEqual(kickoffEvent, undefined, "the projectless meeting's event is listed");
+      assert.equal(homeText(kickoffEvent!, "title"), "Kickoff");
+      assert.equal(
+        homeText(kickoffEvent!, "ancestry"),
+        "Northwind Advisory (Client #1) · Northwind Advisory (Engagement #1)",
+        "a projectless record ends with its engagement",
+      );
+      assert.deepEqual(
+        kickoffEvent!.links.slice(1).map((one) => one.href),
+        ["/clients/client-1", "/engagements/engagement-1"],
+      );
     } finally {
       await server.close();
     }
