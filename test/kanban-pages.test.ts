@@ -51,7 +51,7 @@ import { startServer } from "../src/server.ts";
 import { readShell } from "./shell-page.ts";
 import { attrOf, Page, readRadioGroup, visibleText, type PageElement } from "./page-reader.ts";
 import { cascadeStyle } from "./stylesheet.ts";
-import { effectiveCss, frameOf, themeTokens, resolveValue } from "./style-rules.ts";
+import { effectiveCss, frameOf, pxOf, themeTokens, resolveValue } from "./style-rules.ts";
 
 /** Every visible h1 in a document, as plain text. */
 function headingsOf(body: string): string[] {
@@ -1869,6 +1869,7 @@ describe("the board's priority glyph, lane group and deadline foot", () => {
           assert.ok(row !== undefined, `${word} task has a Due row`);
           const priority = row.field("Priority");
           assert.ok(priority !== undefined, `${word} Due row prints its priority`);
+          assert.equal(priority.text, card.priority, `${word} Due row prints the same word as the board`);
           assert.equal(card.priority, word, `the board names ${word}`);
           assert.equal(card.priorityGlyph, glyph, `the board draws ${glyph} beside ${word}`);
           assert.equal(priority.glyph, glyph, `the Due row draws ${glyph} beside ${word}`);
@@ -1935,6 +1936,21 @@ describe("the board's priority glyph, lane group and deadline foot", () => {
           assert.ok(found.length > 0, `the board shows a card for ${id}`);
           return found[0]!;
         };
+        // The deadline badge inside one card's own closed-face dated footer,
+        // never the hidden List panel's or the options disclosure's badge.
+        const footerBadgeElement = (id: string): PageElement => {
+          const face = page
+            .within(cardElement(id), "data-field")
+            .find((one) => attrOf(one, "data-field") === "face");
+          assert.ok(face !== undefined, `the board card for ${id} carries its closed face`);
+          const date = page
+            .within(face, "data-field")
+            .find((one) => attrOf(one, "data-field") === "date");
+          assert.ok(date !== undefined, `the board card for ${id} prints its dated footer`);
+          const badge = page.within(date, "data-tone")[0];
+          assert.ok(badge !== undefined, `the dated footer for ${id} carries its deadline badge`);
+          return badge;
+        };
         for (const width of [390, 1366]) {
           for (const theme of ["light", "dark"] as const) {
             const tokens = themeTokens(style, theme);
@@ -1961,6 +1977,15 @@ describe("the board's priority glyph, lane group and deadline foot", () => {
             assert.equal(openTitle.rest, resolveValue("var(--text)", tokens), `an ordinary title keeps text ink at ${width} px in ${theme}`);
             assert.equal(openTitle.visited, resolveValue("var(--text)", tokens), `a visited ordinary title keeps text ink at ${width} px in ${theme}`);
             assert.notEqual(openTitle.rest, waitingTitle.rest, `the Waiting cue is distinguishable at ${width} px in ${theme}`);
+            // The workshop agenda's deadline badge keeps its compact horizontal
+            // spacing: the card's own footer rule halves the shared badge's
+            // padding to 4 px on each side at every width and theme.
+            const badgeCss = effectiveCss(style, frameOf(footerBadgeElement(seeded.progress.id)), { width, theme });
+            for (const side of ["padding-left", "padding-right"] as const) {
+              const value = badgeCss.get(side);
+              assert.ok(value !== undefined, `the workshop agenda footer badge states its ${side} at ${width} px in ${theme}`);
+              assert.equal(pxOf(value), 4, `the workshop agenda footer badge keeps its compact ${side} at ${width} px in ${theme}`);
+            }
           }
         }
       } finally {

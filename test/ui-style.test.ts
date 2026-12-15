@@ -1073,9 +1073,9 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     // Status is never colour alone. The rendered labels keep ordinary heading
     // ink and are read in board order with their tallies; the lane's h2 carries
     // its own status tone, which its dot inherits — neutral for Open, blue for
-    // In progress, amber for Waiting and green for Done — and each lane keeps a
-    // fine top edge keyed to the same tones. The dots are read where they are
-    // drawn, in the lane the reader meets them in.
+    // In progress, amber for Waiting and green for Done — while the lane's
+    // outline, top edge included, stays the neutral divider. The dots are read
+    // where they are drawn, in the lane the reader meets them in.
     const lanes = renderBoard(
       { clients: [], engagements: [], projects: [], tasks: [], items: [], meetings: [] },
       { kind: "all" },
@@ -1106,6 +1106,8 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     // A neutral outline around every lane, top edge included: the lane border is
     // the same `--divider` on all four sides and the same in every lane and
     // theme, so no status-coloured top edge separates one lane from the next.
+    // An explicit declaration that still resolves to that neutral hairline is
+    // read from the rendered lane below and is valid.
     for (const theme of THEMES) {
       const tokens = themeTokens(tokensOf(UI_STYLE), theme);
       for (const lane of ["open", "in_progress", "waiting", "done"]) {
@@ -1115,7 +1117,6 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
         assert.equal(drawn.get("border-left-color"), resolve("var(--divider)", tokens), `the ${lane} side edge matches its top in ${theme}`);
       }
     }
-    assert.doesNotMatch(BOARD_STYLE, /\.column-(open|in_progress|waiting|done)\{border-top/, "no lane overrides its own top edge");
     assert.doesNotMatch(BOARD_STYLE, /\.lane-head\{[^}]*background:/, "no lane heading band is tinted");
     assert.doesNotMatch(BOARD_STYLE, /border-top:var\(--space-1\) solid/, "no lane carries a thick stripe");
     // No column rule recolours every badge inside it: each status badge takes

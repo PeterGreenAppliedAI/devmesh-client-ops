@@ -335,17 +335,66 @@ export function winningDeclarations(
   theme: "light" | "dark",
 ): Map<string, string> {
   const winners = new Map<string, { value: string; a: number; b: number; order: number }>();
-  const set = (property: string, value: string, specificity: Match, order: number): void => {
+  // `order` counts declarations in source order, so a later declaration in the
+  // same rule also beats an earlier one at equal specificity.
+  let order = 0;
+  const set = (property: string, value: string, specificity: Match, at: number): void => {
     const held = winners.get(property);
     if (
       held !== undefined &&
       (held.a > specificity.a ||
         (held.a === specificity.a && held.b > specificity.b) ||
-        (held.a === specificity.a && held.b === specificity.b && held.order >= order))
+        (held.a === specificity.a && held.b === specificity.b && held.order >= at))
     ) {
       return;
     }
-    winners.set(property, { value, a: specificity.a, b: specificity.b, order });
+    winners.set(property, { value, a: specificity.a, b: specificity.b, order: at });
+  };
+  // A border shorthand sets each side's width, style and colour as longhands,
+  // and each derived longhand enters the same winner comparison as a written
+  // one, carrying the shorthand's own specificity and source order. The
+  // shorthand entry itself stays visible.
+  const BORDER_PARTS: Readonly<Record<string, readonly string[]>> = {
+    border: ["top", "right", "bottom", "left"],
+    "border-block": ["top", "bottom"],
+    "border-inline": ["left", "right"],
+    "border-top": ["top"],
+    "border-right": ["right"],
+    "border-bottom": ["bottom"],
+    "border-left": ["left"],
+  };
+  const tokens = themeTokens(style, theme);
+  const setBorder = (source: string, sides: readonly string[], specificity: Match): void => {
+    // A shorthand's width may name a token; the token map the page serves
+    // resolves it here, so `border-top:var(--space-0) solid var(--divider)`
+    // competes with a real zero width and keeps the divider as its colour
+    // rather than mistaking the width token for the colour.
+    const parts = source.split(/\s+/);
+    const resolved = resolveValue(source, tokens).split(/\s+/);
+    let width: string | undefined;
+    let style_: string | undefined;
+    let colour: string | undefined;
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = parts[index] ?? "";
+      const value = resolved[index] ?? part;
+      if (style_ === undefined && /^(none|hidden|dotted|dashed|solid|double)$/.test(part)) {
+        style_ = part;
+        continue;
+      }
+      if (width === undefined && /^-?(?:\d|\.\d)/.test(value)) {
+        width = value;
+        continue;
+      }
+      if (colour === undefined && part.length > 0) colour = part;
+    }
+    const widthValue = width ?? "0";
+    const styleValue = style_ ?? "none";
+    const colourValue = colour ?? "currentColor";
+    for (const side of sides) {
+      set(`border-${side}-width`, widthValue, specificity, (order += 1));
+      set(`border-${side}-style`, styleValue, specificity, (order += 1));
+      set(`border-${side}-color`, colourValue, specificity, (order += 1));
+    }
   };
   for (const rule of parseRules(style)) {
     if (!mediaApplies(rule.media, width, theme)) continue;
@@ -358,7 +407,9 @@ export function winningDeclarations(
     }
     if (specificity === null) continue;
     for (const [property, value] of declarationsOf(rule.body)) {
-      set(property, value, specificity, rule.order);
+      set(property, value, specificity, (order += 1));
+      const sides = BORDER_PARTS[property];
+      if (sides !== undefined) setBorder(value, sides, specificity);
     }
   }
   // A shorthand fills in the longhands it sets; a longhand the sheet states for
@@ -380,31 +431,6 @@ export function winningDeclarations(
   if (padding !== undefined) expand(padding, "padding", ["padding-top", "padding-right", "padding-bottom", "padding-left"]);
   const margin = winners.get("margin")?.value;
   if (margin !== undefined) expand(margin, "margin", ["margin-top", "margin-right", "margin-bottom", "margin-left"]);
-  // The `border`, `border-block` and `border-inline` shorthands, and each
-  // side's own `border-<side>`, set that side's width, style and colour.
-  const expandBorder = (source: string, sides: readonly string[]): void => {
-    const parts = source.split(/\s+/);
-    const width = parts.find((part) => /^\d/.test(part)) ?? "0";
-    const style_ =
-      parts.find((part) => /^(none|hidden|dotted|dashed|solid|double)$/.test(part)) ?? "none";
-    const colour = parts.find((part) => part.startsWith("var(") || part.startsWith("#")) ?? "currentColor";
-    for (const side of sides) {
-      if (winners.has(`border-${side}-width`)) continue;
-      winners.set(`border-${side}-width`, { value: width, a: 0, b: 0, order: -1 });
-      winners.set(`border-${side}-style`, { value: style_, a: 0, b: 0, order: -1 });
-      winners.set(`border-${side}-color`, { value: colour, a: 0, b: 0, order: -1 });
-    }
-  };
-  const border = winners.get("border")?.value;
-  if (border !== undefined) expandBorder(border, ["top", "right", "bottom", "left"]);
-  const borderBlock = winners.get("border-block")?.value;
-  if (borderBlock !== undefined) expandBorder(borderBlock, ["top", "bottom"]);
-  const borderInline = winners.get("border-inline")?.value;
-  if (borderInline !== undefined) expandBorder(borderInline, ["left", "right"]);
-  for (const side of ["top", "right", "bottom", "left"]) {
-    const shorthand = winners.get(`border-${side}`)?.value;
-    if (shorthand !== undefined) expandBorder(shorthand, [side]);
-  }
   const result = new Map<string, string>();
   for (const [property, winner] of winners) result.set(property, winner.value);
   return result;
