@@ -124,8 +124,9 @@ function visibleText(markup: string): string {
 }
 
 /** The conflict list items of a result page, exactly as rendered. */
-function conflictItems(resultPage: string): string[] {
-  return readTranscript(resultPage).conflicts().map((entry) => entry.text);
+async function conflictItems(resultPage: string): Promise<string[]> {
+  const conflicts = await readTranscript(resultPage).conflicts();
+  return conflicts.map((entry) => entry.text);
 }
 
 /** The `Source:` line of a passage reader page, as a person reads it, with its format code. */
@@ -192,7 +193,7 @@ describe("transcript output: readable meeting metadata", () => {
         file: { filename: "", body: "" },
       });
       const canonicalHref = resultMeetingHref(original);
-      assert.equal(conflictItems(original).length, 0, "a first import reports no conflict list");
+      assert.equal((await conflictItems(original)).length, 0, "a first import reports no conflict list");
       assert.deepEqual(readTranscript(original).meeting(), {
         href: canonicalHref,
         datetime: "2026-01-10",
@@ -218,7 +219,7 @@ describe("transcript output: readable meeting metadata", () => {
       assert.match(readTranscript(repeat).explanation(), /exact original is already stored/);
       assert.equal(resultMeetingHref(repeat), canonicalHref, "the canonical meeting is still linked");
 
-      const items = conflictItems(repeat);
+      const items = await conflictItems(repeat);
       assert.equal(items.length, 3, "exactly three conflict entries are shown");
       assert.deepEqual(items.map(visibleText), [
         "Title submitted A different title kept Paste meeting",
@@ -226,7 +227,7 @@ describe("transcript output: readable meeting metadata", () => {
         "Notes submitted A different note kept Imported notes",
       ]);
       // Both dates keep their exact machine value beside the readable text.
-      const dateEntry = readTranscript(repeat).conflict("Date");
+      const dateEntry = await readTranscript(repeat).conflict("Date");
       assert.notEqual(dateEntry, undefined, "the repeat reports the date conflict");
       assert.deepEqual(dateEntry!.datetimes, ["2026-02-01", "2026-01-10"]);
       assert.equal(dateEntry!.submitted, "Sun 1 Feb 2026", "the submitted date reads readably");
@@ -241,7 +242,7 @@ describe("transcript output: readable meeting metadata", () => {
         paste: PASTED,
         file: { filename: "", body: "" },
       });
-      assert.equal(readTranscript(exact).conflicts().length, 0, "an exact repeat shows no conflict list");
+      assert.equal((await readTranscript(exact).conflicts()).length, 0, "an exact repeat shows no conflict list");
 
       // The canonical meeting still reads with its own stored metadata.
       const preserved = await get(base, canonicalHref);
@@ -284,7 +285,7 @@ describe("transcript output: readable meeting metadata", () => {
         paste: "Agenda",
         file: { filename: "", body: "" },
       });
-      const entries = readTranscript(repeat).conflicts().map((entry) => ({
+      const entries = (await readTranscript(repeat).conflicts()).map((entry) => ({
         field: entry.field,
         submitted: entry.submitted,
         kept: entry.kept,
@@ -321,7 +322,8 @@ describe("transcript output: readable meeting metadata", () => {
         });
       await importWith(firstNotes);
       const repeat = await importWith(repeatNotes);
-      return readTranscript(repeat.html).conflicts().map((entry) => ({
+      const conflicts = await readTranscript(repeat.html).conflicts();
+      return conflicts.map((entry) => ({
         field: entry.field,
         submitted: entry.submitted,
         kept: entry.kept,
@@ -373,7 +375,7 @@ describe("transcript output: readable meeting metadata", () => {
         paste: PASTED,
         file: { filename: "", body: "" },
       });
-      assert.equal(conflictItems(first).length, 0, "the first import reports no conflict");
+      assert.equal((await conflictItems(first)).length, 0, "the first import reports no conflict");
 
       // Two different resolvable ids: each side links its own project by name.
       const repeat = await importThrough(base, engagementImport, {
@@ -384,7 +386,7 @@ describe("transcript output: readable meeting metadata", () => {
         paste: PASTED,
         file: { filename: "", body: "" },
       });
-      const projectEntry = readTranscript(repeat).conflict("Project");
+      const projectEntry = await readTranscript(repeat).conflict("Project");
       assert.notEqual(projectEntry, undefined, "the repeat reports the project conflict");
       assert.equal(projectEntry!.submitted, "Phase <1>", "the submitted project reads by its own name");
       assert.equal(projectEntry!.kept, "Sibling <project>", "the kept project reads by its own name");
@@ -407,7 +409,7 @@ describe("transcript output: readable meeting metadata", () => {
         paste: PASTED,
         file: { filename: "", body: "" },
       });
-      const emptyEntry = readTranscript(empty).conflict("Project");
+      const emptyEntry = await readTranscript(empty).conflict("Project");
       assert.notEqual(emptyEntry, undefined, "the empty project conflict is reported");
       assert.equal(emptyEntry!.submitted, "(no project)", "an empty submitted project says so");
       assert.equal(emptyEntry!.kept, "Sibling <project>");
@@ -444,7 +446,7 @@ describe("transcript output: readable meeting metadata", () => {
           file: { filename: "", body: "" },
         });
         assert.equal(reply.status, 200, "the meeting is created in the project");
-        assert.equal(conflictItems(reply.body).length, 0, "the first import reports no conflict");
+        assert.equal((await conflictItems(reply.body)).length, 0, "the first import reports no conflict");
       } finally {
         await realServer.close();
       }
@@ -476,7 +478,7 @@ describe("transcript output: readable meeting metadata", () => {
           file: { filename: "", body: "" },
         });
         assert.equal(reply.status, 200, `the repeat succeeds: ${reply.body.slice(0, 300)}`);
-        const unresolvedEntry = readTranscript(reply.body).conflict("Project");
+        const unresolvedEntry = await readTranscript(reply.body).conflict("Project");
         assert.notEqual(unresolvedEntry, undefined, "the unresolvable project conflict is reported");
         assert.equal(unresolvedEntry!.text, `Project submitted (no project) kept ${omitted.id}`);
         assert.equal(unresolvedEntry!.kept, omitted.id, "the unresolvable kept id is shown escaped, never under a name it does not have");

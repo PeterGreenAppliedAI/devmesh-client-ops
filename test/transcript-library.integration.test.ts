@@ -413,8 +413,9 @@ interface ConflictEntry {
  * the exact machine value of each dated value and the href of each linked
  * project, so a readable label and a machine value are checked independently.
  */
-function resultConflicts(resultPage: string): ConflictEntry[] {
-  return readTranscript(resultPage).conflicts().map((entry) => ({
+async function resultConflicts(resultPage: string): Promise<ConflictEntry[]> {
+  const conflicts = await readTranscript(resultPage).conflicts();
+  return conflicts.map((entry) => ({
     field: entry.field,
     supplied: entry.submitted,
     kept: entry.kept,
@@ -658,7 +659,7 @@ describe("transcript library over loopback HTTP", () => {
       // selection) is reported and never written; the meeting keeps the first
       // metadata the paste import gave it.
       assert.deepEqual(
-        resultConflicts(distinctResult),
+        await resultConflicts(distinctResult),
         [
           { field: "Title", supplied: "A different title", kept: "Paste meeting", suppliedDatetime: "", keptDatetime: "", suppliedProject: "", keptProject: "" },
           { field: "Date", supplied: "Mon 2 Feb 2026", kept: "Sat 10 Jan 2026", suppliedDatetime: "2026-02-02", keptDatetime: "2026-01-10", suppliedProject: "", keptProject: "" },
@@ -878,7 +879,7 @@ describe("transcript library over loopback HTTP", () => {
       assert.equal(resultMeetingLink(conflictResult), pasteMeeting, "the canonical meeting is reused");
       assert.match(resultExplanation(conflictResult) ?? "", /exact original is already stored/i);
       assert.deepEqual(
-        resultConflicts(conflictResult),
+        await resultConflicts(conflictResult),
         [
           { field: "Title", supplied: "A different title", kept: "Paste meeting", suppliedDatetime: "", keptDatetime: "", suppliedProject: "", keptProject: "" },
           { field: "Date", supplied: "Sun 1 Feb 2026", kept: "Sat 10 Jan 2026", suppliedDatetime: "2026-02-01", keptDatetime: "2026-01-10", suppliedProject: "", keptProject: "" },
