@@ -20,9 +20,11 @@
  * visible label. A missing scope stays empty rather than falling back to a
  * similar-looking link elsewhere on the page.
  */
+import type { Locator } from "playwright-core";
 import { attrOf, glyphIn, Page, spokenText, visibleText, type PageElement } from "./page-reader.ts";
 import { effectiveCss, frameOf, inheritedCss, pxOf } from "./style-rules.ts";
 import { cascadeStyle } from "./stylesheet.ts";
+import { LAYOUT_EPSILON, type BrowserPage, type PageOptions } from "./browser-styles.ts";
 
 /** One anchor as a person reads it: its whole visible name and its destination. */
 export interface CollectionLink {
@@ -299,6 +301,8 @@ export interface FieldLayout {
   readonly valueShrinks: boolean;
   /** True when the value wraps rather than overflowing its field. */
   readonly valueWraps: boolean;
+  /** The value box's measured minimum width in px: 0 when it may shrink to nothing. */
+  readonly valueMinWidth: number;
 }
 
 /**
@@ -343,6 +347,10 @@ export interface DueRowLayout {
   readonly titleClearOfBadge: boolean;
   /** The order the facts line's labelled fields stand in. */
   readonly facts: readonly string[];
+  /** True when the facts line lays its fields out as a flex container. */
+  readonly factsFlex: boolean;
+  /** The facts line's resolved flex wrap, such as `wrap` or `nowrap`. */
+  readonly factsWrap: string;
   /** True when the Due field takes the trailing edge of the facts line. */
   readonly dateTrails: boolean;
   /** The marked glyph the Due value draws, such as `calendar`. */
@@ -353,6 +361,119 @@ export interface DueRowLayout {
   readonly calendarGap: number;
   /** True when the calendar and its day are held apart by that gap. */
   readonly calendarSeparated: boolean;
+}
+
+/** One rendered rectangle, in viewport coordinates, as the browser lays an element out. */
+export interface RenderedRect {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** One labelled field as Chromium renders it at the measured width and theme. */
+export interface FieldMeasurement {
+  readonly container: RenderedRect;
+  readonly label: RenderedRect | null;
+  readonly value: RenderedRect | null;
+  readonly display: string;
+  readonly direction: string;
+  readonly minWidth: number;
+  readonly containerShrink: number;
+  readonly labelShrink: number;
+  readonly valueShrink: number;
+  readonly overflowWrap: string;
+  readonly wordBreak: string;
+  readonly valueMinWidth: number;
+  readonly labelVisible: boolean;
+}
+
+/** Everything one browser measurement reads from a Due row. */
+export interface RowMeasurement {
+  readonly fields: Readonly<Record<string, FieldMeasurement | null>>;
+  readonly rowtop: {
+    readonly display: string;
+    readonly direction: string;
+    readonly children: readonly string[];
+  } | null;
+  readonly title: { readonly anchor: RenderedRect | null; readonly fragments: number } | null;
+  readonly badge: {
+    readonly rect: RenderedRect | null;
+    readonly textWrap: string;
+    readonly valueShrink: number;
+  } | null;
+  readonly facts: {
+    readonly rect: RenderedRect | null;
+    readonly display: string;
+    readonly wrap: string;
+    readonly fields: readonly string[];
+  } | null;
+  readonly glyph: { readonly name: string; readonly rect: RenderedRect | null } | null;
+  readonly day: { readonly rect: RenderedRect | null; readonly label: string; readonly day: string } | null;
+}
+
+/** True when a measured value's computed style lets its words break inside its field. */
+function wraps(measured: FieldMeasurement): boolean {
+  return measured.overflowWrap === "anywhere" || measured.wordBreak === "break-word";
+}
+
+/**
+ * One measured field's own layout: whether its label and value share a line or
+ * stack, told from the rendered boxes, and the positive distance between them
+ * along the axis they actually flow in.
+ */
+function fieldLayoutOf(label: string, measured: FieldMeasurement | null): FieldLayout {
+  if (measured === null) {
+    return {
+      label,
+      labelShown: false,
+      flex: false,
+      direction: "row",
+      sideBySide: false,
+      stacked: false,
+      gap: 0,
+      labelHolds: false,
+      valueShrinks: false,
+      valueWraps: false,
+      valueMinWidth: 0,
+    };
+  }
+  const labelBox = measured.label;
+  const valueBox = measured.value;
+  const direction = measured.direction === "column" || measured.direction === "column-reverse" ? "column" : "row";
+  // Side by side means the value starts to the right of the label's left edge
+  // while their boxes still share vertical space; stacking means the value
+  // starts below the label's own top edge on the same horizontal line.
+  const sideBySide =
+    labelBox !== null &&
+    valueBox !== null &&
+    valueBox.left >= labelBox.right - LAYOUT_EPSILON &&
+    Math.min(labelBox.bottom, valueBox.bottom) - Math.max(labelBox.top, valueBox.top) > LAYOUT_EPSILON;
+  const stacked =
+    labelBox !== null &&
+    valueBox !== null &&
+    valueBox.top >= labelBox.bottom - LAYOUT_EPSILON &&
+    valueBox.left <= labelBox.left + LAYOUT_EPSILON;
+  const gap = sideBySide
+    ? valueBox.left - labelBox.right
+    : stacked
+      ? valueBox.top - labelBox.bottom
+      : 0;
+  return {
+    label,
+    labelShown: measured.labelVisible && labelBox !== null && labelBox.width > 0 && labelBox.height > 0,
+    flex: measured.display === "flex" || measured.display === "inline-flex",
+    direction,
+    sideBySide,
+    stacked,
+    gap,
+    labelHolds: measured.labelShrink === 0,
+    valueShrinks: measured.valueShrink > 0,
+    valueWraps: wraps(measured),
+    valueMinWidth: measured.valueMinWidth,
+  };
 }
 
 /** One row of a collection or a Due group, read through its own marked row. */
@@ -499,123 +620,262 @@ export class CollectionRow {
   }
 
   /**
-   * The row observed at one width and theme through the served sheet: the Task
-   * and Status pairs on its first line, which side each takes, how far the whole
-   * title may wrap clear of the badge, the facts line's own order and the
-   * calendar-to-day gap inside the Due value. Every judgement is made here from
-   * the emitted elements and the CSS that applies to them, so a page assertion
-   * states the reader-visible outcome rather than a rule's text.
+   * The row observed at one width and theme in Chromium: the Task and Status
+   * pairs on its first line, where each sits, whether the whole title wraps
+   * clear of the badge, the facts line's own order and trailing field, and the
+   * calendar-to-day gap inside the Due value. Every judgement is made from the
+   * served document's computed styles and rendered rectangles, so a page
+   * assertion states the reader-visible outcome the browser lays out rather
+   * than a rule's text.
    */
-  dueLayout(options: { readonly width: number; readonly theme: "light" | "dark" }): DueRowLayout {
-    const style = servedStyle(this.page.html);
-    const task = this.pairLayout("Task", options);
-    const status = this.pairLayout("Status", options);
-    // The two fields share the row's first line: the container that holds both
-    // is the Task container's own parent, and its direct labelled children are
-    // the fields that line draws, in the order a reader meets them.
-    const taskElement = this.fieldElement("Task");
-    const statusElement = this.fieldElement("Status");
-    const lineElement = taskElement === undefined ? undefined : taskElement.ancestors[taskElement.ancestors.length - 1];
-    const onLine = lineElement === undefined
-      ? []
-      : lineElement.children.filter((child) => attrOf(child, "data-field-label").length > 0);
-    const lineCss = lineElement === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(lineElement), options);
-    const taskCss = taskElement === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(taskElement), options);
-    const titleValue = this.valueElement("Task");
-    const titleCss = titleValue === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(titleValue), options);
-    const statusValue = this.valueElement("Status");
-    const badge = statusValue === undefined
-      ? undefined
-      : this.page.descendants(statusValue).find((element) => attrOf(element, "class").split(/\s+/).includes("badge"));
-    const badgeCss = badge === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(badge), options);
-    // The facts line is the row's own marked line after the ancestry: its direct
-    // labelled children are the facts a person reads, in the order they stand.
-    const row = lineElement === undefined ? undefined : lineElement.ancestors[lineElement.ancestors.length - 1];
-    const factsElement = row === undefined
-      ? undefined
-      : row.children.find((child) => attrOf(child, "class").split(/\s+/).includes("facts"));
-    const factFields = factsElement === undefined
-      ? []
-      : factsElement.children.filter((child) => attrOf(child, "data-field-label").length > 0);
-    const dueField = this.fieldElement("Due");
-    const dueCss = dueField === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(dueField), options);
-    const dueValue = this.valueElement("Due");
-    const dueValueCss = dueValue === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(dueValue), options);
-    const dayElement = dueValue === undefined
-      ? undefined
-      : this.page.descendants(dueValue).find((element) => element.tag === "time");
-    const calendarGap = lengthPx(dueValueCss.get("column-gap")) ?? lengthPx(dueValueCss.get("gap")) ?? 0;
-    const shrinks = (css: ReadonlyMap<string, string>): boolean => Number(css.get("flex-shrink") ?? "1") > 0;
-    // A badge keeps its words on one line and its field reserves that whole
-    // width, so the title's flexible track beside it is the room left over.
-    const badgeHolds =
-      badge !== undefined &&
-      badgeCss.get("text-wrap") === "nowrap" &&
-      (statusValue === undefined || (effectiveCss(style, frameOf(statusValue), options).get("flex-shrink") ?? "1") === "0");
+  async dueLayout(view: BrowserPage, options: PageOptions): Promise<DueRowLayout> {
+    const measured = await this.measure(view);
+    const task = this.pairFrom("Task", measured.fields["Task"] ?? null);
+    const status = this.pairFrom("Status", measured.fields["Status"] ?? null);
+    const taskMeasure = measured.fields["Task"] ?? null;
+    const taskRect = taskMeasure?.container ?? null;
+    const statusRect = measured.fields["Status"]?.container ?? null;
+    const rowtop = measured.rowtop;
+    const sameLine =
+      rowtop !== null &&
+      rowtop.children.length === 2 &&
+      rowtop.children[0] === "Task" &&
+      rowtop.children[1] === "Status";
+    const lineHorizontal = rowtop !== null && rowtop.display === "flex" && rowtop.direction !== "column";
+    const verticalOverlap =
+      taskRect !== null && statusRect !== null
+        ? Math.min(taskRect.bottom, statusRect.bottom) - Math.max(taskRect.top, statusRect.top)
+        : 0;
+    const taskLeads =
+      sameLine &&
+      verticalOverlap > LAYOUT_EPSILON &&
+      taskRect !== null &&
+      statusRect !== null &&
+      taskRect.left < statusRect.left;
+    const statusTrails =
+      sameLine &&
+      verticalOverlap > LAYOUT_EPSILON &&
+      taskRect !== null &&
+      statusRect !== null &&
+      statusRect.left >= taskRect.right - LAYOUT_EPSILON &&
+      statusRect.right >= taskRect.right - LAYOUT_EPSILON;
+    const title = measured.title;
+    const badge = measured.badge;
+    const titleWraps =
+      taskMeasure !== null &&
+      taskMeasure.containerShrink > 0 &&
+      taskMeasure.minWidth <= LAYOUT_EPSILON &&
+      wraps(taskMeasure);
+    // A badge keeps its words on one line and its value does not shrink, so the
+    // measured title box never reaches across the badge's leading edge.
+    const badgeHolds = badge !== null && badge.textWrap.includes("nowrap") && badge.valueShrink === 0;
+    const titleClearOfBadge =
+      taskMeasure !== null &&
+      taskMeasure.containerShrink > 0 &&
+      badgeHolds &&
+      title !== null &&
+      title.anchor !== null &&
+      badge !== null &&
+      badge.rect !== null &&
+      title.anchor.right <= badge.rect.left + LAYOUT_EPSILON;
+    // The facts line is the row's own direct child that carries the Due field:
+    // its direct labelled children are the facts a person reads, in order, and
+    // the Due field's trailing edge reaches the line's available right edge.
+    const facts = measured.facts;
+    const factFields = facts?.fields ?? [];
+    const dueRect = measured.fields["Due"]?.container ?? null;
+    const dateTrails =
+      dueRect !== null &&
+      facts !== null &&
+      facts.rect !== null &&
+      factFields.length > 0 &&
+      factFields[factFields.length - 1] === "Due" &&
+      Math.abs(facts.rect.right - dueRect.right) <= LAYOUT_EPSILON;
+    const glyph = measured.glyph;
+    const day = measured.day;
+    const calendarGap =
+      glyph !== null && glyph.rect !== null && day !== null && day.rect !== null
+        ? day.rect.left - glyph.rect.right
+        : 0;
+    const calendar = glyph?.name ?? "";
     return {
       width: options.width,
       theme: options.theme,
       task,
       status,
-      taskLeads: onLine.length > 0 && onLine[0] === taskElement,
-      statusTrails: onLine.length > 0 && onLine[onLine.length - 1] === statusElement,
-      sameLine:
-        taskElement !== undefined &&
-        statusElement !== undefined &&
-        lineElement !== undefined &&
-        onLine.length === 2,
-      lineHorizontal: lineCss.get("display") === "flex" && lineCss.get("flex-direction") !== "column",
+      taskLeads,
+      statusTrails,
+      sameLine,
+      lineHorizontal,
       title: task.value,
-      titleWraps: shrinks(taskCss) && taskCss.get("min-width") === "0" && titleCss.get("overflow-wrap") === "anywhere",
-      titleClearOfBadge: shrinks(taskCss) && badgeHolds,
-      facts: factFields.map((field) => attrOf(field, "data-field-label")),
-      dateTrails:
-        dueField !== undefined &&
-        factFields[factFields.length - 1] === dueField &&
-        dueCss.get("margin-left") === "auto",
-      calendar: dueValue === undefined ? "" : glyphIn(dueValue),
-      day: dayElement === undefined ? undefined : { label: visibleText(dayElement), day: attrOf(dayElement, "datetime") },
+      titleWraps,
+      titleClearOfBadge,
+      facts: factFields,
+      factsFlex: facts !== null && (facts.display === "flex" || facts.display === "inline-flex"),
+      factsWrap: facts?.wrap ?? "",
+      dateTrails,
+      calendar,
+      day: day === null ? undefined : { label: day.label, day: day.day },
       calendarGap,
-      calendarSeparated: calendarGap > 0 && dueValue !== undefined && glyphIn(dueValue) !== "" && dayElement !== undefined,
+      calendarSeparated: calendarGap > 0 && calendar !== "" && day !== null,
     };
   }
 
-  /** One labelled field's own layout at one width and theme, as a reader meets it. */
-  fieldLayout(label: string, options: { readonly width: number; readonly theme: "light" | "dark" }): FieldLayout {
-    const style = servedStyle(this.page.html);
-    const container = this.fieldElement(label);
-    const css = container === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(container), options);
-    const labelElement = container === undefined
-      ? undefined
-      : this.page.descendants(container).find((element) => attrOf(element, "class").split(/\s+/).includes("field-label"));
-    const value = this.valueElement(label);
-    const valueCss = value === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(value), options);
-    const labelCss = labelElement === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(labelElement), options);
-    const direction = css.get("flex-direction") ?? "row";
-    const gap = lengthPx(css.get("column-gap")) ?? lengthPx(css.get("gap")) ?? 0;
-    return {
-      label,
-      labelShown: labelElement !== undefined && shownAt(style, labelElement, options),
-      flex: css.get("display") === "flex",
-      direction,
-      sideBySide: direction !== "column",
-      stacked: direction === "column",
-      gap,
-      labelHolds: Number(labelCss.get("flex-shrink") ?? "1") === 0,
-      valueShrinks: Number(valueCss.get("flex-shrink") ?? "1") > 0,
-      valueWraps: valueCss.get("overflow-wrap") === "anywhere" || valueCss.get("word-break") === "break-word",
-    };
+  /** One labelled field's own layout at one width and theme, as Chromium places it. */
+  async fieldLayout(view: BrowserPage, label: string, options: PageOptions): Promise<FieldLayout> {
+    void options;
+    const measured = await this.measure(view);
+    return fieldLayoutOf(label, measured.fields[label] ?? null);
   }
 
-  /** One labelled pair: its words, its layout and whether its two parts are told apart. */
-  pairLayout(label: string, options: { readonly width: number; readonly theme: "light" | "dark" }): PairLayout {
-    const layout = this.fieldLayout(label, options);
+  /** One labelled pair: its words, its rendered layout and whether its parts are told apart. */
+  async pairLayout(view: BrowserPage, label: string, options: PageOptions): Promise<PairLayout> {
+    void options;
+    const measured = await this.measure(view);
+    return this.pairFrom(label, measured.fields[label] ?? null);
+  }
+
+  /** One pair assembled from an already measured field, without reading the page again. */
+  private pairFrom(label: string, measured: FieldMeasurement | null): PairLayout {
+    const layout = fieldLayoutOf(label, measured);
     return {
       label,
       value: this.field(label)?.text ?? "",
       layout,
       separated: layout.labelShown && (layout.gap > 0 || layout.stacked),
     };
+  }
+
+  /** The live element this row draws, found by its stored id where it is rendered. */
+  private liveRow(view: BrowserPage): Locator {
+    return view.locator(`[data-record-id=${JSON.stringify(this.id)}]`).first();
+  }
+
+  /** Measure this row's fields, title, badge, facts line and Due value in Chromium. */
+  private async measure(view: BrowserPage): Promise<RowMeasurement> {
+    const labels = ["Task", "Status", "Owner", "Priority", "Due"];
+    return await this.liveRow(view).evaluate((row, wanted): RowMeasurement => {
+      const zero = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+      const rectOf = (element: Element | null): RenderedRect | null => {
+        if (element === null) return null;
+        const box = element.getBoundingClientRect();
+        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height };
+      };
+      const visible = (element: Element | null): boolean => {
+        if (element === null) return false;
+        const style = getComputedStyle(element);
+        if (style.display === "none" || style.visibility === "hidden") return false;
+        const box = element.getBoundingClientRect();
+        return box.width > 0 && box.height > 0;
+      };
+      const number = (value: string): number => {
+        const parsed = Number.parseFloat(value);
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      const containerOf = (label: string): Element | null =>
+        Array.from(row.querySelectorAll("[data-field-label]")).find(
+          (element) =>
+            element.getAttribute("data-field-label") === label &&
+            element.querySelector("[data-field-value]") !== null,
+        ) ?? null;
+      const fieldOf = (label: string): FieldMeasurement | null => {
+        const container = containerOf(label);
+        if (container === null) return null;
+        const valueElement = container.querySelector("[data-field-value]");
+        const labelElement =
+          Array.from(container.children).find((child) => child.classList.contains("field-label")) ??
+          container.querySelector(".field-label");
+        const containerStyle = getComputedStyle(container);
+        const labelStyle = labelElement === null ? null : getComputedStyle(labelElement);
+        const valueStyle = valueElement === null ? null : getComputedStyle(valueElement);
+        return {
+          container: rectOf(container) ?? zero,
+          label: rectOf(labelElement),
+          value: rectOf(valueElement),
+          display: containerStyle.display,
+          direction: containerStyle.flexDirection,
+          minWidth: number(containerStyle.minWidth),
+          containerShrink: number(containerStyle.flexShrink),
+          labelShrink: labelStyle === null ? 1 : number(labelStyle.flexShrink),
+          valueShrink: valueStyle === null ? 1 : number(valueStyle.flexShrink),
+          overflowWrap: valueStyle === null ? "" : valueStyle.overflowWrap,
+          wordBreak: valueStyle === null ? "" : valueStyle.wordBreak,
+          valueMinWidth: valueStyle === null ? 0 : number(valueStyle.minWidth),
+          labelVisible: visible(labelElement),
+        };
+      };
+      const fields: Record<string, FieldMeasurement | null> = {};
+      for (const label of wanted) fields[label] = fieldOf(label);
+      const taskContainer = containerOf("Task");
+      const rowtopElement = taskContainer === null ? null : taskContainer.parentElement;
+      const rowtopStyle = rowtopElement === null ? null : getComputedStyle(rowtopElement);
+      const rowtop =
+        rowtopElement === null || rowtopStyle === null
+          ? null
+          : {
+              display: rowtopStyle.display,
+              direction: rowtopStyle.flexDirection,
+              children: Array.from(rowtopElement.children)
+                .filter((child) => child.hasAttribute("data-field-label"))
+                .map((child) => child.getAttribute("data-field-label") ?? ""),
+            };
+      const taskValue = taskContainer === null ? null : taskContainer.querySelector("[data-field-value]");
+      const titleAnchor = taskValue === null ? null : taskValue.querySelector("a");
+      const title =
+        titleAnchor === null
+          ? null
+          : { anchor: rectOf(titleAnchor), fragments: titleAnchor.getClientRects().length };
+      const statusContainer = containerOf("Status");
+      const statusValue = statusContainer === null ? null : statusContainer.querySelector("[data-field-value]");
+      const badgeElement = statusValue === null ? null : statusValue.querySelector("[data-tone]");
+      const badge =
+        badgeElement === null
+          ? null
+          : {
+              rect: rectOf(badgeElement),
+              textWrap: getComputedStyle(badgeElement).textWrap,
+              valueShrink: statusValue === null ? 1 : number(getComputedStyle(statusValue).flexShrink),
+            };
+      const dueContainer = containerOf("Due");
+      const factsElement =
+        dueContainer === null || dueContainer === row
+          ? null
+          : Array.from(row.children).find(
+              (child) => child !== rowtopElement && child.contains(dueContainer),
+            ) ?? dueContainer.parentElement;
+      const factsStyle = factsElement === null ? null : getComputedStyle(factsElement);
+      const facts =
+        factsElement === null || factsStyle === null
+          ? null
+          : {
+              rect: rectOf(factsElement),
+              display: factsStyle.display,
+              wrap: factsStyle.flexWrap,
+              fields: Array.from(factsElement.children)
+                .filter(
+                  (child) =>
+                    (child.getAttribute("data-field-label") ?? "") !== "" &&
+                    child.querySelector("[data-field-value]") !== null,
+                )
+                .map((child) => child.getAttribute("data-field-label") ?? ""),
+            };
+      const dueValue = dueContainer === null ? null : dueContainer.querySelector("[data-field-value]");
+      const glyphElement = dueValue === null ? null : dueValue.querySelector("[data-icon]");
+      const glyph =
+        glyphElement === null
+          ? null
+          : { name: glyphElement.getAttribute("data-icon") ?? "", rect: rectOf(glyphElement) };
+      const dayElement = dueValue === null ? null : dueValue.querySelector("time");
+      const day =
+        dayElement === null
+          ? null
+          : {
+              rect: rectOf(dayElement),
+              label: (dayElement.textContent ?? "").replace(/\s+/g, " ").trim(),
+              day: dayElement.getAttribute("datetime") ?? "",
+            };
+      return { fields, rowtop, title, badge, facts, glyph, day };
+    }, labels);
   }
 
   /** The date this row displays, read from the row's own `time` element. */

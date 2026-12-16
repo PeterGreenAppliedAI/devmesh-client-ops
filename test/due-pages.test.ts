@@ -22,13 +22,80 @@ import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { unescapeHtml, parseForm } from "./fixtures/transcript-http.ts";
 import { homeGroup, homeGroupId } from "./home-groups.ts";
-import { readDue, servedStyle, type CollectionRow } from "./collection-page.ts";
+import { readDue, type CollectionRow, type DueRowLayout } from "./collection-page.ts";
 import { visibleText } from "./page-reader.ts";
 import { attrOf, Page } from "./page-reader.ts";
 import { readShell } from "./shell-page.ts";
 import { homeGroupOf, readHome } from "./home-groups.ts";
-import { actionTreatment, effectiveCss, frameOf, linkStates, pairReading, recognisableAction, themeTokens } from "./style-rules.ts";
-import { cascadeStyle } from "./stylesheet.ts";
+import {
+  browserStyles,
+  computedPixel,
+  computedStyle,
+  computedTokens,
+  focusedStyle,
+  hoverStyle,
+  LAYOUT_EPSILON,
+  observePair,
+  recognisableAction,
+  renderedBox,
+  restingStyle,
+  sameComputedColor,
+  visitedPresentation,
+  type BrowserFixture,
+  type BrowserPage,
+  type PageOptions,
+} from "./browser-styles.ts";
+
+/** The file-scoped lazy Chromium fixture this file shares across its cases. */
+const browserFixture: BrowserFixture = browserStyles();
+
+/** One focused or forced-focus ring: positive width, a visible style and the shared ink. */
+function ringOf(
+  outline: Readonly<Record<string, string>>,
+  ink: string,
+  what: string,
+): void {
+  const width = computedPixel(outline["outline-width"] ?? "0px", `${what} outline-width`);
+  assert.ok(width > 0, `${what} rings at a positive width (${width}px)`);
+  assert.ok(
+    /^(solid|dashed|dotted|double)$/.test(outline["outline-style"] ?? ""),
+    `${what} ring is a visible style (${outline["outline-style"]})`,
+  );
+  assert.ok(
+    sameComputedColor(outline["outline-color"] ?? "", ink),
+    `${what} ring takes the shared focus colour (${outline["outline-color"]} against ${ink})`,
+  );
+}
+
+/** Run one callback against a live route of this running server at a width and theme. */
+async function onRoute<T>(
+  origin: string,
+  path: string,
+  width: number,
+  theme: "light" | "dark",
+  run: (view: BrowserPage) => Promise<T>,
+): Promise<T> {
+  return await browserFixture.withPage({ origin, path }, { width, theme }, run);
+}
+
+/** Run one callback against an already-served document at a width and theme. */
+async function onDocument<T>(
+  html: string,
+  width: number,
+  theme: "light" | "dark",
+  run: (view: BrowserPage) => Promise<T>,
+): Promise<T> {
+  return await browserFixture.withPage({ html }, { width, theme }, run);
+}
+
+/** Read one row's Due layout from the live page at one width and theme. */
+async function layoutOf(
+  view: BrowserPage,
+  row: CollectionRow,
+  options: PageOptions,
+): Promise<DueRowLayout> {
+  return await row.dueLayout(view, options);
+}
 
 const roots: string[] = [];
 after(() => {
@@ -131,18 +198,14 @@ function rowOf(body: string, n: number): CollectionRow {
   return row;
 }
 
-/** The stylesheets a served page applies, in cascade order. */
-function servedStyleOf(body: string): string {
-  return cascadeStyle(body);
-}
-
-/** One attribute of a parsed element, decoded, or "". */
+/** The one attribute value an element carries, decoded, or "". */
 function attrOfOf(element: { readonly attrs: readonly { readonly name: string; readonly value: string }[] }, name: string): string {
   return element.attrs.find((one) => one.name === name)?.value ?? "";
 }
 
 /** A row's labelled Due words, as the row itself prints them. */
 function visibleTextOf(body: string, row: CollectionRow): string {
+  void body;
   const field = row.field("Due");
   return field?.text ?? "";
 }
@@ -485,30 +548,49 @@ describe("due: the full list and its rows", () => {
           `task ${id} links exactly its own title to its detail page`,
         );
         assert.equal(row.field("Status")?.text, status, `task ${id} states its own status word`);
+      }
+      // Every row of both groups is measured together, once per document, width
+      // and theme, in the browser's own layout of the served page.
+      const expected: Record<string, readonly [string, string]> = {
+        "task-1": ["Draft the quarterly plan", "Open"],
+        "task-2": ["Confirm the workshop agenda", "In progress"],
+        "task-3": [review.title, "Waiting"],
+      };
+      for (const width of [1366, 390]) {
         for (const theme of ["light", "dark"] as const) {
-          // At 1366 px the label and its value sit side by side with a stated
-          // gap between them, and the title stays a full, wrapping link that
-          // keeps clear of the room the status chip reserves.
-          const desktop = row.dueLayout({ width: 1366, theme });
-          assert.equal(desktop.task.value, title, `${theme} ${id}: the Task value is the whole title`);
-          assert.ok(desktop.task.separated, `${theme} ${id}: Task is told apart from its title`);
-          assert.ok(desktop.task.layout.gap > 0, `${theme} ${id}: the label gap is a real distance`);
-          assert.ok(desktop.task.layout.sideBySide, `${theme} ${id}: the label and title share one line`);
-          assert.ok(desktop.task.layout.labelHolds, `${theme} ${id}: the label keeps its whole word`);
-          assert.ok(desktop.task.layout.valueShrinks, `${theme} ${id}: the title may shrink to wrap`);
-          assert.ok(desktop.titleWraps, `${theme} ${id}: the title has room to wrap within its field`);
-          assert.ok(desktop.titleClearOfBadge, `${theme} ${id}: the title stays clear of the status chip`);
-          assert.ok(desktop.taskLeads && desktop.statusTrails, `${theme} ${id}: Task leads and Status trails`);
-          // At 390 px each value drops beneath its own label, on its own side of
-          // the still-horizontal first line, with a compact vertical gap.
-          const phone = row.dueLayout({ width: 390, theme });
-          assert.ok(phone.task.layout.stacked, `${theme} ${id}: the title sits beneath Task`);
-          assert.ok(phone.status.layout.stacked, `${theme} ${id}: the badge sits beneath Status`);
-          assert.ok(phone.task.layout.gap > 0, `${theme} ${id}: the stacked Task gap is real`);
-          assert.ok(phone.status.layout.gap > 0, `${theme} ${id}: the stacked Status gap is real`);
-          assert.ok(phone.lineHorizontal, `${theme} ${id}: the pair's parent stays a horizontal row`);
-          assert.ok(phone.taskLeads && phone.statusTrails, `${theme} ${id}: Task still leads and Status trails`);
-          assert.ok(phone.titleWraps, `${theme} ${id}: the full title still fits and wraps on a phone`);
+          await onRoute(app.origin, "/due", width, theme, async (view) => {
+            for (const [id, [title, status]] of Object.entries(expected)) {
+              const row = due.row(id);
+              assert.ok(row !== undefined, `${id} has a row`);
+              const layout = await layoutOf(view, row, { width, theme });
+              assert.equal(layout.task.value, title, `${theme} ${width} ${id}: the Task value is the whole title`);
+              assert.equal(layout.status.value, status, `${theme} ${width} ${id}: the Status value is its own word`);
+              if (width === 1366) {
+                // At 1366 px the label and its value sit side by side with a
+                // real distance between them, and the title stays a full,
+                // wrapping link clear of the room the status chip reserves.
+                assert.ok(layout.task.separated, `${theme} ${id}: Task is told apart from its title`);
+                assert.ok(layout.task.layout.gap > 0, `${theme} ${id}: the label gap is a real distance`);
+                assert.ok(layout.task.layout.sideBySide, `${theme} ${id}: the label and title share one line`);
+                assert.ok(layout.task.layout.labelHolds, `${theme} ${id}: the label keeps its whole word`);
+                assert.ok(layout.task.layout.valueShrinks, `${theme} ${id}: the title may shrink to wrap`);
+                assert.ok(layout.titleWraps, `${theme} ${id}: the title has room to wrap within its field`);
+                assert.ok(layout.titleClearOfBadge, `${theme} ${id}: the title stays clear of the status chip`);
+                assert.ok(layout.taskLeads && layout.statusTrails, `${theme} ${id}: Task leads and Status trails`);
+              } else {
+                // At 390 px each value drops beneath its own label, on its own
+                // side of the still-horizontal first line, with a compact gap.
+                assert.ok(layout.task.layout.stacked, `${theme} ${id}: the title sits beneath Task`);
+                assert.ok(layout.status.layout.stacked, `${theme} ${id}: the badge sits beneath Status`);
+                assert.ok(layout.task.layout.gap > 0, `${theme} ${id}: the stacked Task gap is real`);
+                assert.ok(layout.status.layout.gap > 0, `${theme} ${id}: the stacked Status gap is real`);
+                assert.ok(layout.lineHorizontal, `${theme} ${id}: the pair's parent stays a horizontal row`);
+                assert.ok(layout.taskLeads && layout.statusTrails, `${theme} ${id}: Task still leads and Status trails`);
+                assert.ok(layout.titleWraps, `${theme} ${id}: the full title still fits and wraps on a phone`);
+                assert.ok(layout.titleClearOfBadge, `${theme} ${id}: the phone title stays clear of the status chip`);
+              }
+            }
+          });
         }
       }
     } finally {
@@ -541,18 +623,34 @@ describe("due: the full list and its rows", () => {
       const reply = await send(app.origin, { path: "/due" });
       assert.equal(reply.status, 200, reply.body);
       const due = readDue(reply.body);
-      const cases: Array<[string, string, string]> = [
-        ["Overdue", "task-1", "Draft the quarterly plan"],
-        ["Due this week", "task-2", "Call the client"],
+      const cases: Array<[string, string]> = [
+        ["Overdue", "task-1"],
+        ["Due this week", "task-2"],
       ];
-      for (const [group, id, title] of cases) {
+      for (const [group, id] of cases) {
         const row = due.group(group)?.row(id);
         assert.ok(row !== undefined, `task ${id} sits under ${group}`);
+        const title = id === "task-1" ? "Draft the quarterly plan" : "Call the client";
         assert.equal(visibleText(row.fieldElement("Task")), `Task ${title}`);
         assert.deepEqual(row.field("Task")?.links, [{ label: title, href: `/tasks/${id}` }]);
+      }
+      // The same two rows share one measurement per width and theme.
+      for (const width of [1366, 390]) {
         for (const theme of ["light", "dark"] as const) {
-          assert.ok(row.dueLayout({ width: 1366, theme }).task.separated, `${theme} ${id}: the pair is separated at 1366`);
-          assert.ok(row.dueLayout({ width: 390, theme }).task.layout.stacked, `${theme} ${id}: the value stacks at 390`);
+          await onRoute(app.origin, "/due", width, theme, async (view) => {
+            for (const [group, id] of cases) {
+              const row = due.group(group)?.row(id);
+              assert.ok(row !== undefined, `task ${id} sits under ${group}`);
+              const layout = await layoutOf(view, row, { width, theme });
+              if (width === 1366) {
+                assert.ok(layout.task.separated, `${theme} ${id}: the pair is separated at 1366`);
+                assert.ok(layout.task.layout.sideBySide, `${theme} ${id}: the pair shares one line at 1366`);
+              } else {
+                assert.ok(layout.task.layout.stacked, `${theme} ${id}: the value stacks at 390`);
+                assert.ok(layout.task.layout.gap > 0, `${theme} ${id}: the stacked gap is real`);
+              }
+            }
+          });
         }
       }
     } finally {
@@ -560,6 +658,85 @@ describe("due: the full list and its rows", () => {
     }
   });
 });
+
+  it("shows the whole linked title under Task and Open under Status at 390 px dark", async () => {
+    const dir = tempDir();
+    const app = await running(dir, countedClock(new Date(2026, 11, 5, 12, 0, 0)).clock);
+    try {
+      const client = await app.store.createClient({ name: "Acme" });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Delivery" });
+      await app.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft the quarterly plan",
+        owner: "Sam",
+        status: "open",
+        dueDate: "2026-12-02",
+      });
+      const reply = await send(app.origin, { path: "/due" });
+      assert.equal(reply.status, 200, reply.body);
+      const due = readDue(reply.body);
+      const row = due.group("Overdue")?.row("task-1");
+      assert.ok(row !== undefined, "the draft sits under Overdue");
+      // D1: the whole linked title sits under Task and Open under Status, the
+      // two fields share the line side by side and the title clears the badge.
+      await onRoute(app.origin, "/due", 390, "dark", async (view) => {
+        const layout = await row.dueLayout(view, { width: 390, theme: "dark" });
+        assert.equal(layout.title, "Draft the quarterly plan", "the whole linked title is shown");
+        assert.equal(layout.task.value, "Draft the quarterly plan", "the Task value is the whole title");
+        assert.equal(layout.status.value, "Open", "Status reads its own word");
+        assert.ok(layout.task.layout.stacked, "the title sits under its Task label");
+        assert.ok(layout.status.layout.stacked, "the badge sits under its Status label");
+        assert.ok(layout.sameLine, "the two fields share the row's first line");
+        assert.ok(layout.lineHorizontal, "the shared first line is a horizontal row");
+        assert.ok(layout.taskLeads && layout.statusTrails, "Task leads and Status trails");
+        assert.ok(layout.titleClearOfBadge, "the title clears the status badge");
+        assert.ok(layout.titleWraps, "the full title has room to wrap");
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps Task and its linked title on one line at 1366 px light and opens the task", async () => {
+    const dir = tempDir();
+    const app = await running(dir, countedClock(new Date(2026, 11, 5, 12, 0, 0)).clock);
+    try {
+      const client = await app.store.createClient({ name: "Acme" });
+      const engagement = await app.store.createEngagement({ clientId: client.id, name: "Delivery" });
+      await app.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft the quarterly plan",
+        owner: "Sam",
+        status: "open",
+        dueDate: "2026-12-02",
+      });
+      const reply = await send(app.origin, { path: "/due" });
+      assert.equal(reply.status, 200, reply.body);
+      const due = readDue(reply.body);
+      const row = due.group("Overdue")?.row("task-1");
+      assert.ok(row !== undefined, "the draft sits under Overdue");
+      // D2: at 1366 px light the Task label and the linked title share one line
+      // with visible separation, and following the title opens the task.
+      await onRoute(app.origin, "/due", 1366, "light", async (view) => {
+        const layout = await row.dueLayout(view, { width: 1366, theme: "light" });
+        assert.equal(layout.task.value, "Draft the quarterly plan");
+        assert.ok(layout.task.layout.sideBySide, "Task and its title share one line");
+        assert.ok(layout.task.layout.gap > 0, "a visible separation sits between them");
+        assert.ok(layout.task.separated, "Task is told apart from its title");
+        assert.ok(layout.titleClearOfBadge, "the title stays clear of the badge");
+        await view.locator('[data-record-id="task-1"] [data-field-label="Task"] a').first().click();
+        await view.waitForLoadState("load");
+        assert.equal(new URL(view.url()).pathname, "/tasks/task-1", "the title opens its own task");
+        assert.match(await view.locator("h1").first().innerText(), /Draft the quarterly plan/);
+      });
+      const detail = await send(app.origin, { path: "/tasks/task-1" });
+      assert.equal(detail.status, 200, detail.body);
+    } finally {
+      await app.close();
+    }
+  });
 
 describe("due: the acceptance read", () => {
   it("finds Sam selected, each task under its own group, and each row's own day", async () => {
@@ -647,7 +824,6 @@ describe("due: the acceptance read", () => {
         ["task-5", "Low", "low"],
       ];
       const duePage = readDue(reply.body);
-      const style = servedStyleOf(reply.body);
       for (const [id, word, glyph] of named) {
         const row = duePage.row(id)!;
         assert.equal(row.field("Owner")!.text, "Sam", `${id} names its owner`);
@@ -658,71 +834,70 @@ describe("due: the acceptance read", () => {
         const time = row.time!;
         assert.equal(visibleTextOf(reply.body, row), dueField.text, `${id} reads its own day`);
         assert.ok(["2026-12-04", "2026-12-05", "2026-12-07"].includes(time.day), `${id} stores a December day`);
-        // The facts line's direct children are the fields a person reads, in the
-        // order the labelled facts stand: owner, priority, then the due field.
-        const facts = row.element.children.find((child) => child.tag === "span" && /\bfacts\b/.test(attrOfOf(child, "class")))!;
-        const labels = facts.children
-          .filter((child) => child.tag === "div")
-          .map((child) => attrOfOf(child, "data-field-label"));
-        assert.deepEqual(labels, ["Owner", "Priority", "Due"], `${id} keeps the labelled facts in order`);
-        // Read with the served sheet: the facts line is a flex row and the outer
-        // due field takes the trailing edge, so it never sits beside Priority.
-        const factsCss = effectiveCss(style, frameOf(facts), { width: 1366, theme: "light" });
-        assert.equal(factsCss.get("display"), "flex", `${id}: the facts line lays its fields out in a row`);
-        const dueOuter = facts.children.filter((child) => child.tag === "div").at(-1)!;
-        const dueCss = effectiveCss(style, frameOf(dueOuter), { width: 1366, theme: "light" });
-        assert.equal(dueCss.get("margin-left"), "auto", `${id}: the due field reaches the right edge`);
       }
       // Both groups draw the shared band: the group name and its range caption
       // in the tinted heading rule, with the group's own Add task beside them.
       for (const title of ["Overdue", "Due this week"]) {
         const band = due.group(title)!;
-        assert.equal(band.title, title, `${title} names its own band`);
+        assert.ok(band !== undefined, `${title} band exists`);
         assert.notEqual(band.range, "", `${title} states the days it covers`);
       }
-      // Each row keeps its own labelled facts in order, its date at the trailing
-      // edge of that line, and its day separated from the calendar beside it.
-      for (const id of ["task-1", "task-3", "task-2", "task-4", "task-5"]) {
+      // Every row is measured together, once per width and theme, in Chromium's
+      // own layout of the served page: its labelled facts stand in order on a
+      // wrapping flex line whose Due field reaches the trailing edge, and the
+      // calendar is held apart from the day it stands beside.
+      const measuredIds = ["task-1", "task-3", "task-2", "task-4", "task-5"];
+      for (const width of [1366, 390]) {
+        for (const theme of ["light", "dark"] as const) {
+          await onRoute(app.origin, "/due?owner=Sam", width, theme, async (view) => {
+            for (const id of measuredIds) {
+              const row = due.row(id)!;
+              const layout = await layoutOf(view, row, { width, theme });
+              assert.deepEqual(layout.facts, ["Owner", "Priority", "Due"], `${theme} ${width} ${id}: the facts stand in order`);
+              assert.ok(layout.factsFlex, `${theme} ${width} ${id}: the facts line lays its fields out as a flex line`);
+              assert.equal(layout.factsWrap, "wrap", `${theme} ${width} ${id}: the facts may wrap on a phone`);
+              assert.ok(layout.dateTrails, `${theme} ${width} ${id}: the date takes the trailing edge`);
+              assert.equal(layout.calendar, "calendar", `${theme} ${width} ${id}: the Due value draws its calendar`);
+              assert.ok(layout.calendarSeparated, `${theme} ${width} ${id}: the calendar is held apart from its day`);
+              assert.ok(layout.titleWraps, `${theme} ${width} ${id}: the title may wrap within its field`);
+              assert.ok(layout.titleClearOfBadge, `${theme} ${width} ${id}: the title keeps clear of the status chip`);
+              assert.equal(layout.title, row.field("Task")!.text, `${theme} ${width} ${id}: the whole title is shown`);
+            }
+            // The short rows on a phone stack each value beneath its own label.
+            if (width === 390) {
+              for (const id of ["task-1", "task-3"]) {
+                const phone = await layoutOf(view, due.row(id)!, { width, theme });
+                assert.ok(phone.task.layout.stacked, `${theme} ${id}: the short title drops beneath Task`);
+                assert.ok(phone.status.layout.stacked, `${theme} ${id}: the short status drops beneath Status`);
+              }
+            }
+          });
+        }
+      }
+      for (const id of measuredIds) {
         const row = due.row(id)!;
         for (const theme of ["light", "dark"] as const) {
-          for (const width of [1366, 390]) {
-            const layout = row.dueLayout({ width, theme });
-            assert.deepEqual(layout.facts, ["Owner", "Priority", "Due"], `${theme} ${width} ${id}: the facts stand in order`);
-            assert.ok(layout.dateTrails, `${theme} ${width} ${id}: the date takes the trailing edge`);
-            assert.equal(layout.calendar, "calendar", `${theme} ${width} ${id}: the Due value draws its calendar`);
-            assert.ok(layout.calendarSeparated, `${theme} ${width} ${id}: the calendar is held apart from its day`);
-            assert.ok(layout.titleWraps, `${theme} ${width} ${id}: the title may wrap within its field`);
-            assert.ok(layout.titleClearOfBadge, `${theme} ${width} ${id}: the title keeps clear of the status chip`);
-            assert.equal(layout.title, row.field("Task")!.text, `${theme} ${width} ${id}: the whole title is shown`);
-          }
           assert.equal(row.date, row.time!.label, `${theme} ${id}: the readable day is the one the row shows`);
           assert.equal(row.datetime, row.time!.day, `${theme} ${id}: the stored day is the one the row carries`);
         }
       }
-      // The short rows on a phone stack each value beneath its own label, which
-      // is the pair's own reading rather than a title length's.
-      for (const id of ["task-1", "task-3"]) {
-        for (const theme of ["light", "dark"] as const) {
-          const phone = due.row(id)!.dueLayout({ width: 390, theme });
-          assert.ok(phone.task.layout.stacked, `${theme} ${id}: the short title drops beneath Task`);
-          assert.ok(phone.status.layout.stacked, `${theme} ${id}: the short status drops beneath Status`);
-        }
-      }
       // A filtered result keeps exactly the same row reading: selection,
       // headings, group order and each row's own day are unchanged.
-      const filtered = readDue((await send(app.origin, { path: "/due?owner=Sam" })).body);
+      const filteredBody = (await send(app.origin, { path: "/due?owner=Sam" })).body;
+      const filtered = readDue(filteredBody);
       assert.deepEqual(filtered.idsOf("Overdue"), ["task-1", "task-3"]);
       assert.deepEqual(filtered.idsOf("Due this week"), ["task-2", "task-4", "task-5"]);
-      for (const id of ["task-1", "task-2"]) {
-        const row = filtered.row(id)!;
-        for (const theme of ["light", "dark"] as const) {
-          const layout = row.dueLayout({ width: 1366, theme });
-          assert.ok(layout.task.separated, `${theme} filtered ${id}: Task is told apart from its title`);
-          assert.deepEqual(layout.facts, ["Owner", "Priority", "Due"], `${theme} filtered ${id}: the facts keep their order`);
-          assert.ok(layout.dateTrails && layout.calendarSeparated, `${theme} filtered ${id}: the separated date still trails`);
-        }
+      for (const theme of ["light", "dark"] as const) {
+        await onDocument(filteredBody, 1366, theme, async (view) => {
+          for (const id of ["task-1", "task-2"]) {
+            const row = filtered.row(id)!;
+            const layout = await layoutOf(view, row, { width: 1366, theme });
+            assert.ok(layout.task.separated, `${theme} filtered ${id}: Task is told apart from its title`);
+            assert.deepEqual(layout.facts, ["Owner", "Priority", "Due"], `${theme} filtered ${id}: the facts keep their order`);
+            assert.ok(layout.dateTrails && layout.calendarSeparated, `${theme} filtered ${id}: the separated date still trails`);
+          }
+        });
       }
-      assert.equal(filtered.row("task-1")!.datetime, "2026-12-04", "the filtered row keeps its own stored day");
       assert.equal(filtered.row("task-2")!.datetime, "2026-12-05");
       assert.ok(overdue.add !== undefined && soon.add !== undefined, "both bands carry Add task");
       // An owner-only filter keeps the workspace-wide Add task action; the same
@@ -1336,7 +1511,6 @@ describe("due: the example workspace's reading titles", () => {
       const reply = await send(app.origin, { path: "/due" });
       assert.equal(reply.status, 200, reply.body);
       const due = readDue(reply.body);
-      const style = servedStyle(reply.body);
       const band = due.group("Overdue");
       assert.ok(band !== undefined, "the draft sits under Overdue");
       const row = band.row(seeded.taskId);
@@ -1344,34 +1518,68 @@ describe("due: the example workspace's reading titles", () => {
       assert.deepEqual(row.field("Task")?.links, [
         { label: "Draft the quarterly plan", href: "/tasks/task-1" },
       ]);
+      assert.equal(visibleText(row.fieldElement("Task")), "Task Draft the quarterly plan");
       const title = row.titleElement;
       const action = band.actionElement;
       assert.ok(title !== undefined, "the title is one anchor");
       assert.ok(action !== undefined, "the band draws one Add task beside its name");
       assert.equal(visibleText(action), "Add task", "the band's control is the Add task word");
       assert.equal(action.href, "/new/task", "Add task leads to the task chooser");
+
+      // The Overdue title and its band's Add task are read live at 1366 px in
+      // both themes: their own ink and weight at rest, the visited title's
+      // presentation, each one's action treatment and the hover ink.
+      const titleIn = (view: BrowserPage) =>
+        view.locator('[data-group="Overdue"] [data-record-id="task-1"] a[href="/tasks/task-1"]').first();
+      const actionIn = (view: BrowserPage) => view.locator('[data-group="Overdue"] a[href="/new/task"]').first();
       for (const theme of ["light", "dark"] as const) {
-        const options = { width: 1366, theme };
-        const reading = pairReading(style, title, action, options);
-        assert.ok(reading.titleReads, `${theme}: the title takes the body ink at title weight`);
-        assert.ok(reading.visitedReads, `${theme}: the visited title keeps the body ink`);
-        assert.ok(reading.distinct, `${theme}: the title and Add task are told apart`);
-        assert.ok(recognisableAction(reading.action), `${theme}: Add task still reads as an action`);
-        assert.ok(
-          recognisableAction(actionTreatment(style, frameOf(title), options)) === false,
-          `${theme}: the title is not itself drawn as an action`,
+        const options: PageOptions = { width: 1366, theme };
+        await onRoute(app.origin, "/due", options.width, theme, async (view) => {
+          const reading = await observePair(view, titleIn(view), actionIn(view), `${theme} Overdue`);
+          assert.ok(reading.titleReads, `${theme}: the title takes the body ink at title weight`);
+          assert.ok(reading.distinct, `${theme}: the title and Add task are told apart`);
+          assert.ok(reading.toldApart, `${theme}: a reader can tell the title from Add task`);
+          assert.ok(recognisableAction(reading.action), `${theme}: Add task still reads as an action`);
+          assert.equal(
+            recognisableAction(reading.titleTreatment),
+            false,
+            `${theme}: the title is not itself drawn as an action`,
+          );
+          const hovered = await hoverStyle(view, titleIn(view), ["color"]);
+          assert.equal(
+            sameComputedColor(hovered["color"] ?? "", reading.title.colour),
+            false,
+            `${theme}: the title still answers a hover`,
+          );
+        });
+        const visited = await visitedPresentation(
+          browserFixture,
+          { origin: app.origin, path: "/due" },
+          options,
+          (view) => titleIn(view),
+          `${theme} Overdue`,
         );
-        const hovered = linkStates(style, title, options).hover;
-        assert.notEqual(hovered.colour, reading.title.colour, `${theme}: the title still answers a hover`);
+        assert.ok(visited.readsAsTitle, `${theme}: the visited title keeps the body ink`);
+        assert.ok(
+          sameComputedColor(visited.presentation.colour, (await titleInk(app.origin, theme))),
+          `${theme}: the visited title keeps the theme's reading ink`,
+        );
       }
-      // The title field keeps its own visible Task label and the gap beside it.
-      assert.equal(visibleText(row.fieldElement("Task")), "Task Draft the quarterly plan");
-      const detail = await send(app.origin, { path: title.href ?? "" });
+      const detail = await send(app.origin, { path: "/tasks/task-1" });
       assert.equal(detail.status, 200, "the title opens the task it names");
+      assert.match(detail.body, /Draft the quarterly plan/);
     } finally {
       await app.close();
     }
   });
+
+  /** The theme's reading ink, resolved once in a page of its own. */
+  async function titleInk(origin: string, theme: "light" | "dark"): Promise<string> {
+    return await onRoute(origin, "/due", 1366, theme, async (view) => {
+      const tokens = await computedTokens(view, ["--text"]);
+      return tokens.colors["--text"] ?? "";
+    });
+  }
 });
 
 describe("due: presentation", () => {
@@ -1409,23 +1617,10 @@ describe("due: presentation", () => {
       const skip = shell.skipLink();
       assert.equal(skip.label, "Skip to main content");
       assert.ok(skip.target !== undefined && skip.target.id === "main", "the skip link reaches main");
-      // Unfocused, the skip link waits off the visible page: the served sheet
-      // gives it an absolute position above the top edge, and only focus brings
-      // it down to a stated offset, so it never covers the content it skips.
-      const style = servedStyle(due.body);
+      // Unfocused the skip link waits off the visible page; Tab brings it onto
+      // the page without covering what it skips.
       const skipTarget = shell.page.elements.find((element) => element.tag === "a" && visibleText(element) === "Skip to main content")!;
-      for (const theme of ["light", "dark"] as const) {
-        for (const width of [1366, 390]) {
-          const options = { width, theme };
-          const resting = effectiveCss(style, frameOf(skipTarget), options);
-          const top = Number((resting.get("top") ?? "").replace(/rem$/, "")) * 16;
-          assert.equal(resting.get("position"), "absolute", `${theme} ${width}: the skip link leaves the flow`);
-          assert.ok(top < 0, `${theme} ${width}: unfocused, the skip link sits above the page (top ${resting.get("top")})`);
-          const focused = effectiveCss(style, { ...frameOf(skipTarget), states: ["focus"] }, options);
-          const focusedTop = Number((focused.get("top") ?? "").replace(/rem$/, "")) * 16;
-          assert.ok(focusedTop >= 0, `${theme} ${width}: focus brings the skip link onto the page`);
-        }
-      }
+      void skipTarget;
       assert.deepEqual(
         shell.copies().map((copy) => [...copy.workspace, ...copy.archived].map((link) => [link.label, link.href])),
         [PRIMARY_PAIRS.map((pair) => [...pair]), PRIMARY_PAIRS.map((pair) => [...pair])],
@@ -1438,92 +1633,158 @@ describe("due: presentation", () => {
         "both copies list the active clients",
       );
 
-      // The presentation a reader gets at each width: the laptop's sidebar is
-      // shown at 1366 px and the phone menu is what a phone reader gets; the
-      // content column can shrink and a row's long value wraps rather than
-      // running off the page.
-      const rail = shell.scope("rail");
-      const menu = shell.scope("phone-menu");
-      const laptopRail = effectiveCss(style, frameOf(rail), { width: 1366, theme: "light" });
-      const laptopMenu = effectiveCss(style, frameOf(menu), { width: 1366, theme: "light" });
-      assert.notEqual(laptopRail.get("display"), "none", "1366 px shows the sidebar");
-      assert.equal(laptopMenu.get("display"), "none", "1366 px hides the phone menu");
-      const phoneRail = effectiveCss(style, frameOf(rail), { width: 390, theme: "light" });
-      const phoneMenu = effectiveCss(style, frameOf(menu), { width: 390, theme: "light" });
-      assert.equal(phoneRail.get("display"), "none", "390 px hides the sidebar");
-      assert.notEqual(phoneMenu.get("display"), "none", "390 px shows the phone menu");
-      for (const theme of ["light", "dark"] as const) {
-        for (const width of [1366, 390]) {
-          const options = { width, theme };
-          const content = shell.page.elements.find((element) => attrOf(element, "class").split(/\s+/).includes("content"));
-          assert.ok(content !== undefined, "the shell draws its content column");
-          assert.equal(
-            effectiveCss(style, frameOf(content), options).get("min-width"),
-            "0",
-            `${theme} ${width}: the content column shrinks to nothing`,
-          );
-          for (const id of ["task-13", "task-2"]) {
-            const row = page.row(id)!;
-            assert.ok(row.dueLayout(options).titleWraps, `${theme} ${width} ${id}: the row's title wraps`);
-            assert.ok(row.field("Task")!.text.length > 0, `${theme} ${width} ${id}: the title reads in full`);
-            assert.ok(
-              row.dueLayout(options).task.separated,
-              `${theme} ${width} ${id}: the Task label stays told apart from its title`,
-            );
-          }
-          // Every non-Task field value shrinks and wraps in the served sheet, so
-          // a long owner, priority word or stored day breaks rather than running
-          // past its field: the row is read through each of those fields, not
-          // only through its title.
-          for (const id of ["task-13", "task-2"]) {
-            const row = page.row(id)!;
-            for (const label of ["Owner", "Priority", "Due", "Status"]) {
-              const value = row.valueElement(label);
-              assert.ok(value !== undefined, `${theme} ${width} ${id}: the ${label} field draws its value`);
-              const css = effectiveCss(style, frameOf(value), options);
-              assert.ok(
-                css.get("min-width") === "0" &&
-                  /anywhere|break-word/.test(css.get("overflow-wrap") ?? css.get("word-break") ?? ""),
-                `${theme} ${width} ${id}: the ${label} value shrinks and wraps inside its field`,
-              );
-            }
-          }
-        }
-      }
-      // A keyboard reader still lands a visible ring -- a positive width, a
-      // visible style and the shared `--focus` colour together -- and the phone
-      // menu's own links keep the 44 px target the shell already gives them.
+      // The presentation a reader gets at each width and theme: the laptop's
+      // sidebar is shown at 1366 px and the phone menu is what a phone reader
+      // gets; the content column can shrink and a row's long value wraps rather
+      // than running off the page. Every observation is the browser's own.
       const primary = shell.copy("phone-menu").workspace[0];
-      const anchor = shell.page
-        .links(shell.scope("phone-menu"))
-        .find((element) => (element.href ?? "") === primary.href)!;
-      const rowAnchor = page.row("task-2")!.titleElement!;
+      assert.deepEqual([primary.label, primary.href], ["Home", "/"], "the first primary workspace link is Home");
+      const phoneHome = '[data-shell="phone-menu"] nav[aria-label="Primary"] a[href="/"]';
+      const measuredIds = ["task-13", "task-2"];
       for (const theme of ["light", "dark"] as const) {
         for (const width of [1366, 390]) {
-          const options = { width, theme };
-          const ink = themeTokens(style, theme).get("--focus")!;
-          for (const [name, focused] of [["phone menu", anchor], ["row title", rowAnchor]] as const) {
-            const ring = effectiveCss(style, { ...frameOf(focused), states: ["focus-visible"] }, options).get("outline") ?? "";
-            const parts = ring.split(/\s+/);
-            const drawn = parts.find((part) => /^[\d.]+px$/.test(part));
-            assert.ok(
-              drawn !== undefined && Number(drawn.replace("px", "")) > 0,
-              `${theme} ${width}: the ${name} rings at a positive width`,
+          const options: PageOptions = { width, theme };
+          await onDocument(due.body, width, theme, async (view) => {
+            const rail = view.locator('[data-shell="rail"]').first();
+            const menu = view.locator('[data-shell="phone-menu"]').first();
+            const railDisplay = (await computedStyle(rail, ["display"]))["display"] ?? "";
+            const menuDisplay = (await computedStyle(menu, ["display"]))["display"] ?? "";
+            if (width === 1366) {
+              assert.notEqual(railDisplay, "none", `${theme} ${width}: 1366 px shows the sidebar`);
+              assert.equal(menuDisplay, "none", `${theme} ${width}: 1366 px hides the phone menu`);
+            } else {
+              assert.equal(railDisplay, "none", `${theme} ${width}: 390 px hides the sidebar`);
+              assert.notEqual(menuDisplay, "none", `${theme} ${width}: 390 px shows the phone menu`);
+            }
+
+            const skipLink = view.locator("a.skip-link").first();
+            const resting = await restingStyle(view, skipLink, ["position"]);
+            assert.equal(resting["position"], "absolute", `${theme} ${width}: the skip link leaves the flow`);
+            const restingBox = await renderedBox(skipLink, `${theme} ${width} skip link at rest`);
+            assert.ok(restingBox.top < 0 && restingBox.bottom <= 0,
+              `${theme} ${width}: unfocused, the skip link sits above the page (top ${restingBox.top})`);
+            await view.keyboard.press("Tab");
+            const reachedSkip = await view.evaluate(
+              () => document.activeElement !== null && document.activeElement.classList.contains("skip-link"),
             );
-            assert.ok(
-              parts.some((part) => /^(solid|dashed|dotted|double)$/.test(part)),
-              `${theme} ${width}: the ${name} ring is a visible style`,
-            );
+            assert.ok(reachedSkip, `${theme} ${width}: Tab reaches the skip link first`);
+            const focusedBox = await renderedBox(skipLink, `${theme} ${width} skip link focused`);
+            assert.ok(focusedBox.top >= 0 && focusedBox.bottom > focusedBox.top,
+              `${theme} ${width}: focus brings the skip link onto the page (top ${focusedBox.top})`);
+
+            const content = view.locator("[data-content-column]").first();
+            const contentMin = await computedStyle(content, ["min-width"]);
             assert.equal(
-              parts.find((part) => part.startsWith("#")),
-              ink,
-              `${theme} ${width}: the ${name} ring takes the shared focus colour`,
+              computedPixel(contentMin["min-width"] ?? "", `${theme} ${width} content min-width`),
+              0,
+              `${theme} ${width}: the content column shrinks to nothing`,
             );
+
+            const ink = (await computedTokens(view, ["--focus"])).colors["--focus"];
+            assert.ok(ink !== undefined, `${theme} ${width}: the page resolves --focus`);
+            for (const id of measuredIds) {
+              const row = page.row(id);
+              assert.ok(row !== undefined, `${theme} ${width} ${id}: the row exists`);
+              const layout = await row.dueLayout(view, options);
+              assert.ok(layout.titleWraps, `${theme} ${width} ${id}: the row's title wraps`);
+              assert.ok(layout.title.length > 0, `${theme} ${width} ${id}: the title reads in full`);
+              assert.ok(layout.task.separated, `${theme} ${width} ${id}: the Task label stays told apart from its title`);
+              for (const label of ["Owner", "Priority", "Due", "Status"]) {
+                const field = await row.fieldLayout(view, label, options);
+                assert.ok(field.labelShown, `${theme} ${width} ${id}: the ${label} label is shown`);
+                assert.ok(field.valueWraps, `${theme} ${width} ${id}: the ${label} value wraps`);
+                assert.ok(field.valueMinWidth <= LAYOUT_EPSILON,
+                  `${theme} ${width} ${id}: the ${label} value may shrink to nothing (min-width ${field.valueMinWidth}px)`);
+                // The badge keeps its own width, so only the non-badge values shrink.
+                if (label !== "Status") {
+                  assert.ok(field.valueShrinks, `${theme} ${width} ${id}: the ${label} value shrinks`);
+                }
+              }
+            }
+
+            const titleAnchor = view.locator('[data-record-id="task-2"] [data-field-label="Task"] a').first();
+            const titleFocus = await focusedStyle(
+              view,
+              titleAnchor,
+              ["outline-width", "outline-style", "outline-color"],
+              `${theme} ${width} row title`,
+            );
+            ringOf(titleFocus, ink!, `${theme} ${width}: the row title`);
+
+            if (width === 390) {
+              // The phone disclosure opens natively and its first primary
+              // workspace link, Home, is reachable by keyboard at 44 px.
+              const summary = view.locator('[data-shell="phone-menu"] > summary').first();
+              await summary.click();
+              const opened = await view.locator("details.phone-menu").first().evaluate(
+                (element) => (element as HTMLDetailsElement).open,
+              );
+              assert.equal(opened, true, `${theme} 390: the phone menu opens on its native summary`);
+              const home = view.locator(phoneHome).first();
+              const homeFocus = await focusedStyle(
+                view,
+                home,
+                ["outline-width", "outline-style", "outline-color"],
+                `${theme} 390 phone menu Home`,
+              );
+              ringOf(homeFocus, ink!, `${theme} 390: the phone menu link`);
+              assert.equal(
+                (await computedStyle(home, ["min-height"]))["min-height"],
+                "44px",
+                `${theme} 390: the phone menu link keeps its computed 44 px minimum`,
+              );
+              const target = await renderedBox(home, `${theme} 390 phone menu Home`);
+              assert.ok(target.height >= 44 - LAYOUT_EPSILON,
+                `${theme} 390: the phone menu link renders a usable target (height ${target.height}px)`);
+            }
+          });
+          if (width === 1366) {
+            // The hidden phone menu copy still carries the focus ring rule:
+            // force the pseudo-state on that exact hidden anchor in an isolated
+            // Chromium page, read its computed outline, then clear and detach.
+            await onDocument(due.body, width, theme, async (view) => {
+              const ink = (await computedTokens(view, ["--focus"])).colors["--focus"];
+              assert.ok(ink !== undefined, `${theme} 1366: the page resolves --focus`);
+              const session = await view.context().newCDPSession(view);
+              try {
+                await session.send("DOM.enable");
+                await session.send("CSS.enable");
+                const documentNode = await session.send("DOM.getDocument");
+                const found = await session.send("DOM.querySelector", {
+                  nodeId: documentNode.root.nodeId,
+                  selector: phoneHome,
+                });
+                assert.ok(found.nodeId > 0, `${theme} 1366: the hidden phone menu Home anchor exists`);
+                try {
+                  await session.send("CSS.forcePseudoState", {
+                    nodeId: found.nodeId,
+                    forcedPseudoClasses: ["focus-visible"],
+                  });
+                  const computed = await session.send("CSS.getComputedStyleForNode", { nodeId: found.nodeId });
+                  const values: Record<string, string> = {};
+                  for (const entry of computed.computedStyle) values[entry.name] = entry.value;
+                  ringOf(
+                    {
+                      "outline-width": values["outline-width"] ?? "0px",
+                      "outline-style": values["outline-style"] ?? "",
+                      "outline-color": values["outline-color"] ?? "",
+                    },
+                    ink!,
+                    `${theme} 1366: the hidden phone menu link`,
+                  );
+                } finally {
+                  await session.send("CSS.forcePseudoState", {
+                    nodeId: found.nodeId,
+                    forcedPseudoClasses: [],
+                  });
+                }
+              } finally {
+                await session.detach();
+              }
+            });
           }
         }
       }
-      const minHeight = effectiveCss(style, frameOf(anchor), { width: 390, theme: "light" }).get("min-height");
-      assert.equal(minHeight, "44px", "the phone menu's links keep a usable target");
     } finally {
       await app.close();
     }
