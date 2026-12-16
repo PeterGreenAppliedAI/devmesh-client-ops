@@ -549,13 +549,24 @@ export async function titleTokens(
   page: BrowserPage,
   scope?: Locator,
 ): Promise<{ readonly text: string; readonly accent: string; readonly semibold: number }> {
-  const tokens = await computedTokens(page, ["--text", "--accent", "--weight-semibold"], scope);
+  const tokens = await computedTokens(page, ["--text", "--accent"], scope);
   const text = tokens.colors["--text"];
   const accent = tokens.colors["--accent"];
   assert.ok(text !== undefined && accent !== undefined, "the page resolves --text and --accent");
-  const semibold = tokens.lengths["--weight-semibold"];
-  assert.ok(semibold !== undefined, "the page resolves a numeric --weight-semibold");
-  return { text: text!, accent: accent!, semibold: semibold! };
+  // The weight token is a bare number, not a length: read it from the token
+  // scope's own computed custom property and validate that numeric value.
+  const host = scope ?? page.locator("html");
+  const raw = await host.evaluate((element) =>
+    getComputedStyle(element).getPropertyValue("--weight-semibold").trim(),
+  );
+  assert.match(
+    raw,
+    /^\d+(?:\.\d+)?$/,
+    `the token scope reports a numeric --weight-semibold, got ${JSON.stringify(raw)}`,
+  );
+  const semibold = Number(raw);
+  assert.ok(Number.isFinite(semibold) && semibold > 0, `--weight-semibold is a positive number, got ${raw}`);
+  return { text: text!, accent: accent!, semibold };
 }
 
 /** Read how one control reads as an action, independently of its role. */

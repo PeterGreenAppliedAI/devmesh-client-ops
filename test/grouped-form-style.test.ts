@@ -1278,9 +1278,10 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
             assert.equal(computedPixel(contentCss["min-width"]!, `${at} content min-width`), 0,
               `${at}: the content column shrinks`);
             const main = view.locator("main").first();
-            const mainCss = await computedStyle(main, ["max-width", "min-width"]);
+            const mainCss = await computedStyle(main, ["max-width", "min-width", "overflow-wrap"]);
             assert.equal(mainCss["max-width"], "none", `${at}: main is unbounded`);
             assert.equal(computedPixel(mainCss["min-width"]!, `${at} main min-width`), 0, `${at}: main shrinks`);
+            assert.equal(mainCss["overflow-wrap"], "anywhere", `${at}: page text wraps`);
             const mainBox = await renderedBox(main, `${at} main`);
             const viewport = view.viewportSize();
             assert.ok(viewport !== null, `${at}: the viewport is measured`);
@@ -1421,7 +1422,8 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
             // track and each in-flow panel at the full width, stacked in order.
             // At the laptop width the same five in-flow panels sit in two paired
             // stacks, and management is outside the flow at full width.
-            const grid = view.locator("main .client-grid").first();
+            const grid = view.locator("main .client-grid");
+            assert.equal(await grid.count(), 1, `${at}: one client composition container`);
             const gridCss = await computedStyle(grid, ["display", "grid-template-columns", "gap"]);
             const gridBox = await renderedBox(grid, `${at} client grid`);
             const inFlowSections = clientPage.sections.filter((one) =>
@@ -1434,7 +1436,7 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
               assert.equal(tracks.length, 1, `${at}: the client grid uses one phone track (${columns})`);
               let previousBottom = -Infinity;
               for (const section of inFlowSections) {
-                const element = view.locator(`section:has(h2:text-is("${section.title}"))`).first();
+                const element = grid.locator(`section:has(h2:text-is("${section.title}"))`).first();
                 assert.equal(await element.count(), 1, `${at}: the ${section.title} panel is drawn once`);
                 const panelCss = await computedStyle(element, ["min-width", "overflow-wrap", "float", "width"]);
                 assert.equal(computedPixel(panelCss["min-width"]!, `${at} ${section.title} min-width`), 0,
@@ -1455,7 +1457,7 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
               assert.equal(gridCss["display"], "flow-root", `${at}: the laptop composition is a paired flow`);
               const boxes: Record<string, { left: number; top: number; right: number; bottom: number }> = {};
               for (const section of inFlowSections) {
-                const element = view.locator(`section:has(h2:text-is("${section.title}"))`).first();
+                const element = grid.locator(`section:has(h2:text-is("${section.title}"))`).first();
                 assert.equal(await element.count(), 1, `${at}: the ${section.title} panel is drawn once`);
                 const panelCss = await computedStyle(element, ["min-width", "overflow-wrap"]);
                 assert.equal(computedPixel(panelCss["min-width"]!, `${at} ${section.title} min-width`), 0,
@@ -1501,10 +1503,15 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
               `${at}: Work lands on Current tasks`);
             assert.deepEqual(clientPage.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"],
               `${at}: Meetings lands on Meetings then Decisions`);
-            const rowContent = view.locator("[data-row-content]").first();
-            const rowCss = await computedStyle(rowContent, ["overflow-wrap", "min-width"]);
-            assert.equal(rowCss["overflow-wrap"], "anywhere", `${at}: rows wrap`);
-            assert.equal(computedPixel(rowCss["min-width"]!, `${at} row min-width`), 0, `${at}: rows shrink`);
+            const rowContents = view.locator("[data-row-content]");
+            const rowCount = await rowContents.count();
+            assert.ok(rowCount >= 1, `${at}: the client detail serves rows`);
+            for (let index = 0; index < rowCount; index += 1) {
+              const rowCss = await computedStyle(rowContents.nth(index), ["overflow-wrap", "min-width"]);
+              assert.equal(rowCss["overflow-wrap"], "anywhere", `${at}: row ${index + 1} wraps`);
+              assert.equal(computedPixel(rowCss["min-width"]!, `${at} row ${index + 1} min-width`), 0,
+                `${at}: row ${index + 1} shrinks`);
+            }
           });
         }
       }
