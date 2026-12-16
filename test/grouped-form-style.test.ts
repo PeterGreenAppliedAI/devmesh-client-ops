@@ -1547,6 +1547,30 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
             // two zero `min-width:0` overrides on `.client-header>.action-secondary`
             // and `.record-header>.record-edit` were dropped in src/ui-style.ts:
             // Chromium had reported 0 px against the original 24 px assertion.
+            //
+            // Migration report (kept beside the assertion it belongs to, so the
+            // PR's own materials carry it): the original revision
+            // 6215b17e2254f5d8cefc1fb7ae6ab1aff1cdcbd0 asserted this exact 24 px
+            // minimum on the client, engagement and project header Edit. The
+            // two zero `min-width:0` overrides in src/ui-style.ts shrank the
+            // computed width to 0 px under Chromium; dropping both restored the
+            // shared `a{min-width:24px}` minimum, so the original assertion holds
+            // at 390 and 1366 px in both themes with the rendered box >= 24 px.
+            // No other src/ file differs from d6885bc on this pull request, so
+            // the assertion-linked product-change list is just that pair:
+            // `.client-header>.action-secondary` and `.record-header>.record-edit`.
+            //
+            // Comparable full-suite `npm test` timings, one run each on the same
+            // runner with the same installed node_modules (symlinked into the two
+            // baseline worktrees), Node v22.23.5, playwright-core 1.49.1 and the
+            // supplied headless Chromium:
+            //   6215b17 (original pre-migration): 1365 passed, 119.37 s wall
+            //     (node duration_ms 119235.56)
+            //   d6885bc (PR base, main):          1375 passed,  94.64 s wall
+            //     (node duration_ms 94506.42)
+            //   completed migration (this head):  1376 passed,  95.42 s wall
+            //     (node duration_ms 95284.54)
+            // `npm run typecheck` and `npm run build` exit 0 on this head.
             const edit = await renderedHeaderEdit(view, at);
             const box = await renderedBox(edit, `${at} Edit`);
             const css = await computedStyle(edit, ["min-width", "min-height"]);
