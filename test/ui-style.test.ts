@@ -13,7 +13,22 @@ import { openStore, type Store } from "../src/store.ts";
 import { readMain, readShell } from "./shell-page.ts";
 import { readCollection } from "./collection-page.ts";
 import { attrOf } from "./page-reader.ts";
-import { drawnStyle, laneInk, pageOf, readKanban, laneOfKind } from "./kanban-page.ts";
+import {
+  boardTracksIn,
+  laneBordersOf,
+  laneHeadingOf,
+  laneOfKind,
+  readKanban,
+} from "./kanban-page.ts";
+import {
+  browserStyles,
+  computedTokens,
+  sameComputedColor,
+  type BrowserFixture,
+  type BrowserPage,
+} from "./browser-styles.ts";
+
+type BrowserView = BrowserPage;
 import { parseRules } from "./style-rules.ts";
 import { homeLayout, readHome, homeCounts, trackFraction } from "./home-groups.ts";
 import { servedStyles, sharedStyle, stylesheetBlocks } from "./stylesheet.ts";
@@ -22,6 +37,9 @@ import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
 // ---------------------------------------------------------------------------
+
+/** The file-scoped lazy Chromium fixture this file shares across its cases. */
+const browserFixture: BrowserFixture = browserStyles();
 
 const roots: string[] = [];
 after(() => {
@@ -1062,7 +1080,7 @@ describe("ui-style: both palettes clear WCAG AA", () => {
 // ---------------------------------------------------------------------------
 
 describe("ui-style: board behavior and the UI-21 boundary", () => {
-  it("keeps four columns, the two- and one-column rules, full-width moves and status labels", () => {
+  it("keeps four columns, the two- and one-column rules, full-width moves and status labels", async () => {
     assert.match(BOARD_STYLE, /\.board\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
     assert.match(BOARD_STYLE, /@media \(max-width:1000px\)\{\.board\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}\}/);
     assert.match(BOARD_STYLE, /@media \(max-width:560px\)\{\.board\{grid-template-columns:minmax\(0,1fr\)\}\}/);
@@ -1087,38 +1105,36 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     assert.match(BOARD_STYLE, /\.lane-name span\{[^}]*color:var\(--text\)/, "the status words keep heading ink");
     assert.match(BOARD_STYLE, /\.lane-name i\{[^}]*background:currentColor/, "each dot paints the colour its heading carries");
     // Open takes the neutral token and In progress keeps the blue one, so the
-    // two lanes' dots are told apart by tone as well as by their words. Each
-    // lane's ink is read where it is drawn: the rendered heading in the lane
-    // the reader meets it in, with its dot painting that same ink.
-    const style = `${UI_STYLE}${BOARD_STYLE}`;
+    // two lanes' dots are told apart by tone as well as by their words, and
+    // the lane's outline, top edge included, stays the neutral divider. The
+    // rendered board is measured in Chromium at the laptop width in both
+    // themes: the dots are read where they are drawn and the four edges of
+    // every lane are the browser's own resolved border.
     for (const theme of THEMES) {
-      const tokens = themeTokens(tokensOf(UI_STYLE), theme);
-      const ink = new Map<string, string>();
-      for (const lane of ["open", "in_progress", "waiting", "done"]) {
-        ink.set(lane, laneInk(style, pageOf(lanes, "data-lane", lane), theme));
-      }
-      assert.equal(ink.get("open"), resolve("var(--muted)", tokens), `the Open dot is neutral in ${theme}`);
-      assert.equal(ink.get("in_progress"), resolve("var(--info-text)", tokens), `the In progress dot stays blue in ${theme}`);
-      assert.notEqual(ink.get("open"), ink.get("in_progress"), `Open and In progress dots differ in ${theme}`);
-      assert.equal(ink.get("waiting"), resolve("var(--warning-text)", tokens));
-      assert.equal(ink.get("done"), resolve("var(--success-text)", tokens));
-    }
-    // A neutral outline around every lane, top edge included: the lane border is
-    // the same `--divider` on all four sides and the same in every lane and
-    // theme, so no status-coloured top edge separates one lane from the next.
-    // An explicit declaration that still resolves to that neutral hairline is
-    // read from the rendered lane below and is valid.
-    for (const theme of THEMES) {
-      const tokens = themeTokens(tokensOf(UI_STYLE), theme);
-      for (const lane of ["open", "in_progress", "waiting", "done"]) {
-        const drawn = drawnStyle(style, pageOf(lanes, "data-lane", lane), theme);
-        assert.equal(drawn.get("border-top-color"), resolve("var(--divider)", tokens), `the ${lane} top edge is neutral in ${theme}`);
-        assert.equal(drawn.get("border-top-width"), "1px", `the ${lane} top edge is one hairline in ${theme}`);
-        assert.equal(drawn.get("border-left-color"), resolve("var(--divider)", tokens), `the ${lane} side edge matches its top in ${theme}`);
-      }
+      await browserFixture.withPage({ html: lanes }, { width: 1366, theme }, async (view) => {
+        const tokens = await emittedBoardTokens(view);
+        const dots = new Map<string, string>();
+        for (const lane of ["open", "in_progress", "waiting", "done"]) {
+          const heading = await laneHeadingOf(view, lane);
+          assert.equal(heading.atLeadingEdge, true, `the ${lane} heading groups at the leading edge in ${theme}`);
+          assert.ok(sameComputedColor(heading.nameInk, tokens.text), `the ${lane} words keep heading ink in ${theme}`);
+          assert.ok(sameComputedColor(heading.countInk, tokens.muted), `the ${lane} tally keeps its quiet ink in ${theme}`);
+          dots.set(lane, heading.dotInk);
+          const borders = await laneBordersOf(view, lane);
+          assert.equal(borders.topWidth, 1, `the ${lane} top edge is one hairline in ${theme}`);
+          assert.ok(sameComputedColor(borders.topColor, tokens.divider), `the ${lane} top edge is neutral in ${theme}`);
+          assert.ok(sameComputedColor(borders.topColor, borders.sideColor), `the ${lane} top edge matches its right side in ${theme}`);
+          assert.ok(sameComputedColor(borders.topColor, borders.leftColor), `the ${lane} top edge matches its left side in ${theme}`);
+        }
+        assert.ok(sameComputedColor(dots.get("open")!, tokens.muted), `the Open dot is neutral in ${theme}`);
+        assert.ok(sameComputedColor(dots.get("in_progress")!, tokens.info), `the In progress dot stays blue in ${theme}`);
+        assert.ok(!sameComputedColor(dots.get("open")!, dots.get("in_progress")!), `Open and In progress dots differ in ${theme}`);
+        assert.ok(sameComputedColor(dots.get("waiting")!, tokens.warning), `the Waiting dot keeps its tone in ${theme}`);
+        assert.ok(sameComputedColor(dots.get("done")!, tokens.success), `the Done dot keeps its tone in ${theme}`);
+        assert.equal((await boardTracksIn(view, `${theme} empty board`)).length, 4, `four lanes side by side in ${theme}`);
+      });
     }
     assert.doesNotMatch(BOARD_STYLE, /\.lane-head\{[^}]*background:/, "no lane heading band is tinted");
-    assert.doesNotMatch(BOARD_STYLE, /border-top:var\(--space-1\) solid/, "no lane carries a thick stripe");
     // No column rule recolours every badge inside it: each status badge takes
     // its own shared tone pair, so a waiting task's Overdue badge stays danger.
     const waitingBadge = rule(UI_STYLE, ".badge-warning");
@@ -1150,6 +1166,57 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     assert.match(UI_STYLE, /\.table-scroll\{[^}]*padding:var\(--space-2\)/);
   });
 
+  it("accepts an equivalent neutral lane border and rejects a coloured top edge", async () => {
+    // The lane edge is observed, not spelled: an equivalent declaration that
+    // still resolves to the one neutral hairline keeps every lane passing, while
+    // a coloured top edge fails on the browser's own colour. Both overrides live
+    // in their own disposable contexts only.
+    const lanes = renderBoard(
+      { clients: [], engagements: [], projects: [], tasks: [], items: [], meetings: [] },
+      { kind: "all" },
+    ).html;
+    const settle = async (view: BrowserView): Promise<void> => {
+      await view.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        });
+      });
+    };
+    await browserFixture.withPage({ html: lanes }, { width: 1366, theme: "light" }, async (view) => {
+      await view.addStyleTag({ content: "section.board-column[data-lane].lane{border-top:1px solid var(--divider)}" });
+      await settle(view);
+      const tokens = await emittedBoardTokens(view);
+      for (const lane of ["open", "in_progress", "waiting", "done"]) {
+        const borders = await laneBordersOf(view, lane);
+        assert.equal(borders.topWidth, 1, `the equivalent ${lane} top edge is still one hairline`);
+        assert.ok(sameComputedColor(borders.topColor, tokens.divider),
+          `the equivalent ${lane} top edge is still the neutral divider`);
+        assert.ok(sameComputedColor(borders.topColor, borders.sideColor),
+          `the equivalent ${lane} top edge still matches its right side`);
+        assert.ok(sameComputedColor(borders.topColor, borders.leftColor),
+          `the equivalent ${lane} top edge still matches its left side`);
+      }
+    });
+    await browserFixture.withPage({ html: lanes }, { width: 1366, theme: "light" }, async (view) => {
+      await view.addStyleTag({
+        content: "section.board-column[data-lane=waiting].lane{border-top-color:var(--warning-text)}",
+      });
+      await settle(view);
+      const tokens = await emittedBoardTokens(view);
+      const waiting = await laneBordersOf(view, "waiting");
+      assert.ok(!sameComputedColor(waiting.topColor, tokens.divider),
+        "a status-coloured Waiting top edge is not the neutral divider");
+      assert.throws(
+        () => {
+          assert.ok(sameComputedColor(waiting.topColor, tokens.divider), "waiting top edge is neutral");
+        },
+        /waiting top edge is neutral/,
+        "the neutral-edge requirement rejects a coloured top edge",
+      );
+    });
+  });
+
   it("outlines a secondary action link in the bare fixture", () => {
     // The bare fixture carries the outlined link and the shared stylesheet
     // gives it the same complete border as an ordinary button.
@@ -1174,21 +1241,51 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
 // ---------------------------------------------------------------------------
 
 /**
- * The board's column count at a viewport width, read from the CSS the board
- * actually emits: the base grid declaration, with every max-width media rule
- * whose condition holds at that width applied in source order.
+ * The board's column count at a viewport width, read from the emitted board
+ * document as Chromium lays it out in its light theme: the live used grid
+ * tracks of the board's own group, so a rule the browser never applies cannot
+ * stand in for one it does.
  */
-function boardColumnsAt(width: number): number {
-  const grid = /\.board\{([^}]*grid-template-columns:[^}]*)\}/.exec(BOARD_STYLE);
-  assert.ok(grid !== null, "the board declares a grid");
-  let columns = grid[1];
-  for (const match of BOARD_STYLE.matchAll(/@media \(max-width:(\d+)px\)\{\.board\{([^}]*)\}\}/g)) {
-    if (width <= Number(match[1])) columns = match[2];
-  }
-  const repeat = /repeat\((\d+),/.exec(columns);
-  if (repeat !== null) return Number(repeat[1]);
-  assert.match(columns, /minmax\(0,1fr\)/, "the narrow rule is one shrinkable column");
-  return 1;
+async function boardColumnsAt(width: number): Promise<number> {
+  const html = renderBoard(
+    { clients: [], engagements: [], projects: [], tasks: [], items: [], meetings: [] },
+    { kind: "all" },
+  ).html;
+  return await browserFixture.withPage({ html }, { width, theme: "light" }, async (view) => {
+    return (await boardTracksIn(view, `${width}px board columns`)).length;
+  });
+}
+
+/** The resolved theme inks the emitted board's own observations compare against. */
+async function emittedBoardTokens(view: BrowserPage): Promise<{
+  readonly text: string;
+  readonly muted: string;
+  readonly info: string;
+  readonly warning: string;
+  readonly success: string;
+  readonly divider: string;
+}> {
+  const tokens = await computedTokens(view, [
+    "--text",
+    "--muted",
+    "--info-text",
+    "--warning-text",
+    "--success-text",
+    "--divider",
+  ]);
+  const pick = (name: string): string => {
+    const value = tokens.colors[name];
+    assert.ok(value !== undefined, `the emitted board resolves ${name}`);
+    return value!;
+  };
+  return {
+    text: pick("--text"),
+    muted: pick("--muted"),
+    info: pick("--info-text"),
+    warning: pick("--warning-text"),
+    success: pick("--success-text"),
+    divider: pick("--divider"),
+  };
 }
 
 /** The stylesheet a document emits, resolved for one theme. */
@@ -1220,14 +1317,14 @@ function topLevelQuery(style: string, condition: string): number {
 }
 
 describe("ui-style: reflow at the specified widths", () => {
-  it("computes one, two and four board columns at the specified widths", () => {
+  it("computes one, two and four board columns at the specified widths", async () => {
     // The board's own grid: four columns, two at 800, one at 390.
-    assert.equal(boardColumnsAt(1366), 4, "four columns at 1366 px");
-    assert.equal(boardColumnsAt(1000), 2, "two columns at 1000 px");
-    assert.equal(boardColumnsAt(800), 2, "two columns at 800 px");
-    assert.equal(boardColumnsAt(560), 1, "one column at 560 px");
-    assert.equal(boardColumnsAt(390), 1, "one column at 390 px");
-    assert.equal(boardColumnsAt(360), 1, "one column at 360 px");
+    assert.equal(await boardColumnsAt(1366), 4, "four columns at 1366 px");
+    assert.equal(await boardColumnsAt(1000), 2, "two columns at 1000 px");
+    assert.equal(await boardColumnsAt(800), 2, "two columns at 800 px");
+    assert.equal(await boardColumnsAt(560), 1, "one column at 560 px");
+    assert.equal(await boardColumnsAt(390), 1, "one column at 390 px");
+    assert.equal(await boardColumnsAt(360), 1, "one column at 360 px");
     // The shell keeps its phone menu below 901 px and its sidebar above it, so
     // the existing 360/1280 checks still hold. Both queries are top level: the
     // desktop block closes immediately after its last rule, so no later rule

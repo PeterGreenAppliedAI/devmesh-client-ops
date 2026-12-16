@@ -21,20 +21,32 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import {
   boardScope,
-  cardLayoutOf,
   cardOfId,
-  cardTitleInkOf,
+  boardCardOf,
+  boardTokens,
+  boardTracksIn,
+  cardLayoutOf,
   laneCounts,
-  laneHeadingGroupOf,
-  laneInk,
+  laneHeadingOf,
   laneOfKind,
   laneOfTask,
   laneNamed,
   laneTaskIds,
-  pageOf,
   readKanban,
   submittedValues,
+  visitedTitleInks,
 } from "./kanban-page.ts";
+import {
+  browserStyles,
+  computedPixel,
+  computedStyle,
+  LAYOUT_EPSILON,
+  renderedBox,
+  restingStyle,
+  sameComputedColor,
+  type BrowserFixture,
+  type BrowserPage,
+} from "./browser-styles.ts";
 import { readDue } from "./collection-page.ts";
 import { escapeHtml } from "../src/html.ts";
 import { readForm } from "./form-page.ts";
@@ -49,9 +61,20 @@ import {
 } from "../src/kanban-pages.ts";
 import { startServer } from "../src/server.ts";
 import { readShell } from "./shell-page.ts";
-import { attrOf, Page, readRadioGroup, visibleText, type PageElement } from "./page-reader.ts";
-import { cascadeStyle } from "./stylesheet.ts";
-import { effectiveCss, frameOf, pxOf, themeTokens, resolveValue } from "./style-rules.ts";
+import { attrOf, Page, readRadioGroup, visibleText } from "./page-reader.ts";
+
+/** The file-scoped lazy Chromium fixture this file shares across its cases. */
+const browserFixture: BrowserFixture = browserStyles();
+
+/** Run one callback against the live board route at a width and theme. */
+async function onBoard<T>(
+  origin: string,
+  width: number,
+  theme: "light" | "dark",
+  run: (view: BrowserPage) => Promise<T>,
+): Promise<T> {
+  return await browserFixture.withPage({ origin, path: "/kanban" }, { width, theme }, run);
+}
 
 /** Every visible h1 in a document, as plain text. */
 function headingsOf(body: string): string[] {
@@ -271,7 +294,7 @@ describe("board paths", () => {
     assert.equal(boardPath({ kind: "project", id: "p-1" }), "/projects/p-1/kanban");
   });
 
-  it("reflows the lanes and keeps the panel's facts and controls reachable at every width", () => {
+  it("reflows the lanes and keeps the panel's facts and controls reachable at every width", async () => {
     // A board with one card in Open, one in Waiting and one in Done, so every
     // lane that anchors its panel in a different direction is exercised.
     const tasks = [
@@ -285,28 +308,37 @@ describe("board paths", () => {
     ).html;
     const read = readKanban(html);
     assert.deepEqual(read.lanes.map((lane) => lane.name), ["Open", "In progress", "Waiting", "Done"]);
-    for (const width of [1366, 1000, 560]) {
-      for (const task of tasks) {
-        const layout = cardLayoutOf(html, task.id, { width, theme: "light" });
-        const at = `${width}px / ${task.title}`;
-        // The panel's five facts and its form never grow the card or its lane,
-        // and they are all shown with one select and one submit between them.
-        assert.equal(layout.factsTakeCardSpace, false, `${at}: the facts take no card space`);
-        assert.equal(layout.moveTakesCardSpace, false, `${at}: the form takes no card space`);
-        assert.equal(layout.factsShown, true, `${at}: the five facts are shown`);
-        assert.equal(layout.moveShown, true, `${at}: the form's select and submit are shown`);
-        assert.deepEqual(layout.factLabels, ["Client", "Engagement", "Project", "Owner", "Due date"], `${at}: every fact row is labelled`);
-        assert.equal(layout.closeShown, true, `${at}: the × is offered while the panel is open`);
-        assert.equal(layout.panelDeclaresWidth, true, `${at}: the panel declares its own width`);
-      }
+    for (const [width, tracks] of [[1366, 4], [1000, 2], [560, 1]] as const) {
+      await browserFixture.withPage({ html }, { width, theme: "light" }, async (view) => {
+        assert.equal((await boardTracksIn(view, `${width}px board`)).length, tracks,
+          `${width}px: the board draws ${tracks} column${tracks === 1 ? "" : "s"}`);
+        for (const task of tasks) {
+          const layout = await cardLayoutOf(view, task.status, task.id);
+          const at = `${width}px / ${task.title}`;
+          // The panel's five facts and its form never grow the card or its lane,
+          // and they are all shown with one select and one submit between them.
+          assert.equal(layout.cardKeepsHeight, true, `${at}: the card keeps its closed height`);
+          assert.equal(layout.laneKeepsHeight, true, `${at}: the lane keeps its closed height`);
+          assert.equal(layout.oneSelectAndSubmit, true, `${at}: the form's select and submit are shown`);
+          assert.deepEqual(layout.factLabels, ["Client", "Engagement", "Project", "Owner", "Due date"], `${at}: every fact row is labelled`);
+          assert.equal(layout.factValues.length, 5, `${at}: every fact row prints a value`);
+          assert.equal(layout.closeShown, true, `${at}: the × is offered while the panel is open`);
+          assert.ok(layout.panelWidth > 0, `${at}: the panel states its own width`);
+          assert.ok(layout.triggerWidth > 0, `${at}: the trigger is rendered`);
+          assert.ok(layout.panelWidth !== layout.triggerWidth,
+            `${at}: the panel states a width of its own rather than fitting its trigger`);
+        }
+      });
     }
-    // The panel takes no card space in either theme.
-    for (const task of tasks) {
-      for (const theme of ["light", "dark"] as const) {
-        const layout = cardLayoutOf(html, task.id, { width: 1366, theme });
-        assert.equal(layout.factsTakeCardSpace, false, `${theme}: the facts take no card space`);
-        assert.equal(layout.moveTakesCardSpace, false, `${theme}: the form takes no card space`);
-      }
+    // The panel takes no card or lane space in either theme.
+    for (const theme of ["light", "dark"] as const) {
+      await browserFixture.withPage({ html }, { width: 1366, theme }, async (view) => {
+        for (const task of tasks) {
+          const layout = await cardLayoutOf(view, task.status, task.id);
+          assert.equal(layout.cardKeepsHeight, true, `${theme}: the card keeps its closed height`);
+          assert.equal(layout.laneKeepsHeight, true, `${theme}: the lane keeps its closed height`);
+        }
+      });
     }
   });
 
@@ -464,12 +496,17 @@ describe("a board read once, the way an operator meets it", () => {
       // At 1366 px in the light theme the opened panel floats outside the card's
       // layout: neither its facts nor its form takes a place in the card, and the
       // lane keeps the height its ordinary contents need.
-      const layout = cardLayoutOf(document, task.id, { width: 1366, theme: "light" });
-      assert.equal(layout.factsShown, true);
-      assert.equal(layout.moveShown, true);
-      assert.equal(layout.factsTakeCardSpace, false);
-      assert.equal(layout.moveTakesCardSpace, false);
-      assert.equal(layout.closeShown, true);
+      await onBoard(server.origin, 1366, "light", async (view) => {
+        const layout = await cardLayoutOf(view, "open", task.id);
+        assert.equal(layout.oneSelectAndSubmit, true, "the move selector and submit are shown");
+        assert.equal(layout.cardKeepsHeight, true, "the card keeps its closed height");
+        assert.equal(layout.laneKeepsHeight, true, "the lane keeps its closed height");
+        assert.equal(layout.closeShown, true, "the close control is shown");
+        assert.deepEqual(layout.factLabels, ["Client", "Engagement", "Project", "Owner", "Due date"],
+          "the panel prints its five facts in order");
+        assert.equal(layout.factValues[0], "Acme <client>");
+        assert.equal(layout.factValues[3], "Sam Rivera");
+      });
       // The other cards' panels still read as closed and take no space.
       for (const lane of board.lanes) {
         for (const card of lane.cards) {
@@ -781,13 +818,20 @@ describe("board pages over HTTP", () => {
         .flatMap((one) => served.links(one))[0];
       assert.ok(clientOnFace !== undefined, "the closed face carries the client's own anchor");
       assert.equal(clientOnFace!.href, `/clients/${h.client.id}`, "the face anchor opens the client record");
-      const boardStyle = cascadeStyle(reply.body);
-      assert.ok(boardStyle.includes(BOARD_STYLE), "the served document carries the board's own sheet");
+      assert.ok(reply.body.includes(BOARD_STYLE), "the served document carries the board's own sheet");
       for (const width of [390, 1366]) {
         for (const theme of ["light", "dark"] as const) {
-          const resting = effectiveCss(boardStyle, frameOf(clientOnFace!), { width, theme });
-          assert.equal(resting.get("text-decoration-line") ?? resting.get("text-decoration"), "underline",
-            `${width} px ${theme}: the client name is underlined on the closed face before interaction`);
+          await browserFixture.withPage({ origin: server.origin, path: "/kanban" }, { width, theme }, async (view) => {
+            const anchor = boardCardOf(view, "open", open.id)
+              .locator('[data-field="face"] [data-field="client"] a')
+              .first();
+            const at = `${width} px ${theme}`;
+            assert.equal(await anchor.getAttribute("href"), `/clients/${h.client.id}`,
+              `${at}: the face anchor opens the client record`);
+            const resting = await restingStyle(view, anchor, ["text-decoration-line"]);
+            assert.equal(resting["text-decoration-line"], "underline",
+              `${at}: the client name is underlined on the closed face before interaction`);
+          });
         }
       }
       assert.equal(openCard.priority, "High");
@@ -1846,6 +1890,26 @@ async function decemberBoard(server: Running) {
   return { client, engagement, progress, waiting, open };
 }
 
+/**
+ * The workshop agenda's closed-face deadline badge keeps its compact horizontal
+ * spacing at one viewport: exactly 4 px on either side of its text. A wider
+ * spacing throws from here, whether or not the lane headings still group.
+ */
+async function assertFooterBadgePadding(view: BrowserPage, width: number, theme: "light" | "dark", taskId: string): Promise<void> {
+  const date = boardCardOf(view, "in_progress", taskId)
+    .locator('[data-field="face"] [data-field="date"]')
+    .first();
+  const badge = date.locator('[data-tone]').first();
+  const badgeCss = await computedStyle(badge, ["padding-left", "padding-right"]);
+  for (const side of ["padding-left", "padding-right"] as const) {
+    const value = badgeCss[side];
+    assert.ok(value !== undefined,
+      `the workshop agenda footer badge states its ${side} at ${width} px in ${theme}`);
+    assert.equal(computedPixel(value!, `${side} at ${width} px in ${theme}`), 4,
+      `the workshop agenda footer badge keeps its compact ${side} at ${width} px in ${theme}`);
+  }
+}
+
 describe("the board's priority glyph, lane group and deadline foot", () => {
   it("D1: matches the board's priority glyph and word to the same record's Due row", async () => {
     const restore = withSystemClock(() => new Date(2026, 11, 5, 12, 0, 0));
@@ -1924,68 +1988,88 @@ describe("the board's priority glyph, lane group and deadline foot", () => {
           assert.equal(card.faceBadges.length, 1, "the closed face carries only its deadline chip");
         }
         // The heading group holds together at the phone and the laptop width, in
-        // both themes, and the tally stays a separate box beside the words.
-        const style = cascadeStyle(html);
-        const page = board.page;
-        // Cards are read inside the Board panel, so the hidden List panel's own
-        // table rows can never stand in for a card.
-        const cardElement = (id: string): PageElement => {
-          const found = page
-            .within(boardScope(page), "data-record-id")
-            .filter((one) => attrOf(one, "data-record-id") === id);
-          assert.ok(found.length > 0, `the board shows a card for ${id}`);
-          return found[0]!;
-        };
-        // The deadline badge inside one card's own closed-face dated footer,
-        // never the hidden List panel's or the options disclosure's badge.
-        const footerBadgeElement = (id: string): PageElement => {
-          const face = page
-            .within(cardElement(id), "data-field")
-            .find((one) => attrOf(one, "data-field") === "face");
-          assert.ok(face !== undefined, `the board card for ${id} carries its closed face`);
-          const date = page
-            .within(face, "data-field")
-            .find((one) => attrOf(one, "data-field") === "date");
-          assert.ok(date !== undefined, `the board card for ${id} prints its dated footer`);
-          const badge = page.within(date, "data-tone")[0];
-          assert.ok(badge !== undefined, `the dated footer for ${id} carries its deadline badge`);
-          return badge;
-        };
+        // both themes, and the tally stays a separate box beside the words. The
+        // board is measured live in Chromium, in the served document, inside the
+        // Board panel's own group.
         for (const width of [390, 1366]) {
           for (const theme of ["light", "dark"] as const) {
-            const tokens = themeTokens(style, theme);
-            for (const lane of ["open", "in_progress", "waiting", "done"]) {
-              const group = laneHeadingGroupOf(style, page, pageOf(html, "data-lane", lane), { width, theme });
-              assert.equal(group.atLeadingEdge, true, `the ${lane} heading groups at ${width} px in ${theme}`);
-              assert.equal(group.nameInk, resolveValue("var(--text)", tokens), `the ${lane} words keep ordinary ink at ${width} px in ${theme}`);
-              assert.equal(group.countInk, resolveValue("var(--muted)", tokens), `the ${lane} tally keeps its quiet ink at ${width} px in ${theme}`);
-            }
-            // Each lane's dot keeps its own status tone, so the four are told apart
-            // by colour as well as by their words.
-            const inks = new Set(
-              ["open", "in_progress", "waiting", "done"].map((kind) =>
-                laneInk(style, pageOf(html, "data-lane", kind), theme),
-              ),
+            const visited = await visitedTitleInks(
+              browserFixture,
+              { origin: server.origin, path: "/kanban" },
+              { width, theme },
+              [
+                { lane: "waiting", id: seeded.waiting.id },
+                { lane: "open", id: seeded.open.id },
+              ],
             );
-            assert.equal(inks.size, 4, `the four status dots differ in ${theme}`);
-            // The Waiting card's title carries the waiting ink before and after a
-            // visit; every other title keeps the ordinary text ink.
-            const waitingTitle = cardTitleInkOf(style, page, cardElement(seeded.waiting.id), { width, theme });
-            assert.equal(waitingTitle.rest, resolveValue("var(--warning-text)", tokens), `the Waiting title takes the waiting ink at ${width} px in ${theme}`);
-            assert.equal(waitingTitle.visited, resolveValue("var(--warning-text)", tokens), `the visited Waiting title keeps it at ${width} px in ${theme}`);
-            const openTitle = cardTitleInkOf(style, page, cardElement(seeded.open.id), { width, theme });
-            assert.equal(openTitle.rest, resolveValue("var(--text)", tokens), `an ordinary title keeps text ink at ${width} px in ${theme}`);
-            assert.equal(openTitle.visited, resolveValue("var(--text)", tokens), `a visited ordinary title keeps text ink at ${width} px in ${theme}`);
-            assert.notEqual(openTitle.rest, waitingTitle.rest, `the Waiting cue is distinguishable at ${width} px in ${theme}`);
-            // The workshop agenda's deadline badge keeps its compact horizontal
-            // spacing: the card's own footer rule halves the shared badge's
-            // padding to 4 px on each side at every width and theme.
-            const badgeCss = effectiveCss(style, frameOf(footerBadgeElement(seeded.progress.id)), { width, theme });
-            for (const side of ["padding-left", "padding-right"] as const) {
-              const value = badgeCss.get(side);
-              assert.ok(value !== undefined, `the workshop agenda footer badge states its ${side} at ${width} px in ${theme}`);
-              assert.equal(pxOf(value), 4, `the workshop agenda footer badge keeps its compact ${side} at ${width} px in ${theme}`);
-            }
+            await onBoard(server.origin, width, theme, async (view) => {
+              const tokens = await boardTokens(view);
+              const dots = new Map<string, string>();
+              for (const kind of ["open", "in_progress", "waiting", "done"]) {
+                const group = await laneHeadingOf(view, kind);
+                assert.equal(group.atLeadingEdge, true, `${kind} heading groups at ${width} px in ${theme}`);
+                assert.ok(sameComputedColor(group.nameInk, tokens.text),
+                  `${kind} words keep ordinary ink at ${width} px in ${theme}`);
+                assert.ok(sameComputedColor(group.countInk, tokens.muted),
+                  `${kind} tally keeps its quiet ink at ${width} px in ${theme}`);
+                dots.set(kind, group.dotInk);
+              }
+              // Each lane's dot keeps its own status tone, so the four are told
+              // apart by colour as well as by their words, and each names the
+              // theme's own tone.
+              assert.ok(sameComputedColor(dots.get("open")!, tokens.muted),
+                `Open dot is neutral at ${width} px in ${theme}`);
+              assert.ok(sameComputedColor(dots.get("in_progress")!, tokens.info),
+                `In progress dot is blue at ${width} px in ${theme}`);
+              assert.ok(sameComputedColor(dots.get("waiting")!, tokens.warning),
+                `Waiting dot is amber at ${width} px in ${theme}`);
+              assert.ok(sameComputedColor(dots.get("done")!, tokens.success),
+                `Done dot is green at ${width} px in ${theme}`);
+              assert.equal(new Set(dots.values()).size, 4, `the four status dots differ in ${theme}`);
+
+              // The Waiting card's title carries the waiting ink before and after
+              // a visit; every other title keeps the ordinary text ink.
+              const waitingAnchor = boardCardOf(view, "waiting", seeded.waiting.id)
+                .locator('[data-field="face"] [data-field="title"] a')
+                .first();
+              const waitingRest = (await restingStyle(view, waitingAnchor, ["color"]))["color"] ?? "";
+              assert.ok(sameComputedColor(waitingRest, tokens.warning),
+                `Waiting title takes the waiting ink at ${width} px in ${theme}`);
+              assert.ok(sameComputedColor(visited.get(seeded.waiting.id) ?? "", tokens.warning),
+                `visited Waiting title keeps it at ${width} px in ${theme}`);
+              const openAnchor = boardCardOf(view, "open", seeded.open.id)
+                .locator('[data-field="face"] [data-field="title"] a')
+                .first();
+              const openRest = (await restingStyle(view, openAnchor, ["color"]))["color"] ?? "";
+              assert.ok(sameComputedColor(openRest, tokens.text),
+                `an ordinary title keeps text ink at ${width} px in ${theme}`);
+              assert.ok(sameComputedColor(visited.get(seeded.open.id) ?? "", tokens.text),
+                `a visited ordinary title keeps text ink at ${width} px in ${theme}`);
+              assert.ok(!sameComputedColor(openRest, waitingRest),
+                `the Waiting cue is distinguishable at ${width} px in ${theme}`);
+
+              // The workshop agenda's closed-face dated footer keeps its compact
+              // badge spacing: exactly 4 px on either side of the badge text at
+              // every width and theme, with the day and the Due soon badge
+              // sharing one line at the laptop width.
+              const date = boardCardOf(view, "in_progress", seeded.progress.id)
+                .locator('[data-field="face"] [data-field="date"]')
+                .first();
+              const badge = date.locator('[data-tone]').first();
+              await assertFooterBadgePadding(view, width, theme, seeded.progress.id);
+              if (width === 1366) {
+                const [dateBox, badgeBox] = await Promise.all([
+                  renderedBox(date, "workshop agenda dated footer"),
+                  renderedBox(badge, "workshop agenda deadline badge"),
+                ]);
+                assert.ok(
+                  Math.abs(dateBox.bottom - badgeBox.bottom) <= badgeBox.height + LAYOUT_EPSILON,
+                  `${theme}: the date and its Due soon badge share one line at 1366 px`,
+                );
+                assert.ok(badgeBox.top < dateBox.bottom - LAYOUT_EPSILON,
+                  `${theme}: the badge sits on the dated footer's own line`);
+              }
+            });
           }
         }
       } finally {
@@ -2002,6 +2086,44 @@ describe("the board's priority glyph, lane group and deadline foot", () => {
 // ---------------------------------------------------------------------------
 
 describe("board route table", () => {
+  it("rejects a wider footer badge padding independently of the lane heading alignment", async () => {
+    // The footer badge's compact padding is its own requirement: a disposable
+    // page that restores the wider shared badge padding at the dated footer
+    // fails the footer assertion while the lane headings still group at the
+    // leading edge.
+    const restore = withSystemClock(() => new Date(2026, 11, 5, 12, 0, 0));
+    try {
+      const server = await running();
+      try {
+        const seeded = await decemberBoard(server);
+        await onBoard(server.origin, 1366, "light", async (view) => {
+          await view.addStyleTag({
+            content: ".board-card [data-field=face] [data-field=date] .badge.badge{padding-left:var(--space-2);padding-right:var(--space-2)}",
+          });
+          await view.evaluate(async () => {
+            await document.fonts.ready;
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            });
+          });
+          // The lane heading still groups at the leading edge, so the footer
+          // failure below cannot be caused by the heading alignment.
+          const heading = await laneHeadingOf(view, "in_progress");
+          assert.equal(heading.atLeadingEdge, true, "the heading still groups under the wider footer padding");
+          await assert.rejects(
+            () => assertFooterBadgePadding(view, 1366, "light", seeded.progress.id),
+            /keeps its compact padding-(left|right)/,
+            "the wider footer padding fails the compact-padding assertion on its own",
+          );
+        });
+      } finally {
+        await server.close();
+      }
+    } finally {
+      restore();
+    }
+  });
+
   it("exposes a GET board and a POST move route and routes them by method", async () => {
     const store = await openStore(tempDir());
     try {
