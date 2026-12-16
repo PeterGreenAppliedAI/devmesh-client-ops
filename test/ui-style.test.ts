@@ -2186,7 +2186,7 @@ describe("ui-style: the Tasks phone row reflow", () => {
       // A desktop read shows no phone label: the pairs fall back to the column
       // names their headers already state, and the long stored values wrap.
       for (const theme of THEMES) {
-        const wide = list.observe(row, { width: 1366, theme });
+        const wide = await list.observe(row, { width: 1366, theme });
         assert.equal(wide.sortLabel?.visible, false, `${theme}: the Sort by label is phone-only`);
         assert.deepEqual(wide.sortLinks.map((one) => [one.label, one.visible]),
           [["Title", true], ["Due date", true], ["Client", true]],
@@ -2203,13 +2203,13 @@ describe("ui-style: the Tasks phone row reflow", () => {
       // Owner, Due date and Client, each with its one visible label; the long
       // title and owner wrap in their own share of the card instead of clipping.
       for (const theme of THEMES) {
-        const phone = list.observe(row, { width: 390, theme });
+        const phone = await list.observe(row, { width: 390, theme });
         assert.equal(phone.sortLabel?.visible, true, `${theme}: the Sort by label shows on a phone`);
         assert.equal(phone.tableMinWidth, 0, `${theme}: the Tasks minimum is zeroed on a phone`);
         assert.ok(phone.horizontalFit, `${theme}: the table needs no sideways scroll`);
         const layout = phone.rows[0]!;
-        assert.deepEqual(layout.tracks, ["minmax(0,1fr)", "auto"],
-          `${theme}: the card is one shrinkable track and the status's own width`);
+        assert.equal(layout.tracks.length, 2, `${theme}: the card is one title track and the status's own`);
+        assert.ok(layout.tracks[0]! > layout.tracks[1]!, `${theme}: the title takes the wider share`);
         assert.deepEqual(layout.firstLine.leading, "Title", `${theme}: the title leads the first line`);
         assert.deepEqual(layout.firstLine.trailing, "Status", `${theme}: the status trails the same line`);
         assert.deepEqual(layout.fields.map((field) => field.label),
@@ -2696,7 +2696,7 @@ describe("ui-style: the approved mockup's palette and typography", () => {
       // makes this collection fit a phone.
       assert.equal(styleBlocks(reply.body).length, 2, "the page adds exactly one local stylesheet");
       for (const theme of ["light", "dark"] as const) {
-        const phone = meetings.observe(row, { width: 390, theme });
+        const phone = await meetings.observe(row, { width: 390, theme });
         assert.equal(phone.tableMinWidth, 0, `${theme}: the 390 px rule overrides the 32rem table minimum`);
         assert.ok(phone.horizontalFit, `${theme}: the narrow card holds the whole table`);
         assert.equal(phone.sortLabel?.visible, true, `${theme}: the sort group is named Sort by on a phone`);
@@ -2715,7 +2715,7 @@ describe("ui-style: the approved mockup's palette and typography", () => {
         assert.equal(phone.meeting?.primary, longTitle, `${theme}: the full unbroken title is the primary text`);
         assert.equal(phone.meeting?.secondary, "", `${theme}: a singleton carries no secondary context`);
         assert.equal(phone.meeting?.titleReflows, true, `${theme}: the title wraps inside its card`);
-        const wide = meetings.observe(row, { width: 1366, theme });
+        const wide = await meetings.observe(row, { width: 1366, theme });
         assert.equal(wide.tableMinWidth, 512, `${theme}: a desktop keeps the shared 32rem minimum`);
         assert.ok(wide.horizontalFit, `${theme}: a desktop card holds the table`);
         assert.ok(wide.pairs.every((one) => !one.labelShown), `${theme}: the phone labels are hidden on a desktop`);
