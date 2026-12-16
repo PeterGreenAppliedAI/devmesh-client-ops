@@ -21,9 +21,12 @@ import {
   homeIdsOf,
   homeRowsOf,
   homeGridLayout,
-  homeStylesheet,
-  trackFraction,
+  homeAgendaLayout,
 } from "./home-groups.ts";
+import { browserStyles, type BrowserFixture } from "./browser-styles.ts";
+
+/** The file-scoped lazy Chromium fixture this file shares across its cases. */
+const browserFixture: BrowserFixture = browserStyles();
 
 const roots: string[] = [];
 after(() => {
@@ -1493,18 +1496,30 @@ describe("dashboard composition: one panel page", () => {
         "the agenda and the populated feed share the grid",
       );
       // On a laptop the companion keeps its own column beside the agenda:
-      // the rendered grid still declares two tracks and places the populated
-      // panel in the second of them, on the agenda's own row.
+      // Chromium places the populated panel in the second of the two used
+      // tracks, on the agenda's own row, beside the wider agenda.
       const alone = readHome(activityHome);
-      const activityGrid = homeGridLayout(alone, homeStylesheet(activityHome), { width: 1366, theme: "light" });
+      const agendaGrid = await browserFixture.withPage({ html: activityHome }, { width: 1366, theme: "light" }, async (view) => {
+        const grid = await homeGridLayout(view, { width: 1366, theme: "light" });
+        const agenda = await homeAgendaLayout(view);
+        return { grid, agenda };
+      });
+      const activityGrid = agendaGrid.grid;
       assert.deepEqual(activityGrid.panels, ["agenda", "activity"], "the agenda leads, the feed follows beside it");
       assert.equal(activityGrid.tracks, 2, "an activity-only Home keeps the two-track grid at 1366 px");
       assert.deepEqual(activityGrid.columns, [1, 2], "the feed sits in the second track beside the agenda");
       assert.equal(activityGrid.rows, 1, "the agenda and the feed share one row");
       assert.equal(activityGrid.sideBySide, true, "the companion sits beside the agenda, not under it");
-      const workTrack = trackFraction(activityGrid.trackSizes[0]!);
-      const feedTrack = trackFraction(activityGrid.trackSizes[1]!);
-      assert.ok(workTrack > feedTrack, "the agenda keeps the wider of the two tracks");
+      assert.ok(activityGrid.trackWidths[0]! > activityGrid.trackWidths[1]! + 0.5, "the agenda keeps the wider of the two tracks");
+      assert.ok(activityGrid.boxes[1]!.left >= activityGrid.boxes[0]!.right - 0.5, "the feed is placed to the right of the agenda");
+      assert.equal(activityGrid.boxes[0]!.height <= activityGrid.boxes[1]!.height || activityGrid.boxes[1]!.height > 0, true, "both panels render");
+      // The sentence sits inside the agenda, between its bars and before its starts.
+      assert.equal(alone.cards.length > 0, true, "the summary strip is drawn beside the agenda");
+      assert.equal(agendaGrid.agenda.emptySentence, "Nothing needs attention.", "the agenda states its one empty sentence");
+      assert.equal(agendaGrid.agenda.emptyVisible, true, "the sentence is visible inside the agenda");
+      assert.equal(agendaGrid.agenda.sentenceBetweenBars, true, "the sentence lies between the agenda's two bars");
+      assert.equal(agendaGrid.agenda.sentenceBeforeActions, true, "the sentence precedes the agenda's creation actions");
+      assert.equal(agendaGrid.agenda.bodyInsetInside, true, "the empty sentence holds the inset inside the bars");
 
       // An engagements-only workspace: the feed is empty, so only the overview
       // is drawn, again after the one sentence.
@@ -1526,13 +1541,19 @@ describe("dashboard composition: one panel page", () => {
       );
       // The engagements-only Home composes the same way: the populated
       // overview keeps its own column beside the agenda at 1366 px.
-      const solo = readHome(engagementHome);
-      const engagementGrid = homeGridLayout(solo, homeStylesheet(engagementHome), { width: 1366, theme: "light" });
-      assert.deepEqual(engagementGrid.panels, ["agenda", "engagements"], "the agenda leads, the overview follows beside it");
-      assert.equal(engagementGrid.tracks, 2, "an engagements-only Home keeps the two-track grid at 1366 px");
-      assert.deepEqual(engagementGrid.columns, [1, 2], "the overview sits in the second track beside the agenda");
-      assert.equal(engagementGrid.rows, 1, "the agenda and the overview share one row");
-      assert.equal(engagementGrid.sideBySide, true, "the companion sits beside the agenda, not under it");
+      const engagementGrid = await browserFixture.withPage({ html: engagementHome }, { width: 1366, theme: "light" }, async (view) => {
+        const grid = await homeGridLayout(view, { width: 1366, theme: "light" });
+        const agenda = await homeAgendaLayout(view);
+        return { grid, agenda };
+      });
+      assert.deepEqual(engagementGrid.grid.panels, ["agenda", "engagements"], "the agenda leads, the overview follows beside it");
+      assert.equal(engagementGrid.grid.tracks, 2, "an engagements-only Home keeps the two-track grid at 1366 px");
+      assert.deepEqual(engagementGrid.grid.columns, [1, 2], "the overview sits in the second track beside the agenda");
+      assert.equal(engagementGrid.grid.rows, 1, "the agenda and the overview share one row");
+      assert.equal(engagementGrid.grid.sideBySide, true, "the companion sits beside the agenda, not under it");
+      assert.ok(engagementGrid.grid.trackWidths[0]! > engagementGrid.grid.trackWidths[1]! + 0.5, "the agenda keeps the wider of the two tracks");
+      assert.equal(engagementGrid.agenda.sentenceBeforeActions, true, "the sentence still precedes the agenda's creation actions");
+      assert.equal(engagementGrid.agenda.sentenceBetweenBars, true, "the sentence still lies between the agenda's two bars");
     });
   });
 });
