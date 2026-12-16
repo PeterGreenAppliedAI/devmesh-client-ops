@@ -1813,14 +1813,17 @@ describe("client page: the phone tallies and the one task row", () => {
       const projectPath = `/projects/${w.project.id}`;
       const clientPage = await send(server.origin, clientPath);
       assert.equal(clientPage.status, 200);
+      assert.equal(servedStyles(clientPage.body).local.length, 0, "the served client page adds no local stylesheet");
       const engagementPage = await send(server.origin, engagementPath);
       assert.equal(engagementPage.status, 200);
+      assert.equal(servedStyles(engagementPage.body).local.length, 0, "the served engagement page adds no local stylesheet");
       // The same task row is drawn by every other surface that shows a work
       // row inside this hierarchy: the engagement's own Tasks group and the
       // project's own Tasks group. The project page is read too, so the check
       // covers every page the row template reaches, not just the two routes.
       const projectPage = await send(server.origin, projectPath);
       assert.equal(projectPage.status, 200);
+      assert.equal(servedStyles(projectPage.body).local.length, 0, "the served project page adds no local stylesheet");
 
       // The same stored task is read under Current tasks on the client profile
       // and under Work -> Project -> Tasks on the engagement and the project.
