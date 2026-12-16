@@ -25,6 +25,7 @@ import {
   computedTokens,
   inspectStylesheet,
   sameComputedColor,
+  withDetachedPage,
   LAYOUT_EPSILON,
   type BrowserFixture,
   type BrowserPage,
@@ -646,6 +647,7 @@ const PHONE_SUMMARY_SELECTORS = [".phone-menu>summary", ".new-menu>summary"];
 /** One authored colour declaration, with the whole selector that authors it. */
 interface AuthoredColour {
   readonly selectors: readonly string[];
+  readonly media: readonly string[];
   readonly property: string;
   readonly value: string;
 }
@@ -673,13 +675,17 @@ const TOKEN_REFERENCE = /^var\(--[a-z0-9-]+\)$/;
  */
 async function authoredColours(style: string): Promise<AuthoredColour[]> {
   const found: AuthoredColour[] = [];
-  const inspected = await browserFixture.withPage({ html: "<!doctype html><html lang=\"en\"><head><title>inspect</title></head><body></body></html>" }, { width: 1366, theme: "light" }, (view) =>
+  // The audit reads a stylesheet this test supplies, not a served page, so it
+  // runs on a blank page in its own fresh context: the inspection copy is
+  // loaded into a detached CSSStyleSheet and no link to the shared sheet is
+  // asked for.
+  const inspected = await withDetachedPage({ width: 1366, theme: "light" }, (view) =>
     inspectStylesheet(view, style, (property) => COLOUR_PROPERTIES.has(property.toLowerCase())),
   );
   for (const rule of inspected.rules) {
     if (rule.selectors.every((selector) => selector === ":root")) continue;
     for (const declaration of rule.declarations) {
-      found.push({ selectors: rule.selectors, property: declaration.property.toLowerCase(), value: declaration.value });
+      found.push({ selectors: rule.selectors, media: rule.media, property: declaration.property.toLowerCase(), value: declaration.value });
     }
   }
   return found;
@@ -945,6 +951,67 @@ describe("ui-style: component and board values resolve through the shared tokens
         }
       }
     }
+  });
+
+  it("reports a literal colour pasted where a token belongs, and accepts the sheet it ships", async () => {
+    // A disposable copy of the shared sheet replaces one declaration's whole
+    // token value with the light palette's own literal, the shape a pasted hex
+    // would take. The audit must name the selector, the property and the literal.
+    const palette = tokensOf(UI_STYLE);
+    const literal = palette.base.get("--text") ?? "";
+    assert.match(literal, /^#[0-9a-f]{6}$/, "the light palette names its text ink as a literal");
+    const bodyInk = (style: string): string => "body{font-family:var(--font-sans);font-size:var(--size-base);font-weight:var(--weight-normal);line-height:var(--line-height);margin:0;color:var(--text);background:var(--ground);font-variant-numeric:tabular-nums}";
+    assert.ok(UI_STYLE.includes(bodyInk(UI_STYLE)), "the shell authors the body's ink once");
+    const replaced = UI_STYLE.replace(bodyInk(UI_STYLE), bodyInk(UI_STYLE).replace("color:var(--text)", `color:${literal}`));
+    assert.notEqual(replaced, UI_STYLE, "the disposable copy changed the body's ink");
+    const offending = (await authoredColours(replaced)).filter((one) => one.property === "color" && one.value === literal);
+    assert.ok(offending.length > 0, "the audit reports the pasted literal colour");
+    assert.ok(offending.some((one) => one.selectors.includes("body")), "the audit names the selector the literal sits on");
+    await assert.rejects(
+      tokenBackedColours(replaced, "the disposable shell", PHONE_SUMMARY_FILLS),
+      /authors color:#[0-9a-f]{6}, which is no single colour token/,
+      "a literal colour fails the token-backed audit wherever it was pasted",
+    );
+    // A forbidden literal declared before a valid duplicate of the same property
+    // is still read: every occurrence is kept, not only the one the cascade wins.
+    const duplicated = UI_STYLE.replace(
+      bodyInk(UI_STYLE),
+      bodyInk(UI_STYLE).replace("color:var(--text)", "color:#ff00ff;color:var(--text)"),
+    );
+    assert.notEqual(duplicated, UI_STYLE, "the disposable copy duplicates the body's ink");
+    const occurrences = (await authoredColours(duplicated)).filter((one) => one.selectors.includes("body") && one.property === "color");
+    assert.deepEqual(occurrences.map((one) => one.value), ["#ff00ff", "var(--text)"],
+      "both occurrences of the body's ink are reported, in authored order");
+    // A literal inside an inactive media branch is read as written too.
+    const nested = UI_STYLE.replace(bodyInk(UI_STYLE), `@media (max-width:300px){body{color:#ff00ff}}${bodyInk(UI_STYLE)}`);
+    assert.notEqual(nested, UI_STYLE, "the disposable copy nests a literal in a media rule");
+    const inMedia = (await authoredColours(nested)).filter((one) => one.selectors.includes("body") && one.value === "#ff00ff");
+    assert.ok(inMedia.length > 0, "a literal inside a nested media rule is reported");
+    assert.deepEqual(inMedia[0]!.media.map((one) => one.trim().toLowerCase().replace(/\s+/g, "")), ["(max-width:300px)"],
+      "a literal inside a nested media rule keeps its media context");
+    // An exempt selector grouped with an unrelated one earns no exemption: the
+    // exemption requires every selector alternative of the rule that authors it.
+    const summaryRule = UI_STYLE.match(/\.phone-menu>summary,\.new-menu>summary\{[^}]*\}/);
+    assert.ok(summaryRule !== null, "the shell groups the phone summaries under their shared fill");
+    const grouped = UI_STYLE.replace(summaryRule![0], summaryRule![0].replace(".phone-menu>summary,", ".phone-menu>summary,.unrelated-summary,"));
+    assert.notEqual(grouped, UI_STYLE, "the disposable copy groups an exempt selector with another");
+    await assert.rejects(
+      tokenBackedColours(grouped, "the grouped shell", PHONE_SUMMARY_FILLS),
+      /authors background:transparent/,
+      "an exempt fill grouped with any other selector earns no exemption",
+    );
+    // The sheet this repository ships still passes the unchanged audit: it earns
+    // exactly the phone summaries' own fill, and the board its three named marks.
+    assert.deepEqual(
+      [...(await tokenBackedColours(UI_STYLE, "the shell", PHONE_SUMMARY_FILLS))].sort(),
+      PHONE_SUMMARY_FILLS.map((one) => `${one.property}:${one.value}`).sort(),
+      "the unchanged shell earns precisely its one named exemption",
+    );
+    assert.deepEqual(
+      [...(await tokenBackedColours(BOARD_STYLE, "the board addition", BOARD_INK_MARKS))].sort(),
+      BOARD_INK_MARKS.map((one) => `${one.property}:${one.value}`).sort(),
+      "the unchanged board addition earns precisely its three named marks",
+    );
   });
 });
 

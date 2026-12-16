@@ -2866,13 +2866,13 @@ describe("grouped-form-style: the Tasks document's task title and client links",
           const title = await inPanel(view, "Title");
           const client = await inPanel(view, "Client");
           // The title is the primary record in either visit state, at both widths.
-          const titleRest = await restingStyle(view, title, ["color", "font-weight", "text-decoration-line", "text-decoration"]);
+          const titleRest = await restingStyle(view, title, ["color", "font-weight", "text-decoration-line"]);
           assert.ok(sameComputedColor(titleRest["color"] ?? "", text), `${at}: the List title reads in theme ink`);
           assert.equal(titleRest["font-weight"], "650", `${at}: the List title is weighted 650`);
-          assert.ok(
-            [titleRest["text-decoration-line"] ?? "", titleRest["text-decoration"] ?? ""].every((value) => value === "" || value === "none"),
-            `${at}: the List title keeps the structural resting treatment`,
-          );
+          // Read the decoration line: the browser's `text-decoration` shorthand
+          // always serializes its style and colour beside the line, so only the
+          // line says whether the title carries a resting underline.
+          assert.equal(titleRest["text-decoration-line"], "none", `${at}: the List title keeps the structural resting treatment`);
           const titleHover = await hoverStyle(view, title, ["text-decoration-line"]);
           assert.equal(titleHover["text-decoration-line"], "underline", `${at}: the List title underlines on hover`);
           // The client is the secondary reference: quieter ink, underlined at

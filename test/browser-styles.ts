@@ -281,6 +281,23 @@ async function observePage(
  */
 let sharedLaunching: Promise<Browser> | undefined;
 
+/**
+ * Close the one browser this file's process launched, once. The fixture's
+ * `after` hook calls this when the Node test lifecycle ends, and a standalone
+ * script that drives the fixture itself calls it when its own work is done so
+ * the process exits without a second wait for the hook.
+ */
+export async function closeBrowser(): Promise<void> {
+  const launching = sharedLaunching;
+  sharedLaunching = undefined;
+  if (launching === undefined) return;
+  const launched = await launching.then(
+    (browser) => browser,
+    () => undefined,
+  );
+  if (launched !== undefined) await launched.close();
+}
+
 function sharedBrowser(): Promise<Browser> {
   if (sharedLaunching === undefined) {
     sharedLaunching = launchChromium();
@@ -292,12 +309,7 @@ function sharedBrowser(): Promise<Browser> {
 }
 
 after(async () => {
-  if (sharedLaunching === undefined) return;
-  const launched = await sharedLaunching.then(
-    (browser) => browser,
-    () => undefined,
-  );
-  if (launched !== undefined) await launched.close();
+  await closeBrowser();
 });
 
 export function browserStyles(): BrowserFixture {
@@ -330,6 +342,31 @@ export function browserStyles(): BrowserFixture {
       return await run(source.origin);
     },
   };
+}
+
+/**
+ * Run one callback against a blank page in a fresh context of the shared
+ * browser. A detached inspection reads a stylesheet supplied by its caller,
+ * not a served page, so this page links no shared stylesheet and the served
+ * page checks of `withPage` do not apply; the context is still closed in
+ * `finally`.
+ */
+export async function withDetachedPage<T>(
+  options: PageOptions,
+  callback: (page: BrowserPage) => Promise<T> | T,
+): Promise<T> {
+  const browser = await sharedBrowser();
+  const context = await browser.newContext({
+    viewport: { width: options.width, height: VIEWPORT_HEIGHT },
+    colorScheme: options.theme,
+  });
+  try {
+    const page = await context.newPage();
+    await page.setContent('<!doctype html><html lang="en"><head><title>inspect</title></head><body></body></html>');
+    return await callback(page);
+  } finally {
+    await context.close();
+  }
 }
 
 /** What one live page resolved its custom properties to. */
