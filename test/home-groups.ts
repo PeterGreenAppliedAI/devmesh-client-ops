@@ -18,9 +18,23 @@
  * keep the selector's stable names, so a test that wants one group names it by
  * the fragment id the page itself links to.
  */
-import { Page, attrOf, exactText, fragmentOf, readDisclosure, visibleText, type PageElement } from "./page-reader.ts";
-import { effectiveCss, frameOf, pxOf } from "./style-rules.ts";
+import assert from "node:assert/strict";
+import { Page, attrOf, fragmentOf, readDisclosure, visibleText, type PageElement } from "./page-reader.ts";
+import {
+  computedPixel,
+  computedStyle,
+  computedTokens,
+  LAYOUT_EPSILON,
+  renderedBox,
+  sameComputedColor,
+  usedTracks,
+  type Box,
+  type BrowserPage,
+  type PageOptions,
+} from "./browser-styles.ts";
+import { pxOf } from "./style-rules.ts";
 import { cascadeStyle } from "./stylesheet.ts";
+import type { Locator } from "playwright-core";
 
 /** The selector's section title as the stable fragment id Home renders. */
 export const HOME_GROUP_IDS: Readonly<Record<string, string>> = Object.freeze({
@@ -471,97 +485,13 @@ export function homeStylesheet(document: string): string {
   return cascadeStyle(document);
 }
 
-/** One width and theme a test measures the served Home page at. */
-export interface HomeViewport {
-  readonly width: number;
-  readonly theme: "light" | "dark";
-}
-
-/** How one summary tile actually lays out at a width and theme. */
-export interface HomeTileLayout {
-  /** The card's own key, such as `overdue`. */
-  readonly card: string;
-  /** True when the tile carries no destination, so it is never a link. */
-  readonly inert: boolean;
-  /** The number of tracks the tile's own internal grid declares. */
-  readonly tracks: number;
-  /** True when the tile is laid out as a grid rather than a stack. */
-  readonly gridded: boolean;
-  /** The resolved `justify-self` of the printed count, so `end` means right-aligned. */
-  readonly countJustify: string;
-  /** The resolved `text-align` of the printed count. */
-  readonly countAlign: string;
-  /** True when the label shares the count's line and the hint takes a lower one. */
-  readonly labelBesideCount: boolean;
-  /** True when the hint is drawn on its own lower line, under the label. */
-  readonly hintBelow: boolean;
-  /** True when the decorative contour artwork is drawn rather than hidden. */
-  readonly artVisible: boolean;
-  /** The resolved surface colour the tile paints. */
-  readonly surface: string;
-  /** The resolved colour of the printed count. */
-  readonly countInk: string;
-  /** The visible hint text. */
-  readonly hint: string;
-  /** True when the weekly range's words carry no breakable space, so it never splits. */
-  readonly rangeUnbroken: boolean;
-  /** How many tracks of the summary strip this tile occupies, `1` for a plain tile. */
-  readonly spannedTracks: number;
-}
-
-/** How the summary strip itself lays out at a width and theme. */
-export interface HomeSummaryLayout {
-  /** The number of tracks the strip declares, so three tiles can share one row. */
-  readonly tracks: number;
-  /** The strip's declared track sizes, in order, as the sheet writes them. */
-  readonly trackSizes: readonly string[];
-  /** Each tile, in Overdue, Due and Waiting order. */
-  readonly tiles: readonly HomeTileLayout[];
-}
-
-/** One divider edge of a Home panel: whether it reaches both panel edges. */
-export interface HomeEdgeRule {
-  /** True when the rule is drawn on the element's own edge. */
-  readonly drawn: boolean;
-  /** The resolved edge width, such as `1px`. */
-  readonly width: string;
-  /** True when the edge spans the panel rather than an inset body. */
-  readonly fullWidth: boolean;
-}
-
-/** The agenda's own frame at a width and theme: header, body inset and footer. */
-export interface HomeAgendaLayout {
-  /** True when the panel itself carries no inline padding, so its bars span it. */
-  readonly panelEdgeToEdge: boolean;
-  /** The header bar's bottom rule. */
-  readonly headerRule: HomeEdgeRule;
-  /** The footer bar's top rule. */
-  readonly footerRule: HomeEdgeRule;
-  /** True when the group contents, not the panel, hold the inline inset. */
-  readonly bodyInset: boolean;
-}
-
-/** Tracks of one resolved `grid-template-columns` value, split at its top level. */
-function tracksOf(value: string | undefined): string[] {
-  if (value === undefined || value === "none" || value.trim() === "") return [];
-  const tracks: string[] = [];
-  let depth = 0;
-  let current = "";
-  for (const char of value.trim()) {
-    if (char === "(") depth += 1;
-    else if (char === ")") depth -= 1;
-    if (/\s/.test(char) && depth === 0) {
-      if (current !== "") tracks.push(current);
-      current = "";
-      continue;
-    }
-    current += char;
-  }
-  if (current !== "") tracks.push(current);
-  return tracks;
-}
-
-/** The relative width one declared track size asks for, in `fr` or px. */
+/**
+ * The relative width one declared track size asks for, in `fr` or px: a
+ * `1.24fr` track weighs 1.24 and a fixed `240px` track its own pixels. The
+ * rendered layout readers no longer parse declared tracks — they read used
+ * widths from Chromium — so this stays for any caller weighing a declaration
+ * the page has not rendered.
+ */
 export function trackFraction(value: string): number {
   const fraction = /([\d.]+)fr/.exec(value);
   if (fraction !== null) return Number(fraction[1]);
@@ -569,173 +499,554 @@ export function trackFraction(value: string): number {
   return 0;
 }
 
-/** How many tracks of its row one element's own grid-column declarations span. */
-function spanOf(css: Map<string, string>): number {
-  const shorthand = (css.get("grid-column") ?? "").trim();
-  if (shorthand !== "") {
-    const [start, end] = shorthand.split("/").map((part) => part.trim());
-    if (end === undefined || end === "") return 1;
-    if (end === "-1") return Number.POSITIVE_INFINITY;
-    const from = Number(start);
-    const to = Number(end);
-    if (Number.isFinite(from) && Number.isFinite(to)) return Math.abs(to - from);
-    return 1;
-  }
-  const from = Number(css.get("grid-column-start"));
-  const to = Number(css.get("grid-column-end"));
-  if (Number.isFinite(from) && Number.isFinite(to) && css.get("grid-column-end") !== undefined) {
-    return Math.abs(to - from);
-  }
-  return 1;
+/** The tolerance, in CSS pixels, for a rendered child to match a used track's own edge. */
+const TRACK_EDGE_EPSILON = 2.5;
+
+/** One width and theme a test measures the served Home page at. */
+export type HomeViewport = PageOptions;
+
+/** How one summary tile is actually laid out at a width and theme, as Chromium rendered it. */
+export interface HomeTileLayout {
+  /** The card's own key, such as `overdue`. */
+  readonly card: string;
+  /** True when the tile carries no destination, so it is never a link. */
+  readonly inert: boolean;
+  /** The number of tracks the tile's own internal grid uses on this viewport. */
+  readonly tracks: number;
+  /** True when the tile is laid out as a grid rather than a stack. */
+  readonly gridded: boolean;
+  /** True when the printed count sits at the tile's own content-end edge. */
+  readonly countAlignedEnd: boolean;
+  /** The resolved `justify-self` of the printed count. */
+  readonly countJustify: string;
+  /** The resolved `text-align` of the printed count. */
+  readonly countAlign: string;
+  /** True when the label shares the count's line and the hint takes a lower one. */
+  readonly labelBesideCount: boolean;
+  /** True when the hint is drawn on its own lower line, under the label. */
+  readonly hintBelow: boolean;
+  /** True when the decorative contour artwork is drawn with painted SVG paths. */
+  readonly artVisible: boolean;
+  /** The resolved surface colour the tile paints. */
+  readonly surface: string;
+  /** The resolved colour of the printed count. */
+  readonly countInk: string;
+  /** The visible hint text, when the hint is visible. */
+  readonly hint: string;
+  /** True when the visible hint is shown to the reader. */
+  readonly hintVisible: boolean;
+  /** True when the weekly range's words carry no breakable space, so it never splits. */
+  readonly rangeUnbroken: boolean;
+  /** True when every date and the dash of the weekly range occupy one visible line. */
+  readonly rangeOnOneLine: boolean;
+  /** How many tracks of the summary strip this tile occupies, `1` for a plain tile. */
+  readonly spannedTracks: number;
+  /** The tile's own rendered rectangle. */
+  readonly box: Box;
 }
 
-/** The tiles of the summary strip, read as the elements the page emitted. */
-function tileElements(home: Home): PageElement[] {
-  return home.page.withAttr("data-card");
+/** How the summary strip itself lays out at a width and theme. */
+export interface HomeSummaryLayout {
+  /** The number of tracks the strip actually uses, so three tiles can share one row. */
+  readonly tracks: number;
+  /** The strip's used track widths in order, in CSS pixels. */
+  readonly trackWidths: readonly number[];
+  /** Each tile, in Overdue, Due and Waiting order. */
+  readonly tiles: readonly HomeTileLayout[];
+  /** True when the tiles sit on one row, in track order, none wrapped. */
+  readonly oneRow: boolean;
+  /** True when every tile keeps its own column on that row. */
+  readonly oneTrackEach: boolean;
 }
 
-/**
- * Measure Home at one width and theme the way a browser would: the served
- * stylesheet's winning declarations for the elements the page actually emitted,
- * with every token resolved. The outcomes below name what a person sees — tiles
- * on their own rows, a count at the right, artwork still drawn, an unbroken
- * range, dividers that reach the panel edges — rather than any selector text.
- */
-export function homeLayout(home: Home, style: string, viewport: HomeViewport): HomeSummaryLayout {
-  const css = (element: PageElement | undefined): Map<string, string> =>
-    element === undefined ? new Map() : effectiveCss(style, frameOf(element), viewport);
-  const strip = css(home.page.elements.find((element) => attrOf(element, "class").split(/\s+/).includes("stats")));
-  const tiles = tileElements(home).map((element) => {
-    const own = css(element);
-    const label = css(home.page.descendants(element).find((child) => attrOf(child, "data-field") === "label"));
-    const count = css(home.page.descendants(element).find((child) => attrOf(child, "data-count") !== ""));
-    const hint = css(home.page.descendants(element).find((child) => attrOf(child, "data-field") === "hint"));
-    const art = css(home.page.descendants(element).find((child) => attrOf(child, "class").split(/\s+/).includes("contour")));
-    const hintText = visibleText(home.page.descendants(element).find((child) => attrOf(child, "data-field") === "hint"));
-    const rangeElement = home.page.descendants(element).find((child) => attrOf(child, "class").split(/\s+/).includes("stat-range"));
-    const rangeText = exactText(rangeElement);
-    const countTrack = count.get("grid-column") ?? count.get("grid-column-start") ?? "";
-    const labelTrack = label.get("grid-column") ?? label.get("grid-column-start") ?? "";
-    return {
-      card: attrOf(element, "data-card"),
-      inert: element.tag !== "a",
-      tracks: tracksOf(own.get("grid-template-columns")).length,
-      gridded: (own.get("display") ?? "") === "grid",
-      countJustify: count.get("justify-self") ?? "auto",
-      countAlign: count.get("text-align") ?? "start",
-      labelBesideCount: labelTrack !== "" && countTrack !== "" && labelTrack !== countTrack,
-      hintBelow: (hint.get("grid-row") ?? "") !== "" && (hint.get("grid-row") ?? "") !== (label.get("grid-row") ?? ""),
-      artVisible: (art.get("display") ?? "") !== "none",
-      surface: own.get("background") ?? own.get("background-color") ?? "",
-      countInk: count.get("color") ?? "",
-      hint: hintText,
-      rangeUnbroken:
-        rangeText !== "" && !/[ \t\n]/.test(rangeText.replace(/\u00a0/g, "")),
-      spannedTracks: spanOf(own),
-    };
-  });
-  const sizes = tracksOf(strip.get("grid-template-columns"));
-  return { tracks: sizes.length, trackSizes: sizes, tiles };
+/** One divider edge of a Home panel: whether it reaches both panel edges. */
+export interface HomeEdgeRule {
+  /** True when a solid rule is drawn on the element's own edge. */
+  readonly drawn: boolean;
+  /** The rendered edge width in CSS pixel units. */
+  readonly width: number;
+  /** True when the edge spans the panel rather than an inset body. */
+  readonly fullWidth: boolean;
 }
 
-/** True when a resolved length is zero, however the sheet writes it. */
-function zeroLength(value: string | undefined): boolean {
-  return value !== undefined && (value === "0" || /^0(?:px|rem|em)?$/.test(value.trim()));
-}
-
-/** One edge rule, read from an element's own resolved declarations. */
-function edgeRule(css: Map<string, string>, side: "top" | "bottom"): HomeEdgeRule {
-  return {
-    drawn: (css.get(`border-${side}-style`) ?? "none") === "solid",
-    width: css.get(`border-${side}-width`) ?? "0",
-    fullWidth: zeroLength(css.get("margin-left")),
-  };
-}
-
-/**
- * The agenda's own boundaries at a width and theme: the panel keeps no inline
- * padding, its header draws a bottom rule and its footer a top rule across the
- * whole panel, and the group contents carry the inset instead.
- */
-export function homeAgendaLayout(home: Home, style: string, viewport: HomeViewport): HomeAgendaLayout {
-  const css = (selector: string): Map<string, string> => {
-    const element = home.page.elements.find((one) => {
-      const classes = attrOf(one, "class").split(/\s+/);
-      return selector.split(" ").every((name) => classes.includes(name));
-    });
-    return element === undefined ? new Map() : effectiveCss(style, frameOf(element), viewport);
-  };
-  const panel = css("panel agenda");
-  const header = css("panelhead");
-  const footer = css("home-actions");
-  const group = home.page.elements.find((one) => attrOf(one, "data-group-id") !== "");
-  const groupHead = group === undefined ? undefined : home.page.descendants(group).find((one) => attrOf(one, "class").split(/\s+/).includes("grouphead"));
-  const groupHeadCss = groupHead === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(groupHead), viewport);
-  return {
-    panelEdgeToEdge: zeroLength(panel.get("padding-left")) && zeroLength(panel.get("padding")),
-    headerRule: edgeRule(header, "bottom"),
-    footerRule: edgeRule(footer, "top"),
-    bodyInset: !zeroLength(groupHeadCss.get("padding-left")),
-  };
+/** The agenda's own frame at a width and theme: header, body inset and footer. */
+export interface HomeAgendaLayout {
+  /** True when the panel itself keeps no inline padding, so its bars span it. */
+  readonly panelEdgeToEdge: boolean;
+  /** The header bar's bottom rule. */
+  readonly headerRule: HomeEdgeRule;
+  /** The footer bar's top rule. */
+  readonly footerRule: HomeEdgeRule;
+  /** The measured inline inset of the body on each side of the panel's inner edge. */
+  readonly bodyInset: { readonly start: number; readonly end: number };
+  /** True when the body holds a visible inline inset on both sides inside the bars. */
+  readonly bodyInsetInside: boolean;
+  /** The visible words of the empty-state sentence, or "" when the agenda carries none. */
+  readonly emptySentence: string;
+  /** True when that sentence is actually visible to the reader. */
+  readonly emptyVisible: boolean;
+  /** True when the sentence lies between the two bars, on its own visible line. */
+  readonly sentenceBetweenBars: boolean;
+  /** True when the sentence precedes the creation actions in the page's order. */
+  readonly sentenceBeforeActions: boolean;
 }
 
 /** How the Home grid itself lays out at a width and theme. */
 export interface HomeGridLayout {
-  /** The number of content tracks the grid declares. */
+  /** The number of content tracks the grid actually uses. */
   readonly tracks: number;
-  /** The grid's declared track sizes, in order. */
-  readonly trackSizes: readonly string[];
+  /** The grid's used track widths in order, in CSS pixels. */
+  readonly trackWidths: readonly number[];
   /** Each child panel's key (`agenda`, `activity`, `engagements`), in order. */
   readonly panels: readonly string[];
-  /** Each child's own placed column, 1-based, auto placement resolved in order. */
+  /** Each child's own rendered column, 1-based, from its measured position. */
   readonly columns: readonly number[];
+  /** Each child's rendered rectangle, in the same order. */
+  readonly boxes: readonly Box[];
   /** The number of rows the children occupy. */
   readonly rows: number;
-  /** True when every panel sits in its own column of the one row. */
+  /** True when aligned tops, horizontal separation and distinct widths place each panel in its own column. */
   readonly sideBySide: boolean;
 }
 
-/**
- * Read the Home grid as a browser places it: the strip of panels below the tiles
- * declares its columns in the served stylesheet, and its children are placed in
- * order, so a companion panel either keeps its own column beside the agenda or
- * falls onto a later row under it.
- */
-export function homeGridLayout(home: Home, style: string, viewport: HomeViewport): HomeGridLayout {
-  const grid = home.page.elements.find((one) => attrOf(one, "class").split(/\s+/).includes("home-grid"));
-  const css = grid === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(grid), viewport);
-  const sizes = tracksOf(css.get("grid-template-columns"));
-  const children = grid === undefined ? [] : grid.children.filter((child) => child.tag === "div");
-  const keys = children.map((child) => {
-    const classes = attrOf(child, "class").split(/\s+/);
-    if (classes.includes("home-work")) return "agenda";
-    return home.page
-      .within(child, "data-panel")
-      .map((one) => attrOf(one, "data-panel"))
-      .join("+");
-  });
-  const placed = children.map((child) => {
-    const own = effectiveCss(style, frameOf(child), viewport);
-    const start = Number(own.get("grid-column-start"));
-    return Number.isFinite(start) && start > 0 ? start : 0;
-  });
-  const columns: number[] = [];
-  let cursor = 1;
-  for (const start of placed) {
-    const column = start > 0 ? start : cursor;
-    columns.push(column);
-    cursor = column + 1;
-    if (sizes.length > 0 && cursor > sizes.length) cursor = 1;
-  }
-  const rows = new Set(columns.map((column) => Math.floor((column - 1) / Math.max(sizes.length, 1)))).size;
+/** True when a rendered box has real width and height, so its element paints. */
+function positiveBox(box: Box, what: string): Box {
+  assert.ok(
+    box.width > LAYOUT_EPSILON && box.height > LAYOUT_EPSILON,
+    `${what}: the element is rendered with a positive box, got ${box.width}x${box.height}`,
+  );
+  return box;
+}
+
+/** One element's own inner padding on a side, read from its computed style. */
+async function paddingOf(locator: Locator, what: string): Promise<{ readonly start: number; readonly end: number }> {
+  const values = await computedStyle(locator, ["padding-left", "padding-right"]);
   return {
-    tracks: sizes.length,
-    trackSizes: sizes,
-    panels: keys,
-    columns,
-    rows,
-    sideBySide: children.length > 1 && columns.every((column, index) => columns.indexOf(column) === index) && rows === 1,
+    start: computedPixel(values["padding-left"] ?? "", `${what} padding-left`),
+    end: computedPixel(values["padding-right"] ?? "", `${what} padding-right`),
   };
+}
+
+/** The agenda section the summary and companion measurements locate on the page. */
+export function homeAgendaOf(view: BrowserPage): Locator {
+  return view.locator("main section.agenda");
+}
+
+/** One summary tile by the key the page marked on it. */
+export function homeTileOf(view: BrowserPage, card: string): Locator {
+  return view.locator(`main [data-card="${card}"]`);
+}
+
+/** Read one summary tile as Chromium laid it out, with each fact checked against what it shows. */
+async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayout> {
+  const what = `the ${card} summary tile`;
+  const tile = homeTileOf(view, card);
+  const box = positiveBox(await renderedBox(tile, what), what);
+  const tag = await tile.evaluate((element) => element.tagName.toLowerCase());
+  const inert = tag !== "a";
+  const href = await tile.evaluate((element) => (element instanceof HTMLAnchorElement ? element.getAttribute("href") ?? "" : ""));
+  assert.equal(
+    inert,
+    href === "",
+    `${what}: an inert zero tile carries no destination and a live tile carries one, got ${JSON.stringify(href)}`,
+  );
+  const own = await computedStyle(tile, [
+    "display",
+    "grid-template-columns",
+    "background-color",
+    "padding-left",
+    "padding-right",
+    "border-left-width",
+  ]);
+  const tracks = usedTracks(own["grid-template-columns"] ?? "none", `${what} grid columns`);
+  const contentStart = box.left + computedPixel(own["padding-left"] ?? "", `${what} padding-left`) +
+    computedPixel(own["border-left-width"] ?? "", `${what} border-left-width`);
+  const contentEnd = box.right - computedPixel(own["padding-right"] ?? "", `${what} padding-right`) -
+    computedPixel(own["border-left-width"] ?? "", `${what} border-left-width`);
+
+  const label = tile.locator('[data-field="label"]');
+  const count = tile.locator("[data-count]");
+  const hint = tile.locator('[data-field="hint"]');
+  const contour = tile.locator("svg.contour");
+  const range = tile.locator(".stat-range");
+  const labelBox = positiveBox(await renderedBox(label, `${what} label`), `${what} label`);
+  const countBox = positiveBox(await renderedBox(count, `${what} count`), `${what} count`);
+  const hintBox = positiveBox(await renderedBox(hint, `${what} hint`), `${what} hint`);
+  const countCss = await computedStyle(count, ["color", "justify-self", "text-align", "visibility", "opacity"]);
+  const labelText = (await label.innerText()).trim();
+  const countText = (await count.innerText()).trim();
+  const hintText = (await hint.innerText()).trim();
+  const hintVisible = await hint.isVisible();
+  assert.ok(labelText !== "", `${what}: its label is readable`);
+  assert.match(countText, /^\d+$/, `${what}: its printed count is a number, got ${JSON.stringify(countText)}`);
+  assert.ok(hintText !== "", `${what}: its hint is readable`);
+  assert.ok(hintVisible, `${what}: its hint is visible to the reader`);
+
+  const countAlignedEnd = Math.abs(countBox.right - contentEnd) <= 1.5 &&
+    countBox.left >= contentStart - LAYOUT_EPSILON;
+  const labelBesideCount = labelBox.bottom > countBox.top + LAYOUT_EPSILON &&
+    labelBox.top < countBox.bottom - LAYOUT_EPSILON;
+  const hintBelow = hintBox.top >= labelBox.bottom - LAYOUT_EPSILON ||
+    hintBox.top >= countBox.bottom - LAYOUT_EPSILON;
+
+  const art = (await contour.count()) === 1 ? await contour.evaluate((svg) => {
+    const style = getComputedStyle(svg);
+    const box = svg.getBoundingClientRect();
+    const paths = Array.from(svg.querySelectorAll("path"));
+    const painted = paths.filter((path) => {
+      const stroke = getComputedStyle(path).stroke;
+      return stroke !== "" && stroke !== "none" && stroke !== "transparent";
+    });
+    return {
+      display: style.display,
+      visibility: style.visibility,
+      opacity: Number(style.opacity),
+      width: box.width,
+      height: box.height,
+      paths: paths.length,
+      painted: painted.length,
+      stroke: paths[0] === undefined ? "" : getComputedStyle(paths[0]).stroke,
+    };
+  }) : { display: "none", visibility: "hidden", opacity: 0, width: 0, height: 0, paths: 0, painted: 0, stroke: "" };
+  const artVisible = art.display !== "none" && art.visibility !== "hidden" && art.opacity > 0 &&
+    art.width > LAYOUT_EPSILON && art.height > LAYOUT_EPSILON &&
+    art.paths > 0 && art.painted === art.paths && art.stroke !== "none" && art.stroke !== "transparent";
+
+  const hasRange = (await range.count()) === 1;
+  const rangeText = hasRange ? (await range.innerText()).trim() : "";
+  const rangeUnbroken = rangeText !== "" && !/[ \t\n]/.test(rangeText.replace(/\u00a0/g, ""));
+  const fragments = hasRange ? await range.evaluate((element) => {
+    const text = element.textContent ?? "";
+    const fragments: { readonly text: string; readonly rects: readonly DOMRect[] }[] = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const value = node.textContent ?? "";
+      if (value.trim() === "") continue;
+      range.selectNodeContents(node);
+      fragments.push({ text: value, rects: Array.from(range.getClientRects(), (rect) => rect) });
+    }
+    return { text, fragments: fragments.map((one) => ({ text: one.text, rects: one.rects.map((rect) => ({ top: rect.top, bottom: rect.bottom, width: rect.width })) })) };
+  }) : { text: "", fragments: [] };
+  const collapse = (text: string): string => text.replace(/\s+/g, " ").trim();
+  if (hasRange) {
+    assert.ok(
+      collapse(fragments.text).replace(/\u00a0/g, " ") === collapse(rangeText),
+      `${what}: the range reads its own words, got ${JSON.stringify(fragments.text)}`,
+    );
+  }
+  const lines: { top: number; bottom: number }[] = [];
+  for (const fragment of fragments.fragments) {
+    assert.ok(fragment.rects.length > 0, `${what}: the range's ${JSON.stringify(fragment.text)} is rendered`);
+    for (const rect of fragment.rects) {
+      assert.ok(rect.width > LAYOUT_EPSILON && rect.bottom - rect.top > LAYOUT_EPSILON, `${what}: the range's ${JSON.stringify(fragment.text)} has a visible rectangle`);
+      lines.push({ top: rect.top, bottom: rect.bottom });
+    }
+  }
+  const rangeOnOneLine = lines.length > 0 && lines.every((line) =>
+    Math.abs(line.top - lines[0]!.top) <= LAYOUT_EPSILON && Math.abs(line.bottom - lines[0]!.bottom) <= LAYOUT_EPSILON,
+  );
+
+  return {
+    card,
+    inert,
+    tracks: tracks.length,
+    gridded: (own["display"] ?? "") === "grid",
+    countAlignedEnd,
+    countJustify: countCss["justify-self"] ?? "auto",
+    countAlign: countCss["text-align"] ?? "start",
+    labelBesideCount,
+    hintBelow,
+    artVisible,
+    surface: own["background-color"] ?? "",
+    countInk: countCss["color"] ?? "",
+    hint: hintText,
+    hintVisible,
+    rangeUnbroken,
+    rangeOnOneLine,
+    spannedTracks: 1,
+    box,
+  };
+}
+
+/** The used column gap of a grid, in CSS pixels. */
+async function gridGap(locator: Locator, what: string): Promise<number> {
+  const own = await computedStyle(locator, ["column-gap"]);
+  return computedPixel(own["column-gap"] ?? "0px", `${what} column-gap`);
+}
+
+/** The used track widths of an element's grid, read from its computed style. */
+async function gridTracks(locator: Locator, what: string): Promise<readonly number[]> {
+  const own = await computedStyle(locator, ["grid-template-columns"]);
+  return usedTracks(own["grid-template-columns"] ?? "none", `${what} grid columns`);
+}
+
+/**
+ * Measure Home's summary strip at one width and theme, in the served page:
+ * the strip's used tracks, each tile's rendered rectangle, its internal
+ * tracks, its count alignment against its own content edge, the label and hint
+ * positions, its painted contour artwork, its surface and count ink, and the
+ * weekly range measured with range rectangles so both dates and the dash have
+ * to occupy one visible line.
+ */
+export async function homeLayout(view: BrowserPage, viewport: HomeViewport): Promise<HomeSummaryLayout> {
+  void viewport;
+  const strip = view.locator("main .stats");
+  const stripBox = positiveBox(await renderedBox(strip, "the summary strip"), "the summary strip");
+  const tracks = await gridTracks(strip, "the summary strip");
+  assert.ok(tracks.length >= 1, "the summary strip uses at least one track");
+  const gap = await gridGap(strip, "the summary strip");
+  const boundaries: number[] = [];
+  let cursor = stripBox.left;
+  for (const width of tracks) {
+    boundaries.push(cursor);
+    cursor += width + gap;
+  }
+  const picked = strip.locator("[data-card]");
+  const cards = await picked.evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("data-card") ?? ""),
+  );
+  assert.deepEqual(cards, ["overdue", "due", "waiting"], "the strip draws its three tiles in order");
+  const tiles: HomeTileLayout[] = [];
+  for (const card of cards) {
+    const tile = await tileLayout(view, card);
+    const indexAt = boundaries.findIndex((edge, index) =>
+      Math.abs(edge - tile.box.left) <= 1.5 &&
+      Math.abs(edge + tracks[index]! - tile.box.right) <= 1.5,
+    );
+    const spanned = indexAt < 0 ? countTracks(tile.box, boundaries, tracks) : 1;
+    assert.ok(spanned >= 1, `${card}: the tile occupies at least one track`);
+    tiles.push({ ...tile, spannedTracks: spanned });
+  }
+  const tops = tiles.map((tile) => tile.box.top);
+  const oneRow = tiles.every((tile) => Math.abs(tile.box.top - tops[0]!) <= LAYOUT_EPSILON);
+  const oneTrackEach = tiles.every((tile) => tile.spannedTracks === 1) &&
+    new Set(tiles.map((tile) => Math.round(tile.box.left))).size === tiles.length;
+  return { tracks: tracks.length, trackWidths: tracks, tiles, oneRow, oneTrackEach };
+}
+
+/** How many used tracks a rendered box covers, counted from its measured edges. */
+function countTracks(box: Box, boundaries: readonly number[], widths: readonly number[]): number {
+  let covered = 0;
+  for (const [index, edge] of boundaries.entries()) {
+    const end = edge + widths[index]!;
+    if (box.left <= edge + LAYOUT_EPSILON && box.right >= end - LAYOUT_EPSILON) covered += 1;
+  }
+  return Math.max(covered, 1);
+}
+
+/** One edge rule read from the browser's own computed style and rendered box. */
+async function edgeRule(
+  bar: Locator,
+  innerEdges: { readonly start: number; readonly end: number },
+  side: "top" | "bottom",
+  what: string,
+): Promise<HomeEdgeRule> {
+  const barBox = positiveBox(await renderedBox(bar, what), what);
+  const values = await computedStyle(bar, [
+    `border-${side}-width`,
+    `border-${side}-style`,
+    `border-${side}-color`,
+    "margin-left",
+    "margin-right",
+  ]);
+  const width = computedPixel(values[`border-${side}-width`] ?? "", `${what} border-${side}-width`);
+  const drawn =
+    values[`border-${side}-style`] === "solid" &&
+    width > 0 &&
+    (values[`border-${side}-color`] ?? "") !== "transparent" && (values[`border-${side}-color`] ?? "") !== "rgba(0, 0, 0, 0)";
+  assert.equal(drawn, width > 0 && values[`border-${side}-style`] === "solid", `${what}: a drawn rule is solid`);
+  const fullWidth = Math.abs(barBox.left - innerEdges.start) <= 1.5 &&
+    Math.abs(barBox.right - innerEdges.end) <= 1.5 &&
+    computedPixel(values["margin-left"] ?? "", `${what} margin-left`) === 0 &&
+    computedPixel(values["margin-right"] ?? "", `${what} margin-right`) === 0;
+  return { drawn, width, fullWidth };
+}
+
+/**
+ * Measure the agenda panel's own frame in Chromium: the panel keeps no inline
+ * padding, its header draws a bottom rule and its footer a top rule across the
+ * whole panel, the body holds a real measured inset on both sides inside the
+ * bars, and — when it carries the empty-state sentence — that sentence sits
+ * visibly between the bars and before the creation actions.
+ */
+export async function homeAgendaLayout(view: BrowserPage): Promise<HomeAgendaLayout> {
+  const panel = homeAgendaOf(view);
+  const panelBox = positiveBox(await renderedBox(panel, "the agenda panel"), "the agenda panel");
+  const panelPadding = await paddingOf(panel, "the agenda panel");
+  const panelEdgeToEdge = panelPadding.start === 0 && panelPadding.end === 0;
+  const borderLeft = computedPixel((await computedStyle(panel, ["border-left-width"]))["border-left-width"] ?? "", "agenda border-left");
+  const borderRight = computedPixel((await computedStyle(panel, ["border-right-width"]))["border-right-width"] ?? "", "agenda border-right");
+  const innerStart = panelBox.left + borderLeft;
+  const innerEnd = panelBox.right - borderRight;
+
+  const header = panel.locator("> .panelhead");
+  const footer = panel.locator('[data-actions="agenda"]');
+  const inner = { start: innerStart, end: innerEnd };
+  const headerRule = await edgeRule(header, inner, "bottom", "the agenda header bar");
+  const footerRule = await edgeRule(footer, inner, "top", "the agenda actions bar");
+  assert.equal(headerRule.drawn, true, "the agenda header draws its own bottom rule");
+  assert.equal(headerRule.width, 1, "the agenda header's rule is one pixel wide");
+  assert.equal(headerRule.fullWidth, true, "the agenda header's rule spans the panel");
+  assert.equal(footerRule.drawn, true, "the agenda actions bar draws its own top rule");
+  assert.equal(footerRule.width, 1, "the agenda actions bar's rule is one pixel wide");
+  assert.equal(footerRule.fullWidth, true, "the agenda actions bar's rule spans the panel");
+
+  // The body's own contents, or the visible empty sentence, hold the inset.
+  const groups = panel.locator("> [data-group-id]");
+  const groupCount = await groups.count();
+  let insetStart = 0;
+  let insetEnd = 0;
+  if (groupCount > 0) {
+    const firstGroup = groups.first();
+    const head = firstGroup.locator("> .grouphead");
+    const headBox = positiveBox(await renderedBox(head, "the first agenda group's heading"), "the first agenda group's heading");
+    const headPadding = await paddingOf(head, "the first agenda group's heading");
+    insetStart = headBox.left - innerStart + headPadding.start;
+    insetEnd = innerEnd - headBox.right + headPadding.end;
+    assert.ok(headPadding.start > 0 && headPadding.end > 0, "the first group heading holds its own inline padding");
+    const row = firstGroup.locator("li[data-row]").first();
+    const rowCount = await firstGroup.locator("li[data-row]").count();
+    if (rowCount > 0) {
+      const rowBox = positiveBox(await renderedBox(row, "the first agenda row"), "the first agenda row");
+      const rowPadding = await paddingOf(row, "the first agenda row");
+      const title = row.locator('[data-field="title"]');
+      const titleBox = positiveBox(await renderedBox(title, "the first agenda row's title"), "the first agenda row's title");
+      const bodySpan = await row.evaluate((element) => getComputedStyle(element).alignItems);
+      assert.equal(bodySpan, "stretch", "the agenda row stretches its own lines to the available width");
+      assert.ok(titleBox.left - rowBox.left >= 0 - LAYOUT_EPSILON, "the row's title lies inside the row");
+      assert.ok(rowBox.left + rowPadding.start <= titleBox.left + LAYOUT_EPSILON,
+        "the row's own inline padding sits inside the row's box");
+      assert.ok(rowBox.height > LAYOUT_EPSILON, "the agenda row is rendered");
+    }
+  } else {
+    const empty = panel.locator("> .home-empty");
+    assert.equal(await empty.count(), 1, "an empty agenda draws its one empty-state sentence");
+    const emptyBox = positiveBox(await renderedBox(empty, "the agenda's empty sentence"), "the agenda's empty sentence");
+    const emptyPadding = await paddingOf(empty, "the agenda's empty sentence");
+    insetStart = emptyBox.left - innerStart + emptyPadding.start;
+    insetEnd = innerEnd - emptyBox.right + emptyPadding.end;
+    assert.ok(emptyPadding.start > 0 && emptyPadding.end > 0, "the empty sentence holds its own inline padding inside the bars");
+  }
+  const bodyInset = { start: insetStart, end: insetEnd };
+  const bodyInsetInside = insetStart > 0 && insetEnd > 0 &&
+    insetStart <= innerEnd - innerStart && insetEnd <= innerEnd - innerStart;
+
+  const emptyLocator = panel.locator("> .home-empty");
+  const emptyCount = await emptyLocator.count();
+  assert.ok(emptyCount <= 1, "the agenda states its empty sentence at most once");
+  let emptySentence = "";
+  let emptyVisible = false;
+  let sentenceBetweenBars = true;
+  let sentenceBeforeActions = true;
+  if (emptyCount === 1) {
+    emptySentence = (await emptyLocator.innerText()).trim();
+    assert.ok(emptySentence !== "", "the agenda's empty sentence carries visible words");
+    assert.equal(await emptyLocator.isVisible(), true, "the agenda's empty sentence is visible");
+    emptyVisible = true;
+    const emptyBox = positiveBox(await renderedBox(emptyLocator, "the agenda's empty sentence"), "the agenda's empty sentence");
+    const headerBox = await renderedBox(header, "the agenda header bar");
+    const footerBox = await renderedBox(footer, "the agenda actions bar");
+    sentenceBetweenBars = emptyBox.top >= headerBox.bottom - LAYOUT_EPSILON &&
+      emptyBox.bottom <= footerBox.top + LAYOUT_EPSILON;
+    assert.ok(sentenceBetweenBars, "the empty sentence lies between the agenda's two bars");
+    const order = await panel.evaluate((section) => {
+      const children = Array.from(section.children);
+      const emptyAt = children.findIndex((child) => child.classList.contains("home-empty"));
+      const actionsAt = children.findIndex((child) => child.getAttribute("data-actions") === "agenda");
+      const firstAction = section.querySelector("[data-actions] a, [data-actions] summary");
+      if (emptyAt < 0 || actionsAt < 0 || firstAction === null) return -1;
+      return emptyAt < actionsAt ? 1 : 0;
+    });
+    assert.equal(order >= 0, true, "the agenda draws its empty sentence and its creation actions");
+    sentenceBeforeActions = order === 1;
+    assert.ok(sentenceBeforeActions, "the empty sentence precedes the agenda's creation actions");
+  }
+  return {
+    panelEdgeToEdge,
+    headerRule,
+    footerRule,
+    bodyInset,
+    bodyInsetInside,
+    emptySentence,
+    emptyVisible,
+    sentenceBetweenBars,
+    sentenceBeforeActions,
+  };
+}
+
+/** Candidate locators for one grid child, keyed by the panel it carries. */
+function panelLocatorOf(view: BrowserPage, key: string): Locator {
+  return key === "agenda"
+    ? view.locator("main .home-grid > .home-work")
+    : view.locator(`main .home-grid [data-panel="${key}"]`);
+}
+
+/**
+ * Measure the Home grid at one width and theme in the served page: the tracks
+ * it actually uses, and the rendered rectangles of the agenda and of each
+ * populated companion panel. Placement is read from aligned tops, horizontal
+ * separation and measured widths, so a companion beside the wider agenda is
+ * told from one wrapped under it.
+ */
+export async function homeGridLayout(view: BrowserPage, viewport: HomeViewport): Promise<HomeGridLayout> {
+  void viewport;
+  const grid = view.locator("main .home-grid");
+  const gridBox = positiveBox(await renderedBox(grid, "the Home grid"), "the Home grid");
+  const tracks = await gridTracks(grid, "the Home grid");
+  assert.ok(tracks.length >= 1, "the Home grid uses at least one track");
+  const keys = await grid.locator("> div").evaluateAll((children) =>
+    children
+      .filter((child) => child.tagName.toLowerCase() === "div")
+      .map((child) =>
+        child.classList.contains("home-work")
+          ? "agenda"
+          : Array.from(child.querySelectorAll("[data-panel]"))
+              .map((panel) => panel.getAttribute("data-panel") ?? "")
+              .join("+"),
+      ),
+  );
+  assert.ok(keys.includes("agenda"), "the Home grid holds the agenda panel");
+  const gap = await gridGap(grid, "the Home grid");
+  const boundaries: number[] = [];
+  let cursor = gridBox.left;
+  for (const width of tracks) {
+    boundaries.push(cursor);
+    cursor += width + gap;
+  }
+  const boxes: Box[] = [];
+  for (const key of keys) {
+    boxes.push(positiveBox(await renderedBox(panelLocatorOf(view, key), `the ${key} panel`), `the ${key} panel`));
+  }
+  const columns = boxes.map((box) => {
+    const at = boundaries.findIndex((edge, index) =>
+      Math.abs(edge - box.left) <= TRACK_EDGE_EPSILON &&
+      box.right <= edge + tracks[index]! + TRACK_EDGE_EPSILON,
+    );
+    if (at >= 0) return at + 1;
+    const spanning = boundaries.findIndex((edge, index) => {
+      const end = edge + tracks[index]!;
+      return box.left <= edge + TRACK_EDGE_EPSILON && box.right >= end - TRACK_EDGE_EPSILON;
+    });
+    if (spanning >= 0) return spanning + 1;
+    throw new Error(`a grid child starts at ${box.left}px, which matches no used track edge (${boundaries.join(", ")})`);
+  });
+  // Two panels share a row when their rendered rectangles overlap vertically;
+  // a panel wrapped onto a later row does not.
+  const rows = boxes.reduce((bands: { readonly top: number; readonly bottom: number }[], box) => {
+    const shared = bands.some((band) => box.top < band.bottom - LAYOUT_EPSILON && box.bottom > band.top + LAYOUT_EPSILON);
+    if (!shared) bands.push({ top: box.top, bottom: box.bottom });
+    return bands;
+  }, []).length;
+  const tops = boxes.map((box) => box.top);
+  const alignedTops = tops.every((top) => Math.abs(top - tops[0]!) <= LAYOUT_EPSILON);
+  const ordered = boxes.every((box, index) => index === 0 || box.left >= boxes[index - 1]!.right - LAYOUT_EPSILON);
+  const distinctColumns = boxes.every((box, index) =>
+    index === 0 || Math.abs(box.left - boxes[index - 1]!.left) > LAYOUT_EPSILON,
+  );
+  const oneRow = boxes.length > 1 ? alignedTops && ordered && distinctColumns && rows === 1 : true;
+  const sideBySide = boxes.length > 1 && oneRow && columns.every((column, index) => column > 0 && columns.indexOf(column) === index);
+  return { tracks: tracks.length, trackWidths: tracks, panels: keys, columns, boxes, rows, sideBySide };
 }
 
 /** One creation action Home offers: its visible label and its destination. */

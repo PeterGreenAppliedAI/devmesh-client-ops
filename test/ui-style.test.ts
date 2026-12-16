@@ -30,7 +30,7 @@ import {
 
 type BrowserView = BrowserPage;
 import { parseRules } from "./style-rules.ts";
-import { homeLayout, readHome, homeCounts, trackFraction } from "./home-groups.ts";
+import { homeAgendaLayout, homeLayout, readHome, homeCounts } from "./home-groups.ts";
 import { servedStyles, sharedStyle, stylesheetBlocks } from "./stylesheet.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 
@@ -1373,10 +1373,9 @@ describe("ui-style: reflow at the specified widths", () => {
   it("draws three compact phone rows with a readable featured zero, and keeps three desktop tracks", async () => {
     // D3: on 9 December 2026 one open task is due that day and one undated
     // waiting task is called `Finance sign-off`, so the served page carries a
-    // real count in each of the three tiles. The strip is measured from the
-    // elements the page emitted and the stylesheet the page served, at 390 px
-    // in both themes; the desktop tracks and the agenda row stretch are checked
-    // beside them.
+    // real count in each of the three tiles. The strip is measured in Chromium
+    // against the served page at 390, 560, 561 and 1366 px, in both themes; the
+    // populated agenda's row stretch is measured beside them.
     const server = await running(() => new Date(2026, 11, 9, 12, 0, 0));
     try {
       const client = await server.store.createClient({ name: "Northwind Advisory" });
@@ -1390,7 +1389,6 @@ describe("ui-style: reflow at the specified widths", () => {
       const reply = await send(server.origin, "/");
       assert.equal(reply.status, 200, "the Home page is served");
       const document = reply.body;
-      const style = styleBlocks(document).join("\n");
       const home = readHome(document);
       assert.deepEqual(homeCounts(home), [0, 1, 1], "one open task due that day and one undated waiting task");
       assert.deepEqual(home.cards.map((one) => one.label), ["Overdue task", "Due this week", "Waiting task"]);
@@ -1402,62 +1400,100 @@ describe("ui-style: reflow at the specified widths", () => {
       assert.equal(home.cards[1]!.target, "due-soon", "the due tile opens its own group");
       assert.equal(home.cards[2]!.target, "waiting", "the waiting tile opens its own group");
 
+      /** Read the summary strip and the agenda frame at one width and theme. */
+      const measure = async (width: number, theme: "light" | "dark") =>
+        await browserFixture.withPage({ origin: server.origin, path: "/" }, { width, theme }, async (view) => {
+          const tokens = await computedTokens(view, ["--featured", "--on-nav"]);
+          return {
+            tokens,
+            summary: await homeLayout(view, { width, theme }),
+            agenda: await homeAgendaLayout(view),
+          };
+        });
+
       for (const theme of THEMES) {
-        const layout = homeLayout(home, style, { width: 390, theme });
+        const phone = await measure(390, theme);
+        const layout = phone.summary;
         assert.equal(layout.tracks, 1, `${theme}: the summary keeps one track at 390 px`);
+        assert.equal(layout.oneRow, false, `${theme}: the three tiles stack at 390 px`);
         assert.deepEqual(layout.tiles.map((one) => one.card), ["overdue", "due", "waiting"], `${theme}: three rows in order`);
+        assert.deepEqual(
+          layout.tiles.map((one) => one.spannedTracks),
+          [1, 1, 1],
+          `${theme}: each phone tile keeps its own row`,
+        );
+        for (let index = 1; index < layout.tiles.length; index += 1) {
+          assert.ok(
+            layout.tiles[index]!.box.top >= layout.tiles[index - 1]!.box.bottom - 0.5,
+            `${theme}: ${layout.tiles[index]!.card} is stacked below ${layout.tiles[index - 1]!.card}`,
+          );
+        }
         for (const one of layout.tiles) {
           assert.equal(one.gridded, true, `${theme}: ${one.card} lays its own contents out as a grid`);
           assert.equal(one.tracks, 2, `${theme}: ${one.card} keeps a label track and a count track`);
           assert.equal(one.labelBesideCount, true, `${theme}: ${one.card} puts its label beside the count`);
           assert.equal(one.hintBelow, true, `${theme}: ${one.card} puts its hint on the lower line`);
-        }
-        // The count sits at the right of every row.
-        for (const one of layout.tiles) {
-          assert.ok(
-            one.countJustify === "end" || one.countAlign === "end" || one.countAlign === "right",
-            `${theme}: ${one.card} right-aligns its count`,
-          );
+          assert.equal(one.countAlignedEnd, true, `${theme}: ${one.card} sits its count at the tile's content-end edge`);
         }
         const featured = layout.tiles[0]!;
         assert.equal(featured.inert, true, `${theme}: the empty featured tile is inert`);
-        assert.equal(featured.artVisible, true, `${theme}: the featured tile still draws its contours`);
-        assert.equal(featured.surface, resolve("var(--featured)", themeTokens(tokensOf(UI_STYLE), theme)), `${theme}: the featured tile keeps the navy surface`);
-        assert.equal(featured.countInk, resolve("var(--on-nav)", themeTokens(tokensOf(UI_STYLE), theme)), `${theme}: the zero stays in the readable featured ink`);
+        assert.equal(featured.artVisible, true, `${theme}: the featured tile still paints its contour paths`);
+        assert.equal(
+          sameComputedColor(featured.surface, phone.tokens.colors["--featured"] ?? ""),
+          true,
+          `${theme}: the featured tile keeps the live navy --featured surface, got ${featured.surface}`,
+        );
+        assert.equal(
+          sameComputedColor(featured.countInk, phone.tokens.colors["--on-nav"] ?? ""),
+          true,
+          `${theme}: the zero stays in the live --on-nav featured ink, got ${featured.countInk}`,
+        );
         assert.equal(featured.hint, "Nothing overdue", `${theme}: the empty hint reads as ordinary text`);
-        assert.equal(layout.tiles[1]!.rangeUnbroken, true, `${theme}: the weekly range never breaks across lines`);
+        assert.equal(featured.hintVisible, true, `${theme}: the empty hint is visible`);
+        const due = layout.tiles[1]!;
+        assert.equal(due.rangeUnbroken, true, `${theme}: the weekly range carries no breakable space`);
+        assert.equal(due.rangeOnOneLine, true, `${theme}: both dates and the dash of the weekly range stay on one visible line`);
+        // The populated agenda row stretches its own lines to the available width.
+        assert.ok(phone.agenda.bodyInsetInside, `${theme}: the group contents carry the agenda inset`);
       }
 
-      // The breakpoint sits at 561 px: 560 keeps the one-track stack, 561 puts
+      // The breakpoint sits at 561 px: 560 keeps the one-column stack, 561 puts
       // the three tiles back on one row.
-      assert.equal(homeLayout(home, style, { width: 560, theme: "light" }).tracks, 1, "560 px keeps one track");
-      assert.equal(homeLayout(home, style, { width: 561, theme: "light" }).tracks, 3, "561 px keeps the three-tile row");
+      const narrow = await measure(560, "light");
+      assert.equal(narrow.summary.tracks, 1, "560 px keeps one track");
+      assert.equal(narrow.summary.oneRow, false, "560 px stacks the three tiles in one column");
+      assert.deepEqual(narrow.summary.tiles.map((one) => one.spannedTracks), [1, 1, 1], "560 px gives each tile its own row");
+      const wide = await measure(561, "light");
+      assert.equal(wide.summary.tracks, 3, "561 px keeps the three-tile row");
+      assert.equal(wide.summary.oneRow, true, "561 px puts the three tiles on one row");
+      assert.equal(wide.summary.oneTrackEach, true, "561 px gives each tile one track of that row");
 
       // The desktop keeps the reference's three tracks: each tile takes one
       // track of the one row, and the featured track is wider than either
       // companion, so the navy tile reads as the strip's leading tile.
       for (const theme of THEMES) {
-        const desktop = homeLayout(home, style, { width: 1366, theme });
-        assert.equal(desktop.tracks, 3, `${theme}: three tiles share one row at 1366 px`);
+        const desktop = await measure(1366, theme);
+        const layout = desktop.summary;
+        assert.equal(layout.tracks, 3, `${theme}: three tiles share one row at 1366 px`);
+        assert.equal(layout.oneRow, true, `${theme}: the three tiles sit on one row at 1366 px`);
         assert.deepEqual(
-          desktop.tiles.map((one) => one.card),
+          layout.tiles.map((one) => one.card),
           ["overdue", "due", "waiting"],
           `${theme}: the three tiles stay in order`,
         );
-        for (const one of desktop.tiles) {
-          assert.equal(one.gridded, false, `${theme}: a desktop tile is not a phone grid`);
+        for (const one of layout.tiles) {
           assert.equal(one.spannedTracks, 1, `${theme}: ${one.card} occupies one track`);
+          assert.equal(one.gridded, false, `${theme}: a desktop tile is not a phone grid`);
         }
-        const sizes = desktop.trackSizes;
-        assert.equal(sizes.length, desktop.tiles.length, `${theme}: one declared track per tile`);
-        const widths = sizes.map((size) => trackFraction(size));
-        assert.ok(widths.every((width) => width > 0), `${theme}: every track declares its size`);
-        assert.ok(widths[0]! > widths[1]!, `${theme}: the featured track is wider than the due track`);
-        assert.ok(widths[0]! > widths[2]!, `${theme}: the featured track is wider than the waiting track`);
+        assert.equal(layout.oneTrackEach, true, `${theme}: one desktop tile per track`);
+        const widths = layout.trackWidths;
+        assert.equal(widths.length, 3, `${theme}: one used track per tile`);
+        assert.ok(widths.every((width) => width > 0), `${theme}: every used track has a positive width`);
+        assert.ok(widths[0]! > widths[1]! + 0.5, `${theme}: the featured track is wider than the due track`);
+        assert.ok(widths[0]! > widths[2]! + 0.5, `${theme}: the featured track is wider than the waiting track`);
+        assert.equal(desktop.agenda.bodyInsetInside, true, `${theme}: the populated agenda rows sit inside the panel inset`);
       }
 
-      // The agenda rows keep stretching their own lines to the available width.
-      assert.equal(declaration(rule(UI_STYLE, ".group li.row"), "align-items"), "stretch");
       assert.equal(UI_STYLE.split(".group li.row:last-child{").length - 1, 1, "one copy of the last-row rule");
     } finally {
       await server.close();

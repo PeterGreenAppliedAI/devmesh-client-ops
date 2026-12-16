@@ -54,7 +54,6 @@ import {
   homeActionsOf,
   homeGroupOf,
   homeIndicatorTone,
-  homeStylesheet,
   readHome,
   homeField,
   homeFieldNames,
@@ -69,7 +68,6 @@ import {
   cardLandsOn,
 } from "./home-groups.ts";
 import { Page, attrOf, visibleText } from "./page-reader.ts";
-import { effectiveCss, frameOf, resolveValue, themeTokens } from "./style-rules.ts";
 import { readRecord } from "./record-page.ts";
 import { ClientPage } from "./client-page.ts";
 
@@ -79,6 +77,10 @@ import { ClientPage } from "./client-page.ts";
 
 /** The file-scoped lazy Chromium fixture this file shares across its cases. */
 const browserFixture: BrowserFixture = browserStyles();
+
+/** Chromium's serializer for the featured navy `#27386b` and the on-nav white `#ffffff`. */
+const NAVY = "rgb(39, 56, 107)";
+const WHITE = "rgb(255, 255, 255)";
 
 /** Run one callback against a live route of this file's running server. */
 async function onRoute<T>(
@@ -1344,19 +1346,26 @@ describe("home composition: one row per qualifying record in its first attention
 
       // The heading's mark is painted in the same ink the Open chip prints in,
       // in both themes, so a person meets one neutral Open treatment twice:
-      // once on the band and once on the record.
-      const style = homeStylesheet(document);
-      const chip = home.page.descendants(home.page.withAttr("data-group-id").find((one) => attrOf(one, "data-group-id") === "blockers"))
-        .find((one) => attrOf(one, "data-field") === "status" && attrOf(one, "data-tone") === "neutral");
-      assert.notEqual(chip, undefined, "Access shows its own neutral Open chip");
-      const dot = home.page
-        .descendants(home.page.withAttr("data-group-id").find((one) => attrOf(one, "data-group-id") === "blockers"))
-        .find((one) => one.tag === "i" && attrOf(one, "data-tone") === "neutral");
-      assert.notEqual(dot, undefined, "the blockers heading draws the neutral dot");
+      // once on the band and once on the record. Both are measured in Chromium:
+      // the mark is the blockers group's own h2 incident, the chip is Access's
+      // own status field, and the two are compared as the browser serializes them.
       for (const theme of ["light", "dark"] as const) {
-        const dotInk = effectiveCss(style, frameOf(dot!), { width: 1366, theme }).get("background");
-        const chipInk = effectiveCss(style, frameOf(chip!), { width: 1366, theme }).get("color");
-        assert.equal(dotInk, chipInk, `${theme}: the heading dot wears the Open chip's own ink`);
+        await onRoute(server.origin, "/", 1366, theme, async (view) => {
+          const group = view.locator("main [data-group-id=blockers]");
+          assert.equal(await group.count(), 1, `${theme}: the Open blockers group is drawn once`);
+          const mark = group.locator("h2 i[data-tone=neutral]");
+          const chip = group.locator(`[data-record-id="${ids.accessId}"] [data-field=status][data-tone=neutral]`);
+          assert.equal(await mark.count(), 1, `${theme}: the blockers h2 draws one neutral heading mark`);
+          assert.equal(await chip.count(), 1, `${theme}: Access shows one neutral Open chip in its status field`);
+          assert.equal(await mark.isVisible(), true, `${theme}: the heading mark is visible`);
+          assert.equal(await chip.isVisible(), true, `${theme}: Access's Open chip is visible`);
+          const markInk = (await restingStyle(view, mark, ["background-color"]))["background-color"] ?? "";
+          const chipInk = (await restingStyle(view, chip, ["color"]))["color"] ?? "";
+          assert.ok(
+            sameComputedColor(markInk, chipInk),
+            `${theme}: the heading mark wears Access's own Open chip ink, got ${markInk} and ${chipInk}`,
+          );
+        });
       }
 
       // The rows keep their ancestry and the tasks their owner and due date.
@@ -1716,35 +1725,65 @@ describe("home composition: one divided agenda bar and one readable featured zer
       assert.deepEqual(home.groupOrder, ["recent-activity", "engagements"], "no attention group is drawn");
 
       // The featured tile keeps the navy surface, the readable count ink and
-      // its contour artwork at both themes and both specified widths.
-      const style = homeStylesheet(document);
+      // its painted contour artwork at both themes and both specified widths,
+      // read from Chromium's own rendering of the served page. The 1366 px
+      // light page is reused for the agenda frame below.
+      let agenda = await browserFixture.withPage(
+        { origin: server.origin, path: "/" },
+        { width: 1366, theme: "light" },
+        async (view) => {
+          const layout = await homeLayout(view, { width: 1366, theme: "light" });
+          const featured = layout.tiles[0]!;
+          assert.equal(featured.card, "overdue");
+          assert.equal(featured.inert, true, "1366/light: the zero tile is inert");
+          assert.equal(featured.artVisible, true, "1366/light: the contours are painted with visible paths");
+          assert.ok(
+            sameComputedColor(featured.surface, NAVY),
+            `1366/light: the navy featured surface, got ${featured.surface}`,
+          );
+          assert.ok(
+            sameComputedColor(featured.countInk, WHITE),
+            `1366/light: the count stays readable in white, got ${featured.countInk}`,
+          );
+          assert.equal(featured.hint, "Nothing overdue", "1366/light: the empty hint reads as ordinary text");
+          return await homeAgendaLayout(view);
+        },
+      );
       for (const viewport of [
-        { width: 1366, theme: "light" as const },
         { width: 390, theme: "light" as const },
         { width: 390, theme: "dark" as const },
       ]) {
-        const layout = homeLayout(home, style, viewport);
-        const featured = layout.tiles[0]!;
-        const tokens = new Map(
-          [...style.matchAll(/--([A-Za-z0-9-]+):([^;}]+)/g)].map((match) => [`--${match[1]}`, match[2] ?? ""]),
-        );
-        void tokens;
-        assert.equal(featured.card, "overdue");
-        assert.equal(featured.inert, true, `${viewport.width}/${viewport.theme}: the zero tile is inert`);
-        assert.equal(featured.artVisible, true, `${viewport.width}/${viewport.theme}: the contours are drawn`);
-        assert.equal(featured.surface, "#27386b", `${viewport.width}/${viewport.theme}: the navy featured surface`);
-        assert.equal(featured.countInk, "#ffffff", `${viewport.width}/${viewport.theme}: the count stays readable`);
+        await browserFixture.withPage({ origin: server.origin, path: "/" }, viewport, async (view) => {
+          const layout = await homeLayout(view, viewport);
+          const featured = layout.tiles[0]!;
+          assert.equal(featured.card, "overdue");
+          assert.equal(featured.inert, true, `${viewport.width}/${viewport.theme}: the zero tile is inert`);
+          assert.equal(featured.artVisible, true, `${viewport.width}/${viewport.theme}: the contours are painted with visible paths`);
+          assert.ok(
+            sameComputedColor(featured.surface, NAVY),
+            `${viewport.width}/${viewport.theme}: the navy featured surface, got ${featured.surface}`,
+          );
+          assert.ok(
+            sameComputedColor(featured.countInk, WHITE),
+            `${viewport.width}/${viewport.theme}: the count stays readable in white, got ${featured.countInk}`,
+          );
+        });
       }
 
       // The agenda's one header and one footer each span the panel edge to
-      // edge, with the inset inside them and one empty sentence between.
-      const agenda = homeAgendaLayout(home, style, { width: 1366, theme: "light" });
-      assert.equal(agenda.panelEdgeToEdge, true, "the bars run to the panel edges");
+      // edge, with a measured inset inside them and one visible sentence between.
+      assert.equal(agenda.panelEdgeToEdge, true, "the panel keeps no inline padding, so its bars run to the panel edges");
       assert.equal(agenda.headerRule.drawn, true, "the header draws its own bottom rule");
-      assert.equal(agenda.headerRule.width, "1px");
+      assert.equal(agenda.headerRule.width, 1, "the header's rule is one pixel wide");
       assert.equal(agenda.footerRule.drawn, true, "the footer draws its own top rule");
-      assert.equal(agenda.footerRule.width, "1px");
-      assert.equal(agenda.bodyInset, true, "the group contents carry the inset");
+      assert.equal(agenda.footerRule.width, 1, "the footer's rule is one pixel wide");
+      assert.equal(agenda.bodyInsetInside, true, "the body contents carry the measured inset on both sides");
+      assert.ok(agenda.bodyInset.start > 0, "the body is inset from the panel's inner start edge");
+      assert.ok(agenda.bodyInset.end > 0, "the body is inset from the panel's inner end edge");
+      assert.equal(agenda.emptySentence, "Nothing needs attention.", "the agenda states it once, as its own visible empty state");
+      assert.equal(agenda.emptyVisible, true, "the empty sentence is visible between the bars");
+      assert.equal(agenda.sentenceBetweenBars, true, "the empty sentence lies between the header and the footer");
+      assert.equal(agenda.sentenceBeforeActions, true, "the empty sentence precedes the agenda's creation actions");
       assert.equal(homeEmptySentence(home), "Nothing needs attention.", "the agenda states it once, as its own empty state");
       assert.equal(document.split("Nothing needs attention.").length - 1, 1, "one sentence only");
 
