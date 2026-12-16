@@ -21,8 +21,8 @@
 import assert from "node:assert/strict";
 import { attrOf, exactText, Page, visibleText, type PageElement } from "./page-reader.ts";
 import { readForm, type FormPage } from "./form-page.ts";
-import { effectiveCss, frameOf } from "./style-rules.ts";
-import { cascadeStyle } from "./stylesheet.ts";
+import type { Locator } from "playwright-core";
+import { browserStyles, computedStyle } from "./browser-styles.ts";
 
 // The exact, whitespace-preserving text accessor lives with the reader so every
 // document reader shares one spelling of it; re-exported here for the callers
@@ -167,37 +167,49 @@ export class TranscriptPage {
    * values, so the submitted and the kept value are read from their own
    * elements rather than from one sentence.
    */
-  conflicts(): ResultConflict[] {
-    const style = servedStyles(this.page.html);
-    return this.page.withAttr("data-result-conflict").map((entry) => {
-      const field = visibleText(this.page.descendants(entry).find((child) => child.tag === "dt"));
-      const submittedElement = this.page.first(entry, "data-conflict-submitted");
-      const keptElement = this.page.first(entry, "data-conflict-kept");
-      assert.notEqual(submittedElement, undefined, `the ${field} conflict marks its submitted value`);
-      assert.notEqual(keptElement, undefined, `the ${field} conflict marks its kept value`);
-      if (submittedElement === undefined || keptElement === undefined) {
-        throw new Error(`the ${field} conflict marks both of its values`);
-      }
-      return {
-        field,
-        text: visibleText(entry),
-        submitted: displayedValue(submittedElement, "submitted ", style, `${field} submitted`),
-        kept: displayedValue(keptElement, "kept ", style, `${field} kept`),
-        datetimes: this.page
-          .descendants(entry)
-          .filter((element) => element.tag === "time")
-          .map((element) => attrOf(element, "datetime")),
-        links: this.page.links(entry).map((anchor) => ({
-          label: visibleText(anchor),
-          href: anchor.href ?? "",
-        })),
-      };
-    });
+  async conflicts(): Promise<ResultConflict[]> {
+    // A result that reports no conflict entry has nothing to observe, so its
+    // empty list is read without launching a browser.
+    if (this.page.withAttr("data-result-conflict").length === 0) return [];
+    return await browserFixture.withPage(
+      { html: this.page.html },
+      { width: READ_WIDTH, theme: READ_THEME },
+      async (view) => {
+        const entries = view.locator("[data-result-conflict]");
+        const count = await entries.count();
+        const rows: ResultConflict[] = [];
+        for (let index = 0; index < count; index += 1) {
+          const entry = entries.nth(index);
+          const label = entry.locator("dt");
+          assert.equal(await label.count(), 1, `conflict entry ${index + 1} carries one field label`);
+          const field = collapseSpaces(await label.innerText());
+          const rawText = await entry.evaluate((element) => element.textContent ?? "");
+          const rawLinks = await entry.locator("a").evaluateAll((anchors) =>
+            anchors.map((anchor) => ({
+              text: anchor.textContent ?? "",
+              href: anchor.getAttribute("href") ?? "",
+            })),
+          );
+          const datetimes = await entry
+            .locator("time")
+            .evaluateAll((times) => times.map((time) => time.getAttribute("datetime") ?? ""));
+          rows.push({
+            field,
+            text: collapseSpaces(rawText),
+            submitted: await observedValue(entry, "data-conflict-submitted", "submitted ", `${field} submitted`),
+            kept: await observedValue(entry, "data-conflict-kept", "kept ", `${field} kept`),
+            datetimes,
+            links: rawLinks.map((anchor) => ({ label: collapseSpaces(anchor.text), href: anchor.href })),
+          });
+        }
+        return rows;
+      },
+    );
   }
 
   /** The conflict entry for one field, or undefined when the result reports none. */
-  conflict(field: string): ResultConflict | undefined {
-    const found = this.conflicts().filter((entry) => entry.field === field);
+  async conflict(field: string): Promise<ResultConflict | undefined> {
+    const found = (await this.conflicts()).filter((entry) => entry.field === field);
     return found.length === 1 ? found[0] : undefined;
   }
 
@@ -361,62 +373,39 @@ export interface PassagesPager {
   readonly range: string;
 }
 
-/** The width and theme a conflict value is measured at: the served sheet's own default. */
+/** The width and theme conflict values are observed at: the served sheet's own default. */
 const READ_WIDTH = 1366;
 const READ_THEME = "light" as const;
 
-/** Every stylesheet a served page applies, joined in cascade order. */
-function servedStyles(html: string): string {
-  return cascadeStyle(html);
-}
+/** The file-scoped lazy browser fixture; only a conflict read launches Chromium. */
+const browserFixture = browserStyles();
 
-/**
- * The whitespace a browser preserves for one element: its own `white-space`,
- * or the one it inherits from the nearest ancestor that states it. A page that
- * states none anywhere collapses runs, as a browser does.
- */
-function whitespaceOf(element: PageElement, style: string): string {
-  const css = effectiveCss(style, frameOf(element), { width: READ_WIDTH, theme: READ_THEME });
-  if (css.has("white-space")) return css.get("white-space") as string;
-  let ancestor = element.ancestors[element.ancestors.length - 1];
-  while (ancestor !== undefined) {
-    const inherited = effectiveCss(style, frameOf(ancestor), { width: READ_WIDTH, theme: READ_THEME });
-    if (inherited.has("white-space")) return inherited.get("white-space") as string;
-    ancestor = ancestor.ancestors[ancestor.ancestors.length - 1];
-  }
-  return "normal";
-}
-
-/** The whitespace modes that keep a value's own spaces and line breaks. */
-function preservesWhitespace(mode: string): boolean {
-  return ["pre", "pre-wrap", "pre-line", "break-spaces"].includes(mode);
-}
-
-/** The words one mode shows for a run: collapsed outside, exact when preserved. */
-function foldWhitespace(text: string, mode: string): string {
-  if (mode === "pre-line") {
-    // `pre-line` keeps line breaks and folds spaces.
-    return text
-      .split(/\n/)
-      .map((line) => line.replace(/[ \t\f\r]+/g, " ").trim())
-      .filter((line) => line !== "")
-      .join("\n");
-  }
-  if (preservesWhitespace(mode)) return text;
+/** Runs of whitespace folded to one space, as a summary sentence reads. */
+function collapseSpaces(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
 /**
- * One labelled conflict value as a reader sees it: the value element's own text
- * read exactly as served, folded by the whitespace mode the served stylesheet
- * gives it (or gives it by inheritance), then the fixed label and its one
- * separator removed. Collapsing whitespace folds runs to one space and trims
- * the outside, exactly as a browser does; a preserving mode keeps the text.
+ * One labelled conflict value as a reader sees it: the value is located inside
+ * its own conflict entry, checked to exist uniquely and to be visible, then
+ * observed through Chromium's computed `white-space` mode and rendered
+ * `innerText`. Only the fixed label and its single separator are removed; the
+ * remaining rendered string is returned as shown, without trimming, folding,
+ * decoding again or reconstructing annotations.
  */
-function displayedValue(element: PageElement, label: string, style: string, what: string): string {
-  const mode = whitespaceOf(element, style);
-  const shown = foldWhitespace(exactText(element), mode);
-  assert.ok(shown.startsWith(label), `the ${what} value carries its own ${label.trim()} label`);
+async function observedValue(entry: Locator, marker: string, label: string, what: string): Promise<string> {
+  const found = entry.locator(`[${marker}]`);
+  const count = await found.count();
+  assert.equal(count, 1, `the ${what} value is marked once, not ${count} times`);
+  const value = found.first();
+  assert.ok(await value.isVisible(), `the ${what} value is visible to a reader`);
+  const css = await computedStyle(value, ["white-space"]);
+  const mode = css["white-space"] ?? "";
+  const shown = await value.innerText();
+  assert.ok(
+    shown.startsWith(label),
+    `the ${what} value (white-space: ${mode}) carries its own ${label.trim()} label, read ${JSON.stringify(shown)}`,
+  );
   return shown.slice(label.length);
 }
 
