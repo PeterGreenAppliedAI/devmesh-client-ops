@@ -21,8 +21,12 @@ import { registerRoutes } from "../src/index.ts";
 import { escapeHtml } from "../src/html.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { readDue, type CollectionRow } from "./collection-page.ts";
+import { readDue, type CollectionRow, type DueRowLayout } from "./collection-page.ts";
 import { attrOf, Page, visibleText } from "./page-reader.ts";
+import { browserStyles, type BrowserFixture, type BrowserPage } from "./browser-styles.ts";
+
+/** The file-scoped lazy Chromium fixture this file shares across its cases. */
+const browserFixture: BrowserFixture = browserStyles();
 
 const roots: string[] = [];
 after(() => {
@@ -198,18 +202,32 @@ describe("ui-values: Due renders the shared vocabulary", () => {
       );
       assert.equal(row.datetime, LEAP_DAY, "the row's own day is readable and stored");
       assert.equal(row.date, "Tue 29 Feb 2028", "the row shows the shared readable text");
-      const layout = row.dueLayout({ width: 1366, theme: "light" });
+      // Both the leap-day row and the overdue row are measured together on the
+      // one served response at 1366 px light, and each reading is reused.
+      const late = rowOf(due.body, "/tasks/task-2");
+      const measured: Record<string, DueRowLayout> = {};
+      await browserFixture.withPage(
+        { html: due.body },
+        { width: 1366, theme: "light" },
+        async (view: BrowserPage) => {
+          measured["task-1"] = await row.dueLayout(view, { width: 1366, theme: "light" });
+          measured["task-2"] = await late.dueLayout(view, { width: 1366, theme: "light" });
+        },
+      );
+      const layout = measured["task-1"]!;
       assert.equal(layout.day?.day, LEAP_DAY, "the Due value's own semantic day is the stored leap day");
       assert.equal(layout.day?.label, "Tue 29 Feb 2028", "the Due value shows that day readably");
       assert.equal(layout.calendar, "calendar", "the Due value draws its calendar beside the day");
       assert.ok(layout.calendarSeparated, "the calendar is held apart from the day it stands beside");
+      assert.ok(layout.calendarGap > 0, "the visible calendar-to-date separation is a real distance");
+      assert.deepEqual(layout.day, { label: "Tue 29 Feb 2028", day: LEAP_DAY },
+        "the written date and the semantic day sit inside the leap task's own Due value");
       assert.equal(textOf(fieldMarkupOf(row, "Owner")), OWNER, "the owner reads literally");
       assert.ok(due.body.includes("on_hold &lt;A&gt;"), "the owner's angle brackets are escaped");
       assert.ok(!due.body.includes("on_hold <A>"), "the owner never reaches the document unescaped");
       assert.deepEqual(optionLabels(due.body, "owner"), ["All owners", "Sam", OWNER], "owners stay free text");
 
       // The overdue group's row shows its own badge on the warning pair.
-      const late = rowOf(due.body, "/tasks/task-2");
       const lateStatus = late.field("Status")!;
       assert.equal(lateStatus.text, "Waiting");
       const lateBadge = late.page
@@ -217,7 +235,8 @@ describe("ui-values: Due renders the shared vocabulary", () => {
         .find((element) => attrOf(element, "class").split(/\s+/).includes("badge"))!;
       assert.equal(visibleText(lateBadge), "Waiting", "the waiting status reads as its own word");
       assert.equal(attrOf(lateBadge, "data-tone"), "warning", "the waiting status is a warning badge");
-      assert.equal(late.dueLayout({ width: 1366, theme: "light" }).day?.day, "2028-02-27", "the overdue row stores its own day");
+      assert.equal(measured["task-2"]!.day?.day, "2028-02-27", "the overdue row stores its own day");
+      assert.ok(measured["task-2"]!.calendarSeparated, "the overdue row keeps its calendar apart from its day");
 
       // The introduction and both captions carry the same readable days.
       const page = readDue(due.body);
@@ -235,8 +254,7 @@ describe("ui-values: Due renders the shared vocabulary", () => {
       assert.equal(row.field("Due date"), undefined, "the Due row shows no Due date field");
       assert.equal(row.field("Due")!.text, "Tue 29 Feb 2028", "the Due field reads the day beside its own label");
       assert.equal(row.field("Due")!.glyph, "calendar", "the Due value draws its calendar beside the words");
-      assert.equal(row.dueLayout({ width: 1366, theme: "light" }).day?.label, "Tue 29 Feb 2028",
-        "the Due field's value is that same labelled day");
+      assert.equal(layout.day?.label, "Tue 29 Feb 2028", "the Due field's value is that same labelled day");
     } finally {
       await app.close();
     }
