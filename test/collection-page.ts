@@ -1303,6 +1303,17 @@ export class CollectionPage {
               const css = getComputedStyle(node);
               if (css.display === "none" || css.visibility === "hidden") return false;
               if (css.clipPath === "inset(50%)") return false;
+              // A zero-area box clips everything inside it: the element itself, and
+              // each ancestor that hides its overflow while drawing no area of its own.
+              const drawn = node === el ? box : node.getBoundingClientRect();
+              const hides =
+                css.overflow === "hidden" ||
+                css.overflow === "clip" ||
+                css.overflowX === "hidden" ||
+                css.overflowX === "clip" ||
+                css.overflowY === "hidden" ||
+                css.overflowY === "clip";
+              if (hides && (drawn.width <= 0 || drawn.height <= 0)) return false;
             }
             return true;
           };
@@ -1401,7 +1412,12 @@ export class CollectionPage {
             const laid = rowCells
               .map((cell, index) => {
                 const css = getComputedStyle(cell);
-                if (css.display === "none") return null;
+                // The cell keeps the header at its own position first, so a cell
+                // dropped here never shifts the later columns into a neighbour's slot.
+                const column = labels[index] ?? "";
+                // Then it is dropped when a person cannot see it, so a clipped cell
+                // cannot stand in for the first line's leading or trailing column.
+                if (!visible(cell)) return null;
                 const start = Number.parseInt(css.gridColumnStart, 10) || 1;
                 const endRaw = Number.parseInt(css.gridColumnEnd, 10);
                 const end = css.gridColumnEnd === "-1"
@@ -1411,7 +1427,7 @@ export class CollectionPage {
                     : start + 1;
                 return {
                   cell,
-                  column: labels[index] ?? "",
+                  column,
                   row: Number.parseInt(css.gridRowStart, 10) || 1,
                   span: [start, Math.max(start, end - 1)] as [number, number],
                   order: css.order || "0",
