@@ -2904,7 +2904,7 @@ describe("grouped-form-style: the Tasks document's task title and client links",
           assert.ok(sameComputedColor(titleVisited["color"] ?? "", tokens.colors["--text"] ?? ""),
             `${at}: a visited List title keeps theme ink`);
           assert.equal(titleVisited["font-weight"], "650", `${at}: a visited List title stays weighted 650`);
-          assert.notEqual(titleVisited["text-decoration-line"], "underline", `${at}: a visited List title keeps no resting underline`);
+          assert.equal(titleVisited["text-decoration-line"], "none", `${at}: a visited List title keeps no resting underline`);
           const clientVisited = await restingStyle(visit, client, ["color", "text-decoration-line"]);
           assert.ok(sameComputedColor(clientVisited["color"] ?? "", tokens.colors["--muted"] ?? ""),
             `${at}: a visited client reads in muted ink`);
