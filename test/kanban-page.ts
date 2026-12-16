@@ -489,14 +489,23 @@ export async function cardLayoutOf(
     const panelBox = await renderedBox(panel, `${what} panel`);
     const triggerBox = await borderedWidth(summary, `${what} trigger`);
     const facts = panel.locator("dl .fact");
+    const rows = await facts.all();
+    assert.equal(rows.length, 5, `${what}: the panel prints five labelled facts`);
     const labels = await facts.locator("dt").allInnerTexts();
     const values = await facts.locator("dd").allInnerTexts();
+    assert.equal(labels.length, 5, `${what}: every fact carries its own label`);
+    assert.equal(values.length, 5, `${what}: every fact carries its marked value`);
+    const shown = await Promise.all(
+      rows.map(async (row) =>
+        (await row.locator("dt").first().isVisible()) && (await row.locator("dd").first().isVisible()),
+      ),
+    );
     const selectCount = await panel.locator("form[data-form='move'] select").count();
     const submitCount = await panel.locator("form[data-form='move'] button[type='submit']").count();
     const closeVisible = await details.locator("summary [data-close]").first().isVisible();
     const allVisible =
       (await panel.isVisible()) &&
-      (await facts.first().isVisible()) &&
+      shown.every((one) => one) &&
       (await panel.locator("form[data-form='move'] select").first().isVisible()) &&
       (await panel.locator("form[data-form='move'] button[type='submit']").first().isVisible());
     return {
@@ -528,7 +537,10 @@ export async function laneBordersOf(
 ): Promise<{
   readonly topWidth: number;
   readonly topColor: string;
+  /** The right edge's own resolved colour. */
   readonly sideColor: string;
+  /** The left edge's own resolved colour, so both sides answer for themselves. */
+  readonly leftColor: string;
 }> {
   const lane = boardLaneOf(view, kind);
   const css = await computedStyle(lane, [
@@ -541,6 +553,7 @@ export async function laneBordersOf(
     topWidth: computedPixel(css["border-top-width"] ?? "", `${kind} lane top edge`),
     topColor: css["border-top-color"] ?? "",
     sideColor: css["border-right-color"] ?? "",
+    leftColor: css["border-left-color"] ?? "",
   };
 }
 
