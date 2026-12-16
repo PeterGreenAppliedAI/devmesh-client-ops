@@ -24,7 +24,7 @@ import type { Locator } from "playwright-core";
 import { attrOf, glyphIn, Page, spokenText, visibleText, type PageElement } from "./page-reader.ts";
 import { effectiveCss, frameOf, inheritedCss, pxOf } from "./style-rules.ts";
 import { cascadeStyle } from "./stylesheet.ts";
-import { LAYOUT_EPSILON, type BrowserPage, type PageOptions } from "./browser-styles.ts";
+import { computedPixel, LAYOUT_EPSILON, type BrowserPage, type PageOptions } from "./browser-styles.ts";
 
 /** One anchor as a person reads it: its whole visible name and its destination. */
 export interface CollectionLink {
@@ -414,6 +414,17 @@ export interface RowMeasurement {
   readonly day: { readonly rect: RenderedRect | null; readonly label: string; readonly day: string } | null;
 }
 
+/** One field as the page reports it, before its pixel lengths are validated. */
+interface RawFieldMeasurement extends Omit<FieldMeasurement, "minWidth" | "valueMinWidth"> {
+  readonly minWidth: string;
+  readonly valueMinWidth: string;
+}
+
+/** Everything one browser measurement reads from a Due row, before validation. */
+interface RawRowMeasurement extends Omit<RowMeasurement, "fields"> {
+  readonly fields: Readonly<Record<string, RawFieldMeasurement | null>>;
+}
+
 /** True when a measured value's computed style lets its words break inside its field. */
 function wraps(measured: FieldMeasurement): boolean {
   return measured.overflowWrap === "anywhere" || measured.wordBreak === "break-word";
@@ -754,17 +765,28 @@ export class CollectionRow {
   /** Measure this row's fields, title, badge, facts line and Due value in Chromium. */
   private async measure(view: BrowserPage): Promise<RowMeasurement> {
     const labels = ["Task", "Status", "Owner", "Priority", "Due"];
-    return await this.liveRow(view).evaluate((row, wanted): RowMeasurement => {
+    const raw = await this.liveRow(view).evaluate((row, wanted): RawRowMeasurement => {
       const zero = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
       const rectOf = (element: Element | null): RenderedRect | null => {
         if (element === null) return null;
         const box = element.getBoundingClientRect();
         return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height };
       };
+      // A fully clipped element -- hidden by its own clip or clip-path, or by any
+      // ancestor that clips its subtree away -- paints nothing a reader can see.
+      const clipped = (style: CSSStyleDeclaration): boolean => {
+        const clipPath = style.clipPath.replace(/\s+/g, "");
+        if (clipPath === "inset(50%)" || clipPath === "inset(50%50%50%50%)") return true;
+        const clip = style.clip.replace(/\s+/g, " ").trim();
+        return /^rect\(0(?:px)?[, ]+0(?:px)?[, ]+0(?:px)?[, ]+0(?:px)?\)$/.test(clip);
+      };
       const visible = (element: Element | null): boolean => {
         if (element === null) return false;
-        const style = getComputedStyle(element);
-        if (style.display === "none" || style.visibility === "hidden") return false;
+        for (let node: Element | null = element; node !== null; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (style.display === "none" || style.visibility === "hidden") return false;
+          if (clipped(style)) return false;
+        }
         const box = element.getBoundingClientRect();
         return box.width > 0 && box.height > 0;
       };
@@ -778,7 +800,7 @@ export class CollectionRow {
             element.getAttribute("data-field-label") === label &&
             element.querySelector("[data-field-value]") !== null,
         ) ?? null;
-      const fieldOf = (label: string): FieldMeasurement | null => {
+      const fieldOf = (label: string): RawFieldMeasurement | null => {
         const container = containerOf(label);
         if (container === null) return null;
         const valueElement = container.querySelector("[data-field-value]");
@@ -794,17 +816,17 @@ export class CollectionRow {
           value: rectOf(valueElement),
           display: containerStyle.display,
           direction: containerStyle.flexDirection,
-          minWidth: number(containerStyle.minWidth),
+          minWidth: containerStyle.minWidth,
           containerShrink: number(containerStyle.flexShrink),
           labelShrink: labelStyle === null ? 1 : number(labelStyle.flexShrink),
           valueShrink: valueStyle === null ? 1 : number(valueStyle.flexShrink),
           overflowWrap: valueStyle === null ? "" : valueStyle.overflowWrap,
           wordBreak: valueStyle === null ? "" : valueStyle.wordBreak,
-          valueMinWidth: valueStyle === null ? 0 : number(valueStyle.minWidth),
+          valueMinWidth: valueStyle === null ? "0px" : valueStyle.minWidth,
           labelVisible: visible(labelElement),
         };
       };
-      const fields: Record<string, FieldMeasurement | null> = {};
+      const fields: Record<string, RawFieldMeasurement | null> = {};
       for (const label of wanted) fields[label] = fieldOf(label);
       const taskContainer = containerOf("Task");
       const rowtopElement = taskContainer === null ? null : taskContainer.parentElement;
@@ -860,11 +882,15 @@ export class CollectionRow {
                 .map((child) => child.getAttribute("data-field-label") ?? ""),
             };
       const dueValue = dueContainer === null ? null : dueContainer.querySelector("[data-field-value]");
-      const glyphElement = dueValue === null ? null : dueValue.querySelector("[data-icon]");
+      // The calendar is the SVG drawn inside the Due value's marked wrapper: the
+      // wrapper alone paints nothing, so only a positively sized SVG reports it.
+      const glyphWrapper = dueValue === null ? null : dueValue.querySelector("[data-icon]");
+      const glyphSvg = glyphWrapper === null ? null : glyphWrapper.querySelector("svg");
+      const glyphBox = rectOf(glyphSvg);
       const glyph =
-        glyphElement === null
+        glyphWrapper === null || glyphBox === null || glyphBox.width <= 0 || glyphBox.height <= 0
           ? null
-          : { name: glyphElement.getAttribute("data-icon") ?? "", rect: rectOf(glyphElement) };
+          : { name: glyphWrapper.getAttribute("data-icon") ?? "", rect: glyphBox };
       const dayElement = dueValue === null ? null : dueValue.querySelector("time");
       const day =
         dayElement === null
@@ -876,6 +902,17 @@ export class CollectionRow {
             };
       return { fields, rowtop, title, badge, facts, glyph, day };
     }, labels);
+    const validated: Record<string, FieldMeasurement | null> = {};
+    for (const [label, field] of Object.entries(raw.fields)) {
+      validated[label] = field === null || field === undefined
+        ? null
+        : {
+            ...field,
+            minWidth: computedPixel(field.minWidth, `row ${this.id} ${label} min-width`),
+            valueMinWidth: computedPixel(field.valueMinWidth, `row ${this.id} ${label} value min-width`),
+          };
+    }
+    return { ...raw, fields: validated };
   }
 
   /** The date this row displays, read from the row's own `time` element. */
