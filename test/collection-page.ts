@@ -201,6 +201,10 @@ export interface RowField {
  * with and the one it ends with, and the labelled fields beneath that pair.
  */
 export interface RowLayout {
+  /** The row's inner content width in px after its own padding, as the tracks share it. */
+  readonly contentWidth: number;
+  /** The resolved column gap the tracks leave between them, in px. */
+  readonly columnGap: number;
   readonly tracks: readonly number[];
   readonly cells: readonly {
     readonly column: string;
@@ -214,6 +218,20 @@ export interface RowLayout {
     readonly trailing: string;
     readonly leadingLink: CollectionLink | undefined;
     readonly trailingText: string;
+    /** The leading cell's used width in px, its share of the row's tracks. */
+    readonly leadingWidth: number;
+    /** The leading cell's content at its own intrinsic width, before the track shrinks it. */
+    readonly leadingIntrinsicWidth: number;
+    /** True when the leading track is narrower than its content's intrinsic width. */
+    readonly leadingShrinks: boolean;
+    /** The number of line fragments the leading cell's value wraps onto. */
+    readonly leadingLines: number;
+    /** True when every fragment of the leading value stays inside the leading cell's own box. */
+    readonly leadingFits: boolean;
+    /** The trailing cell's used width in px, the size of its own track. */
+    readonly trailingWidth: number;
+    /** The trailing cell's content at its own intrinsic width. */
+    readonly trailingIntrinsicWidth: number;
   };
   /** The labelled fields in reading order beneath the first line. */
   readonly fields: readonly RowField[];
@@ -1402,6 +1420,35 @@ export class CollectionPage {
           const usedTracks = rawTracks === "" || rawTracks === "none"
             ? []
             : rawTracks.trim().split(/\s+/).map((one) => Number.parseFloat(one)).filter((one) => Number.isFinite(one));
+          // The content's own intrinsic width, measured from a hidden copy in the
+          // same parent so the element keeps its inherited type and colour rules.
+          const intrinsicWidth = (el: Element | null): number => {
+            if (el === null) return 0;
+            const host = el.parentElement ?? el;
+            const probe = el.cloneNode(true) as HTMLElement;
+            probe.removeAttribute("id");
+            probe.setAttribute("aria-hidden", "true");
+            probe.style.position = "absolute";
+            probe.style.left = "-9999px";
+            probe.style.top = "0";
+            probe.style.width = "max-content";
+            probe.style.maxWidth = "none";
+            probe.style.whiteSpace = "nowrap";
+            probe.style.overflow = "visible";
+            probe.style.visibility = "hidden";
+            probe.style.pointerEvents = "none";
+            host.appendChild(probe);
+            const measured = probe.getBoundingClientRect().width;
+            probe.remove();
+            return measured;
+          };
+          // The rendered fragments one element's contents break into, line by line.
+          const fragmentsOf = (el: Element | null): readonly DOMRect[] => {
+            if (el === null) return [];
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+          };
           const layoutFor = (one: HTMLElement) => {
             const rowCells = Array.from(one.querySelectorAll("td"));
             const rowStyle = getComputedStyle(one);
@@ -1409,6 +1456,10 @@ export class CollectionPage {
             const tracks = raw === "" || raw === "none"
               ? []
               : raw.trim().split(/\s+/).map((part) => Number.parseFloat(part)).filter((part) => Number.isFinite(part));
+            const rowPadX =
+              (Number.parseFloat(rowStyle.paddingLeft) || 0) + (Number.parseFloat(rowStyle.paddingRight) || 0);
+            const rowContentWidth = Math.max(0, one.clientWidth - rowPadX);
+            const columnGap = Number.parseFloat(rowStyle.columnGap) || Number.parseFloat(rowStyle.gap) || 0;
             const laid = rowCells
               .map((cell, index) => {
                 const css = getComputedStyle(cell);
@@ -1454,7 +1505,30 @@ export class CollectionPage {
                 };
               })
               .filter((field) => field.labelShown && field.label !== "");
+            const leadingValue = lead === undefined
+              ? null
+              : lead.cell.querySelector("[data-field-value]") ?? lead.cell;
+            const trailingValue = trail === undefined
+              ? null
+              : trail.cell.querySelector("[data-field-value]") ?? trail.cell;
+            const leadingBox = lead?.cell.getBoundingClientRect() ?? null;
+            const leadingFragments = fragmentsOf(leadingValue);
+            const leadingWidth = leadingBox?.width ?? 0;
+            const leadingLines = new Set(leadingFragments.map((r) => Math.round(r.top))).size;
+            const leadingFits =
+              leadingBox !== null &&
+              leadingFragments.length > 0 &&
+              leadingFragments.every((r) =>
+                r.left >= leadingBox.left - 0.5 &&
+                r.right <= leadingBox.right + 0.5 &&
+                r.top >= leadingBox.top - 0.5 &&
+                r.bottom <= leadingBox.bottom + 0.5);
+            const leadingIntrinsicWidth = intrinsicWidth(leadingValue);
+            const trailingWidth = trail?.cell.getBoundingClientRect().width ?? 0;
+            const trailingIntrinsicWidth = intrinsicWidth(trailingValue);
             return {
+              contentWidth: rowContentWidth,
+              columnGap,
               tracks,
               cells: laid.map((entry) => ({
                 column: entry.column,
@@ -1476,6 +1550,13 @@ export class CollectionPage {
                 trailingText: trail === undefined
                   ? ""
                   : text(trail.cell.querySelector("[data-field-value]") ?? trail.cell),
+                leadingWidth,
+                leadingIntrinsicWidth,
+                leadingShrinks: leadingIntrinsicWidth > leadingWidth + 0.5,
+                leadingLines,
+                leadingFits,
+                trailingWidth,
+                trailingIntrinsicWidth,
               },
               fields: rowFields,
               labels: Array.from(one.querySelectorAll("[data-field]")).filter((item) => visible(item)).map((item) => text(item)),

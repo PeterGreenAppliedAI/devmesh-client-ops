@@ -24,6 +24,7 @@ import {
   browserStyles,
   computedTokens,
   sameComputedColor,
+  LAYOUT_EPSILON,
   type BrowserFixture,
   type BrowserPage,
 } from "./browser-styles.ts";
@@ -2208,8 +2209,27 @@ describe("ui-style: the Tasks phone row reflow", () => {
         assert.equal(phone.tableMinWidth, 0, `${theme}: the Tasks minimum is zeroed on a phone`);
         assert.ok(phone.horizontalFit, `${theme}: the table needs no sideways scroll`);
         const layout = phone.rows[0]!;
+        const firstLine = layout.firstLine;
         assert.equal(layout.tracks.length, 2, `${theme}: the card is one title track and the status's own`);
         assert.ok(layout.tracks[0]! > layout.tracks[1]!, `${theme}: the title takes the wider share`);
+        // The trailing status track is sized to the status's own intrinsic
+        // width, so the badge is never squeezed below its words.
+        assert.ok(firstLine.trailingWidth >= firstLine.trailingIntrinsicWidth - LAYOUT_EPSILON,
+          `${theme}: the status track equals the status's intrinsic width (${firstLine.trailingWidth} vs ${firstLine.trailingIntrinsicWidth})`);
+        assert.ok(Math.abs(layout.tracks[1]! - firstLine.trailingIntrinsicWidth) <= LAYOUT_EPSILON,
+          `${theme}: the used status track agrees with the measured intrinsic width`);
+        // The title consumes the remaining content width after the gap.
+        assert.ok(Math.abs((firstLine.leadingWidth + layout.columnGap + firstLine.trailingWidth) - layout.contentWidth) <= LAYOUT_EPSILON,
+          `${theme}: title plus gap plus status fill the row's content width (${firstLine.leadingWidth} + ${layout.columnGap} + ${firstLine.trailingWidth} vs ${layout.contentWidth})`);
+        assert.ok(Math.abs(layout.tracks[0]! - firstLine.leadingWidth) <= LAYOUT_EPSILON,
+          `${theme}: the title's used track is its own measured width`);
+        // The long unbroken title is wider than its share, so its track shrinks
+        // and the title wraps inside it without spilling past its own cell.
+        assert.ok(firstLine.leadingIntrinsicWidth > firstLine.leadingWidth + LAYOUT_EPSILON,
+          `${theme}: the title's intrinsic width exceeds the room left beside the status`);
+        assert.ok(firstLine.leadingShrinks, `${theme}: the title track shrinks to the remaining space`);
+        assert.ok(firstLine.leadingLines > 1, `${theme}: the shrunk title wraps onto more than one line`);
+        assert.ok(firstLine.leadingFits, `${theme}: every wrapped fragment stays inside the title's cell`);
         assert.deepEqual(layout.firstLine.leading, "Title", `${theme}: the title leads the first line`);
         assert.deepEqual(layout.firstLine.trailing, "Status", `${theme}: the status trails the same line`);
         assert.deepEqual(layout.fields.map((field) => field.label),
@@ -2224,6 +2244,14 @@ describe("ui-style: the Tasks phone row reflow", () => {
         assert.deepEqual(layout.cells.map((cell) => [cell.row, cell.columnSpan.join("-"), cell.cssOrder]),
           [[1, "1-1", "0"], [1, "2-2", "0"], [2, "1-2", "0"], [3, "1-2", "0"], [4, "1-2", "0"]],
           `${theme}: the five cells keep their source order and no CSS order is authored`);
+        // Narrower still, the title's room follows the space left after the gap
+        // and its unsqueezed status, and the title keeps wrapping inside it.
+        const narrower = await list.observe(row, { width: 320, theme });
+        const narrow = narrower.rows[0]!;
+        assert.ok(narrow.firstLine.leadingWidth < firstLine.leadingWidth - LAYOUT_EPSILON,
+          `${theme}: the title track shrinks with the available width (${narrow.firstLine.leadingWidth} vs ${firstLine.leadingWidth})`);
+        assert.ok(narrow.firstLine.leadingShrinks && narrow.firstLine.leadingFits,
+          `${theme}: the title still wraps inside the room left beside the status`);
       }
       // Three absolute sort links, once each, in column order.
       assert.equal(main.match(/href="\/tasks\?sort=/g)?.length, 3, "the list panel keeps exactly three absolute sort links");
