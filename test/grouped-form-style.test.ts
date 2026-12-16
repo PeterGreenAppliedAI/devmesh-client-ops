@@ -36,7 +36,7 @@ import { ClientPage } from "./client-page.ts";
 import { readRecord } from "./record-page.ts";
 import { readMain, readShell } from "./shell-page.ts";
 import { readTranscript } from "./transcript-page.ts";
-import { homeField, readHome } from "./home-groups.ts";
+import { homeField, readHome, type Home, type HomeRow } from "./home-groups.ts";
 import { frameOf, type StyleElement } from "./style-rules.ts";
 import {
   accumulatedInlineEdges,
@@ -1857,12 +1857,61 @@ describe("grouped-form-style: structural links, action hovers and target minima"
       await agendaServer.close();
     }
 
-    /** One title the served document carries: its name and where it lives. */
+    /** The collection a title belongs to: the agenda, the activity feed or the engagements panel. */
+    type TitleCollection = "agenda" | "activity" | "earlier-activity" | "engagement";
+
+    /** One title the served document carries: its name, its origin and where it lives. */
     interface HomeTitle {
       readonly name: string;
       readonly href: string;
+      /** The collection the row was read from, never inferred from the rest. */
+      readonly collection: TitleCollection;
+      /** The selector scoping the row's own group, panel or disclosure inside main. */
+      readonly scope: string;
       readonly locate: (view: BrowserPage) => Promise<Locator>;
     }
+
+    /** One collection of rows together with the scope its titles are located in. */
+    interface TitleSource {
+      readonly collection: TitleCollection;
+      readonly scope: string;
+      readonly rows: readonly HomeRow[];
+    }
+
+    /**
+     * Every collection in a served Home document, each retaining its own group
+     * or panel scope so a title is measured only inside the place it came from:
+     * one agenda group per group the page draws, the activity feed's initial
+     * list, the earlier-events disclosure when it carries rows, and the
+     * engagements panel's rows.
+     */
+    const sourcesOf = (home: Home): TitleSource[] => {
+      const sources: TitleSource[] = home.groups.map((group) => ({
+        collection: "agenda",
+        scope: `main [data-group-id="${group.id}"]`,
+        rows: group.rows,
+      }));
+      sources.push({
+        collection: "activity",
+        scope: 'main [data-panel="activity"] [data-list="initial"]',
+        rows: home.activityRows,
+      });
+      if (home.earlierActivityRows.length > 0) {
+        sources.push({
+          collection: "earlier-activity",
+          scope: 'main [data-panel="activity"] details[data-disclosure="earlier"]',
+          rows: home.earlierActivityRows,
+        });
+      }
+      if (home.engagementRows.length > 0) {
+        sources.push({
+          collection: "engagement",
+          scope: 'main [data-panel="engagements"]',
+          rows: home.engagementRows,
+        });
+      }
+      return sources;
+    };
 
     /** Wait for one locator to hold exactly one element, failing with what was found. */
     const single = async (locator: Locator, what: string): Promise<Locator> => {
@@ -1886,7 +1935,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
       );
     };
 
-    /** Locate one row's own title anchor inside its own document scope. */
+    /** Locate one row's own title anchor inside its own group, panel or disclosure scope. */
     const titleIn = (scope: string, recordId: string, href: string) => {
       return async (view: BrowserPage): Promise<Locator> => {
         const anchor = view.locator(`${scope} [data-record-id="${recordId}"] [data-field="title"] a[href="${href}"]`);
@@ -1894,40 +1943,65 @@ describe("grouped-form-style: structural links, action hovers and target minima"
       };
     };
 
-    const readTitles = (document: string, scope: string): HomeTitle[] => {
+    /**
+     * Read every row's title from the collection that row lives in, keeping
+     * its origin so the assertions can require a task or work item from the
+     * agenda itself, an activity target from the feed and an engagement name
+     * from the engagements panel before measuring each one in its own scope.
+     */
+    const readTitles = (document: string): HomeTitle[] => {
       const home = readHome(document);
-      const rows = [...home.agendaRows, ...home.activityRows, ...home.earlierActivityRows, ...home.engagementRows];
       const found: HomeTitle[] = [];
       const seen = new Set<string>();
-      for (const row of rows) {
-        const field = homeField(row, "title");
-        if (field.element === undefined || field.element === null) continue;
-        const anchor = home.page.links(field.element)[0];
-        if (anchor === undefined) continue;
-        const href = anchor.href ?? "";
-        const key = `${row.id} ${href}`;
-        if (href === "" || seen.has(key)) continue;
-        seen.add(key);
-        found.push({ name: `${row.id} title`, href, locate: titleIn(scope, row.id, href) });
+      for (const source of sourcesOf(home)) {
+        for (const row of source.rows) {
+          const field = homeField(row, "title");
+          if (field.element === undefined || field.element === null) continue;
+          const anchor = home.page.links(field.element)[0];
+          if (anchor === undefined) continue;
+          const href = anchor.href ?? "";
+          const key = `${source.collection} ${row.id} ${href}`;
+          if (href === "" || seen.has(key)) continue;
+          seen.add(key);
+          found.push({
+            name: `${source.collection} ${row.id} title`,
+            href,
+            collection: source.collection,
+            scope: source.scope,
+            locate: titleIn(source.scope, row.id, href),
+          });
+        }
       }
       return found;
     };
 
-    const seededTitles = readTitles(pages.home, "main");
-    const agendaTitles = readTitles(agendaHome, "main");
+    const seededTitles = readTitles(pages.home);
+    const agendaTitles = readTitles(agendaHome);
+    const agendaOf = (titles: readonly HomeTitle[]): HomeTitle[] =>
+      titles.filter((one) => one.collection === "agenda");
+    const activityOf = (titles: readonly HomeTitle[]): HomeTitle[] =>
+      titles.filter((one) => one.collection === "activity" || one.collection === "earlier-activity");
+    // A task's agenda title must come from the agenda document's own agenda
+    // rows, and a work item's from the same, never from an activity row that
+    // happens to link at the same record family.
     assert.ok(
-      agendaTitles.some((one) => one.href.startsWith("/tasks/")),
-      "the agenda document exposes a task's agenda title",
+      agendaOf(agendaTitles).some((one) => one.href.startsWith("/tasks/")),
+      "the agenda document exposes a task's agenda title from its agenda rows",
     );
     assert.ok(
-      agendaTitles.some((one) => one.href.startsWith("/items/")),
-      "the agenda document exposes a work item's agenda title",
+      agendaOf(agendaTitles).some((one) => one.href.startsWith("/items/")),
+      "the agenda document exposes a work item's agenda title from its agenda rows",
     );
-    assert.ok(seededTitles.some((one) => one.href.startsWith("/engagements/")), "the served Home names an engagement");
+    // An engagement name must come from the engagements panel's own rows, and
+    // a recent activity target from the activity feed's initial or earlier rows.
     assert.ok(
-      seededTitles.some((one) =>
+      seededTitles.some((one) => one.collection === "engagement" && one.href.startsWith("/engagements/")),
+      "the served Home names an engagement in its engagements panel",
+    );
+    assert.ok(
+      activityOf(seededTitles).some((one) =>
         ["/meetings/", "/projects/", "/tasks/", "/clients/", "/items/", "/engagements/"].some((prefix) => one.href.startsWith(prefix))),
-      "the served Home exposes a recent activity target",
+      "the served Home exposes a recent activity target in its activity feed",
     );
 
     /**
