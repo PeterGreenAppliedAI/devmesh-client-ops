@@ -1543,6 +1543,10 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
             // The record header's own labelled Edit anchor is measured as it is
             // rendered: its accessible name is the record it edits, and its box
             // keeps the exact 24 px minimum width and height of every link.
+            // The 24 px minimum comes from the shared `a` rule restored when the
+            // two zero `min-width:0` overrides on `.client-header>.action-secondary`
+            // and `.record-header>.record-edit` were dropped in src/ui-style.ts:
+            // Chromium had reported 0 px against the original 24 px assertion.
             const edit = await renderedHeaderEdit(view, at);
             const box = await renderedBox(edit, `${at} Edit`);
             const css = await computedStyle(edit, ["min-width", "min-height"]);
