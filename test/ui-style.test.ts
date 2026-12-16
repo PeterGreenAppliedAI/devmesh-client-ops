@@ -1123,7 +1123,8 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
           const borders = await laneBordersOf(view, lane);
           assert.equal(borders.topWidth, 1, `the ${lane} top edge is one hairline in ${theme}`);
           assert.ok(sameComputedColor(borders.topColor, tokens.divider), `the ${lane} top edge is neutral in ${theme}`);
-          assert.ok(sameComputedColor(borders.topColor, borders.sideColor), `the ${lane} top edge matches its sides in ${theme}`);
+          assert.ok(sameComputedColor(borders.topColor, borders.sideColor), `the ${lane} top edge matches its right side in ${theme}`);
+          assert.ok(sameComputedColor(borders.topColor, borders.leftColor), `the ${lane} top edge matches its left side in ${theme}`);
         }
         assert.ok(sameComputedColor(dots.get("open")!, tokens.muted), `the Open dot is neutral in ${theme}`);
         assert.ok(sameComputedColor(dots.get("in_progress")!, tokens.info), `the In progress dot stays blue in ${theme}`);
@@ -1192,7 +1193,9 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
         assert.ok(sameComputedColor(borders.topColor, tokens.divider),
           `the equivalent ${lane} top edge is still the neutral divider`);
         assert.ok(sameComputedColor(borders.topColor, borders.sideColor),
-          `the equivalent ${lane} top edge still matches its sides`);
+          `the equivalent ${lane} top edge still matches its right side`);
+        assert.ok(sameComputedColor(borders.topColor, borders.leftColor),
+          `the equivalent ${lane} top edge still matches its left side`);
       }
     });
     await browserFixture.withPage({ html: lanes }, { width: 1366, theme: "light" }, async (view) => {
