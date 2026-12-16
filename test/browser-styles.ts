@@ -367,7 +367,7 @@ export async function computedTokens(
 
 /** True when a browser-serialized colour is fully opaque. */
 export function isPaintedColor(value: string): boolean {
-  return colourChannels(value).alpha > 0;
+  return colourChannels(value).alpha === 1;
 }
 
 /** WCAG relative luminance of a browser-serialized colour. */
