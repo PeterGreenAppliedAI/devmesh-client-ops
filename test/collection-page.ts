@@ -1321,6 +1321,13 @@ export class CollectionPage {
               const css = getComputedStyle(node);
               if (css.display === "none" || css.visibility === "hidden") return false;
               if (css.clipPath === "inset(50%)") return false;
+              // A zero-area clip rectangle hides the text while the box still
+              // measures positive, so the clip is read from the computed style.
+              const clipRect = /rect\(([^)]*)\)/.exec(css.clip);
+              if (clipRect !== null) {
+                const parts = (clipRect[1] ?? "").split(",").map((one) => Number.parseFloat(one));
+                if (parts.length === 4 && parts.every((one) => Number.isFinite(one) && one === 0)) return false;
+              }
               // A zero-area box clips everything inside it: the element itself, and
               // each ancestor that hides its overflow while drawing no area of its own.
               const drawn = node === el ? box : node.getBoundingClientRect();
