@@ -1569,7 +1569,8 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
             //   d6885bc (PR base, main):          1375 passed,  94.64 s wall
             //     (node duration_ms 94506.42)
             //   completed migration (this head):  1376 passed,  95.42 s wall
-            //     (node duration_ms 95284.54)
+            //     (node duration_ms 95284.54); rerun on the final commit 4df6073:
+            //     1376 passed, 96.68 s wall (duration_ms 96553.59)
             // `npm run typecheck` and `npm run build` exit 0 on this head.
             const edit = await renderedHeaderEdit(view, at);
             const box = await renderedBox(edit, `${at} Edit`);
