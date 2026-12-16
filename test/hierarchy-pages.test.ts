@@ -29,11 +29,18 @@ import { readForm } from "./form-page.ts";
 import { ClientPage } from "./client-page.ts";
 import { startServer, canonicalOrigin } from "../src/server.ts";
 import { openStore, MissingRecordError, type Store } from "../src/store.ts";
-import { readCollection, servedStyle } from "./collection-page.ts";
+import { readCollection } from "./collection-page.ts";
 import { readShell } from "./shell-page.ts";
 import { readRecord } from "./record-page.ts";
 import { Page, attrOf, visibleText } from "./page-reader.ts";
-import { actionTreatment, frameOf, pairReading, recognisableAction } from "./style-rules.ts";
+import {
+  browserStyles,
+  liveActionTreatment,
+  observePair,
+  presentationsDistinct,
+  recognisableAction,
+  visitedPresentation,
+} from "./browser-styles.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -43,6 +50,9 @@ const roots: string[] = [];
 after(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
+
+/** The file-scoped lazy Chromium fixture this file shares across its cases. */
+const browserFixture = browserStyles();
 
 function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "hierarchy-"));
@@ -818,15 +828,42 @@ describe("hierarchy pages", () => {
       assert.ok(action !== undefined, "the card header still offers one Add client");
       assert.equal(visibleText(action), "Add client");
       assert.equal(action.href, "/clients/new");
-      const style = servedStyle(reply.body);
       for (const theme of ["light", "dark"] as const) {
         for (const width of [390, 1366] as const) {
-          const options = { width, theme };
-          const reading = pairReading(style, title, action, options);
-          assert.ok(reading.titleReads, `${width}/${theme}: the directory title takes the body ink`);
-          assert.ok(reading.visitedReads, `${width}/${theme}: the visited directory title keeps the body ink`);
-          assert.ok(reading.distinct, `${width}/${theme}: the directory title and Add client are told apart`);
-          assert.ok(recognisableAction(reading.action), `${width}/${theme}: Add client still reads as a filled action`);
+          const at = `${width}/${theme}`;
+          await browserFixture.withPage(
+            { origin: server.origin, path: "/clients" },
+            { width, theme },
+            async (view) => {
+              const titleLink = view
+                .locator(`[data-row][data-record-id="client-1"]`)
+                .getByRole("link", { name: "Northwind Advisory", exact: true });
+              assert.equal(await titleLink.count(), 1, `${at}: the directory row draws its one client name link`);
+              const addClient = view
+                .locator('[data-client-directory] [data-panel-head]')
+                .getByRole("link", { name: "Add client", exact: true });
+              assert.equal(await addClient.count(), 1, `${at}: the card header offers its one Add client`);
+              const reading = await observePair(view, titleLink, addClient, `${at} directory row`);
+              assert.ok(reading.titleReads, `${at}: the directory title takes the body ink`);
+              assert.ok(reading.distinct, `${at}: the directory title and Add client are told apart`);
+              assert.ok(recognisableAction(reading.action), `${at}: Add client still reads as a filled action`);
+              const visited = await visitedPresentation(
+                browserFixture,
+                { origin: server.origin, path: "/clients" },
+                { width, theme },
+                (page) =>
+                  page
+                    .locator('[data-row][data-record-id="client-1"]')
+                    .getByRole("link", { name: "Northwind Advisory", exact: true }),
+                `${at} directory row`,
+              );
+              assert.ok(visited.readsAsTitle, `${at}: the visited directory title keeps the body ink`);
+              assert.ok(
+                presentationsDistinct(visited.presentation, reading.other),
+                `${at}: a visited directory title stays distinct from Add client`,
+              );
+            },
+          );
         }
       }
       assert.equal((await send(server.origin, { path: "/clients/client-1" })).status, 200, "the title opens the client");
@@ -843,7 +880,6 @@ describe("hierarchy pages", () => {
       assert.equal(empty.status, 200);
       assert.match(empty.headers["content-type"] as string, /^text\/html/);
       const collection = readCollection(empty.body, "clients");
-      const style = servedStyle(empty.body);
       assert.deepEqual(collection.add, { label: "Add client", href: "/clients/new" });
       assert.equal(collection.empty, true, "the list states its empty sentence");
       assert.equal(collection.guidance, "No clients in this workspace yet.");
@@ -874,9 +910,18 @@ describe("hierarchy pages", () => {
       assert.deepEqual({ label: visibleText(cardAction), href: cardAction.href },
         { label: "Add client", href: "/clients/new" },
         "Add client sits in the card header as the filled primary action");
-      assert.ok(recognisableAction(actionTreatment(style, frameOf(cardAction), { width: 1366, theme: "light" }))
-        && actionTreatment(style, frameOf(cardAction), { width: 1366, theme: "light" }).filled,
-        "Add client is the filled primary action");
+      const filled = await browserFixture.withPage(
+        { origin: server.origin, path: "/clients" },
+        { width: 1366, theme: "light" },
+        async (view) => {
+          const link = view
+            .locator('[data-client-directory] [data-panel-head]')
+            .getByRole("link", { name: "Add client", exact: true });
+          assert.equal(await link.count(), 1, "the empty card header offers its one Add client");
+          return await liveActionTreatment(view, link, "empty Add client");
+        },
+      );
+      assert.ok(recognisableAction(filled) && filled.filled, "Add client is the filled primary action");
       assert.ok([head[0], ...page.descendants(head[0])].some((one) => cardAction.ancestors.includes(one)),
         "the action sits inside the card's header");
       assert.ok(

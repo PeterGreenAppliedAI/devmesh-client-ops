@@ -26,17 +26,194 @@ import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 import type { PageElement } from "./page-reader.ts";
 import { attrOf, graphicsAround, visibleText } from "./page-reader.ts";
-import { effectiveCss, frameOf, pairReading, pxOf, recognisableAction, statefulFrame } from "./style-rules.ts";
-import { servedStyle as emittedStyle } from "./collection-page.ts";
-import { drawnStyle } from "./kanban-page.ts";
-import { resolveValue, themeTokens } from "./style-rules.ts";
+import {
+  accumulatedInlineEdges,
+  browserStyles,
+  computedStyle,
+  computedPixel,
+  computedTokens,
+  observePair,
+  presentationsDistinct,
+  recognisableAction,
+  renderedBox,
+  restingStyle,
+  sameComputedColor,
+  tallyLayout,
+  visitedPresentation,
+  type BrowserFixture,
+  livePresentation,
+  titleTokens,
+  presentationReadsAsTitle,
+  swapLinkAndVisited,
+  type BrowserPage,
+  type Presentation,
+  type Theme,
+} from "./browser-styles.ts";
+import type { Locator } from "playwright-core";
 import type { ClientRow } from "./client-page.ts";
-import { sharedStyle } from "./stylesheet.ts";
 
 const roots: string[] = [];
 after(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
+
+/** The file-scoped lazy Chromium fixture this file shares across its cases. */
+const browserFixture = browserStyles();
+
+/** The two widths and themes every rendered comparison is made at. */
+const WIDTHS = [390, 1366] as const;
+const THEMES: readonly Theme[] = ["light", "dark"];
+
+/** Run one observation at each width and theme against the same live route. */
+async function atEachViewport<T>(
+  origin: string,
+  path: string,
+  run: (view: BrowserPage, width: number, theme: Theme, at: string) => Promise<T>,
+): Promise<void> {
+  for (const width of WIDTHS) {
+    for (const theme of THEMES) {
+      await browserFixture.withPage({ origin, path }, { width, theme }, async (view) => {
+        await run(view, width, theme, `${width}/${theme}`);
+      });
+    }
+  }
+}
+
+/** One record row's linked title in the live document, scoped by its stored id. */
+function rowTitle(view: BrowserPage, recordId: string) {
+  return view.locator(`[data-row-content][data-record-id="${recordId}"] a`).first();
+}
+
+/** One record row's pencil edit control, scoped by its stored id. */
+function rowEdit(view: BrowserPage, recordId: string) {
+  return view
+    .locator(`[data-row-content][data-record-id="${recordId}"] a[href$="/edit"]`)
+    .first();
+}
+
+/** One panel's own header group by the heading it shows. */
+function panelHead(view: BrowserPage, heading: string) {
+  return view
+    .locator("section[data-record-panel]")
+    .filter({ has: view.locator(`:scope > [data-panel-head] > h2`, { hasText: heading }) })
+    .first();
+}
+
+/** One record panel by the heading it carries. */
+function recordPanel(view: BrowserPage, heading: string) {
+  return view.locator(`section[data-record-panel="${heading}"]`);
+}
+
+/** A panel's own chords: the first link inside any named container. */
+function firstLink(scope: Locator) {
+  return scope.locator("a").first();
+}
+/** The tolerance, in CSS pixels, that fractional layout rounding may spend. */
+const LAYOUT_EPSILON = 0.5;
+
+/** Read each named anchor's presentation after a visit on one disposable page. */
+async function visitedOf(
+  origin: string,
+  path: string,
+  width: number,
+  theme: Theme,
+  named: readonly (readonly [string, (view: BrowserPage) => Locator])[],
+): Promise<Record<string, Presentation>> {
+  return await browserFixture.withPage({ origin, path }, { width, theme }, async (page) => {
+    await swapLinkAndVisited(page);
+    const out: Record<string, Presentation> = {};
+    for (const [name, locate] of named) {
+      out[name] = await livePresentation(locate(page), `${name} visited`);
+    }
+    return out;
+  });
+}
+
+/** Assert two accumulated inline edges agree within fractional layout rounding. */
+function assertEdgesEqual(
+  actual: { readonly start: number; readonly end: number },
+  expected: { readonly start: number; readonly end: number },
+  what: string,
+): void {
+  assert.ok(
+    Math.abs(actual.start - expected.start) <= LAYOUT_EPSILON &&
+      Math.abs(actual.end - expected.end) <= LAYOUT_EPSILON,
+    `${what}: starts and ends at the same content edge (${JSON.stringify(actual)} vs ${JSON.stringify(expected)})`,
+  );
+}
+
+/**
+ * Assert the project detail's composed layout at 1366 px in the light theme:
+ * Details above Meetings in the left column, Work beside both in the right,
+ * and Record management spanning the row below them. Every claim is measured
+ * from the rendered rectangles and the computed grid longhands, so restoring
+ * the base placement fails here without naming a rule.
+ */
+async function assertProjectPlacement(origin: string, path: string, what: string): Promise<void> {
+  await browserFixture.withPage({ origin, path }, { width: 1366, theme: "light" }, async (view) => {
+    const panels = ["Details", "Work", "Meetings", "Record management"] as const;
+    const read: Record<string, {
+      rowStart: string; rowEnd: string; colStart: string; colEnd: string;
+      alignSelf: string; marginTop: string; box: { left: number; top: number; right: number; bottom: number };
+    }> = {};
+    for (const name of panels) {
+      const panel = recordPanel(view, name);
+      assert.equal(await panel.count(), 1, `${what}: the page draws one ${name} panel`);
+      const css = await computedStyle(panel, [
+        "grid-row-start", "grid-row-end", "grid-column-start", "grid-column-end", "align-self", "margin-top",
+      ]);
+      const box = await renderedBox(panel, `${what} ${name}`);
+      read[name] = {
+        rowStart: css["grid-row-start"] ?? "", rowEnd: css["grid-row-end"] ?? "",
+        colStart: css["grid-column-start"] ?? "", colEnd: css["grid-column-end"] ?? "",
+        alignSelf: css["align-self"] ?? "", marginTop: css["margin-top"] ?? "",
+        box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom },
+      };
+    }
+    const details = read["Details"]!;
+    const work = read["Work"]!;
+    const meetings = read["Meetings"]!;
+    const management = read["Record management"]!;
+    // Details leads the first row of the left column, at its natural height.
+    assert.equal(details.rowStart, "1", `${what}: Details leads the grid`);
+    assert.equal(details.colStart, "1", `${what}: Details takes the left column`);
+    assert.equal(details.alignSelf, "start", `${what}: Details keeps its natural height`);
+    // Meetings follows Details in the same column, independently of Work.
+    assert.equal(meetings.rowStart, "2", `${what}: Meetings follows Details`);
+    assert.equal(meetings.colStart, "1", `${what}: Meetings stays in the left column`);
+    assert.notEqual(meetings.colStart, work.colStart, `${what}: Meetings does not follow Work`);
+    assert.equal(meetings.marginTop, "0px", `${what}: the grid gap alone separates Details from Meetings`);
+    assert.ok(meetings.box.top >= details.box.bottom, `${what}: Meetings sits below Details`);
+    assert.ok(Math.abs(meetings.box.left - details.box.left) <= LAYOUT_EPSILON, `${what}: Meetings shares the left column`);
+    // Work spans both rows of the right column, beside Details and Meetings.
+    assert.equal(work.rowStart, "1", `${what}: Work starts beside Details`);
+    assert.equal(work.colStart, "2", `${what}: Work takes the right column`);
+    assert.equal(work.rowEnd, "3", `${what}: Work runs beside Details and Meetings`);
+    assert.ok(Math.abs(work.box.top - details.box.top) <= LAYOUT_EPSILON, `${what}: Work starts level with Details`);
+    assert.ok(work.box.left >= Math.max(details.box.right, meetings.box.right) - LAYOUT_EPSILON,
+      `${what}: Work sits beside both left-column panels`);
+    assert.ok(work.box.bottom >= meetings.box.bottom - LAYOUT_EPSILON, `${what}: Work runs at least to the foot of Meetings`);
+    // Record management closes the page across the row below both columns.
+    assert.equal(management.colStart, "1", `${what}: management starts at the first column`);
+    assert.equal(management.colEnd, "-1", `${what}: management spans below both columns`);
+    assert.ok(management.box.top >= Math.max(work.box.bottom, meetings.box.bottom) - LAYOUT_EPSILON,
+      `${what}: management closes the page below both columns`);
+    assert.ok(Math.abs(management.box.left - details.box.left) <= LAYOUT_EPSILON &&
+      Math.abs(management.box.right - work.box.right) <= LAYOUT_EPSILON,
+      `${what}: management spans the full grid width`);
+  });
+}
+
+/** True when `first` sits before `second` in the live document's order. */
+async function precedes(first: Locator, second: Locator): Promise<boolean> {
+  const [a, b] = await Promise.all([first.elementHandle(), second.elementHandle()]);
+  assert.ok(a !== null && b !== null, "both elements are in the document");
+  return await a!.evaluate(
+    (element, other) =>
+      (element.compareDocumentPosition(other as Node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    b!,
+  );
+}
 
 function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "hierarchy-record-ui-"));
@@ -160,107 +337,6 @@ function sectionIn(fragment: string, title: string): string {
     else if (--level === depth - 1) return rest.slice(0, match.index);
   }
   return rest;
-}
-
-/** The first applied stylesheet of a document: the sheet the reader actually gets. */
-function servedStyle(document: string): string {
-  return sharedStyle(document);
-}
-
-/**
- * The effective inline edges a served element's content begins and ends at:
- * every inline-start and inline-end padding between the element and the panel
- * it sits in, read through the sheet the width and theme actually apply. A
- * `padding-inline` shorthand is read before the physical longhand, so a logical
- * gutter is measured as the logical gutter it is.
- */
-function inlineEdgesOf(
-  style: string,
-  element: PageElement,
-  container: PageElement,
-  options: { readonly width: number; readonly theme: "light" | "dark" },
-): { readonly start: number; readonly end: number } {
-  const tokens = themeTokens(style, options.theme);
-  const px = (value: string | undefined): number => {
-    if (value === undefined) return 0;
-    const part = resolveValue(value, tokens).trim().split(/\s+/)[0] ?? "0";
-    try {
-      return pxOf(part);
-    } catch {
-      return 0;
-    }
-  };
-  let start = 0;
-  let end = 0;
-  let scope: PageElement | undefined = element;
-  while (scope !== undefined && scope !== container) {
-    const css = effectiveCss(style, frameOf(scope), options);
-    const shorthand = css.get("padding-inline")?.trim().split(/\s+/);
-    start += px(css.get("padding-inline-start") ?? shorthand?.[0] ?? css.get("padding-left"));
-    end += px(css.get("padding-inline-end") ?? shorthand?.[1] ?? shorthand?.[0] ?? css.get("padding-right"));
-    scope = scope.ancestors[scope.ancestors.length - 1];
-  }
-  return { start, end };
-}
-
-/** One scope's tally as the columns, cells and captions a reader sees. */
-interface TallyLayout {
-  readonly display: string;
-  readonly tracks: string;
-  readonly columnGap: number;
-  readonly cellDirection: string;
-  readonly cellAlign: string;
-  readonly cellMinWidth: number;
-  readonly captionGap: number;
-  readonly captionWrap: string;
-  readonly captionBreak: string;
-  readonly captionFallback: string;
-}
-
-/** Read one served tally list's own columns and its first cell's caption. */
-function tallyLayout(
-  style: string,
-  list: PageElement,
-  options: { readonly width: number; readonly theme: "light" | "dark" },
-): TallyLayout {
-  const tokens = themeTokens(style, options.theme);
-  const css = effectiveCss(style, frameOf(list), options);
-  const cell = list.children.find((child) => child.tag === "li");
-  assert.ok(cell !== undefined, "the tally draws its four cells");
-  const cellCss = effectiveCss(style, frameOf(cell), options);
-  const caption = cell.children.find((child) => attrOf(child, "data-tone") !== "");
-  assert.ok(caption !== undefined, "the tally cell draws its written caption");
-  const captionCss = effectiveCss(style, frameOf(caption), options);
-  const px = (value: string | undefined): number => {
-    if (value === undefined) return 0;
-    try {
-      return pxOf(resolveValue(value, tokens));
-    } catch {
-      return 0;
-    }
-  };
-  // The `gap` shorthand states the row gap and then the column gap, so a
-  // declared shorthand is read before the single-property longhand.
-  const gapOf = (declared: ReadonlyMap<string, string>, axis: "row" | "column"): number => {
-    const shorthand = (declared.get("gap") ?? declared.get("grid-gap") ?? "").trim().split(/\s+/);
-    const value =
-      axis === "row"
-        ? declared.get("row-gap") ?? declared.get("grid-row-gap") ?? shorthand[0]
-        : declared.get("column-gap") ?? declared.get("grid-column-gap") ?? shorthand[1] ?? shorthand[0];
-    return px(value);
-  };
-  return {
-    display: css.get("display") ?? "",
-    tracks: resolveValue(css.get("grid-template-columns") ?? "", tokens),
-    columnGap: gapOf(css, "column"),
-    cellDirection: cellCss.get("flex-direction") ?? "",
-    cellAlign: cellCss.get("align-items") ?? "",
-    cellMinWidth: px(cellCss.get("min-width")),
-    captionGap: gapOf(cellCss, "row"),
-    captionWrap: captionCss.get("text-wrap") ?? captionCss.get("white-space") ?? "",
-    captionBreak: captionCss.get("word-break") ?? "",
-    captionFallback: captionCss.get("overflow-wrap") ?? "",
-  };
 }
 
 /**
@@ -526,7 +602,6 @@ describe("hierarchy: the example workspace's record names", () => {
         const page = await send(server.origin, `/engagements/${s.engagement.id}`);
         assert.equal(page.status, 200);
         const record = readRecord(page.body);
-        const style = servedStyle(page.body);
         const work = record.section("Work");
         const meetings = record.section("Meetings");
 
@@ -636,63 +711,73 @@ describe("hierarchy: the example workspace's record names", () => {
       );
       assert.equal(groupTally.openItems, "1 open work item", "the project singular names its one item");
 
-      // D1 layout: both tallies are served elements with the same four columns,
+      // D1 layout: both tallies are rendered lists with the same four columns,
       // so corresponding statuses line up across the two scopes, and each
       // caption sits on its own line beneath its number where it stays
-      // individually readable at both widths and themes. The comparisons read
-      // the sheet each width and theme actually applies, so restoring the
-      // original engagement tally rules (a wrapping one-line list, and the
+      // individually readable at both widths and themes. Everything below is
+      // measured in Chromium at the width and theme under test, so restoring
+      // the original engagement tally rules (a wrapping one-line list, and the
       // shared nowrap caption) fails here at the phone width.
       const engagementList = record.page.within(work.element, "data-count-scope")[0];
       const groupList = record.page.within(group.element, "data-count-scope")[0];
       assert.ok(engagementList !== undefined && groupList !== undefined, "both scopes serve their own tally list");
       assert.equal(attrOf(engagementList, "data-count-scope"), "engagement", "the first Work tally is the engagement's own");
       assert.equal(attrOf(groupList, "data-count-scope"), "project", "the project group serves its own totals");
-      for (const width of [390, 1366] as const) {
-        for (const theme of ["light", "dark"] as const) {
-          const options = { width, theme };
-          const engagementLayout = tallyLayout(style, engagementList!, options);
-          const groupLayout = tallyLayout(style, groupList!, options);
-          for (const [name, layout] of [
-            ["Task counts", engagementLayout],
-            ["Project totals", groupLayout],
-          ] as const) {
-            assert.equal(layout.display, "grid", `${width}/${theme}: ${name} lays its statuses in columns`);
-            assert.match(layout.tracks, /^repeat\(4,\s*minmax\(0(?:px)?,\s*1fr\)\)$/, `${width}/${theme}: ${name} gives each of its four statuses one shrinkable track`);
-            assert.ok(layout.columnGap > 0, `${width}/${theme}: ${name} separates its columns`);
-            assert.equal(layout.cellDirection, "column", `${width}/${theme}: ${name} stacks each caption below its number`);
-            assert.equal(layout.cellAlign, "flex-start", `${width}/${theme}: ${name} left-aligns number and caption`);
-            assert.equal(layout.cellMinWidth, 0, `${width}/${theme}: ${name} lets its cells shrink`);
-            assert.ok(layout.captionGap > 0, `${width}/${theme}: ${name} keeps its caption off its number`);
-            assert.match(layout.captionWrap, /wrap/, `${width}/${theme}: ${name} wraps its caption at spaces`);
-            assert.match(layout.captionBreak, /^(normal|initial|unset|break-word)$/, `${width}/${theme}: ${name} never keeps a caption's words on one line`);
-            assert.match(layout.captionFallback, /anywhere|break-word/, `${width}/${theme}: ${name} breaks a long caption rather than widening the card`);
-          }
-          // The two scopes share one treatment: same display, tracks and gap, so
-          // the Open, In progress, Waiting and Done columns of the engagement's
-          // Task counts stand over the project's Project totals in the same
-          // places rather than one list sitting beside its labels.
-          assert.deepEqual(engagementLayout, groupLayout, `${width}/${theme}: both scopes present the same four-column tally`);
-          // Neither list adds an inline inset of its own beyond the one common
-          // Work inset, so the two tallies of the same card accumulate the same
-          // content edge from both card edges and stand over each other.
-          const engagementEdges = inlineEdgesOf(style, engagementList!, work.element, options);
-          const groupEdges = inlineEdgesOf(style, groupList!, work.element, options);
-          assert.ok(engagementEdges.start > 0 && engagementEdges.end > 0, `${width}/${theme}: Task counts keeps a gutter from both edges`);
-          assert.equal(engagementEdges.end, engagementEdges.start, `${width}/${theme}: Task counts is symmetric`);
-          assert.deepEqual(engagementEdges, groupEdges, `${width}/${theme}: both tallies accumulate the same inline edges`);
-          // The four captions of each scope stay distinct words, so the two
-          // In progress and Waiting captions at the phone width are read apart
-          // rather than run together as one line of labels.
-          for (const list of [engagementList!, groupList!] as const) {
-            const captions = record.page
-              .descendants(list)
-              .filter((child) => attrOf(child, "data-tone") !== "")
-              .map((child) => visibleText(child));
-            assert.deepEqual(captions, ["Open", "In progress", "Waiting", "Done"], `${width}/${theme}: each scope words all four statuses on their own`);
-          }
+      await atEachViewport(server.origin, `/engagements/${s.engagement.id}`, async (view, width, theme, at) => {
+        const engagementTallyList = view
+          .locator('[data-tally-block="engagement"] ul[data-count-scope]')
+          .first();
+        const groupTallyList = view
+          .locator(`[data-project-scope="${s.project.id}"] ul[data-count-scope]`)
+          .first();
+        assert.equal(await engagementTallyList.count(), 1, `${at}: the engagement's own tally is drawn once`);
+        assert.equal(await groupTallyList.count(), 1, `${at}: the project group draws its own totals once`);
+        assert.equal(await engagementTallyList.getAttribute("data-count-scope"), "engagement",
+          `${at}: the first Work tally is the engagement's own`);
+        assert.equal(await groupTallyList.getAttribute("data-count-scope"), "project",
+          `${at}: the project group serves its own totals`);
+        const engagementLayout = await tallyLayout(engagementTallyList, `${at} Task counts`);
+        const groupLayout = await tallyLayout(groupTallyList, `${at} Project totals`);
+        for (const [name, layout] of [
+          ["Task counts", engagementLayout],
+          ["Project totals", groupLayout],
+        ] as const) {
+          assert.equal(layout.display, "grid", `${at}: ${name} lays its statuses in columns`);
+          assert.equal(layout.tracks.length, 4, `${at}: ${name} gives each of its four statuses one track`);
+          assert.ok(layout.tracks.every((track) => track > 0), `${at}: ${name} lays positive tracks`);
+          const spread = Math.max(...layout.tracks) - Math.min(...layout.tracks);
+          assert.ok(spread <= LAYOUT_EPSILON, `${at}: ${name} gives its four statuses equal used tracks (${layout.tracks.join(", ")})`);
+          assert.ok(layout.columnGap > 0, `${at}: ${name} separates its columns`);
+          assert.equal(layout.cellDirection, "column", `${at}: ${name} stacks each caption below its number`);
+          assert.equal(layout.cellAlign, "flex-start", `${at}: ${name} left-aligns number and caption`);
+          assert.equal(layout.cellMinWidth, 0, `${at}: ${name} lets its cells shrink`);
+          assert.ok(layout.captionGap > 0, `${at}: ${name} keeps its caption off its number`);
+          assert.match(layout.captionWrap, /wrap/, `${at}: ${name} wraps its caption at spaces`);
+          assert.match(layout.captionBreak, /^(normal|initial|unset|break-word)$/, `${at}: ${name} never keeps a caption's words on one line`);
+          assert.match(layout.captionFallback, /anywhere|break-word/, `${at}: ${name} breaks a long caption rather than widening the card`);
         }
-      }
+        // The two scopes share one treatment: same display, used tracks and gap,
+        // so the Open, In progress, Waiting and Done columns of the engagement's
+        // Task counts stand over the project's Project totals in the same places.
+        assert.deepEqual(engagementLayout, groupLayout, `${at}: both scopes present the same four-column tally`);
+        // Neither list adds an inline inset of its own beyond the one common
+        // Work inset, so the two tallies of the same card accumulate the same
+        // content edge from both card edges and stand over each other.
+        const workPanel = recordPanel(view, "Work");
+        assert.equal(await workPanel.count(), 1, `${at}: the page draws its Work panel once`);
+        const engagementEdges = await accumulatedInlineEdges(engagementTallyList, workPanel, `${at} Task counts`);
+        const groupEdges = await accumulatedInlineEdges(groupTallyList, workPanel, `${at} Project totals`);
+        assert.ok(engagementEdges.start > 0 && engagementEdges.end > 0, `${at}: Task counts keeps a gutter from both edges`);
+        assert.ok(Math.abs(engagementEdges.end - engagementEdges.start) <= LAYOUT_EPSILON,
+          `${at}: Task counts is symmetric (${engagementEdges.start} vs ${engagementEdges.end})`);
+        assertEdgesEqual(groupEdges, engagementEdges, `${at}: both tallies accumulate the same inline edges`);
+        // The four captions of each scope stay distinct words.
+        for (const list of [engagementTallyList, groupTallyList] as const) {
+          const captions = await list.locator("li [data-tone]").allInnerTexts();
+          assert.deepEqual(captions.map((text) => text.trim()), ["Open", "In progress", "Waiting", "Done"],
+            `${at}: each scope words all four statuses on their own`);
+        }
+      });
 
       // D2: the project's task and decision stay inside Work with their own
       // linked titles, owner, date, urgency, decision state and named pencils.
@@ -718,40 +803,64 @@ describe("hierarchy: the example workspace's record names", () => {
       assert.match(itemRow.text, /Decision/, "the decision row states its kind");
       assert.match(itemRow.text, /Open/, "the decision row states its open state");
 
-      for (const width of [390, 1366] as const) {
-        for (const theme of ["light", "dark"] as const) {
-          const options = { width, theme };
-          for (const [rowId, kind, , name] of NAMES) {
-            const title = record.rowTitleElement(rowId)!;
-            const own = pairReading(style, title, kind === "meeting" ? addMeeting! : addTask!, options);
-            assert.ok(own.titleReads, `${width}/${theme}: ${name} takes the body ink at title weight`);
-            assert.ok(own.visitedReads, `${width}/${theme}: the visited ${name} keeps the body ink`);
-            assert.ok(own.toldApart, `${width}/${theme}: ${name} is told apart from its creation control`);
-            assert.ok(recognisableAction(own.action), `${width}/${theme}: the creation control still reads as an action`);
-          }
-          // On the engagement page the project name in Projects reads as the
-          // record it is, while Open project in Work reads as a link beside it,
-          // even though both open the same destination.
-          const projectName = record.projectNameElement(s.project.id)!;
-          assert.equal(projectName.href, `/projects/${s.project.id}`);
-          const projectReading = pairReading(style, projectName, openProject!, options);
-          assert.ok(projectReading.titleReads, `${width}/${theme}: Pricing review reads as a record name`);
-          assert.ok(projectReading.toldApart, `${width}/${theme}: Pricing review is told apart from Open project`);
-          assert.ok(
-            recognisableAction(projectReading.titleTreatment) === false,
-            `${width}/${theme}: the record name draws no control surface`,
-          );
-          assert.ok(projectReading.action.accent, `${width}/${theme}: Open project reads in the action accent`);
-          // Open project and Import transcript share one compact text action
-          // treatment with the Add meeting beside them, in both themes.
-          const navigation = pairReading(style, openProject!, importLink!, options);
-          assert.equal(navigation.distinct, false, `${width}/${theme}: the two navigation links share one treatment`);
-          assert.ok(navigation.action.accent, `${width}/${theme}: Open project keeps the accent word`);
-          const importBesideAdd = pairReading(style, addMeeting!, importLink!, options);
-          assert.equal(importBesideAdd.distinct, false, `${width}/${theme}: Import transcript matches Add meeting`);
-          assert.ok(importBesideAdd.action.accent, `${width}/${theme}: Import transcript keeps the accent word`);
+      await atEachViewport(server.origin, `/engagements/${s.engagement.id}`, async (view, width, theme, at) => {
+        const workHead = recordPanel(view, "Work").locator(":scope > [data-panel-head]");
+        const meetingsHead = recordPanel(view, "Meetings").locator(":scope > [data-panel-head]");
+        const addTaskLink = workHead.getByRole("link", { name: "Add task", exact: true }).first();
+        const addMeetingLink = meetingsHead.getByRole("link", { name: "Add meeting", exact: true }).first();
+        const importTranscript = meetingsHead.getByRole("link", { name: "Import transcript", exact: true }).first();
+        const groupHead = view.locator(`[data-project-scope="${s.project.id}"] [data-group-head]`).first();
+        const openProjectLink = groupHead.getByRole("link", { name: "Open project", exact: true }).first();
+        const titles: Record<string, Locator> = {
+          "task-1": rowTitle(view, "task-1"),
+          "item-1": rowTitle(view, "item-1"),
+          "meeting-1": rowTitle(view, "meeting-1"),
+        };
+        for (const [rowId, kind, href, name] of NAMES) {
+          const title = titles[rowId]!;
+          assert.equal(await title.count(), 1, `${at}: ${rowId} draws its own linked name`);
+          assert.equal((await title.innerText()).trim(), name, `${at}: ${rowId} names ${name}`);
+          assert.equal(await title.getAttribute("href"), href, `${at}: ${rowId} opens its own record`);
+          const own = await observePair(view, title, kind === "meeting" ? addMeetingLink : addTaskLink, `${at} ${name}`);
+          assert.ok(own.titleReads, `${at}: ${name} takes the body ink at title weight`);
+          assert.ok(own.toldApart, `${at}: ${name} is told apart from its creation control`);
+          assert.ok(recognisableAction(own.action), `${at}: the creation control still reads as an action`);
         }
-      }
+        // The visited reading is taken on a disposable page with the link
+        // states exchanged, so this page's own links stay as the reader sees them.
+        const visited = await visitedOf(server.origin, `/engagements/${s.engagement.id}`, width, theme, [
+          ["task title", (page) => rowTitle(page, "task-1")],
+          ["item title", (page) => rowTitle(page, "item-1")],
+          ["meeting title", (page) => rowTitle(page, "meeting-1")],
+        ]);
+        const tokens = await titleTokens(view);
+        for (const [rowId, , , name] of NAMES) {
+          const key = rowId === "task-1" ? "task title" : rowId === "item-1" ? "item title" : "meeting title";
+          assert.ok(presentationReadsAsTitle(visited[key]!, tokens), `${at}: the visited ${name} keeps the body ink`);
+        }
+        // On the engagement page the project name in Projects reads as the
+        // record it is, while Open project in Work reads as a link beside it,
+        // even though both open the same destination.
+        const projectName = view.locator(`[data-project-row][data-record-id="${s.project.id}"] a`).first();
+        assert.equal(await projectName.count(), 1, `${at}: the project name is one linked row name`);
+        assert.equal(await projectName.getAttribute("href"), `/projects/${s.project.id}`);
+        const projectReading = await observePair(view, projectName, openProjectLink, `${at} project name`);
+        assert.ok(projectReading.titleReads, `${at}: Pricing review reads as a record name`);
+        assert.ok(projectReading.toldApart, `${at}: Pricing review is told apart from Open project`);
+        assert.ok(
+          recognisableAction(projectReading.titleTreatment) === false,
+          `${at}: the record name draws no control surface`,
+        );
+        assert.ok(projectReading.action.accent, `${at}: Open project reads in the action accent`);
+        // Open project and Import transcript share one compact text action
+        // treatment with the Add meeting beside them, in both themes.
+        const navigation = await observePair(view, openProjectLink, importTranscript, `${at} navigation links`);
+        assert.equal(navigation.distinct, false, `${at}: the two navigation links share one treatment`);
+        assert.ok(navigation.action.accent, `${at}: Open project keeps the accent word`);
+        const importBesideAdd = await observePair(view, addMeetingLink, importTranscript, `${at} create and import links`);
+        assert.equal(importBesideAdd.distinct, false, `${at}: Import transcript matches Add meeting`);
+        assert.ok(importBesideAdd.action.accent, `${at}: Import transcript keeps the accent word`);
+      });
       assert.equal((await send(server.origin, "/projects/project-1")).status, 200, "the project name opens the project");
       assert.equal((await send(server.origin, "/projects/project-1/tasks/new")).status, 200, "the project Add task opens its chooser");
       assert.equal((await send(server.origin, "/tasks/task-1")).status, 200, "the task name opens the task");
@@ -770,7 +879,6 @@ describe("hierarchy: the example workspace's record names", () => {
       const page = await send(server.origin, `/projects/${s.project.id}`);
       assert.equal(page.status, 200);
       const record = readRecord(page.body);
-      const style = servedStyle(page.body);
       const work = record.section("Work");
       const meetings = record.section("Meetings");
       for (const [rowId, , href, name] of NAMES) {
@@ -816,20 +924,36 @@ describe("hierarchy: the example workspace's record names", () => {
         .links(meetings.element)
         .find((anchor) => visibleText(anchor) === "Add meeting");
       assert.ok(addTaskAnchor !== undefined && addMeetAnchor !== undefined, "both creation controls are anchors");
-      for (const width of [390, 1366] as const) {
-        for (const theme of ["light", "dark"] as const) {
-          const options = { width, theme };
-          for (const [rowId, kind, , name] of NAMES) {
-            const title = record.rowTitleElement(rowId)!;
-            const other = kind === "meeting" ? addMeetAnchor! : addTaskAnchor!;
-            const own = pairReading(style, title, other, options);
-            assert.ok(own.titleReads, `${width}/${theme}: ${name} takes the body ink at title weight`);
-            assert.ok(own.visitedReads, `${width}/${theme}: the visited ${name} keeps the body ink`);
-            assert.ok(own.toldApart, `${width}/${theme}: ${name} is told apart from its creation control`);
-            assert.ok(recognisableAction(own.action), `${width}/${theme}: the creation control still reads as an action`);
-          }
+      await atEachViewport(server.origin, `/projects/${s.project.id}`, async (view, width, theme, at) => {
+        const addTaskLink = recordPanel(view, "Work")
+          .locator(":scope > [data-panel-head]")
+          .getByRole("link", { name: "Add task", exact: true })
+          .first();
+        const addMeetingLink = recordPanel(view, "Meetings")
+          .locator(":scope > [data-panel-head]")
+          .getByRole("link", { name: "Add meeting", exact: true })
+          .first();
+        for (const [rowId, kind, href, name] of NAMES) {
+          const title = rowTitle(view, rowId);
+          assert.equal(await title.count(), 1, `${at}: ${rowId} draws its own linked name`);
+          assert.equal((await title.innerText()).trim(), name, `${at}: ${rowId} names ${name}`);
+          assert.equal(await title.getAttribute("href"), href, `${at}: ${rowId} opens its own record`);
+          const own = await observePair(view, title, kind === "meeting" ? addMeetingLink : addTaskLink, `${at} ${name}`);
+          assert.ok(own.titleReads, `${at}: ${name} takes the body ink at title weight`);
+          assert.ok(own.toldApart, `${at}: ${name} is told apart from its creation control`);
+          assert.ok(recognisableAction(own.action), `${at}: the creation control still reads as an action`);
         }
-      }
+        const visited = await visitedOf(server.origin, `/projects/${s.project.id}`, width, theme, [
+          ["task title", (page) => rowTitle(page, "task-1")],
+          ["item title", (page) => rowTitle(page, "item-1")],
+          ["meeting title", (page) => rowTitle(page, "meeting-1")],
+        ]);
+        const tokens = await titleTokens(view);
+        for (const [rowId, , , name] of NAMES) {
+          const key = rowId === "task-1" ? "task title" : rowId === "item-1" ? "item title" : "meeting title";
+          assert.ok(presentationReadsAsTitle(visited[key]!, tokens), `${at}: the visited ${name} keeps the body ink`);
+        }
+      });
       assert.equal((await send(server.origin, `/projects/${s.project.id}/tasks/new`)).status, 200);
     } finally {
       await server.close();
@@ -1682,59 +1806,43 @@ describe("hierarchy: human counts, dates and status badges", () => {
       // D3 layout: the Work heading, each history's own heading and the Draft,
       // Access and Sign-off rows all begin and end at one inset from the Work
       // card's edges, in both themes at the laptop and the phone width. The
-      // insets are read through the sheet each width and theme actually applies,
-      // so restoring the base Work layout — the wider card gutter on the heading
-      // with the narrower row gutter beneath it — fails here without naming a
-      // spacing value.
-      const style = servedStyle(page.body);
-      // The Work card's own header is the alignment reference: its icon tile,
-      // heading and actions sit inside the one inset the header owns, so the
-      // heading's edges are the card's content edges a reader compares with.
-      const workHeading = record.page.first(work.element, "data-panel-head");
-      assert.ok(workHeading !== undefined, "the Work card draws its own header");
-      const tasksGroup = record.group(work.element, "Tasks");
-      // The meeting history keeps the same one content inset as the Work rows
-      // beside it: Kickoff's row begins and ends at Meetings' own content edge,
-      // which is the edge Draft's row takes in Work, at both widths and themes.
-      // Restoring the shared list gutter under the Meetings rows fails here.
+      // insets are measured in Chromium on the rendered elements, so restoring
+      // the base Work layout — the wider card gutter on the heading with the
+      // narrower row gutter beneath it — fails here without naming a spacing value.
       const draftEdge = record.rowTitleElement(draft.id);
       const kickoffEdge = record.rowTitleElement(kickoff.id);
       assert.ok(draftEdge !== undefined && kickoffEdge !== undefined, "both the Draft and Kickoff rows draw their titles");
-      for (const width of [1366, 390] as const) {
-        for (const theme of ["light", "dark"] as const) {
-          const options = { width, theme } as const;
-          const reference = inlineEdgesOf(style, workHeading!, work.element, options);
-          assert.ok(
-            reference.start > 0 && reference.end > 0,
-            `${width}/${theme}: the Work heading keeps a gutter from both edges`,
-          );
-          assert.equal(
-            reference.end,
-            reference.start,
-            `${width}/${theme}: the Work heading's gutter is symmetric`,
-          );
-          const edges: (readonly [string, PageElement | undefined])[] = [
-            ["the Tasks heading", tasksGroup.element.children.find((child) => child.tag === "h2")],
-            ["the Work items heading", items.element.children.find((child) => child.tag === "h2")],
-            ["the Draft row", record.rowTitleElement(draft.id)],
-            ["the Access row", record.rowTitleElement(access.id)],
-            ["the Sign-off row", record.rowTitleElement(signoff.id)],
-          ];
-          for (const [name, element] of edges) {
-            assert.ok(element !== undefined, `${width}/${theme}: ${name} is drawn`);
-            assert.deepEqual(
-              inlineEdgesOf(style, element!, work.element, options),
-              reference,
-              `${width}/${theme}: ${name} begins and ends at the Work content edge`,
-            );
-          }
-          assert.deepEqual(
-            inlineEdgesOf(style, kickoffEdge!, meetings.element, options),
-            inlineEdgesOf(style, draftEdge!, work.element, options),
-            `${width}/${theme}: Kickoff begins and ends at the Meetings content edge, as Draft does in Work`,
-          );
+      await atEachViewport(server.origin, "/projects/project-1", async (view, width, theme, at) => {
+        const workPanel = recordPanel(view, "Work");
+        const meetingsPanel = recordPanel(view, "Meetings");
+        assert.equal(await workPanel.count(), 1, `${at}: the page draws its Work panel once`);
+        assert.equal(await meetingsPanel.count(), 1, `${at}: the page draws its Meetings panel once`);
+        // The Work card's own header is the alignment reference: its icon tile,
+        // heading and actions sit inside the one inset the header owns.
+        const workHeading = workPanel.locator(":scope > [data-panel-head]");
+        assert.equal(await workHeading.count(), 1, `${at}: the Work card draws its own header`);
+        const tasksHeading = view.locator('section:has(> h2:text-is("Tasks")) > h2').first();
+        const itemsHeading = view.locator('section:has(> h2:text-is("Work items")) > h2').first();
+        const reference = await accumulatedInlineEdges(workHeading, workPanel, `${at} Work heading`);
+        assert.ok(reference.start > 0 && reference.end > 0, `${at}: the Work heading keeps a gutter from both edges`);
+        assert.ok(Math.abs(reference.end - reference.start) <= LAYOUT_EPSILON,
+          `${at}: the Work heading's gutter is symmetric (${reference.start} vs ${reference.end})`);
+        const edges: (readonly [string, Locator])[] = [
+          ["the Tasks heading", tasksHeading],
+          ["the Work items heading", itemsHeading],
+          ["the Draft row", rowTitle(view, draft.id)],
+          ["the Access row", rowTitle(view, access.id)],
+          ["the Sign-off row", rowTitle(view, signoff.id)],
+        ];
+        for (const [name, element] of edges) {
+          assert.equal(await element.count(), 1, `${at}: ${name} is drawn once`);
+          const measured = await accumulatedInlineEdges(element, workPanel, `${at} ${name}`);
+          assertEdgesEqual(measured, reference, `${at}: ${name} begins and ends at the Work content edge`);
         }
-      }
+        const kickoffEdges = await accumulatedInlineEdges(rowTitle(view, kickoff.id), meetingsPanel, `${at} Kickoff`);
+        const draftEdges = await accumulatedInlineEdges(rowTitle(view, draft.id), workPanel, `${at} Draft`);
+        assertEdgesEqual(kickoffEdges, draftEdges, `${at}: Kickoff begins and ends at the Meetings content edge, as Draft does in Work`);
+      });
       // D2: the meeting row carries its own dated tile, the linked title, the
       // readable date and its edit control; D3: Finished closes Tasks before the
       // Work items heading, and Access opens Work items after it.
@@ -1761,23 +1869,32 @@ describe("hierarchy: human counts, dates and status badges", () => {
         (child) => child.tag === "li",
       );
       assert.equal(siblings?.[siblings.length - 1], finishedLi, "Finished is actually its list's last row");
-      for (const width of [1366, 390] as const) {
-        for (const theme of ["light", "dark"] as const) {
-          const options = { width, theme } as const;
-          const rowCss = effectiveCss(style, statefulFrame(finishedLi!, ["last-child"]), options);
-          assert.equal(
-            pxOf(rowCss.get("border-bottom-width") ?? "0"),
-            0,
-            `${width}/${theme}: Finished draws no bottom divider of its own`,
-          );
-          const sectionCss = effectiveCss(style, frameOf(items.element), options);
-          assert.ok(
-            pxOf(sectionCss.get("border-top-width") ?? "0") > 0 &&
-              sectionCss.get("border-top-style") === "solid",
-            `${width}/${theme}: the Work items section supplies the single top divider after Finished`,
-          );
-        }
-      }
+      await atEachViewport(server.origin, "/projects/project-1", async (view, width, theme, at) => {
+        const finishedTitle = rowTitle(view, finished.id);
+        assert.equal(await finishedTitle.count(), 1, `${at}: Finished keeps its own row`);
+        const finishedRow = finishedTitle.locator("xpath=ancestor::li[1]");
+        assert.equal(await finishedRow.count(), 1, `${at}: Finished sits in its own list item`);
+        const lastRow = await finishedRow.evaluate((element) => element === element.parentElement?.lastElementChild);
+        assert.ok(lastRow, `${at}: Finished is actually its list's last row`);
+        const rowCss = await computedStyle(finishedRow, ["border-bottom-width"]);
+        assert.equal(
+          computedPixel(rowCss["border-bottom-width"]!, `${at} Finished bottom border`),
+          0,
+          `${at}: Finished draws no bottom divider of its own`,
+        );
+        const itemsSection = view.locator('section:has(> h2:text-is("Work items"))').first();
+        assert.equal(await itemsSection.count(), 1, `${at}: the next history is Work items`);
+        const sectionCss = await computedStyle(itemsSection, ["border-top-width", "border-top-style"]);
+        assert.ok(
+          computedPixel(sectionCss["border-top-width"]!, `${at} Work items top border`) > 0 &&
+            sectionCss["border-top-style"] === "solid",
+          `${at}: the Work items section supplies the single top divider after Finished`,
+        );
+        assert.ok(await precedes(finishedTitle, itemsSection), `${at}: Finished precedes the Work items section`);
+        const firstItem = itemsSection.locator('[data-row-content]').first();
+        assert.equal(await firstItem.getAttribute("data-record-id"), access.id, `${at}: Access opens Work items`);
+        assert.ok(await precedes(itemsSection, rowTitle(view, access.id)), `${at}: Access follows the Work items heading`);
+      });
       assert.ok(
         record.order(record.rowTitleElement(finished.id)!) < record.order(items.element),
         "Finished precedes the Work items heading",
@@ -1977,17 +2094,46 @@ describe("hierarchy: human counts, dates and status badges", () => {
 
       // The profile's urgency line paints the information ink, while the general
       // work-row rule for engagement and project histories keeps the warning one.
-      const style = emittedStyle(page.body);
-      const urgencyLine = waitingRow.urgencyElement;
-      assert.ok(urgencyLine !== undefined, "the row renders its urgency in its own fact scope");
-      const tokens = themeTokens(UI_STYLE, "light");
+      // Both are measured in Chromium at the laptop width in both themes: the
+      // Waiting task's own status chip reads the warning ink, its Due soon line
+      // reads the information ink, and a work row in the project history keeps
+      // the warning ink for the same Due soon urgency.
+      const projectWaiting = await server.store.createTask({
+        clientId: s.client.id,
+        engagementId: s.e1.id,
+        projectId: s.project.id,
+        title: "Project waiting task",
+        status: "waiting",
+        dueDate: "2028-03-05",
+      });
       for (const theme of ["light", "dark"] as const) {
-        const themeTokensFor = themeTokens(style, theme);
-        const ink = drawnStyle(style, urgencyLine, theme).get("color");
-        assert.equal(ink, resolveValue("var(--info-text)", themeTokensFor), `${theme}: the profile's Due soon line takes the information ink`);
-        assert.notEqual(ink, resolveValue("var(--warning-text)", themeTokensFor), `${theme}: and not the warning ink Waiting keeps`);
+        await browserFixture.withPage(
+          { origin: server.origin, path: `/clients/${s.client.id}` },
+          { width: 1366, theme },
+          async (view) => {
+            const tokens = await computedTokens(view, ["--warning-text", "--info-text"]);
+            const warning = tokens.colors["--warning-text"];
+            const info = tokens.colors["--info-text"];
+            assert.ok(warning !== undefined && info !== undefined, `${theme}: the theme resolves both inks`);
+            assert.ok(!sameComputedColor(warning!, info!), `${theme}: the two inks stay distinct`);
+            const row = view.locator(`[data-row-content][data-record-id="${waiting.id}"]`);
+            assert.equal(await row.count(), 1, `${theme}: the profile lists the waiting task`);
+            const badge = row.locator('[data-fact="status"] [data-tone]').first();
+            assert.equal((await badge.innerText()).trim(), "Waiting", `${theme}: the chip words its status`);
+            assert.equal(await badge.getAttribute("data-tone"), "warning", `${theme}: the chip keeps its warning tone`);
+            const badgeInk = (await computedStyle(badge, ["color"]))["color"];
+            assert.ok(sameComputedColor(badgeInk!, warning!), `${theme}: the Waiting chip takes the warning ink`);
+            const urgencyLine = row.locator('[data-fact="urgency"]').first();
+            assert.equal((await urgencyLine.innerText()).trim(), "Due soon", `${theme}: the row states its urgency`);
+            const ink = (await computedStyle(urgencyLine, ["color"]))["color"];
+            assert.ok(sameComputedColor(ink!, info!), `${theme}: the profile's Due soon line takes the information ink`);
+            assert.ok(!sameComputedColor(ink!, warning!), `${theme}: and not the warning ink Waiting keeps`);
+          },
+        );
       }
-      void tokens;
+      // The general work-row rule keeps its warning ink for engagement and
+      // project histories, and the client grid's own rule the information ink
+      // the profile's urgency line was measured with above.
       assert.match(UI_STYLE, /\.row-content>\.urgency\.soon\{color:var\(--warning-text\)\}/,
         "the general work-row rule keeps its warning ink");
       assert.match(UI_STYLE, /\.client-grid \.urgency\.soon\{color:var\(--info-text\)\}/,
@@ -2647,7 +2793,6 @@ describe("record reader: the populated engagement and project example", () => {
       const page = await send(server.origin, `/engagements/${s.engagement.id}`);
       assert.equal(page.status, 200);
       const record = readRecord(page.body);
-      const style = servedStyle(page.body);
       const work = record.section("Work");
       // The engagement keeps its own primary and secondary Add actions in the
       // Work header, and the project keeps its own three beside its heading.
@@ -2719,32 +2864,70 @@ describe("record reader: the populated engagement and project example", () => {
         // date; each Work row begins and ends at the same inline edge as the
         // group's heading, its histories' headings and its Project totals, so the
         // rows keep one gutter from both card edges rather than a narrower one
-        // of their own. The edges are read through the sheet each width applies,
-        // with logical inline padding counted, so restoring the row's narrow
-        // client-grid gutter fails here without naming a spacing value.
-        const rowContent = tree.within(group.element, "data-row-content")[0];
-        assert.ok(rowContent !== undefined, `${width}: the group draws its rows`);
-        const historyHeadings: PageElement[] = tree
-          .descendants(group.element)
-          .filter((child: PageElement) => child.tag === "h2" && child !== heading);
-        const groupTallyCell = tree.descendants(groupList!).find((child) => child.tag === "li");
-        assert.ok(groupTallyCell !== undefined, `${width}: the project totals draw a first cell`);
-        const reference = inlineEdgesOf(style, heading!, work.element, options);
-        assert.ok(reference.start > 0 && reference.end > 0, `${width}: the heading keeps a gutter from both edges`);
-        assert.equal(reference.end, reference.start, `${width}: the heading's gutter is symmetric`);
-        const edges: (readonly [string, PageElement])[] = [
-          ["the project heading", heading!],
-          ...historyHeadings.map((child: PageElement) => [`the ${visibleText(child)} heading`, child] as const),
-          ["the first Project totals cell", groupTallyCell],
-          ["the first Work row", rowContent],
-        ];
-        for (const [name, element] of edges) {
-          assert.deepEqual(
-            inlineEdgesOf(style, element, work.element, options),
-            reference,
-            `${width}: ${name} begins and ends at the Work content edge`,
-          );
-        }
+        // of their own. The edges are measured in Chromium on the rendered
+        // elements, so restoring the row's narrow client-grid gutter fails here
+        // without naming a spacing value.
+        const measured: { rowTitles: string[]; rowDetails: string[]; rowEdits: string[] } =
+          await browserFixture.withPage(
+          { origin: server.origin, path: `/engagements/${s.engagement.id}` },
+          { width, theme: "light" },
+          async (view) => {
+            const workPanel = recordPanel(view, "Work");
+            const scopeGroup = view.locator(`[data-project-scope="${s.project.id}"]`).first();
+            assert.equal(await scopeGroup.count(), 1, `${width}: the project group is drawn once`);
+            const groupHeading = scopeGroup.locator("[data-group-head] > h2").first();
+            assert.equal((await groupHeading.innerText()).trim(), `Project ${s.project.name}`,
+              `${width}: the group heading names the project`);
+            const historyHeadings = scopeGroup.locator("section > h2");
+            assert.deepEqual(
+              (await historyHeadings.allInnerTexts()).map((text) => text.trim()),
+              ["Tasks", "Work items", "Project totals"],
+              `${width}: the group keeps its two histories then its totals`,
+            );
+            const firstTallyCell = scopeGroup.locator("ul[data-count-scope] > li").first();
+            const firstRow = scopeGroup.locator("[data-row-content]").first();
+            const reference = await accumulatedInlineEdges(groupHeading, workPanel, `${width} project heading`);
+            assert.ok(reference.start > 0 && reference.end > 0, `${width}: the heading keeps a gutter from both edges`);
+            assert.ok(Math.abs(reference.end - reference.start) <= LAYOUT_EPSILON,
+              `${width}: the heading's gutter is symmetric (${reference.start} vs ${reference.end})`);
+            const edges: (readonly [string, Locator])[] = [
+              ["the project heading", groupHeading],
+              ["the Tasks heading", historyHeadings.nth(0)],
+              ["the Work items heading", historyHeadings.nth(1)],
+              ["the first Project totals cell", firstTallyCell],
+              ["the first Work row", firstRow],
+            ];
+            for (const [name, element] of edges) {
+              assert.equal(await element.count(), 1, `${width}: ${name} is drawn once`);
+              assertEdgesEqual(
+                await accumulatedInlineEdges(element, workPanel, `${width} ${name}`),
+                reference,
+                `${width}: ${name} begins and ends at the Work content edge`,
+              );
+            }
+            const rowTitles: string[] = [];
+            const rowDetails: string[] = [];
+            const rowEdits: string[] = [];
+            for (const id of [...s.tasks.map((task) => task.id), s.item.id]) {
+              const title = rowTitle(view, id);
+              rowTitles.push((await title.innerText()).trim());
+              rowDetails.push((await title.getAttribute("href")) ?? "");
+              rowEdits.push((await rowEdit(view, id).getAttribute("href")) ?? "");
+            }
+            return { rowTitles, rowDetails, rowEdits };
+          },
+        );
+        assert.deepEqual(measured.rowTitles, [
+          "Draft 1", "Draft 2", "Draft 3", "Draft 4", "Draft 5", "Draft 6", "Draft 7", "Draft 8", "Access",
+        ], `${width}: the group shows its tasks then its work item`);
+        assert.deepEqual(measured.rowDetails, [
+          ...s.tasks.map((task) => `/tasks/${task.id}`),
+          `/items/${s.item.id}`,
+        ], `${width}: each row keeps its own destination`);
+        assert.deepEqual(measured.rowEdits, [
+          ...s.tasks.map((task) => `/tasks/${task.id}/edit`),
+          `/items/${s.item.id}/edit`,
+        ], `${width}: each row keeps its own Edit form`);
         for (const row of record.rowTuples(group.element)) {
           assert.ok(row[0] !== "", `${width}: the row keeps its own words`);
           assert.match(row[1], /^\/(tasks|items)\//, `${width}: ${row[0]} keeps its own destination`);
@@ -2820,48 +3003,15 @@ describe("record reader: the populated engagement and project example", () => {
       assert.deepEqual(engagementRecord.rowTuples(engagementMeetings.element), [expectedRow]);
       assert.equal(engagementMeetings.rows[0].datetime, "2026-03-01");
       assert.ok(!engagementRecord.section("Work").text.includes("Kickoff"));
-      // The project page composes its panels by the placement the sheet gives
+      // The project page composes its panels by the placement Chromium gives
       // the markers it serves: at the laptop width Details and Meetings stack in
       // the left column, Work runs down the right beside them, and management
       // spans the row below both. Restoring the base placement — every panel in
       // document order, one column after another — fails here.
-      const tree = projectRecord.page;
-      const style = servedStyle(tree.html);
-      const detailsPanel = projectRecord.section("Details").element;
-      const workPanel = projectRecord.section("Work").element;
-      const meetingsPanel = projectRecord.section("Meetings").element;
-      const managementPanel = projectRecord.section("Record management").element;
-      const placement = (one: PageElement, width = 1366) => {
-        const css = effectiveCss(style, frameOf(one), { width, theme: "light" });
-        const [row, column, rowEnd] = (css.get("grid-area") ?? "").split("/").map((part) => part.trim());
-        return {
-          row,
-          column: css.get("grid-column") ?? column ?? "",
-          rowEnd: rowEnd ?? "",
-          alignSelf: css.get("align-self") ?? "",
-          marginTop: css.get("margin-top") ?? "",
-        };
-      };
-      const placedDetails = placement(detailsPanel);
-      const placedMeetings = placement(meetingsPanel);
-      const placedWork = placement(workPanel);
-      // Details leads the first row of the left column, at its natural height.
-      assert.equal(placedDetails.row, "1", "Details leads the grid");
-      assert.equal(placedDetails.column, "1", "Details takes the left column");
-      assert.equal(placedDetails.alignSelf, "start", "Details keeps its natural height");
-      // Meetings follows Details in the same column, independently of Work.
-      assert.equal(placedMeetings.row, "2", "Meetings follows Details");
-      assert.equal(placedMeetings.column, "1", "Meetings stays in the left column");
-      assert.notEqual(placedMeetings.column, placedWork.column, "Meetings does not follow Work");
-      assert.equal(placedMeetings.marginTop, "0", "the grid gap alone separates Details from Meetings");
-      // Work spans both rows of the right column.
-      assert.equal(placedWork.row, "1", "Work starts beside Details");
-      assert.equal(placedWork.column, "2", "Work takes the right column");
-      assert.equal(placedWork.rowEnd, "3", "Work runs beside Details and Meetings");
-      // Record management closes the page across the row below both columns.
-      assert.equal(placement(managementPanel).column, "1/-1", "management spans below both columns");
+      await assertProjectPlacement(server.origin, `/projects/${s.project.id}`, "Prototype");
     } finally {
       await server.close();
     }
   });
 });
+

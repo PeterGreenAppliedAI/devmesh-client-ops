@@ -474,3 +474,292 @@ export async function swapLinkAndVisited(page: BrowserPage): Promise<void> {
     for (const sheet of Array.from(document.styleSheets)) walk(sheet.cssRules);
   });
 }
+
+/**
+ * One element's inherited ink and weight as the browser hands them to it: the
+ * computed `color` and numeric `font-weight` from its own cascade.
+ */
+export interface Presentation {
+  readonly colour: string;
+  readonly weight: string;
+}
+
+/** One anchor's presentation at rest and after a swap of the link states. */
+export interface LiveLinkStates {
+  readonly rest: Presentation;
+  readonly visited: Presentation;
+}
+
+/** The treatment one control carries: the role its class list names and the cue it shows. */
+export interface ActionTreatment {
+  /** The action role the element names, such as `action-primary`; "" for none. */
+  readonly role: string;
+  /** True when the control paints the theme's accent as its own background. */
+  readonly filled: boolean;
+  /** True when the control draws its own positive solid visible edge. */
+  readonly outlined: boolean;
+  /** True when the control's word is the theme's accent. */
+  readonly accent: boolean;
+}
+
+/** One record title beside the control that competes with it, read live. */
+export interface PairReading {
+  /** The title's own ink and weight at rest. */
+  readonly title: Presentation;
+  /** The other control's ink and weight at rest. */
+  readonly other: Presentation;
+  /** True when the title takes the theme's reading ink at title weight. */
+  readonly titleReads: boolean;
+  /** True when the title and the other control differ in ink or in weight. */
+  readonly distinct: boolean;
+  /** True when a reader can still tell them apart where an outlined action shares the reading ink. */
+  readonly toldApart: boolean;
+  /** How the title itself reads as a control: a record name draws none. */
+  readonly titleTreatment: ActionTreatment;
+  /** How the other control reads as an action. */
+  readonly action: ActionTreatment;
+}
+
+/** The action roles a control may name in its own class list. */
+const ACTION_ROLES = ["action-primary", "action-secondary", "action-danger", "secondary-add"] as const;
+
+/** Read one element's ink and weight as inherited by its computed cascade. */
+export async function livePresentation(locator: Locator, what: string): Promise<Presentation> {
+  const values = await computedStyle(locator, ["color", "font-weight"]);
+  const weight = values["font-weight"] ?? "";
+  assert.match(weight, /^\d+$/, `${what}: the browser reports a numeric font-weight, got ${JSON.stringify(weight)}`);
+  return { colour: values["color"] ?? "", weight };
+}
+
+/** True when a presentation takes the theme's own rest ink at the theme's semibold weight or above. */
+export function presentationReadsAsTitle(
+  presentation: Presentation,
+  tokens: { readonly text: string; readonly semibold: number },
+): boolean {
+  return sameComputedColor(presentation.colour, tokens.text) && Number(presentation.weight) >= tokens.semibold;
+}
+
+/** True when two presentations are told apart by their ink or by their weight. */
+export function presentationsDistinct(one: Presentation, other: Presentation): boolean {
+  return !sameComputedColor(one.colour, other.colour) || Number(one.weight) !== Number(other.weight);
+}
+
+/** Resolve the theme's reading ink and semibold weight in the element's own scope. */
+export async function titleTokens(
+  page: BrowserPage,
+  scope?: Locator,
+): Promise<{ readonly text: string; readonly accent: string; readonly semibold: number }> {
+  const tokens = await computedTokens(page, ["--text", "--accent", "--weight-semibold"], scope);
+  const text = tokens.colors["--text"];
+  const accent = tokens.colors["--accent"];
+  assert.ok(text !== undefined && accent !== undefined, "the page resolves --text and --accent");
+  const semibold = tokens.lengths["--weight-semibold"];
+  assert.ok(semibold !== undefined, "the page resolves a numeric --weight-semibold");
+  return { text: text!, accent: accent!, semibold: semibold! };
+}
+
+/** Read how one control reads as an action, independently of its role. */
+export async function liveActionTreatment(
+  page: BrowserPage,
+  locator: Locator,
+  what: string,
+  scope?: Locator,
+): Promise<ActionTreatment> {
+  const classes = await locator.evaluate((element) => Array.from(element.classList));
+  const role = ACTION_ROLES.find((name) => classes.includes(name)) ?? "";
+  const values = await computedStyle(locator, [
+    "background-color",
+    "border-top-width",
+    "border-top-style",
+    "border-top-color",
+    "color",
+  ]);
+  const tokens = await computedTokens(page, ["--accent"], scope ?? locator);
+  const accent = tokens.colors["--accent"];
+  assert.ok(accent !== undefined, `${what}: the accent token resolves in its scope`);
+  const borderWidth = computedPixel(values["border-top-width"] ?? "", `${what} border-top-width`);
+  return {
+    role,
+    filled: sameComputedColor(values["background-color"] ?? "", accent!),
+    outlined:
+      borderWidth > 0 &&
+      values["border-top-style"] === "solid" &&
+      isPaintedColor(values["border-top-color"] ?? ""),
+    accent: sameComputedColor(values["color"] ?? "", accent!),
+  };
+}
+
+/** True when the control names an action role and shows one of its cues. */
+export function recognisableAction(treatment: ActionTreatment): boolean {
+  return treatment.role !== "" && (treatment.filled || treatment.outlined || treatment.accent);
+}
+
+/**
+ * Read one record title beside the control that competes with it at rest:
+ * the title's ink and weight, the other control's, whether the title takes the
+ * theme's reading ink at title weight, whether they differ in ink or weight,
+ * and each one's own action treatment.
+ */
+export async function observePair(
+  page: BrowserPage,
+  title: Locator,
+  other: Locator,
+  what: string,
+): Promise<PairReading> {
+  await clearInteraction(page);
+  const tokens = await titleTokens(page);
+  const [titleReading, otherReading] = await Promise.all([
+    livePresentation(title, `${what} title`),
+    livePresentation(other, `${what} other control`),
+  ]);
+  const [titleTreatment, action] = await Promise.all([
+    liveActionTreatment(page, title, `${what} title`, title),
+    liveActionTreatment(page, other, `${what} other control`, other),
+  ]);
+  const distinct = presentationsDistinct(titleReading, otherReading);
+  const titleReads = presentationReadsAsTitle(titleReading, tokens);
+  return {
+    title: titleReading,
+    other: otherReading,
+    titleReads,
+    distinct,
+    toldApart: distinct || (recognisableAction(action) && !recognisableAction(titleTreatment)),
+    titleTreatment,
+    action,
+  };
+}
+
+/**
+ * Read a link's presentation after a visit on a disposable page whose link and
+ * visited rules are exchanged, leaving the caller's page untouched. The title
+ * is located afresh in the disposable document by the caller's own finder.
+ */
+export async function visitedPresentation(
+  fixture: BrowserFixture,
+  source: PageSource,
+  options: PageOptions,
+  locate: (page: BrowserPage) => Locator,
+  what: string,
+): Promise<{ readonly presentation: Presentation; readonly readsAsTitle: boolean }> {
+  return await fixture.withPage(source, options, async (page) => {
+    await swapLinkAndVisited(page);
+    const target = locate(page);
+    const presentation = await livePresentation(target, `${what} visited`);
+    const tokens = await titleTokens(page);
+    return { presentation, readsAsTitle: presentationReadsAsTitle(presentation, tokens) };
+  });
+}
+
+/** One box's rendered rectangle in viewport coordinates. */
+export interface Box {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** The tolerance, in CSS pixels, that fractional layout rounding may spend. */
+export const LAYOUT_EPSILON = 0.5;
+
+/** Read one locator's rendered border box. */
+export async function renderedBox(locator: Locator, what: string): Promise<Box> {
+  const box = await locator.boundingBox();
+  assert.ok(box !== null, `${what}: the element is rendered`);
+  return {
+    left: box!.x,
+    top: box!.y,
+    right: box!.x + box!.width,
+    bottom: box!.y + box!.height,
+    width: box!.width,
+    height: box!.height,
+  };
+}
+
+/**
+ * The computed inline-start and inline-end padding accumulated from an element
+ * up its actual ancestor chain to the owning container (exclusive).
+ */
+export async function accumulatedInlineEdges(
+  element: Locator,
+  container: Locator,
+  what: string,
+): Promise<{ readonly start: number; readonly end: number }> {
+  const edges = await element.evaluate((start, owner) => {
+    const padding = (node: Element): { start: number; end: number } => {
+      const style = getComputedStyle(node);
+      const startSide = style.direction === "rtl" ? "padding-right" : "padding-left";
+      const endSide = style.direction === "rtl" ? "padding-left" : "padding-right";
+      return {
+        start: Number.parseFloat(style.getPropertyValue(startSide)) || 0,
+        end: Number.parseFloat(style.getPropertyValue(endSide)) || 0,
+      };
+    };
+    let total = { start: 0, end: 0 };
+    for (let node: Element | null = start; node !== null && node !== owner; node = node.parentElement) {
+      const own = padding(node);
+      total = { start: total.start + own.start, end: total.end + own.end };
+    }
+    return total;
+  }, await container.elementHandle());
+  assert.ok(edges !== null, `${what}: the ancestor chain reaches its owning panel`);
+  return { start: edges!.start, end: edges!.end };
+}
+
+/** One tally list's columns, cells and captions as Chromium laid them out. */
+export interface TallyLayout {
+  readonly display: string;
+  readonly tracks: readonly number[];
+  readonly columnGap: number;
+  readonly cellDirection: string;
+  readonly cellAlign: string;
+  readonly cellMinWidth: number;
+  readonly captionGap: number;
+  readonly captionWrap: string;
+  readonly captionBreak: string;
+  readonly captionFallback: string;
+}
+
+/** Parse Chromium's used grid tracks into pixel widths, failing on a non-pixel token. */
+export function usedTracks(value: string, what: string): number[] {
+  const parts = value.trim() === "" || value.trim() === "none" ? [] : value.trim().split(/\s+/);
+  return parts.map((part) => computedPixel(part, `${what} track`));
+}
+
+/** Read one rendered tally list's own columns and its first cell's caption. */
+export async function tallyLayout(list: Locator, what: string): Promise<TallyLayout> {
+  const values = await list.evaluate((element) => {
+    const style = getComputedStyle(element);
+    const cells = Array.from(element.children).filter(
+      (child) => child.tagName.toLowerCase() === "li",
+    );
+    const cell = cells[0];
+    if (cell === undefined) throw new Error("the tally draws its four cells");
+    const cellStyle = getComputedStyle(cell);
+    const caption = Array.from(cell.children).find(
+      (child) => (child.getAttribute("data-tone") ?? "") !== "",
+    );
+    if (caption === undefined) throw new Error("the tally cell draws its written caption");
+    const captionStyle = getComputedStyle(caption);
+    const px = (name: string): number => Number.parseFloat(cellStyle.getPropertyValue(name)) || 0;
+    return {
+      display: style.display,
+      tracks: style.gridTemplateColumns,
+      columnGap: Number.parseFloat(style.columnGap) || 0,
+      cellDirection: cellStyle.flexDirection,
+      cellAlign: cellStyle.alignItems,
+      cellMinWidth: px("min-width"),
+      captionGap: px("row-gap"),
+      captionWrap: captionStyle.textWrap === "" || captionStyle.textWrap === "normal"
+        ? captionStyle.whiteSpace
+        : captionStyle.textWrap,
+      captionBreak: captionStyle.wordBreak,
+      captionFallback: captionStyle.overflowWrap,
+    };
+  });
+  return {
+    ...values,
+    tracks: usedTracks(values.tracks, `${what} grid columns`),
+  };
+}

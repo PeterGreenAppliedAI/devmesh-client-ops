@@ -37,6 +37,17 @@ import { readMain, readShell } from "./shell-page.ts";
 import { readTranscript } from "./transcript-page.ts";
 import { homeField, readHome, type HomeRow } from "./home-groups.ts";
 import { frameOf, type StyleElement } from "./style-rules.ts";
+import {
+  accumulatedInlineEdges,
+  browserStyles,
+  computedPixel,
+  computedStyle,
+  computedTokens,
+  renderedBox,
+  tallyLayout,
+  type BrowserPage,
+  type Theme,
+} from "./browser-styles.ts";
 import { transcriptService } from "../src/transcript-store.ts";
 import { stylesheetBlocks } from "./stylesheet.ts";
 
@@ -48,6 +59,9 @@ const roots: string[] = [];
 after(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
+
+/** The file-scoped lazy Chromium fixture this suite shares. */
+const browserFixture = browserStyles();
 
 function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "grouped-form-style-"));
@@ -885,6 +899,26 @@ function anchorWithClass(document: string, className: string): string {
   return found[0]![0];
 }
 
+/**
+ * The record header's own labelled Edit anchor, located by the account it
+ * belongs to: the client header's secondary action on the client detail, which
+ * carries the `Edit <client>` label. Located by role and name so a restyle reads
+ * the same.
+ */
+async function renderedHeaderEdit(view: BrowserPage, at: string) {
+  const edit = view
+    .locator("[data-client-header], [data-record-header]")
+    .first()
+    .locator('a[href$="/edit"]')
+    .first();
+  assert.equal(await edit.count(), 1, `${at}: the record header carries its one labelled Edit`);
+  const text = (await edit.innerText()).replace(/\s+/g, " ").trim();
+  assert.match(text, /^Edit /, `${at}: the header Edit names what it edits (${text})`);
+  const target = (await edit.getAttribute("href")) ?? "";
+  assert.match(target, /^\/[a-z]+\/[^/]+\/edit$/, `${at}: the header Edit leads to the record's own edit form`);
+  return edit;
+}
+
 /** The fieldsets and legends of a form, as markup. */
 function fieldsetsOf(form: string): string[] {
   return form.match(/<fieldset[\s\S]*?<\/fieldset>/g) ?? [];
@@ -1227,193 +1261,251 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
       ["GET /engagements/:id", pages.engagementDetail],
       ["GET /projects/:id", pages.projectDetail],
     ];
+    // Every hierarchy surface is measured in Chromium from its emitted document,
+    // at both widths and themes, so the claims below are about what the reader
+    // actually gets: the layout the browser builds from the sheet the same page
+    // emits, not a detached declaration.
     for (const [name, html] of surfaces) {
-      for (const theme of THEMES) {
-        for (const width of WIDTHS) {
-          const css = effectiveCss(pages.style, shell(), { width, theme });
-          // One shrinkable content track and no page-level horizontal scroller:
-          // every hierarchy surface stacks inside the content column instead of
-          // pushing a sideways scrollbar onto the reader at either width.
-          assert.match(css.get("min-width") ?? "", /^0/, `${name} ${theme} ${width}: the content column shrinks`);
-          assert.equal(css.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: page text wraps`);
-          const main = effectiveCss(pages.style, element("main", { attrs: { id: "main" }, parent: shell() }), {
-            width,
-            theme,
-          });
-          assert.equal(main.get("max-width"), "none", `${name} ${theme} ${width}: main is unbounded`);
-          assert.equal(main.get("min-width"), "0", `${name} ${theme} ${width}: main shrinks`);
-          // The Clients index is a list surface: it is measured from the list
-          // and rows it actually serves, so the probe never asserts a grid the
-          // page does not emit. The client detail keeps its own detail grid,
-          // which stacks at the phone width and pairs equal tracks with the
-          // 24 px gap at the laptop width.
-          if (name === "GET /clients") {
-            // The row is read from inside the served list, not from the first
-            // list item on the page, which is a navigation destination.
-            const servedList = /<ul class="([^"]*)"[^>]*>([\s\S]*?)<\/ul>/.exec(html);
-            assert.ok(servedList !== null, `${name}: the page carries its served list`);
-            const list = element("ul", { classes: servedList![1].split(/\s+/), parent: shell() });
-            const servedRow = /<li class="([^"]*)"([^>]*)>([\s\S]*?)<\/li>/.exec(servedList[2]);
-            assert.ok(servedRow !== null, `${name}: the served list carries rows`);
-            const row = element("li", { classes: servedRow![1].split(/\s+/), parent: list });
-            const rowCss = effectiveCss(pages.style, row, { width, theme });
-            assert.equal(rowCss.get("min-width"), "0", `${name} ${theme} ${width}: rows shrink`);
-            const rowAnchor = anchor(/<a\b[^>]*>/.exec(servedRow![3])?.[0] ?? "<a>", row);
-            const anchorCss = effectiveCss(pages.style, rowAnchor, { width, theme });
-            assert.equal(anchorCss.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: rows wrap`);
-            continue;
-          }
-          if (name !== "GET /clients/:id") {
-            // The engagement and project details are read as the records they
-            // serve: their ordered panels, their complete stored names, their
-            // scoped rows and their one labelled Edit destination. Their panel
-            // arrangement is measured on those served panels themselves — their
-            // parent grid's tracks and the placement the sheet gives the panels'
-            // own markers — so no grid class name or track text is pinned here.
-            const record = readRecord(html);
-            assert.ok(record.title().length > 0, `${name} ${theme} ${width}: the page names its record`);
-            assert.ok(record.sectionTitles().length >= 2, `${name} ${theme} ${width}: the page shows its panels`);
-            assert.equal(record.sectionTitles().at(-1), "Record management", `${name} ${theme} ${width}: management closes the page`);
-            const edit = record.edit();
+      for (const theme of ["light", "dark"] as const) {
+        for (const width of [390, 1366] as const) {
+          await browserFixture.withPage({ html }, { width, theme }, async (view) => {
+            const at = `${name} ${theme} ${width}`;
+            // One shrinkable content column and no page-level horizontal
+            // scroller: every hierarchy surface stacks inside the content column
+            // instead of pushing a sideways scrollbar onto the reader.
+            const contentColumn = view.locator(".content").first();
+            const contentCss = await computedStyle(contentColumn, ["min-width", "overflow-wrap", "width"]);
+            assert.equal(computedPixel(contentCss["min-width"]!, `${at} content min-width`), 0,
+              `${at}: the content column shrinks`);
+            const main = view.locator("main").first();
+            const mainCss = await computedStyle(main, ["max-width", "min-width"]);
+            assert.equal(mainCss["max-width"], "none", `${at}: main is unbounded`);
+            assert.equal(computedPixel(mainCss["min-width"]!, `${at} main min-width`), 0, `${at}: main shrinks`);
+            const mainBox = await renderedBox(main, `${at} main`);
+            const viewport = view.viewportSize();
+            assert.ok(viewport !== null, `${at}: the viewport is measured`);
+            assert.ok(mainBox.right <= viewport!.width + 0.5, `${at}: main stays inside the viewport`);
+            if (name === "GET /clients") {
+              // The Clients index is a list surface: the served directory row and
+              // its anchor are measured as they render, not against a grid the
+              // page does not emit.
+              const row = view.locator('[data-client-directory] li[data-row]').first();
+              assert.equal(await row.count(), 1, `${at}: the directory draws its served row`);
+              const rowCss = await computedStyle(row, ["min-width", "overflow-wrap"]);
+              assert.equal(computedPixel(rowCss["min-width"]!, `${at} row min-width`), 0, `${at}: rows shrink`);
+              const rowBox = await renderedBox(row, `${at} directory row`);
+              assert.ok(rowBox.right <= mainBox.right + 0.5, `${at}: the row fits the main column`);
+              const rowAnchor = row.locator("a").first();
+              assert.equal(await rowAnchor.count(), 1, `${at}: the row names one anchor`);
+              const anchorCss = await computedStyle(rowAnchor, ["overflow-wrap"]);
+              assert.equal(anchorCss["overflow-wrap"], "anywhere", `${at}: rows wrap`);
+              assert.equal(await rowAnchor.getAttribute("href"), "/clients/client-1", `${at}: the row opens its client`);
+              assert.equal((await rowAnchor.innerText()).trim(), "Acme", `${at}: the row names its client`);
+              assert.equal(
+                await view.locator("main").first().locator('a[href="/clients/new"]').count(),
+                1,
+                `${at}: the list carries its one Add client`,
+              );
+              return;
+            }
+            if (name !== "GET /clients/:id") {
+              // The engagement and project details are read as the records they
+              // serve: their ordered panels, their complete stored names, their
+              // scoped rows and their one labelled Edit destination. Their panel
+              // arrangement is measured on those served panels themselves — the
+              // grid's used tracks and the rectangles and computed grid longhands
+              // of the panels — so no grid class or track text is pinned here.
+              const record = readRecord(html);
+              assert.ok(record.title().length > 0, `${at}: the page names its record`);
+              assert.ok(record.sectionTitles().length >= 2, `${at}: the page shows its panels`);
+              assert.equal(record.sectionTitles().at(-1), "Record management", `${at}: management closes the page`);
+              const edit = record.edit();
+              assert.equal(
+                record.linksTo(edit.href).filter((anchor) => anchor.label === edit.label).length,
+                1,
+                `${at}: one labelled Edit destination`,
+              );
+              for (const section of record.sections()) {
+                assert.ok(section.title.length > 0, `${at}: every panel names itself`);
+              }
+              const panels = record.sections();
+              const grid = view.locator("main .detail-grid").first();
+              assert.equal(await grid.count(), 1, `${at}: the sections sit in one grid`);
+              const gridCss = await computedStyle(grid, ["display", "grid-template-columns", "gap"]);
+              assert.equal(gridCss["display"], "grid", `${at}: the sections are a grid`);
+              const gridBox = await renderedBox(grid, `${at} grid`);
+              // The panels' own container is width-dependent: one used track on a
+              // phone, two paired equal tracks with the 24 px gap on a laptop.
+              const tracks = gridCss["grid-template-columns"]!.trim().split(/\s+/).map((part) =>
+                computedPixel(part, `${at} grid track`),
+              );
+              assert.equal(
+                tracks.length,
+                width === 390 ? 1 : 2,
+                `${at}: the panels fill ${width === 390 ? "one stacked track" : "two paired tracks"}`,
+              );
+              if (width === 1366) {
+                // The laptop width pairs two equal, shrinkable columns rather
+                // than a wide content column and a narrow sidebar.
+                assert.ok(
+                  Math.abs(tracks[0]! - tracks[1]!) <= 0.5,
+                  `${at}: two equal columns (${tracks.join(", ")})`,
+                );
+                assert.ok(tracks.every((track) => track > 0), `${at}: both columns are laid out`);
+                assert.ok(tracks[0]! + tracks[1]! < gridBox.width, `${at}: the gap separates the columns`);
+                assert.ok(Math.abs(gridBox.width - tracks[0]! - tracks[1]!) >= 23.5, `${at}: the 24 px gap is used`);
+                assert.ok(Math.abs(gridBox.width - tracks[0]! - tracks[1]!) <= 24.5, `${at}: the 24 px gap`);
+                assert.equal(computedPixel(gridCss["gap"]!.split(/\s+/)[0]!, `${at} gap`), 24, `${at}: the 24 px gap`);
+              }
+              // Each panel keeps a shrinkable, wrapping track, so a long stored
+              // name wraps rather than overflowing; at the laptop width the
+              // management panel closes the page across every column, and on the
+              // phone nothing declares a placement, so document order stacks them.
+              for (const panel of panels) {
+                const element = view.locator(`section[data-record-panel="${panel.title}"]`).first();
+                assert.equal(await element.count(), 1, `${at}: the ${panel.title} panel is drawn once`);
+                const panelCss = await computedStyle(element, ["min-width", "overflow-wrap"]);
+                assert.equal(computedPixel(panelCss["min-width"]!, `${at} ${panel.title} min-width`), 0,
+                  `${at}: ${panel.title} shrinks`);
+                assert.equal(panelCss["overflow-wrap"], "anywhere", `${at}: ${panel.title} wraps`);
+                const panelBox = await renderedBox(element, `${at} ${panel.title}`);
+                assert.ok(panelBox.right <= gridBox.right + 0.5, `${at}: ${panel.title} stays inside the grid`);
+              }
+              const management = view.locator('section[data-record-panel="Record management"]').first();
+              const managementCss = await computedStyle(management, ["grid-column-start", "grid-column-end", "grid-row-start"]);
+              if (width === 1366) {
+                const managementBox = await renderedBox(management, `${at} management`);
+                assert.equal(managementCss["grid-column-start"], "1", `${at}: management starts at the first column`);
+                assert.equal(managementCss["grid-column-end"], "-1", `${at}: management spans every column`);
+                assert.ok(Math.abs(managementBox.width - gridBox.width) <= 0.5,
+                  `${at}: management spans the grid's full width`);
+              } else {
+                assert.equal(
+                  managementCss["grid-row-start"] === undefined || managementCss["grid-row-start"] === "auto"
+                    ? "auto"
+                    : managementCss["grid-row-start"],
+                  "auto",
+                  `${at}: no panel takes an explicit row, so they stack in document order`,
+                );
+              }
+              const firstRow = view.locator("[data-row-content]").first();
+              assert.equal(await firstRow.count(), 1, `${at}: the record serves rows`);
+              const rowCss = await computedStyle(firstRow, ["overflow-wrap", "min-width"]);
+              assert.equal(rowCss["overflow-wrap"], "anywhere", `${at}: rows wrap`);
+              assert.equal(computedPixel(rowCss["min-width"]!, `${at} row min-width`), 0, `${at}: rows shrink`);
+              const firstRowBox = await renderedBox(firstRow, `${at} first row`);
+              assert.ok(firstRowBox.right <= gridBox.right + 0.5, `${at}: the first row stays inside the grid`);
+              return;
+            }
+            // The client detail is read through the page's own readers, at every
+            // width and theme, as the sequence a person meets and as the contents
+            // each labelled jump lands on.
+            const clientPage = new ClientPage(html);
+            assert.deepEqual(
+              clientPage.sections.map((one) => one.title),
+              ["Profile", "Engagements", "Current tasks", "Meetings", "Decisions", "Record management"],
+              `${at}: the panels follow the document order`,
+            );
+            const inFlow = clientPage.page.elements.filter((one) => {
+              if (one.tag !== "section") return false;
+              const inGrid = one.ancestors.some((ancestor) => attrOf(ancestor, "class").includes("client-grid"));
+              return inGrid && !attrOf(one, "class").includes("client-management");
+            });
+            assert.equal(inFlow.length, 5, `${at}: four cards and two stacks in the flow`);
             assert.equal(
-              record.linksTo(edit.href).filter((anchor) => anchor.label === edit.label).length,
+              clientPage.page.elements.filter((one) => attrOf(one, "class").includes("client-management")).length,
               1,
-              `${name} ${theme} ${width}: one labelled Edit destination`,
+              `${at}: one management panel closes the page`,
             );
-            for (const section of record.sections()) {
-              assert.ok(section.title.length > 0, `${name} ${theme} ${width}: every panel names itself`);
-            }
-            const panels = record.sections();
-            const gridCss = effectiveCss(pages.style, frameOf(panels[0]!.element.ancestors.at(-1)!) as unknown as Element, {
-              width,
-              theme,
-            });
-            assert.equal(gridCss.get("display"), "grid", `${name} ${theme} ${width}: the sections are a grid`);
-            // The panels' own container is width-dependent: one track on a phone,
-            // two paired tracks with the 24 px gap on a laptop.
-            const tracks = (gridCss.get("grid-template-columns") ?? "").match(/minmax\(/g) ?? [];
-            assert.equal(
-              tracks.length,
-              width === 390 ? 1 : 2,
-              `${name} ${theme} ${width}: the panels fill ${width === 390 ? "one stacked track" : "two paired tracks"}`,
-            );
-            if (width === 1366) {
-              // The laptop width pairs two equal, shrinkable columns rather than
-              // a wide content column and a narrow sidebar.
-              const columns = (gridCss.get("grid-template-columns") ?? "")
-                .split(/\s+/)
-                .filter((part) => part.includes("minmax("));
-              assert.deepEqual(
-                columns,
-                ["minmax(0,1fr)", "minmax(0,1fr)"],
-                `${name} ${theme} ${width}: two equal shrinkable columns`,
-              );
-              assert.equal(
-                px((gridCss.get("gap") ?? "").split(/\s+/)[0] ?? ""),
-                24,
-                `${name} ${theme} ${width}: the 24 px gap`,
-              );
-            }
-            // Each panel is placed by name on the grid: at the laptop width the
-            // management panel closes the page across every column, and on the
-            // phone nothing declares a placement, so document order stacks them.
-            const placement = effectiveCss(pages.style, frameOf(panels.at(-1)!.element) as unknown as Element, {
-              width,
-              theme,
-            });
-            if (width === 1366) {
-              assert.equal(placement.get("grid-column"), "1/-1", `${name} ${theme} ${width}: management spans every column`);
-            } else {
-              assert.equal(
-                placement.get("grid-row") ?? "auto",
-                "auto",
-                `${name} ${theme} ${width}: no panel takes an explicit row, so they stack in document order`,
-              );
-            }
-            // Every panel and every served row keeps a shrinkable, wrapping
-            // track, so a long stored name wraps rather than overflowing.
-            for (const panel of panels) {
-              const panelCss = effectiveCss(pages.style, frameOf(panel.element) as unknown as Element, { width, theme });
-              assert.equal(panelCss.get("min-width"), "0", `${name} ${theme} ${width}: ${panel.title} shrinks`);
-              assert.equal(panelCss.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: ${panel.title} wraps`);
-            }
-            const firstRow = panels.flatMap((panel) => record.page.within(panel.element, "data-row-content"))[0];
-            assert.ok(firstRow !== undefined, `${name}: the record serves rows`);
-            const rowCss = effectiveCss(pages.style, frameOf(firstRow) as unknown as Element, { width, theme });
-            assert.equal(rowCss.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: rows wrap`);
-            assert.equal(rowCss.get("min-width"), "0", `${name} ${theme} ${width}: rows shrink`);
-            continue;
-          }
-          // The client detail is the one surface whose composition this issue
-          // changed: its panels are read through the page's own readers, at every
-          // width and theme, as the sequence a person meets and as the contents
-          // each labelled jump lands on. The narrow page stacks one column in
-          // document order; the laptop page pairs Profile with Engagements and
-          // continues each column with its own records, all without widening the
-          // page.
-          const clientPage = new ClientPage(html);
-          assert.deepEqual(
-            clientPage.sections.map((one) => one.title),
-            ["Profile", "Engagements", "Current tasks", "Meetings", "Decisions", "Record management"],
-            `${name} ${theme} ${width}: the panels follow the document order`,
-          );
-          const containers = clientPage.page.elements.filter((one) => attrOf(one, "class").includes("client-grid"));
-          assert.equal(containers.length, 1, `${name} ${theme} ${width}: one client composition container`);
-          const inFlow = clientPage.sections.filter((one) =>
-            one.element.ancestors.some((ancestor) => attrOf(ancestor, "class").includes("client-grid")),
-          );
-          assert.equal(inFlow.length, 5, `${name} ${theme} ${width}: four cards and two stacks in the flow`);
-          for (const section of inFlow) {
-            const panelCss = effectiveCss(pages.style, frameOf(section.element) as unknown as Element, { width, theme });
-            assert.equal(panelCss.get("min-width"), "0", `${name} ${theme} ${width}: ${section.title} shrinks`);
-            assert.equal(
-              panelCss.get("overflow-wrap"),
-              "anywhere",
-              `${name} ${theme} ${width}: ${section.title} wraps`,
+            // The composition itself is one column on a phone: a single used
+            // track and each in-flow panel at the full width, stacked in order.
+            // At the laptop width the same five in-flow panels sit in two paired
+            // stacks, and management is outside the flow at full width.
+            const grid = view.locator("main .client-grid").first();
+            const gridCss = await computedStyle(grid, ["display", "grid-template-columns", "gap"]);
+            const gridBox = await renderedBox(grid, `${at} client grid`);
+            const inFlowSections = clientPage.sections.filter((one) =>
+              inFlow.some((element) => element === one.element),
             );
             if (width === 390) {
-              // The composition itself has to be one column on a phone: either a
-              // single grid track or a plain flow whose panels each take the whole
-              // width. `float: none` alone proves nothing, because a grid ignores
-              // float, so the container's own tracks are read here too.
-              const containerCss = effectiveCss(
-                pages.style,
-                frameOf(containers[0]!) as unknown as Element,
-                { width, theme },
-              );
-              const tracks = (containerCss.get("grid-template-columns") ?? "").match(/fr\b/g) ?? [];
-              assert.ok(
-                tracks.length <= 1,
-                `${name} ${theme} ${width}: the client composition is one column, not ${tracks.length}`,
-              );
-              assert.equal(
-                panelCss.get("float") ?? "none",
-                "none",
-                `${name} ${theme} ${width}: ${section.title} stacks in document order`,
-              );
-              assert.doesNotMatch(
-                panelCss.get("width") ?? "",
-                /calc\(\s*50%/,
-                `${name} ${theme} ${width}: ${section.title} takes the whole column, not a half`,
-              );
+              const columns = gridCss["grid-template-columns"] ?? "";
+              assert.equal(gridCss["display"], "grid", `${at}: the phone composition is one grid`);
+              const tracks = columns.trim().split(/\s+/).map((part) => computedPixel(part, `${at} client grid track`));
+              assert.equal(tracks.length, 1, `${at}: the client grid uses one phone track (${columns})`);
+              let previousBottom = -Infinity;
+              for (const section of inFlowSections) {
+                const element = view.locator(`section:has(h2:text-is("${section.title}"))`).first();
+                assert.equal(await element.count(), 1, `${at}: the ${section.title} panel is drawn once`);
+                const panelCss = await computedStyle(element, ["min-width", "overflow-wrap", "float", "width"]);
+                assert.equal(computedPixel(panelCss["min-width"]!, `${at} ${section.title} min-width`), 0,
+                  `${at}: ${section.title} shrinks`);
+                assert.equal(panelCss["overflow-wrap"], "anywhere", `${at}: ${section.title} wraps`);
+                assert.equal(panelCss["float"], "none", `${at}: ${section.title} stacks in document order`);
+                assert.doesNotMatch(panelCss["width"] ?? "", /calc\(\s*50%/, `${at}: ${section.title} takes the whole column`);
+                const box = await renderedBox(element, `${at} ${section.title}`);
+                assert.ok(box.top >= previousBottom - 0.5, `${at}: ${section.title} stacks below the previous panel`);
+                assert.ok(Math.abs(box.width - gridBox.width) <= 0.5, `${at}: ${section.title} fills the column`);
+                previousBottom = box.bottom;
+              }
+            } else {
+              // The laptop pairs Profile with Engagements and continues each
+              // column with its own records: a flow root whose first column
+              // holds Profile and the Work stack and whose second holds
+              // Engagements and the Meetings stack.
+              assert.equal(gridCss["display"], "flow-root", `${at}: the laptop composition is a paired flow`);
+              const boxes: Record<string, { left: number; top: number; right: number; bottom: number }> = {};
+              for (const section of inFlowSections) {
+                const element = view.locator(`section:has(h2:text-is("${section.title}"))`).first();
+                assert.equal(await element.count(), 1, `${at}: the ${section.title} panel is drawn once`);
+                const panelCss = await computedStyle(element, ["min-width", "overflow-wrap"]);
+                assert.equal(computedPixel(panelCss["min-width"]!, `${at} ${section.title} min-width`), 0,
+                  `${at}: ${section.title} shrinks`);
+                assert.equal(panelCss["overflow-wrap"], "anywhere", `${at}: ${section.title} wraps`);
+                const box = await renderedBox(element, `${at} ${section.title}`);
+                assert.ok(box.right <= gridBox.right + 0.5, `${at}: ${section.title} stays inside the grid`);
+                boxes[section.title] = box;
+              }
+              const profile = boxes["Profile"]!;
+              const engagements = boxes["Engagements"]!;
+              const tasks = boxes["Current tasks"]!;
+              const meetings = boxes["Meetings"]!;
+              const decisions = boxes["Decisions"]!;
+              // Two paired columns: the left half starts at the grid's edge and
+              // the right half ends at its edge, with a positive gutter between.
+              assert.ok(Math.abs(profile.left - gridBox.left) <= 0.5, `${at}: Profile leads the left column`);
+              assert.ok(Math.abs(engagements.right - gridBox.right) <= 0.5, `${at}: Engagements closes the right column`);
+              assert.ok(engagements.left - profile.right > 0, `${at}: the paired columns keep a gutter`);
+              assert.ok(Math.abs(tasks.left - profile.left) <= 0.5, `${at}: the Work stack continues the left column`);
+              assert.ok(Math.abs(decisions.right - engagements.right) <= 0.5,
+                `${at}: the Meetings stack closes the right column`);
+              assert.ok(meetings.top >= engagements.bottom - 0.5, `${at}: Meetings follows Engagements in the right column`);
+              assert.ok(tasks.top >= profile.bottom - 0.5, `${at}: Current tasks follows Profile in the left column`);
+              // Management sits outside the paired flow, full width, last.
+              const management = view.locator('[data-panel="record-management"]').first();
+              assert.equal(await management.count(), 1, `${at}: management is drawn once`);
+              assert.equal(await management.evaluate((element) => element.parentElement === element.closest(".client-grid")), false,
+                `${at}: management sits outside the paired flow`);
+              const managementBox = await renderedBox(management, `${at} management`);
+              assert.ok(Math.abs(managementBox.width - gridBox.width) <= 0.5,
+                `${at}: management takes the full page width`);
+              assert.ok(managementBox.top >= gridBox.bottom - 0.5, `${at}: management closes the composition`);
             }
-          }
-          // Each labelled jump lands on its own contents, read through the page.
-          assert.deepEqual(clientPage.jump.map((one) => one.label), ["Profile", "Work", "Meetings", "Client board"],
-            `${name} ${theme} ${width}: the jump bar names its destinations`);
-          assert.deepEqual(clientPage.jump.map((one) => one.href)[0], "#profile",
-            `${name} ${theme} ${width}: Profile is the first jump`);
-          assert.deepEqual(clientPage.jumpTargetTitles("#profile"), ["Profile"],
-            `${name} ${theme} ${width}: Profile lands on the Profile card`);
-          assert.deepEqual(clientPage.jumpTargetTitles("#work"), ["Current tasks"],
-            `${name} ${theme} ${width}: Work lands on Current tasks`);
-          assert.deepEqual(clientPage.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"],
-            `${name} ${theme} ${width}: Meetings lands on Meetings then Decisions`);
-          for (const rowContent of clientPage.page.withAttr("data-row-content")) {
-            const rowCss = effectiveCss(pages.style, frameOf(rowContent) as unknown as Element, { width, theme });
-            assert.equal(rowCss.get("overflow-wrap"), "anywhere", `${name} ${theme} ${width}: rows wrap`);
-            assert.equal(rowCss.get("min-width"), "0", `${name} ${theme} ${width}: rows shrink`);
-          }
+            // Each labelled jump lands on its own contents, read through the page.
+            assert.deepEqual(clientPage.jump.map((one) => one.label), ["Profile", "Work", "Meetings", "Client board"],
+              `${at}: the jump bar names its destinations`);
+            assert.deepEqual(clientPage.jump.map((one) => one.href)[0], "#profile",
+              `${at}: Profile is the first jump`);
+            assert.deepEqual(clientPage.jumpTargetTitles("#profile"), ["Profile"],
+              `${at}: Profile lands on the Profile card`);
+            assert.deepEqual(clientPage.jumpTargetTitles("#work"), ["Current tasks"],
+              `${at}: Work lands on Current tasks`);
+            assert.deepEqual(clientPage.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"],
+              `${at}: Meetings lands on Meetings then Decisions`);
+            const rowContent = view.locator("[data-row-content]").first();
+            const rowCss = await computedStyle(rowContent, ["overflow-wrap", "min-width"]);
+            assert.equal(rowCss["overflow-wrap"], "anywhere", `${at}: rows wrap`);
+            assert.equal(computedPixel(rowCss["min-width"]!, `${at} row min-width`), 0, `${at}: rows shrink`);
+          });
         }
       }
     }
@@ -1426,14 +1518,28 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
       1,
       "one Add client in main",
     );
-    for (const html of [pages.clientDetail, pages.engagementDetail, pages.projectDetail]) {
-      for (const theme of THEMES) {
-        for (const width of WIDTHS) {
-          const edit = anchorWithClass(html, "action-secondary");
-          const action = anchor(edit, shell(element("div", { classes: ["summary"], parent: shell() })));
-          const css = effectiveCss(pages.style, action, { width, theme });
-          assert.equal(px(css.get("min-height") ?? ""), 24, `${theme} ${width}: the Edit stays a visible target`);
-          assert.equal(px(css.get("min-width") ?? ""), 24, `${theme} ${width}: the Edit stays a visible target`);
+    for (const [name, html] of [
+      ["GET /clients/:id", pages.clientDetail],
+      ["GET /engagements/:id", pages.engagementDetail],
+      ["GET /projects/:id", pages.projectDetail],
+    ] as const) {
+      for (const theme of ["light", "dark"] as const) {
+        for (const width of [390, 1366] as const) {
+          await browserFixture.withPage({ html }, { width, theme }, async (view) => {
+            const at = `${name} ${theme} ${width}`;
+            // The record header's own labelled Edit anchor is measured as it is
+            // rendered: its accessible name is the record it edits, and its box
+            // keeps the exact 24 px minimum width and height of every link.
+            const edit = await renderedHeaderEdit(view, at);
+            const box = await renderedBox(edit, `${at} Edit`);
+            const css = await computedStyle(edit, ["min-width", "min-height"]);
+            assert.equal(computedPixel(css["min-width"]!, `${at} Edit min-width`), 24,
+              `${at}: the Edit stays a visible target`);
+            assert.equal(computedPixel(css["min-height"]!, `${at} Edit min-height`), 24,
+              `${at}: the Edit stays a visible target`);
+            assert.ok(box.width >= 24 - 0.5, `${at}: the Edit renders at least 24 px wide`);
+            assert.ok(box.height >= 24 - 0.5, `${at}: the Edit renders at least 24 px tall`);
+          });
         }
       }
     }

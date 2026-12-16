@@ -717,7 +717,7 @@ export const UI_STYLE = [
   ".client-header .client-type{margin:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.13em;color:var(--navtext)}",
   ".client-header h1{margin:var(--space-1) 0 var(--space-2);font-size:var(--size-lg);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);color:var(--on-nav);min-width:0;overflow-wrap:anywhere}",
   ".client-header .client-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);margin:var(--space-0);font-size:var(--size-sm);color:var(--navtext);min-width:0;overflow-wrap:anywhere}",
-  ".client-header>.action-secondary{margin:var(--space-0);justify-self:end;min-width:0;overflow-wrap:anywhere}",
+  ".client-header>.action-secondary{margin:var(--space-0);justify-self:end;overflow-wrap:anywhere}",
   ".client-header .badge{flex:0 0 auto}",
   // The jump bar under the header: one wrapping row of in-page destinations
   // and the client board route, each at a full-size target.
@@ -1068,7 +1068,7 @@ export const UI_STYLE = [
   ".record-header .record-facts dt{font-weight:var(--weight-semibold);color:var(--muted);border-top:1px solid var(--divider);padding:var(--space-2) var(--space-0) var(--space-1);min-width:0;overflow-wrap:anywhere}",
   ".record-header .record-facts dd{margin:var(--space-0);border-top:1px solid var(--divider);padding:var(--space-2) var(--space-0) var(--space-1);min-width:0;overflow-wrap:anywhere;color:var(--text);font-variant-numeric:tabular-nums}",
   ".record-header .record-facts dt:first-of-type,.record-header .record-facts dd:first-of-type{border-top:var(--space-0) solid var(--divider)}",
-  ".record-header>.record-edit{margin:var(--space-0);justify-self:end;min-width:0;overflow-wrap:anywhere}",
+  ".record-header>.record-edit{margin:var(--space-0);justify-self:end;overflow-wrap:anywhere}",
   ".record-header>.record-edit .ico{width:15px;height:15px}",
   ".record-grid>.grid-span-last{grid-column:1/-1}",
   ".record-grid>.section.plain>.panelhead>.head-icon{display:none}",
