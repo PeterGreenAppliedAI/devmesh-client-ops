@@ -20,11 +20,10 @@
  * visible label. A missing scope stays empty rather than falling back to a
  * similar-looking link elsewhere on the page.
  */
+import assert from "node:assert/strict";
 import type { Locator } from "playwright-core";
 import { attrOf, glyphIn, Page, spokenText, visibleText, type PageElement } from "./page-reader.ts";
-import { effectiveCss, frameOf, inheritedCss, pxOf } from "./style-rules.ts";
-import { cascadeStyle } from "./stylesheet.ts";
-import { computedPixel, LAYOUT_EPSILON, type BrowserPage, type PageOptions } from "./browser-styles.ts";
+import { browserStyles, computedPixel, LAYOUT_EPSILON, type BrowserPage, type PageOptions } from "./browser-styles.ts";
 
 /** One anchor as a person reads it: its whole visible name and its destination. */
 export interface CollectionLink {
@@ -202,7 +201,11 @@ export interface RowField {
  * with and the one it ends with, and the labelled fields beneath that pair.
  */
 export interface RowLayout {
-  readonly tracks: readonly string[];
+  /** The row's inner content width in px after its own padding, as the tracks share it. */
+  readonly contentWidth: number;
+  /** The resolved column gap the tracks leave between them, in px. */
+  readonly columnGap: number;
+  readonly tracks: readonly number[];
   readonly cells: readonly {
     readonly column: string;
     readonly row: number;
@@ -215,29 +218,25 @@ export interface RowLayout {
     readonly trailing: string;
     readonly leadingLink: CollectionLink | undefined;
     readonly trailingText: string;
+    /** The leading cell's used width in px, its share of the row's tracks. */
+    readonly leadingWidth: number;
+    /** The leading cell's content at its own intrinsic width, before the track shrinks it. */
+    readonly leadingIntrinsicWidth: number;
+    /** True when the leading track is narrower than its content's intrinsic width. */
+    readonly leadingShrinks: boolean;
+    /** The number of line fragments the leading cell's value wraps onto. */
+    readonly leadingLines: number;
+    /** True when every fragment of the leading value stays inside the leading cell's own box. */
+    readonly leadingFits: boolean;
+    /** The trailing cell's used width in px, the size of its own track. */
+    readonly trailingWidth: number;
+    /** The trailing cell's content at its own intrinsic width. */
+    readonly trailingIntrinsicWidth: number;
   };
   /** The labelled fields in reading order beneath the first line. */
   readonly fields: readonly RowField[];
   /** Every visible label drawn inside the row, so a duplicate is counted. */
   readonly labels: readonly string[];
-}
-
-/** A conservative average glyph advance at the 16 px base type. */
-const GLYPH_PX = 9;
-
-/** Every stylesheet of a document, in cascade order, as a browser applies them. */
-export function servedStyle(html: string): string {
-  return cascadeStyle(html);
-}
-
-/** A resolved length in px, or undefined when the value states none. */
-function lengthPx(value: string | undefined): number | undefined {
-  if (value === undefined) return undefined;
-  try {
-    return pxOf(value);
-  } catch {
-    return undefined;
-  }
 }
 
 function linksIn(page: Page, scope: PageElement | undefined): readonly CollectionLink[] {
@@ -1291,383 +1290,406 @@ export class CollectionPage {
    * so a card too narrow for that minimum is what a sideways scroll would hide.
    * The work item's kind is reported against the title link beside it.
    */
-  observe(row: CollectionRow, options: { readonly width: number; readonly theme: "light" | "dark" }): CollectionObservation {
-    const style = servedStyle(this.page.html);
-    const meeting = this.meetingObservation(row, options, cascadeStyle(this.page.html));
-    const scope = this.scope;
-    const table = this.table;
-    const cards = this.page
-      .withAttr("class")
-      .filter((element) => (attrOf(element, "class") ?? "").split(/\s+/).includes("collection-table"));
-    const card = scope?.ancestors.find((element) => cards.includes(element)) ?? cards[0];
-    const cardCss = card === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(card), options);
-    const border = (cardCss.get("border-left-width") ?? "0").replace(/px$/, "");
-    const contentWidth = table === undefined
-      ? 0
-      : (lengthPx(cardCss.get("width")) ?? options.width) -
-        (lengthPx(cardCss.get("padding-left")) ?? 0) -
-        (lengthPx(cardCss.get("padding-right")) ?? 0) -
-        (Number.isFinite(Number(border)) ? Number(border) * 2 : 0);
-    const tableCss = table === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(table), options);
-    const tableMinWidth = lengthPx(tableCss.get("min-width")) ?? 0;
-
-    const head = table === undefined ? undefined : this.page.descendants(table).find((one) => one.tag === "thead");
-    const headRow = head === undefined ? undefined : this.page.descendants(head).find((one) => one.tag === "tr");
-    // The sort label is read inside the list panel's own collection region, so a
-    // second label elsewhere on the composed document is never counted here.
-    const sortLabelElement = this.page.within(this.panel, "data-sort-label")[0];
-    const sortLabelCss = sortLabelElement === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(sortLabelElement), options);
-
-    const columns = this.columns;
-    const pairs: CollectionPair[] = this.page
-      .descendants(row.element)
-      .filter((cell) => cell.tag === "td")
-      .map((cell, index) => {
-        const value = this.page.within(cell, "data-field-value")[0] ?? cell;
-        const labelElement = this.page.within(cell, "data-field")[0];
-        const cellCss = effectiveCss(style, frameOf(cell), options);
-        const shown = labelElement !== undefined && shownAt(style, labelElement, options);
-        const column = columns[index]?.label ?? "";
-        const label = shown && labelElement !== undefined ? visibleText(labelElement) : column;
-        // The pair reads complete when the label is shown and nothing it needs
-        // is pushed out of the card's own width. A value wider than the card is
-        // still readable when its cell wraps anywhere; otherwise it overflows the
-        // initial horizontal position, which is the clipping this change fixes.
-        const needed = (label.length + spokenText(value).length) * GLYPH_PX;
-        const wraps = cellCss.get("overflow-wrap") === "anywhere" || cellCss.get("word-break") === "break-word";
-        return {
-          column,
-          label,
-          value: spokenText(value),
-          links: linksIn(this.page, value),
-          labelShown: shown,
-          fits: contentWidth > 0 && tableMinWidth <= contentWidth && (needed <= contentWidth || wraps),
-        };
-      });
-
-    const titleCell = this.page.descendants(row.element).find((cell) => cell.tag === "td");
-    // The kind is located through its own row hook, independently of the
-    // Title cell: the items renderer draws it in a separate Type cell, while
-    // other collections may keep it beside the title.
-    const kindElement = this.page.within(row.element, "data-item-kind")[0];
-    const titleAnchor = titleCell === undefined ? undefined : this.page.links(titleCell)[0];
-    const kindCss = kindElement === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(kindElement), options);
-    const kindCell = kindElement?.ancestors.find((one) => one.tag === "td");
-
-    return {
-      width: options.width,
-      theme: options.theme,
-      contentWidth,
-      tableMinWidth,
-      horizontalFit: contentWidth > 0 && tableMinWidth <= contentWidth,
-      sortLabel:
-        sortLabelElement === undefined
-          ? undefined
-          : {
-              text: visibleText(sortLabelElement),
-              visible: shownAt(style, sortLabelElement, options),
-            },
-      sortGroup: {
-        label: attrOf(headRow, "aria-label"),
-        links: this.page.links(headRow).map((link) => ({
-          label: spokenText(link),
-          href: link.href ?? "",
-          sort: attrOf(link.ancestors.find((one) => one.tag === "th"), "aria-sort"),
-        })),
-      },
-      pairs,
-      kind:
-        kindElement === undefined
-          ? undefined
-          : {
-              text: visibleText(kindElement),
-              visible: kindCss.get("display") !== "none" && shownAt(style, kindElement, options),
-              sameCell: titleCell !== undefined && kindCell === titleCell,
-              beneathTitle:
-                titleCell !== undefined &&
-                titleAnchor !== undefined &&
-                kindCell === titleCell &&
-                kindElement !== titleAnchor &&
-                titleAnchor.ancestors.includes(titleCell),
-            },
-      sortLinks: this.sortControls(options),
-      rows: this.rowLayouts(options),
-      meeting,
-    };
-  }
-
-  /**
-   * One meeting row's presentation as a browser lays it out at one width and
-   * theme: the grouped title link's primary and secondary text, their relative
-   * prominence and line grouping, the protected identifier runs, the final
-   * title word's attachment, the date's single line and the room the title
-   * column keeps for wrapping. A row that draws no grouped meeting link yields
-   * no meeting observation rather than a guess.
-   */
-  private meetingObservation(
+  async observe(
     row: CollectionRow,
     options: { readonly width: number; readonly theme: "light" | "dark" },
-    style: string,
-  ): MeetingObservation | undefined {
-    const td = this.page.descendants(row.element).filter((cell) => cell.tag === "td");
-    const titleCell = td[0];
-    const primary = this.page.within(titleCell, "data-meeting-primary")[0];
-    if (titleCell === undefined || primary === undefined) return undefined;
-    const tail = this.page.within(titleCell, "data-title-tail")[0];
-    const context = this.page.within(titleCell, "data-meeting-context")[0];
-    const anchor = this.page.links(titleCell)[0];
-    const cellCss = effectiveCss(style, frameOf(titleCell), options);
-    const primaryCss = inheritedCss(style, frameOf(primary), options, ["color", "font-weight"]);
-    const contextCss = context === undefined ? undefined : effectiveCss(style, frameOf(context), options);
-    const tailCss = tail === undefined ? undefined : effectiveCss(style, frameOf(tail), options);
-    const primaryWeight = Number(primaryCss.get("font-weight") ?? "400");
-    const secondaryWeight = Number(contextCss?.get("font-weight") ?? primaryWeight);
-    const primaryProminent =
-      context === undefined ||
-      (primaryWeight > secondaryWeight &&
-        primaryCss.get("color") !== contextCss?.get("color") &&
-        contextCss?.get("display") === "block");
-    const identifiers = this.page.within(row.element, "data-id-suffix").map((element) => ({
-      text: visibleText(element),
-      intact: effectiveCss(style, frameOf(element), options).get("white-space") === "nowrap",
-    }));
-    const timeElement = this.page.descendants(row.element).find((element) => element.tag === "time");
-    const dateText = visibleText(timeElement);
-    const dateCss = timeElement === undefined ? undefined : effectiveCss(style, frameOf(timeElement), options);
-    const dateCellCss = td[1] === undefined ? undefined : effectiveCss(style, frameOf(td[1]), options);
-    const dateOneLine =
-      dateCellCss?.get("white-space") === "nowrap" || dateCss?.get("white-space") === "nowrap";
-    // The card's own room: the collection table's content width after its
-    // padding, read the same way the pair check reads it.
-    const style2 = style;
-    const cards = this.page
-      .withAttr("class")
-      .filter((element) => (attrOf(element, "class") ?? "").split(/\s+/).includes("collection-table"));
-    const scope = this.scope;
-    const card = scope?.ancestors.find((element) => cards.includes(element)) ?? cards[0];
-    const cardCss = card === undefined ? new Map<string, string>() : effectiveCss(style2, frameOf(card), options);
-    const border = (cardCss.get("border-left-width") ?? "0").replace(/px$/, "");
-    const contentWidth = (lengthPx(cardCss.get("width")) ?? options.width) -
-      (lengthPx(cardCss.get("padding-left")) ?? 0) -
-      (lengthPx(cardCss.get("padding-right")) ?? 0) -
-      (Number.isFinite(Number(border)) ? Number(border) * 2 : 0);
-    const cellPadding = 2 * (lengthPx(cellCss.get("padding-left")) ?? 0);
-    // The date column is content-sized, so its unbreakable floor is the whole
-    // readable date when it is kept on one line; the client column's floor is
-    // its widest unbreakable unit, each protected identifier counting whole.
-    const dateFloor = dateOneLine ? dateText.length * GLYPH_PX : 0;
-    const clientValue = td[2] === undefined ? undefined : this.page.first(td[2], "data-field-value");
-    const clientUnits: string[] = [];
-    const walk = (element: PageElement | undefined, whole: boolean): void => {
-      if (element === undefined) return;
-      const isProtected = whole || attrOf(element, "data-id-suffix") !== undefined;
-      if (isProtected) {
-        const text = visibleText(element);
-        if (text !== "") clientUnits.push(text);
-        return;
-      }
-      for (const child of element.children) walk(child, false);
-      const own = element.text;
-      if (element.children.length === 0 && own !== "") {
-        for (const word of own.split(/\s+/)) if (word !== "") clientUnits.push(word);
-      }
-    };
-    walk(clientValue, false);
-    if (clientUnits.length === 0 && clientValue !== undefined) {
-      for (const word of visibleText(clientValue).split(/\s+/)) if (word !== "") clientUnits.push(word);
-    }
-    const clientFloor = clientUnits.reduce((best, unit) => Math.max(best, unit.length * GLYPH_PX), 0);
-    const titleRoomPx = contentWidth - dateFloor - clientFloor - cellPadding * 2;
-    const table = this.table;
-    const tableCss = table === undefined ? new Map<string, string>() : effectiveCss(style, frameOf(table), options);
-    const tableMinWidth = lengthPx(tableCss.get("min-width")) ?? 0;
-    const titleReflows =
-      cellCss.get("overflow-wrap") === "anywhere" ||
-      cellCss.get("word-break") === "break-word" ||
-      cellCss.get("white-space") === "normal";
-    return {
-      title: spokenText(anchor),
-      primary: spokenText(primary),
-      secondary: context === undefined ? "" : spokenText(context),
-      secondaryOwnLine: context !== undefined && contextCss?.get("display") === "block",
-      primaryProminent,
-      tail: tail === undefined ? "" : spokenText(tail),
-      identifiers,
-      date: dateText,
-      dateOneLine,
-      titleReflows,
-      tailBounded:
-        tail !== undefined &&
-        tailCss?.get("display") === "inline-block" &&
-        tailCss?.get("max-width") !== undefined &&
-        tailCss?.get("max-width") !== "none",
-      titleRoomPx,
-      fits: contentWidth > 0 && tableMinWidth <= contentWidth && titleRoomPx >= GLYPH_PX * 4,
-    };
-  }
-
-  /**
-   * Every sort control the collection draws above its records, read inside the
-   * list panel's own region: its visible words, its served destination, the
-   * direction words beside it and whether those words paint at this width. A
-   * control inside an ancestor that is hidden, visually clipped or removed from
-   * focus is reported as not visible or not reachable rather than passing on its
-   * presence in the markup alone.
-   */
-  sortControls(options: { readonly width: number; readonly theme: "light" | "dark" }): readonly SortControl[] {
-    const style = servedStyle(this.page.html);
-    const scope = this.scope;
-    if (scope === undefined) return [];
-    // Only the controls above the first record: the header row's own links, so a
-    // record's title or client link is never read as a sort control.
-    const head = this.page.descendants(scope).find((element) => element.tag === "thead");
-    const headRow = head === undefined ? undefined : this.page.descendants(head).find((element) => element.tag === "tr");
-    return this.page.links(headRow).map((anchor) => {
-      const header = anchor.ancestors.find((one) => one.tag === "th");
-      const directionElement = this.page.within(header ?? anchor, "data-sort-direction")[0];
-      const directionCss = directionElement === undefined
-        ? new Map<string, string>()
-        : effectiveCss(style, frameOf(directionElement), options);
-      return {
-        label: visibleText(anchor),
-        href: anchor.href ?? "",
-        visible: shownAt(style, anchor, options),
-        reachable:
-          shownAt(style, anchor, options) &&
-          !anchor.ancestors.some((one) => effectiveCss(style, frameOf(one), options).get("display") === "none") &&
-          attrOf(anchor, "tabindex") !== "-1",
-        direction: directionElement === undefined ? "" : visibleText(directionElement),
-        directionShown:
-          directionElement !== undefined &&
-          directionCss.get("display") !== "none" &&
-          shownAt(style, directionElement, options),
-        sort: attrOf(header, "aria-sort"),
-      };
-    });
-  }
-
-  /**
-   * Every row the collection draws, laid out as a browser places it at this
-   * width: the grid the row resolves, each cell's line, its column span and its
-   * CSS `order`, so the first line and the fields beneath it are read from where
-   * a person actually sees them rather than from the document order alone.
-   */
-  rowLayouts(options: { readonly width: number; readonly theme: "light" | "dark" }): readonly RowLayout[] {
-    const style = servedStyle(this.page.html);
-    const columns = this.columns;
-    return this.rows.map((one) => {
-      const rowCss = effectiveCss(style, frameOf(one.element), options);
-      const tracks = tracksOf(rowCss.get("grid-template-columns") ?? "");
-      // Every cell is associated with the heading at its own position first, so a
-      // cell hidden at this width -- an empty alignment cell, or a field a phone
-      // record omits -- never shifts the later columns into a neighbour's slot.
-      const associated = this.page
-        .descendants(one.element)
-        .filter((cell) => cell.tag === "td")
-        .map((cell, index) => {
-          const css = effectiveCss(style, frameOf(cell), options);
-          return {
-            cell,
-            column: columns[index]?.label ?? "",
-            css,
-            visible: css.get("display") !== "none" && shownAt(style, cell, options),
-            row: lineOf(css.get("grid-row")),
-            columnSpan: spanOf(css.get("grid-column"), tracks.length),
-            cssOrder: css.get("order") ?? "0",
+  ): Promise<CollectionObservation> {
+    const measured = await browserFixture.withPage({ html: this.page.html }, options, (view) =>
+      view.evaluate(
+        ({ recordId, family, width }) => {
+          const EPS = 0.5;
+          const root = document.querySelector("[data-panel=task-list]") ?? document.querySelector("main") ?? document.body;
+          const region = root.querySelector(`[data-collection="${family}"]`) as HTMLElement | null;
+          const table = region?.querySelector("table") ?? null;
+          const rowEl = root.querySelector(`[data-record-id="${CSS.escape(recordId)}"]`) as HTMLElement | null;
+          const text = (el: Element | null): string => {
+            if (el === null) return "";
+            const clone = el.cloneNode(true) as Element;
+            for (const hidden of Array.from(clone.querySelectorAll("[aria-hidden=true],svg"))) hidden.remove();
+            const own = (clone.textContent ?? "").replace(/\s+/g, " ").trim();
+            if (own !== "") return own.replace(/([^\s])\s*([·])/g, "$1 $2");
+            const labels = Array.from(el.querySelectorAll("[aria-label]"))
+              .map((one) => one.getAttribute("aria-label") ?? "")
+              .filter((one) => one !== "");
+            return labels.join(" ").trim();
           };
-        });
-      const laid = associated.filter((entry) => entry.visible);
-      const cells = laid.map((entry) => ({
-        column: entry.column,
-        row: entry.row,
-        columnSpan: entry.columnSpan,
-        cssOrder: entry.cssOrder,
-      }));
-      // The first line is the lowest line the row places a cell on: its leading
-      // cell is the one whose column span starts furthest left, and its trailing
-      // cell the one ending furthest right.
-      const firstLine = laid.length === 0 ? 1 : Math.min(...laid.map((entry) => entry.row));
-      const onFirst = laid.filter((entry) => entry.row === firstLine);
-      const leading = onFirst.reduce((best, entry) => (entry.columnSpan[0] < best.columnSpan[0] ? entry : best), onFirst[0]);
-      const trailing = onFirst.reduce((best, entry) => (entry.columnSpan[1] > best.columnSpan[1] ? entry : best), onFirst[0]);
-      const fields: RowField[] = laid
-        .map((entry) => {
-          const labelElement = this.page.within(entry.cell, "data-field")[0];
-          const value = this.page.within(entry.cell, "data-field-value")[0] ?? entry.cell;
-          return {
-            column: entry.column,
-            label: labelElement === undefined ? "" : visibleText(labelElement),
-            labelShown: labelElement !== undefined && shownAt(style, labelElement, options),
-            value: spokenText(value),
-            links: linksIn(this.page, value),
+          const visible = (el: Element | null): boolean => {
+            if (el === null) return false;
+            const box = el.getBoundingClientRect();
+            if (box.width <= 0 || box.height <= 0) return false;
+            for (let node: Element | null = el; node !== null; node = node.parentElement) {
+              const css = getComputedStyle(node);
+              if (css.display === "none" || css.visibility === "hidden") return false;
+              if (css.clipPath === "inset(50%)") return false;
+              // A zero-area clip rectangle hides the text while the box still
+              // measures positive, so the clip is read from the computed style.
+              const clipRect = /rect\(([^)]*)\)/.exec(css.clip);
+              if (clipRect !== null) {
+                const parts = (clipRect[1] ?? "").split(",").map((one) => Number.parseFloat(one));
+                if (parts.length === 4 && parts.every((one) => Number.isFinite(one) && one === 0)) return false;
+              }
+              // A zero-area box clips everything inside it: the element itself, and
+              // each ancestor that hides its overflow while drawing no area of its own.
+              const drawn = node === el ? box : node.getBoundingClientRect();
+              const hides =
+                css.overflow === "hidden" ||
+                css.overflow === "clip" ||
+                css.overflowX === "hidden" ||
+                css.overflowX === "clip" ||
+                css.overflowY === "hidden" ||
+                css.overflowY === "clip";
+              if (hides && (drawn.width <= 0 || drawn.height <= 0)) return false;
+            }
+            return true;
           };
-        })
-        .filter((field) => field.labelShown && field.label !== "");
-      return {
-        tracks,
-        cells,
-        firstLine: {
-          leading: leading?.column ?? "",
-          trailing: trailing?.column ?? "",
-          leadingLink: leading === undefined ? undefined : linksIn(this.page, leading.cell)[0],
-          trailingText:
-            trailing === undefined
-              ? ""
-              : spokenText(this.page.within(trailing.cell, "data-field-value")[0] ?? trailing.cell),
+          const rect = (el: Element | null) => {
+            if (el === null) return null;
+            const b = el.getBoundingClientRect();
+            return { left: b.x, top: b.y, right: b.x + b.width, bottom: b.y + b.height, width: b.width, height: b.height };
+          };
+          const regionRect = rect(region);
+          const regionPadLeft = region === null ? 0 : Number.parseFloat(getComputedStyle(region).paddingLeft) || 0;
+          const regionPadRight = region === null ? 0 : Number.parseFloat(getComputedStyle(region).paddingRight) || 0;
+          const contentWidth = region === null ? 0 : region.clientWidth - regionPadLeft - regionPadRight;
+          const tableMinWidth =
+            table === null ? 0 : Number.parseFloat(getComputedStyle(table).minWidth) || 0;
+          const tableRect = rect(table);
+          const horizontalFit = table !== null && tableRect !== null && tableRect.width <= contentWidth + EPS;
+          const headers = table === null ? [] : Array.from(table.querySelectorAll("thead th"));
+          const labels = headers.map((one) => text(one));
+          const regionBounds = region === null
+            ? null
+            : (() => {
+                const b = region.getBoundingClientRect();
+                return { left: b.x + regionPadLeft, right: b.x + region.clientWidth - regionPadRight };
+              })();
+          const boundsOf = (el: Element | null) => {
+            let left = 0;
+            let right = width;
+            for (let node: Element | null = el; node !== null; node = node.parentElement) {
+              const css = getComputedStyle(node);
+              if (css.overflowX !== "visible" && css.display !== "inline") {
+                const b = node.getBoundingClientRect();
+                const pl = Number.parseFloat(css.paddingLeft) || 0;
+                const pr = Number.parseFloat(css.paddingRight) || 0;
+                const bl = Number.parseFloat(css.borderLeftWidth) || 0;
+                const br = Number.parseFloat(css.borderRightWidth) || 0;
+                left = Math.max(left, b.left + pl + bl);
+                right = Math.min(right, b.right - pr - br);
+              }
+            }
+            return { left, right };
+          };
+          const cells = rowEl === null ? [] : Array.from(rowEl.querySelectorAll("td"));
+          const pairs = cells.map((cell, index) => {
+            const value = cell.querySelector("[data-field-value]") ?? cell;
+            const labelElement = cell.querySelector("[data-field]");
+            const shown = labelElement !== null && visible(labelElement);
+            const column = labels[index] ?? "";
+            const label = shown && labelElement !== null ? text(labelElement) : column;
+            const cellBox = cell.getBoundingClientRect();
+            const valueBox = value.getBoundingClientRect();
+            const base = boundsOf(value as Element);
+            const inside = (one: { left: number; right: number }) =>
+              one.left >= base.left - EPS && one.right <= base.right + EPS;
+            const wraps =
+              getComputedStyle(cell).overflowWrap === "anywhere" ||
+              (getComputedStyle(cell) as unknown as { overflowWrap?: string }).overflowWrap === "anywhere" ||
+              getComputedStyle(cell).wordBreak === "break-word";
+            const cellShown = visible(cell);
+            const fits =
+              cellShown === false ||
+              (contentWidth > 0 &&
+                tableMinWidth <= contentWidth &&
+                inside({ left: cellBox.left, right: cellBox.right }) &&
+                (inside({ left: valueBox.left, right: valueBox.right }) || (wraps && valueBox.right <= cellBox.right + 1)));
+            return {
+              column,
+              label,
+              value: text(value),
+              links: Array.from(value.querySelectorAll("a")).map((anchor) => ({
+                label: text(anchor),
+                href: anchor.getAttribute("href") ?? "",
+              })),
+              labelShown: shown,
+              fits,
+            };
+          });
+          const firstCell = cells[0] ?? null;
+          const kindElement = rowEl?.querySelector("[data-item-kind]") ?? null;
+          const kindCell = kindElement?.closest("td") ?? null;
+          const titleAnchor = firstCell?.querySelector("a") ?? null;
+          const sortLabelElement = root.querySelector("[data-sort-label]");
+          const headRow = table?.querySelector("thead tr") ?? null;
+          const rowElPresent = rowEl !== null;
+          const rowStyle = rowEl === null ? null : getComputedStyle(rowEl);
+          const rawTracks = rowStyle === null ? "" : rowStyle.gridTemplateColumns;
+          const usedTracks = rawTracks === "" || rawTracks === "none"
+            ? []
+            : rawTracks.trim().split(/\s+/).map((one) => Number.parseFloat(one)).filter((one) => Number.isFinite(one));
+          // The content's own intrinsic width, measured from a hidden copy in the
+          // same parent so the element keeps its inherited type and colour rules.
+          const intrinsicWidth = (el: Element | null): number => {
+            if (el === null) return 0;
+            const host = el.parentElement ?? el;
+            const probe = el.cloneNode(true) as HTMLElement;
+            probe.removeAttribute("id");
+            probe.setAttribute("aria-hidden", "true");
+            probe.style.position = "absolute";
+            probe.style.left = "-9999px";
+            probe.style.top = "0";
+            probe.style.width = "max-content";
+            probe.style.maxWidth = "none";
+            probe.style.whiteSpace = "nowrap";
+            probe.style.overflow = "visible";
+            probe.style.visibility = "hidden";
+            probe.style.pointerEvents = "none";
+            host.appendChild(probe);
+            const measured = probe.getBoundingClientRect().width;
+            probe.remove();
+            return measured;
+          };
+          // The rendered fragments one element's contents break into, line by line.
+          const fragmentsOf = (el: Element | null): readonly DOMRect[] => {
+            if (el === null) return [];
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+          };
+          const layoutFor = (one: HTMLElement) => {
+            const rowCells = Array.from(one.querySelectorAll("td"));
+            const rowStyle = getComputedStyle(one);
+            const raw = rowStyle.gridTemplateColumns;
+            const tracks = raw === "" || raw === "none"
+              ? []
+              : raw.trim().split(/\s+/).map((part) => Number.parseFloat(part)).filter((part) => Number.isFinite(part));
+            const rowPadX =
+              (Number.parseFloat(rowStyle.paddingLeft) || 0) + (Number.parseFloat(rowStyle.paddingRight) || 0);
+            const rowContentWidth = Math.max(0, one.clientWidth - rowPadX);
+            const columnGap = Number.parseFloat(rowStyle.columnGap) || Number.parseFloat(rowStyle.gap) || 0;
+            const laid = rowCells
+              .map((cell, index) => {
+                const css = getComputedStyle(cell);
+                // The cell keeps the header at its own position first, so a cell
+                // dropped here never shifts the later columns into a neighbour's slot.
+                const column = labels[index] ?? "";
+                // Then it is dropped when a person cannot see it, so a clipped cell
+                // cannot stand in for the first line's leading or trailing column.
+                if (!visible(cell)) return null;
+                const start = Number.parseInt(css.gridColumnStart, 10) || 1;
+                const endRaw = Number.parseInt(css.gridColumnEnd, 10);
+                const end = css.gridColumnEnd === "-1"
+                  ? tracks.length + 1
+                  : Number.isFinite(endRaw)
+                    ? endRaw
+                    : start + 1;
+                return {
+                  cell,
+                  column,
+                  row: Number.parseInt(css.gridRowStart, 10) || 1,
+                  span: [start, Math.max(start, end - 1)] as [number, number],
+                  order: css.order || "0",
+                };
+              })
+              .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+            const first = laid.length === 0 ? 1 : Math.min(...laid.map((entry) => entry.row));
+            const onFirst = laid.filter((entry) => entry.row === first);
+            const lead = onFirst.reduce((best, entry) => (entry.span[0] < best.span[0] ? entry : best), onFirst[0]);
+            const trail = onFirst.reduce((best, entry) => (entry.span[1] > best.span[1] ? entry : best), onFirst[0]);
+            const rowFields = laid
+              .map((entry) => {
+                const labelElement = entry.cell.querySelector("[data-field]");
+                const value = entry.cell.querySelector("[data-field-value]") ?? entry.cell;
+                return {
+                  column: entry.column,
+                  label: labelElement === null ? "" : text(labelElement),
+                  labelShown: labelElement !== null && visible(labelElement),
+                  value: text(value),
+                  links: Array.from(value.querySelectorAll("a")).map((anchor) => ({
+                    label: text(anchor),
+                    href: anchor.getAttribute("href") ?? "",
+                  })),
+                };
+              })
+              .filter((field) => field.labelShown && field.label !== "");
+            const leadingValue = lead === undefined
+              ? null
+              : lead.cell.querySelector("[data-field-value]") ?? lead.cell;
+            const trailingValue = trail === undefined
+              ? null
+              : trail.cell.querySelector("[data-field-value]") ?? trail.cell;
+            const leadingBox = lead?.cell.getBoundingClientRect() ?? null;
+            const leadingFragments = fragmentsOf(leadingValue);
+            const leadingWidth = leadingBox?.width ?? 0;
+            const leadingLines = new Set(leadingFragments.map((r) => Math.round(r.top))).size;
+            const leadingFits =
+              leadingBox !== null &&
+              leadingFragments.length > 0 &&
+              leadingFragments.every((r) =>
+                r.left >= leadingBox.left - 0.5 &&
+                r.right <= leadingBox.right + 0.5 &&
+                r.top >= leadingBox.top - 0.5 &&
+                r.bottom <= leadingBox.bottom + 0.5);
+            const leadingIntrinsicWidth = intrinsicWidth(leadingValue);
+            const trailingWidth = trail?.cell.getBoundingClientRect().width ?? 0;
+            const trailingIntrinsicWidth = intrinsicWidth(trailingValue);
+            return {
+              contentWidth: rowContentWidth,
+              columnGap,
+              tracks,
+              cells: laid.map((entry) => ({
+                column: entry.column,
+                row: entry.row,
+                columnSpan: entry.span,
+                cssOrder: entry.order,
+              })),
+              firstLine: {
+                leading: lead?.column ?? "",
+                trailing: trail?.column ?? "",
+                leadingLink: lead === undefined
+                  ? undefined
+                  : (() => {
+                      const anchor = lead.cell.querySelector("a");
+                      return anchor === null
+                        ? undefined
+                        : { label: text(anchor), href: anchor.getAttribute("href") ?? "" };
+                    })(),
+                trailingText: trail === undefined
+                  ? ""
+                  : text(trail.cell.querySelector("[data-field-value]") ?? trail.cell),
+                leadingWidth,
+                leadingIntrinsicWidth,
+                leadingShrinks: leadingIntrinsicWidth > leadingWidth + 0.5,
+                leadingLines,
+                leadingFits,
+                trailingWidth,
+                trailingIntrinsicWidth,
+              },
+              fields: rowFields,
+              labels: Array.from(one.querySelectorAll("[data-field]")).filter((item) => visible(item)).map((item) => text(item)),
+            };
+          };
+          const rowLayouts = Array.from(root.querySelectorAll("[data-record-id]")).map((item) => layoutFor(item as HTMLElement));
+          const sortLinks = (headRow === null ? [] : Array.from(headRow.querySelectorAll("a"))).map((anchor) => {
+            const header = anchor.closest("th");
+            const directionElement = header?.querySelector("[data-sort-direction]") ?? null;
+            const shown = visible(anchor);
+            return {
+              label: text(anchor),
+              href: anchor.getAttribute("href") ?? "",
+              visible: shown,
+              reachable: shown && (anchor as HTMLElement).tabIndex >= 0,
+              direction: directionElement === null ? "" : text(directionElement),
+              directionShown: directionElement !== null && visible(directionElement),
+              sort: header?.getAttribute("aria-sort") ?? "",
+            };
+          });
+          let meeting: Record<string, unknown> | undefined;
+          const titleCellEl = firstCell;
+          const primaryEl = titleCellEl?.querySelector("[data-meeting-primary]") ?? null;
+          if (titleCellEl !== null && primaryEl !== null) {
+            const tailEl = titleCellEl.querySelector("[data-title-tail]");
+            const contextEl = titleCellEl.querySelector("[data-meeting-context]");
+            const anchor = titleCellEl.querySelector("a");
+            const primaryStyle = getComputedStyle(primaryEl);
+            const contextStyle = contextEl === null ? null : getComputedStyle(contextEl);
+            const tailStyle = tailEl === null ? null : getComputedStyle(tailEl);
+            const primaryWeight = Number(primaryStyle.fontWeight) || 400;
+            const secondaryWeight = contextStyle === null ? primaryWeight : Number(contextStyle.fontWeight) || 400;
+            const identifiers = rowEl === null
+              ? []
+              : Array.from(rowEl.querySelectorAll("[data-id-suffix]")).map((one) => {
+                  const box = one.getBoundingClientRect();
+                  const line = (() => {
+                    const range = document.createRange();
+                    range.selectNodeContents(one);
+                    return new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size;
+                  })();
+                  return { text: text(one), intact: line <= 1 && box.width > 0 };
+                });
+            const timeEl = rowEl?.querySelector("time") ?? null;
+            const dateText = text(timeEl);
+            const dateOneLine = (() => {
+              if (timeEl === null) return false;
+              const range = document.createRange();
+              range.selectNodeContents(timeEl);
+              const lines = new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size;
+              return lines <= 1 && timeEl.getBoundingClientRect().width > 0;
+            })();
+            const cellStyle = getComputedStyle(titleCellEl);
+            const cellRect = titleCellEl.getBoundingClientRect();
+            const pad = (Number.parseFloat(cellStyle.paddingLeft) || 0) + (Number.parseFloat(cellStyle.paddingRight) || 0);
+            const titleRoomPx = cellRect.width - pad;
+            const titleReflows =
+              cellStyle.overflowWrap === "anywhere" ||
+              cellStyle.wordBreak === "break-word" ||
+              cellStyle.whiteSpace === "normal";
+            const tailBounded = tailEl !== null && tailStyle?.display === "inline-block" &&
+              tailStyle?.maxWidth !== "none" && tailStyle?.maxWidth !== "";
+            meeting = {
+              title: text(anchor),
+              primary: text(primaryEl),
+              secondary: contextEl === null ? "" : text(contextEl),
+              secondaryOwnLine: contextEl !== null && contextStyle?.display === "block",
+              primaryProminent:
+                contextEl === null ||
+                (primaryWeight > secondaryWeight && primaryStyle.color !== contextStyle?.color && contextStyle?.display === "block"),
+              tail: tailEl === null ? "" : text(tailEl),
+              identifiers,
+              date: dateText,
+              dateOneLine,
+              titleReflows,
+              tailBounded,
+              titleRoomPx,
+              fits: contentWidth > 0 && tableMinWidth <= contentWidth && titleRoomPx >= 80,
+            };
+          }
+          return {
+            width,
+            contentWidth,
+            tableMinWidth,
+            horizontalFit,
+            sortLabel:
+              sortLabelElement === undefined || sortLabelElement === null
+                ? undefined
+                : { text: text(sortLabelElement), visible: visible(sortLabelElement) },
+            sortGroup: {
+              label: headRow?.getAttribute("aria-label") ?? "",
+              links: (headRow === null ? [] : Array.from(headRow.querySelectorAll("a"))).map((anchor) => ({
+                label: text(anchor),
+                href: anchor.getAttribute("href") ?? "",
+                sort: anchor.closest("th")?.getAttribute("aria-sort") ?? "",
+              })),
+            },
+            pairs,
+            kind:
+              kindElement === null
+                ? undefined
+                : {
+                    text: text(kindElement),
+                    visible: visible(kindElement),
+                    sameCell: titleCellEl !== null && kindCell === titleCellEl,
+                    beneathTitle:
+                      titleCellEl !== null &&
+                      titleAnchor !== null &&
+                      kindCell === titleCellEl &&
+                      kindElement !== titleAnchor &&
+                      titleAnchor.contains(kindElement) === false &&
+                      titleCellEl.contains(kindElement),
+                  },
+            sortLinks,
+            rows: rowLayouts.length === 0 && rowEl !== null ? [layoutFor(rowEl)] : rowLayouts,
+            meeting,
+          };
         },
-        fields,
-        labels: this.page
-          .within(one.element, "data-field")
-          .filter((element) => shownAt(style, element, options))
-          .map((element) => visibleText(element)),
-      };
-    });
+        { recordId: row.id, family: this.collection, width: options.width },
+      ),
+    );
+    return { ...measured, theme: options.theme } as CollectionObservation;
   }
 }
 
-/** True when an element paints at this width and theme: no `display:none` and no clip on it or an ancestor. */
-function shownAt(
-  style: string,
-  element: PageElement,
-  options: { readonly width: number; readonly theme: "light" | "dark" },
-): boolean {
-  for (const node of [element, ...element.ancestors]) {
-    const css = effectiveCss(style, frameOf(node), options);
-    if (css.get("display") === "none") return false;
-    if (css.get("clip-path") === "inset(50%)" || /^rect\(0(?:px)?,? 0/.test(css.get("clip") ?? "")) return false;
-  }
-  return true;
-}
-
-/** The grid tracks a `grid-template-columns` value states, as written. */
-function tracksOf(value: string): string[] {
-  if (value === "" || value === "none") return [];
-  return value.split(/\s+/).filter((one) => one !== "");
-}
-
-/** The last line number a `grid-row` value states, defaulting to the first. */
-function lineOf(value: string | undefined): number {
-  if (value === undefined || value === "" || value === "auto") return 1;
-  const parts = value.split("/").map((one) => one.trim());
-  const start = Number.parseInt(parts[0] ?? "1", 10);
-  if (parts.length > 1) {
-    const end = Number.parseInt(parts[1] ?? "", 10);
-    if (Number.isFinite(end)) return end > 0 ? end - 1 : Math.max(1, start);
-  }
-  return Number.isFinite(start) ? Math.max(1, start) : 1;
-}
-
-/** The column span a `grid-column` value states, in whole tracks. */
-function spanOf(value: string | undefined, count: number): [number, number] {
-  if (value === undefined || value === "" || value === "auto") return [1, Math.max(1, count)];
-  const parts = value.split("/").map((one) => one.trim());
-  const start = Number.parseInt(parts[0] ?? "1", 10);
-  if (parts.length > 1) {
-    const end = parts[1] === "-1" ? count + 1 : Number.parseInt(parts[1] ?? "", 10);
-    if (Number.isFinite(end)) return [Math.max(1, start), Math.max(start, end - 1)];
-  }
-  return [Math.max(1, start), Math.max(1, start)];
-}
+const browserFixture = browserStyles();
 
 /** Read one workspace collection page, `/tasks`, `/items` or `/meetings`. */
 export function readCollection(html: string, collection: string): CollectionPage {

@@ -28,12 +28,27 @@ import {
 import { renderWorkspaceListPage } from "../src/workspace-list-pages.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { escapeHtml } from "../src/html.ts";
-import { readCollection, servedStyle } from "./collection-page.ts";
+import { readCollection } from "./collection-page.ts";
+import {
+  browserStyles,
+  focusedStyle,
+  hoverStyle,
+  livePresentation,
+  observePair,
+  presentationsDistinct,
+  recognisableAction,
+  visitedPresentation,
+  type BrowserPage,
+  type PageOptions,
+} from "./browser-styles.ts";
+import type { Locator } from "playwright-core";
 import { readKanban } from "./kanban-page.ts";
 import { Page, attrOf, controlledPanels, readRadioGroup, spokenText, visibleText } from "./page-reader.ts";
-import { distinguishable, effectiveCss, linkStates, pairReading, presentationOf, recognisableAction, statefulFrame } from "./style-rules.ts";
 import { unescapeHtml } from "./fixtures/transcript-http.ts";
 import { cascadeStyle } from "./stylesheet.ts";
+
+/** The file-scoped lazy Chromium fixture this suite shares. */
+const browserFixture = browserStyles();
 
 const roots: string[] = [];
 after(() => {
@@ -844,7 +859,7 @@ describe("workspace lists: ordering and headers", () => {
         const arrival = await send(d2.origin, { path: "/tasks" });
         assert.equal(readRadioGroup(new Page(arrival.body), "Task view")?.selected, "list", "/tasks opens List");
         const arrivalList = readCollection(arrival.body, "tasks");
-        const controls = arrivalList.observe(arrivalList.rows[0]!, { width: 390, theme: "light" }).sortLinks;
+        const controls = (await arrivalList.observe(arrivalList.rows[0]!, { width: 390, theme: "light" })).sortLinks;
         assert.deepEqual(controls.map((one) => [one.label, one.href, one.direction, one.directionShown]),
           [
             ["Title", "/tasks?sort=title", "", false],
@@ -868,7 +883,7 @@ describe("workspace lists: ordering and headers", () => {
             `${control.href} opens List`);
           assert.deepEqual(page.rows.map((row) => row.title), [...order],
             `following ${label} orders the cards ${order.join(", ")}`);
-          const seen = page.observe(page.rows[0]!, { width: 390, theme: "light" });
+          const seen = await page.observe(page.rows[0]!, { width: 390, theme: "light" });
           const active = seen.sortLinks.filter((one) => one.sort !== "");
           assert.deepEqual(active.map((one) => [one.label, one.sort]), [[label, "ascending"]],
             `${control.href} marks only the chosen key, ascending`);
@@ -1147,7 +1162,7 @@ describe("workspace lists: the scroll region", () => {
       assert.ok(!style.includes("body{overflow-x"), "the page itself never scrolls sideways");
       // A keyboard user reaches the last column's sort control: the three sort
       // links paint, no ancestor hides or clips them, and Tab lands on each.
-      const seen = list.observe(list.rows[0]!, { width: 390, theme: "light" });
+      const seen = await list.observe(list.rows[0]!, { width: 390, theme: "light" });
       assert.deepEqual(seen.sortLinks.map((link) => [link.label, link.reachable]),
         [["Title", true], ["Due date", true], ["Client", true]],
         "the three sort controls are all keyboard reachable at 390 px");
@@ -1209,7 +1224,7 @@ describe("workspace lists: the phone reflow hooks", () => {
       // At 390 px each of the three later fields shows exactly one visible label
       // beside its own value, and the status and owner headings stay hidden.
       for (const theme of ["light", "dark"] as const) {
-        const seen = list.observe(row, { width: 390, theme });
+        const seen = await list.observe(row, { width: 390, theme });
         assert.deepEqual(seen.rows[0]!.fields.map((field) => [field.label, field.value]),
           [["Owner", "Sam"], ["Due date", "Tue 29 Feb 2028 Overdue"], ["Client", "A"]],
           `${theme}: the card reads Owner, Due date and Client, each with one label`);
@@ -1234,7 +1249,7 @@ describe("workspace lists: the phone reflow hooks", () => {
       assert.deepEqual(marksOf(missing.field("Due date")!.markup), ["Not set:\u2014"], "the missing due date is announced");
       assert.equal(missing.datetime, "", "a blank task carries no time element");
       assert.ok(blank.id !== "");
-      assert.deepEqual(second.observe(missing, { width: 390, theme: "light" }).rows[0]!.fields.map((field) => [field.label, field.value]),
+      assert.deepEqual((await second.observe(missing, { width: 390, theme: "light" })).rows[0]!.fields.map((field) => [field.label, field.value]),
         [["Owner", "\u2014"], ["Due date", "\u2014"], ["Client", "A"]],
         "the missing values still pair with their labels on a phone");
       // The two plain collections share one responsive hook of their own: the
@@ -1263,7 +1278,7 @@ describe("workspace lists: the phone reflow hooks", () => {
         const list = readCollection(body, family);
         assert.equal(list.cellsOf(list.rows[0]!).length, headers, `${family} keeps one cell per column in its row`);
         const pair = list.rows[0]!.kind === "Decision" ? item : meeting;
-        const observed = list.observe(list.row(pair.id)!, { width: 390, theme: "light" });
+        const observed = await list.observe(list.row(pair.id)!, { width: 390, theme: "light" });
         assert.deepEqual(observed.sortGroup.label, "Sort by", `${family} names its header row as the sort group`);
         assert.deepEqual(
           observed.pairs.filter((one) => one.labelShown).map((one) => [one.column, one.label]),
@@ -1318,7 +1333,7 @@ describe("workspace lists: Work items and Meetings at 390 and 1366 px", () => {
         { label: "Draft the quarterly plan", href: `/items/${item.id}` }, "the linked title is the D1 record");
       assert.equal(itemRow.kind, "Decision", "the Decision kind is drawn on its own line");
       for (const theme of ["light", "dark"] as const) {
-        const seen = items.observe(itemRow, { width: 390, theme });
+        const seen = await items.observe(itemRow, { width: 390, theme });
         assert.equal(seen.sortLabel?.visible, true, `${theme}: the phone sort group is labelled Sort by`);
         assert.deepEqual(seen.sortGroup.links.map((link) => [link.label, link.href, link.sort]),
           [["Title", "/items?sort=title", "ascending"], ["Client", "/items?sort=client", ""]],
@@ -1355,7 +1370,7 @@ describe("workspace lists: Work items and Meetings at 390 and 1366 px", () => {
       }
       const itemDetail = await send(app.origin, { path: itemRow.href });
       assert.equal(itemDetail.status, 200, "the item title opens its record");
-      const itemClient = await send(app.origin, { path: items.observe(itemRow, { width: 390, theme: "light" }).pairs[3].links[0].href });
+      const itemClient = await send(app.origin, { path: (await items.observe(itemRow, { width: 390, theme: "light" })).pairs[3].links[0].href });
       assert.equal(itemClient.status, 200, "the client name opens its client record");
 
       // D2: the meeting, read by its stored id at 390 px in both themes.
@@ -1366,7 +1381,7 @@ describe("workspace lists: Work items and Meetings at 390 and 1366 px", () => {
       assert.deepEqual({ label: meetingRow.title, href: meetingRow.href },
         { label: "Quarterly review", href: `/meetings/${meeting.id}` }, "the linked meeting title is the D2 record");
       for (const theme of ["light", "dark"] as const) {
-        const seen = meetings.observe(meetingRow, { width: 390, theme });
+        const seen = await meetings.observe(meetingRow, { width: 390, theme });
         assert.equal(seen.sortLabel?.visible, true, `${theme}: the phone sort group is labelled Sort by`);
         assert.deepEqual(seen.sortGroup.links.map((link) => [link.label, link.href, link.sort]),
           [
@@ -1400,14 +1415,14 @@ describe("workspace lists: Work items and Meetings at 390 and 1366 px", () => {
         assert.equal(seen.meeting?.secondary, "", `${theme}: a singleton carries no secondary context`);
         assert.equal(seen.meeting?.date, "Tue 29 Feb 2028", `${theme}: the readable date includes the year`);
       }
-      const meetingClient = await send(app.origin, { path: meetings.observe(meetingRow, { width: 390, theme: "light" }).pairs[2].links[0].href });
+      const meetingClient = await send(app.origin, { path: (await meetings.observe(meetingRow, { width: 390, theme: "light" })).pairs[2].links[0].href });
       assert.equal(meetingClient.status, 200, "the meeting's client name opens its client record");
 
       // D3: at 1366 px the title link carries the whole title, the kind is a
       // visible Type cell beside it and the desktop headings name each field
       // instead of hidden phone labels.
       for (const theme of ["light", "dark"] as const) {
-        const wide = items.observe(itemRow, { width: 1366, theme });
+        const wide = await items.observe(itemRow, { width: 1366, theme });
         assert.deepEqual(items.columns.map((column) => column.label),
           ["Title", "Type", "Status", "Client"],
           `${theme}: the desktop table shows only the four applicable columns`);
@@ -1423,7 +1438,7 @@ describe("workspace lists: Work items and Meetings at 390 and 1366 px", () => {
       // D1 at 1366 px: exactly the three sortable headings and one corresponding
       // row, the date and client sized to their content with the title wrapping.
       for (const theme of ["light", "dark"] as const) {
-        const wide = meetings.observe(meetingRow, { width: 1366, theme });
+        const wide = await meetings.observe(meetingRow, { width: 1366, theme });
         assert.deepEqual(meetings.columns.map((column) => column.label),
           ["Title", "Meeting date", "Client"], `${theme}: the desktop table shows exactly the three fields`);
         assert.deepEqual(meetings.columns.map((column) => [column.label, column.href, column.sort]),
@@ -1475,7 +1490,7 @@ describe("workspace lists: Work items and Meetings at 390 and 1366 px", () => {
         [{ label: "Northwind Advisory (Client #1)", href: "/clients/client-1" }],
         "the complete client link reads the qualified name");
       for (const theme of ["light", "dark"] as const) {
-        const seen = list.observe(row, { width: 1366, theme });
+        const seen = await list.observe(row, { width: 1366, theme });
         assert.equal(seen.meeting?.date, "Wed 30 Dec 2026", `${theme}: the readable date includes the year`);
         assert.equal(seen.meeting?.dateOneLine, true, `${theme}: the date stays on one line at 1366 px`);
         assert.ok(seen.meeting?.identifiers.some((one) => one.text === "(Client #1)" && one.intact),
@@ -1547,7 +1562,7 @@ describe("workspace lists: Work items' conditional optional columns", () => {
       assert.deepEqual(row.field("Type")!.glyph, "decision", "the Type cell draws the kind's own decorative glyph");
       for (const width of [1366, 390] as const) {
         for (const theme of ["light", "dark"] as const) {
-          const seen = list.observe(row, { width, theme });
+          const seen = await list.observe(row, { width, theme });
           assert.ok(seen.pairs.every((pair) => pair.fits), `${width}/${theme}: every pair fits its record`);
           assert.ok(seen.horizontalFit, `${width}/${theme}: the table needs no sideways scroll`);
           assert.equal(seen.pairs.some((pair) => pair.column === "Owner" || pair.column === "Due date"), false,
@@ -1555,11 +1570,11 @@ describe("workspace lists: Work items' conditional optional columns", () => {
           assert.deepEqual(seen.pairs[0].links, [{ label: "Draft the quarterly plan", href: "/items/item-1" }]);
           assert.deepEqual(seen.pairs[3].links, [{ label: "Northwind Advisory", href: `/clients/${northwind.clientId}` }]);
         }
-        const layout = list.observe(row, { width, theme: "light" }).rows[0]!;
+        const layout = (await list.observe(row, { width, theme: "light" })).rows[0]!;
         assert.deepEqual(layout.fields, [], `${width}: zero optional lines`);
         assert.deepEqual(layout.labels, [], `${width}: zero placeholder marks`);
       }
-      const phone = list.observe(row, { width: 390, theme: "light" }).rows[0]!;
+      const phone = (await list.observe(row, { width: 390, theme: "light" })).rows[0]!;
       assert.equal(phone.firstLine.leading, "Title");
       assert.equal(phone.firstLine.trailing, "Status");
       assert.equal(phone.firstLine.trailingText, "Open");
@@ -1604,7 +1619,7 @@ describe("workspace lists: Work items' conditional optional columns", () => {
     assert.deepEqual(triple("item-gamma"), ["Gamma", "", ""], "Gamma has neither optional value");
     assert.ok(main.includes("Sam &amp; Lee"), "the owner is escaped in the markup");
     assert.deepEqual(list.row("item-beta")!.datetime, "2028-02-29", "Beta's stored day is its own");
-    assert.deepEqual(list.observe(list.row("item-beta")!, { width: 1366, theme: "light" }).pairs[4].links, [],
+    assert.deepEqual((await list.observe(list.row("item-beta")!, { width: 1366, theme: "light" })).pairs[4].links, [],
       "an item's outcome date carries no task deadline badge");
     assert.deepEqual(list.row("item-beta")!.field("Due date")!.marks, [], "a populated date carries no missing mark");
     assert.deepEqual(list.row("item-gamma")!.field("Owner")!.marks, [], "an aligned blank carries no missing mark");
@@ -1613,7 +1628,7 @@ describe("workspace lists: Work items' conditional optional columns", () => {
     for (const width of [1366, 390] as const) {
       for (const theme of ["light", "dark"] as const) {
         for (const id of ["item-alpha", "item-beta", "item-gamma"]) {
-          const seen = list.observe(list.row(id)!, { width, theme });
+          const seen = await list.observe(list.row(id)!, { width, theme });
           assert.ok(seen.pairs.every((pair) => pair.fits), `${width}/${theme} ${id}: every pair fits`);
           assert.ok(seen.horizontalFit, `${width}/${theme} ${id}: no sideways scroll`);
           const layout = seen.rows[list.ids.indexOf(id)]!;
@@ -1641,7 +1656,7 @@ describe("workspace lists: Work items' conditional optional columns", () => {
     }
     // At 390 px each record's own optional line stands in the order of the
     // desktop headings, and Beta's date is the day the store supplied.
-    const phoneRows = list.observe(list.row("item-alpha")!, { width: 390, theme: "light" }).rows;
+    const phoneRows = (await list.observe(list.row("item-alpha")!, { width: 390, theme: "light" })).rows;
     assert.deepEqual(phoneRows.map((one) => one.fields.map((field) => field.label)),
       [["Owner"], ["Due date"], []], "only Alpha and Beta carry an optional line at 390 px");
     assert.deepEqual(phoneRows[1]!.fields.map((field) => field.value), ["Tue 29 Feb 2028"]);
@@ -1723,7 +1738,6 @@ describe("workspace lists: the example workspace's reading titles", () => {
 
       const itemsBody = (await send(app.origin, { path: "/items" })).body;
       const items = readCollection(itemsBody, "items");
-      const itemStyle = servedStyle(itemsBody);
       const itemRow = items.row("item-1")!;
       const itemTitle = itemRow.titleElement;
       const itemAction = items.actionElement;
@@ -1737,56 +1751,87 @@ describe("workspace lists: the example workspace's reading titles", () => {
 
       const meetingsBody = (await send(app.origin, { path: "/meetings" })).body;
       const meetings = readCollection(meetingsBody, "meetings");
-      const meetingStyle = servedStyle(meetingsBody);
       const meetingRow = meetings.row("meeting-1")!;
       const meetingTitle = meetingRow.titleElement;
       const meetingAction = meetings.actionElement;
       const clientLink = meetingRow.field("Client")?.links[0];
-      const clientAnchor = meetingRow.page.links(meetingRow.valueElement("Client"))[0];
-      assert.ok(clientAnchor !== undefined, "the Client value is its own anchor");
       assert.ok(meetingTitle !== undefined && meetingAction !== undefined);
       assert.equal(visibleText(meetingAction), "Add meeting");
       assert.equal(meetingAction.href, "/new/meeting");
       assert.deepEqual(clientLink, { label: "Northwind Advisory", href: "/clients/client-1" });
 
+      const itemTitleSelector = "[data-record-id='item-1'] [data-field-value='Title'] a";
+      const itemActionSelector = "[data-collection-action='items'] a";
+      const meetingTitleSelector = "[data-record-id='meeting-1'] [data-field-value='Title'] a";
+      const meetingActionSelector = "[data-collection-action='meetings'] a";
+      const meetingClientSelector = "[data-record-id='meeting-1'] [data-field-value='Client'] a";
       for (const width of [390, 1366] as const) {
         for (const theme of ["light", "dark"] as const) {
-          const options = { width, theme };
-          const itemReading = pairReading(itemStyle, itemTitle, itemAction, options);
-          assert.ok(itemReading.titleReads, `${width}/${theme}: the item title takes the body ink at title weight`);
-          assert.ok(itemReading.visitedReads, `${width}/${theme}: the visited item title keeps the body ink`);
-          assert.ok(itemReading.distinct, `${width}/${theme}: the item title and Add work item are told apart`);
-          assert.ok(recognisableAction(itemReading.action), `${width}/${theme}: Add work item reads as an action`);
-
-          const meetingReading = pairReading(meetingStyle, meetingTitle, meetingAction, options);
-          assert.ok(meetingReading.titleReads, `${width}/${theme}: the meeting title is the row's reading text`);
-          assert.ok(meetingReading.visitedReads, `${width}/${theme}: the visited meeting title keeps the body ink`);
-          assert.ok(meetingReading.distinct, `${width}/${theme}: the meeting title and Add meeting are told apart`);
-
-          // D2's dark-mode regression: the title and the client reference were
-          // one colour and one weight; now the title is distinct from it.
-          const clientReading = presentationOf(meetingStyle, statefulFrame(clientAnchor, []), options);
-          assert.ok(
-            distinguishable(meetingReading.title, clientReading),
-            `${width}/${theme}: the meeting title is distinct from its Client reference`,
-          );
-          assert.notEqual(
-            clientReading.weight,
-            meetingReading.title.weight,
-            `${width}/${theme}: the client reference keeps its regular weight`,
-          );
+          const options: PageOptions = { width, theme };
+          await browserFixture.withPage({ html: itemsBody }, options, async (view: BrowserPage) => {
+            const pair = await observePair(
+              view,
+              view.locator(itemTitleSelector),
+              view.locator(itemActionSelector),
+              `items ${width}/${theme}`,
+            );
+            assert.ok(pair.titleReads, `${width}/${theme}: the item title takes the body ink at title weight`);
+            assert.ok(pair.distinct, `${width}/${theme}: the item title and Add work item are told apart`);
+            assert.ok(recognisableAction(pair.action), `${width}/${theme}: Add work item reads as an action`);
+            const visited = await visitedPresentation(
+              browserFixture,
+              { html: itemsBody },
+              options,
+              (page) => page.locator(itemTitleSelector),
+              `items title ${width}/${theme}`,
+            );
+            assert.ok(visited.readsAsTitle, `${width}/${theme}: the visited item title keeps the body ink`);
+          });
+          await browserFixture.withPage({ html: meetingsBody }, options, async (view: BrowserPage) => {
+            const pair = await observePair(
+              view,
+              view.locator(meetingTitleSelector),
+              view.locator(meetingActionSelector),
+              `meetings ${width}/${theme}`,
+            );
+            assert.ok(pair.titleReads, `${width}/${theme}: the meeting title is the row's reading text`);
+            assert.ok(pair.distinct, `${width}/${theme}: the meeting title and Add meeting are told apart`);
+            const visited = await visitedPresentation(
+              browserFixture,
+              { html: meetingsBody },
+              options,
+              (page) => page.locator(meetingTitleSelector),
+              `meeting title ${width}/${theme}`,
+            );
+            assert.ok(visited.readsAsTitle, `${width}/${theme}: the visited meeting title keeps the body ink`);
+            const titleReading = await livePresentation(view.locator(meetingTitleSelector), "meeting title");
+            const clientReading = await livePresentation(view.locator(meetingClientSelector), "meeting client");
+            assert.ok(presentationsDistinct(titleReading, clientReading),
+              `${width}/${theme}: the meeting title is distinct from its Client reference`);
+            assert.notEqual(Number(clientReading.weight), Number(titleReading.weight),
+              `${width}/${theme}: the client reference keeps its regular weight`);
+          });
         }
       }
-      // Both titles still answer hover and keyboard focus with the shared cues:
-      // the accent on hover and the focus ring on keyboard focus.
-      for (const [style, element] of [
-        [itemStyle, itemTitle],
-        [meetingStyle, meetingTitle],
+      // Both titles still answer hover and keyboard focus with the shared cues.
+      for (const [body, titleSelector] of [
+        [itemsBody, itemTitleSelector],
+        [meetingsBody, meetingTitleSelector],
       ] as const) {
-        const states = linkStates(style, element, { width: 1366, theme: "light" });
-        assert.notEqual(states.hover.colour, states.rest.colour, "a hovered title takes the shared hover colour");
-        const focusCss = effectiveCss(style, statefulFrame(element, ["focus-visible"]), { width: 1366, theme: "light" });
-        assert.match(focusCss.get("outline") ?? "", /^3px solid /, "a focused title keeps the visible focus ring");
+        await browserFixture.withPage({ html: body }, { width: 1366, theme: "light" }, async (view: BrowserPage) => {
+          const title: Locator = view.locator(titleSelector);
+          const rest = await livePresentation(title, "title at rest");
+          const hovered = await hoverStyle(view, title, ["color"]);
+          assert.notEqual(hovered["color"], rest.colour, "a hovered title takes the shared hover colour");
+          const focused = await focusedStyle(
+            view,
+            title,
+            ["outline-style", "outline-width"],
+            "title keyboard focus",
+          );
+          assert.equal(focused["outline-style"], "solid", "a focused title keeps the visible focus ring");
+          assert.equal(focused["outline-width"], "3px", "the focus ring is 3 px wide");
+        });
       }
       assert.equal((await send(app.origin, { path: "/items/item-1" })).status, 200, "the item title opens its record");
       assert.equal((await send(app.origin, { path: "/meetings/meeting-1" })).status, 200, "the meeting title opens its record");
@@ -1827,7 +1872,7 @@ describe("workspace lists: the Tasks List at 390 px", () => {
         { label: "Draft the quarterly plan", href: `/tasks/${task.id}` },
         "D3: the linked title is the record's own");
       for (const theme of ["light", "dark"] as const) {
-        const seen = list.observe(row, { width: 390, theme });
+        const seen = await list.observe(row, { width: 390, theme });
         // D1: one Sort by group, its three controls in column order, the
         // default due date worded ascending and the cards directly below it.
         assert.equal(seen.sortLabel?.visible, true, `${theme}: one visible Sort by label above the cards`);
@@ -2071,7 +2116,7 @@ describe("workspace lists: the composed Tasks document", () => {
       // followed by its served href, and each destination opens List with its
       // chosen key ascending, its sole marked header and its ordered cards.
       const boardList = readCollection(reply.body, "tasks");
-      const controls = boardList.observe(boardList.rows[0]!, { width: 390, theme: "light" }).sortLinks;
+      const controls = (await boardList.observe(boardList.rows[0]!, { width: 390, theme: "light" })).sortLinks;
       for (const [label, order, key] of [
         ["Title", ["Alpha", "Beta"], "title"],
         ["Due date", ["Beta", "Alpha"], "date"],
@@ -2085,7 +2130,7 @@ describe("workspace lists: the composed Tasks document", () => {
         assert.equal(sortedGroup.selected, "list", `${control.href} opens List`);
         const collection = readCollection(sorted.body, "tasks");
         assert.deepEqual(collection.rows.map((row) => row.title), [...order], `${control.href} orders its rows`);
-        const seen = collection.observe(collection.rows[0]!, { width: 390, theme: "light" });
+        const seen = await collection.observe(collection.rows[0]!, { width: 390, theme: "light" });
         assert.deepEqual(seen.sortLinks.filter((one) => one.sort !== "").map((one) => [one.label, one.sort]),
           [[label, "ascending"]], `${control.href} marks only its own header, ascending`);
         assert.deepEqual(seen.sortLinks.filter((one) => one.directionShown).map((one) => one.direction),
@@ -2206,7 +2251,7 @@ describe("workspace lists: collision-qualified meetings and clients", () => {
       for (const row of list.rows) {
         for (const width of [390, 1366] as const) {
           for (const theme of ["light", "dark"] as const) {
-            const seen = list.observe(row, { width, theme });
+            const seen = await list.observe(row, { width, theme });
             const number = row.id === "meeting-2" ? "#2" : "#1";
             assert.deepEqual(seen.pairs[0].links, [{ label: row.title, href: row.href }],
               `${row.id} ${width}/${theme}: the whole qualified label is the one title link`);
