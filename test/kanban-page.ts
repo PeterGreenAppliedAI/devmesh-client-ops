@@ -16,8 +16,21 @@
  */
 import assert from "node:assert/strict";
 import { attrOf, glyphIn, Page, readDisclosure, visibleText, type Disclosure, type PageElement } from "./page-reader.ts";
-import { frameOf, presentationOf, resolveValue, statefulFrame, themeTokens, winningDeclarations } from "./style-rules.ts";
-import { cascadeStyle } from "./stylesheet.ts";
+import type { Locator } from "playwright-core";
+import {
+  computedPixel,
+  computedStyle,
+  computedTokens,
+  LAYOUT_EPSILON,
+  renderedBox,
+  restingStyle,
+  swapLinkAndVisited,
+  usedTracks,
+  type BrowserFixture,
+  type BrowserPage,
+  type PageOptions,
+  type PageSource,
+} from "./browser-styles.ts";
 
 /** One card's move form, as a browser would show and submit it. */
 export interface MoveForm {
@@ -335,309 +348,234 @@ function listItemOf(element: PageElement): BoardCard["listItem"] {
   };
 }
 
-/** One element's declared length in pixels, resolving a `rem` value at 16 px. */
-function declaredPx(value: string): number {
-  const match = /^(-?[\d.]+)(px|rem)?$/.exec(value.trim());
-  if (match === null) return Number.NaN;
-  const number = Number(match[1]);
-  return match[2] === "rem" ? number * 16 : number;
-}
-
-/** One element's declarations, resolved through the theme's own token map. */
-function resolvedStyle(
-  style: string,
-  element: PageElement,
-  width: number,
-  theme: "light" | "dark",
-): Map<string, string> {
-  const tokens = themeTokens(style, theme);
-  const resolved = new Map<string, string>();
-  for (const [property, value] of winningDeclarations(style, frameOf(element), width, theme)) {
-    resolved.set(property, resolveValue(value, tokens));
-  }
-  return resolved;
-}
-
 /**
- * The resolved declarations of one rendered element at the laptop width, read
- * through the theme's own tokens: the colour a reader actually sees.
+ * The board a person reads as a laid-out group: the `Board` panel's own group on
+ * a composed Tasks document, with a main-scoped fallback for a standalone board.
+ * Every geometry and colour reading below starts here, so a lane or card from
+ * the hidden List panel can never answer for the board.
  */
-export function drawnStyle(
-  style: string,
-  element: PageElement,
-  theme: "light" | "dark",
-): Map<string, string> {
-  return resolvedStyle(style, element, LAPTOP_WIDTH, theme);
+export function kanbanBoardOf(view: BrowserPage): Locator {
+  return view.locator('[data-panel="task-board"] [role="group"][aria-label="Kanban board"]')
+    .or(view.locator('main [role="group"][aria-label="Kanban board"]'))
+    .first();
 }
 
-/**
- * The elements of one rendered document carrying an attribute's value, in
- * document order: the hook a rendered lane or card is found by.
- */
-export function pageOf(html: string, attr: string, value: string): PageElement {
-  const found = new Page(html).withAttr(attr).filter((one) => attrOf(one, attr) === value);
-  assert.ok(found.length > 0, `the document renders a ${attr}="${value}" element`);
-  return found[0]!;
+/** One lane inside the board group, found by its status kind. */
+export function boardLaneOf(view: BrowserPage, kind: string): Locator {
+  return kanbanBoardOf(view).locator(`[data-lane="${kind}"]`).first();
 }
 
-/** The lane's own decorative status dot: the hidden glyph inside its heading. */
-export function dotOf(lane: PageElement): PageElement {
-  const dot = new Page(lane.outer).elements.find((one) => one.tag === "i" && attrOf(one, "aria-hidden") === "true");
-  assert.ok(dot !== undefined, "the lane heading draws its status dot");
-  return dot;
+/** One card inside its lane, found by the stored task id. */
+export function boardCardOf(view: BrowserPage, lane: string, taskId: string): Locator {
+  return boardLaneOf(view, lane).locator(`[data-record-id="${taskId}"]`).first();
 }
 
-/**
- * The tone a lane's dot paints, read where the reader meets it: the ink the
- * lane heading itself carries, which the dot takes by `currentColor`. So the
- * assertion checks the colour a person sees beside the status words, in the
- * lane the words belong to, rather than a token named in the stylesheet.
- */
-export function laneInk(style: string, lane: PageElement, theme: "light" | "dark"): string {
-  const parsed = new Page(lane.outer);
-  const heading = parsed.elements.find((one) => one.tag === "h2");
-  assert.ok(heading !== undefined, "the lane heading carries its status words");
-  const ink = drawnStyle(style, heading, theme).get("color");
-  assert.match(ink ?? "", /^#[0-9a-f]{6}$/, `the lane heading paints a resolved ink in ${theme}`);
-  const dot = dotOf(lane);
-  assert.equal(
-    drawnStyle(style, dot, theme).get("background"),
-    "currentColor",
-    "the dot paints the ink its heading carries",
-  );
-  return ink!;
+/** The number of used grid tracks the board itself draws at the live width. */
+export async function boardTracksIn(view: BrowserPage, what: string): Promise<number[]> {
+  const board = kanbanBoardOf(view);
+  const css = await computedStyle(board, ["grid-template-columns"]);
+  return usedTracks(css["grid-template-columns"] ?? "", `${what} board columns`);
 }
 
-/**
- * The number of grid tracks the board itself draws at one width and theme, read
- * from the served stylesheet as the element is laid out: four lanes side by
- * side at the laptop width, two below 1000 px and one at 560 px and under.
- */
-export function boardTracksOf(html: string, width: number, theme: "light" | "dark"): number {
-  const style = cascadeStyle(html);
-  const page = new Page(html);
-  const board = page.within(boardScope(page), "role")[0];
-  assert.ok(board !== undefined, "the page draws its named board group");
-  const value = resolvedStyle(style, board, width, theme).get("grid-template-columns") ?? "";
-  const repeated = /^repeat\((\d+),/.exec(value.trim());
-  if (repeated !== null) return Number(repeated[1]);
-  const tracks = value.trim().split(/\s+(?![^(]*\))/).filter((one) => one !== "");
-  return tracks.length;
-}
-
-/** One lane's heading as a person scans it: where its dot, words and tally sit. */
-export interface LaneHeadingGroup {
-  /** True when the heading's own contents are packed at the leading edge. */
+/** One lane heading as a person scans it: dot, words and tally at one edge. */
+export interface LaneHeadingReading {
+  /** True when the heading's dot, words and tally sit together at its leading edge. */
   readonly atLeadingEdge: boolean;
-  /** The resolved ink of the status words inside the heading. */
+  /** The ink the heading's own status words paint. */
   readonly nameInk: string;
-  /** The resolved ink the tally prints beside those words. */
+  /** The ink the tally beside those words paints. */
   readonly countInk: string;
+  /** The colour the heading's visible decorative dot paints. */
+  readonly dotInk: string;
 }
 
-/**
- * Read one lane's heading grouping at a width and theme from the complete served
- * cascade: a heading whose contents are spaced apart by the stylesheet, or whose
- * tally is pushed to the trailing edge by a margin, does not group, however the
- * markup nests them. Both the board's own rule and the composed Tasks document's
- * addition are in the cascade, so a leftover trailing-count override is caught.
- */
-export function laneHeadingGroupOf(
-  style: string,
-  page: Page,
-  lane: PageElement,
-  options: { readonly width: number; readonly theme: "light" | "dark" },
-): LaneHeadingGroup {
-  const inner = page.descendants(lane);
-  const header = inner.find((one) => one.tag === "header");
-  assert.ok(header !== undefined, "the lane heading is its own header");
-  const heading = resolvedStyle(style, header, options.width, options.theme);
-  const count = inner.find((one) => attrOf(one, "data-field") === "lane-count");
-  assert.ok(count !== undefined, "the lane heading prints its tally");
-  const tally = resolvedStyle(style, count, options.width, options.theme);
-  const name = inner.find((one) => attrOf(one, "data-field") === "lane-name");
-  assert.ok(name !== undefined, "the lane heading prints its status words");
-  const margin = tally.get("margin-left") ?? "";
-  return {
-    atLeadingEdge:
-      heading.get("justify-content") !== "space-between" &&
-      (margin === "" || margin === "0px" || margin === "0"),
-    nameInk: resolvedStyle(style, name, options.width, options.theme).get("color") ?? "",
-    countInk: tally.get("color") ?? "",
-  };
+/** Read one lane's heading grouping, inks and dot colour live. */
+export async function laneHeadingOf(view: BrowserPage, kind: string): Promise<LaneHeadingReading> {
+  const lane = boardLaneOf(view, kind);
+  const header = lane.locator("header").first();
+  const dot = header.locator("h2 i").first();
+  const name = header.locator('[data-field="lane-name"]').first();
+  const count = header.locator('[data-field="lane-count"]').first();
+  const what = `${kind} lane heading`;
+  const [headerBox, dotBox, nameBox, countBox] = await Promise.all([
+    renderedBox(header, `${what} header`),
+    renderedBox(dot, `${what} dot`),
+    renderedBox(name, `${what} name`),
+    renderedBox(count, `${what} count`),
+  ]);
+  const css = await computedStyle(header, ["column-gap", "justify-content", "padding-left"]);
+  const gap = computedPixel(css["column-gap"] ?? "0px", `${what} gap`);
+  const leading = headerBox.left + computedPixel(css["padding-left"] ?? "0px", `${what} padding-left`);
+  const inner = await computedStyle(header.locator("h2").first(), ["column-gap"]);
+  const innerGap = computedPixel(inner["column-gap"] ?? "0px", `${what} inner gap`);
+  const dotInk = (await computedStyle(dot, ["background-color"]))["background-color"] ?? "";
+  const nameInk = (await computedStyle(name, ["color"]))["color"] ?? "";
+  const countInk = (await computedStyle(count, ["color"]))["color"] ?? "";
+  const dotGap = nameBox.left - dotBox.right;
+  const tallyGap = countBox.left - nameBox.right;
+  const atLeadingEdge =
+    css["justify-content"] !== "space-between" &&
+    Math.abs(dotBox.left - leading) <= LAYOUT_EPSILON &&
+    Math.abs(dotGap - innerGap) <= LAYOUT_EPSILON &&
+    Math.abs(tallyGap - gap) <= LAYOUT_EPSILON &&
+    countBox.right <= headerBox.right + LAYOUT_EPSILON &&
+    dotBox.bottom <= nameBox.bottom + LAYOUT_EPSILON;
+  return { atLeadingEdge, nameInk, countInk, dotInk };
 }
 
-/** One card title's ink before and after a visit, at one width and theme. */
-export interface TitleInk {
-  readonly rest: string;
-  readonly visited: string;
+/** Read linked card titles' inks on a disposable page whose link states are swapped. */
+export async function visitedTitleInks(
+  fixture: BrowserFixture,
+  source: PageSource,
+  options: PageOptions,
+  cards: readonly { readonly lane: string; readonly id: string }[],
+): Promise<ReadonlyMap<string, string>> {
+  return await fixture.withPage(source, options, async (page) => {
+    await swapLinkAndVisited(page);
+    const inks = new Map<string, string>();
+    for (const card of cards) {
+      const anchor = boardCardOf(page, card.lane, card.id)
+        .locator('[data-field="face"] [data-field="title"] a')
+        .first();
+      inks.set(card.id, (await restingStyle(page, anchor, ["color"]))["color"] ?? "");
+    }
+    return inks;
+  });
 }
 
-/**
- * The ink one card's linked title paints at rest and after a visit, read from
- * the complete served cascade in the lane the card sits in, so the Waiting cue
- * is measured where the reader meets it rather than from a token's name.
- */
-export function cardTitleInkOf(
-  style: string,
-  page: Page,
-  card: PageElement,
-  options: { readonly width: number; readonly theme: "light" | "dark" },
-): TitleInk {
-  const inner = page.descendants(card);
-  const title = inner.find((one) => attrOf(one, "data-field") === "title");
-  assert.ok(title !== undefined, "the card prints its title");
-  const anchor = page.links(title)[0];
-  assert.ok(anchor !== undefined, "the title is a link");
-  // An unvisited anchor matches `:link`, so the resting ink is read there rather
-  // than from an unmatched bare rule; the visited ink comes from `:visited`.
-  const rest = presentationOf(style, statefulFrame(anchor, ["link"]), options);
-  const visited = presentationOf(style, statefulFrame(anchor, ["visited"]), options);
-  return { rest: rest.colour, visited: visited.colour };
-}
-const LAPTOP_WIDTH = 1366;
-
-/**
- * True when one element takes part in the ordinary flow of the card it sits in
- * and so adds to that card's width or height: it is still displayed, and
- * neither it nor any ancestor up to the card is positioned out of flow. A panel
- * anchored absolutely beside the card, or one the stylesheet hides until its
- * disclosure opens, adds nothing; a panel left in normal flow does.
- */
-function takesCardSpace(
-  style: string,
-  card: PageElement,
-  element: PageElement,
-  width: number,
-  theme: "light" | "dark",
-): boolean {
-  if (resolvedStyle(style, element, width, theme).get("display") === "none") return false;
-  // `ancestors` reads outermost first, so the elements between the panel and
-  // its own card are the tail of that list, from the card inwards.
-  const inner = element.ancestors.slice(element.ancestors.indexOf(card));
-  for (const one of [element, ...inner]) {
-    const position = resolvedStyle(style, one, width, theme).get("position");
-    if (position === "absolute" || position === "fixed") return false;
-  }
-  return true;
-}
-
-/** One card's disclosed panel, measured against the stylesheet that was served. */
+/** One card's disclosed panel as the browser lays it out when opened natively. */
 export interface CardLayout {
-  /** True when a shown fact row would add to the card's own width or height. */
-  readonly factsTakeCardSpace: boolean;
-  /** True when the shown move form would add to the card's own width or height. */
-  readonly moveTakesCardSpace: boolean;
-  /** True when the panel's facts are actually shown, so hiding it cannot pass. */
-  readonly factsShown: boolean;
-  /** True when the panel's form is actually shown and carries its two controls. */
-  readonly moveShown: boolean;
+  /** True when opening the disclosure leaves the card's own height unchanged. */
+  readonly cardKeepsHeight: boolean;
+  /** True when opening the disclosure leaves its lane's height unchanged. */
+  readonly laneKeepsHeight: boolean;
+  /** The visible panel's rendered width, and its trigger's width. */
+  readonly panelWidth: number;
+  readonly triggerWidth: number;
   /** Every labelled fact the panel prints, in its own order. */
   readonly factLabels: readonly string[];
-  /** True when the trigger shows its own × dismissal while the panel is open. */
+  /** The visible values beside those labels, in the same order. */
+  readonly factValues: readonly string[];
+  /** True when the panel shows one status select and one submit control. */
+  readonly oneSelectAndSubmit: boolean;
+  /** True when the open summary shows its own close control. */
   readonly closeShown: boolean;
-  /** The declared width of the open panel in pixels, or NaN when it is bounded by a formula. */
-  readonly panelWidth: number;
-  /** True when the panel's own rule declares a width, so it never fits its trigger. */
-  readonly panelDeclaresWidth: boolean;
-}
-
-/** The card carrying one stored id inside a board scope, or undefined. */
-function boardCardIn(page: Page, scope: PageElement | undefined, taskId: string): PageElement | undefined {
-  return page
-    .within(scope, "data-record-id")
-    .find((one) => attrOf(one, "data-record-id") === taskId);
 }
 
 /**
- * A parsed copy of the served page in which the chosen card's disclosure is the
- * one open disclosure, plus the served style blocks in source order. Opening is
- * what a person does and nothing else about the document changes, so the
- * measurement reads the markup and the stylesheet the server itself sent rather
- * than a stand-in built for the test.
+ * Open one card's native `Task options` disclosure by clicking its summary and
+ * measure what the reader gets: the card and its lane keep their closed heights,
+ * the visible panel states its own width beside its trigger, and the five facts
+ * with one status selector and one submit are reachable. The disclosure is
+ * closed again before returning, so the next card is measured from rest.
  */
-function openOnlyDisclosure(html: string, taskId: string): { readonly html: string; readonly style: string } {
-  const style = cascadeStyle(html);
-  const page = new Page(html);
-  const card = boardCardIn(page, boardScope(page), taskId);
-  const details =
-    card === undefined
-      ? undefined
-      : page.within(card, "data-disclosure").find((one) => attrOf(one, "data-disclosure") === "options");
-  const outer = details?.outer ?? "";
-  const opened =
-    outer === "" ? html : html.replace(outer, outer.replace(/^<details/, "<details open"));
-  return { html: opened, style };
-}
-
-/**
- * Measure one card's panel in its open state: whether the disclosed facts and
- * the move form take part in the card's own layout, whether they are shown at
- * all, the facts' own labels in order, the × dismissal's visibility and the
- * panel's declared width. Both layout participation and visibility are reported
- * separately, so a stylesheet that merely hides the panel cannot pass.
- */
-export function cardLayoutOf(
-  html: string,
+export async function cardLayoutOf(
+  view: BrowserPage,
+  laneKind: string,
   taskId: string,
-  options: { readonly width: number; readonly theme: "light" | "dark" },
-): CardLayout {
-  const opened = openOnlyDisclosure(html, taskId);
-  const page = new Page(opened.html);
-  const card = boardCardIn(page, boardScope(page), taskId);
-  assert.ok(card !== undefined, `the page shows a card for ${taskId}`);
-  const style = opened.style;
-  // The panel's own five facts, read inside the panel so the closed face's own
-  // repeats of the client and the date are never counted as panel facts.
-  const panel = page.within(card, "data-options-panel")[0];
-  const facts = page
-    .within(panel, "data-field")
-    .filter((one) => FACT_NAMES.includes(attrOf(one, "data-field") as (typeof FACT_NAMES)[number]));
-  const form = page.within(panel, "data-form").find((one) => attrOf(one, "data-form") === "move");
-  const close = page.within(card, "data-close")[0];
-  const width = panel === undefined ? "" : resolvedStyle(style, panel, options.width, options.theme).get("width") ?? "";
-  const panelWidth = declaredPx(width);
+): Promise<CardLayout> {
+  const card = boardCardOf(view, laneKind, taskId);
+  const lane = boardLaneOf(view, laneKind);
+  const details = card.locator('details[data-disclosure="options"]').first();
+  const summary = details.locator("summary").first();
+  const what = `${taskId} options`;
+  assert.equal(await details.evaluate((element) => (element as HTMLDetailsElement).open), false, `${what}: closed before the click`);
+  const before = { card: await renderedBox(card, `${what} card`), lane: await renderedBox(lane, `${what} lane`) };
+  await summary.click();
+  try {
+    assert.equal(await details.evaluate((element) => (element as HTMLDetailsElement).open), true, `${what}: opens on a native click`);
+    const after = { card: await renderedBox(card, `${what} card open`), lane: await renderedBox(lane, `${what} lane open`) };
+    const panel = details.locator('[data-options-panel]').first();
+    const panelBox = await renderedBox(panel, `${what} panel`);
+    const triggerBox = await borderedWidth(summary, `${what} trigger`);
+    const facts = panel.locator("dl .fact");
+    const labels = await facts.locator("dt").allInnerTexts();
+    const values = await facts.locator("dd").allInnerTexts();
+    const selectCount = await panel.locator("form[data-form='move'] select").count();
+    const submitCount = await panel.locator("form[data-form='move'] button[type='submit']").count();
+    const closeVisible = await details.locator("summary [data-close]").first().isVisible();
+    const allVisible =
+      (await panel.isVisible()) &&
+      (await facts.first().isVisible()) &&
+      (await panel.locator("form[data-form='move'] select").first().isVisible()) &&
+      (await panel.locator("form[data-form='move'] button[type='submit']").first().isVisible());
+    return {
+      cardKeepsHeight: Math.abs(after.card.height - before.card.height) <= LAYOUT_EPSILON,
+      laneKeepsHeight: Math.abs(after.lane.height - before.lane.height) <= LAYOUT_EPSILON,
+      panelWidth: panelBox.width,
+      triggerWidth: triggerBox,
+      factLabels: labels.map((one) => one.trim()),
+      factValues: values.map((one) => one.trim()),
+      oneSelectAndSubmit: allVisible && selectCount === 1 && submitCount === 1,
+      closeShown: closeVisible,
+    };
+  } finally {
+    if (await details.evaluate((element) => (element as HTMLDetailsElement).open)) {
+      await summary.click();
+    }
+  }
+}
+
+/** One element's rendered border-box width. */
+async function borderedWidth(locator: Locator, what: string): Promise<number> {
+  return (await renderedBox(locator, what)).width;
+}
+
+/** Read one lane's four border edges live: widths and resolved colours. */
+export async function laneBordersOf(
+  view: BrowserPage,
+  kind: string,
+): Promise<{
+  readonly topWidth: number;
+  readonly topColor: string;
+  readonly sideColor: string;
+}> {
+  const lane = boardLaneOf(view, kind);
+  const css = await computedStyle(lane, [
+    "border-top-width",
+    "border-top-color",
+    "border-left-color",
+    "border-right-color",
+  ]);
   return {
-    factsTakeCardSpace: facts.some((one) => takesCardSpace(style, card!, one, options.width, options.theme)),
-    moveTakesCardSpace:
-      form !== undefined && takesCardSpace(style, card!, form, options.width, options.theme),
-    factsShown: facts.length === 5 && facts.every((one) => !isHidden(style, one, options)),
-    moveShown:
-      form !== undefined &&
-      !isHidden(style, form, options) &&
-      page.descendants(form).filter((one) => one.tag === "select").length === 1 &&
-      page.descendants(form).filter((one) => one.tag === "button").length === 1 &&
-      page
-        .descendants(form)
-        .filter((one) => one.tag === "select" || one.tag === "button")
-        .every((one) => shownWithAncestors(style, one, options)),
-    factLabels: page.descendants(card).filter((one) => one.tag === "dt").map((one) => visibleText(one)),
-    closeShown: close !== undefined && !isHidden(style, close, options),
-    panelWidth,
-    panelDeclaresWidth: width !== "",
+    topWidth: computedPixel(css["border-top-width"] ?? "", `${kind} lane top edge`),
+    topColor: css["border-top-color"] ?? "",
+    sideColor: css["border-right-color"] ?? "",
   };
 }
 
-/** True when one element is hidden outright by the served stylesheet. */
-function isHidden(
-  style: string,
-  element: PageElement,
-  options: { readonly width: number; readonly theme: "light" | "dark" },
-): boolean {
-  return resolvedStyle(style, element, options.width, options.theme).get("display") === "none";
-}
-
-/**
- * True when an element is shown together with every ancestor that holds it, so a
- * control the stylesheet hides inside a wrapper of the opened disclosure cannot
- * count as shown merely by being present in the markup.
- */
-function shownWithAncestors(
-  style: string,
-  element: PageElement,
-  options: { readonly width: number; readonly theme: "light" | "dark" },
-): boolean {
-  return [...element.ancestors, element].every((one) => !isHidden(style, one, options));
+/** The four resolved theme inks the board's own tones compare against. */
+export async function boardTokens(
+  view: BrowserPage,
+): Promise<{
+  readonly muted: string;
+  readonly text: string;
+  readonly info: string;
+  readonly warning: string;
+  readonly success: string;
+  readonly divider: string;
+}> {
+  const tokens = await computedTokens(view, [
+    "--muted",
+    "--text",
+    "--info-text",
+    "--warning-text",
+    "--success-text",
+    "--divider",
+  ]);
+  const pick = (name: string): string => {
+    const value = tokens.colors[name];
+    assert.ok(value !== undefined, `the page resolves ${name}`);
+    return value!;
+  };
+  return {
+    muted: pick("--muted"),
+    text: pick("--text"),
+    info: pick("--info-text"),
+    warning: pick("--warning-text"),
+    success: pick("--success-text"),
+    divider: pick("--divider"),
+  };
 }
 
 /**

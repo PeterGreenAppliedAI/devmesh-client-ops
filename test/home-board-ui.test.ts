@@ -18,21 +18,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import {
-  boardTracksOf,
+  boardTokens,
+  boardTracksIn,
   cardLayoutOf,
   cardOfId,
-  drawnStyle,
-  laneInk,
+  laneHeadingOf,
   laneNamed,
   laneOfTask,
   laneTaskIds,
-  pageOf,
   readKanban,
   submittedValues,
   type BoardCard,
   type BoardLane,
 } from "./kanban-page.ts";
-import { servedStyle, readCollection } from "./collection-page.ts";
+import {
+  browserStyles,
+  restingStyle,
+  sameComputedColor,
+  type BrowserFixture,
+  type BrowserPage,
+} from "./browser-styles.ts";
+import { readCollection } from "./collection-page.ts";
 import { parseForm, unescapeHtml } from "./fixtures/transcript-http.ts";
 import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
@@ -70,6 +76,20 @@ import { ClientPage } from "./client-page.ts";
 // ---------------------------------------------------------------------------
 // The temporary workspaces and the fixed clock
 // ---------------------------------------------------------------------------
+
+/** The file-scoped lazy Chromium fixture this file shares across its cases. */
+const browserFixture: BrowserFixture = browserStyles();
+
+/** Run one callback against a live route of this file's running server. */
+async function onRoute<T>(
+  origin: string,
+  path: string,
+  width: number,
+  theme: "light" | "dark",
+  run: (view: BrowserPage) => Promise<T>,
+): Promise<T> {
+  return await browserFixture.withPage({ origin, path }, { width, theme }, run);
+}
 
 const roots: string[] = [];
 after(() => {
@@ -945,25 +965,31 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       assert.deepEqual(done.disclosedDue, { label: "", tone: "" }, "nor does its Due date fact");
 
       // The lane inks stay the workflow tones in both themes, so the Waiting
-      // heading is amber however its cards' deadlines are coloured.
-      const style = servedStyle(document);
-      const waitingLane = pageOf(document, "data-lane", "waiting");
-      const waitingInk = laneInk(style, waitingLane, "light");
-      const progressInk = laneInk(style, pageOf(document, "data-lane", "in_progress"), "light");
-      assert.notEqual(waitingInk, progressInk, "Waiting and In progress lanes are told apart");
+      // heading is amber however its cards' deadlines are coloured. The board is
+      // measured live in Chromium, inside its own board group.
+      await onRoute(server.origin, "/kanban", 1366, "light", async (view) => {
+        const tokens = await boardTokens(view);
+        const waiting = await laneHeadingOf(view, "waiting");
+        const progress = await laneHeadingOf(view, "in_progress");
+        assert.ok(sameComputedColor(waiting.dotInk, tokens.warning), "the Waiting dot keeps its amber ink");
+        assert.ok(sameComputedColor(progress.dotInk, tokens.info), "the In progress dot keeps its blue ink");
+        assert.ok(!sameComputedColor(waiting.dotInk, progress.dotInk), "Waiting and In progress lanes are told apart");
+      });
 
       // The board reflows from four lanes to two and then one, and the opened
       // Task options keeps its facts and its form inside the card at each width.
-      assert.equal(boardTracksOf(document, 1366, "light"), 4, "four lanes side by side at 1366 px");
-      assert.equal(boardTracksOf(document, 1000, "light"), 2, "two lanes at 1000 px");
-      assert.equal(boardTracksOf(document, 560, "light"), 1, "one lane at 560 px");
-      for (const width of [1366, 1000, 560]) {
-        const layout = cardLayoutOf(document, seeded.waitingOverdueId, { width, theme: "light" });
-        assert.equal(layout.factsTakeCardSpace, false, `${width}px: the facts take no card space`);
-        assert.equal(layout.moveTakesCardSpace, false, `${width}px: the form takes no card space`);
-        assert.equal(layout.factsShown, true, `${width}px: the facts are shown`);
-        assert.equal(layout.moveShown, true, `${width}px: the move form is shown`);
-        assert.deepEqual(layout.factLabels, ["Client", "Engagement", "Project", "Owner", "Due date"]);
+      for (const [width, tracks] of [[1366, 4], [1000, 2], [560, 1]] as const) {
+        await onRoute(server.origin, "/kanban", width, "light", async (view) => {
+          assert.equal((await boardTracksIn(view, `${width}px board`)).length, tracks,
+            `${tracks} lane${tracks === 1 ? "" : "s"} side by side at ${width} px`);
+          const layout = await cardLayoutOf(view, "waiting", seeded.waitingOverdueId);
+          assert.equal(layout.cardKeepsHeight, true, `${width}px: the card keeps its closed height`);
+          assert.equal(layout.laneKeepsHeight, true, `${width}px: the lane keeps its closed height`);
+          assert.equal(layout.oneSelectAndSubmit, true, `${width}px: the move selector and submit are shown`);
+          assert.deepEqual(layout.factLabels, ["Client", "Engagement", "Project", "Owner", "Due date"],
+            `${width}px: every fact row is labelled`);
+          assert.equal(layout.factValues.length, 5, `${width}px: every fact row prints a value`);
+        });
       }
     } finally {
       await server.close();
@@ -2080,14 +2106,22 @@ describe("D1: a blue Due soon deadline beside an amber Waiting workflow state", 
         assert.deepEqual(waitProfile.statusBadge, { word: "Waiting", tone: "warning" });
         assert.equal(waitProfile.datetime, "2026-12-12");
         assert.equal(waitProfile.urgency, "Due soon", "the deadline has its own urgency line");
-        // The two facts resolve to different inks in both themes.
-        const style = servedStyle(profileHtml);
+        // The two facts resolve to different inks in both themes, read from the
+        // live client profile inside the seeded Waiting record's own row.
         for (const theme of ["light", "dark"] as const) {
-          const tokens = themeTokens(style, theme);
-          const statusInk = drawnStyle(style, waitProfile.statusBadgeElement!, theme).get("color");
-          const urgencyInk = drawnStyle(style, waitProfile.urgencyElement!, theme).get("color");
-          assert.equal(urgencyInk, resolveValue("var(--info-text)", tokens), `${theme}: the urgency line is blue`);
-          assert.notEqual(statusInk, urgencyInk, `${theme}: Waiting's chip and the deadline line are told apart`);
+          await onRoute(server.origin, `/clients/${seeded.clientId}`, 1366, theme, async (view) => {
+            const tokens = await boardTokens(view);
+            const row = view
+              .locator('[data-work-group="current-tasks"] [data-record-id="' + seeded.waitId + '"]')
+              .first();
+            const badge = row.locator('[data-fact="status"] [data-tone]').first();
+            const urgency = row.locator('[data-fact="urgency"]').first();
+            const statusInk = (await restingStyle(view, badge, ["color"]))["color"] ?? "";
+            const urgencyInk = (await restingStyle(view, urgency, ["color"]))["color"] ?? "";
+            assert.ok(sameComputedColor(urgencyInk, tokens.info), `${theme}: the urgency line is blue`);
+            assert.ok(sameComputedColor(statusInk, tokens.warning), `${theme}: the Waiting chip keeps its amber ink`);
+            assert.ok(!sameComputedColor(statusInk, urgencyInk), `${theme}: Waiting's chip and the deadline line are told apart`);
+          });
         }
       } finally {
         restore();
