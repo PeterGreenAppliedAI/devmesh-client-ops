@@ -1298,6 +1298,11 @@ export class CollectionPage {
       view.evaluate(
         ({ recordId, family, width }) => {
           const EPS = 0.5;
+          // The Tasks document starts on the panel its entry URL chose; select
+          // the List radio in this disposable document so the List panel's own
+          // geometry is the one measured, whichever entry served it.
+          const listRadio = document.querySelector("#view-list") as HTMLInputElement | null;
+          if (listRadio !== null) listRadio.checked = true;
           const root = document.querySelector("[data-panel=task-list]") ?? document.querySelector("main") ?? document.body;
           const region = root.querySelector(`[data-collection="${family}"]`) as HTMLElement | null;
           const table = region?.querySelector("table") ?? null;

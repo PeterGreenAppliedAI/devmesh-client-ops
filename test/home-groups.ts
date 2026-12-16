@@ -32,7 +32,6 @@ import {
   type BrowserPage,
   type PageOptions,
 } from "./browser-styles.ts";
-import { pxOf } from "./style-rules.ts";
 import { cascadeStyle } from "./stylesheet.ts";
 import type { Locator } from "playwright-core";
 
@@ -483,20 +482,6 @@ export function homeGroupOrder(document: string): readonly string[] {
 /** The stylesheets a served page applies, in cascade order. */
 export function homeStylesheet(document: string): string {
   return cascadeStyle(document);
-}
-
-/**
- * The relative width one declared track size asks for, in `fr` or px: a
- * `1.24fr` track weighs 1.24 and a fixed `240px` track its own pixels. The
- * rendered layout readers no longer parse declared tracks — they read used
- * widths from Chromium — so this stays for any caller weighing a declaration
- * the page has not rendered.
- */
-export function trackFraction(value: string): number {
-  const fraction = /([\d.]+)fr/.exec(value);
-  if (fraction !== null) return Number(fraction[1]);
-  if (/px|rem/.test(value)) return pxOf(value);
-  return 0;
 }
 
 /** The tolerance, in CSS pixels, for a rendered child to match a used track's own edge. */

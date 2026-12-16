@@ -23,6 +23,7 @@ import {
 import {
   browserStyles,
   computedTokens,
+  inspectStylesheet,
   sameComputedColor,
   LAYOUT_EPSILON,
   type BrowserFixture,
@@ -30,7 +31,6 @@ import {
 } from "./browser-styles.ts";
 
 type BrowserView = BrowserPage;
-import { parseRules } from "./style-rules.ts";
 import { homeAgendaLayout, homeLayout, readHome, homeCounts } from "./home-groups.ts";
 import { servedStyles, sharedStyle, stylesheetBlocks } from "./stylesheet.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
@@ -671,18 +671,15 @@ const TOKEN_REFERENCE = /^var\(--[a-z0-9-]+\)$/;
  * literal is how a value such as `color:red` used to slip through, so the list
  * is built positively instead.
  */
-function authoredColours(style: string): AuthoredColour[] {
+async function authoredColours(style: string): Promise<AuthoredColour[]> {
   const found: AuthoredColour[] = [];
-  for (const rule of parseRules(style)) {
+  const inspected = await browserFixture.withPage({ html: "<!doctype html><html lang=\"en\"><head><title>inspect</title></head><body></body></html>" }, { width: 1366, theme: "light" }, (view) =>
+    inspectStylesheet(view, style, (property) => COLOUR_PROPERTIES.has(property.toLowerCase())),
+  );
+  for (const rule of inspected.rules) {
     if (rule.selectors.every((selector) => selector === ":root")) continue;
-    for (const part of rule.body.split(";")) {
-      const colon = part.indexOf(":");
-      if (colon < 0) continue;
-      const property = part.slice(0, colon).trim().toLowerCase();
-      if (!COLOUR_PROPERTIES.has(property)) continue;
-      const value = part.slice(colon + 1).trim();
-      if (value.length === 0) continue;
-      found.push({ selectors: rule.selectors, property, value });
+    for (const declaration of rule.declarations) {
+      found.push({ selectors: rule.selectors, property: declaration.property.toLowerCase(), value: declaration.value });
     }
   }
   return found;
@@ -709,13 +706,13 @@ interface ColourExemption {
  * what makes this cover every case by construction. The exempt declarations
  * taken are returned so the caller pins the exact set.
  */
-function tokenBackedColours(
+async function tokenBackedColours(
   style: string,
   label: string,
   exemptions: readonly ColourExemption[] = [],
-): Set<string> {
+): Promise<Set<string>> {
   const taken = new Set<string>();
-  for (const { selectors, property, value } of authoredColours(style)) {
+  for (const { selectors, property, value } of await authoredColours(style)) {
     const earned = exemptions.find(
       (one) =>
         one.property === property &&
@@ -770,7 +767,7 @@ function valueOf(text: string): string {
 }
 
 describe("ui-style: component and board values resolve through the shared tokens", () => {
-  it("authored color, font and spacing values in the shell are token-backed", () => {
+  it("authored color, font and spacing values in the shell are token-backed", async () => {
     const declared = componentDeclarations(UI_STYLE);
     assert.ok(declared.length > 60, "the stylesheet has component rules");
     for (const text of declared) {
@@ -815,7 +812,7 @@ describe("ui-style: component and board values resolve through the shared tokens
     // component's `color`, `background` or `outline-color`, or an exempt fill
     // moved onto another component — fails above before this count is reached.
     assert.deepEqual(
-      [...tokenBackedColours(UI_STYLE, "the shell", PHONE_SUMMARY_FILLS)].sort(),
+      [...(await tokenBackedColours(UI_STYLE, "the shell", PHONE_SUMMARY_FILLS))].sort(),
       PHONE_SUMMARY_FILLS.map((one) => `${one.property}:${one.value}`).sort(),
       "only the phone summaries' own fill is exempt",
     );
@@ -905,7 +902,7 @@ describe("ui-style: component and board values resolve through the shared tokens
     assert.ok(!/position:fixed/.test(UI_STYLE));
   });
 
-  it("every board declaration resolves through the shared tokens in both themes", () => {
+  it("every board declaration resolves through the shared tokens in both themes", async () => {
     const tokens = tokensOf(UI_STYLE);
     const declared = componentDeclarations(BOARD_STYLE);
     assert.ok(declared.length > 30, "the board addition has rules");
@@ -920,7 +917,7 @@ describe("ui-style: component and board values resolve through the shared tokens
     // board component fails instead of passing as an exception.
     assert.ok(!/#[0-9a-f]{6}/.test(BOARD_STYLE), "BOARD_STYLE holds no literal colour");
     assert.deepEqual(
-      [...tokenBackedColours(BOARD_STYLE, "the board addition", BOARD_INK_MARKS)].sort(),
+      [...(await tokenBackedColours(BOARD_STYLE, "the board addition", BOARD_INK_MARKS))].sort(),
       BOARD_INK_MARKS.map((one) => `${one.property}:${one.value}`).sort(),
       "only the board's inherited-ink marks name no token",
     );
@@ -2057,14 +2054,14 @@ describe("ui-style: the full-width frame", () => {
         // new page or template cannot slip an un-tokened colour past the check.
         const blocks = styleBlocks(reply.body);
         assert.equal(blocks[0], UI_STYLE, `${path} emits the shell stylesheet verbatim`);
-        blocks.forEach((block, index) => {
+        for (const [index, block] of blocks.entries()) {
           const allowed = index === 0 ? PHONE_SUMMARY_FILLS : block === BOARD_STYLE ? BOARD_INK_MARKS : [];
           assert.deepEqual(
-            [...tokenBackedColours(block, `${path} style block ${index + 1}`, allowed)].sort(),
+            [...(await tokenBackedColours(block, `${path} style block ${index + 1}`, allowed))].sort(),
             allowed.map((one) => `${one.property}:${one.value}`).sort(),
             `${path} style block ${index + 1} authors no colour outside a token but its own exemptions`,
           );
-        });
+        }
         const rules = cssRules(styleBlocks(reply.body)[0] ?? "");
         const elements = documentElements(reply.body);
         const masthead = elements.find((element) => element.classes.includes("masthead"));

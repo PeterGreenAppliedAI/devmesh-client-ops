@@ -273,22 +273,34 @@ async function observePage(
  * module scope: the first page use launches headless Chromium lazily, and the
  * registered `after` hook closes the browser that actually launched.
  */
+/**
+ * The one lazy browser this Node test-file process shares. Every fixture a
+ * direct test or an imported page reader creates reuses this browser, while
+ * each page still runs in its own fresh context. The single module-level hook
+ * closes the browser that actually launched, however many fixtures exist.
+ */
+let sharedLaunching: Promise<Browser> | undefined;
+
+function sharedBrowser(): Promise<Browser> {
+  if (sharedLaunching === undefined) {
+    sharedLaunching = launchChromium();
+    // A launch failure is reported by whichever caller awaits it; the tracked
+    // promise stays handled even if that happens only at cleanup time.
+    sharedLaunching.catch(() => undefined);
+  }
+  return sharedLaunching;
+}
+
+after(async () => {
+  if (sharedLaunching === undefined) return;
+  const launched = await sharedLaunching.then(
+    (browser) => browser,
+    () => undefined,
+  );
+  if (launched !== undefined) await launched.close();
+});
+
 export function browserStyles(): BrowserFixture {
-  let launching: Promise<Browser> | undefined;
-  const browserForFile = (): Promise<Browser> => {
-    if (launching === undefined) launching = launchChromium();
-    return launching;
-  };
-
-  after(async () => {
-    if (launching === undefined) return;
-    const launched = await launching.then(
-      (browser) => browser,
-      () => undefined,
-    );
-    if (launched !== undefined) await launched.close();
-  });
-
   return {
     async withPage<T>(
       source: PageSource,
@@ -299,7 +311,7 @@ export function browserStyles(): BrowserFixture {
       const run = async (origin: string): Promise<T> => {
         const url = new URL(routePath, origin).href;
         const where = `${options.width}px ${options.theme} ${url}`;
-        const browser = await browserForFile();
+        const browser = await sharedBrowser();
         const context = await browser.newContext({
           viewport: { width: options.width, height: VIEWPORT_HEIGHT },
           colorScheme: options.theme,
@@ -773,4 +785,443 @@ export async function tallyLayout(list: Locator, what: string): Promise<TallyLay
     ...values,
     tracks: usedTracks(values.tracks, `${what} grid columns`),
   };
+}
+
+
+// ---------------------------------------------------------------------------
+// Chromium stylesheet inspection
+// ---------------------------------------------------------------------------
+
+/**
+ * One declaration of one style rule, spelled as the author wrote it: the
+ * property exactly as named and its whole declared value, not the browser's
+ * expanded longhand serialization. `padding:var(--space-2) var(--space-4)`
+ * stays one declaration and a repeated property stays two declarations.
+ */
+export interface InspectedDeclaration {
+  readonly property: string;
+  readonly value: string;
+}
+
+/** One style rule Chromium read from a stylesheet. */
+export interface InspectedRule {
+  /** The rule's index in source order across the whole inspected sheet. */
+  readonly order: number;
+  /** The condition text of each grouping rule around it, outermost first. */
+  readonly media: readonly string[];
+  /** Every selector alternative, split aware of functional pseudo-classes. */
+  readonly selectors: readonly string[];
+  /** The covered declarations, in source order, duplicate occurrences kept. */
+  readonly declarations: readonly InspectedDeclaration[];
+}
+
+/** Which properties an inspection keeps on each rule. */
+export type DeclarationFilter = (property: string) => boolean;
+
+/** One inspected stylesheet: the rules Chromium read and the CSS it read them from. */
+export interface InspectedStylesheet {
+  readonly rules: readonly InspectedRule[];
+}
+
+/** One declaration of the source audit: its written property and value. */
+export interface SourceDeclaration {
+  readonly property: string;
+  readonly value: string;
+}
+
+/** One source rule as written: its selector list and its declarations. */
+export interface SourceStylesheetRule {
+  readonly selectors: readonly string[];
+  readonly declarations: readonly SourceDeclaration[];
+}
+
+/** The slash-star sequence that opens a CSS comment. */
+const COMMENT_START = "/" + "*";
+/** The star-slash sequence that closes a CSS comment. */
+const COMMENT_END = "*" + "/";
+
+/**
+ * One selector in canonical form. Browser-added combinator whitespace is
+ * normalized and a quoted attribute value is unquoted when it needs no quotes,
+ * so `.a > b` reads `.a>b` and `.a[href="x"]` reads `.a[href=x]`; every
+ * exemption is compared through this one normalization.
+ */
+export function normalizeSelector(text: string): string {
+  return text
+    .trim()
+    .replace(/\s*([>+~])\s*/g, "$1")
+    .replace(/\s+/g, " ")
+    .replace(/=\s*"([A-Za-z0-9_-]+)"/g, "=$1");
+}
+
+/** One media condition in canonical form: no incidental whitespace. */
+export function normalizeMedia(text: string): string {
+  return text.trim().replace(/\s+/g, "").toLowerCase();
+}
+
+/**
+ * The alternatives of one selector list: a top-level comma splits them, while
+ * a comma inside a functional pseudo-class such as `:is(a,.b)` stays inside
+ * its own alternative.
+ */
+export function selectorAlternatives(text: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  for (const char of text) {
+    if (char === "(") depth += 1;
+    if (char === ")") depth = Math.max(0, depth - 1);
+    if (char === "," && depth === 0) {
+      parts.push(normalizeSelector(current));
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  parts.push(normalizeSelector(current));
+  return parts.filter((part) => part !== "");
+}
+
+/** Remove every CSS comment, respecting quoted strings. */
+function stripComments(css: string): string {
+  let out = "";
+  let index = 0;
+  let quote = "";
+  while (index < css.length) {
+    const char = css[index] ?? "";
+    if (quote !== "") {
+      out += char;
+      if (char === "\\") {
+        out += css[index + 1] ?? "";
+        index += 2;
+        continue;
+      }
+      if (char === quote) quote = "";
+      index += 1;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      out += char;
+      index += 1;
+      continue;
+    }
+    if (css.startsWith(COMMENT_START, index)) {
+      const end = css.indexOf(COMMENT_END, index + COMMENT_START.length);
+      index = end < 0 ? css.length : end + COMMENT_END.length;
+      continue;
+    }
+    out += char;
+    index += 1;
+  }
+  return out;
+}
+
+/** The index of the brace closing a block opened just before `from`, and whether it closed. */
+function blockEnd(css: string, from: number): { readonly at: number; readonly closed: boolean } {
+  let depth = 1;
+  let quote = "";
+  for (let index = from; index < css.length; index += 1) {
+    const char = css[index] ?? "";
+    if (quote !== "") {
+      if (char === "\\") index += 1;
+      else if (char === quote) quote = "";
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char === "{") depth += 1;
+    else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return { at: index, closed: true };
+    }
+  }
+  return { at: css.length, closed: false };
+}
+
+/**
+ * Split one declaration block on its own top-level semicolons, aware of quoted
+ * strings and parentheses, so a `;` or `,` inside a function or string stays
+ * inside its declaration.
+ */
+function splitDeclarations(body: string): string[] {
+  const found: string[] = [];
+  let current = "";
+  let depth = 0;
+  let quote = "";
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index] ?? "";
+    if (quote !== "") {
+      current += char;
+      if (char === "\\") {
+        current += body[index + 1] ?? "";
+        index += 1;
+      } else if (char === quote) {
+        quote = "";
+      }
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      current += char;
+      continue;
+    }
+    if (char === "(") depth += 1;
+    if (char === ")") depth = Math.max(0, depth - 1);
+    if (char === ";" && depth === 0) {
+      found.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  found.push(current);
+  return found.map((part) => part.trim()).filter((part) => part !== "");
+}
+
+/** The at-rules whose own block holds style rules; every other at-rule is skipped. */
+const GROUPING_AT_RULE = /^@(media|supports|layer|container|scope|document|starting-style)\b/i;
+
+/**
+ * A source audit of one stylesheet, written beside the CSSOM rules it belongs
+ * to. Chromium supplies the rules, their selectors and their enclosing media;
+ * the audit keeps only what CSSOM discards: the authored spelling of a value
+ * and the count of duplicate occurrences. It matches no selector, resolves no
+ * specificity, reads no inheritance and walks no cascade.
+ *
+ * The rules are returned in the order Chromium reads them: grouping rules are
+ * descended into, `@keyframes` and every other non-grouping at-rule skipped.
+ * Each rule keeps its whole selector head, so a grouped rule stays one rule.
+ */
+export function sourceRules(css: string): SourceStylesheetRule[] {
+  const text = stripComments(css);
+  const rules: SourceStylesheetRule[] = [];
+  let index = 0;
+  let head = "";
+  while (index < text.length) {
+    const char = text[index] ?? "";
+    if (char === ";") {
+      if (head.trim().startsWith("@")) head = "";
+      index += 1;
+      continue;
+    }
+    if (char !== "{") {
+      head += char;
+      index += 1;
+      continue;
+    }
+    const ownHead = head.trim();
+    head = "";
+    const close = blockEnd(text, index + 1);
+    const body = text.slice(index + 1, close.at);
+    index = close.closed ? close.at + 1 : text.length;
+    if (ownHead.startsWith("@")) {
+      if (GROUPING_AT_RULE.test(ownHead)) {
+        for (const one of sourceRules(body)) rules.push(one);
+      }
+      continue;
+    }
+    const declarations: SourceDeclaration[] = [];
+    for (const part of splitDeclarations(body)) {
+      const colon = part.indexOf(":");
+      if (colon < 0) continue;
+      const property = part.slice(0, colon).trim();
+      const value = part.slice(colon + 1).trim();
+      if (property === "" || value === "") continue;
+      declarations.push({ property, value });
+    }
+    rules.push({ selectors: selectorAlternatives(ownHead), declarations });
+  }
+  return rules;
+}
+
+/** The prefix of the custom-property markers the inspection copy carries. */
+const MARKER_PREFIX = "--dmx-inspect-";
+
+/** One marker of the inspection copy: the rule it sits in and the declaration it stands for. */
+interface MarkerRecord {
+  readonly rule: number;
+  readonly declaration: SourceDeclaration;
+}
+
+/** The inspection copy of one stylesheet, and what each marker it carries stands for. */
+interface MarkedStylesheet {
+  readonly css: string;
+  readonly records: ReadonlyMap<string, MarkerRecord>;
+  /** The number of declarations the filter covered, so every occurrence can be checked back. */
+  readonly covered: number;
+  /** Every marker the copy carries, in authored order. */
+  readonly markers: readonly string[];
+}
+
+/**
+ * Rebuild one stylesheet as its inspection copy: each style rule's block keeps
+ * only custom-property markers, one for every covered declaration in its
+ * authored order, and one plain marker for a rule that covers nothing so the
+ * CSSOM walk still sees that rule. Grouping rules are kept with their own
+ * condition head, other at-rules skipped, and no selector is rewritten.
+ */
+function markStylesheet(css: string, filter: DeclarationFilter): MarkedStylesheet {
+  const text = stripComments(css);
+  const records = new Map<string, MarkerRecord>();
+  const markers: string[] = [];
+  let covered = 0;
+  let rule = 0;
+  let markerCount = 0;
+  const nextMarker = (): string => {
+    const name = `${MARKER_PREFIX}${markerCount}`;
+    markerCount += 1;
+    markers.push(name);
+    return name;
+  };
+  const rebuild = (from: number, until: number): string => {
+    let out = "";
+    let cursor = from;
+    let head = "";
+    while (cursor < until) {
+      const char = text[cursor] ?? "";
+      if (char === ";") {
+        if (head.trim().startsWith("@")) head = "";
+        else head += char;
+        cursor += 1;
+        continue;
+      }
+      if (char !== "{") {
+        head += char;
+        cursor += 1;
+        continue;
+      }
+      const ownHead = head.trim();
+      head = "";
+      const close = blockEnd(text, cursor + 1);
+      const body = text.slice(cursor + 1, close.at);
+      const after = close.closed ? close.at + 1 : until;
+      if (ownHead.startsWith("@")) {
+        if (GROUPING_AT_RULE.test(ownHead)) {
+          out += `${ownHead}{${rebuild(cursor + 1, close.at)}}`;
+        }
+        cursor = after;
+        continue;
+      }
+      const ownRule = rule;
+      rule += 1;
+      const declarations: SourceDeclaration[] = [];
+      for (const part of splitDeclarations(body)) {
+        const colon = part.indexOf(":");
+        if (colon < 0) continue;
+        const property = part.slice(0, colon).trim();
+        const value = part.slice(colon + 1).trim();
+        if (property === "" || value === "") continue;
+        declarations.push({ property, value });
+      }
+      const parts: string[] = [];
+      for (const declaration of declarations) {
+        if (!filter(declaration.property)) continue;
+        const marker = nextMarker();
+        records.set(marker, { rule: ownRule, declaration });
+        covered += 1;
+        parts.push(`${marker}:1`);
+      }
+      if (parts.length === 0) {
+        parts.push(`${nextMarker()}:1`);
+      }
+      out += `${ownHead}{${parts.join(";")}}`;
+      cursor = after;
+    }
+    return out;
+  };
+  return { css: rebuild(0, text.length), records, covered, markers };
+}
+
+/** One CSSOM style rule as Chromium read it from the inspection copy. */
+interface ChromeRule {
+  readonly order: number;
+  readonly media: readonly string[];
+  readonly selectors: readonly string[];
+  readonly markers: readonly string[];
+}
+
+/**
+ * Inspect one stylesheet through Chromium: a detached `CSSStyleSheet` is
+ * created in the page and the supplied text loaded into it with `replaceSync`,
+ * so the inspection is the browser's own CSSOM read. Source spelling is kept by
+ * the marker audit: each covered declaration is replaced by a uniquely numbered
+ * custom-property marker in the inspection copy, and the marker's owning rule
+ * and selectors are recovered through CSSOM. Every marker must come back, so
+ * every occurrence of every covered declaration is accounted for, duplicates
+ * included; the rules therefore carry both authored values and authored order.
+ *
+ * The walk descends into every grouping rule and keeps its condition text, so
+ * rules in inactive media branches are inspected as written. This inspects the
+ * sheet as a stylesheet — it matches no selector, computes no specificity and
+ * resolves no inheritance or cascade.
+ */
+export async function inspectStylesheet(
+  page: BrowserPage,
+  css: string,
+  filter: DeclarationFilter = () => true,
+): Promise<InspectedStylesheet> {
+  const marked = markStylesheet(css, filter);
+  const found = await page.evaluate((text) => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(text);
+    const rules: { order: number; media: string[]; selectors: string[]; markers: string[] }[] = [];
+    let order = 0;
+    const walk = (list: CSSRuleList, media: string[]): void => {
+      for (const one of Array.from(list)) {
+        const style = (one as CSSStyleRule).style;
+        const selectorText = (one as CSSStyleRule).selectorText;
+        if (style !== undefined && selectorText !== undefined) {
+          const markers: string[] = [];
+          for (let index = 0; index < style.length; index += 1) markers.push(style.item(index));
+          rules.push({ order, media, selectors: selectorText.split(/\s*,\s*/), markers });
+          order += 1;
+          continue;
+        }
+        const children = (one as CSSGroupingRule).cssRules;
+        if (children === undefined) continue;
+        const condition =
+          (one as CSSMediaRule).conditionText ?? (one as CSSMediaRule).media?.mediaText ?? "";
+        walk(children, [...media, condition]);
+      }
+    };
+    walk(sheet.cssRules, []);
+    return rules;
+  }, marked.css);
+  const rules: InspectedRule[] = found.map((one) => ({
+    order: one.order,
+    media: one.media.map(normalizeMedia),
+    selectors: selectorAlternatives(one.selectors.join(",")),
+    declarations: one.markers
+      .map((marker) => marked.records.get(marker))
+      .filter((record): record is MarkerRecord => record !== undefined)
+      .map((record) => ({ property: record.declaration.property, value: record.declaration.value })),
+  }));
+  const recovered = rules.reduce((total, one) => total + one.declarations.length, 0);
+  assert.equal(recovered, marked.covered, "every covered declaration occurrence is recovered through CSSOM");
+  const back = found.flatMap((one) => one.markers);
+  assert.deepEqual(back, marked.markers, "every marker written into the inspection copy comes back from CSSOM, in order");
+  void css;
+  return { rules };
+}
+
+/**
+ * Inspect the shared stylesheet a live page actually loaded: its own bytes are
+ * fetched from the page's origin at the linked content-addressed path, then
+ * inspected with the detached copy above, in the page whose browser already
+ * resolved the sheet.
+ */
+export async function inspectLoadedSheet(
+  page: BrowserPage,
+  filter: DeclarationFilter = () => true,
+  expectedPath: string = UI_STYLESHEET_PATH,
+): Promise<InspectedStylesheet> {
+  const css = await page.evaluate(async (path) => {
+    const response = await fetch(path);
+    if (!response.ok) throw new Error(`the stylesheet at ${path} answers ${response.status}`);
+    return await response.text();
+  }, expectedPath);
+  return await inspectStylesheet(page, css, filter);
 }
