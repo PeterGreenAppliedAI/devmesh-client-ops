@@ -898,6 +898,7 @@ describe("due: the acceptance read", () => {
           }
         });
       }
+      assert.equal(filtered.row("task-1")!.datetime, "2026-12-04", "the filtered row keeps its own stored day");
       assert.equal(filtered.row("task-2")!.datetime, "2026-12-05");
       assert.ok(overdue.add !== undefined && soon.add !== undefined, "both bands carry Add task");
       // An owner-only filter keeps the workspace-wide Add task action; the same
