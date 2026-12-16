@@ -319,3 +319,158 @@ export function browserStyles(): BrowserFixture {
     },
   };
 }
+
+/** What one live page resolved its custom properties to. */
+export interface ResolvedTokens {
+  readonly colors: Readonly<Record<string, string>>;
+  readonly lengths: Readonly<Record<string, number>>;
+}
+
+/**
+ * Resolve custom properties through temporary browser probes in the document
+ * root's scope, or in a supplied element's own scope. Each probe sets the
+ * property as a colour or as a width, reads the browser's computed value and
+ * is removed in `finally`, so no probe is ever left in the live document.
+ */
+export async function computedTokens(
+  page: BrowserPage,
+  names: readonly string[],
+  scope?: Locator,
+): Promise<ResolvedTokens> {
+  // The document root is the default scope: a supplied element resolves the
+  // tokens in its own inherited cascade instead.
+  const host = scope ?? page.locator("html");
+  const wanted = [...names];
+  return await host.evaluate((element, list) => {
+    const colors: Record<string, string> = {};
+    const lengths: Record<string, number> = {};
+    const probe = document.createElement("span");
+    probe.style.cssText = "position:absolute;left:-9999px;top:-9999px;visibility:hidden";
+    element.appendChild(probe);
+    try {
+      for (const name of list) {
+        probe.style.color = "";
+        probe.style.color = `var(${name})`;
+        colors[name] = getComputedStyle(probe).color;
+        probe.style.width = "";
+        probe.style.width = `var(${name})`;
+        const width = getComputedStyle(probe).width;
+        const pixels = /^(-?(?:\d+|\d*\.\d+))px$/.exec(width.trim());
+        if (pixels !== null) lengths[name] = Number(pixels[1]);
+      }
+    } finally {
+      probe.remove();
+    }
+    return { colors, lengths };
+  }, wanted);
+}
+
+/** True when a browser-serialized colour is fully opaque. */
+export function isPaintedColor(value: string): boolean {
+  return colourChannels(value).alpha === 1;
+}
+
+/** WCAG relative luminance of a browser-serialized colour. */
+export function computedLuminance(value: string): number {
+  const channels = colourChannels(value);
+  const linear = [channels.red, channels.green, channels.blue].map((channel) => {
+    const scaled = channel / 255;
+    return scaled <= 0.03928 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+}
+
+/** WCAG contrast ratio between two browser-serialized colours. */
+export function computedContrast(foreground: string, background: string): number {
+  const lighter = Math.max(computedLuminance(foreground), computedLuminance(background));
+  const darker = Math.min(computedLuminance(foreground), computedLuminance(background));
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/** Clear the pointer and any focused element so the next read is at rest. */
+export async function clearInteraction(page: BrowserPage): Promise<void> {
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+  });
+}
+
+/** Read one element's computed style with no pointer hover and no focus. */
+export async function restingStyle(
+  page: BrowserPage,
+  locator: Locator,
+  properties: readonly string[],
+): Promise<Readonly<Record<string, string>>> {
+  await clearInteraction(page);
+  return await computedStyle(locator, properties);
+}
+
+/** Read one element's computed style while Playwright's real pointer hovers it. */
+export async function hoverStyle(
+  page: BrowserPage,
+  locator: Locator,
+  properties: readonly string[],
+): Promise<Readonly<Record<string, string>>> {
+  await clearInteraction(page);
+  await locator.hover();
+  const values = await computedStyle(locator, properties);
+  await page.mouse.move(0, 0);
+  return values;
+}
+
+/**
+ * Reach an element with the keyboard alone and confirm it holds focus with
+ * `:focus-visible`, reading its computed style while focused.
+ */
+export async function focusedStyle(
+  page: BrowserPage,
+  locator: Locator,
+  properties: readonly string[],
+  what: string,
+): Promise<Readonly<Record<string, string>>> {
+  await clearInteraction(page);
+  const handle = await locator.elementHandle();
+  assert.ok(handle !== null, `${what}: the element is in the document`);
+  let reached = false;
+  for (let presses = 0; presses < 500 && !reached; presses += 1) {
+    await page.keyboard.press("Tab");
+    reached = await page.evaluate((element) => document.activeElement === element, handle);
+  }
+  assert.ok(reached, `${what}: keyboard Tab navigation reaches the element`);
+  const focused = await locator.evaluate(
+    (element) => element.matches(":focus-visible"),
+  );
+  assert.ok(focused, `${what}: the element holds :focus-visible`);
+  const values = await computedStyle(locator, properties);
+  await clearInteraction(page);
+  return values;
+}
+
+/**
+ * Exchange `:link` and `:visited` in every live rule of a disposable page's
+ * loaded CSSOM, walking grouping and media rules and leaving specificity,
+ * declarations, nesting, order and markup untouched. On a page whose links
+ * are unvisited, this makes the rules written for visited links apply to the
+ * real anchors, so their visited colour is the browser's own computed colour.
+ */
+export async function swapLinkAndVisited(page: BrowserPage): Promise<void> {
+  await page.evaluate(() => {
+    const swapped = (text: string): string =>
+      text
+        .replace(/:visited\b/g, "\u0000visited")
+        .replace(/:link\b/g, ":visited")
+        .replace(/\u0000visited/g, ":link");
+    const walk = (rules: CSSRuleList): void => {
+      for (const rule of Array.from(rules)) {
+        const style = rule as CSSStyleRule;
+        if (typeof style.selectorText === "string" && style.selectorText !== "") {
+          style.selectorText = swapped(style.selectorText);
+        }
+        const grouping = (rule as CSSGroupingRule).cssRules;
+        if (grouping !== undefined) walk(grouping);
+      }
+    };
+    for (const sheet of Array.from(document.styleSheets)) walk(sheet.cssRules);
+  });
+}

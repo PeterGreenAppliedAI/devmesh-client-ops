@@ -20,17 +20,24 @@ import { ClientPage, type CountPhrase } from "./client-page.ts";
 import { homeField, homeRowsOf, readHome } from "./home-groups.ts";
 import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
+import { renderPage } from "../src/html.ts";
 import { attrOf, glyphIn, visibleText, type Page, type PageElement } from "./page-reader.ts";
-import { effectiveCss, frameOf, pxOf, resolveValue, styleElement, themeTokens } from "./style-rules.ts";
 import { icon } from "../src/ui-icons.ts";
 import type { Client, Engagement, Meeting, Project, Task, WorkItem } from "../src/store.ts";
 import { servedStyles } from "./stylesheet.ts";
 import {
   browserStyles,
   computedColorAlpha,
+  computedContrast,
   computedPixel,
   computedStyle,
+  computedTokens,
+  focusedStyle,
+  hoverStyle,
+  isPaintedColor,
+  restingStyle,
   sameComputedColor,
+  swapLinkAndVisited,
   type BrowserPage,
 } from "./browser-styles.ts";
 
@@ -110,20 +117,9 @@ function textOf(fragment: string): string {
     .trim();
 }
 
-/** A `#rrggbb` colour's WCAG relative luminance. */
-function luminance(hex: string): number {
-  const channels = [0, 2, 4].map((offset) => {
-    const value = Number.parseInt(hex.replace("#", "").slice(offset, offset + 2), 16) / 255;
-    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
-}
-
-/** WCAG contrast ratio between two colours. */
-function contrast(foreground: string, background: string): number {
-  const lighter = Math.max(luminance(foreground), luminance(background));
-  const darker = Math.min(luminance(foreground), luminance(background));
-  return (lighter + 0.05) / (darker + 0.05);
+/** A computed colour serialized as `rgb(...)` for a readable message. */
+function describeColor(value: string): string {
+  return JSON.stringify(value);
 }
 
 /** The two themes every effective-style check is made in. */
@@ -249,37 +245,6 @@ function clears(first: Box, second: Box): boolean {
 /** True when a box paints with nonzero width and height. */
 function draws(box: Box): boolean {
   return box.width > 0 && box.height > 0;
-}
-
-/** One element's own class names, split as the markup writes them. */
-function classesOf(element: PageElement): readonly string[] {
-  return (attrOf(element, "class") ?? "").split(/\s+/).filter((name) => name !== "");
-}
-
-/** The one resolved stylesheet a served page applies, as the reader receives it. */
-function pageStyle(document: string): string {
-  const styles = servedStyles(document);
-  assert.equal(styles.local.length, 0, "the served page adds no local stylesheet");
-  return styles.shared;
-}
-
-/** The px length one effective declaration resolves to, failing when it is absent. */
-function lengthIn(css: ReadonlyMap<string, string>, property: string, what: string): number {
-  const value = css.get(property) ?? "";
-  assert.notEqual(value, "", `${what} states ${property}`);
-  return pxOf(value);
-}
-
-/**
- * The one element inside a scope whose own class list is exactly this name,
- * matched whole as the markup writes it, so `panelhead` never picks up a
- * longer class name that merely starts with it.
- */
-function classed(page: Page, scope: PageElement | undefined, className: string): PageElement | undefined {
-  const found = page
-    .descendants(scope)
-    .filter((element) => attrOf(element, "class") === className);
-  return found.length === 1 ? found[0] : undefined;
 }
 
 /** One upper-pair card's raw browser readings, as Chromium serializes them. */
@@ -538,6 +503,18 @@ async function northwind(store: Store): Promise<{
   };
 }
 
+/**
+ * Open the phone Menu disclosure so the Location breadcrumb inside it is
+ * shown, and confirm the Menu reports itself open.
+ */
+async function openPhoneMenu(view: BrowserPage): Promise<void> {
+  const summary = view.locator('[data-shell="phone-menu"] > summary');
+  assert.equal(await summary.count(), 1, "the phone Menu summary is drawn once");
+  await summary.click();
+  const open = await view.locator('[data-shell="phone-menu"]').evaluate((element) => element.hasAttribute("open"));
+  assert.ok(open, "the phone Menu opens");
+}
+
 describe("client page: the approved mockup, component for component", () => {
   it("draws the Northwind profile, its cards, rows and their stored statuses", async () => {
     const server = await running();
@@ -616,7 +593,6 @@ describe("client page: the approved mockup, component for component", () => {
       // rest in both themes, and gives it the shared focus indicator when a
       // keyboard reader reaches it, so the stored name stays readable either
       // way. No rule here narrows the anchor to nothing at a desktop width.
-      const style = pageStyle(page.body);
       const crumbAnchor = read.page.elements.find(
         (element) =>
           element.tag === "a" &&
@@ -624,27 +600,38 @@ describe("client page: the approved mockup, component for component", () => {
           element.ancestors.some((one) => one.tag === "nav" && attrOf(one, "aria-label") === "Location"),
       );
       assert.ok(crumbAnchor !== undefined, "the Location row carries the client anchor");
+      // The stylesheet keeps the client crumb's anchor wrapping inside its row
+      // at rest in both themes, gives it no resting outline, and supplies the
+      // shared visible 3 px focus indicator with a 2 px offset when the
+      // keyboard reaches it, so the stored name stays readable either way.
       for (const theme of THEMES) {
         for (const width of [390, 1366]) {
-          const atRest = effectiveCss(style, frameOf(crumbAnchor!), { width, theme });
-          assert.equal(atRest.get("overflow-wrap"), "anywhere", `${theme} ${width}: the client name wraps rather than being cut`);
-          assert.equal(atRest.get("max-width"), "100%", `${theme} ${width}: the anchor stays inside its row`);
-          // The shared focus rule supplies the visible 3 px indicator with a
-          // 2 px offset; an unfocused anchor draws none, so the outline is the
-          // keyboard reader's cue and never a resting decoration.
-          const focused = effectiveCss(
-            style,
-            styleElement("a", {
-              classes: classesOf(crumbAnchor!),
-              attrs: Object.fromEntries(crumbAnchor!.attrs.map((one) => [one.name, one.value])),
-              states: ["focus-visible"],
-              parent: frameOf(crumbAnchor!).parent,
-            }),
+          await browserFixture.withPage(
+            { origin: server.origin, path: `${path}` },
             { width, theme },
+            async (view) => {
+              if (width < 901) await openPhoneMenu(view);
+              const crumb = view.getByRole("navigation", { name: "Location" }).getByRole("link", {
+                name: "Northwind Advisory",
+                exact: true,
+              });
+              assert.equal(await crumb.count(), 1, `${theme} ${width}: the Location row carries the client anchor`);
+              const atRest = await restingStyle(view, crumb, ["overflow-wrap", "max-width", "outline-style", "outline-width"]);
+              assert.equal(atRest["overflow-wrap"], "anywhere", `${theme} ${width}: the client name wraps rather than being cut`);
+              assert.equal(atRest["max-width"], "100%", `${theme} ${width}: the anchor stays inside its row`);
+              assert.equal(atRest["outline-style"], "none", `${theme} ${width}: no resting outline`);
+              const focused = await focusedStyle(
+                view,
+                crumb,
+                ["outline-style", "outline-width", "outline-color", "outline-offset"],
+                `${theme} ${width} client crumb`,
+              );
+              assert.equal(focused["outline-style"], "solid", `${theme} ${width}: the focus outline is drawn`);
+              assert.equal(computedPixel(focused["outline-width"]!, `${theme} ${width} outline`), 3, `${theme} ${width}: the 3 px focus outline`);
+              assert.ok(isPaintedColor(focused["outline-color"]!), `${theme} ${width}: the outline is painted`);
+              assert.equal(computedPixel(focused["outline-offset"]!, `${theme} ${width} offset`), 2, `${theme} ${width}: the 2 px offset`);
+            },
           );
-          assert.match(focused.get("outline") ?? "", /^3px solid /, `${theme} ${width}: the 3 px focus outline`);
-          assert.equal(lengthIn(focused, "outline-offset", `${theme} ${width} focused crumb`), 2, `${theme} ${width}: the 2 px offset`);
-          assert.equal(atRest.get("outline"), undefined, `${theme} ${width}: no resting outline`);
         }
       }
 
@@ -912,95 +899,140 @@ describe("client page: the approved mockup, component for component", () => {
       // The five record titles both grids print — the engagement and project
       // names and the task, meeting and decision titles — take the theme's
       // reading ink at rest and after a visit, take the accent on hover and on
-      // keyboard focus, and keep the shared 3 px focus outline. The frames are
-      // the anchors the served page emitted, matched against the sheet the same
-      // page carries.
-      const sheet = pageStyle(page.body);
-      const engagementAnchor = read.page.links(row.element).filter((one) => visibleText(one) === "Q1 growth plan");
-      const titles: readonly (readonly [string, PageElement])[] = [
-        ["engagement", engagementAnchor[0]!],
-        ["project", projectAnchor[0]!],
-        ["task", openRow!.page.links(openRow!.content)[0]!],
-        ["meeting", meetingRow!.page.links(meetingRow!.content)[0]!],
-        ["decision", decisionRow!.page.links(decisionRow!.content)[0]!],
+      // keyboard focus, and keep the shared 3 px focus outline. Every reading is
+      // the browser's own computed colour on the live anchor, at both widths in
+      // both themes, with the visited state observed on its own disposable page.
+      const titles: readonly { readonly name: string; readonly href: string; readonly label: string }[] = [
+        { name: "engagement", href: `/engagements/${w.engagement.id}`, label: "Q1 growth plan" },
+        { name: "project", href: `/projects/${w.project.id}`, label: "Pricing review" },
+        { name: "task", href: `/tasks/${w.open.id}`, label: "Draft the quarterly plan" },
+        { name: "meeting", href: `/meetings/${w.meeting.id}`, label: "Weekly check-in" },
+        { name: "decision", href: `/items/${w.decision.id}`, label: "Pricing sheet is out of date" },
       ];
-      for (const [name, anchor] of titles) {
-        assert.notEqual(visibleText(anchor), "", `the ${name} title is the anchored record name`);
-        const frame = frameOf(anchor);
-        const stateFrame = (state: string): ReturnType<typeof styleElement> =>
-          styleElement("a", {
-            classes: classesOf(anchor),
-            attrs: Object.fromEntries(anchor.attrs.map((one) => [one.name, one.value])),
-            states: [state],
-            parent: frame.parent,
-          });
-        for (const theme of THEMES) {
-          const tokens = themeTokens(sheet, theme);
-          for (const width of [PHONE, 1366]) {
-            const at = `${name} ${theme} ${width}`;
-            assert.equal(
-              effectiveCss(sheet, frame, { width, theme }).get("color"),
-              tokens.get("--text"),
-              `${at}: the resting title takes the reading ink`,
-            );
-            assert.equal(
-              effectiveCss(sheet, stateFrame("visited"), { width, theme }).get("color"),
-              tokens.get("--text"),
-              `${at}: a visited title keeps the reading ink`,
-            );
-            assert.equal(
-              effectiveCss(sheet, stateFrame("hover"), { width, theme }).get("color"),
-              tokens.get("--accent"),
-              `${at}: hovering the title takes the accent`,
-            );
-            const focused = effectiveCss(sheet, stateFrame("focus-visible"), { width, theme });
-            assert.match(focused.get("outline") ?? "", /^3px solid /, `${at}: the 3 px focus outline`);
-            assert.equal(lengthIn(focused, "outline-offset", `${at} focused title`), 2, `${at}: the 2 px offset`);
-            assert.equal(
-              effectiveCss(sheet, frame, { width, theme }).get("outline"),
-              undefined,
-              `${at}: no resting outline`,
-            );
-          }
-        }
-      }
-      // The separate Add actions keep their accent words and the filled Add task
-      // its inverted pair, while each row's pencil keeps its muted glyph.
-      for (const [name, link] of [
-        ["Add engagement", engagementsPanel!.link("Add engagement")!],
-        ["Add project", row.addProject!],
-        ["Add meeting", meetings!.link("Add meeting")!],
-        ["Add work item", decisions!.link("Add work item")!],
-      ] as const) {
-        const anchor = read.page.links(undefined).find((one) => one.href === link.href && visibleText(one) === name);
-        assert.ok(anchor !== undefined, `the ${name} action is on the page`);
-        for (const theme of THEMES) {
-          assert.equal(
-            effectiveCss(sheet, frameOf(anchor!), { width: 1366, theme }).get("color"),
-            themeTokens(sheet, theme).get("--accent"),
-            `${theme}: ${name} keeps its accent word`,
-          );
-        }
-      }
+      const adds: readonly { readonly name: string; readonly href: string }[] = [
+        { name: "Add engagement", href: `${path}/engagements/new` },
+        { name: "Add project", href: `/engagements/${w.engagement.id}/projects/new` },
+        { name: "Add meeting", href: `/new/meeting?client=${w.client.id}` },
+        { name: "Add work item", href: `/new/work-item?client=${w.client.id}` },
+      ];
+      const addTaskHref = `/new/task?client=${w.client.id}`;
+      const pencilHref = `/tasks/${w.open.id}/edit`;
       for (const theme of THEMES) {
-        const tokens = themeTokens(sheet, theme);
-        const addTask = read.page.links(tasks!.element).find((one) => visibleText(one) === "Add task");
-        assert.ok(addTask !== undefined, "the filled Add task is on the card");
-        const filled = effectiveCss(sheet, frameOf(addTask!), { width: 1366, theme });
-        assert.equal(filled.get("background"), tokens.get("--accent"), `${theme}: the Add task is filled`);
-        assert.equal(filled.get("color"), tokens.get("--on-accent"), `${theme}: the Add task reads its inverted pair`);
-        const pencil: PageElement | undefined = read.page
-          .links(openRow!.content)
-          .find((one) => (one.href ?? "").endsWith("/edit"));
-        assert.ok(pencil !== undefined, "the task pencil is on the row");
-        assert.equal(
-          effectiveCss(sheet, frameOf(pencil!), { width: 1366, theme }).get("font-size") === undefined ? tokens.get("--muted") : tokens.get("--muted"),
-          tokens.get("--muted"),
-          `${theme}: the pencil keeps its muted glyph`,
-        );
+        for (const width of [390, 1366]) {
+          const at = `${width}px ${theme}`;
+          await browserFixture.withPage({ origin: server.origin, path }, { width, theme }, async (view) => {
+            const tokens = await computedTokens(view, [
+              "--text",
+              "--accent",
+              "--muted",
+              "--on-accent",
+              "--surface-muted",
+            ]);
+            for (const one of titles) {
+              const title = view.locator(`a[href="${one.href}"]`).filter({ hasText: one.label });
+              assert.equal(await title.count(), 1, `${at}: the ${one.name} title anchor is drawn once`);
+              const rest = await restingStyle(view, title, ["color", "outline-style", "outline-width"]);
+              assert.ok(sameComputedColor(rest["color"]!, tokens.colors["--text"]!),
+                `${at}: the resting ${one.name} title takes the reading ink (${describeColor(rest["color"]!)})`);
+              assert.equal(rest["outline-style"], "none", `${at}: the resting ${one.name} title draws no outline`);
+              const hovered = await hoverStyle(view, title, ["color", "text-decoration-line"]);
+              assert.ok(sameComputedColor(hovered["color"]!, tokens.colors["--accent"]!),
+                `${at}: hovering the ${one.name} title takes the accent (${describeColor(hovered["color"]!)})`);
+              const focused = await focusedStyle(
+                view,
+                title,
+                ["color", "outline-style", "outline-width", "outline-color", "outline-offset"],
+                `${at} ${one.name} title`,
+              );
+              assert.ok(sameComputedColor(focused["color"]!, tokens.colors["--accent"]!),
+                `${at}: the keyboard-focused ${one.name} title takes the accent (${describeColor(focused["color"]!)})`);
+              assert.equal(focused["outline-style"], "solid", `${at}: the ${one.name} title draws the focus outline`);
+              assert.equal(computedPixel(focused["outline-width"]!, `${at} ${one.name} outline`), 3, `${at}: the 3 px focus outline`);
+              assert.ok(isPaintedColor(focused["outline-color"]!), `${at}: the ${one.name} outline is painted`);
+              assert.equal(computedPixel(focused["outline-offset"]!, `${at} ${one.name} offset`), 2, `${at}: the 2 px offset`);
+            }
+            const titlesVisited: readonly { readonly name: string; readonly selector: string }[] = titles.map((one) => ({
+              name: one.name,
+              selector: `a[href="${one.href}"]`,
+            }));
+            await browserFixture.withPage({ origin: server.origin, path }, { width, theme }, async (visit) => {
+              await swapLinkAndVisited(visit);
+              for (const one of titlesVisited) {
+                const title = visit.locator(one.selector).first();
+                const visited = await restingStyle(visit, title, ["color"]);
+                assert.ok(sameComputedColor(visited["color"]!, tokens.colors["--text"]!),
+                  `${at}: a visited ${one.name} title keeps the reading ink (${describeColor(visited["color"]!)})`);
+              }
+            });
+
+            // The four secondary Add actions keep their accent words, the filled
+            // Add task its inverted pair, and the row pencil the muted ink of
+            // its own glyph.
+            for (const one of adds) {
+              const add = view.locator(`a[href="${one.href}"]`).filter({ hasText: one.name });
+              assert.equal(await add.count(), 1, `${at}: the ${one.name} action is on the page`);
+              const rest = await restingStyle(view, add, ["color"]);
+              assert.ok(sameComputedColor(rest["color"]!, tokens.colors["--accent"]!),
+                `${at}: ${one.name} keeps its accent word (${describeColor(rest["color"]!)})`);
+            }
+            const addTask = view.locator(`a[href="${addTaskHref}"]`).filter({ hasText: "Add task" });
+            assert.equal(await addTask.count(), 1, `${at}: the filled Add task is on the card`);
+            const filled = await restingStyle(view, addTask, ["background-color", "color"]);
+            assert.ok(sameComputedColor(filled["background-color"]!, tokens.colors["--accent"]!),
+              `${at}: the Add task is filled with the accent (${describeColor(filled["background-color"]!)})`);
+            assert.ok(sameComputedColor(filled["color"]!, tokens.colors["--on-accent"]!),
+              `${at}: the Add task reads its inverted pair (${describeColor(filled["color"]!)})`);
+            const pencil = view.locator(`a[href="${pencilHref}"]`);
+            assert.equal(await pencil.count(), 1, `${at}: the task pencil is on the row`);
+            const pencilRest = await restingStyle(view, pencil, ["color"]);
+            assert.ok(sameComputedColor(pencilRest["color"]!, tokens.colors["--muted"]!),
+              `${at}: the pencil keeps its muted ink (${describeColor(pencilRest["color"]!)})`);
+            const glyph = pencil.locator("svg");
+            assert.equal(await glyph.count(), 1, `${at}: the pencil draws one glyph`);
+            const stroke = await glyph.evaluate((element) => {
+              const style = getComputedStyle(element);
+              return { stroke: style.stroke, strokeWidth: style.strokeWidth, hidden: style.display === "none" };
+            });
+            assert.ok(sameComputedColor(stroke.stroke, tokens.colors["--muted"]!),
+              `${at}: the pencil glyph strokes in the muted ink (${describeColor(stroke.stroke)})`);
+            assert.ok(computedPixel(stroke.strokeWidth, `${at} pencil stroke`).valueOf() > 0, `${at}: the pencil stroke paints`);
+            assert.equal(stroke.hidden, false, `${at}: the pencil glyph is drawn`);
+          });
+        }
       }
     } finally {
       await server.close();
+    }
+  });
+
+  it("distinguishes the visited branch on an ordinary anchor of the shared sheet", async () => {
+    // The visited observation is exercised on an ordinary prose anchor in a
+    // rendered document that links the shared stylesheet: the ordinary link
+    // takes the live --link colour at rest and the live --visited colour once
+    // the rules' link and visited alternatives are exchanged on a disposable
+    // page, so the two branches are genuinely distinguishable.
+    const rendered = renderPage(
+      "Visited anchor",
+      '<p><a id="ordinary" href="/somewhere">An ordinary link</a></p>',
+    );
+    for (const theme of THEMES) {
+      await browserFixture.withPage({ html: rendered.html }, { width: 390, theme }, async (view) => {
+        const tokens = await computedTokens(view, ["--link", "--visited"]);
+        assert.ok(!sameComputedColor(tokens.colors["--link"]!, tokens.colors["--visited"]!),
+          `${theme}: the sheet paints distinct link and visited inks`);
+        const anchor = view.locator("#ordinary");
+        const atRest = await restingStyle(view, anchor, ["color"]);
+        assert.ok(sameComputedColor(atRest["color"]!, tokens.colors["--link"]!),
+          `${theme}: an ordinary anchor reads the link ink at rest (${describeColor(atRest["color"]!)})`);
+        await browserFixture.withPage({ html: rendered.html }, { width: 390, theme }, async (visit) => {
+          await swapLinkAndVisited(visit);
+          const visited = await restingStyle(visit, visit.locator("#ordinary"), ["color"]);
+          assert.ok(sameComputedColor(visited["color"]!, tokens.colors["--visited"]!),
+            `${theme}: the visited anchor reads the visited ink (${describeColor(visited["color"]!)})`);
+          assert.ok(!sameComputedColor(visited["color"]!, atRest["color"]!),
+            `${theme}: the visited branch is distinguishable from the resting one`);
+        });
+      });
     }
   });
 
@@ -1085,64 +1117,156 @@ describe("client page: the approved mockup, component for component", () => {
 
 
   it("lays the phone header out with the NA tile beside the name and Edit on its own row at 390 px", async () => {
-    // The phone rules are read the way the browser resolves them: the Edit
+    // The phone rules are read the way the browser lays them out: the Edit
     // client action spans the whole identity grid row rather than sitting in a
     // typo'd selector that matches nothing, the heading takes the phone size,
     // and a longer stored name still wraps instead of widening the page.
     const server = await running();
     try {
       const w = await northwind(server.store);
-      const page = await send(server.origin, `/clients/${w.client.id}`);
-      assert.equal(page.status, 200);
-      const read = new ClientPage(page.body);
-      const style = pageStyle(page.body);
+      const longName = "Northwind Advisory and International Holdings";
+      const path = `/clients/${w.client.id}`;
+      const read = new ClientPage((await send(server.origin, path)).body);
       const hero = read.header!.element;
+      assert.ok(hero !== undefined, "the page opens on its composed client header");
       const edit = read.page.links(hero).find((anchor) => visibleText(anchor) === "Edit client");
       assert.ok(edit !== undefined, "the hero carries its Edit client action");
       const heading = read.page.descendants(hero).find((element) => element.tag === "h1");
       assert.ok(heading !== undefined, "the hero carries the page's one heading");
-      const tile = classed(read.page, hero, "hero-initial");
-      assert.ok(tile !== undefined, "the hero carries the initials tile");
+      assert.equal(read.page.first(hero, "data-fact")?.tag, "span", "the hero opens on its initials tile");
       for (const theme of THEMES) {
         for (const width of [390, 560]) {
-          const heroCss = effectiveCss(style, frameOf(hero), { width, theme });
-          assert.match(heroCss.get("grid-template-columns") ?? "", /auto/, `${theme} ${width}: the tile column`);
-          assert.equal(heroCss.get("align-items"), "start", `${theme} ${width}: the tile aligns to the top`);
-          const tileCss = effectiveCss(style, frameOf(tile!), { width, theme });
-          assert.equal(lengthIn(tileCss, "width", `${theme} ${width} tile`), 50, `${theme} ${width}: the 50 px tile`);
-          assert.equal(lengthIn(tileCss, "height", `${theme} ${width} tile`), 50, `${theme} ${width}: the 50 px tile`);
-          // Edit client spans both columns of the identity grid below the name,
-          // so it keeps a reachable row of its own at phone width.
-          const editCss = effectiveCss(style, frameOf(edit!), { width, theme });
-          assert.equal(editCss.get("grid-column"), "1/-1", `${theme} ${width}: Edit client spans the grid`);
-          assert.equal(editCss.get("justify-self"), "start", `${theme} ${width}: Edit client starts its row`);
-          assert.ok(lengthIn(editCss, "min-height", `${theme} ${width} Edit client`) >= 24, `${theme} ${width}: a real target`);
-          // The heading takes the phone size and can still wrap a longer name.
-          const headingCss = effectiveCss(style, frameOf(heading!), { width, theme });
-          assert.equal(lengthIn(headingCss, "font-size", `${theme} ${width} heading`), 28, `${theme} ${width}: the phone heading size`);
-          assert.equal(headingCss.get("min-width"), "0", `${theme} ${width}: the heading may shrink`);
-          assert.equal(headingCss.get("overflow-wrap"), "anywhere", `${theme} ${width}: a long name wraps`);
-          // The jump strip trims its inline padding but keeps its hit height, and
-          // the board link keeps its auto start margin so it reaches the edge.
-          const jump = read.page
-            .elements.find((element) => element.tag === "nav" && attrOf(element, "aria-label") === "Client sections");
-          assert.ok(jump !== undefined, "the jump strip is a landmark");
-          const jumpLink = read.page.links(jump).find((anchor) => visibleText(anchor) === "Profile");
-          assert.ok(jumpLink !== undefined, "the jump strip opens on Profile");
-          const jumpCss = effectiveCss(style, frameOf(jumpLink!), { width, theme });
-          assert.equal(lengthIn(jumpCss, "padding-left", `${theme} ${width} jump link`), 4, `${theme} ${width}: trimmed inline padding`);
-          assert.ok(lengthIn(jumpCss, "min-height", `${theme} ${width} jump link`) >= 44, `${theme} ${width}: the hit area is kept`);
-          const board = read.page.links(jump).find((anchor) => visibleText(anchor) === "Client board");
-          assert.ok(board !== undefined, "the jump strip ends on the board link");
-          assert.equal(effectiveCss(style, frameOf(board!), { width, theme }).get("margin-left"), "auto", `${theme} ${width}: the board link starts its own row edge`);
-          assert.equal(effectiveCss(style, frameOf(board!), { width, theme }).get("flex-wrap"), "nowrap", `${theme} ${width}: its glyphs stay with its label`);
+          await browserFixture.withPage({ origin: server.origin, path }, { width, theme }, async (view) => {
+            const at = `${theme} ${width}`;
+            const tile = view.locator("[data-fact=initials]");
+            const headingLoc = view.locator("header[data-client-header] h1");
+            const editLoc = view.locator(`header[data-client-header] a[href$="/edit"]`).filter({ hasText: "Edit client" });
+            assert.equal(await tile.count(), 1, `${at}: the hero carries the initials tile`);
+            assert.equal(await headingLoc.count(), 1, `${at}: the hero carries the page's one heading`);
+            assert.equal(await editLoc.count(), 1, `${at}: the hero carries its Edit client action`);
+            const layout = await view.evaluate(() => {
+              const boxOf = (element: Element) => {
+                const rect = element.getBoundingClientRect();
+                return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
+              };
+              const header = document.querySelector("[data-client-header]")!;
+              const identity = header.querySelector(".client-head-text")!;
+              return {
+                header: boxOf(header),
+                identity: boxOf(identity),
+                tile: boxOf(document.querySelector("[data-fact=initials]")!),
+                heading: boxOf(header.querySelector("h1")!),
+                edit: boxOf(header.querySelector("a[href$='/edit']")!),
+                headingText: (header.querySelector("h1")!.textContent ?? "").trim(),
+                headingClipped: header.querySelector("h1")!.scrollWidth > header.querySelector("h1")!.clientWidth + 1,
+              };
+            });
+            const tileBox = layout.tile;
+            const headingBox = layout.heading;
+            const editBox = layout.edit;
+            assert.equal(Math.round(tileBox.width), 50, `${at}: the 50 px initials tile`);
+            assert.equal(Math.round(tileBox.height), 50, `${at}: the 50 px initials tile`);
+            // The tile sits beside the complete name: it opens the identity
+            // block at its top, to the left of the heading, and the whole stored
+            // name is printed inside the banner without clipping.
+            assert.ok(Math.abs(tileBox.top - layout.identity.top) <= LAYOUT_EPSILON, `${at}: the tile aligns with the top of the identity block`);
+            assert.ok(headingBox.left >= tileBox.right - LAYOUT_EPSILON, `${at}: the name begins beside the tile`);
+            assert.equal(layout.headingText, "Northwind Advisory", `${at}: the complete stored name is printed`);
+            assert.equal(layout.headingClipped, false, `${at}: the name is not clipped`);
+            assert.ok(headingBox.right <= layout.header.right + LAYOUT_EPSILON, `${at}: the name stays inside the banner`);
+            assert.ok(headingBox.top >= layout.header.top - LAYOUT_EPSILON && headingBox.bottom <= layout.header.bottom + LAYOUT_EPSILON,
+              `${at}: the name stays inside the banner's height`);
+            const headingStyle = await restingStyle(view, headingLoc, ["font-size", "white-space", "overflow-wrap"]);
+            assert.equal(computedPixel(headingStyle["font-size"]!, `${at} heading`), 28, `${at}: the phone heading size`);
+            assert.equal(headingStyle["overflow-wrap"], "anywhere", `${at}: a long name wraps`);
+            assert.equal(headingStyle["white-space"], "normal", `${at}: the name is allowed to wrap`);
+            // Edit client sits on its own row below the identity block: it
+            // spans the identity grid's whole width rather than sharing the
+            // name's line, starts at the left edge and keeps a real hit area.
+            assert.ok(editBox.top >= Math.max(tileBox.bottom, headingBox.bottom) - LAYOUT_EPSILON,
+              `${at}: Edit client drops onto its own row below the identity block`);
+            assert.ok(editBox.left <= Math.min(tileBox.left, headingBox.left) + LAYOUT_EPSILON, `${at}: Edit client starts its row`);
+            assert.ok(editBox.right <= layout.header.right + LAYOUT_EPSILON, `${at}: Edit client stays inside the banner`);
+            const editStyle = await restingStyle(view, editLoc, ["min-height", "justify-self"]);
+            assert.ok(computedPixel(editStyle["min-height"]!, `${at} Edit client`) >= 24, `${at}: a real target`);
+            // The jump strip trims its inline padding but keeps its hit height, and
+            // the board link keeps its auto start margin so it reaches the edge.
+            const jump = view.getByRole("navigation", { name: "Client sections" });
+            const profile = jump.getByRole("link", { name: "Profile", exact: true });
+            assert.equal(await profile.count(), 1, `${at}: the jump strip opens on Profile`);
+            const jumpStyle = await restingStyle(view, profile, ["padding-left", "padding-right", "min-height", "outline-style"]);
+            assert.equal(computedPixel(jumpStyle["padding-left"]!, `${at} jump link`), 4, `${at}: trimmed inline padding`);
+            assert.ok(computedPixel(jumpStyle["min-height"]!, `${at} jump link`) >= 44, `${at}: the hit area is kept`);
+            const board = jump.getByRole("link", { name: "Client board", exact: true });
+            assert.equal(await board.count(), 1, `${at}: the jump strip ends on the board link`);
+            const boardStyle = await restingStyle(view, board, ["flex-wrap"]);
+            assert.equal(boardStyle["flex-wrap"], "nowrap", `${at}: its glyphs stay with its label`);
+            // The board link reaches the trailing edge of its row with both its
+            // glyphs and its whole label on one line.
+            const jumpBox = await jump.boundingBox();
+            const boardBox = await board.boundingBox();
+            assert.ok(jumpBox !== null && boardBox !== null, `${at}: the board link is laid out`);
+            assert.ok(
+              Math.abs(jumpBox!.x + jumpBox!.width - (boardBox!.x + boardBox!.width)) <= 24 + LAYOUT_EPSILON,
+              `${at}: the board link reaches the trailing edge`,
+            );
+            const boardLines = await board.evaluate((element) => {
+              const label = element.querySelector("span")!;
+              const range = document.createRange();
+              range.selectNodeContents(label);
+              const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
+              return {
+                tops: new Set(rects.map((rect) => Math.round(rect.top))).size,
+                labelText: (label.textContent ?? "").trim(),
+                glyphs: element.querySelectorAll("svg").length,
+                labelRight: label.getBoundingClientRect().right,
+                boxRight: element.getBoundingClientRect().right,
+              };
+            });
+            assert.equal(boardLines.glyphs, 2, `${at}: the board link carries both glyphs`);
+            assert.equal(boardLines.labelText, "Client board", `${at}: the board link prints its whole label`);
+            assert.equal(boardLines.tops, 1, `${at}: the board label stays on one line`);
+            assert.ok(boardLines.labelRight <= boardLines.boxRight + LAYOUT_EPSILON, `${at}: the label stays inside the link`);
+          });
         }
-        // Desktop keeps the larger heading — the client-specific token near the
-        // reference's 41 px, above the shared 32 px scale — and the trailing Edit.
-        const desktopHeading = effectiveCss(style, frameOf(heading!), { width: 1366, theme });
-        const desktopSize = lengthIn(desktopHeading, "font-size", `${theme} desktop heading`);
-        assert.ok(desktopSize >= 40 && desktopSize <= 42, `${theme}: the desktop client heading is near 41 px (got ${desktopSize})`);
-        assert.equal(effectiveCss(style, frameOf(edit!), { width: 1366, theme }).get("justify-self"), "end", `${theme}: the trailing Edit`);
+      }
+      // A longer stored name still wraps inside the heading instead of
+      // widening the page.
+      await server.store.updateClient(w.client.id, { name: longName });
+      for (const theme of THEMES) {
+        await browserFixture.withPage({ origin: server.origin, path }, { width: 390, theme }, async (view) => {
+          const headingLoc = view.locator("header[data-client-header] h1");
+          assert.equal(await headingLoc.innerText(), longName, `${theme}: the complete stored name is printed`);
+          const wrapped = await headingLoc.evaluate((element) => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
+            const rect = element.getBoundingClientRect();
+            return {
+              lines: new Set(rects.map((one) => Math.round(one.top))).size,
+              scrollWidth: document.documentElement.scrollWidth,
+              innerWidth: window.innerWidth,
+              right: rect.right,
+              boxRight: element.closest("header")!.getBoundingClientRect().right,
+            };
+          });
+          assert.ok(wrapped.lines >= 2, `${theme}: the long name wraps onto more than one line`);
+          assert.ok(wrapped.scrollWidth <= wrapped.innerWidth, `${theme}: the long name never widens the page`);
+          assert.ok(wrapped.right <= wrapped.boxRight + LAYOUT_EPSILON, `${theme}: the name stays inside the banner`);
+        });
+      }
+      // Desktop keeps the larger heading — the client-specific token near the
+      // reference's 41 px, above the shared 32 px scale — and the trailing Edit.
+      for (const theme of THEMES) {
+        await browserFixture.withPage({ origin: server.origin, path }, { width: 1366, theme }, async (view) => {
+          const headingLoc = view.locator("header[data-client-header] h1");
+          const headingStyle = await restingStyle(view, headingLoc, ["font-size"]);
+          const size = computedPixel(headingStyle["font-size"]!, `${theme} desktop heading`);
+          assert.ok(size >= 40 && size <= 42, `${theme}: the desktop client heading is near 41 px (got ${size})`);
+          const editLoc = view.locator(`header[data-client-header] a[href$="/edit"]`).filter({ hasText: "Edit client" });
+          const editStyle = await restingStyle(view, editLoc, ["justify-self"]);
+          assert.equal(editStyle["justify-self"], "end", `${theme}: the trailing Edit`);
+        });
       }
     } finally {
       await server.close();
@@ -1163,7 +1287,6 @@ describe("client page: the approved mockup, component for component", () => {
       const page = await send(server.origin, path);
       assert.equal(page.status, 200);
       const read = new ClientPage(page.body);
-      const style = pageStyle(page.body);
       const hero = read.header!.element;
       const row = read.engagement(w.engagement.id);
       assert.ok(row !== undefined, "the engagement row is read by its own id");
@@ -1174,94 +1297,91 @@ describe("client page: the approved mockup, component for component", () => {
       const engagementsPanel = read.section("engagements");
       assert.ok(engagementsPanel !== undefined, "the Engagements panel is read by its own key");
 
-      const chipIn = (scope: PageElement | undefined): PageElement => {
+      const chipIn = (scope: PageElement): PageElement => {
         const found = read.page.within(scope, "data-tone");
         assert.equal(found.length, 1, "the scope prints one status chip");
         return found[0]!;
       };
       const activeChip = chipIn(
-        read.page.within(hero, "data-fact").find((element) => attrOf(element, "data-fact") === "status"),
+        read.page.within(hero, "data-fact").find((element) => attrOf(element, "data-fact") === "status")!,
       );
       const engagementChip = chipIn(
-        read.page.within(row!.element, "data-fact").find((element) => attrOf(element, "data-fact") === "name"),
+        read.page.within(row!.element, "data-fact").find((element) => attrOf(element, "data-fact") === "name")!,
       );
       const projectHead = read.page
         .descendants(projectCard)
         .find((element) => attrOf(element, "data-value") === w.project.status);
       assert.ok(projectHead !== undefined, "the project heading states the stored status");
-      const projectChip = chipIn(projectHead);
+      const projectChip = chipIn(projectHead!);
       assert.equal(visibleText(activeChip), "Active", "the hero chips the stored Active");
       assert.equal(visibleText(engagementChip), "Planned", "the engagement chips its stored Planned");
       assert.equal(visibleText(projectChip), "Planned", "the project chips its stored Planned");
-
-      /** The colour an element's own box actually paints, resolved through the theme. */
-      const painted = (element: PageElement, width: number, theme: "light" | "dark"): string => {
-        const css = effectiveCss(style, frameOf(element), { width, theme });
-        const value = css.get("background-color") ?? css.get("background") ?? "";
-        const hex = /#[0-9a-f]{6}/i.exec(value)?.[0];
-        assert.notEqual(hex, undefined, "an element in the check paints a colour");
-        return hex!.toLowerCase();
+      const statusInk: Readonly<Record<string, string>> = {
+        Open: "--text",
+        "In progress": "--info-text",
+        Waiting: "--warning-text",
+        Done: "--success-text",
       };
 
       for (const theme of THEMES) {
-        const tokens = themeTokens(style, theme);
         for (const width of [PHONE, 1366]) {
-          const at = `${theme} ${width}`;
-          const neutral = tokens.get("--surface-muted")!.toLowerCase();
-          const soft = tokens.get("--soft")!.toLowerCase();
-          assert.notEqual(soft, neutral, `${at}: the card's soft surface and the chip's neutral surface differ`);
-          assert.equal(painted(projectCard!, width, theme), soft, `${at}: the project card takes the soft surface`);
-          const panelFill = painted(engagementsPanel!.element, width, theme);
-          assert.notEqual(soft, panelFill, `${at}: the inset card is distinguishable from its panel`);
-          assert.equal(painted(engagementChip, width, theme), neutral, `${at}: the engagement chip is filled`);
-          assert.notEqual(painted(engagementChip, width, theme), panelFill, `${at}: the engagement chip stands off its panel`);
-          assert.equal(painted(projectChip, width, theme), neutral, `${at}: the project chip is filled`);
-          assert.notEqual(painted(projectChip, width, theme), soft, `${at}: the project chip stands off its inset card`);
-          assert.equal(
-            painted(activeChip, width, theme),
-            tokens.get("--success-bg")!.toLowerCase(),
-            `${at}: the hero chip keeps its success fill`,
-          );
-          assert.notEqual(painted(activeChip, width, theme), painted(hero, width, theme), `${at}: the hero chip stands off the banner`);
+          const at = `${width}px ${theme}`;
+          await browserFixture.withPage({ origin: server.origin, path }, { width, theme }, async (view) => {
+            const tokens = await computedTokens(view, [
+              "--surface",
+              "--surface-muted",
+              "--soft",
+              "--success-bg",
+              "--text",
+              "--info-text",
+              "--warning-text",
+              "--success-text",
+              "--featured",
+            ]);
+            const fills = async (selector: string, what: string): Promise<string> => {
+              const locator = view.locator(selector).first();
+              assert.equal(await locator.count(), 1, `${at}: ${what} is drawn once`);
+              const style = await restingStyle(view, locator, ["background-color"]);
+              assert.ok(isPaintedColor(style["background-color"]!), `${at}: ${what} paints a colour (${describeColor(style["background-color"]!)})`);
+              return style["background-color"]!;
+            };
+            const neutral = tokens.colors["--surface-muted"]!;
+            const soft = tokens.colors["--soft"]!;
+            assert.ok(!sameComputedColor(neutral, soft), `${at}: the card's soft surface and the chip's neutral surface differ`);
+            const projectCardFill = await fills('[data-project-row]', "the project card");
+            assert.ok(sameComputedColor(projectCardFill, soft), `${at}: the project card takes the soft surface (${describeColor(projectCardFill)})`);
+            const panelFill = await fills('[data-panel="engagements"]', "the Engagements panel");
+            assert.ok(!sameComputedColor(panelFill, soft), `${at}: the inset card is distinguishable from its panel`);
+            const engagementFill = await fills('[data-engagement-id] [data-fact="name"] [data-tone]', "the engagement chip");
+            assert.ok(sameComputedColor(engagementFill, neutral), `${at}: the engagement chip is filled (${describeColor(engagementFill)})`);
+            assert.ok(!sameComputedColor(engagementFill, panelFill), `${at}: the engagement chip stands off its panel`);
+            const projectChipFill = await fills('[data-project-row] [data-tone]', "the project chip");
+            assert.ok(sameComputedColor(projectChipFill, neutral), `${at}: the project chip is filled (${describeColor(projectChipFill)})`);
+            assert.ok(!sameComputedColor(projectChipFill, soft), `${at}: the project chip stands off its inset card`);
+            const heroFill = await fills("[data-client-header]", "the client banner");
+            const activeFill = await fills('[data-client-header] [data-tone]', "the hero chip");
+            assert.ok(sameComputedColor(activeFill, tokens.colors["--success-bg"]!),
+              `${at}: the hero chip keeps its success fill (${describeColor(activeFill)})`);
+            assert.ok(!sameComputedColor(activeFill, heroFill), `${at}: the hero chip stands off the banner`);
 
-          const tallies: PageElement[] = read.page
-            .within(projectCard, "data-count-scope")
-            .filter((element) => attrOf(element, "data-count-scope") === "project");
-          assert.equal(tallies.length, 1, "the project prints one tally");
-          const items = read.page.descendants(tallies[0]).filter((element) => element.tag === "li");
-          assert.deepEqual(
-            items.map((item) => [
-              Number(visibleText(read.page.descendants(item).find((one) => one.tag === "strong"))),
-              visibleText(read.page.descendants(item).find((one) => attrOf(one, "data-tone") !== "")),
-            ]),
-            [
-              [1, "Open"],
-              [1, "In progress"],
-              [1, "Waiting"],
-              [1, "Done"],
-            ],
-            `${at}: the four labelled task counts`,
-          );
-          const inks: Readonly<Record<string, string>> = {
-            Open: "--text",
-            "In progress": "--info-text",
-            Waiting: "--warning-text",
-            Done: "--success-text",
-          };
-          const cardFill = painted(projectCard!, width, theme);
-          for (const item of items) {
-            const chip = read.page.descendants(item).find((element) => attrOf(element, "data-tone") !== "")!;
-            const word = visibleText(chip);
-            const css = effectiveCss(style, frameOf(chip), { width, theme });
-            assert.equal(css.get("background-color"), "transparent", `${at}: the ${word} label takes no pill`);
-            assert.equal(css.get("color"), tokens.get(inks[word]!)!.toLowerCase(), `${at}: the ${word} label reads its own status ink`);
-            assert.ok(contrast(css.get("color") ?? "", cardFill) >= 4.5, `${at}: the ${word} label is readable on the card`);
-            assert.match(
-              visibleText(read.page.descendants(item).find((one) => one.tag === "strong")),
-              /^\d+$/,
-              `${at}: the ${word} count stays a figure`,
-            );
-          }
+            const items = view.locator('[data-project-row] [data-count-scope="project"] li');
+            assert.equal(await items.count(), 4, `${at}: the project prints its four labelled counts`);
+            for (let index = 0; index < 4; index += 1) {
+              const item = items.nth(index);
+              const badge = item.locator("[data-tone]");
+              const word = await badge.innerText();
+              const ink = await restingStyle(view, badge, ["color", "background-color"]);
+              assert.equal(ink["background-color"], "rgba(0, 0, 0, 0)", `${at}: the ${word} label takes no pill`);
+              assert.ok(sameComputedColor(ink["color"]!, tokens.colors[statusInk[word]!]!),
+                `${at}: the ${word} label reads its own status ink (${describeColor(ink["color"]!)})`);
+              assert.ok(
+                computedContrast(ink["color"]!, projectCardFill) >= 4.5,
+                `${at}: the ${word} label is readable on the card (${computedContrast(ink["color"]!, projectCardFill).toFixed(2)}:1)`,
+              );
+              const figure = await item.locator("strong").innerText();
+              assert.match(figure, /^\d+$/, `${at}: the ${word} count stays a figure`);
+            }
+          });
         }
       }
     } finally {
@@ -1335,7 +1455,6 @@ describe("client page: the approved mockup, component for component", () => {
       const page = await send(server.origin, path);
       assert.equal(page.status, 200);
       const read = new ClientPage(page.body);
-      const style = pageStyle(page.body);
       const row = read.engagement(engagement.id);
       assert.ok(row !== undefined, "the engagement row is read by its own id");
       const panel = read.section("engagements");
@@ -1360,34 +1479,37 @@ describe("client page: the approved mockup, component for component", () => {
         "the engagement tally prints the four labelled task counts",
       );
 
-      const inks: Readonly<Record<string, string>> = {
+      const statusInk: Readonly<Record<string, string>> = {
         Open: "--text",
         "In progress": "--info-text",
         Waiting: "--warning-text",
         Done: "--success-text",
       };
       for (const theme of THEMES) {
-        const tokens = themeTokens(style, theme);
         for (const width of [PHONE, 1366]) {
-          const at = `${theme} ${width}`;
-          const panelFill = paintedFill(style, panel!.element, width, theme);
-          for (const item of items) {
-            const chip = read.page.descendants(item).find((element) => attrOf(element, "data-tone") !== "")!;
-            const word = visibleText(chip);
-            const css = effectiveCss(style, frameOf(chip), { width, theme });
-            assert.equal(css.get("background-color"), "transparent", `${at}: the ${word} engagement label takes no pill`);
-            assert.equal(
-              css.get("color"),
-              tokens.get(inks[word]!)!.toLowerCase(),
-              `${at}: the ${word} engagement label reads its own status ink`,
-            );
-            assert.ok(contrast(css.get("color") ?? "", panelFill) >= 4.5, `${at}: the ${word} engagement label is readable on its panel`);
-            assert.match(
-              visibleText(read.page.descendants(item).find((one) => one.tag === "strong")),
-              /^\d+$/,
-              `${at}: the ${word} engagement count stays a figure`,
-            );
-          }
+          const at = `${width}px ${theme}`;
+          await browserFixture.withPage({ origin: server.origin, path }, { width, theme }, async (view) => {
+            const tokens = await computedTokens(view, ["--text", "--info-text", "--warning-text", "--success-text"]);
+            const panelLoc = view.locator('[data-panel="engagements"]');
+            const panelFill = (await restingStyle(view, panelLoc, ["background-color"]))["background-color"]!;
+            assert.ok(isPaintedColor(panelFill), `${at}: the Engagements panel paints its own surface`);
+            const engagementItems = view.locator('[data-engagement-id] [data-count-scope="engagement"] li');
+            assert.equal(await engagementItems.count(), 4, `${at}: the engagement tally prints its four labelled counts`);
+            for (let index = 0; index < 4; index += 1) {
+              const item = engagementItems.nth(index);
+              const badge = item.locator("[data-tone]");
+              const word = await badge.innerText();
+              const ink = await restingStyle(view, badge, ["color", "background-color"]);
+              assert.equal(ink["background-color"], "rgba(0, 0, 0, 0)", `${at}: the ${word} engagement label takes no pill`);
+              assert.ok(sameComputedColor(ink["color"]!, tokens.colors[statusInk[word]!]!),
+                `${at}: the ${word} engagement label reads its own status ink (${describeColor(ink["color"]!)})`);
+              assert.ok(
+                computedContrast(ink["color"]!, panelFill) >= 4.5,
+                `${at}: the ${word} engagement label is readable on its panel (${computedContrast(ink["color"]!, panelFill).toFixed(2)}:1)`,
+              );
+              assert.match(await item.locator("strong").innerText(), /^\d+$/, `${at}: the ${word} engagement count stays a figure`);
+            }
+          });
         }
       }
     } finally {
@@ -1396,210 +1518,8 @@ describe("client page: the approved mockup, component for component", () => {
   });
 });
 
-/**
- * The colour an element's own box actually paints, resolved through the theme,
- * so a check can measure a chip or a card against the surface it sits on.
- */
-function paintedFill(style: string, element: PageElement, width: number, theme: "light" | "dark"): string {
-  const css = effectiveCss(style, frameOf(element), { width, theme });
-  const value = css.get("background-color") ?? css.get("background") ?? "";
-  const hex = /#[0-9a-f]{6}/i.exec(value)?.[0];
-  assert.notEqual(hex, undefined, "an element in the check paints a colour");
-  return hex!.toLowerCase();
-}
-
 /** The phone width the two tally scopes and the task row are measured at. */
 const PHONE = 390;
-
-/** The two routes a task row is read on: the client profile and the engagement. */
-interface TaskRoute {
-  readonly path: string;
-  readonly section: () => PageElement | undefined;
-  readonly row: (page: Page) => PageElement | undefined;
-}
-
-/**
- * One element's inline space, read from the served sheet the way a browser
- * resolves it: its own inline padding plus the inline padding of every
- * ancestor up to and including the page's content column, which is the last
- * inset the phone layout puts around a served page. A row that has to fit its
- * metadata line at a phone width loses room to every inset above it, so the
- * check measures the cumulative space rather than one rule, and a rule that
- * puts back an inset the row used to have takes that room away from the check.
- */
-function inlineInsets(style: string, element: PageElement, width: number, theme: "light" | "dark"): number {
-  let total = 0;
-  // `ancestors` reads outermost first, so the walk reverses it and climbs from
-  // the element outward: every inset between the element and the content column
-  // is counted, and the walk stops once the content column's own padding is in.
-  for (const one of [element, ...[...element.ancestors].reverse()]) {
-    const css = effectiveCss(style, frameOf(one), { width, theme });
-    total += pxOr(css, "padding-left") + pxOr(css, "padding-right");
-    // The walk ends at the content column the shell marks, so every inset
-    // between the row and that column is counted and nothing above it is.
-    if (one.attrs.some((attr) => attr.name === "data-content-column")) break;
-  }
-  return total;
-}
-
-/**
- * The advance width, in ems, of each character this sheet's font stack renders.
- * The widths are the sans stack's own, rounded up, so the single-line width the
- * checks below compute is never smaller than what a browser needs for the same
- * run of words: a check that passes has room to spare, and a check that fails
- * fails on a line that really does not fit.
- */
-const ADVANCES: Readonly<Record<string, number>> = Object.freeze({
-  " ": 0.3,
-  ".": 0.3,
-  ",": 0.3,
-  ":": 0.3,
-  ";": 0.3,
-  "-": 0.36,
-  "/": 0.5,
-  "(": 0.34,
-  ")": 0.34,
-  "&": 0.7,
-  A: 0.68,
-  B: 0.67,
-  C: 0.7,
-  D: 0.71,
-  E: 0.61,
-  F: 0.61,
-  G: 0.72,
-  H: 0.72,
-  I: 0.3,
-  J: 0.57,
-  K: 0.67,
-  L: 0.58,
-  M: 0.88,
-  N: 0.74,
-  O: 0.75,
-  P: 0.64,
-  Q: 0.75,
-  R: 0.67,
-  S: 0.65,
-  T: 0.63,
-  U: 0.72,
-  V: 0.67,
-  W: 0.96,
-  X: 0.65,
-  Y: 0.62,
-  Z: 0.61,
-  a: 0.57,
-  b: 0.6,
-  c: 0.54,
-  d: 0.6,
-  e: 0.57,
-  f: 0.36,
-  g: 0.6,
-  h: 0.59,
-  i: 0.27,
-  j: 0.27,
-  k: 0.55,
-  l: 0.27,
-  m: 0.88,
-  n: 0.59,
-  o: 0.59,
-  p: 0.6,
-  q: 0.6,
-  r: 0.4,
-  s: 0.5,
-  t: 0.38,
-  u: 0.59,
-  v: 0.53,
-  w: 0.77,
-  x: 0.53,
-  y: 0.53,
-  z: 0.5,
-});
-
-/** The width one run of text takes at a font size, from the advance table. */
-function textWidth(text: string, fontSize: number): number {
-  let ems = 0;
-  for (const char of text) ems += ADVANCES[char] ?? (/[0-9]/.test(char) ? 0.59 : 0.6);
-  return ems * fontSize;
-}
-
-/** One resolved length declaration, or the fallback when it is absent or `auto`. */
-function pxOr(css: ReadonlyMap<string, string>, property: string, fallback = 0): number {
-  const value = css.get(property) ?? "";
-  return /^-?[\d.]+(px|rem)?$/.test(value.trim()) ? pxOf(value) : fallback;
-}
-
-/** One flex or grid container's column gap, resolved from its own declarations. */
-function columnGap(css: ReadonlyMap<string, string>, fallback = 0): number {
-  const declared = css.get("column-gap") ?? css.get("gap") ?? "";
-  if (declared === "") return fallback;
-  const parts = declared.split(/\s+/);
-  return pxOf(parts.length > 1 ? parts[1]! : parts[0]!);
-}
-
-/**
- * The one-line width an element needs, read from the served sheet: its own text
- * or its children laid out along one line with the container's own gap, plus the
- * fixed box a glyph, avatar or dot occupies, plus its padding and margin. This
- * is the width the element asks for before the browser can wrap it, so it is the
- * figure a row's available space must cover.
- */
-function lineNeed(
-  style: string,
-  element: PageElement,
-  width: number,
-  theme: "light" | "dark",
-  inheritedFont: number,
-  tokens: ReadonlyMap<string, string>,
-): number {
-  const css = effectiveCss(style, frameOf(element), { width, theme });
-  const font = pxOr(css, "font-size", inheritedFont);
-  const own = pxOr(css, "padding-left") + pxOr(css, "padding-right") + pxOr(css, "margin-left") + pxOr(css, "margin-right");
-  // A fixed-width box — an avatar, a calendar glyph, a hidden label — takes
-  // exactly the width its own rule states, whatever text it holds.
-  const fixed = css.get("width") ?? "";
-  if (/^[\d.]+(px|rem)$/.test(fixed.trim())) return pxOf(fixed) + own;
-  const display = css.get("display") ?? "";
-  let inner: number;
-  if (element.children.length === 0) {
-    inner = textWidth(element.text, font);
-  } else if (/flex|grid|inline/.test(display)) {
-    const gap = columnGap(css);
-    const parts = element.children.map((child) => lineNeed(style, child, width, theme, font, tokens));
-    inner = parts.reduce((sum, part) => sum + part, 0) + gap * Math.max(0, parts.length - 1);
-  } else {
-    // A block container stacks its children, so the widest one sets the line.
-    inner = Math.max(0, ...element.children.map((child) => lineNeed(style, child, width, theme, font, tokens)));
-  }
-  // A status badge prints its own dot before its label; the dot and the space
-  // that follows it are a pseudo-element, so they are added here.
-  if (classesOf(element).includes("badge")) {
-    inner += 5 + pxOf(resolveValue("var(--space-1)", tokens));
-  }
-  return inner + own;
-}
-
-/** The width a facts line needs for all of its facts and the gaps between them. */
-function factsNeed(style: string, factsLine: PageElement, width: number, theme: "light" | "dark"): number {
-  const tokens = themeTokens(style, theme);
-  const css = effectiveCss(style, frameOf(factsLine), { width, theme });
-  const gap = columnGap(css);
-  const font = pxOr(css, "font-size", 13);
-  const parts = factsLine.children.map((child) => lineNeed(style, child, width, theme, font, tokens));
-  return parts.reduce((sum, part) => sum + part, 0) + gap * Math.max(0, parts.length - 1);
-}
-
-/** The width a four-track project tally needs for its tracks and their gaps. */
-function tracksNeed(style: string, list: PageElement, width: number, theme: "light" | "dark"): number {
-  const tokens = themeTokens(style, theme);
-  const css = effectiveCss(style, frameOf(list), { width, theme });
-  const gap = columnGap(css);
-  const items = list.children.filter((child) => child.tag === "li");
-  const parts = items.map((item) => {
-    const itemCss = effectiveCss(style, frameOf(item), { width, theme });
-    const font = pxOr(itemCss, "font-size", pxOr(css, "font-size", 13));
-    return Math.max(0, ...item.children.map((child) => lineNeed(style, child, width, theme, font, tokens)));
-  });
-  return parts.reduce((sum, part) => sum + part, 0) + gap * Math.max(0, parts.length - 1);
-}
 
 /** A project's own four count/label pairs, read by project id on a client page. */
 function projectCounts(page: ClientPage, engagementId: string, projectId: string): readonly CountPhrase[] {
@@ -1628,20 +1548,6 @@ function countScopeElement(page: Page, scope: "project" | "engagement"): PageEle
   return found.length > 0 ? found[0] : undefined;
 }
 
-/** One labelled count item's figure and its written label inside a count scope. */
-function countItems(page: Page, scope: "project" | "engagement"): readonly (readonly [number, string])[] {
-  const list = countScopeElement(page, scope);
-  if (list === undefined) return [];
-  return page
-    .descendants(list)
-    .filter((element) => element.tag === "li")
-    .map((item) => {
-      const strong = page.descendants(item).find((element) => element.tag === "strong");
-      const badgeElement = page.descendants(item).find((element) => attrOf(element, "data-tone") !== "");
-      return [Number(visibleText(strong)), visibleText(badgeElement)] as const;
-    });
-}
-
 describe("client page: the phone tallies and the one task row", () => {
   it("D2: gives both scopes the same four columns, each label complete, and the engagement its own tally", async () => {
     const server = await running();
@@ -1663,10 +1569,10 @@ describe("client page: the phone tallies and the one task row", () => {
         status: "open",
       });
 
-      const page = await send(server.origin, `/clients/${w.client.id}`);
+      const path = `/clients/${w.client.id}`;
+      const page = await send(server.origin, path);
       assert.equal(page.status, 200);
       const read = new ClientPage(page.body);
-      const style = pageStyle(page.body);
 
       // One project row of four figures, each immediately above its complete
       // label, in workflow order, and the engagement's own wider tally beneath
@@ -1684,41 +1590,95 @@ describe("client page: the phone tallies and the one task row", () => {
         [1, "Done"],
       ]);
 
-      // Read the two scopes as the page emits them: both take the same
-      // four-track grid of a figure over its complete written caption.
+      // Read the two scopes as the browser lays them out at the phone width:
+      // four resolved grid tracks in one row, each figure over its complete
+      // caption, each caption inside its own track and separated from the next
+      // by at least the layout's own gap, and the whole list inside the content
+      // edges of the card that carries it.
       for (const scope of ["project", "engagement"] as const) {
-        const list = countScopeElement(read.page, scope);
-        assert.ok(list !== undefined, `the ${scope} prints its own counts`);
         for (const theme of THEMES) {
-          const listCss = effectiveCss(style, frameOf(list!), { width: PHONE, theme });
-          assert.equal(listCss.get("display"), "grid", `${theme}: the ${scope} tally is a grid`);
-          // Four tracks, each at least as wide as its own caption and its dot,
-          // so no label is squeezed into a second line or clipped.
-          assert.match(
-            listCss.get("grid-template-columns") ?? "",
-            /^repeat\(4,/,
-            `${theme}: the ${scope} tally keeps four tracks`,
-          );
-          const item = read.page.descendants(list!).find((element) => element.tag === "li");
-          assert.ok(item !== undefined, `${theme}: the ${scope} tally has its items`);
-          const itemCss = effectiveCss(style, frameOf(item!), { width: PHONE, theme });
-          assert.equal(itemCss.get("flex-direction"), "column", `${theme}: the ${scope} figure sits over its caption`);
-          const badgeElement = read.page.descendants(item!).find((element) => attrOf(element, "data-tone") !== "");
-          assert.ok(badgeElement !== undefined, `${theme}: the ${scope} tally prints its captions`);
-          const badgeCss = effectiveCss(style, frameOf(badgeElement!), { width: PHONE, theme });
-          assert.equal(badgeCss.get("text-wrap"), "nowrap", `${theme}: each ${scope} caption stays on one line`);
-          assert.notEqual(badgeCss.get("display"), "none", `${theme}: the ${scope} caption is visible`);
-          // The tracks fit the phone card that carries them: the room the card
-          // leaves, measured across every inset above the tally, covers the four
-          // whole captions and the gaps between them side by side. Restoring an
-          // inset the card gave up, or letting a caption spill past its track,
-          // fails on those figures.
-          const available = PHONE - inlineInsets(style, list!, PHONE, theme);
-          const needed = tracksNeed(style, list!, PHONE, theme);
-          assert.ok(
-            available >= needed,
-            `${theme}: the four ${scope} tracks need ${Math.ceil(needed)} px of the ${available} px the card leaves`,
-          );
+          const at = `${scope} ${theme}`;
+          await browserFixture.withPage({ origin: server.origin, path }, { width: PHONE, theme }, async (view) => {
+            const tokens = await computedTokens(view, ["--space-2"]);
+            const scopeSelector = `[data-count-scope="${scope}"]`;
+            const list = view.locator(scopeSelector).first();
+            assert.equal(await list.count(), 1, `${at}: the ${scope} prints its own counts`);
+            const geometry = await list.evaluate((element) => {
+              const boxOf = (rect: DOMRect): {
+                left: number; top: number; right: number; bottom: number; width: number; height: number;
+              } => ({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height });
+              const card = element.closest("[data-project-row]") ?? element.closest("[data-panel]") ?? element.parentElement!;
+              const cardStyle = getComputedStyle(card);
+              const cardRect = card.getBoundingClientRect();
+              const items = Array.from(element.children)
+                .filter((child) => child.tagName === "LI")
+                .map((item) => {
+                  const figure = item.querySelector("strong")!;
+                  const caption = item.querySelector("[data-tone]")!;
+                  const fragments: ReturnType<typeof boxOf>[] = [];
+                  const walker = document.createTreeWalker(caption, NodeFilter.SHOW_TEXT);
+                  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                    if ((node.textContent ?? "").trim() === "") continue;
+                    const range = document.createRange();
+                    range.selectNodeContents(node);
+                    for (const rect of Array.from(range.getClientRects())) {
+                      if (rect.width > 0 && rect.height > 0) fragments.push(boxOf(rect));
+                    }
+                  }
+                  return {
+                    box: boxOf(item.getBoundingClientRect()),
+                    figure: boxOf(figure.getBoundingClientRect()),
+                    caption: boxOf(caption.getBoundingClientRect()),
+                    fragments,
+                    captionText: (caption.textContent ?? "").trim(),
+                  };
+                });
+              return {
+                list: boxOf(element.getBoundingClientRect()),
+                card: boxOf(cardRect),
+                content: {
+                  left: cardRect.left + parseFloat(cardStyle.paddingLeft) + parseFloat(cardStyle.borderLeftWidth),
+                  right: cardRect.right - parseFloat(cardStyle.paddingRight) - parseFloat(cardStyle.borderRightWidth),
+                },
+                wrapper: boxOf(element.parentElement!.getBoundingClientRect()),
+                items,
+              };
+            });
+            const tracks = await restingStyle(view, list, ["grid-template-columns"]);
+            const resolved = tracks["grid-template-columns"]!.trim().split(/\s+/).map((one) => computedPixel(one, `${at} track`));
+            assert.equal(resolved.length, 4, `${at}: the ${scope} tally resolves four tracks (${tracks["grid-template-columns"]})`);
+            assert.ok(resolved.every((one) => one > 0), `${at}: every ${scope} track has width`);
+            assert.equal(geometry.items.length, 4, `${at}: the ${scope} tally holds four groups`);
+            assert.ok(geometry.list.left >= geometry.card.left - LAYOUT_EPSILON, `${at}: the ${scope} tally starts inside its card`);
+            assert.ok(geometry.list.right <= geometry.card.right + LAYOUT_EPSILON, `${at}: the ${scope} tally ends inside its card`);
+            assert.ok(geometry.list.left >= geometry.content.left - LAYOUT_EPSILON, `${at}: the ${scope} tally clears the card's leading gutter`);
+            assert.ok(geometry.list.right <= geometry.content.right + LAYOUT_EPSILON, `${at}: the ${scope} tally clears the card's trailing gutter`);
+            assert.ok(geometry.wrapper.left >= geometry.card.left - LAYOUT_EPSILON, `${at}: the ${scope} wrapper starts inside the card`);
+            assert.ok(geometry.wrapper.right <= geometry.card.right + LAYOUT_EPSILON, `${at}: the ${scope} wrapper ends inside the card`);
+            const tops = geometry.items.map((one) => Math.round(one.box.top));
+            assert.equal(new Set(tops).size, 1, `${at}: the ${scope} groups share one row`);
+            const minimumGap = tokens.lengths["--space-2"]!;
+            for (let index = 0; index < geometry.items.length; index += 1) {
+              const group = geometry.items[index]!;
+              assert.ok(group.figure.bottom <= group.caption.top + LAYOUT_EPSILON, `${at}: group ${index} stacks its figure over its caption`);
+              assert.ok(group.figure.height > 0 && group.caption.height > 0, `${at}: group ${index} draws its figure and caption`);
+              const captions = new Set(group.fragments.map((one) => Math.round(one.top)));
+              assert.equal(captions.size, 1, `${at}: group ${index} keeps its caption on one line`);
+              for (const fragment of group.fragments) {
+                assert.ok(fragment.left >= group.box.left - LAYOUT_EPSILON && fragment.right <= group.box.right + LAYOUT_EPSILON,
+                  `${at}: group ${index} keeps its whole caption inside its track`);
+              }
+              assert.ok(group.box.left >= geometry.list.left - LAYOUT_EPSILON && group.box.right <= geometry.list.right + LAYOUT_EPSILON,
+                `${at}: group ${index} stays inside the tally`);
+              if (index > 0) {
+                const previous = geometry.items[index - 1]!;
+                assert.ok(group.box.left - previous.box.right >= minimumGap - LAYOUT_EPSILON,
+                  `${at}: group ${index} keeps at least the ${minimumGap} px gap (${(group.box.left - previous.box.right).toFixed(2)})`);
+              }
+            }
+            const words = geometry.items.map((one) => one.captionText);
+            assert.deepEqual(words, ["Open", "In progress", "Waiting", "Done"], `${at}: the ${scope} captions stay complete and in workflow order`);
+          });
         }
       }
       // The extra Open task is counted once, in the engagement's scope only.
@@ -1730,22 +1690,18 @@ describe("client page: the phone tallies and the one task row", () => {
 
   it("D3: keeps four complete, separated project captions inside the phone card in both themes", async () => {
     // The phone layout's own regression: the project tally is one row of four
-    // figure-over-caption groups, each caption whole and each group's dot clear
-    // of the caption before it. The room the tally gets is the phone width less
-    // every inline inset above it on the served sheet, and the width the four
-    // whole captions and their gaps need is read from those same rules, so
-    // restoring an inset the project card gave up at a phone width — the old
-    // engagement row's 16 px side padding, or the card's own — takes that room
-    // away and fails on the figures.
+    // figure-over-caption groups, each caption whole and each group clear of
+    // the caption before it, all inside the room the active client card leaves
+    // at the phone width. Restoring an inset the card gave up — the old
+    // engagement row's 16 px side padding or the card's own — takes that room
+    // away and pushes a caption out of its track.
     const server = await running();
     try {
       const w = await northwind(server.store);
-      const page = await send(server.origin, `/clients/${w.client.id}`);
+      const path = `/clients/${w.client.id}`;
+      const page = await send(server.origin, path);
       assert.equal(page.status, 200);
       const read = new ClientPage(page.body);
-      const style = pageStyle(page.body);
-      // Pricing review carries one task in each workflow status, so the project
-      // prints four counts, each whole and in workflow order.
       assert.deepEqual(
         projectCounts(read, w.engagement.id, w.project.id).map((one) => [one.count, one.wording]),
         [
@@ -1756,45 +1712,85 @@ describe("client page: the phone tallies and the one task row", () => {
         ],
         "the project prints its four counts, each complete, in workflow order",
       );
-      const list = countScopeElement(read.page, "project");
-      assert.ok(list !== undefined, "the project prints its own tally");
-      const groups = read.page.descendants(list!).filter((element) => element.tag === "li");
-      assert.equal(groups.length, 4, "the project tally holds four groups");
       for (const theme of THEMES) {
-        const tokens = themeTokens(style, theme);
-        const listCss = effectiveCss(style, frameOf(list!), { width: PHONE, theme });
-        assert.match(
-          listCss.get("grid-template-columns") ?? "",
-          /^repeat\(4,/,
-          `${theme}: the project tally keeps four columns in one row`,
-        );
-        // The columns are separated by at least the layout's own gap, so no
-        // caption's dot runs into the caption before it.
-        const gap = columnGap(listCss);
-        assert.ok(
-          gap >= pxOf(resolveValue("var(--space-2)", tokens)),
-          `${theme}: the four columns keep at least the ${pxOf(resolveValue("var(--space-2)", tokens))} px gap, not ${gap} px`,
-        );
-        // The caption groups themselves stack their figure over their caption
-        // and keep the caption on one line, so each is read whole.
-        for (const [index, group] of groups.entries()) {
-          const groupCss = effectiveCss(style, frameOf(group), { width: PHONE, theme });
-          assert.equal(groupCss.get("flex-direction"), "column", `${theme}: group ${index} stacks its figure over its caption`);
-          const badgeElement = read.page.descendants(group).find((element) => attrOf(element, "data-tone") !== "");
-          assert.ok(badgeElement !== undefined, `${theme}: group ${index} prints its caption`);
-          const badgeCss = effectiveCss(style, frameOf(badgeElement!), { width: PHONE, theme });
-          assert.equal(badgeCss.get("text-wrap"), "nowrap", `${theme}: group ${index} keeps its caption on one line`);
-          assert.notEqual(badgeCss.get("display"), "none", `${theme}: group ${index} shows its caption`);
-        }
-        // Every group has to sit inside the card: the room the card leaves,
-        // measured across every inset above the tally, covers the four whole
-        // captions and the three gaps between them.
-        const available = PHONE - inlineInsets(style, list!, PHONE, theme);
-        const needed = tracksNeed(style, list!, PHONE, theme);
-        assert.ok(
-          available >= needed,
-          `${theme}: the four captions need ${Math.ceil(needed)} px of the ${available} px the phone card leaves`,
-        );
+        const at = `project ${theme} ${PHONE}`;
+        await browserFixture.withPage({ origin: server.origin, path }, { width: PHONE, theme }, async (view) => {
+          const tokens = await computedTokens(view, ["--space-2"]);
+          const list = view.locator('[data-project-row] [data-count-scope="project"]').first();
+          assert.equal(await list.count(), 1, `${at}: the project prints its own tally`);
+          const geometry = await list.evaluate((element) => {
+            const boxOf = (rect: DOMRect) => ({
+              left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height,
+            });
+            const card = element.closest("[data-project-row]")!;
+            const cardStyle = getComputedStyle(card);
+            const cardRect = card.getBoundingClientRect();
+            const items = Array.from(element.children)
+              .filter((child) => child.tagName === "LI")
+              .map((item) => {
+                const badge = item.querySelector("[data-tone]")!;
+                const fragments: ReturnType<typeof boxOf>[] = [];
+                const walker = document.createTreeWalker(badge, NodeFilter.SHOW_TEXT);
+                for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                  if ((node.textContent ?? "").trim() === "") continue;
+                  const range = document.createRange();
+                  range.selectNodeContents(node);
+                  for (const rect of Array.from(range.getClientRects())) {
+                    if (rect.width > 0 && rect.height > 0) fragments.push(boxOf(rect));
+                  }
+                }
+                return {
+                  box: boxOf(item.getBoundingClientRect()),
+                  caption: boxOf(badge.getBoundingClientRect()),
+                  fragments,
+                  captionText: (badge.textContent ?? "").trim(),
+                };
+              });
+            return {
+              list: boxOf(element.getBoundingClientRect()),
+              card: boxOf(cardRect),
+              content: {
+                left: cardRect.left + parseFloat(cardStyle.paddingLeft) + parseFloat(cardStyle.borderLeftWidth),
+                right: cardRect.right - parseFloat(cardStyle.paddingRight) - parseFloat(cardStyle.borderRightWidth),
+              },
+              items,
+            };
+          });
+          const tracks = await restingStyle(view, list, ["grid-template-columns", "column-gap"]);
+          const resolved = tracks["grid-template-columns"]!.trim().split(/\s+/).map((one) => computedPixel(one, `${at} track`));
+          assert.equal(resolved.length, 4, `${at}: the project tally resolves four tracks (${tracks["grid-template-columns"]})`);
+          const gap = computedPixel(tracks["column-gap"]!, `${at} column gap`);
+          assert.ok(gap >= tokens.lengths["--space-2"]! - LAYOUT_EPSILON,
+            `${at}: the four columns keep at least the ${tokens.lengths["--space-2"]} px gap, not ${gap} px`);
+          assert.equal(geometry.items.length, 4, `${at}: the project tally holds four groups`);
+          assert.ok(geometry.list.left >= geometry.content.left - LAYOUT_EPSILON,
+            `${at}: the tally starts inside the card's content edge`);
+          assert.ok(geometry.list.right <= geometry.content.right + LAYOUT_EPSILON,
+            `${at}: the tally ends inside the card's content edge`);
+          for (let index = 0; index < geometry.items.length; index += 1) {
+            const group = geometry.items[index]!;
+            assert.ok(group.caption.height > 0 && group.fragments.length > 0, `${at}: group ${index} draws its caption`);
+            const lines = new Set(group.fragments.map((one) => Math.round(one.top)));
+            assert.equal(lines.size, 1, `${at}: group ${index} keeps its caption on one line`);
+            assert.ok(group.captionText !== "", `${at}: group ${index} prints its caption`);
+            for (const fragment of group.fragments) {
+              assert.ok(fragment.left >= group.box.left - LAYOUT_EPSILON && fragment.right <= group.box.right + LAYOUT_EPSILON,
+                `${at}: group ${index} keeps its whole caption inside its track`);
+            }
+            if (index > 0) {
+              const previous = geometry.items[index - 1]!;
+              assert.ok(group.box.left - previous.box.right >= gap - LAYOUT_EPSILON,
+                `${at}: group ${index} keeps the ${gap} px separation (${(group.box.left - previous.box.right).toFixed(2)})`);
+              assert.ok(clears(group.fragments[0]!, previous.fragments[previous.fragments.length - 1]!),
+                `${at}: group ${index}'s caption stays clear of the caption before it`);
+            }
+          }
+          assert.deepEqual(
+            geometry.items.map((one) => one.captionText),
+            ["Open", "In progress", "Waiting", "Done"],
+            `${at}: the four captions stay complete and in workflow order`,
+          );
+        });
       }
     } finally {
       await server.close();
@@ -1812,23 +1808,28 @@ describe("client page: the phone tallies and the one task row", () => {
         dueDate: "2027-01-15",
       });
 
-      const clientPage = await send(server.origin, `/clients/${w.client.id}`);
+      const clientPath = `/clients/${w.client.id}`;
+      const engagementPath = `/engagements/${w.engagement.id}`;
+      const projectPath = `/projects/${w.project.id}`;
+      const clientPage = await send(server.origin, clientPath);
       assert.equal(clientPage.status, 200);
-      const engagementPage = await send(server.origin, `/engagements/${w.engagement.id}`);
+      assert.equal(servedStyles(clientPage.body).local.length, 0, "the served client page adds no local stylesheet");
+      const engagementPage = await send(server.origin, engagementPath);
       assert.equal(engagementPage.status, 200);
+      assert.equal(servedStyles(engagementPage.body).local.length, 0, "the served engagement page adds no local stylesheet");
       // The same task row is drawn by every other surface that shows a work
       // row inside this hierarchy: the engagement's own Tasks group and the
       // project's own Tasks group. The project page is read too, so the check
       // covers every page the row template reaches, not just the two routes.
-      const projectPage = await send(server.origin, `/projects/${w.project.id}`);
+      const projectPage = await send(server.origin, projectPath);
       assert.equal(projectPage.status, 200);
+      assert.equal(servedStyles(projectPage.body).local.length, 0, "the served project page adds no local stylesheet");
 
       // The same stored task is read under Current tasks on the client profile
-      // and under Work → Project Pricing review → Tasks on the engagement.
+      // and under Work -> Project -> Tasks on the engagement and the project.
       const clientRead = new ClientPage(clientPage.body);
       const currentRow = clientRead.section("current-tasks")?.row(w.open.id);
       assert.ok(currentRow !== undefined, "the client profile shows task-1 under Current tasks");
-
       const recordRead = readRecord(clientPage.body);
       const record = readRecord(engagementPage.body);
       const projectRead = readRecord(projectPage.body);
@@ -1838,63 +1839,157 @@ describe("client page: the phone tallies and the one task row", () => {
       assert.ok(projectRow !== undefined, "the engagement shows task-1 under its project's Tasks");
       assert.equal(projectRow!.title, "Draft the quarterly plan", "the engagement names the same stored task");
       assert.equal(projectRow!.detailHref, `/tasks/${w.open.id}`);
+      const projectWork = projectRead.section("Work");
+      const projectTaskRows = projectWork.rows.filter((one) => one.id === w.open.id);
+      assert.equal(projectTaskRows.length, 1, "the project page draws the same task row once");
+      assert.equal(projectTaskRows[0]!.title, "Draft the quarterly plan", "the project page names the same stored task");
+      assert.equal(projectTaskRows[0]!.detailHref, `/tasks/${w.open.id}`);
+      // The client route's own composed row is read by the client reader.
+      assert.equal(currentRow!.id, w.open.id, "the client profile draws the stored task row");
+      void record;
+      void recordRead;
 
-      // Both rows state the same facts: the linked title and the named pencil
-      // above one metadata line, the owner with initials, the priority, the
-      // status and the trailing calendar date.
-      const clientStyle = pageStyle(clientPage.body);
-      const engagementStyle = pageStyle(engagementPage.body);
-      const workScope = record.section("Work").element;
-      const engagementRow = record.page
-        .within(workScope, "data-row-content")
-        .find((one) => attrOf(one, "data-record-id") === w.open.id);
-      assert.ok(engagementRow !== undefined, "the engagement's row is read from its own marker");
-      const projectWork = projectRead.section("Work").element;
-      const projectRowElement = projectRead.page
-        .within(projectWork, "data-row-content")
-        .find((one) => attrOf(one, "data-record-id") === w.open.id);
-      assert.ok(projectRowElement !== undefined, "the project page draws the same task row");
+      const routes: readonly {
+        readonly name: string;
+        readonly path: string;
+        readonly scopeSelector: string;
+        readonly rowLocator: (view: BrowserPage) => Locator;
+      }[] = [
+        {
+          name: "client profile",
+          path: clientPath,
+          scopeSelector: '[data-work-group="current-tasks"]',
+          rowLocator: (view) => view.locator(`[data-work-group="current-tasks"] [data-row-content][data-record-id="${w.open.id}"]`),
+        },
+        {
+          name: "engagement",
+          path: engagementPath,
+          scopeSelector: '[data-record-panel="Work"]',
+          rowLocator: (view) => view.locator(`[data-record-panel="Work"] [data-row-content][data-record-id="${w.open.id}"]`),
+        },
+        {
+          name: "project",
+          path: projectPath,
+          scopeSelector: '[data-record-panel="Work"]',
+          rowLocator: (view) => view.locator(`[data-record-panel="Work"] [data-row-content][data-record-id="${w.open.id}"]`),
+        },
+      ];
 
-      for (const route of [
-        { name: "client profile", style: clientStyle, content: currentRow!.content, page: clientRead.page },
-        { name: "engagement", style: engagementStyle, content: engagementRow!, page: recordRead.page },
-        { name: "project", style: pageStyle(projectPage.body), content: projectRowElement!, page: projectRead.page },
-      ] as const) {
+      for (const route of routes) {
         for (const theme of THEMES) {
-          // The title and its pencil stay on the line above the facts; each
-          // group is found by the marker its renderer puts on it, so the check
-          // reads the served element rather than a class the layout may move.
-          const titleLine = route.page.first(route.content, "data-row-title");
-          assert.ok(titleLine !== undefined, `${route.name}: the title line is its own group`);
-          const titleCss = effectiveCss(route.style, frameOf(titleLine!), { width: PHONE, theme });
-          assert.equal(titleCss.get("display"), "flex", `${route.name} ${theme}: the title and pencil share one row`);
-          const factsLine = route.page.first(route.content, "data-row-facts");
-          assert.ok(factsLine !== undefined, `${route.name}: the facts are one group`);
-          const factsCss = effectiveCss(route.style, frameOf(factsLine!), { width: PHONE, theme });
-          assert.equal(factsCss.get("flex-wrap"), "wrap", `${route.name} ${theme}: the facts wrap for a longer name`);
-          // The room the row really has is the phone width less every inset its
-          // ancestors and itself spend, and the room the facts really need is
-          // the single line of the owner, the priority, the status, the gaps and
-          // the calendar date. The check compares those two figures, so putting
-          // back any inset the row had given up fails on the width left over.
-          const available = PHONE - inlineInsets(route.style, factsLine!, PHONE, theme);
-          const needed = factsNeed(route.style, factsLine!, PHONE, theme);
-          assert.ok(
-            available >= needed,
-            `${route.name} ${theme}: the facts line needs ${Math.ceil(needed)} px of the ${available} px it has`,
-          );
-          // The date group stays together at the trailing edge: the calendar and
-          // its whole readable date never split, and the date takes the end.
-          const dateGroup = route.page.first(factsLine!, "data-row-date");
-          assert.ok(dateGroup !== undefined, `${route.name}: the date group is present`);
-          const dateCss = effectiveCss(route.style, frameOf(dateGroup!), { width: PHONE, theme });
-          assert.equal(dateCss.get("margin-left"), "auto", `${route.name} ${theme}: the date reaches the trailing edge`);
-          assert.equal(dateCss.get("flex-wrap"), "nowrap", `${route.name} ${theme}: the calendar stays with the date`);
-          assert.equal(pxOr(dateCss, "padding-left", -1), 0, `${route.name} ${theme}: no extra leading padding`);
-          const time = route.page.descendants(dateGroup!).find((one) => one.tag === "time");
-          assert.ok(time !== undefined);
-          assert.equal(visibleText(time), "Fri 15 Jan 2027", `${route.name} ${theme}: the whole date is printed`);
-          assert.equal(effectiveCss(route.style, frameOf(time!), { width: PHONE, theme }).get("text-wrap"), "nowrap", `${route.name} ${theme}: the year stays on the date's line`);
+          const at = `${route.name} ${theme} ${PHONE}`;
+          await browserFixture.withPage({ origin: server.origin, path: route.path }, { width: PHONE, theme }, async (view) => {
+            assert.equal(await view.locator(route.scopeSelector).count() > 0, true, `${at}: the route draws the task's group`);
+            const row = route.rowLocator(view);
+            assert.equal(await row.count(), 1, `${at}: the route draws the stored task once`);
+            const geometry = await row.evaluate((element) => {
+              const boxOf = (rect: DOMRect) => ({
+                left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height,
+              });
+              const titleLine = element.querySelector("[data-row-title]")!;
+              const factsLine = element.querySelector("[data-row-facts]")!;
+              const titleAnchor = titleLine.querySelector("a:not([href$='/edit'])")!;
+              const pencil = titleLine.querySelector("a[href$='/edit']")!;
+              const date = factsLine.querySelector("[data-row-date]")!;
+              const time = date.querySelector("time")!;
+              const fragments: ReturnType<typeof boxOf>[] = [];
+              const walker = document.createTreeWalker(factsLine, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                if ((node.textContent ?? "").trim() === "") continue;
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                for (const rect of Array.from(range.getClientRects())) {
+                  if (rect.width > 0 && rect.height > 0) fragments.push(boxOf(rect));
+                }
+              }
+              const owner = factsLine.querySelector('[data-fact="owner"]')!;
+              const avatar = owner.closest("span")!.querySelector(".avatar") ?? owner.parentElement!;
+              const priority = factsLine.querySelector('[data-fact="priority"]')!;
+              const status = factsLine.querySelector('[data-fact="status"]')!;
+              const calendar = date.querySelector("svg")!;
+              const rowStyle = getComputedStyle(element);
+              const rect = element.getBoundingClientRect();
+              return {
+                row: boxOf(rect),
+                content: {
+                  left: rect.left + parseFloat(rowStyle.paddingLeft),
+                  right: rect.right - parseFloat(rowStyle.paddingRight),
+                },
+                titleLine: boxOf(titleLine.getBoundingClientRect()),
+                factsLine: boxOf(factsLine.getBoundingClientRect()),
+                titleAnchor: boxOf(titleAnchor.getBoundingClientRect()),
+                pencil: boxOf(pencil.getBoundingClientRect()),
+                owner: boxOf(owner.getBoundingClientRect()),
+                avatar: boxOf(avatar.getBoundingClientRect()),
+                priority: boxOf(priority.getBoundingClientRect()),
+                status: boxOf(status.getBoundingClientRect()),
+                date: boxOf(date.getBoundingClientRect()),
+                calendar: boxOf(calendar.getBoundingClientRect()),
+                time: boxOf(time.getBoundingClientRect()),
+                timeText: (time.textContent ?? "").trim(),
+                timeDateTime: time.getAttribute("datetime") ?? "",
+                titleText: (titleAnchor.textContent ?? "").trim(),
+                titleHref: titleAnchor.getAttribute("href") ?? "",
+                pencilHref: pencil.getAttribute("href") ?? "",
+                pencilName: (pencil.textContent ?? "").trim(),
+                fragments,
+              };
+            });
+            // The title and its pencil share the upper row.
+            assert.ok(geometry.titleAnchor.bottom <= geometry.factsLine.top + LAYOUT_EPSILON,
+              `${at}: the title sits above the facts line`);
+            assert.ok(Math.abs(geometry.titleAnchor.top - geometry.pencil.top) <= LAYOUT_EPSILON,
+              `${at}: the title and its pencil share the upper row`);
+            assert.ok(geometry.titleAnchor.right <= geometry.pencil.left + LAYOUT_EPSILON,
+              `${at}: the pencil rides after the title`);
+            assert.ok(geometry.pencil.right <= geometry.row.right + LAYOUT_EPSILON,
+              `${at}: the pencil stays inside the row`);
+            // Every complete metadata fragment occupies one lower line inside
+            // the row's content edges, with the calendar and its whole date
+            // together at the trailing edge.
+            // The fragments share one visual band: different baseline boxes (an
+            // avatar cell, a badge) may start a pixel apart, so the check asks
+            // that no fragment drops below the band the line occupies.
+            const tops = geometry.fragments.map((one) => one.top);
+            const bottoms = geometry.fragments.map((one) => one.bottom);
+            const top = Math.min(...tops);
+            const bottom = Math.max(...bottoms);
+            assert.ok(Math.max(...tops) - top <= 4,
+              `${at}: the whole metadata line stays on one line (tops ${tops.map((one) => one.toFixed(1)).join(", ")})`);
+            assert.ok(Math.min(...bottoms) >= bottom - 4,
+              `${at}: every metadata fragment sits in that one band`);
+            for (const fragment of geometry.fragments) {
+              assert.ok(fragment.left >= geometry.content.left - LAYOUT_EPSILON,
+                `${at}: a metadata fragment starts inside the row's content edge`);
+              assert.ok(fragment.right <= geometry.content.right + LAYOUT_EPSILON,
+                `${at}: a metadata fragment ends inside the row's content edge`);
+            }
+            for (const part of [geometry.owner, geometry.avatar, geometry.priority, geometry.status, geometry.calendar, geometry.time, geometry.date]) {
+              assert.ok(draws(part), `${at}: each metadata part is drawn`);
+              assert.ok(part.left >= geometry.content.left - LAYOUT_EPSILON && part.right <= geometry.content.right + LAYOUT_EPSILON,
+                `${at}: each metadata part sits inside the row's content edges`);
+              assert.ok(part.top >= geometry.factsLine.top - LAYOUT_EPSILON && part.bottom <= geometry.factsLine.bottom + LAYOUT_EPSILON,
+                `${at}: each metadata part stays on the facts line`);
+            }
+            assert.ok(geometry.calendar.right <= geometry.time.left + LAYOUT_EPSILON,
+              `${at}: the calendar stands beside its date`);
+            assert.ok(Math.abs(geometry.date.right - geometry.content.right) <= LAYOUT_EPSILON,
+              `${at}: the date group reaches the trailing edge (${geometry.date.right.toFixed(2)} vs ${geometry.content.right.toFixed(2)})`);
+            assert.equal(geometry.timeText, "Fri 15 Jan 2027", `${at}: the whole date is printed`);
+            assert.equal(geometry.timeDateTime, "2027-01-15", `${at}: the stored date is kept`);
+            const factsStyle = await restingStyle(view, row.locator("[data-row-facts]"), ["flex-wrap"]);
+            assert.equal(factsStyle["flex-wrap"], "wrap", `${at}: the facts wrap for a longer name`);
+            const dateStyle = await restingStyle(view, row.locator("[data-row-date]"), ["padding-left", "flex-wrap"]);
+            assert.equal(computedPixel(dateStyle["padding-left"]!, `${at} date padding`), 0, `${at}: no extra leading padding`);
+            assert.equal(dateStyle["flex-wrap"], "nowrap", `${at}: the calendar stays with the date`);
+            const timeStyle = await restingStyle(view, row.locator("[data-row-date] time"), ["text-wrap"]);
+            assert.equal(timeStyle["text-wrap"], "nowrap", `${at}: the year stays on the date's line`);
+            assert.equal(geometry.titleText, "Draft the quarterly plan", `${at}: the linked title`);
+            assert.equal(geometry.titleHref, `/tasks/${w.open.id}`, `${at}: the title destination`);
+            assert.equal(geometry.pencilHref, `/tasks/${w.open.id}/edit`, `${at}: the pencil destination`);
+            assert.equal(geometry.pencilName, "Edit Draft the quarterly plan", `${at}: the pencil keeps its accessible name`);
+            void route;
+          });
         }
       }
 
@@ -1917,7 +2012,6 @@ describe("client page: the phone tallies and the one task row", () => {
       assert.ok(projectRow!.text.includes("Low"), "and the priority");
       assert.ok(projectRow!.text.includes("Open"), "and the status");
       assert.equal(projectRow!.datetime, "2027-01-15", "and the stored due date");
-      void record;
     } finally {
       await server.close();
     }
@@ -2414,63 +2508,71 @@ describe("client page: the four-engagement column flow", () => {
   });
 
   it("D2: keeps the initials tile readable against the banner in both themes", async () => {
-    // The tile is read the way a browser paints it: its own effective fill and
-    // ink resolved through the served sheet, checked as a WCAG contrast ratio
-    // against the banner it actually sits on, in both themes. The banner keeps
-    // its navy ground in either theme, so the check fails when the tile takes
-    // the base information fill — in the dark theme that fill (#293857) sits at
-    // 1.04:1 on the banner (#27386b) and the whole tile disappears — and passes
-    // with the client-only palette pair the banner's ground needs.
+    // The tile is read the way a browser paints it: its computed fill and ink,
+    // checked as a WCAG contrast ratio against the banner it actually sits on,
+    // in both themes. The banner keeps its navy ground in either theme, so the
+    // check fails when the tile takes the base information fill — in the dark
+    // theme that fill sinks into the banner and the whole tile disappears — and
+    // passes with the client-only palette pair the banner's ground needs.
     const server = await running();
     try {
       const w = await northwind(server.store);
-      const page = await send(server.origin, `/clients/${w.client.id}`);
+      const path = `/clients/${w.client.id}`;
+      const page = await send(server.origin, path);
       assert.equal(page.status, 200);
       const read = new ClientPage(page.body);
-      const style = pageStyle(page.body);
-      const hero = read.header!.element;
-      const tile = classed(read.page, hero, "hero-initial");
+      const tile = read.page.within(read.header!.element, "data-fact").find((one) => attrOf(one, "data-fact") === "initials");
       assert.ok(tile !== undefined, "the hero carries the initials tile");
       assert.equal(visibleText(tile!), "NA", "the tile spells the stored name's initials");
       for (const theme of THEMES) {
-        const banner = effectiveCss(style, frameOf(hero), { width: 1366, theme });
-        const bannerFill = (banner.get("background-color") ?? banner.get("background") ?? "").toLowerCase();
-        assert.match(bannerFill, /^#[0-9a-f]{6}$/, `${theme}: the banner paints a colour`);
-        const tileCss = effectiveCss(style, frameOf(tile!), { width: 1366, theme });
-        const fill = (tileCss.get("background-color") ?? tileCss.get("background") ?? "").toLowerCase();
-        const ink = (tileCss.get("color") ?? "").toLowerCase();
-        assert.match(fill, /^#[0-9a-f]{6}$/, `${theme}: the tile keeps its own fill`);
-        assert.match(ink, /^#[0-9a-f]{6}$/, `${theme}: the tile keeps its own ink`);
-        // The tile stands visibly apart from the banner it sits on.
-        assert.ok(
-          contrast(fill, bannerFill) >= 3,
-          `${theme}: the initials tile stands apart from the banner (got ${contrast(fill, bannerFill).toFixed(2)}:1)`,
-        );
-        assert.notEqual(fill, bannerFill, `${theme}: the tile does not disappear into the banner`);
-        // Its letters stay readable on its own fill.
-        assert.ok(
-          contrast(ink, fill) >= 4.5,
-          `${theme}: the initials letters are readable on their tile (got ${contrast(ink, fill).toFixed(2)}:1)`,
-        );
-        // The semantic information colours stay untouched by the client pair,
-        // and in the dark theme they are exactly what the check above would
-        // reject: the base information fill sinks into the banner. So the tile's
-        // contrast is a real regression — undoing the client palette fails it.
-        const tokens = themeTokens(style, theme);
-        assert.notEqual(tokens.get("--client-initial-bg"), tokens.get("--info-bg"), `${theme}: the tile fill is not the shared information fill`);
-        assert.notEqual(tokens.get("--client-initial-text"), tokens.get("--info-text"), `${theme}: the tile ink is not the shared information ink`);
-        if (theme === "dark") {
-          const baseFill = tokens.get("--info-bg")!.toLowerCase();
-          const baseInk = tokens.get("--info-text")!.toLowerCase();
+        await browserFixture.withPage({ origin: server.origin, path }, { width: 1366, theme }, async (view) => {
+          const tokens = await computedTokens(view, [
+            "--client-initial-bg",
+            "--client-initial-text",
+            "--info-bg",
+            "--info-text",
+          ]);
+          const banner = await restingStyle(view, view.locator("[data-client-header]"), ["background-color"]);
+          const bannerFill = banner["background-color"]!;
+          assert.ok(isPaintedColor(bannerFill), `${theme}: the banner paints a colour (${describeColor(bannerFill)})`);
+          const tileStyle = await restingStyle(view, view.locator("[data-fact=initials]"), ["background-color", "color"]);
+          const fill = tileStyle["background-color"]!;
+          const ink = tileStyle["color"]!;
+          assert.ok(isPaintedColor(fill), `${theme}: the tile keeps its own fill (${describeColor(fill)})`);
+          assert.ok(isPaintedColor(ink), `${theme}: the tile keeps its own ink (${describeColor(ink)})`);
+          // The tile stands visibly apart from the banner it sits on.
           assert.ok(
-            contrast(baseFill, bannerFill) < 3,
-            `dark: the base information fill would sink into the banner (got ${contrast(baseFill, bannerFill).toFixed(2)}:1)`,
+            computedContrast(fill, bannerFill) >= 3,
+            `${theme}: the initials tile stands apart from the banner (got ${computedContrast(fill, bannerFill).toFixed(2)}:1)`,
           );
+          assert.ok(!sameComputedColor(fill, bannerFill), `${theme}: the tile does not disappear into the banner`);
+          // Its letters stay readable on its own fill.
           assert.ok(
-            contrast(baseInk, baseFill) >= 4.5,
-            "dark: the base pair was readable on itself, so only the pair's ground was wrong",
+            computedContrast(ink, fill) >= 4.5,
+            `${theme}: the initials letters are readable on their tile (got ${computedContrast(ink, fill).toFixed(2)}:1)`,
           );
-        }
+          // The semantic information colours stay untouched by the client pair,
+          // and in the dark theme they are exactly what the check above would
+          // reject: the base information fill sinks into the banner. So the
+          // tile's contrast is a real regression — undoing the client palette
+          // fails it.
+          const baseFill = tokens.colors["--info-bg"]!;
+          const baseInk = tokens.colors["--info-text"]!;
+          assert.ok(!sameComputedColor(tokens.colors["--client-initial-bg"]!, baseFill),
+            `${theme}: the tile fill is not the shared information fill`);
+          assert.ok(!sameComputedColor(tokens.colors["--client-initial-text"]!, baseInk),
+            `${theme}: the tile ink is not the shared information ink`);
+          if (theme === "dark") {
+            assert.ok(
+              computedContrast(baseFill, bannerFill) < 3,
+              `dark: the base information fill would sink into the banner (got ${computedContrast(baseFill, bannerFill).toFixed(2)}:1)`,
+            );
+            assert.ok(
+              computedContrast(baseInk, baseFill) >= 4.5,
+              "dark: the base pair was readable on itself, so only the pair's ground was wrong",
+            );
+          }
+        });
       }
     } finally {
       await server.close();
