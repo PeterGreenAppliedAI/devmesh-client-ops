@@ -230,6 +230,26 @@ function requireNonblank(value: unknown, what: string): string {
   return value;
 }
 
+/**
+ * Validate one line of invoice text: a string without any line break, refused
+ * before it is trimmed, that must be nonblank after trimming. The trimming
+ * convention is the one stored time descriptions and invoice prefixes follow,
+ * so surrounding whitespace never changes the memo or the lock.
+ */
+export function requireInvoiceLine(value: unknown, what: string): string {
+  if (typeof value !== "string") {
+    throw new ValidationError(`${what} must be a string`);
+  }
+  if (/[\r\n\u2028\u2029]/.test(value)) {
+    throw new ValidationError(`${what} must be single-line text`);
+  }
+  const text = value.trim();
+  if (text === "") {
+    throw new ValidationError(`${what} must be nonblank`);
+  }
+  return text;
+}
+
 function requireEnum<T extends string>(
   value: unknown,
   allowed: readonly T[],
