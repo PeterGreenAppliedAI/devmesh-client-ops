@@ -1,14 +1,16 @@
 /**
  * Shared projections for the loopback JSON operations: one identity shape, one
- * hierarchy scope shape and the client list entry built from them.
+ * hierarchy scope shape and the record projections the lookup operations return.
  *
  * Nothing here reads the store or writes anything: each projection takes the
  * committed snapshot it was handed and returns plain JSON values composed from
- * stored ids and names alone, so no record object, journal or transcript
- * collection is ever serialized.
+ * the stored record's own fields, so a stored record object is never handed out
+ * by reference and no journal or transcript collection is ever serialized. The
+ * stored text, enum tokens and the presence or absence of every optional field
+ * are copied as they are stored.
  */
 import { isEffectivelyArchived } from "./archive.ts";
-import type { Client } from "./model.ts";
+import type { Client, Engagement, Meeting, Project, Task, WorkItem } from "./model.ts";
 import type { Snapshot } from "./store.ts";
 
 /** The stored identity of one record, as the operations return it. */
@@ -33,9 +35,103 @@ export interface OpsScope {
   readonly project: OpsIdentity | null;
 }
 
+/** One stored client with every stored profile field and its own scope. */
+export interface OpsClientDetail extends OpsIdentity {
+  readonly background: string;
+  readonly contacts: string;
+  readonly stakeholders: string;
+  readonly requirements: string;
+  readonly objectives: string;
+  readonly archived?: boolean;
+  readonly scope: OpsScope;
+}
+
+/** One stored engagement with its stored fields, its client link and its scope. */
+export interface OpsEngagementDetail extends OpsIdentity {
+  readonly clientId: string;
+  readonly objectives: string;
+  readonly status: Engagement["status"];
+  readonly archived?: boolean;
+  readonly scope: OpsScope;
+}
+
+/** One stored project with its stored fields, its engagement link and its scope. */
+export interface OpsProjectDetail extends OpsIdentity {
+  readonly engagementId: string;
+  readonly objectives: string;
+  readonly status: Project["status"];
+  readonly archived?: boolean;
+  readonly scope: OpsScope;
+}
+
+/** One stored task with every stored field, its links and its scope. */
+export interface OpsTaskDetail {
+  readonly id: string;
+  readonly clientId: string;
+  readonly engagementId: string;
+  readonly projectId?: string;
+  readonly title: string;
+  readonly status: Task["status"];
+  readonly priority: Task["priority"];
+  readonly owner: string;
+  readonly dueDate?: string;
+  readonly context: string;
+  readonly archived?: boolean;
+  readonly scope: OpsScope;
+}
+
+/** One stored work item with every stored field, its links and its scope. */
+export interface OpsWorkItemDetail {
+  readonly id: string;
+  readonly clientId: string;
+  readonly engagementId: string;
+  readonly projectId?: string;
+  readonly kind: WorkItem["kind"];
+  readonly title: string;
+  readonly context: string;
+  readonly state: WorkItem["state"];
+  readonly archived?: boolean;
+  readonly scope: OpsScope;
+}
+
+/** One stored meeting with its stored title, date, notes, links and scope. */
+export interface OpsMeetingDetail {
+  readonly id: string;
+  readonly clientId: string;
+  readonly engagementId: string;
+  readonly projectId?: string;
+  readonly title: string;
+  readonly date: string;
+  readonly notes: string;
+  readonly scope: OpsScope;
+}
+
 /** The identity of a stored client: its own id and name, nothing else. */
 export function clientIdentity(client: Pick<Client, "id" | "name">): OpsIdentity {
   return { id: client.id, name: client.name };
+}
+
+/** The identity of a named hierarchy record: its own stored id and name. */
+function hierarchyIdentity(record: { readonly id: string; readonly name: string }): OpsIdentity {
+  return { id: record.id, name: record.name };
+}
+
+/** The stored client identity for an id, or null when the snapshot has no such client. */
+function clientIdentityById(snapshot: Snapshot, id: string): OpsIdentity | null {
+  const client = snapshot.clients.find((item) => item.id === id);
+  return client === undefined ? null : clientIdentity(client);
+}
+
+/** The stored engagement identity for an id, or null when it is not stored. */
+function engagementIdentityById(snapshot: Snapshot, id: string): OpsIdentity | null {
+  const engagement = snapshot.engagements.find((item) => item.id === id);
+  return engagement === undefined ? null : hierarchyIdentity(engagement);
+}
+
+/** The stored project identity for an id, or null when it is not stored. */
+function projectIdentityById(snapshot: Snapshot, id: string): OpsIdentity | null {
+  const project = snapshot.projects.find((item) => item.id === id);
+  return project === undefined ? null : hierarchyIdentity(project);
 }
 
 /**
@@ -49,6 +145,184 @@ export function clientEntry(client: Pick<Client, "id" | "name">): OpsClientEntry
     name: identity.name,
     scope: { client: identity, engagement: null, project: null },
   };
+}
+
+/** One stored client's full profile, with every stored field copied as stored. */
+export function clientDetail(snapshot: Snapshot, client: Client): OpsClientDetail {
+  const detail: {
+    id: string;
+    name: string;
+    background: string;
+    contacts: string;
+    stakeholders: string;
+    requirements: string;
+    objectives: string;
+    archived?: boolean;
+    scope: OpsScope;
+  } = {
+    id: client.id,
+    name: client.name,
+    background: client.background,
+    contacts: client.contacts,
+    stakeholders: client.stakeholders,
+    requirements: client.requirements,
+    objectives: client.objectives,
+    scope: { client: clientIdentity(client), engagement: null, project: null },
+  };
+  if (client.archived !== undefined) detail.archived = client.archived;
+  return detail;
+}
+
+/** One stored engagement: its own level plus the client resolved by its stored link. */
+export function engagementDetail(snapshot: Snapshot, engagement: Engagement): OpsEngagementDetail {
+  const detail: {
+    id: string;
+    clientId: string;
+    name: string;
+    objectives: string;
+    status: Engagement["status"];
+    archived?: boolean;
+    scope: OpsScope;
+  } = {
+    id: engagement.id,
+    clientId: engagement.clientId,
+    name: engagement.name,
+    objectives: engagement.objectives,
+    status: engagement.status,
+    scope: {
+      client: clientIdentityById(snapshot, engagement.clientId),
+      engagement: hierarchyIdentity(engagement),
+      project: null,
+    },
+  };
+  if (engagement.archived !== undefined) detail.archived = engagement.archived;
+  return detail;
+}
+
+/**
+ * One stored project: its own level and its engagement, with the client
+ * resolved through that stored engagement rather than from a field of its own.
+ */
+export function projectDetail(snapshot: Snapshot, project: Project): OpsProjectDetail {
+  const engagement = snapshot.engagements.find((item) => item.id === project.engagementId);
+  const detail: {
+    id: string;
+    engagementId: string;
+    name: string;
+    objectives: string;
+    status: Project["status"];
+    archived?: boolean;
+    scope: OpsScope;
+  } = {
+    id: project.id,
+    engagementId: project.engagementId,
+    name: project.name,
+    objectives: project.objectives,
+    status: project.status,
+    scope: {
+      client: engagement === undefined ? null : clientIdentityById(snapshot, engagement.clientId),
+      engagement: engagement === undefined ? null : hierarchyIdentity(engagement),
+      project: hierarchyIdentity(project),
+    },
+  };
+  if (project.archived !== undefined) detail.archived = project.archived;
+  return detail;
+}
+
+/** The scope of a work or meeting record, resolved from its own stored links. */
+function linkedScope(
+  snapshot: Snapshot,
+  record: { readonly clientId: string; readonly engagementId: string; readonly projectId?: string },
+): OpsScope {
+  return {
+    client: clientIdentityById(snapshot, record.clientId),
+    engagement: engagementIdentityById(snapshot, record.engagementId),
+    project: record.projectId === undefined ? null : projectIdentityById(snapshot, record.projectId),
+  };
+}
+
+/** One stored task with every stored field, its links kept explicit. */
+export function taskDetail(snapshot: Snapshot, task: Task): OpsTaskDetail {
+  const detail: {
+    id: string;
+    clientId: string;
+    engagementId: string;
+    projectId?: string;
+    title: string;
+    status: Task["status"];
+    priority: Task["priority"];
+    owner: string;
+    dueDate?: string;
+    context: string;
+    archived?: boolean;
+    scope: OpsScope;
+  } = {
+    id: task.id,
+    clientId: task.clientId,
+    engagementId: task.engagementId,
+    title: task.title,
+    status: task.status,
+    priority: task.priority,
+    owner: task.owner,
+    context: task.context,
+    scope: linkedScope(snapshot, task),
+  };
+  if (task.projectId !== undefined) detail.projectId = task.projectId;
+  if (task.dueDate !== undefined) detail.dueDate = task.dueDate;
+  if (task.archived !== undefined) detail.archived = task.archived;
+  return detail;
+}
+
+/** One stored work item with every stored field, its links kept explicit. */
+export function workItemDetail(snapshot: Snapshot, item: WorkItem): OpsWorkItemDetail {
+  const detail: {
+    id: string;
+    clientId: string;
+    engagementId: string;
+    projectId?: string;
+    kind: WorkItem["kind"];
+    title: string;
+    context: string;
+    state: WorkItem["state"];
+    archived?: boolean;
+    scope: OpsScope;
+  } = {
+    id: item.id,
+    clientId: item.clientId,
+    engagementId: item.engagementId,
+    kind: item.kind,
+    title: item.title,
+    context: item.context,
+    state: item.state,
+    scope: linkedScope(snapshot, item),
+  };
+  if (item.projectId !== undefined) detail.projectId = item.projectId;
+  if (item.archived !== undefined) detail.archived = item.archived;
+  return detail;
+}
+
+/** One stored meeting: its title, date and notes with its links and named scope. */
+export function meetingDetail(snapshot: Snapshot, meeting: Meeting): OpsMeetingDetail {
+  const detail: {
+    id: string;
+    clientId: string;
+    engagementId: string;
+    projectId?: string;
+    title: string;
+    date: string;
+    notes: string;
+    scope: OpsScope;
+  } = {
+    id: meeting.id,
+    clientId: meeting.clientId,
+    engagementId: meeting.engagementId,
+    title: meeting.title,
+    date: meeting.date,
+    notes: meeting.notes,
+    scope: linkedScope(snapshot, meeting),
+  };
+  if (meeting.projectId !== undefined) detail.projectId = meeting.projectId;
+  return detail;
 }
 
 /**
