@@ -20,7 +20,7 @@
 import assert from "node:assert/strict";
 import type { Locator } from "playwright-core";
 import { readForm, type FormPage } from "./form-page.ts";
-import { readArchived } from "./collection-page.ts";
+import { readArchived, readCollection } from "./collection-page.ts";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -2942,25 +2942,48 @@ describe("grouped-form-style: the Tasks document's task title and client links",
         });
       }
     }
-    // The choice stays at the task call site: in the Tasks document's List
-    // panel every client name is the ordinary, classless prose link, while the
-    // title beside it keeps the structural anchor the rest of the app uses.
-    const listPanel = document.withAttr("data-panel").find((one) => attrOf(one, "data-panel") === "task-list");
-    assert.ok(listPanel !== undefined, "the Tasks document keeps its List panel");
-    const clientAnchors = document
-      .within(listPanel, "data-field-value")
-      .filter((one) => attrOf(one, "data-field-value") === "Client")
-      .flatMap((one) => document.descendants(one))
-      .filter((one) => one.tag === "a");
-    const titleAnchors = document
-      .within(listPanel, "data-field-value")
-      .filter((one) => attrOf(one, "data-field-value") === "Title")
-      .flatMap((one) => document.descendants(one))
-      .filter((one) => one.tag === "a");
-    assert.ok(clientAnchors.length > 0, "the List panel draws a client name");
-    assert.ok(clientAnchors.every((one) => attrOf(one, "class") === ""),
-      "every Tasks client name is the ordinary, classless prose link");
-    assert.ok(titleAnchors.length > 0 && titleAnchors.every((one) => attrOf(one, "class") === "ui-link"),
-      "every Tasks title keeps the structural title anchor");
+    // Every List row the served document draws keeps the same two link roles,
+    // measured in the browser on the anchors themselves rather than on any
+    // class name: each title stays in theme ink at 650 with no resting
+    // underline and underlines on hover, each client stays muted and underlined
+    // at rest and takes the shared focus ring, and the two never read alike.
+    const list = readCollection(pages.tasksList, "tasks");
+    const records = list.rows.map((one) => one.id);
+    assert.ok(records.length > 0, "the served List draws task rows");
+    for (const theme of THEMES) {
+      await browserFixture.withPage({ html: pages.tasksList }, { width: 1366, theme }, async (view) => {
+        const tokens = await computedTokens(view, ["--text", "--muted", "--focus"]);
+        const text = tokens.colors["--text"] ?? "";
+        const muted = tokens.colors["--muted"] ?? "";
+        const focus = tokens.colors["--focus"] ?? "";
+        for (const recordId of records) {
+          const at = `${theme} ${recordId}`;
+          const scope = view.locator(`[data-panel="task-list"]`);
+          const title = scope.locator(`[data-record-id="${recordId}"] [data-field-value="Title"] a`).first();
+          const client = scope.locator(`[data-record-id="${recordId}"] [data-field-value="Client"] a`).first();
+          assert.equal(await title.count(), 1, `${at}: the row draws one title link`);
+          assert.equal(await client.count(), 1, `${at}: the row draws one client link`);
+          const titleReading = await restingStyle(view, title, ["color", "font-weight", "text-decoration-line"]);
+          assert.ok(sameComputedColor(titleReading["color"] ?? "", text), `${at}: the title reads in theme ink`);
+          assert.equal(titleReading["font-weight"], "650", `${at}: the title is weighted 650`);
+          assert.equal(titleReading["text-decoration-line"], "none", `${at}: the title keeps no resting underline`);
+          const hovered = await hoverStyle(view, title, ["text-decoration-line"]);
+          assert.equal(hovered["text-decoration-line"], "underline", `${at}: the title underlines on hover`);
+          const clientReading = await restingStyle(view, client, ["color", "text-decoration-line"]);
+          assert.ok(sameComputedColor(clientReading["color"] ?? "", muted), `${at}: the client reads in muted ink`);
+          assert.equal(clientReading["text-decoration-line"], "underline",
+            `${at}: the client is underlined at rest`);
+          assert.notEqual(clientReading["color"], titleReading["color"],
+            `${at}: the client and title are told apart by ink`);
+          const focused = await focusedStyle(view, client, ["outline-style", "outline-width", "outline-color"], `${at} client`);
+          assert.equal(focused["outline-style"], "solid", `${at}: the client link shows the shared focus outline`);
+          assert.ok(sameComputedColor(focused["outline-color"] ?? "", focus),
+            `${at}: the client ring paints the focus token`);
+          const titleFocused = await focusedStyle(view, title, ["outline-style", "outline-width"], `${at} title`);
+          assert.equal(titleFocused["outline-style"], "solid", `${at}: the title link shows the shared focus ring`);
+          assert.equal(titleFocused["outline-width"], "3px", `${at}: the title ring keeps its 3 px width`);
+        }
+      });
+    }
   });
 });

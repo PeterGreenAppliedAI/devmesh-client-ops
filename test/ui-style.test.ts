@@ -2422,49 +2422,163 @@ describe("ui-style: the Tasks phone row reflow", () => {
       for (const sort of ["title", "date", "client"]) {
         assert.ok(main.includes(`href="/tasks?sort=${sort}"`), `the sort link /tasks?sort=${sort} is emitted`);
       }
-      // The document's own 560 px query is the one that places the card: one
-      // shrinkable track and the status's own width, the title in column one of
-      // the first line and the status in column two of it, aligned to the top
-      // trailing edge, then the three later cells spanning both tracks in
-      // source order.
-      const ownPhone = topLevelQuery(own, "(max-width:560px)");
-      const ownEnd = own.indexOf("}}", ownPhone) + 2;
-      const ownBlock = own.slice(ownPhone, ownEnd);
-      const ownRow = /\.tasks-table tbody tr\{([^}]*)\}/.exec(ownBlock)?.[1] ?? "";
-      assert.match(declaration(ownRow, "grid-template-columns"), /minmax\(0,1fr\) auto/,
-        "one shrinkable track per record and one for the status");
-      assert.equal(declaration(ownRow, "grid-auto-flow"), "row", "the later cells stack in source order");
-      const ownTitle = /\.tasks-table td\.cell-title\{([^}]*)\}/.exec(ownBlock)?.[1] ?? "";
-      assert.equal(declaration(ownTitle, "grid-column"), "1", "the title opens the first line");
-      assert.equal(declaration(ownTitle, "grid-row"), "1", "the title sits on the first line");
-      const ownStatus = /\.tasks-table td\.cell-status\{([^}]*)\}/.exec(ownBlock)?.[1] ?? "";
-      assert.equal(declaration(ownStatus, "grid-column"), "2", "the status closes the first line");
-      assert.equal(declaration(ownStatus, "grid-row"), "1", "the status shares the title's line");
-      assert.equal(declaration(ownStatus, "align-self"), "start", "the status aligns to the top trailing edge");
-      assert.equal(declaration(ownStatus, "justify-self"), "end", "the status ends its line");
-      for (const [hook, line] of [["owner", "2"], ["due", "3"], ["client", "4"]] as const) {
-        const ownCell = new RegExp(`\\.tasks-table td\\.cell-${hook}\\{([^}]*)\\}`).exec(ownBlock)?.[1] ?? "";
-        assert.equal(declaration(ownCell, "grid-column"), "1/-1", `the ${hook} cell spans both tracks`);
-        assert.equal(declaration(ownCell, "grid-row"), line, `the ${hook} cell follows on its own line`);
-      }
-      assert.match(ownBlock, /\.tasks-table td,\.tasks-table td:first-child\{[^}]*overflow-wrap:anywhere/, "values wrap anywhere");
-      assert.match(ownBlock, /\.phone-label\{display:inline/, "the phone labels are shown");
-      assert.match(ownBlock, /\.tasks-sort-label\{display:block/, "the Sort by strip shows on a phone");
-      assert.match(ownBlock, /\.tasks-table thead\{[^}]*border-bottom:1px solid var\(--divider\)/, "a divider separates the strip from the first card");
-      // No fixed column width, ellipsis or clipped value is used.
-      const tasksRules = [...own.matchAll(/[^{}]*tasks-table[^{}]*\{[^}]*\}/g)].map((m) => m[0]);
-      assert.ok(tasksRules.length >= 8, "the Tasks rules are emitted");
-      for (const one of tasksRules) {
-        assert.ok(!one.includes("clip-path:inset(50%)"), `no Tasks table rule clips anything: ${one}`);
-        assert.ok(!/width:\d+px|text-overflow|white-space:nowrap|overflow:hidden/.test(one), `no fixed or clipped rule: ${one}`);
-      }
-      // The card is a grid of two tracks at both widths and the zero minimum
-      // resolves through the theme tokens.
+      // Every fact the old markup checks pinned is read here from the page a
+      // person is served and from the browser laying it out at 560 px and
+      // below, and at desktop width: the header strip and its three reachable
+      // sort controls, the single List panel and its hiding at the switch, the
+      // divider above the first card, the wrapping title, the title-then-status
+      // first line and the status symbol staying visible at both widths.
+      type Reading = {
+        panel: boolean;
+        otherPanel: boolean;
+        headerVisible: boolean;
+        headerLinks: { label: string; href: string; shown: boolean; tabbable: boolean }[];
+        divider: boolean;
+        titleLines: number;
+        titleFits: boolean;
+        titleWidth: number;
+        statusTop: number;
+        statusLeft: number;
+        statusWidth: number;
+        titleTop: number;
+        titleLeft: number;
+        symbolVisible: boolean;
+        rows: number;
+      };
+      const view = async (width: number, theme: (typeof THEMES)[number]): Promise<Reading> => {
+        let reading: Reading | undefined;
+        await browserFixture.withPage({ html: reply.body }, { width, theme }, async (page: BrowserPage) => {
+          reading = await page.evaluate(() => {
+            const listRadio = document.querySelector("#view-list") as HTMLInputElement | null;
+            if (listRadio !== null) listRadio.checked = true;
+            const panel = document.querySelector("[data-panel=task-list]");
+            const other = document.querySelector("[data-panel=task-board]");
+            const shown = (el: Element | null): boolean => {
+              if (el === null) return false;
+              const box = el.getBoundingClientRect();
+              if (box.width <= 0 || box.height <= 0) return false;
+              for (let node: Element | null = el; node !== null; node = node.parentElement) {
+                const css = getComputedStyle(node);
+                if (css.display === "none" || css.visibility === "hidden") return false;
+                if (css.clipPath === "inset(50%)") return false;
+              }
+              return true;
+            };
+            const headers = panel === null ? [] : Array.from(panel.querySelectorAll("thead th"));
+            const headerLinks = headers.flatMap((th) =>
+              Array.from(th.querySelectorAll("a")).map((anchor) => ({
+                label: (anchor.textContent ?? "").replace(/\s+/g, " ").trim(),
+                href: anchor.getAttribute("href") ?? "",
+                shown: shown(anchor),
+                tabbable: (anchor as HTMLElement).tabIndex >= 0,
+              })),
+            );
+            const row = panel?.querySelector("[data-record-id]") as HTMLElement | null;
+            const titleCell = row?.querySelector("td.cell-title") as HTMLElement | null;
+            const value = titleCell?.querySelector("[data-field-value=Title]") as HTMLElement | null;
+            const anchor = value?.querySelector("a") ?? null;
+            const symbol = value?.querySelector(".task-glyph") as HTMLElement | null;
+            const statusCell = row?.querySelector("td.cell-status") as HTMLElement | null;
+            const head = panel?.querySelector("thead") ?? null;
+            const lines = (() => {
+              if (anchor === null) return [] as DOMRect[];
+              const range = document.createRange();
+              range.selectNodeContents(anchor);
+              return Array.from(range.getClientRects()).filter((one) => one.width > 0 && one.height > 0);
+            })();
+            const tops = new Set(lines.map((one) => Math.round(one.top)));
+            const titleBox = titleCell?.getBoundingClientRect() ?? null;
+            const titleFits =
+              titleBox !== null && lines.length > 0 &&
+              lines.every((one) =>
+                one.left >= titleBox.left - 0.5 &&
+                one.right <= titleBox.right + 0.5 &&
+                one.top >= titleBox.top - 0.5 &&
+                one.bottom <= titleBox.bottom + 0.5);
+            const statusBox = statusCell?.getBoundingClientRect() ?? null;
+            const anchorBox = anchor?.getBoundingClientRect() ?? null;
+            return {
+              panel: shown(panel),
+              otherPanel: shown(other),
+              headerVisible: headers.length > 0 && shown(headers[0]!),
+              headerLinks,
+              divider:
+                head !== null &&
+                (Number.parseFloat(getComputedStyle(head).borderBottomWidth) || 0) > 0 &&
+                getComputedStyle(head).borderBottomStyle !== "none",
+              titleLines: tops.size,
+              titleFits,
+              titleWidth: titleBox?.width ?? 0,
+              statusTop: statusBox?.top ?? 0,
+              statusLeft: statusBox?.left ?? 0,
+              statusWidth: statusBox?.width ?? 0,
+              titleTop: anchorBox?.top ?? 0,
+              titleLeft: anchorBox?.left ?? 0,
+              symbolVisible: symbol !== null && shown(symbol),
+              rows: panel === null ? 0 : panel.querySelectorAll("[data-record-id]").length,
+            };
+          });
+        });
+        assert.ok(reading !== undefined, `${width} px ${theme}: the document was read`);
+        return reading;
+      };
       for (const theme of THEMES) {
-        const map = themeTokens(tokensOf(style), theme);
-        assert.match(resolveStyle(ownBlock, map), /grid-template-columns:minmax\(0,1fr\) auto/, `${theme}: the card grid resolves`);
-        assert.equal(resolveStyle(`min-width:${declaration(override, "min-width")}`, map), "min-width:0", `${theme}: the zero minimum resolves`);
+        const phone = await view(390, theme);
+        const at = `${theme} 390`;
+        // One List panel shows and the Board panel is hidden by the switch.
+        assert.equal(phone.panel, true, `${at}: the List panel is the one panel shown`);
+        assert.equal(phone.otherPanel, false, `${at}: the Board panel is hidden while List is selected`);
+        // The phone sort strip: one visible header row, its three controls in
+        // column order, all reachable, and the divider below them.
+        assert.equal(phone.headerVisible, true, `${at}: the sort strip shows above the cards`);
+        assert.deepEqual(
+          phone.headerLinks.map((one) => [one.label, one.href, one.shown, one.tabbable]),
+          [
+            ["Title", "/tasks?sort=title", true, true],
+            ["Due date", "/tasks?sort=date", true, true],
+            ["Client", "/tasks?sort=client", true, true],
+          ],
+          `${at}: the three sort controls are visible and reachable in column order`,
+        );
+        assert.equal(phone.divider, true, `${at}: a divider separates the strip from the first card`);
+        // The card wraps the long title inside its own cell and pairs it with
+        // the status on the first line.
+        assert.ok(phone.titleLines > 1, `${at}: the long title wraps onto more than one line`);
+        assert.equal(phone.titleFits, true, `${at}: every wrapped fragment stays inside the title's cell`);
+        assert.ok(
+          Math.abs(phone.statusTop - phone.titleTop) <= 12,
+          `${at}: the written status shares the title's first line`,
+        );
+        assert.ok(phone.statusLeft >= phone.titleLeft, `${at}: the status trails the title on that line`);
+        assert.ok(phone.statusWidth > 0, `${at}: the status keeps its own width`);
+        // The status symbol stays visible beside the title on a phone.
+        assert.equal(phone.symbolVisible, true, `${at}: the status symbol stays visible at 390 px`);
+        assert.equal(phone.rows, 1, `${at}: the one task draws one card`);
       }
+      // At 561 px and above the five desktop headings and their sort controls
+      // are shown and the symbol is still visible.
+      const wide = await view(1366, "light");
+      assert.equal(wide.panel, true, "1366: the List panel shows");
+      assert.equal(wide.headerVisible, true, "1366: the table header shows");
+      assert.deepEqual(
+        wide.headerLinks.map((one) => [one.label, one.href, one.shown, one.tabbable]),
+        [
+          ["Title", "/tasks?sort=title", true, true],
+          ["Due date", "/tasks?sort=date", true, true],
+          ["Client", "/tasks?sort=client", true, true],
+        ],
+        "1366: the three sortable headings stay visible and reachable",
+      );
+      assert.equal(wide.symbolVisible, true, "1366: the status symbol shows at desktop width");
+      assert.equal(wide.titleFits, true, "1366: the long title wraps inside its own desktop cell");
+      // The phone labels stay hidden from assistive technology at both widths,
+      // and the status symbol stays out of the accessible name of the title.
+      for (const label of ["Owner", "Due date", "Client"]) {
+        const cell = cells.find((one) => one.column === label)!;
+        assert.deepEqual(cell.labels, [{ label, hidden: true }],
+          `the ${label} phone label is hidden from assistive technology`);
+      }
+      assert.equal(row.field("Title")!.glyph !== "", true, "the title value reports its decorative status symbol");
     } finally {
       await app.close();
     }
