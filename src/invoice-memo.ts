@@ -197,8 +197,10 @@ export function selectInvoicePreview(
 }
 
 /**
- * Build only the exact memo text for a full invoice number over an inclusive
- * period, using the same selection and formatting as the preview.
+ * Build only the exact memo text over an inclusive period, using the same
+ * selection and formatting as the preview. The supplied invoice text is the
+ * literal suffix, so the configured workspace prefix still applies and a
+ * leading zero survives; the wrapper builds the preview and returns its memo.
  */
 export function buildInvoiceMemo(
   snapshot: Snapshot,
@@ -208,6 +210,9 @@ export function buildInvoiceMemo(
     throw new ValidationError("invoice memo input must be an object");
   }
   const record = input as unknown as Record<string, unknown>;
-  return renderInvoice(snapshot, record.invoiceNumber as string, record.from as string, record.to as string)
-    .memo;
+  return selectInvoicePreview(snapshot, {
+    suffix: record.invoiceNumber as string,
+    from: record.from as string,
+    to: record.to as string,
+  }).memo;
 }

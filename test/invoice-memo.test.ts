@@ -305,7 +305,7 @@ describe("invoice previews and memos", () => {
       ValidationError,
     );
     assert.equal(
-      buildInvoiceMemo(snapshot, { invoiceNumber: "DEMO-12", ...PERIOD }),
+      buildInvoiceMemo(snapshot, { invoiceNumber: "12", ...PERIOD }),
       D1_MEMO,
     );
     assert.throws(
@@ -313,10 +313,14 @@ describe("invoice previews and memos", () => {
       ValidationError,
     );
     assert.throws(
-      () => buildInvoiceMemo(snapshot, { invoiceNumber: "DEMO-12", from: "2026-12-31", to: "2026-12-01" }),
+      () => buildInvoiceMemo(snapshot, { invoiceNumber: "12", from: "2026-12-31", to: "2026-12-01" }),
       ValidationError,
     );
     const noPrefix = snapshotWith([], "");
+    assert.throws(
+      () => buildInvoiceMemo(noPrefix, { invoiceNumber: "12", ...PERIOD }),
+      ValidationError,
+    );
     assert.throws(
       () => selectInvoicePreview(noPrefix, { suffix: "12", ...PERIOD }),
       ValidationError,
@@ -357,7 +361,7 @@ describe("invoice previews and memos", () => {
       "Invoice DEMO-007, period 12/14 to 12/18\n12/14 North: Plan, 1 hrs $100 $100\nNorth: 1 hrs $100\nTotal: 1 hrs $100",
     );
     assert.equal(
-      buildInvoiceMemo(snapshot, { invoiceNumber: "DEMO-007", ...PERIOD }),
+      buildInvoiceMemo(snapshot, { invoiceNumber: "007", ...PERIOD }),
       preview.memo,
     );
   });
