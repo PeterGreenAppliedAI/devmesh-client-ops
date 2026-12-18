@@ -204,6 +204,92 @@ async function assertProjectPlacement(origin: string, path: string, what: string
   });
 }
 
+/** A rendered box's one vertical centre line. */
+function centreOf(box: { readonly top: number; readonly bottom: number }): number {
+  return (box.top + box.bottom) / 2;
+}
+
+/**
+ * Assert the engagement page's Work and Meetings bands line up: one top, one
+ * header height, one bottom edge, level heading and icon centres, and Work's
+ * two actions on that same centre line. Every claim is measured from the
+ * rendered rectangles in Chromium on the populated example at 1366 px in both
+ * themes, so removing the shared head treatment fails here without naming a
+ * rule.
+ */
+async function assertEngagementPanelAlignment(
+  origin: string,
+  path: string,
+  what: string,
+): Promise<void> {
+  for (const theme of THEMES) {
+    await browserFixture.withPage({ origin, path }, { width: 1366, theme }, async (view) => {
+      const at = `${what} 1366/${theme}`;
+      const work = recordPanel(view, "Work");
+      const meetings = recordPanel(view, "Meetings");
+      assert.equal(await work.count(), 1, `${at}: the page draws its Work panel once`);
+      assert.equal(await meetings.count(), 1, `${at}: the page draws its Meetings panel once`);
+      const workPanel = await renderedBox(work, `${at} Work panel`);
+      const meetingsPanel = await renderedBox(meetings, `${at} Meetings panel`);
+      assert.ok(
+        Math.abs(workPanel.top - meetingsPanel.top) <= LAYOUT_EPSILON,
+        `${at}: Work and Meetings start level (${workPanel.top} vs ${meetingsPanel.top})`,
+      );
+      const workHead = work.locator(":scope > [data-panel-head]").first();
+      const meetingsHead = meetings.locator(":scope > [data-panel-head]").first();
+      const workHeadBox = await renderedBox(workHead, `${at} Work head`);
+      const meetingsHeadBox = await renderedBox(meetingsHead, `${at} Meetings head`);
+      assert.ok(
+        Math.abs(workHeadBox.height - meetingsHeadBox.height) <= LAYOUT_EPSILON,
+        `${at}: both headers are one height (${workHeadBox.height} vs ${meetingsHeadBox.height})`,
+      );
+      assert.ok(
+        Math.abs(workHeadBox.bottom - meetingsHeadBox.bottom) <= LAYOUT_EPSILON,
+        `${at}: both headers end on one divider (${workHeadBox.bottom} vs ${meetingsHeadBox.bottom})`,
+      );
+      const workHeading = await renderedBox(workHead.locator("h2").first(), `${at} Work heading`);
+      const meetingsHeading = await renderedBox(
+        meetingsHead.locator("h2").first(),
+        `${at} Meetings heading`,
+      );
+      assert.ok(
+        Math.abs(centreOf(workHeading) - centreOf(meetingsHeading)) <= LAYOUT_EPSILON,
+        `${at}: both headings sit on one centre line (${centreOf(workHeading)} vs ${centreOf(meetingsHeading)})`,
+      );
+      const workIcon = await renderedBox(workHead.locator(".head-icon").first(), `${at} Work icon`);
+      const meetingsIcon = await renderedBox(
+        meetingsHead.locator(".head-icon").first(),
+        `${at} Meetings icon`,
+      );
+      assert.ok(
+        Math.abs(centreOf(workIcon) - centreOf(meetingsIcon)) <= LAYOUT_EPSILON,
+        `${at}: both icons sit on one centre line (${centreOf(workIcon)} vs ${centreOf(meetingsIcon)})`,
+      );
+      assert.ok(
+        Math.abs(centreOf(workIcon) - centreOf(workHeading)) <= LAYOUT_EPSILON,
+        `${at}: the Work icon is centred on its own heading (${centreOf(workIcon)} vs ${centreOf(workHeading)})`,
+      );
+      assert.ok(
+        Math.abs(centreOf(meetingsIcon) - centreOf(meetingsHeading)) <= LAYOUT_EPSILON,
+        `${at}: the Meetings icon is centred on its own heading (${centreOf(meetingsIcon)} vs ${centreOf(meetingsHeading)})`,
+      );
+      for (const label of ["Add task", "Add work item"] as const) {
+        const action = workHead.getByRole("link", { name: label, exact: true }).first();
+        assert.equal(await action.count(), 1, `${at}: Work offers its ${label} control once`);
+        const actionBox = await renderedBox(action, `${at} Work ${label}`);
+        assert.ok(
+          Math.abs(centreOf(actionBox) - centreOf(workHeading)) <= LAYOUT_EPSILON,
+          `${at}: ${label} is centred with the Work heading (${centreOf(actionBox)} vs ${centreOf(workHeading)})`,
+        );
+        assert.ok(
+          Math.abs(centreOf(actionBox) - centreOf(workIcon)) <= LAYOUT_EPSILON,
+          `${at}: ${label} is centred with the Work icon (${centreOf(actionBox)} vs ${centreOf(workIcon)})`,
+        );
+      }
+    });
+  }
+}
+
 /** True when `first` sits before `second` in the live document's order. */
 async function precedes(first: Locator, second: Locator): Promise<boolean> {
   const [a, b] = await Promise.all([first.elementHandle(), second.elementHandle()]);
@@ -2970,6 +3056,21 @@ describe("record reader: the populated engagement and project example", () => {
         "Meetings",
         "Record management",
       ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("D2: lines up the Work and Meetings bands, headings, icons and Work's actions at 1366 px", async () => {
+    const server = await running();
+    try {
+      const s = await populated(server.store);
+      assert.equal(s.engagement.id, "engagement-1", "the first engagement is engagement-1");
+      await assertEngagementPanelAlignment(
+        server.origin,
+        `/engagements/${s.engagement.id}`,
+        "the populated engagement",
+      );
     } finally {
       await server.close();
     }
