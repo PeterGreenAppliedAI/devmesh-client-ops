@@ -676,7 +676,9 @@ function scopeHistories(
 ): string {
   const histories: string[] = [];
   if (taskRows.length > 0) {
-    histories.push(nested(headings.tasks, workList("/tasks", taskRows, { today, clientRow: true })));
+    histories.push(
+      nested(headings.tasks, workList("/tasks", taskRows, { today, clientRow: true, projectTasks: true })),
+    );
   }
   if (itemRows.length > 0) {
     histories.push(nested(headings.items, workList("/items", itemRows, { today, clientRow: true })));
