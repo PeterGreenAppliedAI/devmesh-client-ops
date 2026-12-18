@@ -61,13 +61,14 @@ No credentials, real host names, SSH key paths or client records belong in this 
 
 ### Try it and diagnose a stopped web app
 
-After restarting Claude Desktop, ask which tools `client-ops` offers. The bridge advertises the whole closed catalogue of 16 tools from `src/ops-tools.ts`, so later catalogue additions appear the same way without bridge changes:
+After restarting Claude Desktop, ask which tools `client-ops` offers. The bridge advertises the whole closed catalogue of 17 tools from `src/ops-tools.ts`, so later catalogue additions appear the same way without bridge changes:
 
 - **Lookups** — `list_clients` (an empty, closed object input), `get_client`, `get_engagement`, `get_project` and `get_meeting`.
 - **Queries** — `search_records` (one literal, case-insensitive query over the six record groups), `list_open_tasks` and `list_due_tasks` (overdue and the next seven days from the server's local today).
 - **Hierarchy creates** — `create_client`, `create_engagement` and `create_project`.
 - **Work creates** — `create_task`, `create_work_item` and `create_meeting`.
 - **Status updates** — `set_task_status` and `set_work_item_state`.
+- **Transcript attachment** — `attach_transcript` (one meeting id and plain text, inside an inclusive 10 MiB content allowance; Word and PDF uploads stay on the web import pages).
 
 Calling `list_clients` returns one text block containing the JSON result: the active clients of the workspace in stored order, each with its `id`, `name` and `scope`. Supplying an argument the operation does not accept, such as `{"archive":true}`, returns an error result naming the unsupported field, and the session stays usable.
 
@@ -86,6 +87,14 @@ The two updates take only their two required string fields and can change nothin
 - `set_task_status({taskId, status})` accepts `open`, `in_progress` (shown in the web app as **In progress**), `waiting` and `done`, and every move between them is allowed, including reopening a done task.
 - `set_work_item_state({itemId, state})` accepts `open` and `closed`, and reopening a closed item is allowed.
 
-Each returns the committed `{ task }` or `{ item }` with its named scope (client, engagement and project) and keeps every other field — title, placement, owner, due date, context — as stored. The supplied ID must be an exact visible id: an absent or effectively archived record answers 404 naming the requested task or work item. Any extra field, such as `title`, `owner`, `parentId`, `archived` or `clearProject`, is refused with `Unknown argument: <field>.`, so a status change can never submit a second edit. An invalid status or state is refused with `Choose a valid status` or `Choose a valid state`, the same wording the record's own form shows. There is no tool for deleting, archiving, unarchiving, generic editing, raw HTTP, documents or further hierarchy edits such as renaming or moving a record; the web app's own forms remain the place for those.
+Each returns the committed `{ task }` or `{ item }` with its named scope (client, engagement and project) and keeps every other field — title, placement, owner, due date, context — as stored. The supplied ID must be an exact visible id: an absent or effectively archived record answers 404 naming the requested task or work item. Any extra field, such as `title`, `owner`, `parentId`, `archived` or `clearProject`, is refused with `Unknown argument: <field>.`, so a status change can never submit a second edit. An invalid status or state is refused with `Choose a valid status` or `Choose a valid state`, the same wording the record's own form shows. `attach_transcript({meetingId, text})` is the ninth asynchronous write and takes only those two required strings: the meeting id from `get_meeting`-style lookups such as `get_engagement`, `get_project` or `create_meeting`, and the transcript text read literally — a path-like string is stored as text, and no filename, file or meeting edit is accepted. The text is measured as UTF-8 and must be at most 10,485,760 bytes inclusive; the surrounding JSON envelope, including its escapes, does not count against that allowance, so a JSON body may be larger than the ordinary 16 KiB limit for this one operation and no other. A synthetic call:
+
+```json
+{"operation":"attach_transcript","arguments":{"meetingId":"meeting-1","text":"Ada: Cobaltfinch approved.\n\nSam: noted."}}
+```
+
+It returns one text block containing `{"meetingId":"meeting-1","outcome":"attached"}`, where `outcome` is `attached` (the meeting's first transcript), `reused` (the exact original is already stored, or canonical content the engagement already holds) or `new_source` (a distinct original added to the same meeting), and `meetingId` is the actual committed meeting id — which names another meeting when canonical reuse points at one. The meeting keeps its title, date, notes and placement. Oversized pasted text answers 413 with `The original content is <n> bytes; it must be at most 10485760 bytes. Nothing was truncated.`; a missing or effectively archived meeting answers 404 with `Unknown meeting <meetingId>.`; lone surrogates and different content aimed at a meeting that already holds a transcript answer 400 naming the refusal. Word (`.docx`) and PDF uploads are available only on the web import pages, never through this tool.
+
+There is no tool for deleting, archiving, unarchiving, generic editing, raw HTTP, documents or further hierarchy edits such as renaming or moving a record; the web app's own forms remain the place for those.
 
 If the web app is not running on the configured port, calls fail with the readable error `Cannot reach client-ops at http://127.0.0.1:3000. Start the web app and try again.` (with the port you configured). Tool discovery and the session itself still work, so a stopped web app is recognised by that message: start `node dist/index.js --port <P>` on the remote host and try the same tool again rather than reconnecting Claude Desktop.

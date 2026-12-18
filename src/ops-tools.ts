@@ -479,6 +479,28 @@ const OPERATIONS: readonly OpsOperation[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "attach_transcript",
+    description:
+      "Attach plain transcript text to one visible meeting and return the committed meetingId and outcome. Supply the meetingId from get_engagement, get_project or create_meeting, and the text to import as plain text: the operation reads the string literally, so a path-like value is stored as text and no file, filename, attachment or meeting edit is accepted. The text is measured in UTF-8 and must be at most 10,485,760 bytes inclusive; the JSON envelope and its escaping consume wire bytes only. A successful import answers { meetingId, outcome } where outcome is attached for a meeting's first transcript, reused for canonical content the engagement already holds or an exact repeat of a stored original, and new_source for a distinct original added to the same canonical transcript; the returned meetingId is the actual committed meeting id, which may name another meeting when canonical reuse points elsewhere. The meeting keeps its title, date, notes and placement, an exact repeat adds no source and no activity, and different content aimed at a meeting that already holds a transcript is refused. A missing or effectively archived meeting answers 404 with Unknown meeting <meetingId>. Word and PDF uploads are available only on the web import pages, never through this operation.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        meetingId: {
+          type: "string",
+          description:
+            "The exact stored meeting id, as get_engagement, get_project or create_meeting returns it; it must be nonblank and name a visible meeting.",
+        },
+        text: {
+          type: "string",
+          description:
+            "The plain transcript text to attach, stored exactly as supplied and read literally. It must be nonblank and at most 10,485,760 UTF-8 bytes inclusive.",
+        },
+      },
+      required: ["meetingId", "text"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 /**
