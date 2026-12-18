@@ -25,6 +25,8 @@ import {
   createMeetingOperation,
   createTaskOperation,
   createWorkItemOperation,
+  setTaskStatusOperation,
+  setWorkItemStateOperation,
 } from "./ops-writes.ts";
 
 /** One JSON reply the shell writes as `application/json; charset=utf-8`. */
@@ -57,12 +59,29 @@ function errorReply(status: number, error: string): OpsReply {
 function placementMissingMessage(error: MissingRecordError): string | undefined {
   const message = error.message;
   if (!message.endsWith(".")) return undefined;
-  for (const family of ["client", "engagement", "project"] as const) {
+  for (const family of ["client", "engagement", "project", "task", "work item"] as const) {
     if (message.startsWith(`Unknown ${family} `) && message.length > `Unknown ${family} .`.length) {
       return message;
     }
   }
   return undefined;
+}
+
+/**
+ * The store's enum validators' own reasons for the two status-changing
+ * operations, mapped to the wording the record form shows a person. Every
+ * other validation reason is passed through unchanged.
+ */
+const TASK_STATUS_REASON = "task.status must be one of open, in_progress, waiting, done";
+const ITEM_STATE_REASON = "work item.state must be one of open, closed";
+const TASK_STATUS_CHOICE = "Choose a valid status";
+const ITEM_STATE_CHOICE = "Choose a valid state";
+
+/** One validation failure's API wording: the form's choice prompt or the reason as is. */
+function validationReason(message: string): string {
+  if (message === TASK_STATUS_REASON) return TASK_STATUS_CHOICE;
+  if (message === ITEM_STATE_REASON) return ITEM_STATE_CHOICE;
+  return message;
 }
 
 /**
@@ -73,7 +92,7 @@ function placementMissingMessage(error: MissingRecordError): string | undefined 
  * fixed generic reason so no exception message, path or store detail leaks.
  */
 function writeFailure(error: unknown): OpsReply {
-  if (error instanceof ValidationError) return errorReply(400, error.message);
+  if (error instanceof ValidationError) return errorReply(400, validationReason(error.message));
   if (error instanceof MissingRecordError) {
     return errorReply(404, placementMissingMessage(error) ?? "Not found.");
   }
@@ -105,7 +124,7 @@ function pendingWriteReply(work: Promise<unknown>): OpsReply {
   });
   const requireSettled = (): OpsReply => {
     if (settled === undefined) {
-      throw new Error("The create operation has not settled yet; await the reply before reading it.");
+      throw new Error("The write operation has not settled yet; await the reply before reading it.");
     }
     return settled;
   };
@@ -271,15 +290,18 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * due operation reads the clock, deriving the server's local calendar day once
  * through `localCalendarToday`; every other read operation reads no time.
  *
- * The three create operations are the one exception to the synchronous read
- * shape: their branch resolves placement from one `store.snapshot()`, awaits
- * the store's serialized mutation exactly once and returns an awaitable reply
- * whose status and body exist only after that commit has settled, so a refused
- * create is mapped the same way — `400` with a `ValidationError`'s own readable
- * reason, `404` with the placement resolver's unknown-target message or the
- * generic `Not found.`, and `500` with the fixed generic reason — while the
- * failure still reaches the JSON error mapping. Every other branch stays
- * synchronous because its caller reads the status and body directly.
+ * The five asynchronous writes are the one exception to the synchronous read
+ * shape: the three creates resolve placement from one `store.snapshot()`, the
+ * two status operations check the exact visible id against one snapshot, and
+ * each branch awaits the store's serialized mutation exactly once and returns
+ * an awaitable reply whose status and body exist only after that commit has
+ * settled. A refused write is mapped the same way — `400` with a
+ * `ValidationError`'s own readable reason (the two status reasons become the
+ * form's own `Choose a valid status` and `Choose a valid state` prompts), `404`
+ * with the resolver's unknown-target message or the generic `Not found.`, and
+ * `500` with the fixed generic reason — while the failure still reaches the
+ * JSON error mapping. Every other branch stays synchronous because its caller
+ * reads the status and body directly.
  */
 export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array): OpsReply {
   const envelope = readEnvelope(bytes);
@@ -338,6 +360,10 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
         return pendingWriteReply(createWorkItemOperation(store, args));
       case "create_meeting":
         return pendingWriteReply(createMeetingOperation(store, args));
+      case "set_task_status":
+        return pendingWriteReply(setTaskStatusOperation(store, args));
+      case "set_work_item_state":
+        return pendingWriteReply(setWorkItemStateOperation(store, args));
       default:
         return errorReply(400, OPS_UNKNOWN_OPERATION);
     }

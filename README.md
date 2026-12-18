@@ -61,6 +61,22 @@ No credentials, real host names, SSH key paths or client records belong in this 
 
 ### Try it and diagnose a stopped web app
 
-After restarting Claude Desktop, ask which tools `client-ops` offers; the list advertises `list_clients` (an empty, closed object input), and later catalogue additions appear the same way without bridge changes. Calling `list_clients` returns one text block containing the JSON result: the active clients of the workspace in stored order, each with its `id`, `name` and `scope`. Supplying an argument the operation does not accept, such as `{"archive":true}`, returns an error result naming the unsupported field, and the session stays usable.
+After restarting Claude Desktop, ask which tools `client-ops` offers. The bridge advertises the whole closed catalogue of 13 tools from `src/ops-tools.ts`, so later catalogue additions appear the same way without bridge changes:
+
+- **Lookups** — `list_clients` (an empty, closed object input), `get_client`, `get_engagement`, `get_project` and `get_meeting`.
+- **Queries** — `search_records` (one literal, case-insensitive query over the six record groups), `list_open_tasks` and `list_due_tasks` (overdue and the next seven days from the server's local today).
+- **Additions** — `create_task`, `create_work_item` and `create_meeting`.
+- **Status updates** — `set_task_status` and `set_work_item_state`.
+
+Calling `list_clients` returns one text block containing the JSON result: the active clients of the workspace in stored order, each with its `id`, `name` and `scope`. Supplying an argument the operation does not accept, such as `{"archive":true}`, returns an error result naming the unsupported field, and the session stays usable.
+
+The three additions take a placement — `clientId`, `engagementId` or `projectId`, at least one — and copy the fields they are given: `create_task` needs a nonblank `title` and accepts `status`, `priority`, `owner`, `dueDate` (a real `YYYY-MM-DD` day) and `context`; `create_work_item` needs `title` and `kind` (`decision`, `question`, `blocker`, `commitment`, `waiting`, `follow_up`) and accepts `context` and `state`; `create_meeting` needs `title` and `date` and accepts `notes`. `clientId` alone resolves only when that client has exactly one effectively visible engagement — when it has several, the refusal names the choices, so supply `engagementId` as well. A `projectId` resolves its stored engagement and client, so the other two may be omitted, and any supplied parent that disagrees with that stored chain is refused. Omit `projectId`, or pass the empty string, to place the record under the engagement with no project.
+
+The two updates take only their two required string fields and can change nothing else:
+
+- `set_task_status({taskId, status})` accepts `open`, `in_progress` (shown in the web app as **In progress**), `waiting` and `done`, and every move between them is allowed, including reopening a done task.
+- `set_work_item_state({itemId, state})` accepts `open` and `closed`, and reopening a closed item is allowed.
+
+Each returns the committed `{ task }` or `{ item }` with its named scope (client, engagement and project) and keeps every other field — title, placement, owner, due date, context — as stored. The supplied ID must be an exact visible id: an absent or effectively archived record answers 404 naming the requested task or work item. Any extra field, such as `title`, `owner`, `parentId`, `archived` or `clearProject`, is refused with `Unknown argument: <field>.`, so a status change can never submit a second edit. An invalid status or state is refused with `Choose a valid status` or `Choose a valid state`, the same wording the record's own form shows. There is no tool for deleting, archiving, unarchiving, generic editing, raw HTTP, documents or hierarchy creation; the web app's own forms remain the place for those.
 
 If the web app is not running on the configured port, calls fail with the readable error `Cannot reach client-ops at http://127.0.0.1:3000. Start the web app and try again.` (with the port you configured). Tool discovery and the session itself still work, so a stopped web app is recognised by that message: start `node dist/index.js --port <P>` on the remote host and try the same tool again rather than reconnecting Claude Desktop.
