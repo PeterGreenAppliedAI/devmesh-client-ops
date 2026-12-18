@@ -1,13 +1,9 @@
-# Project deadlines on phones
+# Project task deadlines
 
-**A · Inline deadlines**  
-A calendar icon, full date and urgency badge share a line just below each title. Owner, priority and status sit together underneath. If the deadline runs out of room, the badge moves down as a unit.
+## projects-project-1.html
 
-**B · Calendar tiles**  
-A left column emphasizes the weekday and day, with the month, year and urgency directly below. The tiles echo the meeting dates and leave less space for long task titles.
+At 390 px, each task shows its full date directly below the title. The calendar icons line up on the left, and each urgency badge sits beside its date. Owner, priority and status share the next line, so a longer name cannot push the deadline out of place.
 
-**C · Deadline column**  
-A divider separates deadlines on the right from ownership and status on the left. The urgency label sits beneath the date. On narrower screens, the pair moves below the other details.
+When space gets tight, the whole badge moves below the date. Titles and owner names can wrap without being cut off. The desktop layout, navigation and other project sections retain the selected design.
 
-**Recommendation**  
-Choose A. At 390 px, it gives every title the full available width and keeps the full date and badge on one line. Longer owner names can wrap without moving the deadline.
+The HTML and CSS match the supplied option A files exactly. I checked the existing phone renders in both themes and verified text contrast. The sandbox prevented a fresh browser render.
