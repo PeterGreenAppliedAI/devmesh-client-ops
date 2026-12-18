@@ -62,6 +62,12 @@ function requirePauses(start: number, pauses: TimerPauses): TimerPauses {
     if (pauseStart < start) {
       throw new ValidationError("a pause cannot begin before the session start");
     }
+    // The overlap check precedes the open-pause branch so a final open
+    // interval is checked against the previous closed one exactly like a
+    // closed interval.
+    if (previousEnd !== null && pauseStart < previousEnd) {
+      throw new ValidationError("pauses must be chronological, nonoverlapping intervals");
+    }
     if (resume === null) {
       openSeen = true;
       previousEnd = null;
@@ -71,12 +77,19 @@ function requirePauses(start: number, pauses: TimerPauses): TimerPauses {
     if (resumeAt <= pauseStart) {
       throw new ValidationError("a pause must resume strictly after it begins");
     }
-    if (previousEnd !== null && pauseStart < previousEnd) {
-      throw new ValidationError("pauses must be chronological, nonoverlapping intervals");
-    }
     previousEnd = resumeAt;
   }
   return pauses;
+}
+
+/**
+ * The shared complete-history validation for a timer record or a stopped
+ * timer entry's retained evidence. The start is validated as a finite instant
+ * before the same pause rules the arithmetic applies are enforced.
+ */
+export function requireTimerPauses(start: number, pauses: TimerPauses): TimerPauses {
+  const sessionStart = requireInstant(start, "start");
+  return requirePauses(sessionStart, pauses);
 }
 
 /**

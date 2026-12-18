@@ -110,6 +110,13 @@ function instrumentedStore(inner: Store, calls: Calls): Store {
     setTimeEntriesInvoice: (ids, invoiceNumber, reviewed) =>
       count(() => inner.setTimeEntriesInvoice(ids, invoiceNumber, reviewed)),
     clearTimeEntryInvoice: (id) => count(() => inner.clearTimeEntryInvoice(id)),
+    startTimer: (input) => count(() => inner.startTimer(input)),
+    pauseTimer: () => count(() => inner.pauseTimer()),
+    resumeTimer: () => count(() => inner.resumeTimer()),
+    stopTimer: (input) => count(() => inner.stopTimer(input)),
+    correctTimerEntryEnd: (id, endedAt, edit) =>
+      count(() => inner.correctTimerEntryEnd(id, endedAt, edit)),
+    getRunningTimer: (now) => inner.getRunningTimer(now),
     listTasks: (filter) => inner.listTasks(filter),
     moveTask: (id, status, scope, expected) => count(() => inner.moveTask(id, status, scope, expected)),
     listItems: (filter) => inner.listItems(filter),

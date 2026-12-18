@@ -112,6 +112,12 @@ async function newFixture(): Promise<Fixture> {
     setTimeEntriesInvoice: (ids, invoiceNumber, reviewed) =>
       inner.setTimeEntriesInvoice(ids, invoiceNumber, reviewed),
     clearTimeEntryInvoice: (id) => inner.clearTimeEntryInvoice(id),
+    startTimer: (input) => inner.startTimer(input),
+    pauseTimer: () => inner.pauseTimer(),
+    resumeTimer: () => inner.resumeTimer(),
+    stopTimer: (input) => inner.stopTimer(input),
+    correctTimerEntryEnd: (id, endedAt, edit) => inner.correctTimerEntryEnd(id, endedAt, edit),
+    getRunningTimer: (now) => inner.getRunningTimer(now),
     listTasks: (filter) => inner.listTasks(filter),
     moveTask: (id, status, scope, expected) => inner.moveTask(id, status, scope, expected),
     listItems: (filter) => inner.listItems(filter),

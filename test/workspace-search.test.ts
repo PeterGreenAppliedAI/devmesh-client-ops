@@ -8,7 +8,7 @@ import { ENGAGEMENT_STATUSES, TASK_STATUSES, ITEM_STATES, type EngagementStatus 
 const keys = ['clients', 'engagements', 'projects', 'tasks', 'items', 'meetings', 'passages'] as const;
 
 /** A writable view of a detached snapshot, so a test can shape its fixture. */
-type Mutable<T> = T extends readonly (infer U)[] ? Mutable<U>[] : T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T;
+type Mutable<T> = T extends readonly [unknown, ...unknown[]] ? T : T extends readonly (infer U)[] ? Mutable<U>[] : T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T;
 
 function passage(id: string, text: string, start = 0, sourceId = 's') {
   return { id, sourceId, text, range: { start, end: start + text.length }, location: { start, end: start + text.length, line: 1, column: start + 1 } };
