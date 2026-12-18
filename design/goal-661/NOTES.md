@@ -1,11 +1,14 @@
-# Time tracking on Home
+# Time tracking
 
-**A · Quiet strip** keeps the running timer just below the header. The right column shows confirmed hours against the weekly target, with shortcuts to review drafts and log time.
+The running timer fits between the breadcrumb and New record. On phones it moves below the header. Pause opens a resume control. Stop opens a saved draft.
 
-**B · Weekly ledger** fits the timer between the breadcrumb and New record. A wider summary shows daily hours, drafts and unbilled time. Preview invoice memo opens a sample memo without marking entries billed.
+- **Home** keeps the task agenda and adds a weekly summary with daily hours, a target line and shortcuts.
+- **Time** groups drafts, confirmed unbilled work by client and daily entries. Expand a day to see individual entries. Review the long draft to see the 12-hour warning. Settings includes the weekly target, idle interval, idle prompt preview and invoice prefix.
+- **Log time** shows 50 actual minutes rounded to 0.75 hours. The copied hourly rate can be overridden for this entry.
+- **Review time entry** shows the stopped timer, an adjustable end time and a choice to confirm or keep the draft.
+- **Invoice memo** separates text preview from marking the batch invoiced. The locked state offers per-entry clearing.
+- **Client, engagement and project** each start a timer with the record already selected. The engagement also shows rate and rounding in Details and Edit engagement.
 
-**C · Draft review** pairs a prominent stopwatch with the previous draft. The owner can check how 50 minutes rounds to 0.75 hours and edit the invoice wording while tracking the next session.
+Weekly progress counts confirmed hours. The sample week includes 16.5 billable hours and 3.5 other hours. All data is synthetic.
 
-**I recommend A.** The timer stays easy to find, Pause and Stop keep their labels on a phone, and the task agenda stays near the top. B suits weekly billing reviews. C makes sense for frequent switches between clients.
-
-The samples assume that weekly progress counts confirmed hours. The timer and record actions are static. I reconstructed the missing stylesheet from the supplied screenshot. Chromium couldn't launch here, so the layouts still need a visual check.
+These are static previews. Controls illustrate states without saving changes or recalculating values. The record layouts use reconstructed styles from the supplied screenshots. Chromium could not launch here, so browser rendering remains unverified.
