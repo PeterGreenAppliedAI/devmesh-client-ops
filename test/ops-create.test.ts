@@ -23,10 +23,20 @@ import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { MissingRecordError } from "../src/model.ts";
-import { runOperation } from "../src/ops-api.ts";
+import { runOperation, type OpsReply } from "../src/ops-api.ts";
 import type { Store } from "../src/store.ts";
 import { startHarness, type McpHarness } from "./mcp-harness.ts";
 import { readRecord } from "./record-page.ts";
+
+/**
+ * Wait for one create operation's reply. The create branches answer with the
+ * awaitable reply adapter, so `then` carries the committed `{ result }` or the
+ * mapped refusal once the write's queue has settled; the synchronous read
+ * branches resolve immediately.
+ */
+function settle(reply: OpsReply): Promise<OpsReply> {
+  return Promise.resolve(reply as OpsReply & PromiseLike<OpsReply>);
+}
 
 type Json = Record<string, unknown>;
 
@@ -583,7 +593,7 @@ describe("operations: create — refusals through POST /api/ops leave the worksp
       );
       assert.throws(() => pending.status, "the status is guarded until the write settles");
       assert.throws(() => pending.body, "the body is guarded until the write settles");
-      const settled = await pending;
+      const settled = await settle(pending);
       assert.equal(settled.status, 404);
       assert.deepEqual(JSON.parse(settled.body), { error: "Not found." });
       assert.equal(settled.body.includes("/tmp/secret"), false);
@@ -597,14 +607,16 @@ describe("operations: create — refusals through POST /api/ops leave the worksp
           return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
         },
       }) as Store;
-      const failed = await runOperation(
-        unexpected,
-        () => new Date(),
-        Buffer.from(
-          JSON.stringify({
-            operation: "create_work_item",
-            arguments: { engagementId: "engagement-1", title: "Item", kind: "question" },
-          }),
+      const failed = await settle(
+        runOperation(
+          unexpected,
+          () => new Date(),
+          Buffer.from(
+            JSON.stringify({
+              operation: "create_work_item",
+              arguments: { engagementId: "engagement-1", title: "Item", kind: "question" },
+            }),
+          ),
         ),
       );
       assert.equal(failed.status, 500);
