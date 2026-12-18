@@ -17,6 +17,7 @@
 import assert from "node:assert/strict";
 import { attrOf, glyphIn, Page, readDisclosure, visibleText, type Disclosure, type PageElement } from "./page-reader.ts";
 import type { Locator } from "playwright-core";
+import { readHistoryPeriodsIn, readHistorySwitch, type HistoryPeriodReading, type HistorySwitchReading } from "./history-page.ts";
 import {
   computedPixel,
   computedStyle,
@@ -137,6 +138,10 @@ export interface BoardCard {
     /** The status kind of the lane the card is grouped in, or "" when no lane groups it. */
     readonly lane: string;
   };
+  /** The status badge the card's own tools row states, with its tone. */
+  readonly status: { readonly label: string; readonly tone: string };
+  /** The completion line a finished card states, with its wording and stored day. */
+  readonly finished: { readonly text: string; readonly day: string };
   /** The card's own raw markup, for the escaping checks that read the bytes emitted. */
   readonly outer: string;
   /** The face's own raw markup, so a test can check what the closed face carries. */
@@ -193,6 +198,20 @@ export interface KanbanPage {
   readonly introHrefs: readonly string[];
   /** The lanes, in document order. */
   readonly lanes: readonly BoardLane[];
+  /** The counted history switch the board header carries, or undefined. */
+  readonly showDone: HistorySwitchReading | undefined;
+  /** The finished-history periods the board reveals, each with its own cards. */
+  readonly historyPeriods: readonly BoardHistoryPeriod[];
+}
+
+/** One revealed history period: its summary and the cards it holds. */
+export interface BoardHistoryPeriod {
+  readonly period: string;
+  readonly kind: string;
+  readonly count: string;
+  readonly summary: string;
+  readonly open: boolean;
+  readonly cards: readonly BoardCard[];
 }
 
 /** The five facts one card's disclosure prints, in the order it prints them. */
@@ -321,6 +340,8 @@ function cardOf(page: Page, element: PageElement): BoardCard {
       forms: page.descendants(face).filter((one) => one.tag === "form").length,
       factTables: page.descendants(face).filter((one) => one.tag === "dl").length,
     },
+    status: statusOf(page, element),
+    finished: finishedOf(page, face),
     toolsBeforeFace:
       options !== undefined &&
       face !== undefined &&
@@ -334,6 +355,24 @@ function cardOf(page: Page, element: PageElement): BoardCard {
     outer: element.outer,
     faceOuter: face?.outer ?? "",
   };
+}
+
+/** The status badge a card states in its own tools row, with its tone. */
+function statusOf(page: Page, element: PageElement): { label: string; tone: string } {
+  const badge = page
+    .within(element, "data-field")
+    .find((one) => attrOf(one, "data-field") === "status");
+  if (badge === undefined) return { label: "", tone: "" };
+  const tone = page.within(badge, "data-tone")[0] ?? badge;
+  return { label: visibleText(badge), tone: attrOf(tone, "data-tone") };
+}
+
+/** One finished card's completion line: its wording and stored day. */
+function finishedOf(page: Page, face: PageElement | undefined): { text: string; day: string } {
+  const line = fieldElement(page, face, "finished");
+  if (line === undefined) return { text: "", day: "" };
+  const time = page.descendants(line).find((one) => one.tag === "time");
+  return { text: visibleText(line), day: attrOf(time, "datetime") };
 }
 
 /** One card's identity, grouping and list-item semantics, as a browser nests it. */
@@ -368,6 +407,16 @@ export function boardLaneOf(view: BrowserPage, kind: string): Locator {
 /** One card inside its lane, found by the stored task id. */
 export function boardCardOf(view: BrowserPage, lane: string, taskId: string): Locator {
   return boardLaneOf(view, lane).locator(`[data-record-id="${taskId}"]`).first();
+}
+
+/** One revealed history period inside the board, found by its period key. */
+export function boardHistoryPeriodOf(view: BrowserPage, period: string): Locator {
+  return view.locator(`[data-history-period="${period}"]`).first();
+}
+
+/** One card inside a revealed history period, found by the stored task id. */
+export function boardHistoryCardOf(view: BrowserPage, period: string, taskId: string): Locator {
+  return boardHistoryPeriodOf(view, period).locator(`[data-record-id="${taskId}"]`).first();
 }
 
 /** The number of used grid tracks the board itself draws at the live width. */
@@ -674,6 +723,20 @@ export function readKanban(html: string): KanbanPage {
     // the scope is included as well as its descendants.
     lanes: [...(scope !== undefined && attrOf(scope, "data-lane") !== "" ? [scope] : []), ...page.within(scope, "data-lane")]
       .map((element) => laneOf(page, element)),
+    showDone:
+      page.withAttr("data-history-switch").some((one) => attrOf(one, "data-history-switch") === "done")
+        ? readHistorySwitch(page, "done")
+        : undefined,
+    historyPeriods: readHistoryPeriodsIn(page, scope, (element) => cardOf(page, element)).map(
+      (one: HistoryPeriodReading<BoardCard>): BoardHistoryPeriod => ({
+        period: one.period,
+        kind: one.kind,
+        count: one.count,
+        summary: one.summary,
+        open: one.open,
+        cards: one.rows,
+      }),
+    ),
   };
 }
 
@@ -745,13 +808,25 @@ export function laneCounts(board: KanbanPage): number[] {
   return board.lanes.map((lane) => lane.count);
 }
 
-/** One card by its stored id, inside any lane, or undefined. */
+/** Every card the board displays, active lanes then revealed history. */
+export function allCards(board: KanbanPage): readonly BoardCard[] {
+  return [...board.lanes.flatMap((lane) => lane.cards), ...board.historyPeriods.flatMap((period) => period.cards)];
+}
+
+/** Every displayed card id, active lanes then revealed history. */
+export function allCardIds(board: KanbanPage): readonly string[] {
+  return allCards(board).map((card) => card.id);
+}
+
+/** One card by its stored id, inside any lane or revealed period, or undefined. */
 export function cardOfId(board: KanbanPage, id: string): BoardCard | undefined {
-  for (const lane of board.lanes) {
-    const found = lane.cards.find((card) => card.id === id);
-    if (found !== undefined) return found;
-  }
-  return undefined;
+  return allCards(board).find((card) => card.id === id);
+}
+
+/** One revealed history period by its key, such as `this-week` or `2026-11`. */
+export function historyPeriodOf(board: KanbanPage, period: string): BoardHistoryPeriod | undefined {
+  const found = board.historyPeriods.filter((one) => one.period === period);
+  return found.length === 1 ? found[0] : undefined;
 }
 
 /** The lane a stored task id is displayed in, or "" when no lane shows it. */

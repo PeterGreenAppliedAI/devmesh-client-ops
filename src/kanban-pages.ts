@@ -69,9 +69,13 @@ import { renderTasksDocument, TASK_BOARD_ID, TASK_LIST_ID } from "./task-views.t
 import { createStartHref } from "./create-start-pages.ts";
 import { layoutContextFor } from "./layout.ts";
 import { initialsOf, localCalendarToday, taskDate } from "./dashboard.ts";
-import { enumLabel } from "./ui-values.ts";
+import { enumLabel, statusBadge } from "./ui-values.ts";
 import { icon, priorityGlyph } from "./ui-icons.ts";
 import { titleLink } from "./work-pages.ts";
+import { groupFinished } from "./finished-history.ts";
+import { HISTORY_STYLE, historyFinishDate, historySections, historySwitch } from "./history-controls.ts";
+import type { HistoryPreferences } from "./history-preferences.ts";
+import type { FinishedGroup } from "./finished-history.ts";
 
 /** The result of rendering one board page, or a fixed redirect after a move. */
 export type KanbanPage = Page | Redirect;
@@ -83,6 +87,8 @@ export interface KanbanRequest {
   readonly path: string;
   /** The form fields of an accepted POST; empty for a GET. */
   readonly form: Readonly<Record<string, string>>;
+  /** The remembered history preferences the server supplies for an eligible GET. */
+  readonly history?: HistoryPreferences;
 }
 
 /** A guarded board route; `render` runs only after the request checks pass. */
@@ -315,6 +321,7 @@ function card(
   today: string,
   titleId: string,
   clientTone: string,
+  history = false,
 ): string {
   const clientLink =
     client === undefined
@@ -342,7 +349,17 @@ function card(
       : `<span class="card-owner" data-field="owner"><span class="avatar" aria-hidden="true">${escapeHtml(initialsOf(task.owner))}</span><span data-field="owner-name">${escapeHtml(task.owner)}</span></span>`;
   const dated = task.dueDate !== undefined && task.dueDate !== "";
   const date = dated
-    ? `<p class="card-bottom" data-field="date">${icon("calendar")}${taskDate(task, today)}</p>`
+    ? `<p class="card-bottom" data-field="date">${icon("calendar")}${history ? "Due " : ""}${taskDate(task, today)}</p>`
+    : "";
+  // A finished card states its status on the face and, when the scope stored
+  // one, its completion date on its own line beside the separately labelled due
+  // date; the active lanes keep the lane heading as their status statement.
+  const statusField = history
+    ? `<span class="card-status" data-field="status">${statusBadge("done")}</span>`
+    : "";
+  const finishedDate = historyFinishDate("done", task.finishedOn);
+  const finished = history
+    ? `<p class="finished" data-field="finished">${finishedDate === "" ? "Finish date not recorded" : finishedDate}</p>`
     : "";
   // The stored priority token supplies both the chip's own tone class and the
   // glyph beside the words, exactly as the dashboard draws it: double chevrons
@@ -367,6 +384,7 @@ function card(
     `<li class="row board-card" data-row data-record-id="${escapeHtml(task.id)}">`,
     `<div class="card-tools">`,
     priority,
+    statusField,
     `<details class="card-options" data-disclosure="options"><summary aria-label="Task options for ${escapeHtml(task.title)}">${icon("more")}<span class="visually-hidden">${TASK_OPTIONS}</span><span class="close-position" aria-hidden="true"><span class="close-hit" data-close>${icon("close")}</span></span></summary>`,
     `<div class="opt-panel card-options-body" data-options-panel="options">`,
     `<header class="panel-heading"><span class="heading-icon">${icon("file")}</span><span class="panel-title" role="heading" aria-level="4">${TASK_OPTIONS}</span></header>`,
@@ -385,6 +403,7 @@ function card(
     `<h3 class="card-title" data-field="title" id="${escapeHtml(titleId)}">${titleLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}</h3>`,
     clientFace,
     owner,
+    finished,
     date,
     `</div>`,
     `</li>`,
@@ -476,14 +495,43 @@ function boardCreation(snapshot: Snapshot, board: KanbanBoard): string {
  * cards. An empty lane is its header alone — no creation control, no empty
  * sentence — so a board with nothing due reads as four counts.
  */
+interface CardLookup {
+  readonly clients: ReadonlyMap<string, Client>;
+  readonly engagements: ReadonlyMap<string, Engagement>;
+  readonly projects: ReadonlyMap<string, Project>;
+}
+
+/**
+ * One card built from its stored task through the shared lookup: the active
+ * lanes and the finished history alike reuse this one builder, so a card's
+ * links, owner, priority, escaping and move form never drift between them.
+ */
+function cardFor(
+  task: Task,
+  board: KanbanBoard,
+  lookup: CardLookup,
+  today: string,
+  titleId: string,
+  status: KanbanGroupKind,
+  history: boolean,
+): string {
+  return card(
+    task,
+    lookup.clients.get(task.clientId),
+    lookup.engagements.get(task.engagementId),
+    task.projectId === undefined ? undefined : lookup.projects.get(task.projectId),
+    moveForm(task, status, board.scope, titleId),
+    today,
+    titleId,
+    clientToneOf(lookup.clients, task.clientId),
+    history,
+  );
+}
+
 function column(
   group: KanbanGroup,
   board: KanbanBoard,
-  lookup: {
-    readonly clients: ReadonlyMap<string, Client>;
-    readonly engagements: ReadonlyMap<string, Engagement>;
-    readonly projects: ReadonlyMap<string, Project>;
-  },
+  lookup: CardLookup,
   today: string,
 ): string {
   const heading = `<header class="lane-head"><h2 class="lane-name"><i aria-hidden="true"></i><span data-field="lane-name">${escapeHtml(enumLabel(group.kind))}</span></h2><span class="lane-count" data-field="lane-count">${group.tasks.length}</span></header>`;
@@ -492,29 +540,11 @@ function column(
     return `<section class="board-column lane column-${escapeHtml(group.kind)}" ${lane}>${heading}</section>`;
   }
   const cards = group.tasks
-    .map((task, index) => {
-      const titleId = `card-${group.kind}-row-${index + 1}`;
-      return card(
-        task,
-        lookup.clients.get(task.clientId),
-        lookup.engagements.get(task.engagementId),
-        task.projectId === undefined ? undefined : lookup.projects.get(task.projectId),
-        moveForm(task, group.kind, board.scope, titleId),
-        today,
-        titleId,
-        clientToneOf(lookup.clients, task.clientId),
-      );
-    })
+    .map((task, index) => cardFor(task, board, lookup, today, `card-${group.kind}-row-${index + 1}`, group.kind, false))
     .join("");
   return `<section class="board-column lane column-${escapeHtml(group.kind)}" ${lane}>${heading}<ul class="rows">${cards}</ul></section>`;
 }
 
-/**
- * The tint the card's client dot takes. A client keeps one tone by its
- * position in the workspace's own client order, so the same client keeps its
- * colour when the operator switches scope; every tone is a shared palette
- * pair, never a literal colour.
- */
 function clientToneOf(clients: ReadonlyMap<string, Client>, clientId: string): string {
   const order = [...clients.keys()];
   const at = order.indexOf(clientId);
@@ -537,24 +567,74 @@ function boardNotice(snapshot: Snapshot, board: KanbanBoard): string {
   return archiveNotice(snapshot, record, { family: SCOPE_FAMILY[board.scope.kind] });
 }
 
+/** The optional presentation settings of the reusable board fragment. */
+export interface BoardFragmentOptions {
+  /** True when the remembered Show done choice is on. */
+  readonly showDone?: boolean;
+  /** False when an enclosing toolbar already supplies the Show done switch. */
+  readonly includeSwitch?: boolean;
+}
+
 /**
- * The board's own header and lanes as one fragment: the `Task board` title and
- * the scope's one closed picker, then the four counted lanes with their cards.
- * It is the markup both the standalone board page and the composed Tasks
- * document's Board panel render, so a board never drifts between the two
- * entry points. The local day is passed in, so a caller derives it once.
+ * The board's own header and lanes as one fragment. Without options it is the
+ * four counted lanes the workspace Tasks document composes; with options it is
+ * the scoped board: three active lanes, the counted Show done switch beside the
+ * scope picker and, when the switch is on, the grouped finished cards beneath.
+ * The local day is passed in, so a caller derives it once.
  */
-export function renderBoardFragment(board: KanbanBoard, snapshot: Snapshot, today: string): string {
-  const clients = new Map(snapshot.clients.map((client) => [client.id, client]));
-  const engagements = new Map(snapshot.engagements.map((engagement) => [engagement.id, engagement]));
-  const projects = new Map(snapshot.projects.map((project) => [project.id, project]));
-  const columns = board.groups
-    .map((group) => column(group, board, { clients, engagements, projects }, today))
-    .join("\n");
+export function renderBoardFragment(
+  board: KanbanBoard,
+  snapshot: Snapshot,
+  today: string,
+  options?: BoardFragmentOptions,
+): string {
+  const lookup: CardLookup = {
+    clients: new Map(snapshot.clients.map((client) => [client.id, client])),
+    engagements: new Map(snapshot.engagements.map((engagement) => [engagement.id, engagement])),
+    projects: new Map(snapshot.projects.map((project) => [project.id, project])),
+  };
+  if (options === undefined) {
+    const columns = board.groups.map((group) => column(group, board, lookup, today)).join("\n");
+    return [
+      `<div class="boardbar" data-board-header>${boardHeading()}${scopePicker(snapshot, board)}</div>`,
+      `<div class="board" role="group" aria-label="Kanban board">${columns}</div>`,
+    ].join("\n");
+  }
+  const showDone = options.showDone ?? false;
+  const includeSwitch = options.includeSwitch ?? true;
+  const active = board.groups.filter((group) => group.kind !== "done");
+  const done = board.groups.find((group) => group.kind === "done")?.tasks ?? [];
+  const columns = active.map((group) => column(group, board, lookup, today)).join("\n");
+  const toggle = includeSwitch
+    ? historySwitch({ kind: "done", enabled: showDone, count: done.length, returnTo: boardPath(board.scope) })
+    : "";
+  const controls = toggle === "" ? scopePicker(snapshot, board) : `<div class="board-controls" data-board-controls>${toggle}${scopePicker(snapshot, board)}</div>`;
+  const header = `<div class="boardbar" data-board-header>${boardHeading()}${controls}</div>`;
+  // The history rows share one increasing Done-row counter across every period,
+  // so each finished card's title ID is unique on the board while the active
+  // lanes keep their existing positional IDs.
+  let doneRow = 0;
+  const groups: readonly FinishedGroup<Task>[] = showDone ? groupFinished(done, today) : [];
+  const history = historySections<Task>({
+    kind: "done",
+    today,
+    groups,
+    row: (group) =>
+      `<ul class="rows history-rows">${group.rows
+        .map((task) => {
+          doneRow += 1;
+          return cardFor(task, board, lookup, today, `card-done-row-${doneRow}`, "done", true);
+        })
+        .join("")}</ul>`,
+  });
+  const historyPart = history === "" ? "" : `<div class="board-history" data-board-history>${history}</div>`;
   return [
-    `<div class="boardbar" data-board-header>${boardHeading()}${scopePicker(snapshot, board)}</div>`,
-    `<div class="board" role="group" aria-label="Kanban board">${columns}</div>`,
-  ].join("\n");
+    header,
+    `<div class="board" role="group" aria-label="Kanban board" data-board-mode="scoped">${columns}</div>`,
+    historyPart,
+  ]
+    .filter((part) => part !== "")
+    .join("\n");
 }
 
 /**
@@ -565,16 +645,16 @@ export function renderBoardFragment(board: KanbanBoard, snapshot: Snapshot, toda
  * project board keeps its own scoped page — its scoped creation action, archive
  * notice and return path — exactly as before.
  */
-export function renderBoard(snapshot: Snapshot, scope: BoardScope): Page {
+export function renderBoard(snapshot: Snapshot, scope: BoardScope, showDone = false): Page {
   const today = localCalendarToday();
   if (scope.kind === "all") return renderWorkspaceTaskPage("board", snapshot, today);
   const board = selectKanban(snapshot, scope);
   const notice = boardNotice(snapshot, board);
   const creation = boardCreation(snapshot, board);
   const body = [
-    `<style>${BOARD_STYLE}</style>`,
+    `<style>${BOARD_STYLE}${HISTORY_STYLE}</style>`,
     notice,
-    renderBoardFragment(board, snapshot, today),
+    renderBoardFragment(board, snapshot, today, { showDone }),
   ]
     .filter((part) => part !== "")
     .join("\n");
@@ -779,6 +859,19 @@ export const BOARD_STYLE = [
   // Below two columns the panel has no neighbouring lane to float over: it
   // anchors under the ellipsis and is bounded to the card's own space, so both
   // the status select and the Move submit stay on the screen.
+  // The scoped presentation: three active lanes at the laptop width, the counted
+  // Show done switch beside the scope picker, grouped finished cards beneath the
+  // lanes and the completion line on each finished card face.
+  ".board-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--space-2);min-width:0;max-width:100%}",
+  ".board[data-board-mode=scoped]{grid-template-columns:repeat(3,minmax(0,1fr))}",
+  ".board-history{min-width:0;margin-top:var(--space-3)}",
+  ".board-history .history-period+.history-period{margin-top:var(--space-2)}",
+  ".board-history .history-rows{list-style:none;margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-0)}",
+  ".board-history .board-card{margin-bottom:var(--space-2)}",
+  ".board-history .finished{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);font-size:var(--size-xs);color:var(--success-text);font-weight:var(--weight-semibold);margin:var(--space-0);min-width:0}",
+  ".board-card .card-status{display:inline-flex;align-items:center;flex:0 0 auto}",
+  "@media (max-width:1000px){.board[data-board-mode=scoped]{grid-template-columns:repeat(2,minmax(0,1fr))}}",
+  "@media (max-width:560px){.board[data-board-mode=scoped]{grid-template-columns:minmax(0,1fr)}.board-controls{justify-content:flex-start}}",
   "@media (max-width:1000px){.board-card .card-options-body{top:calc(100% + var(--space-2));left:auto;right:var(--space-0);width:min(19.25rem,calc((100vw - var(--space-12)) / 2))}.card-options[open] .close-position{top:calc(100% + var(--space-2));left:auto;right:var(--space-0);width:min(19.25rem,calc((100vw - var(--space-12)) / 2))}.column-waiting .card-options-body,.column-done .card-options-body{right:var(--space-0)}.column-waiting .card-options[open] .close-position,.column-done .card-options[open] .close-position{right:var(--space-0)}.card-options-body::before{display:none}}",
   "@media (max-width:560px){.boardbar{align-items:flex-start}.board-card .card-options-body,.card-options[open] .close-position{width:min(19.25rem,calc(100vw - var(--space-12)))}.board-card .panel-heading{padding-right:var(--space-8)}}",
 ].join("");
@@ -890,7 +983,7 @@ export function kanbanRoutes(store: Store): KanbanRoutes {
   function showBoard(request: KanbanRequest): Page {
     const snap = snapshot();
     const scope = boardScopeFromPath(snap, request.path);
-    return renderBoard(snap, scope);
+    return renderBoard(snap, scope, request.history?.showDone ?? false);
   }
 
   /**

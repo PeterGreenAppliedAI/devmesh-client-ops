@@ -743,11 +743,20 @@ describe("kanban: every column of an active board offers the scope's Add task", 
           `${path} offers its one Add task in main`,
         );
         const read = readKanban(board.body);
-        assert.deepEqual(read.lanes.map((lane) => [lane.name, lane.count]),
-          [["Open", read.lanes[0].count], ["In progress", read.lanes[1].count],
-            ["Waiting", read.lanes[2].count], ["Done", read.lanes[3].count]],
-          `${path} draws the four lanes in order with a count on each`);
-        for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
+        const laneNames = path === "/kanban"
+          ? ["Open", "In progress", "Waiting", "Done"]
+          : ["Open", "In progress", "Waiting"];
+        assert.deepEqual(read.lanes.map((lane) => lane.name), laneNames,
+          `${path} draws its counted active lanes in order with a count on each`);
+        for (const lane of read.lanes) assert.ok(Number.isInteger(lane.count), `${lane.name} is counted`);
+        if (path !== "/kanban") {
+          // A scoped board counts its finished work on the switch instead of
+          // drawing a Done lane, and the switch stays off with nothing revealed.
+          assert.equal(read.showDone?.count, "0", `${path} counts no finished cards`);
+          assert.equal(read.showDone?.enabled, false, `${path} keeps Show done off by default`);
+          assert.deepEqual(read.historyPeriods, [], `${path} reveals no finished cards while off`);
+        }
+        for (const heading of laneNames) {
           const lane = laneNamed(read, heading);
           assert.ok(lane !== undefined, `${path} draws the named ${heading} lane`);
           assert.equal(lane.name, heading, `${heading} is a named lane`);
@@ -756,10 +765,10 @@ describe("kanban: every column of an active board offers the scope's Add task", 
           assert.doesNotMatch(lane.outer, /[?&]status=/, `${heading} names no status`);
         }
         // An empty lane is its heading alone: no sentence, no action.
-        const doneLane = laneNamed(read, "Done")!;
-        assert.equal(doneLane.cards.length, 0, `${path} shows an empty Done lane`);
-        assert.equal(doneLane.count, 0, "the empty lane still shows its zero");
-        assert.doesNotMatch(doneLane.outer, /No completed tasks|action-secondary/);
+        if (path !== "/kanban") {
+          const doneLane = laneNamed(read, "Done");
+          assert.equal(doneLane, undefined, `${path} draws no Done lane while the switch is off`);
+        }
         assert.doesNotMatch(laneNamed(read, "Waiting")!.outer, /No waiting tasks|action-secondary/);
       }
       // A populated lane holds its cards and no action of its own.

@@ -123,6 +123,7 @@ interface RequestOptions {
   readonly method?: string;
   readonly path?: string;
   readonly form?: Record<string, string>;
+  readonly cookie?: string;
   /** The Host header, when it differs from the base origin. */
   readonly host?: string;
 }
@@ -136,6 +137,7 @@ function send(base: string, options: RequestOptions = {}): Promise<Reply> {
     host: url.host,
     "content-length": Buffer.byteLength(body),
   };
+  if (options.cookie !== undefined) headers.cookie = options.cookie;
   if (method === "POST") {
     headers["content-type"] = "application/x-www-form-urlencoded";
     headers.origin = base;
@@ -1015,7 +1017,12 @@ describe("F2 daily operations integration", () => {
       };
       /** Read one board page and check it is the scope's own board. */
       const readBoard = async (path: string): Promise<string> => {
-        const board = await send(base, { path });
+        // A scoped board keeps its finished cards behind the remembered Show
+        // done switch, so the membership checks reveal them with the cookie.
+        const board = await send(base, {
+          path,
+          cookie: path === "/kanban" ? undefined : "devmesh_show_done=1",
+        });
         assert.equal(board.status, 200, path);
         assert.ok(board.body.includes('aria-current="page"'), `${path} marks itself current`);
         // The one closed picker holds the grouped navigation offering every
@@ -1032,7 +1039,7 @@ describe("F2 daily operations integration", () => {
         assert.doesNotMatch(scopeNav, /<section class="board-scopes"/, `${path} keeps no expanded Scopes section`);
         assert.match(
           scopeNav,
-          /<div class="boardbar" data-board-header>[\s\S]*?<\/div>\n<div class="board" role="group" aria-label="Kanban board">/,
+          /<div class="boardbar" data-board-header>[\s\S]*?<\/div>\n<div class="board" role="group" aria-label="Kanban board"[^>]*>/,
           `${path} puts its board header immediately before the lanes`,
         );
         return board.body;
@@ -1060,16 +1067,47 @@ describe("F2 daily operations integration", () => {
           "Waiting": "waiting",
           "Done": "done",
         };
-        for (const title of Object.keys(groupStatus)) {
-          const lane = laneIn(board, title);
-          assert.ok(lane !== undefined, `${path} has the ${title} column`);
-          // The displayed count is the lane's own membership, card for card.
-          assert.equal(lane.count, lane.cards.length, `${path}: ${title} shows the count it holds`);
-          for (const card of lane.cards) {
-            assert.ok(!cards.has(card.id), `${card.id} appears once`);
-            cards.set(card.id, card.outer);
-            // The card's movement form starts on its lane's own status.
-            assert.equal(parseForm(card.outer, `/tasks/${card.id}/move`).controls.get("status"), groupStatus[title]);
+        const seen = readKanban(board);
+        if (path === "/kanban") {
+          // The workspace Board panel keeps its four counted lanes.
+          for (const title of Object.keys(groupStatus)) {
+            const lane = laneIn(board, title);
+            assert.ok(lane !== undefined, `${path} has the ${title} column`);
+            // The displayed count is the lane's own membership, card for card.
+            assert.equal(lane.count, lane.cards.length, `${path}: ${title} shows the count it holds`);
+            for (const card of lane.cards) {
+              assert.ok(!cards.has(card.id), `${card.id} appears once`);
+              cards.set(card.id, card.outer);
+              // The card's movement form starts on its lane's own status.
+              assert.equal(parseForm(card.outer, `/tasks/${card.id}/move`).controls.get("status"), groupStatus[title]);
+            }
+          }
+        } else {
+          // A scoped board draws its three active lanes and reveals its
+          // finished cards beneath them, grouped, with the same card reader.
+          for (const title of ["Open", "In progress", "Waiting"]) {
+            const lane = laneIn(board, title);
+            assert.ok(lane !== undefined, `${path} has the ${title} lane`);
+            assert.equal(lane.count, lane.cards.length, `${path}: ${title} shows the count it holds`);
+            for (const card of lane.cards) {
+              assert.ok(!cards.has(card.id), `${card.id} appears once`);
+              cards.set(card.id, card.outer);
+              assert.equal(parseForm(card.outer, `/tasks/${card.id}/move`).controls.get("status"), groupStatus[title]);
+            }
+          }
+          assert.equal(laneIn(board, "Done"), undefined, `${path} draws no Done lane`);
+          assert.equal(seen.showDone?.enabled, true, `${path} keeps the remembered Show done switch on`);
+          for (const period of seen.historyPeriods) {
+            for (const card of period.cards) {
+              assert.ok(!cards.has(card.id), `${card.id} appears once`);
+              cards.set(card.id, card.outer);
+              assert.equal(card.status.label, "Done", `${card.id}: the finished card states Done`);
+              assert.equal(
+                parseForm(card.outer, `/tasks/${card.id}/move`).controls.get("status"),
+                groupStatus["Done"],
+                `${card.id}: the finished card's form starts on its own status`,
+              );
+            }
           }
         }
         assert.deepEqual([...cards.keys()].sort(), [...expectedTasks[path]].sort(), `${path} shows its own tasks`);
