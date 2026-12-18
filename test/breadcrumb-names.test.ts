@@ -111,8 +111,10 @@ function assertBothPresentations(
 }
 
 /**
- * Follow every linked ancestor of one presentation, check it answers 200 and
- * compare the page's own heading with the record the link names.
+ * Read the ancestry a presentation actually served, compare it with the
+ * expected ordered pairs, then follow each served href. Every destination must
+ * answer 200 and show the raw stored name the snapshot holds for that record as
+ * its own heading — never a label derived from the displayed breadcrumb text.
  */
 async function followAncestry(
   origin: string,
@@ -120,17 +122,23 @@ async function followAncestry(
   where: "masthead" | "menu",
   expected: readonly [string, string][],
   where2: string,
+  names: DestinationNames,
 ): Promise<void> {
-  for (const [label, href] of expected.map(([label, target]) => [label, target] as [string, string])) {
+  const served = ancestryOf(body, where);
+  assert.deepEqual(
+    served,
+    expected.map(([label, href]) => [label, href] as [string, string]),
+    `${where2}: the ${where} chain reads its ordered labels and destinations`,
+  );
+  for (const [, href] of served) {
     const reply = await send(origin, href);
     assert.equal(reply.status, 200, `${where2}: ${href} is served`);
-    const heading = readShell(reply.body).headings()[0];
-    // The heading is the stored name without the family qualifier the
-    // breadcrumb adds; nothing else is substituted for it.
+    const stored = names.get(href);
+    assert.ok(stored !== undefined, `${where2}: ${href} is a destination the snapshot verified`);
     assert.equal(
-      heading,
-      label.replace(/ \((client|engagement|project)\)$/, ""),
-      `${where2}: ${href} names its own record`,
+      readShell(reply.body).headings()[0],
+      stored,
+      `${where2}: ${href} names its own stored record`,
     );
     // The destination page carries the same shared Location shape.
     assert.deepEqual(
@@ -146,6 +154,82 @@ interface Northwind {
   readonly engagementId: string;
   readonly projectId: string;
   readonly siblingProjectId: string;
+}
+
+/** The raw stored name each verified destination href must show as its heading. */
+type DestinationNames = ReadonlyMap<string, string>;
+
+/**
+ * What the issue records for the committed fixture, read back from the store's
+ * own snapshot rather than from any rendered page.
+ */
+interface RecordedNames {
+  readonly client: string;
+  readonly engagement: string;
+  readonly project: string;
+  readonly siblingProject: string;
+}
+
+const SEEDED_NAMES: RecordedNames = {
+  client: "Northwind Advisory",
+  engagement: "Q1 growth plan",
+  project: "Pricing review",
+  siblingProject: "Pricing review",
+};
+
+/** The collision variant: client, engagement and project share one name. */
+const COLLIDING_NAMES: RecordedNames = {
+  client: "Northwind Advisory",
+  engagement: "Northwind Advisory",
+  project: "Northwind Advisory",
+  siblingProject: "Pricing review",
+};
+
+/**
+ * Verify the committed fixture from store.snapshot() alone: each literal id
+ * exists with its recorded name and parent id, the task, work item and meeting
+ * each reference client-1, engagement-1 and project-1, and the sibling project
+ * keeps its own name. Returns the verified raw names keyed by canonical href so
+ * heading expectations never depend on displayed qualifiers or on the renderer.
+ */
+function verifyFixture(store: Store, names: RecordedNames): DestinationNames {
+  const snapshot = store.snapshot();
+  const client = snapshot.clients.find((record) => record.id === "client-1");
+  assert.ok(client !== undefined, "client-1 is stored");
+  assert.equal(client.name, names.client, "client-1 holds the recorded client name");
+  const engagement = snapshot.engagements.find((record) => record.id === "engagement-1");
+  assert.ok(engagement !== undefined, "engagement-1 is stored");
+  assert.equal(engagement.name, names.engagement, "engagement-1 holds the recorded name");
+  assert.equal(engagement.clientId, "client-1", "engagement-1 names client-1 as its parent");
+  const project = snapshot.projects.find((record) => record.id === "project-1");
+  assert.ok(project !== undefined, "project-1 is stored");
+  assert.equal(project.name, names.project, "project-1 holds the recorded name");
+  assert.equal(project.engagementId, "engagement-1", "project-1 names engagement-1 as its parent");
+  const sibling = snapshot.projects.find((record) => record.id === "project-2");
+  assert.ok(sibling !== undefined, "project-2 is stored");
+  assert.equal(sibling.name, names.siblingProject, "project-2 keeps its own stored name");
+  assert.equal(sibling.engagementId, "engagement-1", "project-2 names engagement-1 as its parent");
+  const task = snapshot.tasks.find((record) => record.id === "task-1");
+  assert.ok(task !== undefined, "task-1 is stored");
+  assert.equal(task.clientId, "client-1", "task-1 references client-1");
+  assert.equal(task.engagementId, "engagement-1", "task-1 references engagement-1");
+  assert.equal(task.projectId, "project-1", "task-1 references project-1");
+  const item = snapshot.items.find((record) => record.id === "item-3");
+  assert.ok(item !== undefined, "item-3 is stored");
+  assert.equal(item.clientId, "client-1", "item-3 references client-1");
+  assert.equal(item.engagementId, "engagement-1", "item-3 references engagement-1");
+  assert.equal(item.projectId, "project-1", "item-3 references project-1");
+  const meeting = snapshot.meetings.find((record) => record.id === "meeting-8");
+  assert.ok(meeting !== undefined, "meeting-8 is stored");
+  assert.equal(meeting.clientId, "client-1", "meeting-8 references client-1");
+  assert.equal(meeting.engagementId, "engagement-1", "meeting-8 references engagement-1");
+  assert.equal(meeting.projectId, "project-1", "meeting-8 references project-1");
+  return new Map([
+    ["/clients/client-1", client.name],
+    ["/engagements/engagement-1", engagement.name],
+    ["/projects/project-1", project.name],
+    ["/projects/project-2", sibling.name],
+  ]);
 }
 
 /**
@@ -224,11 +308,24 @@ const CHAIN: readonly ({ label: string; href: string })[] = [
   { label: "Pricing review", href: "/projects/project-1" },
 ];
 
+/** The same destinations once the client, engagement and project share a name. */
+const QUALIFIED_CHAIN: readonly ({ label: string; href: string })[] = [
+  { label: "Northwind Advisory (client)", href: "/clients/client-1" },
+  { label: "Northwind Advisory (engagement)", href: "/engagements/engagement-1" },
+  { label: "Northwind Advisory (project)", href: "/projects/project-1" },
+];
+
+/** One chain's entries as the ordered label and href pairs followAncestry reads. */
+function chainPairs(entries: readonly { label: string; href: string }[]): [string, string][] {
+  return entries.map((entry) => [entry.label, entry.href] as [string, string]);
+}
+
 describe("Location: the stored names and destinations of the linked chain", () => {
   it("D1: an engagement and a project each name their own record and its parent chain", async () => {
     const server = await running();
     try {
       await seedNorthwind(server.store);
+      const names = verifyFixture(server.store, SEEDED_NAMES);
       const engagement = await send(server.origin, "/engagements/engagement-1");
       assert.equal(engagement.status, 200, "the engagement detail is served");
       assertBothPresentations(
@@ -250,8 +347,10 @@ describe("Location: the stored names and destinations of the linked chain", () =
       );
       // Every linked name opens the record it names, whose own heading is that
       // stored name.
-      await followAncestry(server.origin, project.body, "masthead", CHAIN.map((entry) => [entry.label, entry.href]), "D1");
-      await followAncestry(server.origin, project.body, "menu", CHAIN.map((entry) => [entry.label, entry.href]), "D1");
+      await followAncestry(server.origin, engagement.body, "masthead", chainPairs(CHAIN.slice(0, 2)), "D1 engagement", names);
+      await followAncestry(server.origin, engagement.body, "menu", chainPairs(CHAIN.slice(0, 2)), "D1 engagement", names);
+      await followAncestry(server.origin, project.body, "masthead", chainPairs(CHAIN), "D1 project", names);
+      await followAncestry(server.origin, project.body, "menu", chainPairs(CHAIN), "D1 project", names);
       assert.deepEqual(readShell(project.body).headings(), ["Pricing review"], "the project page's own heading");
       assert.deepEqual(readShell(engagement.body).headings(), ["Q1 growth plan"], "the engagement page's own heading");
     } finally {
@@ -263,6 +362,7 @@ describe("Location: the stored names and destinations of the linked chain", () =
     const server = await running();
     try {
       await seedNorthwind(server.store);
+      const names = verifyFixture(server.store, SEEDED_NAMES);
       const cases: readonly [string, string][] = [
         ["/tasks/task-1", "Tasks"],
         ["/items/item-3", "Work items"],
@@ -280,12 +380,12 @@ describe("Location: the stored names and destinations of the linked chain", () =
         for (const where of ["masthead", "menu"] as const) {
           assert.deepEqual(
             ancestryOf(reply.body, where),
-            CHAIN.map((entry) => [entry.label, entry.href]),
+            chainPairs(CHAIN),
             `${path}: the ${where} chain in client, engagement, project order`,
           );
         }
-        await followAncestry(server.origin, reply.body, "masthead", CHAIN.map((entry) => [entry.label, entry.href]), path);
-        await followAncestry(server.origin, reply.body, "menu", CHAIN.map((entry) => [entry.label, entry.href]), path);
+        await followAncestry(server.origin, reply.body, "masthead", chainPairs(CHAIN), path, names);
+        await followAncestry(server.origin, reply.body, "menu", chainPairs(CHAIN), path, names);
       }
     } finally {
       await server.close();
@@ -316,7 +416,7 @@ describe("Location: the stored names and destinations of the linked chain", () =
       const first = await send(server.origin, "/projects/project-1");
       assert.deepEqual(
         ancestryOf(first.body, "masthead"),
-        CHAIN.map((entry) => [entry.label, entry.href]),
+        chainPairs(CHAIN),
         "a sibling outside the chain leaves the literal names alone",
       );
     } finally {
@@ -399,6 +499,47 @@ describe("Location: matching destination names inside one chain", () => {
         ],
         "both presentations agree",
       );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("D3 seeded: renames the engagement and project to the client name and follows every renamed link", async () => {
+    const server = await running();
+    try {
+      const ids = await seedNorthwind(server.store);
+      const before = verifyFixture(server.store, SEEDED_NAMES);
+      assert.equal(before.get("/clients/client-1"), "Northwind Advisory", "the client starts distinct");
+      assert.equal(before.get("/engagements/engagement-1"), "Q1 growth plan", "the engagement starts distinct");
+      assert.equal(before.get("/projects/project-1"), "Pricing review", "the project starts distinct");
+      // Rename the engagement and the project to the client's own name through
+      // the store; ids and parent references stay as they were.
+      await server.store.updateEngagement(ids.engagementId, { name: "Northwind Advisory" });
+      await server.store.updateProject(ids.projectId, { name: "Northwind Advisory" });
+      const renamed = verifyFixture(server.store, COLLIDING_NAMES);
+      assert.equal(renamed.get("/clients/client-1"), "Northwind Advisory", "the client keeps its name");
+      assert.equal(renamed.get("/engagements/engagement-1"), "Northwind Advisory", "the engagement took the shared name");
+      assert.equal(renamed.get("/projects/project-1"), "Northwind Advisory", "the project took the shared name");
+      assert.equal(renamed.get("/projects/project-2"), "Pricing review", "the sibling project is unchanged");
+      const cases: readonly [string, readonly string[], readonly ({ label: string; href: string })[]][] = [
+        ["/engagements/engagement-1", ["Workspace", "Clients"], QUALIFIED_CHAIN.slice(0, 2)],
+        ["/projects/project-1", ["Workspace", "Clients"], QUALIFIED_CHAIN],
+        ["/tasks/task-1", ["Workspace", "Tasks"], QUALIFIED_CHAIN],
+        ["/items/item-3", ["Workspace", "Work items"], QUALIFIED_CHAIN],
+        ["/meetings/meeting-8", ["Workspace", "Meetings"], QUALIFIED_CHAIN],
+      ];
+      for (const [path, prefix, chain] of cases) {
+        const reply = await send(server.origin, path);
+        assert.equal(reply.status, 200, `${path} is served after the rename`);
+        assertBothPresentations(
+          reply.body,
+          [...prefix.map((label) => ({ label })), ...chain],
+          `${path} (renamed)`,
+        );
+        for (const where of ["masthead", "menu"] as const) {
+          await followAncestry(server.origin, reply.body, where, chainPairs(chain), `${path} (renamed)`, renamed);
+        }
+      }
     } finally {
       await server.close();
     }
