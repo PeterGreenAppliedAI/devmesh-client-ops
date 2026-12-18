@@ -13,13 +13,15 @@
  * to pass the returned record and a fresh committed snapshot to the shared
  * detail projection in `src/ops-records.ts`.
  */
+import { MissingRecordError } from "./model.ts";
 import type {
   ItemKind,
   ItemState,
   TaskPriority,
   TaskStatus,
 } from "./model.ts";
-import type { Store, TaskCreate, WorkItemCreate, MeetingCreate } from "./store.ts";
+import { isEffectivelyArchived } from "./archive.ts";
+import type { Snapshot, Store, TaskCreate, WorkItemCreate, MeetingCreate } from "./store.ts";
 import { resolvePlacement, type Placement, type PlacementInput } from "./ops-placement.ts";
 import {
   meetingDetail,
@@ -140,4 +142,55 @@ export async function createMeetingOperation(
   if (notes !== undefined) input.notes = notes;
   const meeting = await store.createMeeting(input);
   return { meeting: meetingDetail(store.snapshot(), meeting) };
+}
+
+/**
+ * Find one visible task by its exact stored id in the committed snapshot. An
+ * absent id and an effectively archived task are the same refusal: the caller
+ * sees the family's own unknown-target message.
+ */
+function visibleTask(snapshot: Snapshot, taskId: string): void {
+  const task = snapshot.tasks.find((entry) => entry.id === taskId);
+  if (task === undefined || isEffectivelyArchived(snapshot, task)) {
+    throw new MissingRecordError(`Unknown task ${taskId}.`);
+  }
+}
+
+/** Find one visible work item by its exact stored id; absent or hidden alike. */
+function visibleItem(snapshot: Snapshot, itemId: string): void {
+  const item = snapshot.items.find((entry) => entry.id === itemId);
+  if (item === undefined || isEffectivelyArchived(snapshot, item)) {
+    throw new MissingRecordError(`Unknown work item ${itemId}.`);
+  }
+}
+
+/**
+ * Change one visible task's status through the store's partial edit. Only
+ * `{ status }` reaches the store, so the record's other fields, links and
+ * activity behaviour stay exactly those of the form's partial edit, and the
+ * supplied status string is passed unchanged for the store to validate.
+ */
+export async function setTaskStatusOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{ readonly task: OpsTaskDetail }> {
+  const taskId = optionalString(args, "taskId") ?? "";
+  visibleTask(store.snapshot(), taskId);
+  const task = await store.updateTask(taskId, { status: optionalString(args, "status") as TaskStatus });
+  return { task: taskDetail(store.snapshot(), task) };
+}
+
+/**
+ * Change one visible work item's state through the store's partial edit. Only
+ * `{ state }` reaches the store, and the supplied state string is passed
+ * unchanged for the store's own enum validator to judge.
+ */
+export async function setWorkItemStateOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{ readonly item: OpsWorkItemDetail }> {
+  const itemId = optionalString(args, "itemId") ?? "";
+  visibleItem(store.snapshot(), itemId);
+  const item = await store.updateItem(itemId, { state: optionalString(args, "state") as ItemState });
+  return { item: workItemDetail(store.snapshot(), item) };
 }

@@ -218,6 +218,50 @@ const OPERATIONS: readonly OpsOperation[] = [
     },
   },
   {
+    name: "set_task_status",
+    description:
+      "Change one visible task's status and return { task } with the committed record, its stored links and its named scope. Supply the exact stored taskId from list_open_tasks, search_records, get_engagement, get_project or create_task, and status: open, in_progress (shown as In progress), waiting or done. Every move between those four values is accepted, including reopening a done task; the task's title, placement, priority, owner, due date and context stay as stored. A missing or effectively archived task answers 404 with Unknown task <taskId>. A request may carry only taskId and status, so no other edit — title, owner, context, parent IDs, archival or clearProject — can ride along. An invalid status answers 400 with Choose a valid status, matching the record form.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: {
+          type: "string",
+          description: "The exact stored task id, as the lookups and list_open_tasks return it; it must be nonblank.",
+        },
+        status: {
+          type: "string",
+          description:
+            "The task's new status: open, in_progress, waiting or done. in_progress is shown as In progress. Any other value is refused by the store with Choose a valid status.",
+          allowBlank: true,
+        },
+      },
+      required: ["taskId", "status"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "set_work_item_state",
+    description:
+      "Change one visible work item's state and return { item } with the committed record, its stored links and its named scope. Supply the exact stored itemId from the lookups, search_records or create_work_item, and state: open or closed. Both moves are accepted, including reopening a closed item; the item's title, kind, placement and context stay as stored. A missing or effectively archived item answers 404 with Unknown work item <itemId>. A request may carry only itemId and state, so no other edit can ride along. An invalid state answers 400 with Choose a valid state, matching the record form.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemId: {
+          type: "string",
+          description: "The exact stored work item id, as the lookups return it; it must be nonblank.",
+        },
+        state: {
+          type: "string",
+          description:
+            "The work item's new state: open or closed. Any other value is refused by the store with Choose a valid state.",
+          allowBlank: true,
+        },
+      },
+      required: ["itemId", "state"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "create_task",
     description:
       "Create one task at the supplied placement (clientId, engagementId or projectId — at least one is required, and clientId alone resolves only when that client has exactly one visible engagement) and return { task } with the committed record, its stored parent links and its named scope. Supplied optional values are kept exactly as given: status is one of open, in_progress, waiting, done and defaults to open; priority is one of low, normal, high and defaults to normal; owner and context default to empty text; dueDate is a real YYYY-MM-DD calendar day and a blank or omitted dueDate leaves the task undated. The title must be nonblank. A refused create leaves the records, counters and activity unchanged.",
