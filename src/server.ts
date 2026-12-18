@@ -35,6 +35,7 @@ import {
   type LayoutContext,
 } from "./layout.ts";
 import { MissingRecordError, ValidationError, type Store } from "./store.ts";
+import { runOperation, type OpsReply } from "./ops-api.ts";
 import {
   decodeMultipart,
   FILE_CONTROL,
@@ -179,7 +180,26 @@ export interface Routes {
     readonly "/new/work-item"?: { readonly get: Route & { readonly method: "GET" } };
     readonly "/new/meeting"?: { readonly get: Route & { readonly method: "GET" } };
   };
+  /**
+   * The optional fixed JSON operation slot for `/api/ops`. Its one entry is a
+   * POST route that receives the bounded request bytes and returns a JSON
+   * reply envelope: the shell keeps the Host, Origin, method, media type and
+   * body guards, and only this slot's handler ever sees JSON. Its absence lets
+   * `/api/ops` fall through to the ordinary dispatch like any other path.
+   */
+  readonly ops?: { readonly post: OpsOperationRoute };
   readonly hierarchy?: PathRouteTable<unknown>;
+}
+
+/**
+ * One registered JSON operation endpoint: a POST-only route that validates and
+ * runs the operation named by its bytes and answers with a JSON reply. It gets
+ * no form, no file and no query, so no other destination can reach it and it
+ * can reach no other destination.
+ */
+export interface OpsOperationRoute {
+  readonly method: "POST";
+  run(bytes: Uint8Array): Promise<OpsReply> | OpsReply;
 }
 
 export interface ServerOptions {
@@ -203,6 +223,7 @@ const TEXT_HEADERS: Readonly<Record<string, string>> = Object.freeze({
 });
 
 const FORM_MEDIA_TYPE = "application/x-www-form-urlencoded";
+const JSON_MEDIA_TYPE = "application/json";
 
 function response(status: number, body: string): RouteResult {
   return { status, body: `${body}\n` };
@@ -447,9 +468,24 @@ function singleHeader(message: IncomingMessage, name: string): string | undefine
  * accepted; any other charset, or a type parameter, is a different type.
  */
 function isFormContentType(header: string | undefined): boolean {
+  return isMediaType(header, FORM_MEDIA_TYPE);
+}
+
+/**
+ * True when a Content-Type header names the JSON media type this endpoint
+ * accepts, with no parameter or one UTF-8 charset parameter (quoted or not,
+ * case-insensitive); any other type or parameter is not this endpoint's media
+ * type.
+ */
+function isJsonContentType(header: string | undefined): boolean {
+  return isMediaType(header, JSON_MEDIA_TYPE);
+}
+
+/** The shared media type policy: one type, optionally one UTF-8 charset. */
+function isMediaType(header: string | undefined, expected: string): boolean {
   if (header === undefined) return false;
   const [type, ...params] = header.split(";");
-  if (type.trim().toLowerCase() !== FORM_MEDIA_TYPE) return false;
+  if (type.trim().toLowerCase() !== expected) return false;
   const seen = new Set<string>();
   for (const param of params) {
     const at = param.indexOf("=");
@@ -474,15 +510,28 @@ function isFormContentType(header: string | undefined): boolean {
  * caller writes the 413. The connection is then answered in full instead of
  * being dropped under the client.
  */
-function readForm(message: IncomingMessage, limit: number): Promise<Record<string, string>> {
+/**
+ * Collect the size-bounded bytes of one request body, shared by the url-encoded
+ * form reader and the JSON operation endpoint. A declared length over the limit
+ * is refused before any byte is read; chunks that add up past it are refused as
+ * soon as the limit is crossed, before the request has finished.
+ *
+ * The reader never tears the request stream down. `for await` (or removing the
+ * listeners) would abort the request and destroy its socket before the caller
+ * can answer, so the listeners stay in place and keep draining any remaining
+ * bytes; the promise settles at the moment the limit is crossed, and the
+ * caller writes the 413. Incomplete framing answers 400. The connection is then
+ * answered in full instead of being dropped under the client.
+ */
+function readBody(message: IncomingMessage, limit: number): Promise<Buffer> {
   const declaredHeader = message.headers["content-length"];
   const declared = typeof declaredHeader === "string" && /^\d+$/.test(declaredHeader) ? Number(declaredHeader) : null;
   if (declared !== null && declared > limit) return Promise.reject(new Rejection(413));
-  return new Promise<Record<string, string>>((resolve, reject) => {
+  return new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     let settled = false;
-    function onData(chunk: Buffer | string): void {
+    function onData(chunk: string | Buffer): void {
       if (settled) return;
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       size += buffer.byteLength;
@@ -501,7 +550,7 @@ function readForm(message: IncomingMessage, limit: number): Promise<Record<strin
         reject(new Rejection(400));
         return;
       }
-      resolve(parseForm(Buffer.concat(chunks).toString("utf8")));
+      resolve(Buffer.concat(chunks));
     }
     function onError(): void {
       cleanup();
@@ -517,6 +566,15 @@ function readForm(message: IncomingMessage, limit: number): Promise<Record<strin
     message.on("end", onEnd);
     message.on("error", onError);
   });
+}
+
+/**
+ * Read a size-bounded url-encoded form body: the shared byte collection,
+ * decoded as UTF-8 and parsed into fields. The limit, declared-length check,
+ * draining listeners and framing errors are the collector's own.
+ */
+function readForm(message: IncomingMessage, limit: number): Promise<Record<string, string>> {
+  return readBody(message, limit).then((body) => parseForm(body.toString("utf8")));
 }
 
 /**
@@ -930,12 +988,17 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
       // is not a route at all, so it is excluded here and answered directly
       // after the body guards below, before any ordinary route is invoked.
       const stylesheet = matched === STYLESHEET;
+      // The captured JSON operation slot is not an ordinary route either: it
+      // receives the bounded request bytes directly, never a decoded form.
+      const opsRoute = matched instanceof OpsSlot ? matched.route : undefined;
       let route: Route | undefined | typeof UNREGISTERED;
       if (stylesheet) route = undefined;
       else if (matched instanceof MethodRefusal) route = undefined;
       else if (matched instanceof FixedWorkspaceSlot) route = matched.route;
+      else if (matched instanceof OpsSlot) route = undefined;
       else route = matched;
       multipart =
+        opsRoute === undefined &&
         !stylesheet &&
         route !== UNREGISTERED &&
         route !== undefined &&
@@ -970,7 +1033,7 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         // file is delivered separately, only now that decoding succeeded.
         form = outcome.fields;
         file = outcome.file;
-      } else if (isPost) {
+      } else if (isPost && opsRoute === undefined) {
         if (!isFormContentType(singleHeader(req, "content-type"))) {
           throw new Rejection(415);
         }
@@ -985,6 +1048,23 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
       if (stylesheet) {
         if (!claimReply(req, res, state)) return;
         sendStylesheet(res);
+        return;
+      }
+
+      // The captured JSON operation slot runs only after the same Host, Origin
+      // and method guards as every other destination: its declared type must
+      // be JSON (415 otherwise), its body is collected under the shared
+      // inclusive form limit, and the operation's JSON reply is written through
+      // the same ownership check and `send` as any other response, so the shell
+      // computes the length and keeps no-store.
+      if (opsRoute !== undefined) {
+        if (!isJsonContentType(singleHeader(req, "content-type"))) {
+          throw new Rejection(415);
+        }
+        const bytes = await readBody(req, DEFAULT_MAX_BODY_BYTES);
+        const reply = await opsRoute.run(bytes);
+        if (!claimReply(req, res, state)) return;
+        send(res, reply.status, reply.body, "application/json; charset=utf-8");
         return;
       }
 
@@ -1162,6 +1242,20 @@ class FixedWorkspaceSlot {
 }
 
 /**
+ * A match on the fixed JSON operation slot: the route dispatch selected for
+ * `/api/ops`. Capture is what the shell uses, so the operation path runs only
+ * on that exact literal target and the ordinary route path never reads the
+ * JSON endpoint or attaches a form to it.
+ */
+class OpsSlot {
+  readonly route: OpsOperationRoute;
+
+  constructor(route: OpsOperationRoute) {
+    this.route = route;
+  }
+}
+
+/**
  * Find the guarded route for a path: the built-in stylesheet, the fixed `/`,
  * `/health` and (when the table declares it) `/due` routes, then a registered
  * fixed workspace GET slot by exact path, else the extension's route for a
@@ -1173,13 +1267,20 @@ function dispatch(
   routes: Routes,
   path: string,
   method: "GET" | "POST",
-): Route | undefined | typeof UNREGISTERED | typeof STYLESHEET | MethodRefusal | FixedWorkspaceSlot {
+): Route | undefined | typeof UNREGISTERED | typeof STYLESHEET | MethodRefusal | FixedWorkspaceSlot | OpsSlot {
   // The server's own asset is matched on the exact query-free path, before any
   // route table is read and before the hierarchy extension: it is GET-only, so
   // another method is refused here with `Allow: GET`, and a different digest or
   // an extra path segment is a different path that stays unregistered.
   if (path === UI_STYLESHEET_PATH) {
     return method === "GET" ? STYLESHEET : new MethodRefusal("GET");
+  }
+  // The JSON operation endpoint is a POST-only fixed slot on its exact literal
+  // path, named here before any slot is read and before the hierarchy
+  // extension: another method is refused with `Allow: POST`, and an absent
+  // slot lets the path fall through to the ordinary dispatch unchanged.
+  if (path === "/api/ops" && routes.ops !== undefined) {
+    return method === "POST" ? new OpsSlot(routes.ops.post) : new MethodRefusal("POST");
   }
   if (path === "/due" && routes.due !== undefined) {
     return method === "GET" ? routes.due.get : new MethodRefusal("GET");
@@ -1300,10 +1401,21 @@ export function appRoutes(
     },
   });
 
+  // The fixed JSON operation slot: every request through it reaches the one
+  // owned store and the same injected clock as the pages, and no operation
+  // reaches a route, a form or a query.
+  const ops: OpsOperationRoute = {
+    method: "POST",
+    run(bytes) {
+      return runOperation(store, clock, bytes);
+    },
+  };
+
   return {
     home: { get: home },
     health: { get: healthRoute },
     due: { get: due },
+    ops: { post: ops },
     workspaceGets: {
       "/search": { get: search },
       "/tasks": { get: list("tasks") },
