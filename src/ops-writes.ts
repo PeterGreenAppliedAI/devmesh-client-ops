@@ -1,33 +1,54 @@
 /**
- * The three create operations of the loopback JSON endpoint: one asynchronous
- * handler per family that resolves the request's placement against a committed
- * snapshot and hands an explicit input to the running store's serialized
- * mutation, then projects the committed record it returns.
+ * The create operations of the loopback JSON endpoint: one asynchronous handler
+ * per family — the three hierarchy creates (client, engagement, project) and the
+ * three work creates (task, work item, meeting) — each of which hands an
+ * explicit input to the running store's serialized mutation and projects the
+ * committed record it returns. The work creates resolve a placement through
+ * `resolvePlacement`; the three hierarchy creates name one direct parent each
+ * and never infer a placement.
  *
  * Nothing here validates a record, allocates an identifier or writes a file:
  * placement resolution is `resolvePlacement` from `src/ops-placement.ts`, and
- * the parent chain, the nonblank title, the calendar date, the enum values, the
- * defaults and the transactional create event all stay inside the store's own
- * write queue. The handler's job is only to copy the permitted fields the
- * caller supplied — untrimmed, uncoerced and with omissions kept omitted — and
- * to pass the returned record and a fresh committed snapshot to the shared
- * detail projection in `src/ops-records.ts`.
+ * the parent chain, the nonblank name or title, the calendar date, the enum
+ * values, the defaults and the transactional create event all stay inside the
+ * store's own write queue. The handler's job is only to check the direct parent
+ * is visible where one applies, to copy the permitted fields the caller
+ * supplied — untrimmed, uncoerced and with omissions kept omitted — and to pass
+ * the returned record and a fresh committed snapshot to the shared detail
+ * projection in `src/ops-records.ts`.
  */
 import { MissingRecordError } from "./model.ts";
 import type {
+  EngagementStatus,
   ItemKind,
   ItemState,
+  ProjectStatus,
   TaskPriority,
   TaskStatus,
 } from "./model.ts";
 import { isEffectivelyArchived } from "./archive.ts";
-import type { Snapshot, Store, TaskCreate, WorkItemCreate, MeetingCreate } from "./store.ts";
+import type {
+  ClientCreate,
+  EngagementCreate,
+  MeetingCreate,
+  ProjectCreate,
+  Snapshot,
+  Store,
+  TaskCreate,
+  WorkItemCreate,
+} from "./store.ts";
 import { resolvePlacement, type Placement, type PlacementInput } from "./ops-placement.ts";
 import {
+  clientDetail,
+  engagementDetail,
   meetingDetail,
+  projectDetail,
   taskDetail,
   workItemDetail,
+  type OpsClientDetail,
+  type OpsEngagementDetail,
   type OpsMeetingDetail,
+  type OpsProjectDetail,
   type OpsTaskDetail,
   type OpsWorkItemDetail,
 } from "./ops-records.ts";
@@ -75,6 +96,95 @@ function parentLinks(placement: Placement): { clientId: string; engagementId: st
  */
 function resolveParents(store: Store, args: Record<string, unknown>): Placement {
   return resolvePlacement(store.snapshot(), placementInput(args));
+}
+
+/**
+ * Find one visible client by its exact stored id in the committed snapshot. An
+ * absent id and an effectively archived client are the same refusal, naming the
+ * client the caller supplied.
+ */
+function visibleClient(snapshot: Snapshot, clientId: string): void {
+  const client = snapshot.clients.find((entry) => entry.id === clientId);
+  if (client === undefined || isEffectivelyArchived(snapshot, client)) {
+    throw new MissingRecordError(`Unknown client ${clientId}.`);
+  }
+}
+
+/**
+ * Find one visible engagement by its exact stored id in the committed snapshot.
+ * A directly archived engagement and one hidden through an archived client are
+ * the same refusal, naming the engagement the caller asked for.
+ */
+function visibleEngagement(snapshot: Snapshot, engagementId: string): void {
+  const engagement = snapshot.engagements.find((entry) => entry.id === engagementId);
+  if (engagement === undefined || isEffectivelyArchived(snapshot, engagement)) {
+    throw new MissingRecordError(`Unknown engagement ${engagementId}.`);
+  }
+}
+
+/**
+ * Create one client and return its committed detail. No parent is looked up and
+ * no placement is resolved: only the supplied profile fields reach the store,
+ * which applies its own defaults (empty profile text), refuses a blank name,
+ * allocates the next client id and appends the create event in one transaction.
+ */
+export async function createClientOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{ readonly client: OpsClientDetail }> {
+  const input: ClientCreate = { name: optionalString(args, "name") ?? "" };
+  for (const key of ["background", "contacts", "stakeholders", "requirements", "objectives"] as const) {
+    const value = optionalString(args, key);
+    if (value !== undefined) input[key] = value;
+  }
+  const client = await store.createClient(input);
+  return { client: clientDetail(store.snapshot(), client) };
+}
+
+/**
+ * Create one engagement directly under a visible client and return its committed
+ * detail. The client id is matched exactly against the committed snapshot and
+ * `isEffectivelyArchived` hides a directly archived client; no work-placement
+ * inference runs, so a client with zero, one or several engagements is equally
+ * valid. The store applies its own defaults (`planned`, empty objectives) and
+ * refuses a blank name or an unknown status itself.
+ */
+export async function createEngagementOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{ readonly engagement: OpsEngagementDetail }> {
+  const clientId = optionalString(args, "clientId") ?? "";
+  visibleClient(store.snapshot(), clientId);
+  const input: EngagementCreate = { clientId, name: optionalString(args, "name") ?? "" };
+  const objectives = optionalString(args, "objectives");
+  if (objectives !== undefined) input.objectives = objectives;
+  const status = optionalString(args, "status");
+  if (status !== undefined) input.status = status as EngagementStatus;
+  const engagement = await store.createEngagement(input);
+  return { engagement: engagementDetail(store.snapshot(), engagement) };
+}
+
+/**
+ * Create one project directly under a visible engagement and return its committed
+ * detail. The engagement id is matched exactly against the committed snapshot
+ * and an engagement hidden by its own flag or by its client's is unknown, so an
+ * archived client's engagement can take no new project. The project inherits its
+ * client through that engagement; the store applies its own defaults (`planned`,
+ * empty objectives) and validates the name and status itself.
+ */
+export async function createProjectOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{ readonly project: OpsProjectDetail }> {
+  const engagementId = optionalString(args, "engagementId") ?? "";
+  visibleEngagement(store.snapshot(), engagementId);
+  const input: ProjectCreate = { engagementId, name: optionalString(args, "name") ?? "" };
+  const objectives = optionalString(args, "objectives");
+  if (objectives !== undefined) input.objectives = objectives;
+  const status = optionalString(args, "status");
+  if (status !== undefined) input.status = status as ProjectStatus;
+  const project = await store.createProject(input);
+  return { project: projectDetail(store.snapshot(), project) };
 }
 
 /**

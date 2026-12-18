@@ -74,7 +74,9 @@ const TASK_FILTER_PROPERTIES: Readonly<Record<string, OpsOperationProperty>> = O
 });
 
 /**
- * The three optional placement arguments every create operation shares. The
+ * The three optional placement arguments the three work-create operations share
+ * (create_task, create_work_item, create_meeting). The hierarchy creates do not
+ * use placement inference: each names its own single direct parent instead. The
  * catalogue describes the scope choice in words because the MCP bridge
  * advertises only each property's type and description, never its choices.
  */
@@ -366,6 +368,114 @@ const OPERATIONS: readonly OpsOperation[] = [
         },
       },
       required: ["title", "date"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_client",
+    description:
+      "Create one client with no pre-existing engagement and return { client } with the committed record, its stored profile and its named scope. The name must be nonblank; background, contacts, stakeholders, requirements and objectives are optional profile text kept exactly as supplied and default to empty text when omitted. A created client is reusable straight away: the returned client.id (for example client-1) is the clientId a later create_engagement needs. A refused create leaves the records, counters and activity unchanged.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: {
+          type: "string",
+          description: "The client's name, stored exactly as supplied; it must be nonblank.",
+          allowBlank: true,
+        },
+        background: {
+          type: "string",
+          description: "Optional background text, stored exactly as supplied. Omit or pass an empty string for no background.",
+          allowBlank: true,
+        },
+        contacts: {
+          type: "string",
+          description: "Optional contacts text, stored exactly as supplied. Omit or pass an empty string for no contacts.",
+          allowBlank: true,
+        },
+        stakeholders: {
+          type: "string",
+          description: "Optional stakeholders text, stored exactly as supplied. Omit or pass an empty string for no stakeholders.",
+          allowBlank: true,
+        },
+        requirements: {
+          type: "string",
+          description: "Optional requirements text, stored exactly as supplied. Omit or pass an empty string for no requirements.",
+          allowBlank: true,
+        },
+        objectives: {
+          type: "string",
+          description: "Optional objectives text, stored exactly as supplied. Omit or pass an empty string for no objectives.",
+          allowBlank: true,
+        },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_engagement",
+    description:
+      "Create one engagement directly under an existing client and return { engagement } with the committed record, its clientId link and its named scope (client and engagement, no project). The clientId is required and must name a visible stored client exactly — take it from list_clients, create_client or get_client — and a missing or archived client answers 404 with Unknown client <clientId>. The engagement is valid whether that client has zero, one or several engagements; no work-placement inference applies. The name must be nonblank. Optional objectives text is kept exactly as supplied and defaults to empty text; optional status is planned, active, on_hold (shown as On hold) or completed and defaults to planned, and any other value is refused. The returned engagement.id (for example engagement-1) is the engagementId a later create_project needs. A refused create leaves the records, counters and activity unchanged.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        clientId: {
+          type: "string",
+          description:
+            "The exact stored id of the client this engagement belongs to, as list_clients, create_client or get_client returns it; it must be nonblank and the client must be visible.",
+        },
+        name: {
+          type: "string",
+          description: "The engagement's name, stored exactly as supplied; it must be nonblank.",
+          allowBlank: true,
+        },
+        objectives: {
+          type: "string",
+          description: "Optional objectives text, stored exactly as supplied. Omit or pass an empty string for no objectives.",
+          allowBlank: true,
+        },
+        status: {
+          type: "string",
+          description:
+            "Optional engagement status: planned, active, on_hold (shown as On hold) or completed. Omit for the default planned; any other value is refused by the store with Choose a valid status.",
+          allowBlank: true,
+        },
+      },
+      required: ["clientId", "name"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_project",
+    description:
+      "Create one project directly under an existing engagement and return { project } with the committed record, its engagementId link and its named scope (client, engagement and project, with the client resolved through that engagement). The engagementId is required and must name a visible stored engagement exactly — take it from get_client, get_engagement or create_engagement — and a missing or archived engagement, or one under an archived client, answers 404 with Unknown engagement <engagementId>. The name must be nonblank. Optional objectives text is kept exactly as supplied and defaults to empty text; optional status is planned, active, on_hold (shown as On hold) or completed and defaults to planned, and any other value is refused. A refused create leaves the records, counters and activity unchanged.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        engagementId: {
+          type: "string",
+          description:
+            "The exact stored id of the engagement this project belongs to, as get_client, get_engagement or create_engagement returns it; it must be nonblank and the engagement must be visible.",
+        },
+        name: {
+          type: "string",
+          description: "The project's name, stored exactly as supplied; it must be nonblank.",
+          allowBlank: true,
+        },
+        objectives: {
+          type: "string",
+          description: "Optional objectives text, stored exactly as supplied. Omit or pass an empty string for no objectives.",
+          allowBlank: true,
+        },
+        status: {
+          type: "string",
+          description:
+            "Optional project status: planned, active, on_hold (shown as On hold) or completed. Omit for the default planned; any other value is refused by the store with Choose a valid status.",
+          allowBlank: true,
+        },
+      },
+      required: ["engagementId", "name"],
       additionalProperties: false,
     },
   },
