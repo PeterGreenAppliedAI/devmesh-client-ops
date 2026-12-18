@@ -392,7 +392,7 @@ describe("Work items: Show closed leaves search, Tasks and Meetings alone", () =
       const tasks = readCollection(tasksPage, "tasks");
       assert.deepEqual(tasks.ids, [], "the done task is hidden while Show done is off");
       assert.deepEqual(tasks.historyPeriods, [], "the revealed done history stays hidden");
-      const tasksSwitch = readHistorySwitch(new Page(tasksPage), "done");
+      const tasksSwitch = readHistorySwitch(new Page(tasksPage), "done", "list");
       assert.equal(tasksSwitch.enabled, false, "the closed preference never turns Show done on");
       assert.equal(tasksSwitch.count, "1", "Tasks counts its own finished task");
       assert.equal(tasksSwitch.fields["returnTo"], "/tasks", "the List switch returns to Tasks");
