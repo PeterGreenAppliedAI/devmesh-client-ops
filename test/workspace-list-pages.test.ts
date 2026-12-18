@@ -2359,9 +2359,19 @@ describe("workspace lists: the composed Tasks document", () => {
         const doneRow = revealed.historyRow(stored[3]!.id)!;
         assert.ok(doneRow !== undefined, `${path}: Show done reveals the finished example`);
         assert.deepEqual(
-          { glyph: doneRow.field("Title")?.glyph, status: doneRow.field("Status")?.text, due: doneRow.field("Due date")?.text },
-          { glyph: "circle-check", status: "Done", due: "Sun 17 Jan 2027" },
-          `${path}: the revealed done task keeps its own symbol, badge and date`,
+          {
+            glyph: doneRow.field("Title")?.glyph,
+            links: doneRow.field("Title")?.links,
+            status: doneRow.field("Status")?.text,
+            due: doneRow.field("Due date")?.text,
+          },
+          {
+            glyph: "circle-check",
+            links: [{ label: examples[3]!.title, href: `/tasks/${stored[3]!.id}` }],
+            status: "Done",
+            due: "Sun 17 Jan 2027",
+          },
+          `${path}: the revealed done task keeps its own symbol, linked title, badge and date`,
         );
       }
 

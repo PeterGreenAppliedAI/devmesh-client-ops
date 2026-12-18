@@ -565,6 +565,20 @@ function tableBody(
             headerFor(spec.dateHeading, linkFor("date"), dateHook),
             headerFor("Client", linkFor("client"), "col col-client"),
           ];
+    // The revealed finished-tasks table repeats the leading table's columns as
+    // plain, noninteractive labels: the same hooks keep every column aligned with
+    // the active table above it, while no sort link and no `aria-sort` is repeated
+    // outside the one table that owns the ordering.
+    const historyHeaderCells: string[] =
+      family === "tasks"
+        ? [
+            plainHeader("Title", "col col-title", "columnheader"),
+            plainHeader("Status", `col col-status${plainHook}`, "columnheader"),
+            plainHeader("Owner", ownerHook, "columnheader"),
+            plainHeader(spec.dateHeading, dateHook, "columnheader"),
+            plainHeader("Client", "col col-client", "columnheader"),
+          ]
+        : [];
   // The revealed closed groups are drawn in their own aligned tables inside the
   // shared native period disclosures, after the leading open table and inside
   // the same collection panel. Each disclosure's callback returns one complete
@@ -594,7 +608,7 @@ function tableBody(
             row: (group) => [
               '<table class="tasks-table" role="table" aria-label="Finished tasks" data-history-table>',
               '<thead role="rowgroup"><tr role="row" aria-label="Finished tasks">',
-              ...headerCells,
+              ...historyHeaderCells,
               "</tr></thead>",
               '<tbody role="rowgroup">',
               ...group.rows.map((task) => taskRow(task, today, clientNames, true)),
