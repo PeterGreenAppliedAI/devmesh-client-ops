@@ -10,6 +10,17 @@ export const ENGAGEMENT_STATUSES: readonly EngagementStatus[] = [
   "completed",
 ];
 
+/** The rounding a worked minute count takes before hours or money derive from it. */
+export type RoundingRule = "none" | "quarter_hour" | "half_hour" | "whole_hour";
+
+/** Every rounding rule the workspace accepts, in the order the forms offer them. */
+export const ROUNDING_RULES: readonly RoundingRule[] = [
+  "none",
+  "quarter_hour",
+  "half_hour",
+  "whole_hour",
+];
+
 export interface Client {
   id: string;
   name: string;
@@ -28,6 +39,10 @@ export interface Engagement {
   name: string;
   objectives: string;
   status: EngagementStatus;
+  /** Optional hourly billing rate in dollars; absent means unset. */
+  hourlyRate?: number;
+  /** The rounding rule the engagement uses; absent is read as quarter_hour. */
+  roundingRule?: RoundingRule;
   /** True when the record is archived; false or absent means active. */
   archived?: boolean;
 }
@@ -160,6 +175,57 @@ function withArchived<T extends { archived?: boolean }>(
   return record;
 }
 
+/** Require one of the four supported rounding rules. */
+export function requireRoundingRule(rule: unknown): RoundingRule {
+  if (typeof rule !== "string" || !(ROUNDING_RULES as readonly string[]).includes(rule)) {
+    throw new ValidationError(`rule must be one of ${ROUNDING_RULES.join(", ")}`);
+  }
+  return rule as RoundingRule;
+}
+
+/**
+ * The integer cents a rate spells, read from the number's own decimal text
+ * rather than from binary multiplication, so `0.29` is 29 cents and not a
+ * sub-cent rate. A rate is nonnegative, finite and carries at most two decimal
+ * places; exponent notation is expanded before the cents are counted.
+ */
+export function requireRateCents(rate: unknown): bigint {
+  if (typeof rate !== "number" || !Number.isFinite(rate)) {
+    throw new ValidationError("rate must be a finite number or null");
+  }
+  if (rate < 0) {
+    throw new ValidationError("rate must not be negative");
+  }
+  const match = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(String(rate));
+  if (match === null) {
+    throw new ValidationError("rate must be a nonnegative number with at most two decimal places");
+  }
+  const fraction = match[2] ?? "";
+  const exponent = match[3] === undefined ? 0 : Number(match[3]);
+  const digits = BigInt(match[1] + fraction);
+  const scale = fraction.length - exponent;
+  if (scale <= 2) return digits * 10n ** BigInt(2 - scale);
+  const divisor = 10n ** BigInt(scale - 2);
+  if (digits % divisor !== 0n) {
+    throw new ValidationError("rate must have at most two decimal places");
+  }
+  return digits / divisor;
+}
+
+/** Report a supplied engagement rate with its field name, keeping the shared reasons. */
+function requireEngagementRate(value: unknown, what: string): number {
+  if (value === null) {
+    throw new ValidationError(`${what} must be a finite number when supplied`);
+  }
+  try {
+    requireRateCents(value);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : "must be a finite number";
+    throw new ValidationError(`${what} ${message.replace(/^rate /, "")}`);
+  }
+  return value as number;
+}
+
 const CLIENT_KEYS = [
   "id",
   "name",
@@ -176,6 +242,8 @@ const ENGAGEMENT_KEYS = [
   "name",
   "objectives",
   "status",
+  "hourlyRate",
+  "roundingRule",
   "archived",
 ] as const;
 const PROJECT_KEYS = [
@@ -207,14 +275,32 @@ export function parseClient(value: unknown, what = "client"): Client {
 export function parseEngagement(value: unknown, what = "engagement"): Engagement {
   const record = requireObject(value, what);
   requireExactKeys(record, ENGAGEMENT_KEYS, what);
+  const fields: Engagement = {
+    id: requireName(record.id, `${what}.id`),
+    clientId: requireName(record.clientId, `${what}.clientId`),
+    name: requireName(record.name, `${what}.name`),
+    objectives: requireText(record.objectives, `${what}.objectives`),
+    status: requireStatus(record.status, `${what}.status`),
+    roundingRule:
+      record.roundingRule === undefined
+        ? "quarter_hour"
+        : requireRoundingRule(record.roundingRule),
+  };
+  if (record.hourlyRate !== undefined) {
+    fields.hourlyRate = requireEngagementRate(record.hourlyRate, `${what}.hourlyRate`);
+  }
+  // Keep one consistent property order so equivalent records compare equal.
+  const ordered: Engagement = {
+    id: fields.id,
+    clientId: fields.clientId,
+    name: fields.name,
+    objectives: fields.objectives,
+    status: fields.status,
+    ...(fields.hourlyRate === undefined ? {} : { hourlyRate: fields.hourlyRate }),
+    roundingRule: fields.roundingRule,
+  };
   return withArchived<Engagement>(
-    {
-      id: requireName(record.id, `${what}.id`),
-      clientId: requireName(record.clientId, `${what}.clientId`),
-      name: requireName(record.name, `${what}.name`),
-      objectives: requireText(record.objectives, `${what}.objectives`),
-      status: requireStatus(record.status, `${what}.status`),
-    },
+    ordered,
     optionalArchived(record.archived, `${what}.archived`),
   );
 }

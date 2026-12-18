@@ -51,6 +51,10 @@ export interface OpsEngagementDetail extends OpsIdentity {
   readonly clientId: string;
   readonly objectives: string;
   readonly status: Engagement["status"];
+  /** The stored hourly rate in dollars, or null when unset. */
+  readonly hourlyRate: number | null;
+  /** The effective rounding rule: quarter_hour when the stored record is absent. */
+  readonly roundingRule: NonNullable<Engagement["roundingRule"]>;
   readonly archived?: boolean;
   readonly scope: OpsScope;
 }
@@ -199,6 +203,8 @@ export function engagementDetail(snapshot: Snapshot, engagement: Engagement): Op
     name: string;
     objectives: string;
     status: Engagement["status"];
+    hourlyRate: number | null;
+    roundingRule: NonNullable<Engagement["roundingRule"]>;
     archived?: boolean;
     scope: OpsScope;
   } = {
@@ -207,6 +213,8 @@ export function engagementDetail(snapshot: Snapshot, engagement: Engagement): Op
     name: engagement.name,
     objectives: engagement.objectives,
     status: engagement.status,
+    hourlyRate: engagement.hourlyRate ?? null,
+    roundingRule: engagement.roundingRule ?? "quarter_hour",
     scope: {
       client: clientIdentityById(snapshot, engagement.clientId),
       engagement: hierarchyIdentity(engagement),

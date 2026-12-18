@@ -173,7 +173,7 @@ describe("transcript storage: schema 6 round trips", () => {
     }
 
     const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
-    assert.equal(saved.schemaVersion, 6);
+    assert.equal(saved.schemaVersion, 7);
     assert.deepEqual(saved.transcripts, [storedTranscript("meeting-1")]);
     assert.equal(saved.meetings[0].title, "Renamed");
     // The pasted original is a separate JSON string, never base64.
@@ -268,7 +268,7 @@ describe("transcript storage: schema 6 round trips", () => {
     }
     const savedContent = readFileSync(storePath(dir), "utf8");
     const saved = JSON.parse(savedContent);
-    assert.equal(saved.schemaVersion, 6);
+    assert.equal(saved.schemaVersion, 7);
     assert.deepEqual(saved.transcripts, [transcript], "the save wrote every source");
     assert.equal(saved.meetings[0].title, "Saved");
 
@@ -797,7 +797,7 @@ describe("transcript storage: legacy documents and opening", () => {
       await store.close();
     }
     const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
-    assert.equal(saved.schemaVersion, 6);
+    assert.equal(saved.schemaVersion, 7);
     assert.deepEqual(saved.transcripts, []);
     assert.equal(saved.meetings[0].title, "Changed");
     assert.equal(saved.activity.length, 1);
