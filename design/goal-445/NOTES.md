@@ -1,11 +1,7 @@
 # Engagement page
 
-**A · Quiet Outline** keeps the engagement counts at the top. A pale band groups each project name with its actions. An underlined arrow link opens the project, while the two plus links sit together on the right. Smaller headings with thin rules separate the lists and totals.
+Work and Meetings share a desktop grid row and equal-height headers. The icons, titles and action groups sit on the same centerline, with both dividers at the same height. On phones, each action group moves below its heading so the labels stay together.
 
-**B · Compact Register** puts totals above each project’s records. A folder icon marks the open link, and the project name and actions share one line on desktop. This saves scrolling but leaves less room for long names.
+Each project starts with its name and actions. A tinted folder link opens the existing project. Plus icons mark creation, and an upload icon identifies transcript import. Matching line heights and padding keep adjacent action labels level in both themes.
 
-**C · Project First** brings the first project directly under Work and moves engagement counts to the end. Dark headers establish the main sections. A filled arrow button emphasizes navigation, and a vertical line connects each project’s subsections.
-
-**I recommend A.** It preserves the familiar reading order and makes opening a project distinct through position, underline and icon. The action row still fits at 390 px.
-
-The export lacked the original stylesheet and phone and dark screenshots. Those styles are inferred. Static checks passed, but the sandbox blocked browser previews.
+Project totals appear before the records, so readers can see the workload before scanning individual tasks. Smaller headings and counts separate Tasks and Work items within each project. The navigation, engagement summary, project directory and record controls stay in place.

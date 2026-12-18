@@ -1,5 +1,5 @@
 # Design for goal #445
 
-Made by the factory's mockup step (options). A preserves the familiar reading order while clearly distinguishing navigation from creation. All three passed static checks, but phone and dark styles were inferred from the available references and browser previews were blocked by the sandbox.
+Made by the factory's mockup step (full). The compact layout uses a tinted folder icon for opening existing projects and reserves plus icons for creation. Work and Meetings share aligned headers and action groups, while smaller subsection headings and upfront project totals clarify the hierarchy. Both themes and widths were checked against the supplied screenshots because the sandbox blocked fresh browser previews.
 
 Screenshots are in `screenshots/`. The records shown are synthetic sample data.
