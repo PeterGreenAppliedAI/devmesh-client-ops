@@ -528,6 +528,11 @@ describe("leaf record pages: one summary before every detail section", () => {
           [],
           `${leaf.path} offers no filled creation action`,
         );
+        // The rendered action emphasis is checked alongside the reader-based
+        // lookups: the record's one action is the shared secondary Edit, never
+        // a filled primary slot.
+        assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 0, `${leaf.path} offers no filled action`);
+        assert.equal((summaryOf(page.body).match(/class="action-secondary[^"]*"/g) ?? []).length, 1, `${leaf.path} has one Edit in its summary`);
         // Every headed section follows the summary.
         assert.deepEqual(record.sectionTitles(), leaf.sections, `${leaf.path} heads its sections after the summary`);
         // The Location landmark carries the real ancestry, then the current page.
