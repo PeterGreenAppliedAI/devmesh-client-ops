@@ -47,6 +47,14 @@ export interface RecordAction {
   readonly href: string;
 }
 
+/** One date a row states: its readable line and the machine day behind it. */
+export interface RowDate {
+  /** The visible wording of the date, including its carry label or undated line. */
+  readonly text: string;
+  /** The semantic `datetime` of the row's own `time` element, or "" when undated. */
+  readonly day: string;
+}
+
 /** One row of a list: the record it draws, its title and its two destinations. */
 export interface RecordRow {
   /** The row's stored record id, read from the marker that draws it. */
@@ -61,6 +69,17 @@ export interface RecordRow {
   readonly text: string;
   /** The row's `time` element's `datetime`, or "" when the row has no date. */
   readonly datetime: string;
+  /**
+   * The row's deadline, read from its own `data-row-date` marker independently
+   * of any completion date the row also states.
+   */
+  readonly due: RowDate;
+  /**
+   * The row's completion date, read from its own `data-finished-line` marker
+   * and `data-history-date` element independently of its deadline, so a
+   * finished task states both facts apart.
+   */
+  readonly finished: RowDate;
 }
 
 /** One form as the page serves it: its destination, method and submit label. */
@@ -87,6 +106,8 @@ export interface RecordSection {
   readonly empty: readonly string[];
   /** The panel's forms, in document order. */
   readonly forms: readonly RecordForm[];
+  /** The rows the panel reveals inside its history disclosures, in order. */
+  readonly revealed: readonly RecordRow[];
 }
 
 /**
@@ -159,16 +180,36 @@ function readRow(page: Page, holder: PageElement): RecordRow {
     editHref: edit?.href ?? "",
     text: visibleText(content),
     datetime: attrOf(time, "datetime"),
+    due: readDateLine(page, content, "data-row-date"),
+    finished: readDateLine(page, content, "data-finished-line"),
   };
 }
 
-/** Every record row inside the scope, in document order. */
-function readRows(page: Page, scope: PageElement | undefined): RecordRow[] {
+/** True when the element sits inside a history period disclosure. */
+function inHistoryPeriod(element: PageElement): boolean {
+  return element.ancestors.some((ancestor) => marks(ancestor, "data-history-period"));
+}
+
+/**
+ * Every record row inside the scope, in document order. A row inside a history
+ * period disclosure is a revealed finished row and is read separately from the
+ * active list, so a scope's active rows never silently include hidden history.
+ */
+function readRows(page: Page, scope: PageElement | undefined, revealed = false): RecordRow[] {
   if (scope === undefined) return [];
   return page
     .within(scope, "data-record-id")
     .filter((holder) => holder.tag === "li" || holder.tag === "span" || holder.tag === "div")
+    .filter((holder) => inHistoryPeriod(holder) === revealed)
     .map((holder) => readRow(page, holder));
+}
+
+/** One date line read from its own marked element, or an empty date. */
+function readDateLine(page: Page, content: PageElement, marker: string): RowDate {
+  const carrier = page.within(content, marker)[0];
+  if (carrier === undefined) return { text: "", day: "" };
+  const time = page.descendants(carrier).find((element) => element.tag === "time");
+  return { text: visibleText(carrier), day: attrOf(time, "datetime") };
 }
 
 /** Every tally phrase inside the scope, in document order. */
@@ -474,6 +515,7 @@ export class RecordPage {
           .filter((child) => attrOf(child, "data-record") === "empty")
           .map((child) => visibleText(child)),
         forms: readForms(this.page, element),
+        revealed: readRows(this.page, element, true),
       }));
   }
 
@@ -507,6 +549,7 @@ export class RecordPage {
           .filter((child) => attrOf(child, "data-record") === "empty")
           .map((child) => visibleText(child)),
         forms: readForms(this.page, element),
+        revealed: readRows(this.page, element, true),
       }));
   }
 
@@ -758,6 +801,16 @@ export class RecordPage {
     const head = this.page.within(scope, "data-group-head")[0];
     const anchors = this.page.links(head).filter((anchor) => visibleText(anchor) === label);
     return anchors.length === 1 ? anchors[0] : undefined;
+  }
+
+  /** One scope's active rows, outside every history disclosure, in order. */
+  activeRows(scope?: PageElement): readonly RecordRow[] {
+    return readRows(this.page, scope ?? this.main());
+  }
+
+  /** One scope's revealed finished rows, inside its history disclosures, in order. */
+  revealedRows(scope?: PageElement): readonly RecordRow[] {
+    return readRows(this.page, scope ?? this.main(), true);
   }
 
   /** One row by its stored id; a missing row fails here. */
