@@ -255,8 +255,8 @@ export function projectDetail(snapshot: Snapshot, project: Project): OpsProjectD
   return detail;
 }
 
-/** The scope of a work or meeting record, resolved from its own stored links. */
-function linkedScope(
+/** The scope of a work, meeting or time entry, resolved from its own stored links. */
+export function linkedScope(
   snapshot: Snapshot,
   record: { readonly clientId: string; readonly engagementId: string; readonly projectId?: string },
 ): OpsScope {
