@@ -26,6 +26,8 @@ import { localCalendarToday } from "./dashboard.ts";
 import { renderWorkspaceTaskPage } from "./kanban-pages.ts";
 import { FAMILIES, collectionIntro, renderWorkspaceCollectionContent } from "./workspace-list-content.ts";
 import { renderPage } from "./html.ts";
+import { HISTORY_STYLE } from "./history-controls.ts";
+import type { HistoryPreferences } from "./history-preferences.ts";
 import type { Snapshot } from "./store.ts";
 
 /**
@@ -141,7 +143,33 @@ export const ITEMS_GRID_STYLE = [
   ".items-table td.cell-title a{font-weight:var(--weight-semibold);color:var(--text);text-decoration:none}",
   ".items-table td.cell-title a:hover{color:var(--accent);text-decoration:underline}",
   ".items-table td.cell-type{white-space:nowrap}",
-  ".items-table td.cell-type,.items-table .item-kind{display:inline-flex;align-items:center;gap:var(--space-2);vertical-align:middle;color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-semibold)}",
+  // The Type cell keeps its own table-cell box so the columns stay aligned; the
+  // glyph and the kind word sit side by side on the value wrapper inside it,
+  // which wraps within the column at any width.
+  ".items-table .item-kind{display:inline-block;vertical-align:middle;color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-semibold)}",
+  ".items-table [data-field-value=\"Type\"]{display:inline-flex;align-items:center;gap:var(--space-2);max-width:100%;vertical-align:middle}",
+  // The leading and revealed history tables share fixed column widths, so a
+  // closed row lines up under the same headings as an open one. Columns follow
+  // the pinned items mockup: 40.25% title, 21.8% type, 15.1% status and the
+  // remainder for the optional Owner and Due date columns then Client.
+  ".items-panel .items-table{table-layout:fixed}",
+  ".items-panel .items-table th{height:41px;text-align:left}",
+  ".items-table tr>:nth-child(1){width:40.25%}",
+  ".items-table tr>:nth-child(2){width:21.8%}",
+  ".items-table tr>:nth-child(3){width:15.1%}",
+  ".items-table[data-items-columns=\"5\"] tr>:nth-child(4){width:11.425%}",
+  ".items-table[data-items-columns=\"5\"] tr>:nth-child(5){width:11.425%}",
+  ".items-table[data-items-columns=\"6\"] tr>:nth-child(4){width:8%}",
+  ".items-table[data-items-columns=\"6\"] tr>:nth-child(5){width:8%}",
+  ".items-table tr>:nth-child(n+4):not(:last-child){width:8%}",
+  ".items-table tr>:last-child{width:auto}",
+  // The closing date sits beneath the linked title, outside its value wrapper,
+  // in the shared muted-success history token.
+  ".items-table .item-finished{margin-top:2px}",
+  // The revealed periods form one compact panel joined to the leading table.
+  ".items-panel>.history{border:0;border-top:1px solid var(--divider);border-radius:0;padding:var(--space-2)}",
+  ".items-panel>.history .history-period>summary{border-radius:0;padding-inline:var(--space-3)}",
+  ".items-panel>.history .items-table tbody tr:last-child>td{border-bottom:1px solid var(--divider)}",
   ".items-table .glyph{display:inline-grid;place-items:center;width:28px;height:28px;flex:none;border-radius:var(--radius-control);background:var(--surface-muted);color:var(--muted)}",
   ".items-table .glyph .ico{width:18px;height:18px}",
   ".items-table .glyph[data-icon=question]{background:var(--info-bg);color:var(--info-text)}",
@@ -173,6 +201,11 @@ export const ITEMS_GRID_STYLE = [
     ".items-table .phone-label{display:inline;color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-semibold)}" +
     ".items-table .glyph{width:21px;height:21px;border-radius:var(--radius-badge)}" +
     ".items-table .glyph .ico{width:15px;height:15px}" +
+    ".items-panel .items-table tr>:nth-child(n){width:auto}" +
+    ".items-panel .items-table [data-field-value=\"Type\"]{gap:var(--space-1)}" +
+    ".items-table .item-finished{margin-top:var(--space-1);line-height:var(--line-height-badge)}" +
+    ".items-table td.cell-client{padding-left:var(--space-2)}" +
+    ".items-table td.cell-client a,.items-table .item-kind{font-size:var(--size-xs)}" +
     "}",
 ].join("");
 /** The narrow-layout rules of the two ranges the rail leaves shallow. */
@@ -196,17 +229,18 @@ export function renderWorkspaceListPage(
   snapshot: Snapshot,
   now: Date,
   query?: URLSearchParams,
+  history: HistoryPreferences = { showDone: false, showClosed: false },
 ): Page {
   if (family === "tasks") {
     return renderWorkspaceTaskPage("list", snapshot, localCalendarToday(now), query?.get("sort") ?? undefined);
   }
   const spec = FAMILIES[family];
   const today = localCalendarToday(now);
-  const content = renderWorkspaceCollectionContent(family, snapshot, today, query);
-  const style = family === "items" ? ITEM_STYLES : COLLECTION_GRID_STYLE;
+  const content = renderWorkspaceCollectionContent(family, snapshot, today, query, history.showClosed);
+  const style = family === "items" ? ITEM_STYLES + HISTORY_STYLE : COLLECTION_GRID_STYLE;
   const body = `<style>${style}</style>\n${content.body}`;
   return renderPage(spec.title, body, {
     ...layoutContextFor(spec.path, snapshot),
-    renderHeading: (h1Html: string) => collectionIntro(h1Html, content.action),
+    renderHeading: (h1Html: string) => collectionIntro(h1Html, content.action, content.history),
   });
 }

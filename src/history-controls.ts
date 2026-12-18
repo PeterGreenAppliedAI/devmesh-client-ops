@@ -284,7 +284,7 @@ export const HISTORY_STYLE = [
   // The switch: one inline control with a decorative track, its visible label
   // and its count chip. The track is drawn from the shared divider and accent.
   "[data-history-switch]{display:inline-flex;align-items:center;margin:var(--space-0);min-width:0;max-width:100%}",
-  ".history-toggle{display:inline-flex;align-items:center;gap:var(--space-2);min-height:44px;position:relative;padding:var(--space-1) var(--space-2);border:0;border-radius:var(--radius-control);background:transparent;color:var(--text);font:inherit;font-size:var(--size-sm);font-weight:var(--weight-semibold);cursor:pointer;user-select:none}",
+  ".history-toggle{display:inline-flex;align-items:center;gap:var(--space-2);min-height:44px;position:relative;padding:var(--space-1) var(--space-2);border:0;border-radius:var(--radius-control);color:var(--text);font:inherit;font-size:var(--size-sm);font-weight:var(--weight-semibold);cursor:pointer;user-select:none}",
   ".history-toggle:focus-visible{outline:3px solid var(--focus);outline-offset:2px}",
   ".history-toggle:hover .history-switch-label{color:var(--accent)}",
   ".history-track{display:flex;align-items:center;width:36px;height:21px;padding:3px;border-radius:var(--radius-pill);background:var(--border);flex:none}",
@@ -310,5 +310,5 @@ export const HISTORY_STYLE = [
   // line and the switch keeps its own reachable control without overflowing.
   "@media (max-width:760px){.history-period>summary{padding:var(--space-2);gap:var(--space-1)}.history-range{margin-left:0}}",
   "@media (max-width:560px){[data-history-switch]{max-width:100%}.history-toggle{gap:var(--space-1);padding:var(--space-1) var(--space-1)}}.history-toggle{white-space:nowrap}",
-  "@media (forced-colors:active){.history-track{border:1px solid ButtonText}.history-toggle:focus-visible{outline-color:Highlight}}",
+  "@media (forced-colors:active){.history-track{border:1px solid ButtonText}}",
 ].join("");

@@ -1,0 +1,111 @@
+/**
+ * Reading a page's remembered history controls the way a person does: the
+ * switch's visible wording, its checked state and the fields one activation
+ * submits, then each revealed period's summary, open state, count, row ids and
+ * closing dates. Every value comes through a `data-history-*` hook or a
+ * semantic `time[datetime]`, never from a class name or a page position.
+ */
+import assert from "node:assert/strict";
+import { attrOf, Page, readDisclosure, visibleText, type PageElement } from "./page-reader.ts";
+export type { CollectionRow } from "./collection-page.ts";
+import { CollectionPage, CollectionRow } from "./collection-page.ts";
+
+/** One history switch as a person meets it and as one activation submits it. */
+export interface HistorySwitchReading {
+  readonly element: PageElement;
+  readonly button: PageElement;
+  /** The visible wording, whitespace collapsed, such as `Show closed 5`. */
+  readonly label: string;
+  /** The switch's `aria-checked` state as a boolean. */
+  readonly enabled: boolean;
+  readonly count: string;
+  readonly formAction: string;
+  readonly formMethod: string;
+  /** The hidden fields the form submits, by name. */
+  readonly fields: Readonly<Record<string, string>>;
+}
+
+/** One revealed period disclosure inside a collection's history panel. */
+export interface HistoryPeriodReading {
+  readonly element: PageElement;
+  readonly period: string;
+  readonly kind: string;
+  readonly count: string;
+  readonly summary: string;
+  readonly open: boolean;
+  readonly rows: readonly CollectionRow[];
+}
+
+/**
+ * The one switch of that kind on the page, with its state and submitted fields.
+ * A missing or duplicated switch fails here rather than reading a lookalike.
+ */
+export function readHistorySwitch(page: Page, kind: string): HistorySwitchReading {
+  const found = page
+    .withAttr("data-history-switch")
+    .filter((one) => attrOf(one, "data-history-switch") === kind);
+  assert.equal(found.length, 1, `exactly one ${kind} switch is drawn`);
+  const form = found[0]!;
+  const button = page.descendants(form).find((one) => attrOf(one, "role") === "switch");
+  assert.ok(button !== undefined, `the ${kind} switch exposes the switch role`);
+  const fields: Record<string, string> = {};
+  for (const input of page.descendants(form)) {
+    const name = attrOf(input, "name");
+    if (name !== "") fields[name] = attrOf(input, "value");
+  }
+  return {
+    element: form,
+    button,
+    label: visibleText(button).replace(/\s+/g, " ").trim(),
+    enabled: attrOf(button, "aria-checked") === "true",
+    count: attrOf(form, "data-history-count"),
+    formAction: attrOf(form, "action"),
+    formMethod: attrOf(form, "method").toLowerCase(),
+    fields,
+  };
+}
+
+/** Every period disclosure the collection draws, in document order. */
+export function readHistoryPeriods(collection: CollectionPage): readonly HistoryPeriodReading[] {
+  const page = collection.page;
+  const main = page.elements.find((element) => element.tag === "main") ?? page.elements[0];
+  return page.within(main, "data-history-period").map((element) => {
+    const reading = readDisclosure(page, element);
+    return {
+      element,
+      period: attrOf(element, "data-history-period"),
+      kind: attrOf(element, "data-history-kind"),
+      count: attrOf(element, "data-history-count"),
+      summary: reading?.summary ?? "",
+      open: reading?.open ?? false,
+      rows: (reading?.rows ?? []).map((one) => new CollectionRow(page, one)),
+    };
+  });
+}
+
+/** One period by its key, such as `this-week`, `2026-11` or `earlier`. */
+export function periodOf(
+  collection: CollectionPage,
+  period: string,
+): HistoryPeriodReading | undefined {
+  const found = readHistoryPeriods(collection).filter((one) => one.period === period);
+  return found.length === 1 ? found[0] : undefined;
+}
+
+/** The closing-date line a revealed row states, or "" when it states none. */
+export function closingDateOf(row: CollectionRow): {
+  readonly text: string;
+  readonly day: string;
+} {
+  const time = row.page.within(row.element, "data-history-date")[0];
+  if (time === undefined) return { text: "", day: "" };
+  // The date line is the innermost ancestor of its own `time` that carries no
+  // record, so the wording beside the semantic day is read whole: `Closed on`
+  // or `Finished on` together with the readable date.
+  const carrier = [...time.ancestors].reverse().find((one) => attrOf(one, "data-record-id") === "");
+  const line = carrier ?? time;
+  return {
+    text: visibleText(line).replace(/\s+/g, " ").trim(),
+    day: attrOf(time, "datetime"),
+  };
+}
