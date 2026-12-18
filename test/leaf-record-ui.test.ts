@@ -26,8 +26,17 @@ import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { ClientPage } from "./client-page.ts";
 import { readForm } from "./form-page.ts";
-import { readRecord } from "./record-page.ts";
-import { attrOf, visibleText } from "./page-reader.ts";
+import { readRecord, type RecordPage } from "./record-page.ts";
+import { attrOf, glyphIn, graphicsAround, visibleText, type PageElement } from "./page-reader.ts";
+import {
+  browserStyles,
+  computedContrast,
+  computedTokens,
+  isPaintedColor,
+  sameComputedColor,
+  type BrowserPage,
+  type Theme,
+} from "./browser-styles.ts";
 
 // ---------------------------------------------------------------------------
 // The temporary workspaces and HTTP helpers
@@ -161,6 +170,24 @@ async function running(options: { readonly now?: () => Date; readonly onRead?: (
       restore();
     },
   };
+}
+
+/** The one lazy headless browser this file's live-page observations run in. */
+const browserFixture = browserStyles();
+
+/** The leading decorative graphics a record header draws before its title. */
+function headerLeadingGraphics(record: RecordPage): PageElement[] {
+  const summary = record.summary();
+  const heading = record.heading();
+  const isGraphic = (element: PageElement): boolean =>
+    element.tag === "svg" || attrOf(element, "aria-hidden") !== "";
+  return record.page
+    .descendants(summary)
+    .filter((element) => record.order(element) < record.order(heading))
+    .filter((element) => {
+      const parent = element.ancestors[element.ancestors.length - 1];
+      return isGraphic(element) && (parent === undefined || !isGraphic(parent));
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -425,6 +452,7 @@ describe("leaf record pages: one summary before every detail section", () => {
           title: "Write <brief>",
           editLabel: "Edit task",
           editHref: `/tasks/${seeded.taskId}/edit`,
+          glyph: "pause",
           sections: ["Context", "Record management"],
           ancestry: [
             { label: "Northwind", href: `/clients/${seeded.clientId}` },
@@ -437,6 +465,7 @@ describe("leaf record pages: one summary before every detail section", () => {
           title: "Chase the brief",
           editLabel: "Edit work item",
           editHref: `/items/${seeded.itemId}/edit`,
+          glyph: "",
           sections: ["Context", "Record management"],
           ancestry: [
             { label: "Northwind", href: `/clients/${seeded.clientId}` },
@@ -448,6 +477,7 @@ describe("leaf record pages: one summary before every detail section", () => {
           title: "Kickoff",
           editLabel: "Edit meeting",
           editHref: `/meetings/${seeded.meetingId}/edit`,
+          glyph: "",
           sections: ["Notes", "Sources"],
           ancestry: [
             { label: "Northwind", href: `/clients/${seeded.clientId}` },
@@ -459,44 +489,70 @@ describe("leaf record pages: one summary before every detail section", () => {
       for (const leaf of leaves) {
         const page = await send(server.origin, { path: leaf.path });
         assert.equal(page.status, 200, `${leaf.path} answers`);
-        assert.equal(headingText(page.body), unescapeHtml(leaf.title), `${leaf.path} has one h1 naming the record`);
-        // The shell's own h1 sits inside the one record header, which opens
-        // main and carries the labelled facts and the one Edit action.
+        const record = readRecord(page.body);
+        // The one h1 names the record; it sits inside the record header, which
+        // opens main and carries the labelled facts and the one Edit action, so
+        // the title, the facts and the action are never spread over two surfaces.
+        assert.equal(record.title(), unescapeHtml(leaf.title), `${leaf.path} has one h1 naming the record`);
+        assert.equal(record.main().children[0], record.summary(), `${leaf.path} opens main with its record header`);
+        const mainHeadings = record.page.descendants(record.main()).filter((element) => element.tag === "h1");
+        assert.deepEqual(mainHeadings, [record.heading()], `${leaf.path} keeps the one heading in its record header`);
+        assert.equal(record.inSummary(record.heading()), true, `${leaf.path} puts the one heading inside the summary`);
         assert.ok(
-          mainBody(page.body).trimStart().startsWith('<header class="record-header"'),
-          `${leaf.path} opens main with its record header`,
+          record.order(record.heading()) < record.order(record.factsScope()),
+          `${leaf.path} puts its facts below the heading`,
         );
-        assert.ok(mainBody(page.body).indexOf("<h1>") < mainBody(page.body).indexOf('data-record="facts"'), `${leaf.path} puts its facts below the heading`);
-        // The title is stated once, by the shell's h1; the summary carries no
+        // The title is stated once, by the one heading; the summary carries no
         // Title fact and the linked ancestry supplies the parents once.
-        assert.equal(factOf(page.body, "Title"), null, `${leaf.path} has no Title fact`);
-        const edit = anchorLabelled(summaryOf(page.body), leaf.editLabel);
-        assert.equal(edit.href, leaf.editHref, `${leaf.path} edits its own record`);
-        // Every headed section follows the summary.
-        assert.deepEqual(headingsOf(page.body), leaf.sections, `${leaf.path} heads its sections after the summary`);
-        // The Location landmark carries the real ancestry, then the current page.
-        const location = locationLinks(page.body);
-        // The Location landmark holds the stored ancestry chain; the shell's
-        // single h1 names the record itself.
+        assert.equal(record.hasFact("Title"), false, `${leaf.path} has no Title fact`);
+        // The header draws one leading decorative title symbol: the task list's
+        // own status symbol for a task, the family icon for the other families.
+        const leading = headerLeadingGraphics(record);
+        assert.equal(leading.length, 1, `${leaf.path} draws one leading title symbol`);
+        assert.equal(glyphIn(record.summary()), leaf.glyph, `${leaf.path} names its title symbol`);
+        // The record's one action in its header is the Edit itself.
+        assert.deepEqual(record.edit(), { label: leaf.editLabel, href: leaf.editHref }, `${leaf.path} edits its own record`);
+        const headerLinks = record.page.links(record.summary());
+        assert.equal(
+          headerLinks.filter((anchor) => anchor.href === leaf.editHref).length,
+          1,
+          `${leaf.path} has one Edit in its summary`,
+        );
+        assert.equal(
+          headerLinks.length,
+          record.page.links(record.factsScope()).length + 1,
+          `${leaf.path} offers no other action in its header`,
+        );
         assert.deepEqual(
-          location.map((entry) => entry.label),
-          leaf.ancestry.map((entry) => entry.label),
+          record.page.links(record.main()).filter((anchor) => /\/new(?:[?/]|$)/.test(anchor.href ?? "")),
+          [],
+          `${leaf.path} offers no filled creation action`,
+        );
+        // The rendered action emphasis is checked alongside the reader-based
+        // lookups: the record's one action is the shared secondary Edit, never
+        // a filled primary slot.
+        assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 0, `${leaf.path} offers no filled action`);
+        assert.equal((summaryOf(page.body).match(/class="action-secondary[^"]*"/g) ?? []).length, 1, `${leaf.path} has one Edit in its summary`);
+        // Every headed section follows the summary.
+        assert.deepEqual(record.sectionTitles(), leaf.sections, `${leaf.path} heads its sections after the summary`);
+        // The Location landmark carries the real ancestry, then the current page.
+        assert.deepEqual(
+          record.ancestry().map((entry) => ({ label: entry.label, href: entry.href })),
+          leaf.ancestry,
           `${leaf.path} shows its ancestry`,
         );
-        for (const ancestor of leaf.ancestry) {
-          assert.ok(location.some((entry) => entry.href === ancestor.href), `${leaf.path} links ${ancestor.href}`);
-        }
         // Following the Edit anchor reaches the record's own form and native save.
+        const edit = record.edit();
         const form = await send(server.origin, { path: edit.href });
         assert.equal(form.status, 200, `${edit.href} renders`);
         assert.match(form.body, /<form[^>]*method="post"/i, `${edit.href} posts natively`);
         assert.match(form.body, /<button[^>]*type="submit"/i, `${edit.href} has a native save button`);
-        // The record's one action is the shared secondary Edit, not a filled
-        // slot; and no script anywhere.
-        assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 0, `${leaf.path} offers no filled action`);
-        assert.equal((summaryOf(page.body).match(/class="action-secondary[^"]*"/g) ?? []).length, 1, `${leaf.path} has one Edit in its summary`);
+        // The page loads no script and offers the shell's skip link.
         assert.doesNotMatch(page.body, /<script\b/i, `${leaf.path} loads no script`);
-        assert.match(page.body, /<a href="#main" class="skip-link ui-link">/, `${leaf.path} offers the skip link`);
+        const skip = record.shell.skipLink();
+        assert.equal(skip.label, "Skip to main content", `${leaf.path} offers the skip link`);
+        assert.equal(skip.href, "#main", `${leaf.path} skips to the main landmark`);
+        assert.equal(skip.target?.tag, "main", `${leaf.path} resolves its skip target`);
       }
     } finally {
       await server.close();
@@ -2049,6 +2105,492 @@ describe("task summary: the linked client, engagement and project facts", () => 
       assert.ok(
         record.order(record.factsScope()) < record.order(record.section("Context").element),
         "the summary precedes the detail panels",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The task detail header: the task list's own stored-status title symbol
+// ---------------------------------------------------------------------------
+
+describe("leaf record pages: the task detail header's stored-status title symbol", () => {
+  it("D1 and D2: draws the task list's status symbol beside the title and follows the stored status across all four values", async () => {
+    const server = await running({ now: () => new Date(2026, 11, 18, 12) });
+    try {
+      const client = await server.store.createClient({ name: "Northwind" });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Retainer",
+        status: "active",
+      });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft the quarterly plan",
+        status: "open",
+        priority: "normal",
+        owner: "Sam",
+        dueDate: "2026-12-16",
+      });
+      assert.equal(task.id, "task-1", "the first task is task-1");
+
+      // The four stored statuses, each with the written word a person reads and
+      // the explicit name of the title symbol the page draws beside the title.
+      const expected = [
+        { status: "open" as const, word: "Open", glyph: "circle", tone: "neutral" },
+        { status: "in_progress" as const, word: "In progress", glyph: "circle-half", tone: "info" },
+        { status: "waiting" as const, word: "Waiting", glyph: "pause", tone: "warning" },
+        { status: "done" as const, word: "Done", glyph: "circle-check", tone: "success" },
+      ];
+
+      // D1: the stored open task with its due date before the reference day.
+      const first = await send(server.origin, { path: "/tasks/task-1" });
+      assert.equal(first.status, 200);
+      const firstRecord = readRecord(first.body);
+      assert.equal(firstRecord.title(), "Draft the quarterly plan", "the served heading names the task");
+      assert.deepEqual(
+        firstRecord.facts().map((fact) => [fact.label, fact.text]),
+        [
+          ["Status", "Open"],
+          ["Priority", "Normal"],
+          ["Owner", "Sam"],
+          ["Due date", "Wed 16 Dec 2026"],
+          ["Client", "Northwind"],
+          ["Engagement", "Retainer"],
+          ["Project", "No project"],
+          ["Attention", "Overdue"],
+        ],
+        "the header states Status Open and Attention Overdue beside the stored fields",
+      );
+      assert.equal(firstRecord.fact("Due date").datetime, "2026-12-16", "the due date keeps its machine value");
+      assert.equal(firstRecord.fact("Attention").text, "Overdue", "the due date is overdue at the fixed day");
+
+      for (const step of expected) {
+        const saved = await server.store.updateTask(task.id, { status: step.status });
+        assert.equal(saved.status, step.status, `the store accepts the ${step.status} status`);
+        const page = await send(server.origin, { path: "/tasks/task-1" });
+        assert.equal(page.status, 200);
+        const record = readRecord(page.body);
+        assert.equal(record.title(), "Draft the quarterly plan", `${step.status}: the heading keeps the stored title`);
+        // The header states the stored status word with its semantic tone, and
+        // the due date and Attention fact stay independent of that selection.
+        const statusFact = record.fact("Status");
+        assert.equal(statusFact.text, step.word, `${step.status}: the header words the stored status`);
+        const factBadges = record.page
+          .descendants(record.factsScope())
+          .filter((element) => attrOf(element, "data-tone") !== "")
+          .map((element) => [visibleText(element), attrOf(element, "data-tone")]);
+        assert.deepEqual(
+          step.status === "open" ? factBadges : factBadges.filter(([label]) => label !== "Overdue"),
+          step.status === "open" ? [[step.word, step.tone], ["Overdue", "danger"]] : [[step.word, step.tone]],
+          `${step.status}: the status badge carries its word with its tone`,
+        );
+        assert.equal(record.fact("Due date").text, "Wed 16 Dec 2026", `${step.status}: the due date is unchanged`);
+        assert.equal(record.fact("Due date").datetime, "2026-12-16", `${step.status}: the machine due date is unchanged`);
+        // The title carries exactly one leading symbol, and a reading names it.
+        assert.equal(glyphIn(record.summary()), step.glyph, `${step.status}: the header draws the ${step.glyph} symbol`);
+        const leading = headerLeadingGraphics(record);
+        assert.equal(leading.length, 1, `${step.status}: the title carries one leading symbol`);
+        assert.ok(
+          record.order(leading[0]) < record.order(record.heading()),
+          `${step.status}: the sole title symbol sits before the heading`,
+        );
+        // The symbol is decorative and unfocusable, and stays out of the edit action.
+        assert.equal(attrOf(leading[0], "aria-hidden"), "true", `${step.status}: the symbol is hidden from assistive technology`);
+        const drawn = record.page
+          .descendants(leading[0])
+          .find((element) => element.tag === "svg");
+        assert.notEqual(drawn, undefined, `${step.status}: the symbol draws one SVG`);
+        assert.equal(attrOf(drawn, "aria-hidden"), "true", `${step.status}: the drawn SVG is decorative`);
+        assert.equal(attrOf(drawn, "focusable"), "false", `${step.status}: the drawn SVG never takes focus`);
+        assert.equal(
+          record.page
+            .descendants(leading[0])
+            .filter((element) => ["a", "button", "input", "select", "textarea", "summary"].includes(element.tag)).length,
+          0,
+          `${step.status}: the symbol contains no interactive element`,
+        );
+        assert.deepEqual(record.edit(), { label: "Edit task", href: "/tasks/task-1/edit" }, `${step.status}: the Edit action is unchanged`);
+        // A done task carries no Attention fact at all; an unfinished one still
+        // marks the date before the reference day overdue.
+        if (step.status === "done") {
+          assert.equal(record.hasFact("Attention"), false, "a done task carries no overdue attention");
+        } else {
+          assert.equal(record.fact("Attention").text, "Overdue", `${step.status}: an unfinished task marks its overdue date`);
+        }
+      }
+      // The overdue Open case never shows the generic checked Tasks family icon.
+      await server.store.updateTask(task.id, { status: "open" });
+      const reopened = readRecord((await send(server.origin, { path: "/tasks/task-1" })).body);
+      assert.equal(glyphIn(reopened.summary()), "circle", "the open task keeps the hollow circle");
+      assert.notEqual(glyphIn(reopened.summary()), "circle-check", "the open task never shows the checked done symbol");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The task header symbol as the browser paints it: both widths, both themes
+// ---------------------------------------------------------------------------
+
+/** One reading of the record header's leading title symbol as the browser paints it. */
+interface HeaderSymbolReading {
+  readonly found: boolean;
+  readonly visible: boolean;
+  readonly icon: string;
+  readonly ariaHidden: string;
+  readonly interactive: boolean;
+  readonly tileBox: { readonly left: number; readonly top: number; readonly width: number; readonly height: number } | null;
+  readonly tileBackground: string;
+  readonly tileColour: string;
+  readonly headingText: string;
+  readonly headingBox: { readonly left: number; readonly top: number; readonly width: number; readonly height: number };
+  readonly firstLine: { readonly left: number; readonly top: number; readonly bottom: number } | null;
+  readonly svgBox: { readonly width: number; readonly height: number } | null;
+  readonly svgHidden: boolean;
+  readonly svgFocusable: string;
+  readonly shapes: readonly HeaderShape[];
+  readonly pointNames: readonly string[];
+}
+
+interface HeaderShape {
+  readonly fill: string;
+  readonly stroke: string;
+  readonly fillPainted: boolean;
+  readonly strokePainted: boolean;
+  readonly fills: Readonly<Record<string, boolean>>;
+  readonly strokes: Readonly<Record<string, boolean>>;
+}
+
+/**
+ * Read the marked record header's one leading title symbol: its tile bounds and
+ * paint, the heading it sits beside, the visible first line of that heading, and
+ * the painted fill and stroke geometry of the SVG the symbol draws, sampled at
+ * points where the four stored statuses differ.
+ */
+async function readHeaderSymbol(view: BrowserPage, where: string): Promise<HeaderSymbolReading> {
+  const reading = await view.evaluate(() => {
+    const shown = (el: Element | null): boolean => {
+      if (el === null) return false;
+      // A hidden subtree paints nothing: no box and no visibility at all.
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") return false;
+      for (let node: Element | null = el; node !== null; node = node.parentElement) {
+        const css = getComputedStyle(node);
+        if (css.display === "none" || css.visibility === "hidden") return false;
+      }
+      const box = el.getBoundingClientRect();
+      return box.width > 0 && box.height > 0;
+    };
+    const header = document.querySelector("[data-record-header]");
+    if (header === null) throw new Error("the page draws a marked record header");
+    const heading = header.querySelector("h1");
+    if (heading === null) throw new Error("the record header carries the one heading");
+    const candidates = Array.from(header.querySelectorAll("[data-icon]")).filter(
+      (node) => node.querySelector("svg") !== null,
+    );
+    const symbol = candidates[0] ?? null;
+    // A symbol counts only when it sits before the heading in document order.
+    const before = symbol !== null &&
+      symbol.compareDocumentPosition(heading) === Node.DOCUMENT_POSITION_FOLLOWING;
+    const leading = before ? symbol : null;
+    const svg = leading?.querySelector("svg") ?? null;
+    const tileBox = leading?.getBoundingClientRect() ?? null;
+    const headingBox = heading.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(heading);
+    const lines = Array.from(range.getClientRects()).filter((one) => one.width > 0 && one.height > 0);
+    const firstLine = lines.length === 0
+      ? null
+      : lines.reduce((best, one) => (one.top < best.top ? one : best), lines[0]);
+    const points = {
+      ringTop: [12, 3.4],
+      leftMid: [9.6, 12],
+      rightMid: [14.4, 12],
+      centre: [12, 12],
+      diskTop: [12, 4],
+      barA: [9.5, 13.5],
+      barB: [14.5, 13.5],
+      tickStart: [7.8, 12.4],
+      tickTip: [16.3, 8.8],
+    } as const;
+    const box = svg instanceof SVGSVGElement && svg.viewBox.baseVal.width > 0 ? svg.viewBox.baseVal : null;
+    const shapes = svg === null
+      ? []
+      : Array.from(svg.querySelectorAll("circle,path,rect,line,polyline,polygon")).map((shape) => {
+          const css = getComputedStyle(shape);
+          const geometry = shape as SVGGeometryElement;
+          const point = (name: keyof typeof points): SVGPoint => {
+            const xy = points[name];
+            const created = svg.createSVGPoint();
+            created.x = box === null ? xy[0] : box.x + (xy[0] / 24) * box.width;
+            created.y = box === null ? xy[1] : box.y + (xy[1] / 24) * box.height;
+            return created;
+          };
+          const painted = (value: string): boolean =>
+            value !== "none" && value !== "transparent" && !/rgba\(\s*0,\s*0,\s*0,\s*0\s*\)/.test(value);
+          const fillPainted = painted(css.fill);
+          const strokePainted = painted(css.stroke) && (Number.parseFloat(css.strokeWidth) || 0) > 0;
+          const fills: Record<string, boolean> = {};
+          const strokes: Record<string, boolean> = {};
+          for (const name of Object.keys(points) as (keyof typeof points)[]) {
+            if (fillPainted) fills[name] = geometry.isPointInFill(point(name));
+            if (strokePainted) strokes[name] = geometry.isPointInStroke(point(name));
+          }
+          return { fill: css.fill, stroke: css.stroke, fillPainted, strokePainted, fills, strokes };
+        });
+    const tileStyle = leading === null ? null : getComputedStyle(leading);
+    const svgBox = svg === null ? null : svg.getBoundingClientRect();
+    return {
+      found: leading !== null,
+      visible: leading !== null && shown(leading),
+      icon: leading?.getAttribute("data-icon") ?? "",
+      ariaHidden: leading?.getAttribute("aria-hidden") ?? "",
+      interactive:
+        leading !== null &&
+        (leading.matches("a,button,input,select,textarea,summary,[tabindex],[role=button],[role=link]") ||
+          leading.querySelector("a,button,input,select,textarea,summary,[tabindex]") !== null),
+      tileBox: tileBox === null
+        ? null
+        : { left: tileBox.left, top: tileBox.top, width: tileBox.width, height: tileBox.height },
+      tileBackground: tileStyle?.backgroundColor ?? "",
+      tileColour: tileStyle?.color ?? "",
+      headingText: (heading.textContent ?? "").replace(/\s+/g, " ").trim(),
+      headingBox: { left: headingBox.left, top: headingBox.top, width: headingBox.width, height: headingBox.height },
+      firstLine: firstLine === null ? null : { left: firstLine.left, top: firstLine.top, bottom: firstLine.bottom },
+      svgBox: svgBox === null ? null : { width: svgBox.width, height: svgBox.height },
+      svgHidden: svg?.getAttribute("aria-hidden") === "true",
+      svgFocusable: svg?.getAttribute("focusable") ?? "",
+      shapes,
+      pointNames: Object.keys(points),
+    };
+  });
+  assert.equal(reading.found, true, `${where}: the header draws one leading title symbol`);
+  return reading;
+}
+
+describe("leaf record pages: the task header status symbol at both widths and both themes", () => {
+  it("D3: draws the hollow Open circle beside the title, then the filled Done disk with a checked tick in the same place", async () => {
+    const server = await running({ now: () => new Date(2026, 11, 18, 12) });
+    try {
+      const client = await server.store.createClient({ name: "Northwind Advisory" });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Retainer",
+        status: "active",
+      });
+      const task = await server.store.createTask({
+        clientId: client.id,
+        engagementId: engagement.id,
+        title: "Draft the quarterly plan",
+        status: "open",
+        priority: "normal",
+        owner: "Sam Rivera",
+        dueDate: "2026-12-16",
+      });
+      assert.equal(task.id, "task-1", "the first task is task-1");
+
+      // The two statuses the header symbol is observed in, at both widths and in
+      // both colour schemes, against the real served `/tasks/task-1` page.
+      type State = { readonly status: "open" | "done"; readonly icon: string; readonly word: string };
+      const states: readonly State[] = [
+        { status: "open", icon: "circle", word: "Open" },
+        { status: "done", icon: "circle-check", word: "Done" },
+      ];
+      const widths = [1366, 390] as const;
+      const themes: readonly Theme[] = ["light", "dark"];
+      const readings = new Map<string, HeaderSymbolReading>();
+
+      for (const theme of themes) {
+        for (const width of widths) {
+          for (const state of states) {
+            const where = `${width}px ${theme} ${state.status}`;
+            await server.store.updateTask(task.id, { status: state.status });
+            const reading = await browserFixture.withPage(
+              { origin: server.origin, path: "/tasks/task-1" },
+              { width, theme },
+              async (view: BrowserPage) => await readHeaderSymbol(view, where),
+            );
+            readings.set(where, reading);
+          }
+        }
+      }
+
+      for (const theme of themes) {
+        for (const width of widths) {
+          const open = readings.get(`${width}px ${theme} open`)!;
+          const done = readings.get(`${width}px ${theme} done`)!;
+          const at = `${width}px ${theme}`;
+
+          // Both states show the one leading decorative symbol beside the record
+          // title, hidden from assistive technology, drawn as an unfocusable SVG
+          // with nonzero bounds, and never interactive.
+          for (const [state, reading, label] of [
+            ["Open", open, "circle"],
+            ["Done", done, "circle-check"],
+          ] as const) {
+            assert.equal(reading.icon, label, `${at} ${state}: the title symbol is the ${label} one`);
+            assert.equal(reading.visible, true, `${at} ${state}: the symbol is visibly rendered`);
+            assert.equal(reading.ariaHidden, "true", `${at} ${state}: the symbol is decorative`);
+            assert.equal(reading.interactive, false, `${at} ${state}: the symbol takes no focus or interaction`);
+            assert.equal(reading.svgHidden, true, `${at} ${state}: the drawn SVG is hidden from assistive technology`);
+            assert.equal(reading.svgFocusable, "false", `${at} ${state}: the drawn SVG is never focusable`);
+            assert.equal(reading.headingText, "Draft the quarterly plan", `${at} ${state}: the heading keeps the stored title`);
+            assert.ok(
+              reading.svgBox !== null && reading.svgBox.width > 0 && reading.svgBox.height > 0,
+              `${at} ${state}: the symbol draws with nonzero bounds`,
+            );
+            // The symbol sits beside the title on its first line, before it,
+            // with the heading's own ink and no overlap.
+            assert.ok(reading.tileBox !== null, `${at} ${state}: the symbol has a rendered tile`);
+            // The symbol occupies the header's own leading slot: it sits left of
+            // the heading block, in the same row of the header's grid, and never
+            // over the title it names.
+            assert.ok(
+              reading.tileBox!.left + reading.tileBox!.width <= reading.headingBox.left + 0.5,
+              `${at} ${state}: the symbol sits in the header slot left of the title`,
+            );
+            assert.ok(
+              reading.tileBox!.top < reading.headingBox.top + reading.headingBox.height / 2 &&
+                reading.tileBox!.top + reading.tileBox!.height > reading.headingBox.top - 0.5,
+              `${at} ${state}: the symbol opens the same header block as its title`,
+            );
+            assert.ok(
+              reading.firstLine !== null && reading.firstLine.left >= reading.headingBox.left - 0.5,
+              `${at} ${state}: the title has a visible first line`,
+            );
+            // The tile is painted in the theme's own inks, so the symbol reads
+            // in both themes, and it never borrows a neighbouring surface.
+            assert.equal(isPaintedColor(reading.tileBackground), true, `${at} ${state}: the symbol tile is painted`);
+            assert.equal(isPaintedColor(reading.tileColour), true, `${at} ${state}: the symbol ink is painted`);
+          }
+
+          // The same position and footprint for Open and Done: swapping the
+          // stored status never moves the title symbol beside its title.
+          for (const key of ["left", "top", "width", "height"] as const) {
+            assert.ok(
+              Math.abs(open.tileBox![key] - done.tileBox![key]) <= 0.5,
+              `${at}: the ${key} of the title symbol is unchanged between Open and Done (${open.tileBox![key]} vs ${done.tileBox![key]})`,
+            );
+          }
+          assert.ok(
+            Math.abs(open.headingBox.left - done.headingBox.left) <= 0.5 &&
+              Math.abs(open.headingBox.top - done.headingBox.top) <= 0.5,
+            `${at}: the heading stays put when the stored status changes`,
+          );
+
+          // Geometry: the Open symbol is a hollow ring, the Done symbol a filled
+          // disk with a distinguishable checkmark stroked across it.
+          const pointNames = open.pointNames;
+          const anyFill = (reading: HeaderSymbolReading, name: string): boolean =>
+            reading.shapes.some((one) => one.fillPainted && one.fills[name] === true);
+          const anyStroke = (reading: HeaderSymbolReading, name: string): boolean =>
+            reading.shapes.some((one) => one.strokePainted && one.strokes[name] === true);
+
+          assert.equal(anyStroke(open, "ringTop"), true, `${at}: the Open symbol outlines a ring`);
+          assert.equal(anyFill(open, "centre"), false, `${at}: the Open symbol is a hollow circle`);
+          assert.equal(anyFill(open, "diskTop"), false, `${at}: the Open symbol draws no filled disk`);
+          assert.equal(anyStroke(open, "barA") || anyStroke(open, "barB"), false, `${at}: the Open symbol draws no pause bars`);
+          assert.equal(
+            open.shapes.some((one) => one.strokePainted && (one.strokes.tickStart === true || one.strokes.tickTip === true)),
+            false,
+            `${at}: the Open symbol carries no tick`,
+          );
+
+          assert.equal(anyFill(done, "centre"), true, `${at}: the Done symbol fills its disk`);
+          assert.equal(
+            anyFill(done, "leftMid") && anyFill(done, "rightMid") && anyFill(done, "diskTop"),
+            true,
+            `${at}: the Done disk is filled across`,
+          );
+          const tickStrokes = done.shapes.filter(
+            (one) => one.strokePainted && (one.strokes.tickStart === true || one.strokes.tickTip === true),
+          );
+          assert.ok(
+            tickStrokes.some((one) => one.strokes.tickStart === true && one.strokes.tickTip === true),
+            `${at}: the Done symbol strokes a checkmark across the disk`,
+          );
+          // The checkmark is distinguishable from its own disk: a different ink
+          // at a visible contrast, never the same paint on both.
+          const diskFill = done.shapes.find((one) => one.fillPainted && one.fills.centre === true)?.fill ?? "";
+          const tickStroke = tickStrokes[0]?.stroke ?? "";
+          assert.equal(isPaintedColor(diskFill), true, `${at}: the Done disk is painted`);
+          assert.equal(isPaintedColor(tickStroke), true, `${at}: the Done tick is painted`);
+          assert.equal(sameComputedColor(tickStroke, diskFill), false, `${at}: the Done tick contrasts with its disk by colour`);
+          assert.ok(
+            computedContrast(tickStroke, diskFill) >= 3,
+            `${at}: the Done tick ${tickStroke} reads against its disk ${diskFill} (${computedContrast(tickStroke, diskFill).toFixed(2)})`,
+          );
+          // Every painted shape reads at 3:1 or better against the surface it is
+          // drawn on: the symbol's own tile, or a painted fill beneath it.
+          for (const reading of [open, done]) {
+            for (const [index, shape] of reading.shapes.entries()) {
+              const behind = (() => {
+                for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
+                  const under = reading.shapes[earlier]!;
+                  const name = pointNames.find(
+                    (key) => shape.fillPainted ? shape.fills[key] === true : shape.strokes[key] === true,
+                  );
+                  if (name !== undefined && under.fillPainted && under.fills[name] === true) return under.fill;
+                }
+                return reading.tileBackground;
+              })();
+              if (shape.fillPainted) {
+                assert.equal(isPaintedColor(shape.fill), true, `${at}: the title symbol fills opaquely`);
+                assert.ok(
+                  computedContrast(shape.fill, behind) >= 3,
+                  `${at}: the fill ${shape.fill} contrasts with ${behind} (${computedContrast(shape.fill, behind).toFixed(2)})`,
+                );
+              }
+              if (shape.strokePainted) {
+                assert.equal(isPaintedColor(shape.stroke), true, `${at}: the title symbol strokes opaquely`);
+                assert.ok(
+                  computedContrast(shape.stroke, behind) >= 3,
+                  `${at}: the stroke ${shape.stroke} contrasts with ${behind} (${computedContrast(shape.stroke, behind).toFixed(2)})`,
+                );
+              }
+            }
+          }
+        }
+      }
+
+      // The tone pairs are scoped to the header's own symbol: the neutral Open
+      // tile and the success Done tile are told apart in both themes, so the
+      // stored status is stated by the tile the title symbol sits in.
+      for (const theme of themes) {
+        for (const width of widths) {
+          const open = readings.get(`${width}px ${theme} open`)!;
+          const done = readings.get(`${width}px ${theme} done`)!;
+          assert.equal(
+            sameComputedColor(open.tileBackground, done.tileBackground),
+            false,
+            `${width}px ${theme}: the Open and Done tiles take different theme pairs`,
+          );
+          assert.equal(
+            sameComputedColor(open.tileColour, done.tileColour),
+            false,
+            `${width}px ${theme}: the Open and Done symbols take different theme inks`,
+          );
+        }
+      }
+      // The resolved theme tokens the header symbol borrows are the shared
+      // stylesheet's own: the Done disk and tick read each other in both themes.
+      await browserFixture.withPage(
+        { origin: server.origin, path: "/tasks/task-1" },
+        { width: 1366, theme: "light" },
+        async (view: BrowserPage) => {
+          const tokens = await computedTokens(view, ["--surface", "--success-text", "--muted", "--surface-muted"]);
+          for (const name of ["--surface", "--success-text", "--muted", "--surface-muted"] as const) {
+            assert.ok(
+              isPaintedColor(tokens.colors[name] ?? ""),
+              `the theme resolves ${name} to a painted colour`,
+            );
+          }
+        },
       );
     } finally {
       await server.close();

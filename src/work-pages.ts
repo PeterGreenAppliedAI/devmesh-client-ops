@@ -10,7 +10,7 @@
  * only link a form chooses is the optional project, and the choices offered are
  * exactly the projects of the engagement the record belongs to.
  */
-import { icon, priorityGlyph, type IconName } from "./ui-icons.ts";
+import { icon, priorityGlyph, taskGlyph, type IconName } from "./ui-icons.ts";
 import {
   escapeHtml,
   actionLink,
@@ -50,6 +50,7 @@ import {
   TASK_PRIORITIES,
   TASK_STATUSES,
   ValidationError,
+  type TaskStatus,
 } from "./model.ts";
 import type {
   Client,
@@ -405,6 +406,12 @@ export interface RecordPageOptions {
   readonly family?: string;
   /** The record family's icon in the header and its panel heads. */
   readonly icon?: IconName;
+  /**
+   * The stored status of a task record, when the page draws one: the header
+   * then carries the task list's own status symbol in its leading slot in place
+   * of the family icon, so the title symbol states the stored status.
+   */
+  readonly taskStatus?: TaskStatus;
   readonly facts: readonly SummaryFact[];
   readonly editHref: string;
   readonly editLabel: string;
@@ -452,7 +459,9 @@ export function recordPage(options: RecordPageOptions): Page {
   // two surfaces.
   const summary = [
     '<header class="record-header" data-record="summary" data-record-header>',
-    `<span class="head-icon" aria-hidden="true">${icon(options.icon ?? "tasks")}</span>`,
+    options.taskStatus === undefined
+      ? `<span class="head-icon" aria-hidden="true">${icon(options.icon ?? "tasks")}</span>`
+      : taskGlyph(options.taskStatus),
     '<div class="client-head-text">',
     `<p class="client-type">${escapeHtml(options.family ?? "Record")}</p>`,
     "__HEADING__",
@@ -2061,6 +2070,7 @@ export function workRoutes(
       title: task.title,
       family: "Task",
       icon: "tasks",
+      taskStatus: task.status,
       facts: taskSummaryFacts(task, day, layout.ancestry, snap),
       editHref: `/tasks/${encodeURIComponent(task.id)}/edit`,
       editLabel: "Edit task",
