@@ -12,6 +12,7 @@
 
 import { ITEM_KINDS, ITEM_STATES, TASK_PRIORITIES, TASK_STATUSES } from "./model.ts";
 import { TIME_ENTRY_KINDS, TIME_ENTRY_STATES, TIME_ENTRY_TYPES } from "./time-entries.ts";
+import { TIMER_KINDS } from "./timer.ts";
 
 /** One declared scalar argument property of an operation's input schema. */
 export interface OpsScalarProperty {
@@ -735,6 +736,87 @@ const OPERATIONS: readonly OpsOperation[] = [
           type: "boolean",
           description:
             "Optional switch: true retains only entries with an empty invoice number in entries while byClient and totals count only the confirmed matches, so uninvoiced drafts remain listed but are not aggregated. Omit or pass false for every visible entry and all of them aggregated.",
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "start_timer",
+    description:
+      "Start the workspace stopwatch and return { timer } with the committed session: its placement ids, its named scope, the canonical UTC startedAt, its kind, its note, the accumulated pausedMs, the paused state and the elapsedMinutes at the commit instant. Supply the usual optional placement — clientId, engagementId or projectId, at least one, where clientId alone resolves only for a client with exactly one visible engagement and is refused naming the choices otherwise. Optional kind is meeting, build, prep, research or admin, defaulting to research; optional note is trimmed single-line text, blank when omitted. A session that is already running or paused is replaced atomically in the same commit: the previous session is stopped and saved as its timer draft first, so it stays visible through list_time_entries. A refused start leaves the previous session and every counter unchanged.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...PLACEMENT_PROPERTIES,
+        kind: {
+          type: "string",
+          description:
+            "Optional kind of work the session records: meeting, build, prep, research or admin. Omit for the default research; any other value is refused.",
+          choices: TIMER_KINDS,
+        },
+        note: {
+          type: "string",
+          description:
+            "Optional single-line note with no line break, stored trimmed. Omit or pass an empty string for no note.",
+          allowBlank: true,
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "pause_timer",
+    description:
+      "Open a pause interval on the running stopwatch at the operation's commit instant and return { timer } with the committed session, its named scope, pausedMs, paused: true and the elapsedMinutes up to the pause start. A session that is absent or already paused is refused with a readable 400; the pause history stays internal and is never returned.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      required: [],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "resume_timer",
+    description:
+      "Close the open pause interval at the operation's commit instant and return { timer } with the committed session: pausedMs now includes the closed pause, paused is false and elapsedMinutes counts the active time alone. A session that is absent or not paused is refused with a readable 400.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      required: [],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_running_timer",
+    description:
+      "Read the committed running stopwatch at the operation's instant without writing anything and return { timer } — or { timer: null } when no session is open — with its placement ids, its named scope, startedAt, kind, note, pausedMs, paused and elapsedMinutes. The read takes no queue turn and observes whatever the previous commit published.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      required: [],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "stop_timer",
+    description:
+      "Stop the running or paused stopwatch, clearing the session and saving one billable timer draft, and return { timeEntry } with the committed draft, its calculated hours and amount, its named scope and the over12Hours review flag. Optional description is trimmed single-line text: an omitted or blank description falls back to the session note, then to empty text. Optional endedAt is an ISO date and time with an explicit Z or numeric timezone offset — validated as a real instant and normalized to canonical UTC — and may not precede the session start or fall after the operation's own instant; omit it for the commit instant. A session that is absent is refused with a readable 400.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        description: {
+          type: "string",
+          description:
+            "Optional single-line description for the saved draft, stored trimmed; an omitted or blank value falls back to the session note and then to empty text.",
+          allowBlank: true,
+        },
+        endedAt: {
+          type: "string",
+          description:
+            "Optional end instant as an ISO date and time with an explicit timezone, for example 2026-12-21T09:45:00Z or 2026-12-21T11:45:00+02:00. It is normalized to canonical UTC, may not precede the start or fall after the current instant, and an impossible date, a missing timezone or an invalid offset is refused.",
         },
       },
       required: [],
