@@ -61,7 +61,7 @@ No credentials, real host names, SSH key paths or client records belong in this 
 
 ### Try it and diagnose a stopped web app
 
-After restarting Claude Desktop, ask which tools `client-ops` offers. The bridge advertises the whole closed catalogue of 17 tools from `src/ops-tools.ts`, so later catalogue additions appear the same way without bridge changes:
+After restarting Claude Desktop, ask which tools `client-ops` offers. The bridge advertises the whole closed catalogue of 20 tools from `src/ops-tools.ts`, so later catalogue additions appear the same way without bridge changes:
 
 - **Lookups** — `list_clients` (an empty, closed object input), `get_client`, `get_engagement`, `get_project` and `get_meeting`.
 - **Queries** — `search_records` (one literal, case-insensitive query over the six record groups), `list_open_tasks` and `list_due_tasks` (overdue and the next seven days from the server's local today).
@@ -69,6 +69,7 @@ After restarting Claude Desktop, ask which tools `client-ops` offers. The bridge
 - **Work creates** — `create_task`, `create_work_item` and `create_meeting`.
 - **Status updates** — `set_task_status` and `set_work_item_state`.
 - **Transcript attachment** — `attach_transcript` (one meeting id and plain text, inside an inclusive 10 MiB content allowance; Word and PDF uploads stay on the web import pages).
+- **Time entries** — `create_time_entry` (one assistant-sourced entry under the usual placement rules), `update_time_entry` (a partial edit of one visible unlocked entry) and `list_time_entries` (the shared time query with its hierarchy, date, type, state and unbilled filters and its client and overall totals).
 
 Calling `list_clients` returns one text block containing the JSON result: the active clients of the workspace in stored order, each with its `id`, `name` and `scope`. Supplying an argument the operation does not accept, such as `{"archive":true}`, returns an error result naming the unsupported field, and the session stays usable.
 
@@ -94,6 +95,12 @@ Each returns the committed `{ task }` or `{ item }` with its named scope (client
 ```
 
 It returns one text block containing `{"meetingId":"meeting-1","outcome":"attached"}`, where `outcome` is `attached` (the meeting's first transcript), `reused` (the exact original is already stored, or canonical content the engagement already holds) or `new_source` (a distinct original added to the same meeting), and `meetingId` is the actual committed meeting id — which names another meeting when canonical reuse points at one. The meeting keeps its title, date, notes and placement. Oversized pasted text answers 413 with `The original content is <n> bytes; it must be at most 10485760 bytes. Nothing was truncated.`; a missing or effectively archived meeting answers 404 with `Unknown meeting <meetingId>.`; lone surrogates and different content aimed at a meeting that already holds a transcript answer 400 naming the refusal. Word (`.docx`) and PDF uploads are available only on the web import pages, never through this tool.
+
+The three time-entry operations share the store's own validation, placement, pricing and time query:
+
+- `create_time_entry({date, minutes, kind, description})` takes the usual optional placement — `clientId`, `engagementId` or `projectId`, at least one, with the same sole-visible-engagement rule — a real `YYYY-MM-DD` `date`, a positive whole `minutes`, a `kind` of `meeting`, `build`, `prep`, `research` or `admin`, and a required single-line `description` (blank allowed on a draft, nonblank on a confirmed entry), plus optional `type` (`billable`, the default, or `bd`, `learning`, `admin_time`), numeric `rate` (a dollar override with at most two decimals; zero is kept, and an omitted rate inherits the engagement's current rate and rounding rule) and `state` (`draft`, the default, or `confirmed`). The source is always `assistant` and the entry starts with no invoice number. It returns `{ timeEntry }` with the committed record, its calculated `hours` and `amount` and its named scope.
+- `update_time_entry({timeEntryId})` needs at least one editable field — `date`, `minutes`, `kind`, `type`, `description`, `rate` or `state` — and keeps every omitted one as stored. Placement, source, the copied rounding rule, the invoice number and the calculated values are refused with `Unknown argument: <field>.`, an empty edit answers 400 with `time entry edit must supply at least one field`, a missing or effectively archived entry answers 404 with `Unknown time entry <timeEntryId>.`, and an invoiced entry answers 400 with `An invoiced time entry cannot be edited`.
+- `list_time_entries` takes the shared query's exact optional filters — `clientId`, `engagementId` and `projectId` (an omitted or empty string leaves that level unrestricted), inclusive `from` and `to` calendar bounds, `type`, `state` and `unbilledOnly` — and returns `{ entries, byClient, totals }` in ascending date and time-id order. An impossible date or a `from` after `to` answers 400 with the query's own wording. With `unbilledOnly: true` only uninvoiced entries stay in `entries` while `byClient` and `totals` count the confirmed matches alone, so drafts are listed without being aggregated as invoiceable work.
 
 There is no tool for deleting, archiving, unarchiving, generic editing, raw HTTP, documents or further hierarchy edits such as renaming or moving a record; the web app's own forms remain the place for those.
 

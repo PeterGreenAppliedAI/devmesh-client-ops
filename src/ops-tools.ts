@@ -11,6 +11,7 @@
  */
 
 import { ITEM_KINDS, ITEM_STATES, TASK_PRIORITIES, TASK_STATUSES } from "./model.ts";
+import { TIME_ENTRY_KINDS, TIME_ENTRY_STATES, TIME_ENTRY_TYPES } from "./time-entries.ts";
 
 /** One declared argument property of an operation's input schema. */
 export interface OpsOperationProperty {
@@ -498,6 +499,167 @@ const OPERATIONS: readonly OpsOperation[] = [
         },
       },
       required: ["meetingId", "text"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_time_entry",
+    description:
+      "Create one time entry for the assistant and return { timeEntry } with the committed record, its calculated hours and amount and its named scope. Placement follows the usual rules: supply clientId, engagementId or projectId, at least one is required, and clientId alone resolves only when that client has exactly one effectively visible engagement — several choices are refused naming them. The date is a real YYYY-MM-DD calendar day; minutes is a positive whole number of worked minutes; kind is one of meeting, build, prep, research or admin; description is single-line text, required on every create and allowed to be blank on a draft while a confirmed entry requires it nonblank. Optional type is billable (the default), bd, learning or admin_time; optional state is draft (the default) or confirmed; optional rate is a numeric hourly-dollar override with at most two decimals — zero keeps an unpaid entry and an omitted rate inherits the engagement's current rate and rounding rule. The source is always assistant and the entry starts with no invoice number. Calculated hours, amount, invoice number and source are refused as arguments. A refused create leaves the records, counters and activity unchanged.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...PLACEMENT_PROPERTIES,
+        date: {
+          type: "string",
+          description: "The worked calendar day as a real YYYY-MM-DD date; an impossible date is refused.",
+        },
+        minutes: {
+          type: "number",
+          description: "The worked minutes actually performed: a positive whole number.",
+        },
+        kind: {
+          type: "string",
+          description:
+            "What the time recorded: meeting, build, prep, research or admin. Any other value is refused.",
+          choices: TIME_ENTRY_KINDS,
+        },
+        description: {
+          type: "string",
+          description:
+            "One line of description text with no line break, stored trimmed. It is required, may be blank on a draft and must be nonblank on a confirmed entry.",
+          allowBlank: true,
+        },
+        type: {
+          type: "string",
+          description:
+            "Optional billing type: billable, bd, learning or admin_time. Omit for the default billable; any other value is refused.",
+          choices: TIME_ENTRY_TYPES,
+        },
+        rate: {
+          type: "number",
+          description:
+            "Optional numeric hourly rate in dollars with at most two decimals that overrides the engagement's rate for this entry; zero is kept. Omit to inherit the engagement's current rate.",
+        },
+        state: {
+          type: "string",
+          description:
+            "Optional entry state: draft or confirmed. Omit for the default draft; any other value is refused.",
+          choices: TIME_ENTRY_STATES,
+        },
+      },
+      required: ["date", "minutes", "kind", "description"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "update_time_entry",
+    description:
+      "Edit one visible unlocked time entry and return { timeEntry } with the committed record, its recalculated hours and amount and its named scope. Supply the exact stored timeEntryId from list_time_entries and at least one editable field: date (a real YYYY-MM-DD calendar day), minutes (a positive whole number), kind (meeting, build, prep, research or admin), type (billable, bd, learning or admin_time), description (single-line text, nonblank on a confirmed entry), rate (a numeric hourly-dollar override with at most two decimals; zero is kept) or state (draft or confirmed). Omitted fields keep their stored value; the entry's placement, source, copied rounding rule and invoice number can never be changed here, and calculated hours, amount and amount fields are refused as arguments. A missing or effectively archived entry answers 404 with Unknown time entry <timeEntryId>. An invoiced entry cannot be edited and an empty edit is refused, both with a readable 400.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        timeEntryId: {
+          type: "string",
+          description: "The exact stored time entry id, as list_time_entries returns it; it must be nonblank.",
+        },
+        date: {
+          type: "string",
+          description: "Optional new worked calendar day as a real YYYY-MM-DD date.",
+        },
+        minutes: {
+          type: "number",
+          description: "Optional new worked minutes: a positive whole number.",
+        },
+        kind: {
+          type: "string",
+          description:
+            "Optional new kind: meeting, build, prep, research or admin. Any other value is refused.",
+          choices: TIME_ENTRY_KINDS,
+        },
+        type: {
+          type: "string",
+          description:
+            "Optional new billing type: billable, bd, learning or admin_time. Any other value is refused.",
+          choices: TIME_ENTRY_TYPES,
+        },
+        description: {
+          type: "string",
+          description:
+            "Optional new single-line description text, stored trimmed; it must be nonblank when the entry is confirmed.",
+          allowBlank: true,
+        },
+        rate: {
+          type: "number",
+          description:
+            "Optional new numeric hourly rate in dollars with at most two decimals; zero is kept. Omit to keep the stored rate.",
+        },
+        state: {
+          type: "string",
+          description:
+            "Optional new state: draft or confirmed. Any other value is refused.",
+          choices: TIME_ENTRY_STATES,
+        },
+      },
+      required: ["timeEntryId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_time_entries",
+    description:
+      "List the workspace's visible time entries as { entries, byClient, totals } with each row's stored fields, calculated hours and amount and its named scope, ordered by ascending date and then ascending numeric id. Every supplied filter applies together: exact clientId, engagementId and projectId where nonempty (an omitted or empty string leaves that level unrestricted and an unknown value matches nothing), inclusive YYYY-MM-DD from and to calendar bounds (a real date; an impossible one or a from after to is refused with a readable 400), type (billable, bd, learning or admin_time), state (draft or confirmed), and the boolean unbilledOnly. With unbilledOnly: true only entries with an empty invoice number are retained in entries, and only the confirmed ones are counted in byClient and totals, so drafts stay listed without being aggregated as invoiceable work. Effectively archived entries and entries under an archived ancestor are excluded and the list is never capped.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        clientId: {
+          type: "string",
+          description:
+            "Optional exact stored client id; omit or pass an empty string for every client. An unknown value matches nothing.",
+          allowBlank: true,
+        },
+        engagementId: {
+          type: "string",
+          description:
+            "Optional exact stored engagement id; omit or pass an empty string for every engagement. An unknown value matches nothing.",
+          allowBlank: true,
+        },
+        projectId: {
+          type: "string",
+          description:
+            "Optional exact stored project id; omit or pass an empty string for every project. A supplied project id excludes entries with no project, and an unknown value matches nothing.",
+          allowBlank: true,
+        },
+        from: {
+          type: "string",
+          description:
+            "Optional inclusive lower bound as a real YYYY-MM-DD calendar day; omit or pass an empty string for no lower bound.",
+          allowBlank: true,
+        },
+        to: {
+          type: "string",
+          description:
+            "Optional inclusive upper bound as a real YYYY-MM-DD calendar day; omit or pass an empty string for no upper bound. A to before from is refused.",
+          allowBlank: true,
+        },
+        type: {
+          type: "string",
+          description:
+            "Optional billing type filter: billable, bd, learning or admin_time. Any other value is refused.",
+          choices: TIME_ENTRY_TYPES,
+        },
+        state: {
+          type: "string",
+          description: "Optional entry state filter: draft or confirmed. Any other value is refused.",
+          choices: TIME_ENTRY_STATES,
+        },
+        unbilledOnly: {
+          type: "boolean",
+          description:
+            "Optional switch: true retains only entries with an empty invoice number in entries while byClient and totals count only the confirmed matches, so uninvoiced drafts remain listed but are not aggregated. Omit or pass false for every visible entry and all of them aggregated.",
+        },
+      },
+      required: [],
       additionalProperties: false,
     },
   },
