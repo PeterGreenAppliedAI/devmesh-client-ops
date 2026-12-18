@@ -46,6 +46,7 @@ import { readableDate } from "../src/ui-values.ts";
 import { readTranscript } from "./transcript-page.ts";
 import { readImportForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
+import { Page, visibleText } from "./page-reader.ts";
 import { docxBytes } from "./fixtures/transcript-docx.ts";
 import { corruptBytes, pdfBytes } from "./fixtures/transcript-pdf.ts";
 
@@ -347,9 +348,11 @@ function expectHistory(historySection: string, expected: readonly (readonly [str
 
 /** The single import link a history section offers, or "" when it offers none. */
 function historyImportLink(historySection: string): string {
-  const links = [...historySection.matchAll(/<a [^>]*href="([^"]+)"[^>]*>Import transcript<\/a>/g)].map((match) =>
-    unescapeHtml(match[1]),
-  );
+  if (historySection === "") return "";
+  const links = new Page(historySection)
+    .links(undefined)
+    .filter((anchor) => visibleText(anchor) === "Import transcript")
+    .map((anchor) => anchor.href ?? "");
   assert.ok(links.length <= 1, "a history offers at most one import action");
   return links[0] ?? "";
 }
@@ -360,11 +363,15 @@ function historyImportLink(historySection: string): string {
  * never papered over by a hand-built path.
  */
 function importActionOf(page: string, pagePath: string): string {
+  const record = readRecord(page);
   const links = new Set(
-    [...page.matchAll(/<a [^>]*href="([^"]+)"[^>]*>Import transcript<\/a>/g)].map((match) => unescapeHtml(match[1])),
+    record.page
+      .links(undefined)
+      .filter((anchor) => visibleText(anchor) === "Import transcript")
+      .map((anchor) => anchor.href ?? ""),
   );
   assert.equal(links.size, 1, `${pagePath} offers exactly one transcript import action`);
-  return [...links][0];
+  return [...links][0] ?? "";
 }
 
 /**

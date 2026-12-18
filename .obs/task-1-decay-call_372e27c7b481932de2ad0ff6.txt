@@ -1,0 +1,151 @@
+  ".client-grid .eng-title>a,.client-grid .eng-title h3>a,.client-grid .eng-title h4>a{flex:1 1 auto;min-width:var(--space-0);max-width:100%;overflow-wrap:anywhere}",
+  ".client-grid .eng-title>.badge{flex:0 0 auto;margin-left:auto}",
+  // The engagement name is a parent heading above its project heading: both take
+  // the bold weight, both may wrap a long stored name, and neither widens the
+  // row it heads.
+  ".client-grid .eng-title h3,.client-grid .eng-title h4{margin:var(--space-0);font-size:var(--size-base);font-weight:var(--weight-bold);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .eng-title h3{flex:1 1 auto}",
+  ".client-grid .eng-title h4{display:flex;align-items:center;gap:var(--space-1);font-size:var(--size-sm)}",
+  // One nested project card: the `Project` label, the folder-and-name heading
+  // opposite the stored status, then the project's own tally as four columns of
+  // a number over its written status. The card encloses its content on its own
+  // soft surface inside the engagement's row.
+  ".client-grid .project{display:block;background:var(--soft);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-3);margin:var(--space-3) 0 var(--space-2);min-width:0}",
+  ".client-grid .project .eng-title{justify-content:space-between;align-items:flex-start;gap:var(--space-2)}",
+  ".client-grid .project .eng-title>h4{flex:1 1 auto}",
+  ".client-grid .project .eng-title>.badge{flex:0 0 auto;margin-left:auto}",
+  ".client-grid .eyebrow{font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}",
+  ".client-grid .caption{margin:var(--space-2) var(--space-0) var(--space-1);font-size:var(--size-xs);color:var(--muted);min-width:0}",
+  // The four labelled task counts: a count over its written status, each in its
+  // own status colour, wrapping in the card rather than overflowing it.
+  // The project's own four labelled counts: one grid of a count over its written
+  // status. Only the project tally takes the four columns; the engagement's own
+  // tally stays an ordinary list so it can never inherit the project's tracks.
+  ".client-grid ul.counts[data-count-scope=project]{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-1) var(--space-2)}",
+  ".client-grid ul.counts[data-count-scope=project] li{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);min-width:0;max-width:100%}",
+  ".client-grid ul.counts li>strong{font-size:var(--size-md);font-weight:var(--weight-bold);line-height:var(--line-height-tight);font-variant-numeric:tabular-nums}",
+  // Each project label is one unbroken written status: it never splits mid-word,
+  // and its own column is as wide as the label and its dot together.
+  ".client-grid ul.counts .badge{padding:var(--space-0);background-color:transparent;white-space:normal;text-wrap:nowrap;overflow-wrap:normal;word-break:keep-all;hyphens:none;max-width:100%;min-width:var(--space-0);font-size:var(--size-xs);line-height:var(--line-height-badge)}",
+  ".client-grid ul.counts[data-count-scope=project] .badge{display:block}",
+  ".client-grid ul.counts[data-count-scope=project] .badge::before{margin-right:var(--space-1);width:4px;height:4px}",
+  // The client profile's own engagement tally stays a plain wrapping list in
+  // document flow, each figure beside its written label.
+  ".client-grid ul.counts[data-count-scope=engagement]{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3)}",
+  ".client-grid ul.counts[data-count-scope=engagement] li{display:inline-flex;align-items:baseline;gap:var(--space-1);min-width:0;max-width:100%}",
+  ".client-grid ul.counts[data-count-scope=engagement] .badge{display:inline-block}",
+  ".client-grid .engagements+.caption,.client-grid .caption+.counts{margin-top:var(--space-1)}",
+  // Both of the client profile's tally scopes — the project's inside its card and
+  // the engagement's beneath its projects — take one four-track grid of a figure
+  // above its complete written caption and dot, in the reference's proportions.
+  // Each track is as wide as its own caption needs, so `In progress` keeps its
+  // whole word and the leftover width becomes visible separation before the
+  // next dot rather than clipped or wrapped text.
+  ".client-pair ul.counts[data-count-scope]{display:grid;grid-template-columns:repeat(4,auto);justify-content:space-between;align-items:start;gap:var(--space-1) var(--space-2)}",
+  ".client-pair ul.counts[data-count-scope] li{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);min-width:var(--space-0)}",
+  ".client-pair ul.counts .badge{text-wrap:nowrap}",
+  // Work's tallies: both scopes share one four-column treatment, overriding
+  // the client-grid rules above rather than changing the profile. Each list
+  // takes the one common Work inset and nothing more, so the two tallies of a
+  // card accumulate the same content edge from both card edges at every
+  // breakpoint instead of one list sitting a step further in than the other.
+  ".engagement-detail ul.counts[data-count-scope]{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-1) var(--space-2);padding-inline:var(--space-4)}",
+  ".engagement-detail ul.counts[data-count-scope] li{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);min-width:var(--space-0);max-width:100%}",
+  ".engagement-detail ul.counts[data-count-scope] .badge{text-wrap:wrap;overflow-wrap:break-word;word-break:normal}",
+  ".engagement-detail>.section>section{margin:var(--space-0);padding:var(--space-2) var(--space-0);border-top:1px solid var(--divider)}",
+  ".engagement-detail>.section>section>section{padding:var(--space-2) var(--space-0)}",
+  // Work's one inline inset belongs to the elements that hold content, never to
+  // the wrappers between them: every nested section, the tally containers
+  // (marked at their render site) and each project group's head carry no inline
+  // step of their own, so the shared card gutter cannot be counted twice on one
+  // side of Work and once on the other. The leaf rules below then state the one
+  // inset — headings, group heads, tally captions, tally lists, sentences and
+  // rows — at a weight that overrides the shared client-grid gutters.
+  ".client-grid.engagement-detail>.section>:is(section,[data-tally-block]),.client-grid.engagement-detail .group-head{padding-inline:var(--space-0)}",
+  ".client-grid.engagement-detail :is(section>:is(h2,p),[data-tally-block]>:is(h3,p),.group-head>:is(h2,.header-actions),ul.counts[data-count-scope],li.row){padding-inline:var(--space-4)}",
+  ".engagement-detail :is(.group-head,.header-actions){display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-2);min-width:0}",
+  ".engagement-detail .group-head>h2{min-width:0;overflow-wrap:anywhere}",
+  ".engagement-detail .panelhead .header-actions{margin-left:auto}",
+  // Work's project-group controls and Meetings' own actions carry the compact
+  // secondary-Add typography: the same written size, the same vertical target
+  // padding and the accent ink before and after a visit, so a text-only
+  // destination reads beside the plus-marked creation controls rather than as
+  // prose. Wrapping and the shared focus treatment are unchanged.
+  ".engagement-detail :is(.group-head,.panelhead) .header-actions .ui-link:not(.action-primary){display:inline-flex;align-items:center;gap:var(--space-1);padding:var(--space-1) var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);line-height:var(--line-height);color:var(--accent);min-height:24px;max-width:100%;overflow-wrap:anywhere}",
+  ".engagement-detail :is(.group-head,.panelhead) .header-actions .ui-link:not(.action-primary):link,.engagement-detail :is(.group-head,.panelhead) .header-actions .ui-link:not(.action-primary):visited{color:var(--accent)}",
+  // Work and Meetings share a top.
+  ".engagement-detail>.section,.project-detail>.section{align-self:start;margin-top:var(--space-0)}",
+  // The standalone project page takes the engagement page's own composition
+  // without touching the engagement's rules: the Details, Work and Meetings
+  // panels each state one content inset on the elements that hold content --
+  // the objectives value, the tally caption, its four columns and the
+  // open-item sentence, each nested history heading and each row -- and never
+  // on the wrappers between them, so the shared card gutter is counted once on
+  // each side of every card at every breakpoint. The longhands are stated so
+  // that no shared shorthand leaves one side of a heading at the card gutter
+  // while the other takes the content inset.
+  ".client-grid.project-detail>.section{padding-left:var(--space-0);padding-right:var(--space-0)}",
+  ".client-grid.project-detail>.section>:is(section,[data-tally-block]){padding-left:var(--space-0);padding-right:var(--space-0);padding-top:var(--space-2);padding-bottom:var(--space-2);margin-top:var(--space-0);margin-bottom:var(--space-0);border-top:1px solid var(--divider)}",
+  ".client-grid.project-detail>.section>:is(section,[data-tally-block])>:is(h2,h3,p,dl,ul){padding-left:var(--space-4);padding-right:var(--space-4);margin-left:var(--space-0);margin-right:var(--space-0)}",
+  ".client-grid.project-detail>.section>:is(section,[data-tally-block])>ul.rows{padding-left:var(--space-0);padding-right:var(--space-0)}",
+  ".client-grid.project-detail>.section>:is(section,[data-tally-block])>ul.rows>li.row{padding-left:var(--space-4);padding-right:var(--space-4)}",
+  // The Meetings history takes no gutter of its own, so its rows sit at the
+  // same one content inset as the Work rows beside them: the shared
+  // first-child gutter is cancelled on the list and each direct row states the
+  // inset, rather than the shared gutter and the row padding being added.
+  ".client-grid.project-detail>[data-record-panel=Meetings]>ul[data-row-list]{padding-left:var(--space-0);padding-right:var(--space-0)}",
+  ".client-grid.project-detail>[data-record-panel=Meetings]>ul[data-row-list]>li.row{padding-left:var(--space-4);padding-right:var(--space-4)}",
+  ".client-grid.project-detail>.section>:is(h2,dl,p){padding-left:var(--space-4);padding-right:var(--space-4);margin-left:var(--space-0);margin-right:var(--space-0)}",
+  // A project card's own head owns its one inset: the icon tile, the heading
+  // and the trailing action group all sit inside that inset, so the heading's
+  // text begins at the same edge as the rows beneath it and the tile keeps its
+  // engagement gap to the heading. Only Details, Work and Meetings take the
+  // project inset; Record management keeps the shared header treatment.
+  ".client-grid.project-detail>:is([data-record-panel=Details],[data-record-panel=Work],[data-record-panel=Meetings])>[data-panel-head]{padding-left:var(--space-4);padding-right:var(--space-4)}",
+  ".client-grid.project-detail .panelhead>h2{min-width:0;overflow-wrap:anywhere}",
+  // The two project header action groups follow the engagement's wrapping,
+  // baseline-aligned group with its trailing placement and its compact gaps,
+  // wide enough that a text destination never runs straight into the filled
+  // Add beside it, so both cards' controls line up on one edge in either theme.
+  ".client-grid.project-detail .header-actions{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0;margin-left:auto}",
+  // No link brings an extra vertical step into its group: the standalone action
+  // margins are reset on every control, the filled Add keeps its own 44 px
+  // target, and the secondary destinations carry the compact accent styling
+  // before and after a visit, as the engagement's do.
+  ".client-grid.project-detail .header-actions>.ui-link{margin-top:var(--space-0);margin-bottom:var(--space-0);margin-left:var(--space-0);margin-right:var(--space-0)}",
+  // Two controls in one group stay visibly apart: a destination that follows
+  // another in the same group takes one compact inline step of its own, so the
+  // quieter text link never runs straight into the filled Add beside it. The
+  // group's leading and trailing edges are unchanged.
+  ".client-grid.project-detail .header-actions>:is(.ui-link,.action-primary,.action-secondary)+:is(.ui-link,.action-primary,.action-secondary){margin-left:var(--space-2)}",
+  ".client-grid.project-detail .header-actions .ui-link:not(.action-primary){display:inline-flex;align-items:center;gap:var(--space-1);padding-top:var(--space-1);padding-bottom:var(--space-1);padding-left:var(--space-0);padding-right:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);line-height:var(--line-height);color:var(--accent);min-height:24px;max-width:100%;overflow-wrap:anywhere;text-decoration:none}",
+  ".client-grid.project-detail .header-actions .ui-link:not(.action-primary):link,.client-grid.project-detail .header-actions .ui-link:not(.action-primary):visited{color:var(--accent)}",
+  ".client-grid.project-detail .header-actions .action-primary{margin-top:var(--space-0);margin-bottom:var(--space-0);flex:0 1 auto;min-width:44px}",
+  // The four labelled counts keep the shared project tracks: four shrinkable
+  // columns, tabular figures above each written status and the shared tones.
+  ".client-grid.project-detail ul.counts[data-count-scope]{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-1) var(--space-2);margin-top:var(--space-2);margin-bottom:var(--space-0);padding-left:var(--space-4);padding-right:var(--space-4)}",
+  ".client-grid.project-detail ul.counts[data-count-scope] li{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);min-width:var(--space-0);max-width:100%}",
+  ".client-grid.project-detail ul.counts[data-count-scope] .badge{text-wrap:wrap;white-space:normal;overflow-wrap:break-word;word-break:normal;padding:var(--space-0)}",
+  ".client-grid.project-detail ul.counts li>strong{font-size:var(--size-md);font-weight:var(--weight-bold);line-height:var(--line-height-tight);font-variant-numeric:tabular-nums}",
+  // Each populated nested history keeps its own internal separators; only the
+  // last row of each history drops its bottom rule, because the following
+  // group's existing top border supplies the one boundary between them and the
+  // final history closes inside the rounded card without a second rule.
+  ".client-grid.project-detail>[data-record-panel=Work]>section>ul[data-row-list]>li.row:last-child{border-bottom:var(--space-0) solid var(--divider)}",
+  ".client-grid li.row{display:block;border-top:1px solid var(--divider);padding:var(--space-3) var(--space-2);min-width:0}",
+  ".client-grid li.row:first-child{border-top:var(--space-0) solid var(--divider)}",
+  ".client-grid .row-content{display:flex;flex-direction:column;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .rowtop{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-2);min-width:0}",
+  ".client-grid .rowtop .target{flex:1 1 auto;min-width:0;font-weight:var(--weight-semibold);overflow-wrap:anywhere}",
+  ".client-grid .rowtop .target>a{min-width:0;max-width:100%;overflow-wrap:anywhere}",
+  ".client-grid .rowtop .pencil-edit{margin-left:auto;flex:0 0 auto}",
+  ".client-grid .facts{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);font-size:var(--size-xs);color:var(--muted);min-width:0}",
+  ".client-grid .facts .owner{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .facts .priority{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .facts .priority .ico{width:14px;height:14px}",
+  ".client-grid .facts .priority.high{color:var(--danger-text)}",
+  ".client-grid .facts .date{display:inline-flex;align-items:center;gap:var(--space-1);margin-left:auto;padding-left:var(--space-2);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .facts .date .ico{width:14px;height:14px}",
+  ".client-grid .urgency{margin:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);text-align:right;min-width:0}",
+  ".client-grid .urgency.late{color:var(--danger-text)}",
+  ".client-grid .urgency.soon{color:var(--info-text)}",

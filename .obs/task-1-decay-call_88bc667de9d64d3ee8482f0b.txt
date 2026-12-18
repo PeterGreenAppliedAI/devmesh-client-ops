@@ -1,0 +1,220 @@
+        parts.push({ kind: "group", title, scope: attrOf(child, "data-project-scope"), element: child });
+        continue;
+      }
+      if (marks(child, "data-count-scope")) {
+        parts.push({ kind: "tally", title: "", scope: attrOf(child, "data-count-scope"), element: child });
+        continue;
+      }
+      if (attrOf(child, "data-tally") === "open-items") {
+        parts.push({ kind: "open-items", title: "", scope: "", element: child });
+        continue;
+      }
+      if (marks(child, "data-row-list")) {
+        parts.push({ kind: "rows", title: "", scope: "", element: child });
+        continue;
+      }
+      if (marks(child, "data-tally-block")) {
+        parts.push({ kind: "tally", title: "", scope: "", element: child });
+        const items = child.children.find((inner) => attrOf(inner, "data-tally") === "open-items");
+        if (items !== undefined) {
+          parts.push({ kind: "open-items", title: "", scope: "", element: items });
+        }
+        continue;
+      }
+      if (
+        marks(child, "data-panel-head") ||
+        marks(child, "data-group-head")
+      ) {
+        parts.push({ kind: "head", title, scope: "", element: child });
+      } else if (child.tag === "p" || child.tag === "dl" || child.tag === "ul") {
+        parts.push({ kind: "text", title: "", scope: "", element: child });
+      }
+      const actions = [child, ...child.children].find(
+        (candidate) => marks(candidate, "data-header-actions"),
+      );
+      if (actions !== undefined) {
+        parts.push({ kind: "header-actions", title: "", scope: "", element: actions });
+      }
+      for (const inner of child.children) {
+        if (marks(inner, "data-count-scope")) {
+          parts.push({ kind: "tally", title: "", scope: attrOf(inner, "data-count-scope"), element: inner });
+        } else if (attrOf(inner, "data-tally") === "open-items") {
+          parts.push({ kind: "open-items", title: "", scope: "", element: inner });
+        } else if (marks(inner, "data-row-list")) {
+          parts.push({ kind: "rows", title: "", scope: "", element: inner });
+        } else if (inner.tag === "p") {
+          parts.push({ kind: "text", title: "", scope: "", element: inner });
+        }
+      }
+    }
+    return parts;
+  }
+
+  /** One visible project group of a panel, by the stored id it is scoped to. */
+  projectGroup(scope: PageElement, projectId: string): RecordSection {
+    const element = this.page
+      .having("data-project-scope", projectId)
+      .find((candidate) => candidate.tag === "section" && candidate.ancestors.includes(scope));
+    assert.ok(element !== undefined, `the panel draws one group for ${projectId}`);
+    const group = this.groups(scope).find((candidate) => candidate.element === element);
+    assert.ok(group !== undefined, `the group for ${projectId} is read`);
+    return group;
+  }
+
+  /** One panel's visible project groups, in document order. */
+  projectGroups(scope: PageElement): RecordSection[] {
+    return this.page
+      .within(scope, "data-project-scope")
+      .filter((element) => element.tag === "section")
+      .flatMap((element) => {
+        const group = this.groups(scope).find((candidate) => candidate.element === element);
+        return group === undefined ? [] : [group];
+      });
+  }
+
+  /** Every element of the page in document order, for placement comparisons. */
+====PAGE_READER
+69:export function decodeText(value: string): string {
+123:export function parsePage(html: string): PageElement[] {
+204:  constructor(html: string) {
+210:  withAttr(name: string): PageElement[] {
+215:  having(name: string, value: string): PageElement[] {
+220:  byId(id: string): PageElement | undefined {
+225:  byRecordId(prefix: string, id: string): PageElement | undefined {
+230:  descendants(scope: PageElement | undefined): PageElement[] {
+236:  within(scope: PageElement | undefined, name: string): PageElement[] {
+241:  first(scope: PageElement | undefined, name: string): PageElement | undefined {
+246:  links(scope: PageElement | undefined): PageElement[] {
+252:  inside(element: PageElement, name: string): boolean {
+257:  withHref(href: string): PageElement[] {
+262:  times(): string[] {
+287:export function readDisclosure(page: Page, element: PageElement | undefined): Disclosure | undefined {
+323:export function graphicsAround(element: PageElement): LinkGraphics {
+340:export function spokenText(element: PageElement | undefined): string {
+380:export function visibleText(element: PageElement | undefined): string {
+392:export function glyphIn(scope: PageElement | undefined): string {
+407:export function exactText(element: PageElement | undefined): string {
+416:export function attrOf(element: PageElement | undefined, name: string): string {
+425:export function fragmentOf(href: string | undefined): string {
+459:export function readRadioGroup(page: Page, legend: string): RadioGroup | undefined {
+492:export function controlledPanels(page: Page, group: RadioGroup): readonly PageElement[] {
+/**
+ * Reading a rendered page the way a person does: by the elements it shows,
+ * their text, their destinations and their order.
+ *
+ * A test that pins markup fails whenever the page is restyled, and it cannot
+ * tell a missing row from a changed class. This module parses a document into
+ * an element tree once -- with each element's tag, its attributes, the text it
+ * contains and the elements around it -- so an assertion can name a record by
+ * its stored id, read the words in its own row and follow its own links.
+ *
+ * It is dependency-free and test-only: the application emits a small, regular
+ * subset of HTML, so a stack scanner over start tags, end tags and text nodes
+ * reads it faithfully. Attribute values are decoded, so a stored name carrying
+ * `&amp;` reads back as `&`; the raw markup stays available through `outer`
+ * when a test needs to check escaping itself.
+ */
+
+/** One attribute as written, with its value decoded. */
+export interface PageAttr {
+  readonly name: string;
+  readonly value: string;
+}
+
+/** One element of a parsed document. */
+export interface PageElement {
+  readonly tag: string;
+  /** Every attribute on the start tag, in document order, values decoded. */
+  readonly attrs: readonly PageAttr[];
+  /** The decoded href, or undefined when the element carries none. */
+  readonly href: string | undefined;
+  /** The decoded id, or undefined. */
+  readonly id: string | undefined;
+  /** The open elements around this one, outermost first. */
+  readonly ancestors: readonly PageElement[];
+  /** Every text node inside this element, in document order, decoded, joined and whitespace-collapsed. */
+  readonly text: string;
+  /** Every descendant element, in document order. */
+  readonly children: readonly PageElement[];
+  /** The element's own raw markup, start tag through end tag. */
+  readonly outer: string;
+}
+
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "source",
+  "track",
+  "wbr",
+]);
+
+/** The five characters `escapeHtml` writes, decoded back to their source. */
+const ENTITIES: Readonly<Record<string, string>> = Object.freeze({
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+});
+
+/** Decode the entities the renderer writes; unknown forms stay as written. */
+export function decodeText(value: string): string {
+  return value.replace(/&(?:amp|lt|gt|quot|#39);/g, (match) => ENTITIES[match] ?? match);
+}
+
+const TOKEN =
+  /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)\s*(\/?)>/g;
+const ATTR = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+
+interface MutableElement {
+  tag: string;
+  attrs: PageAttr[];
+  href: string | undefined;
+  id: string | undefined;
+  ancestors: MutableElement[];
+  text: string[];
+  children: MutableElement[];
+  outerStart: number;
+  outerEnd: number;
+}
+
+function attrsOf(source: string): PageAttr[] {
+  const attrs: PageAttr[] = [];
+  for (const match of source.matchAll(ATTR)) {
+    const raw = match[2] ?? match[3] ?? match[4] ?? "";
+    attrs.push({ name: (match[1] ?? "").toLowerCase(), value: decodeText(raw) });
+  }
+  return attrs;
+}
+
+function attr(element: { attrs: readonly PageAttr[] }, name: string): string | undefined {
+  return element.attrs.find((entry) => entry.name === name)?.value;
+}
+
+interface Built extends PageElement {
+  children: PageElement[];
+}
+
+function finish(element: MutableElement, html: string, ancestors: PageElement[]): Built {
+  return {
+    tag: element.tag,
+    attrs: element.attrs,
+    href: element.href,
+    id: element.id,
+    ancestors,
+    text: element.text.join("").replace(/\s+/g, " ").trim(),
+    children: [],
+    outer: html.slice(element.outerStart, element.outerEnd),
+  };
+}
+
+/**
+ * Every element of a document, in document order, each carrying its parentage,

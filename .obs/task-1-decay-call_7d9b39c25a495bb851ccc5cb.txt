@@ -1,0 +1,67 @@
+22:@media (prefers-color-scheme: dark) {
+111:.panelhead { display: flex; align-items: center; gap: 16px; padding: 12px 16px; border-bottom: 1px solid var(--line) }
+113:.header-actions { display: flex; align-items: center; gap: 16px; margin-left: auto; font-weight: 700; font-size: 13px; line-height: 20px }
+114:.header-actions a { display: inline-flex; justify-content: center; align-items: center; gap: 4px; white-space: nowrap; min-height: 28px }
+115:.header-actions .ico { width: 14px; height: 14px }
+146:@media (max-width: 1139px) {
+149:@media (max-width: 899px) {
+164:@media (max-width: 620px) {
+170:  .panelhead { gap: 10px }
+180:@media (max-width: 369px) {
+189:[data-record-panel="Work"] > .panelhead, [data-record-panel="Meetings"] > .panelhead {
+194:.panelhead .tools a, .project-links a { min-height: 40px; line-height: 20px; align-items: center }
+195:.tools .primary-add { background: var(--primary); color: var(--on-primary); padding: 0 14px; border-radius: 8px; gap: 6px }
+196:.tools .primary-add:hover { text-decoration: none; filter: brightness(.93) }
+197:.tools .primary-add .ico, .open-project .ico { width: 16px; height: 16px; stroke-width: 2 }
+198:.tools .secondary-add .ico, .project-links .secondary-add .ico { stroke-width: 1.9 }
+199:.open-project { color: var(--blue) }
+200:.header-actions .open-project { gap: 6px }
+201:.project-links { margin: 0 }
+202:.project-links .open-project + a { margin-left: auto }
+203:.scope-tally, [data-tally-block="project"] { padding: 16px }
+204:.tally-heading, h4 { font-size: 15px; line-height: 22px; font-weight: 700 }
+208:[data-tally], [data-project-scope] > p, .unassigned { font-size: 14px; line-height: 21px }
+211:.group-head { padding: 14px 16px 6px }
+212:.group-head h3 { display: flex; align-items: center; gap: 8px; font-size: 18px; line-height: 24px; letter-spacing: -.015em }
+213:.group-head h3 .ico { color: var(--blue); width: 20px; height: 20px }
+217:  .panelhead:has(.tools) { gap: 10px; padding-inline: 12px }
+218:  .tools { gap: 12px }
+219:  .group-head { padding-inline: 12px }
+222:  .panelhead:has(.tools) { flex-wrap: wrap; row-gap: 6px; padding-inline: 16px }
+223:  .tools { width: 100%; gap: 18px }
+224:  .tools a { flex-grow: 1 }
+225:  .project-links { gap: 12px }
+232:  .project-links { flex-wrap: wrap; gap: 0 14px }
+233:  .project-links .open-project { flex-basis: 100%; justify-content: start }
+234:  .project-links .open-project + a { margin-left: 0 }
+236:  .tools { flex-wrap: wrap; gap: 6px }
+239:[data-record-panel="Work"] > .panelhead, [data-record-panel="Meetings"] > .panelhead { min-height: 57px; padding-block: 8px }
+240:.tools { gap: 0; border: 1px solid var(--line); border-radius: 7px }
+241:.panelhead .tools a { padding: 0 12px; min-height: 36px; border-radius: 0 }
+242:.panelhead .tools a:first-child { border-radius: 6px 0 0 6px }
+243:.panelhead .tools a:last-child { border-left: 1px solid var(--line); border-radius: 0 6px 6px 0 }
+244:.tools a:not(.primary-add):hover { background: var(--soft) }
+245:[data-tally-block] { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px 12px; padding: 12px 16px }
+246:[data-tally] { grid-area: 1 / 2; color: var(--muted); font-size: 13px }
+247:.tally-heading, h4 { font-size: 14px; line-height: 20px }
+253:.group-head { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line) }
+254:.group-head h3 { display: block; font-size: 16px; line-height: 22px }
+255:.group-head .level { display: block; font-size: 12px; line-height: 18px; font-weight: bold; color: var(--muted); text-transform: uppercase; letter-spacing: .09em }
+256:.project-links { gap: 12px }
+257:.project-links .open-project { padding: 0 9px; background: var(--blue-bg); border-radius: 6px }
+258:.project-links .open-project .ico { width: 16px; height: 16px }
+260:[data-project-scope] [data-tally-block] { background: var(--page) }
+261:[data-project-scope] > section:not([data-tally-block]) h4 { display: flex; align-items: center; gap: 8px; padding: 7px 16px; background: var(--soft); border-block: 1px solid var(--line); color: var(--muted) }
+262:h4 .quantity { padding-left: 8px; border-left: 1px solid var(--outline); line-height: 14px; color: var(--ink) }
+266:  .group-head { display: block; padding: 10px 12px }
+267:  .group-head h3 { display: flex; flex-wrap: wrap; margin-bottom: 6px; font-size: 17px }
+268:  .group-head .level { font-size: 13px; letter-spacing: 0; text-transform: none }
+269:  .panelhead .tools a { padding-inline: 6px }
+273:  .project-links { gap: 8px }
+274:  .project-links .open-project { padding-inline: 7px }
+276:  .panelhead .tools a { min-height: 40px }
+280:  [data-tally-block] { padding-inline: 12px; gap: 8px }
+281:  [data-tally] { font-size: 12px }
+282:  .tools { border: 0; gap: 4px }
+283:  .panelhead .tools a:first-child { border-radius: 6px }
+284:  .panelhead .tools a:last-child { border: 0 }

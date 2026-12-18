@@ -43,6 +43,8 @@ export type IconName =
   | "low"
   | "high"
   | "decision"
+  | "open-folder"
+  | "upload"
   | "close";
 
 /** The fixed geometry table: one trusted path set per icon name. */
@@ -80,6 +82,9 @@ const GEOMETRY: Readonly<Record<IconName, string>> = {
   low: '<path d="M5 17v-3m6 3v-6m6 6V6" opacity=".3"/><path d="M5 17v-3"/>',
   high: '<path d="m6 13 6-6 6 6m-12 5 6-6 6 6"/>',
   decision: '<path d="m12 3 9 9-9 9-9-9z"/><path d="M12 8v5m0 3h.01"/>',
+  "open-folder":
+    '<path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h6a2 2 0 0 1 2 2v2M3 18l3-7h16l-3.3 8H4z"/>',
+  upload: '<path d="M12 15V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
 };
 

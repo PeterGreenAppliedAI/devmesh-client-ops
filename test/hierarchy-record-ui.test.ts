@@ -25,7 +25,7 @@ import { ClientPage } from "./client-page.ts";
 import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 import type { PageElement } from "./page-reader.ts";
-import { attrOf, graphicsAround, visibleText } from "./page-reader.ts";
+import { attrOf, glyphIn, graphicsAround, visibleText } from "./page-reader.ts";
 import {
   accumulatedInlineEdges,
   browserStyles,
@@ -202,6 +202,92 @@ async function assertProjectPlacement(origin: string, path: string, what: string
       Math.abs(management.box.right - work.box.right) <= LAYOUT_EPSILON,
       `${what}: management spans the full grid width`);
   });
+}
+
+/** A rendered box's one vertical centre line. */
+function centreOf(box: { readonly top: number; readonly bottom: number }): number {
+  return (box.top + box.bottom) / 2;
+}
+
+/**
+ * Assert the engagement page's Work and Meetings bands line up: one top, one
+ * header height, one bottom edge, level heading and icon centres, and Work's
+ * two actions on that same centre line. Every claim is measured from the
+ * rendered rectangles in Chromium on the populated example at 1366 px in both
+ * themes, so removing the shared head treatment fails here without naming a
+ * rule.
+ */
+async function assertEngagementPanelAlignment(
+  origin: string,
+  path: string,
+  what: string,
+): Promise<void> {
+  for (const theme of THEMES) {
+    await browserFixture.withPage({ origin, path }, { width: 1366, theme }, async (view) => {
+      const at = `${what} 1366/${theme}`;
+      const work = recordPanel(view, "Work");
+      const meetings = recordPanel(view, "Meetings");
+      assert.equal(await work.count(), 1, `${at}: the page draws its Work panel once`);
+      assert.equal(await meetings.count(), 1, `${at}: the page draws its Meetings panel once`);
+      const workPanel = await renderedBox(work, `${at} Work panel`);
+      const meetingsPanel = await renderedBox(meetings, `${at} Meetings panel`);
+      assert.ok(
+        Math.abs(workPanel.top - meetingsPanel.top) <= LAYOUT_EPSILON,
+        `${at}: Work and Meetings start level (${workPanel.top} vs ${meetingsPanel.top})`,
+      );
+      const workHead = work.locator(":scope > [data-panel-head]").first();
+      const meetingsHead = meetings.locator(":scope > [data-panel-head]").first();
+      const workHeadBox = await renderedBox(workHead, `${at} Work head`);
+      const meetingsHeadBox = await renderedBox(meetingsHead, `${at} Meetings head`);
+      assert.ok(
+        Math.abs(workHeadBox.height - meetingsHeadBox.height) <= LAYOUT_EPSILON,
+        `${at}: both headers are one height (${workHeadBox.height} vs ${meetingsHeadBox.height})`,
+      );
+      assert.ok(
+        Math.abs(workHeadBox.bottom - meetingsHeadBox.bottom) <= LAYOUT_EPSILON,
+        `${at}: both headers end on one divider (${workHeadBox.bottom} vs ${meetingsHeadBox.bottom})`,
+      );
+      const workHeading = await renderedBox(workHead.locator("h2").first(), `${at} Work heading`);
+      const meetingsHeading = await renderedBox(
+        meetingsHead.locator("h2").first(),
+        `${at} Meetings heading`,
+      );
+      assert.ok(
+        Math.abs(centreOf(workHeading) - centreOf(meetingsHeading)) <= LAYOUT_EPSILON,
+        `${at}: both headings sit on one centre line (${centreOf(workHeading)} vs ${centreOf(meetingsHeading)})`,
+      );
+      const workIcon = await renderedBox(workHead.locator(".head-icon").first(), `${at} Work icon`);
+      const meetingsIcon = await renderedBox(
+        meetingsHead.locator(".head-icon").first(),
+        `${at} Meetings icon`,
+      );
+      assert.ok(
+        Math.abs(centreOf(workIcon) - centreOf(meetingsIcon)) <= LAYOUT_EPSILON,
+        `${at}: both icons sit on one centre line (${centreOf(workIcon)} vs ${centreOf(meetingsIcon)})`,
+      );
+      assert.ok(
+        Math.abs(centreOf(workIcon) - centreOf(workHeading)) <= LAYOUT_EPSILON,
+        `${at}: the Work icon is centred on its own heading (${centreOf(workIcon)} vs ${centreOf(workHeading)})`,
+      );
+      assert.ok(
+        Math.abs(centreOf(meetingsIcon) - centreOf(meetingsHeading)) <= LAYOUT_EPSILON,
+        `${at}: the Meetings icon is centred on its own heading (${centreOf(meetingsIcon)} vs ${centreOf(meetingsHeading)})`,
+      );
+      for (const label of ["Add task", "Add work item"] as const) {
+        const action = workHead.getByRole("link", { name: label, exact: true }).first();
+        assert.equal(await action.count(), 1, `${at}: Work offers its ${label} control once`);
+        const actionBox = await renderedBox(action, `${at} Work ${label}`);
+        assert.ok(
+          Math.abs(centreOf(actionBox) - centreOf(workHeading)) <= LAYOUT_EPSILON,
+          `${at}: ${label} is centred with the Work heading (${centreOf(actionBox)} vs ${centreOf(workHeading)})`,
+        );
+        assert.ok(
+          Math.abs(centreOf(actionBox) - centreOf(workIcon)) <= LAYOUT_EPSILON,
+          `${at}: ${label} is centred with the Work icon (${centreOf(actionBox)} vs ${centreOf(workIcon)})`,
+        );
+      }
+    });
+  }
 }
 
 /** True when `first` sits before `second` in the live document's order. */
@@ -637,19 +723,20 @@ describe("hierarchy: the example workspace's record names", () => {
         `/engagements/${s.engagement.id}/transcripts/import`,
         "Import transcript keeps its own engagement import destination",
       );
-      // The two navigation links carry their own words and no creation glyph on
-      // either side of them, while each adjacent Add action keeps one leading
-      // plus and nothing after its label.
+      // The two navigation links carry their own words and one leading glyph
+      // each — the open folder for the project and the upload for the import —
+      // while each adjacent Add action keeps one leading plus and nothing after
+      // its label.
       assert.deepEqual(graphicsAround(openProject!), {
         label: "Open project",
         href: `/projects/${s.project.id}`,
-        before: 0,
+        before: 1,
         after: 0,
       });
       assert.deepEqual(graphicsAround(importLink!), {
         label: "Import transcript",
         href: `/engagements/${s.engagement.id}/transcripts/import`,
-        before: 0,
+        before: 1,
         after: 0,
       });
       assert.deepEqual(graphicsAround(addGroupTask!), {
@@ -664,6 +751,18 @@ describe("hierarchy: the example workspace's record names", () => {
         before: 1,
         after: 0,
       });
+      // Each project control keeps the project's own escaped name in its
+      // accessible name, and its decorative glyph is marked with the name that
+      // drew it.
+      assert.equal(
+        attrOf(openProject, "aria-label"),
+        `Open project ${s.project.name}`,
+        "Open project names its project for assistive technology",
+      );
+      assert.equal(attrOf(addGroupTask, "aria-label"), `Add task to ${s.project.name}`);
+      assert.equal(attrOf(addGroupItem, "aria-label"), `Add work item to ${s.project.name}`);
+      assert.equal(glyphIn(openProject), "open-folder", "Open project draws the open folder");
+      assert.equal(glyphIn(importLink), "upload", "Import transcript draws the upload glyph");
       assert.deepEqual(graphicsAround(addTask!), {
         label: "Add task",
         href: `/engagements/${s.engagement.id}/tasks/new`,
@@ -810,7 +909,7 @@ describe("hierarchy: the example workspace's record names", () => {
         const addMeetingLink = meetingsHead.getByRole("link", { name: "Add meeting", exact: true }).first();
         const importTranscript = meetingsHead.getByRole("link", { name: "Import transcript", exact: true }).first();
         const groupHead = view.locator(`[data-project-scope="${s.project.id}"] [data-group-head]`).first();
-        const openProjectLink = groupHead.getByRole("link", { name: "Open project", exact: true }).first();
+        const openProjectLink = groupHead.getByRole("link", { name: `Open project ${s.project.name}`, exact: true }).first();
         const titles: Record<string, Locator> = {
           "task-1": rowTitle(view, "task-1"),
           "item-1": rowTitle(view, "item-1"),
@@ -851,14 +950,10 @@ describe("hierarchy: the example workspace's record names", () => {
           recognisableAction(projectReading.titleTreatment) === false,
           `${at}: the record name draws no control surface`,
         );
-        assert.ok(projectReading.action.accent, `${at}: Open project reads in the action accent`);
-        // Open project and Import transcript share one compact text action
-        // treatment with the Add meeting beside them, in both themes.
-        const navigation = await observePair(view, openProjectLink, importTranscript, `${at} navigation links`);
-        assert.equal(navigation.distinct, false, `${at}: the two navigation links share one treatment`);
-        assert.ok(navigation.action.accent, `${at}: Open project keeps the accent word`);
+        // Open project is told apart from the plain project name it repeats by
+        // its own tinted action surface and its open-folder glyph.
+        assert.notEqual(projectReading.title.colour, projectReading.other.colour, `${at}: Open project paints its own ink`);
         const importBesideAdd = await observePair(view, addMeetingLink, importTranscript, `${at} create and import links`);
-        assert.equal(importBesideAdd.distinct, false, `${at}: Import transcript matches Add meeting`);
         assert.ok(importBesideAdd.action.accent, `${at}: Import transcript keeps the accent word`);
       });
       assert.equal((await send(server.origin, "/projects/project-1")).status, 200, "the project name opens the project");
@@ -1227,10 +1322,11 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       assert.equal(page.body.split(`href="/tasks/${s.projectTask.id}"`).length - 1, 1);
       assert.deepEqual(unassigned.rows.map((row) => row.id), [s.onlyTask.id], "the unassigned list holds only the projectless task");
       assert.deepEqual(projectGroup.rows.map((row) => row.id), [s.projectTask.id], "the project group holds only its own task");
-      // The engagement has no projectless work item, so that group is absent.
+      // The engagement has no projectless work item, so that group is absent,
+      // and the project's totals lead its populated history beneath its head.
       assert.deepEqual(
         record.groups(work.element).map((group) => group.title),
-        ["Tasks without a project", `Project ${s.project.name}`, "Tasks", "Project totals"],
+        ["Tasks without a project", `Project ${s.project.name}`, "Project totals", "Tasks"],
       );
 
       // Each scope's pair of actions names the exact scope, in its own header.
@@ -2569,10 +2665,11 @@ describe("record reader: engagement and project details", () => {
       const items = record.group(work.element, "Work items without a project");
       assert.equal(items.rows[0].title, "Blocked on access", "the item's row keeps its own title");
       assert.equal(items.rows[0].datetime, "", "a work-item row carries no date");
-      // The project scope's own group holds only the project's work, ending on
-      // its Project totals: its own tally and its own open-item sentence.
+      // The project scope's own group holds only the project's work: its totals
+      // sit immediately beneath its named head, and its histories follow.
       const scope = record.projectGroup(work.element, s.project.id);
       assert.deepEqual(scope.rows.map((row) => row.title), ["P task"]);
+      assert.equal(scope.title, `Project ${s.project.name}`, "the group heading names the project");
       const projectTally = record.tally(scope.element);
       assert.deepEqual(projectTally.pairs.map((pair) => [pair.count, pair.label]), [
         [1, "Open"],
@@ -2583,14 +2680,16 @@ describe("record reader: engagement and project details", () => {
       assert.equal(projectTally.openItems, "0 open work items", "and its own open work-item phrase");
       assert.deepEqual(
         record.parts(scope.element).map((part) => part.kind),
-        ["head", "header-actions", "group", "group"],
-        "the project group ends on its Project totals",
+        ["head", "header-actions", "tally", "open-items", "group"],
+        "the project group states its totals after its head and before its histories",
       );
       assert.deepEqual(
         record.parts(scope.element).filter((part) => part.kind === "group").map((part) => part.title),
-        ["Tasks", "Project totals"],
-        "its histories lead and its totals follow",
+        ["Tasks"],
+        "its totals lead and its populated history follows",
       );
+      assert.deepEqual(record.quantities(scope.element), [1], "the Tasks history shows its own quantity");
+      assert.deepEqual(record.historyTitles(scope.element), ["Tasks"], "the history title stays apart from its quantity");
       // The engagement tally never picks up the project's own figures.
       assert.equal(record.tally(work.element).pairs[0].count, 2);
       // Record management is the last panel and offers the archive control.
@@ -2835,18 +2934,22 @@ describe("record reader: the populated engagement and project example", () => {
       const groupList = record.page.within(group.element, "data-count-scope")[0];
       assert.ok(groupList !== undefined, "the project group serves its own totals list");
       // The group's heading, its own controls, its rows and its totals are read
-      // as a reader meets them: the heading names the project, its histories
-      // lead and its totals follow, and each control and row keeps its own words
-      // and destination at both widths.
+      // as a reader meets them: the heading names the project, its totals follow
+      // immediately and its histories come last, and each control and row keeps
+      // its own words and destination at both widths.
       const tree = record.page;
-      const heading = tree.descendants(group.element).find((child) => child.tag === "h2");
+      const heading = tree.descendants(group.element).find((child) => /^h[1-6]$/.test(child.tag));
       assert.ok(heading !== undefined, "the group draws its own heading");
       assert.equal(visibleText(heading), `Project ${s.project.name}`, "the heading names the project");
-      // The project's own two histories lead its totals, in that order.
+      // The project's own totals lead its two histories, in that order.
       assert.deepEqual(
-        record.parts(group.element).filter((part) => part.kind === "group").map((part) => part.title),
-        ["Tasks", "Work items", "Project totals"],
+        record
+          .parts(group.element)
+          .filter((part) => part.kind === "group" || part.kind === "tally")
+          .map((part) => part.title),
+        ["Project totals", "Tasks", "Work items"],
       );
+      assert.deepEqual(record.quantities(group.element), [8, 1], "each history shows its own quantity");
       for (const width of [1366, 390] as const) {
         const options = { width, theme: "light" } as const;
         // The three controls keep their words, order and destinations, and the
@@ -2857,7 +2960,7 @@ describe("record reader: the populated engagement and project example", () => {
           { label: "Add task", href: `/projects/${s.project.id}/tasks/new` },
           { label: "Add work item", href: `/projects/${s.project.id}/items/new` },
         ], `${width}: the group keeps its own controls in order`);
-        assert.equal(graphicsAround(record.groupActionElement(group.element, "Open project")!).before, 0, `${width}: Open project draws no creation glyph`);
+        assert.equal(graphicsAround(record.groupActionElement(group.element, "Open project")!).before, 1, `${width}: Open project draws its open-folder glyph`);
         assert.equal(graphicsAround(record.groupActionElement(group.element, "Add task")!).before, 1, `${width}: Add task keeps its plus`);
         assert.equal(graphicsAround(record.groupActionElement(group.element, "Add work item")!).before, 1, `${width}: Add work item keeps its plus`);
         // Every row keeps its own linked title, its own Edit control and its own
@@ -2875,15 +2978,18 @@ describe("record reader: the populated engagement and project example", () => {
             const workPanel = recordPanel(view, "Work");
             const scopeGroup = view.locator(`[data-project-scope="${s.project.id}"]`).first();
             assert.equal(await scopeGroup.count(), 1, `${width}: the project group is drawn once`);
-            const groupHeading = scopeGroup.locator("[data-group-head] > h2").first();
-            assert.equal((await groupHeading.innerText()).trim(), `Project ${s.project.name}`,
+            const groupHeading = scopeGroup.locator("[data-group-head] > h3").first();
+            const headingText = await groupHeading.evaluate((element) => element.textContent ?? "");
+            assert.equal(headingText.replace(/\s+/g, " ").trim(), `Project ${s.project.name}`,
               `${width}: the group heading names the project`);
-            const historyHeadings = scopeGroup.locator("section > h2");
+            const historyHeadings = scopeGroup.locator("section:not([data-tally-block]) > h4");
+            const totalsHeading = scopeGroup.locator("[data-tally-block] > h4").first();
             assert.deepEqual(
-              (await historyHeadings.allInnerTexts()).map((text) => text.trim()),
-              ["Tasks", "Work items", "Project totals"],
-              `${width}: the group keeps its two histories then its totals`,
+              (await historyHeadings.allInnerTexts()).map((text) => text.trim().replace(/\s*\d+\s*$/, "")),
+              ["Tasks", "Work items"],
+              `${width}: the group states its two histories after its totals`,
             );
+            assert.equal((await totalsHeading.innerText()).trim(), "Project totals", `${width}: Project totals names its block`);
             const firstTallyCell = scopeGroup.locator("ul[data-count-scope] > li").first();
             const firstRow = scopeGroup.locator("[data-row-content]").first();
             const reference = await accumulatedInlineEdges(groupHeading, workPanel, `${width} project heading`);
@@ -2892,6 +2998,7 @@ describe("record reader: the populated engagement and project example", () => {
               `${width}: the heading's gutter is symmetric (${reference.start} vs ${reference.end})`);
             const edges: (readonly [string, Locator])[] = [
               ["the project heading", groupHeading],
+              ["the Project totals heading", totalsHeading],
               ["the Tasks heading", historyHeadings.nth(0)],
               ["the Work items heading", historyHeadings.nth(1)],
               ["the first Project totals cell", firstTallyCell],
@@ -2934,10 +3041,13 @@ describe("record reader: the populated engagement and project example", () => {
           assert.match(row[2], /\/edit$/, `${width}: ${row[0]} keeps its own named Edit control`);
         }
       }
-      // Its histories lead and its totals follow, as before.
+      // Its totals lead and its histories follow.
       assert.deepEqual(
-        record.parts(group.element).filter((part) => part.kind === "group").map((part) => part.title),
-        ["Tasks", "Work items", "Project totals"],
+        record
+          .parts(group.element)
+          .filter((part) => part.kind === "group" || part.kind === "tally")
+          .map((part) => part.title),
+        ["Project totals", "Tasks", "Work items"],
       );
       assert.deepEqual(record.sectionTitles(), [
         "Details",
@@ -2946,6 +3056,21 @@ describe("record reader: the populated engagement and project example", () => {
         "Meetings",
         "Record management",
       ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("D2: lines up the Work and Meetings bands, headings, icons and Work's actions at 1366 px", async () => {
+    const server = await running();
+    try {
+      const s = await populated(server.store);
+      assert.equal(s.engagement.id, "engagement-1", "the first engagement is engagement-1");
+      await assertEngagementPanelAlignment(
+        server.origin,
+        `/engagements/${s.engagement.id}`,
+        "the populated engagement",
+      );
     } finally {
       await server.close();
     }

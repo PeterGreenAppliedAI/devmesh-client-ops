@@ -1,0 +1,25 @@
+      type: 'test'
+      ...
+    # Subtest: excludes done and undated tasks and keeps open, in-progress and waiting dated tasks
+    ok 4 - excludes done and undated tasks and keeps open, in-progress and waiting dated tasks
+      ---
+      duration_ms: 142.829678
+      type: 'test'
+      ...
+    # Subtest: sorts task groups by ascending due date then id
+    ok 5 - sorts task groups by ascending due date then id
+      ---
+      duration_ms: 142.717275
+      type: 'test'
+      ...
+    # Subtest: covers every item kind and state, retaining snapshot order and excluding decisions
+    ok 6 - covers every item kind and state, retaining snapshot order and excluding decisions
+      ---
+      duration_ms: 239.337049
+      type: 'test'
+      ...
+    # Subtest: retains snapshot order for item groups while task groups are sorted
+    ok 7 - retains snapshot order for item groups while task groups are sorted
+      ---
+      duration_ms: 86.427555
+      type: 'test'run-tests: failed (exit 1, 1388 of 1393 passed)

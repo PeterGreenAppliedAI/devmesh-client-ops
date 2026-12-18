@@ -1,0 +1,367 @@
+        `<li data-value="${escapeHtml((row.label ?? "").toLowerCase())}"><strong>${row.count}</strong>${statusBadge((row.label ?? "").toLowerCase())}</li>`,
+    )
+    .join("")}</ul>`;
+}
+
+/** The open work-item tally of one scope, number-first. */
+function openItemPhrase(count: number): string {
+  return `<p data-tally="open-items">${escapeHtml(tallyPhrase(count, "open work item", "open work items"))}</p>`;
+}
+
+/**
+ * The prerequisite sentence of an archived client: every list of creatable
+ * records names the existing `Restore` control in the page's own Record
+ * management section instead of offering a scoped chooser, because a hidden
+ * client's children stay hidden until it is restored.
+ */
+const RESTORE_PREREQUISITE =
+  "Use the Restore control in Record management before adding to this archived client.";
+
+/** The client profile fields, read-only, in the order the Profile section shows them. */
+const CLIENT_PROFILE_FIELDS: readonly FieldSpec[] = CLIENT_FIELDS.filter((field) =>
+  ["background", "contacts", "stakeholders", "requirements", "objectives"].includes(field.name),
+);
+
+/**
+ * The client's Profile body: the nonblank read-only values of Background,
+ * Contacts, Stakeholders, Requirements and Objectives, in that field order.
+ * Trimming only decides whether a value counts as blank; each populated value
+ * is passed through unchanged to the shared escaped display renderer, so the
+ * stored text is escaped exactly once. A client with no populated value gets
+ * the one quiet sentence instead of an empty definition list.
+ */
+function clientProfile(client: Client): string {
+  const values = client as unknown as Readonly<Record<string, string | undefined>>;
+  const filled = CLIENT_PROFILE_FIELDS.filter((field) => (values[field.name] ?? "").trim() !== "");
+  if (filled.length === 0) return `<p>${escapeHtml("No profile details yet.")}</p>`;
+  // The client page divides its facts into label-over-value rows, so the pairs
+  // sit inside one marked profile block rather than a bare list.
+  return `<div class="profile" data-fact="profile">${profileFields(filled, client)}</div>`;
+}
+
+/** The prerequisite of a list whose scope is an archived client. */
+function restorePrerequisite(): string {
+  return `<p>${escapeHtml(RESTORE_PREREQUISITE)}</p>`;
+}
+
+/**
+ * One nested section of a page section: a heading and its body, as its own
+ * `<section>`. A caller that supplies the heading's own action group gets the
+ * heading and those controls in one wrapping header, so a project group reads
+ * as a titled card with its controls beside its title; a caller without one
+ * keeps the plain heading exactly as before.
+ */
+function nested(title: string, body: string, marker = "", action = ""): string {
+  const extra = marker === "" ? "" : ` ${marker}`;
+  const head =
+    action === ""
+      ? `<h2>${escapeHtml(title)}</h2>`
+      : `<div class="group-head" data-group-head><h2>${escapeHtml(title)}</h2>${action}</div>`;
+  return `<section${extra}>${head}${body}</section>`;
+}
+
+/**
+ * A card head's trailing action group: the trusted link fragments one section
+ * offers, wrapped so they align and wrap together rather than running into the
+ * heading. The fragments are renderer output, never stored text.
+ */
+function headerActions(...actions: readonly string[]): string {
+  return `<div class="header-actions" data-header-actions>${actions.join("\n")}</div>`;
+}
+
+/**
+ * One compact hierarchy row: a linked record's own name and its status badge.
+ * The row is marked with the record's stored id where it is rendered, so two
+ * records that share a name stay distinguishable and a reader ties every row
+ * to the record it draws.
+ */
+function statusRow(
+  id: string,
+  href: string,
+  name: string,
+  status: string,
+  marker = "",
+): string {
+  const extra = marker === "" ? "" : ` ${marker}`;
+  return `<li class="row" data-row data-record-id="${escapeHtml(id)}"${extra}>${uiLink(href, name)} ${statusBadge(status)}</li>`;
+}
+
+/** A compact linked list, or the scope's own sentence when it has none. */
+function rowsOr(rows: readonly string[], empty: string): string {
+  return rows.length === 0
+    ? `<p>${escapeHtml(empty)}</p>`
+    : `<ul class="rows">${rows.join("\n")}</ul>`;
+}
+
+/**
+ * The Clients collection: one icon-headed directory card whose header carries
+ * the principal `Add client` action, then the visible clients as compact linked
+ * rows in stored order -- or the existing empty sentence inside that same card,
+ * so the action is offered whether or not the workspace has a client yet.
+ */
+function clientsListPage(snapshot: Snapshot): Page {
+  // Effectively archived clients are hidden from the normal list; an archived
+  // client stays reachable through its own URL and the Archived page.
+  const clients = visibleRecords(snapshot, snapshot.clients);
+  // Two active clients sharing a name would otherwise be indistinguishable in
+  // the directory, so each colliding row carries its stable, id-derived
+  // reference. A name that is unique in the visible list stays plain.
+  const collisions = collisionIds(clients);
+  const rows = clients.map((client) => {
+    const label = collisions.has(client.id) ? numberedLabel("Client", client.id, client.name) : client.name;
+    return `<li class="row" data-row data-record-id="${escapeHtml(client.id)}">${uiLink(`/clients/${encodeURIComponent(client.id)}`, label)}</li>`;
+  });
+  const body = [
+    `<div data-collection-action="clients">${panelWith(
+      {
+        // The card names its own contents rather than repeating the page's one
+        // heading, so the directory reads as one section under `Clients`.
+        title: "Client directory",
+        icon: "clients",
+        action: primaryAddLink("/clients/new", "Add client"),
+        body:
+          rows.length === 0
+            ? `<p data-collection-empty="clients">${escapeHtml(NO_CLIENTS_SENTENCE)}</p>`
+            : `<ul class="rows" data-collection="clients">${rows.join("\n")}</ul>`,
+      },
+      { marker: 'data-client-directory', className: "collection-panel client-directory" },
+    )}</div>`,
+  ].join("\n");
+  return renderPage("Clients", body);
+}
+
+/** An engagement's new-engagement prerequisite: the client's own creation form. */
+function newEngagementHref(clientId: string): string {
+  return `/clients/${encodeURIComponent(clientId)}/engagements/new`;
+}
+
+/** A scoped new-project form under one engagement. */
+function newProjectHref(engagementId: string): string {
+  return `/engagements/${encodeURIComponent(engagementId)}/projects/new`;
+}
+
+/** One scoped work group: its marker key, its title, its base family and its rows. */
+interface WorkGroup {
+  readonly slug: string;
+  readonly title: string;
+  readonly base: "/tasks" | "/items";
+  readonly entries: readonly WorkEntry[];
+}
+
+/**
+ * One nested work group: the group's heading, then the shared work rows. Only
+ * populated groups are ever rendered, so a group never has to state its own
+ * emptiness beside a heading. The group is marked with its own key where it is
+ * rendered, so a reader picks a group by that key rather than by its position
+ * among the headings or by slicing the page between two heading strings.
+ */
+function workGroup(group: WorkGroup, today: string): string {
+  const marker = `data-work-group="${escapeHtml(group.slug)}"`;
+  const body = workList(group.base, group.entries, { today, editName: true, clientRow: true });
+  // Open blockers is a record panel like Current tasks and Decisions: an
+  // alert-icon heading over the same shared bordered card, with no action of
+  // its own because the one Add work item chooser lives in Decisions. The
+  // other optional work groups stay plain headed sections.
+  if (group.slug === "open-blockers") {
+    return panelWith({ title: group.title, icon: "alert", action: "", body }, { marker });
+  }
+  return sectionPanel({ title: group.title, body }, { marker });
+}
+
+/**
+ * One scope's histories alone: the tasks and work items that have rows, each
+ * under its own subgroup heading, or the one compact line the caller named
+ * when both are empty. Both the engagement page and the project page call it
+ * for their own histories, and both keep their creation controls in the panel
+ * headers beside the heading instead of above the rows.
+ */
+function scopeHistories(
+  taskRows: readonly WorkEntry[],
+  itemRows: readonly WorkEntry[],
+  today: string,
+  headings: { readonly tasks: string; readonly items: string },
+  empty: string,
+): string {
+  const histories: string[] = [];
+  if (taskRows.length > 0) {
+    histories.push(nested(headings.tasks, workList("/tasks", taskRows, { today, clientRow: true })));
+  }
+  if (itemRows.length > 0) {
+    histories.push(nested(headings.items, workList("/items", itemRows, { today, clientRow: true })));
+  }
+  return histories.length === 0 ? `<p>${escapeHtml(empty)}</p>` : histories.join("\n");
+}
+
+/**
+ * One scope's tally: the four labelled task counts in workflow order and the
+ * open work-item sentence beneath them, both read through the shared helpers
+ * so the engagement page's tallies cannot drift from the project page's.
+ */
+function scopeTally(
+  store: Store,
+  clientId: string,
+  selection: { readonly engagementId: string; readonly projectId?: string },
+  scope: "project" | "engagement",
+): string {
+  return [
+    labelledCounts(taskStatusCounts(store, clientId, selection), scope),
+    openItemPhrase(openItemCount(store, clientId, selection)),
+  ].join("\n");
+}
+
+/**
+ * The client's Work and Meetings panels. Current tasks always renders (the Work
+ * jump needs a stable destination whatever the task count) and leads its pair
+ * with the client's one Add task chooser; every populated work group follows in
+ * its own panel. The second pair holds the meeting history (with the client's
+ * one Add meeting chooser) beside Decisions, which carries the client's one Add
+ * work item chooser because that chooser serves every work-item kind. A group
+ * with no rows renders no heading at all, so no empty category leaves an empty
+ * panel; the two panels that always render state their own quiet guidance.
+ */
+function clientWorkPanels(
+  tasks: readonly Task[],
+  items: readonly WorkItem[],
+  choosers: { readonly task: string; readonly item: string },
+  today: string,
+  meetings: readonly Meeting[],
+  meetingChooser: string,
+): string {
+  const currentTasks = tasks.filter(
+    (task) => task.status === "open" || task.status === "in_progress" || task.status === "waiting",
+  );
+  const openItems = (kind: string) =>
+    items.filter((item) => item.kind === kind && item.state === "open");
+  const groups: readonly WorkGroup[] = [
+    { slug: "open-blockers", title: "Open blockers", base: "/items", entries: itemEntries(openItems("blocker")) },
+    { slug: "open-questions", title: "Open questions", base: "/items", entries: itemEntries(openItems("question")) },
+    { slug: "open-follow-ups", title: "Open follow-ups", base: "/items", entries: itemEntries(openItems("follow_up")) },
+    { slug: "open-commitments", title: "Open commitments", base: "/items", entries: itemEntries(openItems("commitment")) },
+    { slug: "open-waiting-items", title: "Open waiting items", base: "/items", entries: itemEntries(openItems("waiting")) },
+  ];
+====
+/**
+ * The frame's inline icon vocabulary: the drawn DevMesh mark and one fixed set
+ * of named geometries taken from the approved reference. Every glyph is trusted
+ * markup authored here, never a value read from a record, so a stored name can
+ * only ever appear as escaped text beside it.
+ *
+ * Each icon is decorative: it carries `aria-hidden="true"` and
+ * `focusable="false"` so assistive technology skips it and the keyboard never
+ * lands on it, and it inherits `currentColor`, so one geometry takes the ink of
+ * whichever surface paints it. Every link and disclosure that carries an icon
+ * also carries visible text, which is what names the control.
+ */
+
+/** The named geometries the frame draws. */
+export type IconName =
+  | "home"
+  | "search"
+  | "calendar"
+  | "clients"
+  | "tasks"
+  | "items"
+  | "meeting"
+  | "board"
+  | "archive"
+  | "plus"
+  | "down"
+  | "menu"
+  | "right"
+  | "grid"
+  | "list"
+  | "alert"
+  | "pause"
+  | "activity"
+  | "arrow"
+  | "clock"
+  | "folder"
+  | "flag"
+  | "edit"
+  | "more"
+  | "scope"
+  | "check"
+  | "file"
+  | "low"
+  | "high"
+  | "decision"
+  | "close";
+
+/** The fixed geometry table: one trusted path set per icon name. */
+const GEOMETRY: Readonly<Record<IconName, string>> = {
+  home: '<path d="m3 10 9-7 9 7v10H15v-7H9v7H3z"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
+  calendar:
+    '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-14 4h3"/>',
+  clients: '<path d="M3 21h18M5 21V5l10-2v18m0-14h4v14M8 8h2m-2 4h2m-2 4h2"/>',
+  tasks: '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7.5 12 3 3 6-7"/>',
+  items: '<path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/>',
+  meeting: '<rect x="3" y="6" width="13" height="12" rx="3"/><path d="m16 10 5-3v10l-5-3"/>',
+  board: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16m6-16v16"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v11h14V9m-10 4h6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  down: '<path d="m7 10 5 5 5-5"/>',
+  menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  right: '<path d="m9 6 6 6-6 6"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h1m-1 6h1m-1 6h1"/>',
+  alert: '<path d="M10.3 4.8a2 2 0 0 1 3.4 0L21 17.3a2 2 0 0 1-1.7 3H4.7a2 2 0 0 1-1.7-3Z"/><path d="M12 9v4m0 3h.01"/>',
+  pause: '<circle cx="12" cy="12" r="9"/><path d="M9.5 8.5v7m5-7v7"/>',
+  activity: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
+  arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  folder:
+    '<path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  flag: '<path d="M5 21V4m0 1c5-4 9 4 15 0v10c-6 4-10-4-15 0"/>',
+  edit: '<path d="m4 16 11-11 4 4L8 20l-5 1zM13 7l4 4"/>',
+  more: '<circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="20" cy="12" r="1" fill="currentColor"/>',
+  scope:
+    '<path d="M3 7h8m4 0h6M3 17h3m4 0h11"/><circle cx="13" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  check: '<path d="m4 12 5 5L20 6"/>',
+  file: '<path d="M5 3h9l5 5v13H5zm9 0v6h5M8 13h8m-8 4h5"/>',
+  low: '<path d="M5 17v-3m6 3v-6m6 6V6" opacity=".3"/><path d="M5 17v-3"/>',
+  high: '<path d="m6 13 6-6 6 6m-12 5 6-6 6 6"/>',
+  decision: '<path d="m12 3 9 9-9 9-9-9z"/><path d="M12 8v5m0 3h.01"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+};
+
+/**
+ * One decorative icon: a 24-unit view box drawn in the current ink, hidden
+ * from assistive technology and from the tab order. The `ico` class carries the
+ * shared stroke treatment from the stylesheet.
+ */
+export function icon(name: IconName): string {
+  return `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${GEOMETRY[name]}</svg>`;
+}
+
+/**
+ * The decorative glyph a stored priority earns in a compact task row: the
+ * double chevron for high, the flag for normal and the descending bars for low.
+ * The stored token is looked up once and the same selected name supplies both
+ * the geometry and the `data-icon` mark beside it, so a reader can name the
+ * glyph actually drawn. An unrecognized token draws nothing and marks nothing.
+ */
+export function priorityGlyph(priority: string): string {
+  const name: IconName | undefined =
+    priority === "high" ? "high" : priority === "normal" ? "flag" : priority === "low" ? "low" : undefined;
+  if (name === undefined) return "";
+  return `<span class="glyph" data-icon="${name}">${icon(name)}</span>`;
+}
+
+/**
+ * The drawn DevMesh mark: the reference's indigo tile carrying one white and
+ * one pale-blue chevron. Its two fills are the reference's own artwork, not
+ * themed ink, so the mark reads the same on the navy rail and the white bar.
+ * It is decorative: the wordmark beside it is the link's name.
+ */
+export function devMeshMark(): string {
+  return [
+    '<svg class="mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false">',
+    '<rect width="40" height="40" rx="11" fill="#526cf0"/>',
+    '<path d="m7 25 9-16 5 8-9 16z" fill="#fff"/>',
+    '<path d="m18 25 9-16 5 8-9 16z" fill="#b9d5ff"/>',
+====
+    '<path d="m18 25 9-16 5 8-9 16z" fill="#b9d5ff"/>',
+    "</svg>",
+  ].join("");
+}

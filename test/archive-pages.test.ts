@@ -32,6 +32,7 @@ import {
 import { homeGroup } from "./home-groups.ts";
 import { readArchived } from "./collection-page.ts";
 import { readRecord } from "./record-page.ts";
+import { visibleText } from "./page-reader.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures and HTTP helpers
@@ -1357,7 +1358,6 @@ describe("overviews and rollups agree with the lists", () => {
       const page = await send(server.origin, { path: `/engagements/${s.engagement.id}` });
       assert.equal(page.status, 200);
       assert.ok(!page.body.includes(`href="/projects/${s.project.id}"`), "archived project hidden from the list");
-      assert.ok(!page.body.includes("<h2>Project Prototype"), "archived project has no section");
       assert.ok(!page.body.includes(`href="/tasks/${s.task.id}"`), "inherited task hidden from engagement work");
       assert.ok(!page.body.includes(`href="/items/${s.item.id}"`), "inherited item hidden");
       assert.ok(!page.body.includes(`href="/meetings/${s.meeting.id}"`), "inherited meeting hidden");
@@ -1366,6 +1366,16 @@ describe("overviews and rollups agree with the lists", () => {
       const record = readRecord(page.body);
       const work = record.section("Work");
       assert.deepEqual(record.projectGroups(work.element), [], "the archived project draws no group");
+      assert.deepEqual(
+        record
+          .page
+          .descendants(work.element)
+          .filter((element) => /^h[1-6]$/.test(element.tag))
+          .map((element) => visibleText(element))
+          .filter((title) => title.startsWith("Project ")),
+        [],
+        "archived project has no section",
+      );
       const tally = record.tally(work.element);
       assert.equal(tally.pairs[0].count, 0, "the engagement's own Open count is zero");
       assert.equal(tally.pairs[0].label, "Open");
