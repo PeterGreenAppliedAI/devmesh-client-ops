@@ -1,0 +1,542 @@
+/**
+ * Time entries: the durable work ledger. A time entry stores the worked
+ * minutes, the billing terms copied from its engagement at creation time and
+ * the entry's provenance, while the billed hours and dollar amount are derived
+ * by one shared projection. Nothing calculated is ever persisted.
+ *
+ * The module is pure: it validates create, edit and stored-record shapes and
+ * projects an entry, but it reads no clock, snapshot, store or page and never
+ * writes anything. Placement resolution, engagement terms, id allocation,
+ * parent-chain checks and persistence stay inside the store's write queue.
+ */
+import {
+  requireDate,
+  requireRateCents,
+  requireRoundingRule,
+  ValidationError,
+  type RoundingRule,
+} from "./model.ts";
+import { timeAmount, timeHours } from "./time-math.ts";
+
+/** What kind of work a time entry records. */
+export type TimeEntryKind = "meeting" | "build" | "prep" | "research" | "admin";
+export const TIME_ENTRY_KINDS: readonly TimeEntryKind[] = [
+  "meeting",
+  "build",
+  "prep",
+  "research",
+  "admin",
+];
+
+/** How the time is billed. */
+export type TimeEntryType = "billable" | "bd" | "learning" | "admin_time";
+export const TIME_ENTRY_TYPES: readonly TimeEntryType[] = [
+  "billable",
+  "bd",
+  "learning",
+  "admin_time",
+];
+
+/** Whether the entry is still an editable draft or confirmed. */
+export type TimeEntryState = "draft" | "confirmed";
+export const TIME_ENTRY_STATES: readonly TimeEntryState[] = ["draft", "confirmed"];
+
+/** Where the entry came from. Timer provenance belongs to the trusted path only. */
+export type TimeEntrySource = "manual" | "timer" | "assistant";
+export const TIME_ENTRY_SOURCES: readonly TimeEntrySource[] = [
+  "manual",
+  "timer",
+  "assistant",
+];
+
+/** The sources an ordinary caller may supply; a timer is created by the store. */
+const PUBLIC_SOURCES: readonly TimeEntrySource[] = ["manual", "assistant"];
+
+/**
+ * One durable time entry: the stored fields only. Hours and amount are never
+ * stored; they are derived by `projectTimeEntry`.
+ */
+export interface TimeEntry {
+  id: string;
+  /** The worked calendar day, as YYYY-MM-DD. */
+  date: string;
+  clientId: string;
+  engagementId: string;
+  projectId?: string;
+  /** The worked minutes actually performed: a positive safe integer. */
+  minutes: number;
+  kind: TimeEntryKind;
+  type: TimeEntryType;
+  /**
+   * The hourly rate in dollars copied from the engagement or overridden at
+   * creation; null means no rate is set.
+   */
+  rate: number | null;
+  /** The rounding rule copied from the engagement at creation time. */
+  roundingRule: RoundingRule;
+  /** The trimmed single-line description. */
+  description: string;
+  /** The invoice number; initially empty and a nonempty one locks the entry. */
+  invoiceNumber: string;
+  state: TimeEntryState;
+  source: TimeEntrySource;
+  /** Canonical UTC timer start, present only on a trusted timer entry. */
+  startedAt?: string;
+  /** Canonical UTC timer stop, present only on a trusted timer entry. */
+  endedAt?: string;
+}
+
+/** The projected view of a time entry: the stored fields plus derived values. */
+export interface TimeEntryView extends TimeEntry {
+  /** Billed hours: the worked minutes rounded by the entry's rounding rule. */
+  readonly hours: number;
+  /** The dollar amount earned, or null when no rate is set. */
+  readonly amount: number | null;
+}
+
+/** The placement and field input shared by a create and a trusted timer stop. */
+interface TimeEntryInputBase {
+  clientId?: string;
+  engagementId?: string;
+  projectId?: string;
+  date: string;
+  minutes: number;
+  kind: TimeEntryKind;
+  type?: TimeEntryType;
+  description?: string;
+  /** Omitted inherits the engagement rate; an explicit null leaves it unset. */
+  rate?: number | null;
+  state?: TimeEntryState;
+}
+
+/** Input fields accepted when creating a time entry. */
+export interface TimeEntryCreate extends TimeEntryInputBase {
+  /** Ordinary creation accepts manual or assistant provenance only. */
+  source?: "manual" | "assistant";
+}
+
+/**
+ * Input accepted by the store's trusted append helper. It adds the timer
+ * provenance and its paired canonical timestamps that no ordinary caller may
+ * supply.
+ */
+export interface TimeEntryTrustedCreate extends TimeEntryInputBase {
+  source?: TimeEntrySource;
+  startedAt?: string;
+  endedAt?: string;
+}
+
+/** A partial edit of an unlocked time entry; omitted fields keep their value. */
+export interface TimeEntryEdit {
+  date?: string;
+  minutes?: number;
+  kind?: TimeEntryKind;
+  type?: TimeEntryType;
+  description?: string;
+  /** Omitted preserves the stored rate; an explicit null leaves it unset. */
+  rate?: number | null;
+  state?: TimeEntryState;
+}
+
+/** The validated create fields, with defaults applied and rate possibly absent. */
+export interface TimeEntryCreateFields {
+  readonly clientId?: string;
+  readonly engagementId?: string;
+  readonly projectId?: string;
+  readonly date: string;
+  readonly minutes: number;
+  readonly kind: TimeEntryKind;
+  readonly type: TimeEntryType;
+  readonly description: string;
+  /** Absent means inherit the engagement rate on creation. */
+  readonly rate?: number | null;
+  readonly state: TimeEntryState;
+  readonly source: TimeEntrySource;
+  readonly startedAt?: string;
+  readonly endedAt?: string;
+}
+
+/** The validated partial edit; only supplied fields are present. */
+export interface TimeEntryEditFields {
+  readonly date?: string;
+  readonly minutes?: number;
+  readonly kind?: TimeEntryKind;
+  readonly type?: TimeEntryType;
+  readonly description?: string;
+  readonly rate?: number | null;
+  readonly state?: TimeEntryState;
+}
+
+const CREATE_KEYS = [
+  "clientId",
+  "engagementId",
+  "projectId",
+  "date",
+  "minutes",
+  "kind",
+  "type",
+  "description",
+  "rate",
+  "state",
+  "source",
+] as const;
+const TRUSTED_CREATE_KEYS = [...CREATE_KEYS, "startedAt", "endedAt"] as const;
+const EDIT_KEYS = ["date", "minutes", "kind", "type", "description", "rate", "state"] as const;
+const TIME_ENTRY_KEYS = [
+  "id",
+  "date",
+  "clientId",
+  "engagementId",
+  "projectId",
+  "minutes",
+  "kind",
+  "type",
+  "rate",
+  "roundingRule",
+  "description",
+  "invoiceNumber",
+  "state",
+  "source",
+  "startedAt",
+  "endedAt",
+] as const;
+
+function requireRecord(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ValidationError(`${what} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function rejectUnknownKeys(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+  what: string,
+): void {
+  for (const key of Object.keys(record)) {
+    if (!keys.includes(key)) {
+      throw new ValidationError(`${what} has unsupported field ${JSON.stringify(key)}`);
+    }
+  }
+}
+
+function requireNonblank(value: unknown, what: string): string {
+  if (typeof value !== "string") {
+    throw new ValidationError(`${what} must be a string`);
+  }
+  if (value.trim() === "") {
+    throw new ValidationError(`${what} must be nonblank`);
+  }
+  return value;
+}
+
+function requireEnum<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  what: string,
+): T {
+  if (typeof value !== "string" || !allowed.includes(value as T)) {
+    throw new ValidationError(`${what} must be one of ${allowed.join(", ")}`);
+  }
+  return value as T;
+}
+
+/** Require a positive safe whole number of worked minutes. */
+function requireMinutes(value: unknown, what: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    throw new ValidationError(`${what} must be a positive whole number`);
+  }
+  return value;
+}
+
+/** Require a nonnegative rate with at most two decimals, keeping the shared reasons. */
+function requireRate(value: unknown, what: string): number {
+  if (typeof value !== "number") {
+    throw new ValidationError(`${what} must be a finite number or null`);
+  }
+  try {
+    requireRateCents(value);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : "must be a finite number or null";
+    throw new ValidationError(`${what} ${message.replace(/^rate /, "")}`);
+  }
+  return value as number;
+}
+
+/** An optional placement id must be a string when supplied; blanks stay the resolver's. */
+function optionalPlacementId(value: unknown, argument: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") {
+    throw new ValidationError(`Argument ${argument} must be a string.`);
+  }
+  return value;
+}
+
+/**
+ * A supplied description must be a string without any line break; line breaks
+ * are refused before the text is trimmed. A confirmed entry requires nonblank
+ * text, while a draft may still be blank.
+ */
+function requireDescription(
+  value: unknown,
+  what: string,
+  confirmed: boolean,
+  trimmed: boolean,
+): string {
+  if (typeof value !== "string") {
+    throw new ValidationError(`${what} must be a string`);
+  }
+  if (/[\r\n\u2028\u2029]/.test(value)) {
+    throw new ValidationError(`${what} must be single-line text`);
+  }
+  const text = value.trim();
+  if (trimmed && text !== value) {
+    throw new ValidationError(`${what} must be trimmed`);
+  }
+  if (confirmed && text === "") {
+    throw new ValidationError(`${what} must be nonblank on a confirmed entry`);
+  }
+  return text;
+}
+
+/** Require a canonical UTC timestamp: fixed format, real instant, exact round trip. */
+function requireCanonicalTimestamp(value: unknown, what: string): string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) {
+    throw new ValidationError(`${what} must be a canonical UTC timestamp`);
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime()) || date.toISOString() !== value) {
+    throw new ValidationError(`${what} must be a canonical UTC timestamp`);
+  }
+  return value;
+}
+
+/** Accept an absent optional project id; a present one must be nonblank. */
+function optionalProjectId(value: unknown, what: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new ValidationError(`${what} must be a nonblank project id when supplied`);
+  }
+  return value;
+}
+
+/**
+ * Validate one stored time entry and return it detached, in a consistent
+ * property order. A malformed record (unknown or calculated field, bad date,
+ * non-positive minutes, invalid rate or rule, line-broken or untrimmed
+ * description, blank confirmed description or inconsistent timer provenance)
+ * is refused rather than repaired.
+ */
+export function parseTimeEntry(value: unknown, what = "time entry"): TimeEntry {
+  const record = requireRecord(value, what);
+  rejectUnknownKeys(record, TIME_ENTRY_KEYS, what);
+  const id = requireNonblank(record.id, `${what}.id`);
+  const date = requireDate(record.date, `${what}.date`);
+  const clientId = requireNonblank(record.clientId, `${what}.clientId`);
+  const engagementId = requireNonblank(record.engagementId, `${what}.engagementId`);
+  const projectId = optionalProjectId(record.projectId, `${what}.projectId`);
+  const minutes = requireMinutes(record.minutes, `${what}.minutes`);
+  const kind = requireEnum(record.kind, TIME_ENTRY_KINDS, `${what}.kind`);
+  const type = requireEnum(record.type, TIME_ENTRY_TYPES, `${what}.type`);
+  const rate = record.rate === null ? null : requireRate(record.rate, `${what}.rate`);
+  const roundingRule = requireRoundingRule(record.roundingRule);
+  const state = requireEnum(record.state, TIME_ENTRY_STATES, `${what}.state`);
+  const description = requireDescription(
+    record.description,
+    `${what}.description`,
+    state === "confirmed",
+    true,
+  );
+  if (typeof record.invoiceNumber !== "string") {
+    throw new ValidationError(`${what}.invoiceNumber must be a string`);
+  }
+  const invoiceNumber = record.invoiceNumber;
+  const source = requireEnum(record.source, TIME_ENTRY_SOURCES, `${what}.source`);
+  const startedAt =
+    record.startedAt === undefined
+      ? undefined
+      : requireCanonicalTimestamp(record.startedAt, `${what}.startedAt`);
+  const endedAt =
+    record.endedAt === undefined
+      ? undefined
+      : requireCanonicalTimestamp(record.endedAt, `${what}.endedAt`);
+  if (source === "timer") {
+    if (startedAt === undefined || endedAt === undefined) {
+      throw new ValidationError(`${what} must carry both timer timestamps`);
+    }
+    if (endedAt < startedAt) {
+      throw new ValidationError(`${what}.endedAt must not be before startedAt`);
+    }
+  } else if (startedAt !== undefined || endedAt !== undefined) {
+    throw new ValidationError("Only a timer time entry may carry timer timestamps");
+  }
+  return {
+    id,
+    date,
+    clientId,
+    engagementId,
+    ...(projectId === undefined ? {} : { projectId }),
+    minutes,
+    kind,
+    type,
+    rate,
+    roundingRule,
+    description,
+    invoiceNumber,
+    state,
+    source,
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(endedAt === undefined ? {} : { endedAt }),
+  };
+}
+
+/**
+ * Validate a create input and apply its defaults: type billable, state draft,
+ * source manual and an empty description. A supplied rate is the explicit
+ * override (an explicit null leaves it unset); an omitted rate stays absent so
+ * the store inherits the engagement's terms. Timer provenance and its paired
+ * timestamps are accepted only when `trusted` is true.
+ */
+export function validateTimeEntryCreate(
+  value: unknown,
+  trusted = false,
+): TimeEntryCreateFields {
+  const what = "time entry";
+  const record = requireRecord(value, what);
+  rejectUnknownKeys(record, trusted ? TRUSTED_CREATE_KEYS : CREATE_KEYS, what);
+  const clientId = optionalPlacementId(record.clientId, "clientId");
+  const engagementId = optionalPlacementId(record.engagementId, "engagementId");
+  const projectId = optionalPlacementId(record.projectId, "projectId");
+  const date = requireDate(record.date, `${what}.date`);
+  const minutes = requireMinutes(record.minutes, `${what}.minutes`);
+  const kind = requireEnum(record.kind, TIME_ENTRY_KINDS, `${what}.kind`);
+  const type =
+    record.type === undefined
+      ? "billable"
+      : requireEnum(record.type, TIME_ENTRY_TYPES, `${what}.type`);
+  const state =
+    record.state === undefined
+      ? "draft"
+      : requireEnum(record.state, TIME_ENTRY_STATES, `${what}.state`);
+  const description =
+    record.description === undefined
+      ? ""
+      : requireDescription(record.description, `${what}.description`, state === "confirmed", false);
+  let rate: number | null | undefined;
+  if (record.rate === undefined) rate = undefined;
+  else if (record.rate === null) rate = null;
+  else rate = requireRate(record.rate, `${what}.rate`);
+  const source =
+    record.source === undefined
+      ? "manual"
+      : requireEnum(record.source, trusted ? TIME_ENTRY_SOURCES : PUBLIC_SOURCES, `${what}.source`);
+  let startedAt: string | undefined;
+  let endedAt: string | undefined;
+  if (trusted) {
+    startedAt =
+      record.startedAt === undefined
+        ? undefined
+        : requireCanonicalTimestamp(record.startedAt, `${what}.startedAt`);
+    endedAt =
+      record.endedAt === undefined
+        ? undefined
+        : requireCanonicalTimestamp(record.endedAt, `${what}.endedAt`);
+    if (source === "timer") {
+      if (startedAt === undefined || endedAt === undefined) {
+        throw new ValidationError(`${what} must carry both timer timestamps`);
+      }
+      if (endedAt < startedAt) {
+        throw new ValidationError(`${what}.endedAt must not be before startedAt`);
+      }
+    } else if (startedAt !== undefined || endedAt !== undefined) {
+      throw new ValidationError("Only a timer time entry may carry timer timestamps");
+    }
+  }
+  return {
+    ...(clientId === undefined ? {} : { clientId }),
+    ...(engagementId === undefined ? {} : { engagementId }),
+    ...(projectId === undefined ? {} : { projectId }),
+    date,
+    minutes,
+    kind,
+    type,
+    description,
+    ...(rate === undefined ? {} : { rate }),
+    state,
+    source,
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(endedAt === undefined ? {} : { endedAt }),
+  };
+}
+
+/**
+ * Validate a partial unlocked edit. Only date, minutes, kind, type,
+ * description, rate and state are accepted; every other field — identity,
+ * placement, source, invoice number, copied pricing rule and calculated
+ * values — is refused. An empty edit is refused too.
+ */
+export function validateTimeEntryEdit(value: unknown): TimeEntryEditFields {
+  const what = "time entry edit";
+  const record = requireRecord(value, what);
+  rejectUnknownKeys(record, EDIT_KEYS, what);
+  const changes: {
+    date?: string;
+    minutes?: number;
+    kind?: TimeEntryKind;
+    type?: TimeEntryType;
+    description?: string;
+    rate?: number | null;
+    state?: TimeEntryState;
+  } = {};
+  let supplied = false;
+  if (record.date !== undefined) {
+    changes.date = requireDate(record.date, `${what}.date`);
+    supplied = true;
+  }
+  if (record.minutes !== undefined) {
+    changes.minutes = requireMinutes(record.minutes, `${what}.minutes`);
+    supplied = true;
+  }
+  if (record.kind !== undefined) {
+    changes.kind = requireEnum(record.kind, TIME_ENTRY_KINDS, `${what}.kind`);
+    supplied = true;
+  }
+  if (record.type !== undefined) {
+    changes.type = requireEnum(record.type, TIME_ENTRY_TYPES, `${what}.type`);
+    supplied = true;
+  }
+  if (record.description !== undefined) {
+    changes.description = requireDescription(
+      record.description,
+      `${what}.description`,
+      false,
+      false,
+    );
+    supplied = true;
+  }
+  if (record.rate !== undefined) {
+    changes.rate = record.rate === null ? null : requireRate(record.rate, `${what}.rate`);
+    supplied = true;
+  }
+  if (record.state !== undefined) {
+    changes.state = requireEnum(record.state, TIME_ENTRY_STATES, `${what}.state`);
+    supplied = true;
+  }
+  if (!supplied) {
+    throw new ValidationError(`${what} must supply at least one field`);
+  }
+  return changes;
+}
+
+/**
+ * Project one stored entry: a fresh object carrying every stored field plus
+ * the derived billed hours and dollar amount, calculated by the shared time
+ * arithmetic so mutation results and frozen snapshots always agree.
+ */
+export function projectTimeEntry(entry: TimeEntry): TimeEntryView {
+  return {
+    ...entry,
+    hours: timeHours(entry.minutes, entry.roundingRule),
+    amount: timeAmount(entry.minutes, entry.roundingRule, entry.rate),
+  };
+}

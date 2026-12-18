@@ -71,6 +71,20 @@ import {
   type WorkspaceLock,
   type WorkspaceLockOptions,
 } from "./workspace-lock.ts";
+import { isEffectivelyArchived } from "./archive.ts";
+import { resolvePlacement } from "./ops-placement.ts";
+import {
+  parseTimeEntry,
+  projectTimeEntry,
+  validateTimeEntryCreate,
+  validateTimeEntryEdit,
+  type TimeEntry,
+  type TimeEntryCreate,
+  type TimeEntryEdit,
+  type TimeEntryEditFields,
+  type TimeEntryTrustedCreate,
+  type TimeEntryView,
+} from "./time-entries.ts";
 import {
   canonicalIdentityOf,
   canonicalize,
@@ -117,6 +131,17 @@ export type {
 } from "./model.ts";
 export { ITEM_KINDS, ITEM_STATES, ROUNDING_RULES, TASK_PRIORITIES, TASK_STATUSES } from "./model.ts";
 export type { RoundingRule } from "./model.ts";
+export type {
+  TimeEntry,
+  TimeEntryCreate,
+  TimeEntryEdit,
+  TimeEntryKind,
+  TimeEntrySource,
+  TimeEntryState,
+  TimeEntryTrustedCreate,
+  TimeEntryType,
+  TimeEntryView,
+} from "./time-entries.ts";
 export {
   BusyStoreError,
   MissingRecordError,
@@ -443,6 +468,12 @@ export interface Snapshot {
    * them; an opened store always supplies the committed settings.
    */
   readonly settings?: TimeSettings;
+  /**
+   * The stored time entries, each projected with its derived billed hours and
+   * dollar amount. Snapshots built by hand may omit the list; an opened store
+   * always supplies it frozen.
+   */
+  readonly timeEntries?: readonly TimeEntryView[];
 }
 
 /** Internal file-system adapter, injectable so tests can simulate failures. */
@@ -526,14 +557,31 @@ export interface StoreOptions {
  * detached, exactly as opening a document validates it. A transcript store uses
  * this to keep its stored metadata identical to what reopening would accept.
  */
-export function validateTranscripts(value: unknown, snapshot: Snapshot): readonly Transcript[] {
-  return parseTranscripts(value, clone(snapshot) as State);
+export function validateTranscripts(
+  value: unknown,
+  snapshot: Pick<Snapshot, "clients" | "engagements" | "projects" | "meetings">,
+): readonly Transcript[] {
+  return parseTranscripts(value, clone(snapshot));
 }
 
 /** A collection of records that a store persists. */
 interface Collection<T extends { id: string }> {
-  readonly key: "clients" | "engagements" | "projects" | "tasks" | "items" | "meetings";
-  readonly kind: "client" | "engagement" | "project" | "task" | "item" | "meeting";
+  readonly key:
+    | "clients"
+    | "engagements"
+    | "projects"
+    | "tasks"
+    | "items"
+    | "meetings"
+    | "timeEntries";
+  readonly kind:
+    | "client"
+    | "engagement"
+    | "project"
+    | "task"
+    | "item"
+    | "meeting"
+    | "time";
   parse(value: unknown, what: string): T;
 }
 
@@ -568,13 +616,21 @@ const collections = {
     kind: "meeting",
     parse: parseMeeting,
   },
+  timeEntries: {
+    key: "timeEntries",
+    kind: "time",
+    parse: parseTimeEntry,
+  },
 } satisfies Record<string, Collection<{ id: string }>>;
 
 type CollectionKey = keyof typeof collections;
 type Kind = (typeof collections)[CollectionKey]["kind"];
 type CounterKey = (typeof collections)[CollectionKey]["key"];
 const LEGACY_COLLECTION_KEYS = ["clients", "engagements", "projects"] as const;
-const COLLECTION_KEYS = [...LEGACY_COLLECTION_KEYS, ...WORK_KEYS] as const;
+const TIME_ENTRY_COLLECTION_KEYS = ["timeEntries"] as const;
+/** Collections every pre-7 schema shares: the hierarchy plus the work records. */
+const PRE_TIME_COLLECTION_KEYS = [...LEGACY_COLLECTION_KEYS, ...WORK_KEYS] as const;
+const COLLECTION_KEYS = [...PRE_TIME_COLLECTION_KEYS, ...TIME_ENTRY_COLLECTION_KEYS] as const;
 /**
  * The persisted collection for each archivable kind. Meetings are absent: they
  * inherit visibility and never carry a flag.
@@ -599,8 +655,8 @@ interface State {
   nextActivityId: number;
   transcripts: Transcript[];
   settings: TimeSettings;
-  /** Reserved for the following time entries; schema 7 accepts only the empty list. */
-  timeEntries: readonly never[];
+  /** The validated work ledger; schema 7 stores every entry. */
+  timeEntries: TimeEntry[];
   /** Reserved for the running timer; schema 7 accepts only null. */
   runningTimer: null;
 }
@@ -1029,7 +1085,10 @@ function parseTranscript(value: unknown, what: string): Transcript {
  * each of several engagements. A stored source or passage identity is kept as
  * stored and never regenerated.
  */
-function parseTranscripts(value: unknown, state: State): readonly Transcript[] {
+function parseTranscripts(
+  value: unknown,
+  state: Pick<Snapshot, "clients" | "engagements" | "projects" | "meetings">,
+): readonly Transcript[] {
   if (!Array.isArray(value)) {
     throw new ValidationError("transcripts must be an array");
   }
@@ -1204,9 +1263,15 @@ function parseState(text: string): State {
   const highest: Record<string, number> = {};
   for (const key of COLLECTION_KEYS) {
     const collection = collections[key];
-    const values = legacy && (WORK_KEYS as readonly string[]).includes(key)
-      ? []
-      : record[key];
+    // Older documents predate the work collections and the ledger: they are
+    // read as empty lists in memory, and a key they do mention is refused by
+    // the exact-key check above.
+    const values =
+      legacy && (WORK_KEYS as readonly string[]).includes(key)
+        ? []
+        : key === "timeEntries" && !latest
+          ? []
+          : record[key];
     if (!Array.isArray(values)) {
       throw new PersistenceError(`Stored ${key} must be an array`);
     }
@@ -1288,7 +1353,13 @@ function parseState(text: string): State {
   if (typeof nextIds !== "object" || nextIds === null || Array.isArray(nextIds)) {
     throw new PersistenceError("Stored nextIds must be an object");
   }
-  const allowedCounters = legacy ? LEGACY_COLLECTION_KEYS : COLLECTION_KEYS;
+  // Only schema 7 may carry the ledger's counter: an older document naming it
+  // is refused rather than guessed at.
+  const allowedCounters = legacy
+    ? LEGACY_COLLECTION_KEYS
+    : latest
+      ? COLLECTION_KEYS
+      : PRE_TIME_COLLECTION_KEYS;
   for (const [key, value] of Object.entries(nextIds)) {
     if (!(allowedCounters as readonly string[]).includes(key)) {
       throw new PersistenceError(`Stored nextIds has unsupported field ${JSON.stringify(key)}`);
@@ -1372,6 +1443,20 @@ function parseState(text: string): State {
       }
     }
   }
+  if (latest) {
+    // Every stored time entry keeps the parent chain it was written with: its
+    // client, that client's engagement and, when linked, a project inside it.
+    for (const entry of state.timeEntries) {
+      try {
+        requireWorkParents(state, entry.clientId, entry.engagementId, entry.projectId);
+      } catch (cause) {
+        throw new PersistenceError(
+          `Stored time entry ${entry.id} has invalid parent links`,
+          { cause },
+        );
+      }
+    }
+  }
   if (transcripts) {
     // A malformed transcript refuses the whole document rather than being
     // repaired. Opening never rewrites the file, and the file is left intact
@@ -1382,10 +1467,11 @@ function parseState(text: string): State {
       throw new PersistenceError(`Stored transcripts are invalid: ${(cause as Error)?.message}`, { cause });
     }
   }
-  // Version 7 stores the validated time settings and the reserved timer
-  // reservations. Both are required exactly as stored: complete valid settings,
-  // an empty entry list and a null running timer. Legacy documents keep the
-  // defaults initialized in memory without rewriting the file on open.
+  // Version 7 stores the validated time settings, the validated time entries
+  // and the running timer reservation. The settings must be complete and
+  // valid, each entry is parsed and linked like any create, and the running
+  // timer is still reserved: schema 7 accepts only null. Legacy documents keep
+  // the defaults initialized in memory without rewriting the file on open.
   if (latest) {
     if (!("settings" in record)) {
       throw new PersistenceError("Stored schema version 7 must contain settings");
@@ -1395,13 +1481,9 @@ function parseState(text: string): State {
     } catch (cause) {
       throw new PersistenceError("Stored settings are invalid", { cause });
     }
-    if (!Array.isArray(record.timeEntries) || record.timeEntries.length !== 0) {
-      throw new PersistenceError("Stored timeEntries must be an empty array");
-    }
     if (record.runningTimer !== null) {
       throw new PersistenceError("Stored runningTimer must be null");
     }
-    state.timeEntries = [];
     state.runningTimer = null;
   }
   return state;
@@ -1421,6 +1503,9 @@ function snapshotOf(state: State): Snapshot {
     activity: clone(retainedActivity(state.activity)),
     transcripts: clone(state.transcripts),
     settings: clone(state.settings),
+    // Every snapshot entry carries the one shared projection, so a reader and
+    // a mutation result always report the same hours and amount.
+    timeEntries: clone(state.timeEntries.map(projectTimeEntry)),
   });
 }
 
@@ -1440,7 +1525,7 @@ type WorkRecord = WorkParents & { readonly id: string };
  * refused. This is shared by creates, edits and snapshot loading.
  */
 function requireWorkParents(
-  state: State,
+  state: Pick<Snapshot, "clients" | "engagements" | "projects">,
   clientId: string,
   engagementId: string,
   projectId: string | undefined,
@@ -1899,6 +1984,20 @@ export interface Store {
    * Settings are not journaled: no activity event is recorded.
    */
   updateTimeSettings(edit: TimeSettingsEdit): Promise<TimeSettings>;
+  /**
+   * Create one time entry inside the serialized queue: resolve its placement,
+   * validate every field, copy the engagement's current billing terms (with an
+   * explicit rate override), allocate its id, validate the complete record and
+   * persist it atomically. The result is the shared projection of the stored
+   * entry; no activity event is recorded.
+   */
+  createTimeEntry(input: TimeEntryCreate): Promise<TimeEntryView>;
+  /**
+   * Apply a nonempty partial edit to an unlocked, uninvoiced time entry. Its
+   * placement, source, pricing rule, invoice number and provenance are kept
+   * unchanged and a confirmed entry must keep a nonblank description.
+   */
+  updateTimeEntry(id: string, edit: TimeEntryEdit): Promise<TimeEntryView>;
   /** Tasks of a client, optionally narrowed to one engagement or project. */
   listTasks(filter: WorkFilter): readonly Task[];
   /**
@@ -2632,6 +2731,81 @@ class StoreImpl implements Store {
         const settings = validateTimeSettings({ ...draft.settings, ...changes });
         draft.settings = settings;
         return { value: settings };
+      }),
+    );
+  }
+
+  /**
+   * Validate one create and append the complete entry to the supplied draft.
+   * The helper owns the trusted timer path too: a future timer stop calls it
+   * with timer provenance and its paired timestamps inside its own commit, and
+   * no ordinary caller can reach those fields.
+   */
+  private appendTimeEntry(draft: State, input: TimeEntryTrustedCreate): TimeEntry {
+    const fields = validateTimeEntryCreate(input, true);
+    // The supplied placement is resolved against the current draft, so its
+    // ambiguity, missing, hidden and mismatch messages are the resolver's own.
+    const placement = resolvePlacement(draft, {
+      ...(fields.clientId === undefined ? {} : { clientId: fields.clientId }),
+      ...(fields.engagementId === undefined ? {} : { engagementId: fields.engagementId }),
+      ...(fields.projectId === undefined ? {} : { projectId: fields.projectId }),
+    });
+    requireWorkParents(draft, placement.clientId, placement.engagementId, placement.projectId);
+    const engagement = findRecord(draft.engagements, placement.engagementId, "engagement");
+    // The stored terms are copied into the entry: an explicit rate override
+    // (including zero, and an explicit null that leaves it unset) wins, and an
+    // omitted rate inherits the engagement's current rate.
+    const rate = fields.rate === undefined ? (engagement.hourlyRate ?? null) : fields.rate;
+    const roundingRule = engagement.roundingRule ?? "quarter_hour";
+    const entry = parseTimeEntry({
+      id: this.nextId(draft, "timeEntries"),
+      date: fields.date,
+      clientId: placement.clientId,
+      engagementId: placement.engagementId,
+      ...(placement.projectId === undefined ? {} : { projectId: placement.projectId }),
+      minutes: fields.minutes,
+      kind: fields.kind,
+      type: fields.type,
+      rate,
+      roundingRule,
+      description: fields.description,
+      invoiceNumber: "",
+      state: fields.state,
+      source: fields.source,
+      ...(fields.startedAt === undefined ? {} : { startedAt: fields.startedAt }),
+      ...(fields.endedAt === undefined ? {} : { endedAt: fields.endedAt }),
+    });
+    draft.timeEntries.push(entry);
+    return entry;
+  }
+
+  createTimeEntry(input: TimeEntryCreate): Promise<TimeEntryView> {
+    return this.enqueue(() =>
+      this.commit((draft: State) => ({
+        value: projectTimeEntry(this.appendTimeEntry(draft, input)),
+      })),
+    );
+  }
+
+  updateTimeEntry(id: string, edit: TimeEntryEdit): Promise<TimeEntryView> {
+    return this.enqueue(() =>
+      this.commit((draft: State) => {
+        const current = findRecord(draft.timeEntries, id, "time entry");
+        // A hidden entry (an archived ancestor) is reported exactly like an
+        // absent one: archival hides the record from edits without rewriting it.
+        if (isEffectivelyArchived(draft, current)) {
+          throw new MissingRecordError(`No time entry with id ${JSON.stringify(id)}`);
+        }
+        if (current.invoiceNumber !== "") {
+          throw new ValidationError("An invoiced time entry cannot be edited");
+        }
+        const changes: TimeEntryEditFields = validateTimeEntryEdit(edit);
+        const updated = parseTimeEntry({ ...current, ...changes });
+        requireWorkParents(draft, updated.clientId, updated.engagementId, updated.projectId);
+        draft.timeEntries = draft.timeEntries.map((entry) =>
+          entry.id === id ? updated : entry,
+        );
+        return { value: projectTimeEntry(updated) };
       }),
     );
   }
