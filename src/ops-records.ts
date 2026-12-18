@@ -147,6 +147,22 @@ export function clientEntry(client: Pick<Client, "id" | "name">): OpsClientEntry
   };
 }
 
+/** One record search hit: its identity and the named scope of its stored record. */
+export interface OpsSearchHit {
+  readonly id: string;
+  readonly title: string;
+  readonly scope: OpsScope;
+}
+
+/** The six record families a workspace search can return. */
+export type OpsSearchFamily = "clients" | "engagements" | "projects" | "tasks" | "items" | "meetings";
+
+/** One record hit as the shared search selector returns it. */
+export interface OpsSearchSelectorHit {
+  readonly id: string;
+  readonly title: string;
+}
+
 /** One stored client's full profile, with every stored field copied as stored. */
 export function clientDetail(snapshot: Snapshot, client: Client): OpsClientDetail {
   const detail: {
@@ -324,6 +340,45 @@ export function meetingDetail(snapshot: Snapshot, meeting: Meeting): OpsMeetingD
   if (meeting.projectId !== undefined) detail.projectId = meeting.projectId;
   return detail;
 }
+
+/**
+ * Project one search hit: the selector's own id and title plus the named scope
+ * of the record found by that id inside its own family of this snapshot. A
+ * hierarchy record is resolved through its detail projection, so an engagement
+ * carries its client and a project reaches its client through its engagement;
+ * a task, work item or meeting is resolved from its own stored links, keeping
+ * a null project for projectless work and a null level for a link the snapshot
+ * does not resolve. The snapshot is read, never written.
+ */
+export function searchHit(
+  snapshot: Snapshot,
+  family: OpsSearchFamily,
+  hit: OpsSearchSelectorHit,
+): OpsSearchHit {
+  const scope = scopeOfSearchHit(snapshot, family, hit.id);
+  return { id: hit.id, title: hit.title, scope };
+}
+
+/** The named scope of one stored record identified by its id inside its family. */
+function scopeOfSearchHit(snapshot: Snapshot, family: OpsSearchFamily, id: string): OpsScope {
+  if (family === "clients") {
+    const client = snapshot.clients.find((item) => item.id === id);
+    return client === undefined ? EMPTY_SCOPE : clientEntry(client).scope;
+  }
+  if (family === "engagements") {
+    const engagement = snapshot.engagements.find((item) => item.id === id);
+    return engagement === undefined ? EMPTY_SCOPE : engagementDetail(snapshot, engagement).scope;
+  }
+  if (family === "projects") {
+    const project = snapshot.projects.find((item) => item.id === id);
+    return project === undefined ? EMPTY_SCOPE : projectDetail(snapshot, project).scope;
+  }
+  const record = snapshot[family].find((item) => item.id === id);
+  return record === undefined ? EMPTY_SCOPE : linkedScope(snapshot, record);
+}
+
+/** Every level inapplicable: the scope of a hit the snapshot does not resolve. */
+const EMPTY_SCOPE: OpsScope = Object.freeze({ client: null, engagement: null, project: null });
 
 /**
  * Every effectively active client of the snapshot, in stored order, projected
