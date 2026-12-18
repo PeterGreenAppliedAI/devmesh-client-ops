@@ -1,0 +1,212 @@
+/**
+ * The one shared stylesheet both document shells link: the design tokens
+ * (palette, type scale, weights, leading, tracking, spacing scale, radii and
+ * prose measure) and the shell rules every page uses.
+ *
+ * The module is dependency-free: it is a string, so a page, the shell, the
+ * board and the stylesheet server can all read it without importing anything
+ * else. `src/ui-stylesheet.ts` names the content-addressed URL the same bytes
+ * are served at and the two document shells link that one asset; no document
+ * carries this string inline, so the sheet is fetched once and cached under
+ * its digest. Colours, type,
+ * spacing, radii and the one shadow are authored once as custom properties on
+ * `:root`; the dark theme overrides exactly the colour properties and the one
+ * masthead shadow once under `prefers-color-scheme: dark`.
+ *
+ * The palette and typography come from the approved mockup
+ * (`design/mockup-2026-12-05/style.css`): a cool `#f5f6fa` light ground with
+ * white surfaces and one indigo primary, a navy navigation surface and a
+ * `#101521` dark ground. Inter is used for headings, body text and controls,
+ * followed by the ordinary system stacks, and no font is fetched: the sheet
+ * names a local family and falls back, so there is no external asset, no
+ * dependency and no CSP change.
+ *
+ * Every text pair clears WCAG AA (4.5:1) against the surface it is actually
+ * painted on, and the control and focus boundaries clear 3:1. Two adjustments
+ * the reference itself needs are made here rather than copied: the focus ring
+ * is the mockup's own indigo drawn darker in light (`#3b4fd0`) so it reads
+ * against the ground, the inset surface and a white panel, while dark keeps
+ * the mockup's `#ffd479`; and the semantic pairs are darkened or lightened
+ * only as far as the reference's own hues allow, so a badge label clears 4.5:1
+ * on its tinted background in both themes. Navigation text is split by
+ * surface: the phone masthead is a white surface, so its inactive primary
+ * destinations take the body ink `--text`, while the desktop sidebar keeps
+ * the mockup's `--navtext` on its navy rail.
+ *
+ * The type scale is 13/14/16/20/24/32 px at the default 16 px root, the phone
+ * h1 is 28 px at 560 px and below, the weights are 400/600/700, and the
+ * spacing steps are 0/4/8/12/16/24/32/48 px. Type and spacing are authored in
+ * rem against a 100% root. Controls take 8 px corners, panels 12 px and badges
+ * 5 px pill-ish corners, all matching the mockup's own radii.
+ *
+ * Ordinary buttons are outlined secondary actions; the filled primary
+ * treatment is reserved for principal create, save and import submissions and
+ * the danger treatment for destructive actions. The current navigation item
+ * uses the accent, as a `:link` and as a `:visited` link, so overriding only
+ * `--accent` changes it; a primary or danger action link keeps its own
+ * text/background pair once visited.
+ *
+ * Link decoration is one explicit decision made in the markup, never by a
+ * selector's position: an anchor the renderer marked `ui-link` carries no
+ * resting underline and takes one on hover and on keyboard focus. Every other
+ * anchor is an ordinary underlined prose link; `ui-link` is the sole
+ * resting-underline exemption in this sheet. Focus is a visible 3 px outline
+ * with a 2 px offset, its colour taken from the `--focus` token so it stays
+ * visible in both themes. On the desktop navigation rail the ring would sit
+ * on navy, where the light ring does not clear 3:1, so the rail rebinds
+ * `--focus` to the mockup's own periwinkle `--focus-rail` (`#91a8ff`,
+ * 7.16:1 on the light rail and 7.94:1 on the dark one); the outline itself
+ * is unchanged. Rail navigation text and its client shortcuts keep
+ * `--navtext` in unvisited and visited states, and the phone masthead's are
+ * `--text`; the current page and the hover pairs are the same on both.
+ */
+/**
+ * The transcript surfaces' own rules: one row per meeting source, one readable
+ * quotation row per passage with its own facts, the pager and the conflict
+ * entries. They are kept in their own array so a reader of the sheet can see
+ * exactly which rules the transcript surfaces own; the passages planner no
+ * longer measures CSS at all, so these bytes are not part of any page allowance
+ * and the pagination is a function of the rendered HTML alone.
+ */
+const TRANSCRIPT_STYLES = [
+  ".source-list{margin:var(--space-0)}",
+  ".source-row{display:flex;flex-direction:column;align-items:stretch;gap:var(--space-1);min-width:0}",
+  ".source-facts{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-0) var(--space-4);margin:var(--space-0);font-size:var(--size-sm);min-width:0}",
+  ".source-facts>dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.08em;color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".source-facts>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".source-views{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);margin:var(--space-1) var(--space-0) var(--space-0);min-width:0}",
+  ".source-views>a{min-width:0;overflow-wrap:anywhere}",
+  "[data-passages-source]{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-0) var(--space-4);margin:var(--space-0);font-size:var(--size-sm);min-width:0}",
+  "[data-passages-source]>dt{font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.08em;color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  "[data-passages-source]>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  "[data-passages-views]{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);margin:var(--space-2) var(--space-0) var(--space-0);min-width:0}",
+  ".passage-list{list-style:none;margin:var(--space-0);padding:var(--space-0)}",
+  "[data-passage-row]{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);min-width:0;display:flex;flex-direction:column;gap:var(--space-2);scroll-margin-top:var(--space-4)}",
+  "[data-passage-text]{margin:var(--space-0);max-width:var(--prose-measure);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;color:var(--text);font-size:var(--size-base);min-width:0}",
+  "[data-passage-facts]{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-0) var(--space-4);margin:var(--space-0);font-size:var(--size-xs);color:var(--muted);min-width:0}",
+  "[data-passage-facts]>dt{font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
+  "[data-passage-facts]>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  "[data-passage-row]>.passage-link{align-self:flex-start;font-size:var(--size-xs);min-width:0;overflow-wrap:anywhere}",
+  ".pager{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);margin:var(--space-4) var(--space-0) var(--space-0);min-width:0}",
+  ".pager>.page-number,.pager>.page-range{font-size:var(--size-sm);color:var(--muted);font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
+  ".pager>a{display:inline-flex;align-items:center;min-height:44px;min-width:44px;font-weight:var(--weight-semibold);font-size:var(--size-sm);padding:var(--space-2) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-control);background:var(--surface);justify-content:center;overflow-wrap:anywhere}",
+  ".pager>a:link,.pager>a:visited{color:var(--text)}",
+  ".pager>a:hover,.pager>a:focus-visible{background:var(--surface-muted);color:var(--accent)}",
+  ".pager>a:focus-visible{outline:3px solid var(--focus);outline-offset:2px}",
+  ".conflict-list{margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-0);min-width:0}",
+  ".conflict-row{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-1) var(--space-4);border-top:1px solid var(--divider);padding:var(--space-2) var(--space-0);min-width:0}",
+  ".conflict-row>dt{font-weight:var(--weight-semibold);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".conflict-row>dd{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);margin:var(--space-0);min-width:0}",
+  ".conflict-submitted,.conflict-kept{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}",
+  ".conflict-kept{font-weight:var(--weight-semibold)}",
+];
+
+/**
+ * The UTF-8 size of the transcript surfaces' own rules. Retained for
+ * compatibility: it describes this array and is not part of any page budget,
+ * because the passages planner accounts only for the HTML it emits.
+ */
+export const TRANSCRIPT_STYLE_BYTES = Buffer.byteLength(TRANSCRIPT_STYLES.join(""), "utf8");
+
+export const UI_STYLE = [
+  // Tokens. The light palette is defined exactly once, here.
+  ":root{color-scheme:light;--font-sans:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;--font-heading:Inter,var(--font-sans);--size-xs:.8125rem;--size-sm:.875rem;--size-base:1rem;--size-md:1.25rem;--size-lg:1.5rem;--size-xl:2rem;--size-h1-phone:1.75rem;--size-h1-client:2.5625rem;--weight-normal:400;--weight-semibold:600;--weight-bold:700;--line-height:1.5;--line-height-tight:1.2;--line-height-badge:1.4;--tracking-heading:-.025em;--space-0:0;--space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-6:1.5rem;--space-8:2rem;--space-12:3rem;--prose-measure:70ch;--radius-control:.5rem;--radius-panel:.75rem;--radius-badge:.3125rem;--radius-pill:999px;--ground:#f5f6fa;--surface:#ffffff;--surface-muted:#eef0f6;--soft:#f7f8fb;--text:#192239;--muted:#59647a;--border:#767f96;--control-border:#767f96;--divider:#dfe2eb;--accent:#4559ce;--on-accent:#ffffff;--focus:#3b4fd0;--link:#4559ce;--visited:#664697;--info-bg:#e8edff;--info-text:#344fac;--info-line:#344fac;--success-bg:#e2f4e9;--success-text:#246946;--success-line:#246946;--warning-bg:#fff6dd;--warning-text:#885616;--warning-line:#885616;--danger-bg:#fbe8ec;--danger-text:#a73449;--danger-line:#a73449;--nav:#172034;--navtext:#c9d1e1;--navline:#303a50;--nav-control:#8b94a8;--nav-hover:#2c3850;--nav-current:#34476b;--on-nav:#ffffff;--focus-rail:#91a8ff;--dot-odd:#a99ee3;--dot-even:#65b4ac;--nav-caption:#a5b1c9;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--client-initial-bg:#e5e7ff;--client-initial-text:#384b91;--shadow-masthead:0 2px 5px rgba(33,43,71,.035)}",
+  // The dark theme resets the native scheme and overrides the same colour
+  // properties and the one shadow, once.
+  "@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ground:#101521;--surface:#1b2131;--surface-muted:#283144;--soft:#1e2637;--text:#f1f2fa;--muted:#b0b9cc;--border:#8b94a8;--control-border:#8b94a8;--divider:#364056;--accent:#b1bcff;--on-accent:#101521;--focus:#ffd479;--link:#b1bcff;--visited:#dac2ff;--info-bg:#293857;--info-text:#b3c7ff;--info-line:#b3c7ff;--success-bg:#213d33;--success-text:#9ce1b9;--success-line:#9ce1b9;--warning-bg:#2e2410;--warning-text:#f4cb86;--warning-line:#f4cb86;--danger-bg:#452c38;--danger-text:#ffadba;--danger-line:#ffadba;--nav:#101626;--navtext:#c9d1e1;--navline:#323a50;--nav-control:#8b94a8;--nav-hover:#1f2a40;--nav-current:#26314a;--on-nav:#ffffff;--focus-rail:#91a8ff;--dot-odd:#a99ee3;--dot-even:#65b4ac;--nav-caption:#a5b1c9;--featured:#27386b;--featured-line:#4a5b93;--featured-icon:#3c4e86;--client-initial-bg:#e5e7ff;--client-initial-text:#384b91;--shadow-masthead:0 2px 5px rgba(0,0,0,.24)}}",
+  "*{box-sizing:border-box}",
+  "html{font-size:100%;background:var(--ground)}",
+  // Headings, body text and controls take the one Inter-first stack through
+  // the shared tokens; dates and counts read in tabular numerals by
+====
+  ".client-grid .urgency.soon{color:var(--info-text)}",
+  // One meeting row: the month-and-day tile beside the linked title over its
+  // readable date, with the meeting's own pencil at the far end.
+  ".client-meeting-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--space-1) var(--space-3);min-width:0}",
+  ".client-meeting-row>.daybox{display:flex;flex-direction:column;align-items:center;justify-content:center;width:44px;height:44px;border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);flex:0 0 auto}",
+  ".client-meeting-row>.daybox small{font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.06em;line-height:var(--line-height-tight)}",
+  ".client-meeting-row>.daybox b{font-size:var(--size-base);font-weight:var(--weight-bold);line-height:var(--line-height-tight);font-variant-numeric:tabular-nums}",
+  ".client-meeting-row>.meeting-text{display:flex;flex-direction:column;gap:var(--space-0);min-width:0;overflow-wrap:anywhere}",
+  ".client-meeting-row>.meeting-text>.target{font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
+  ".client-meeting-row>.meeting-text>.target>a{min-width:0;max-width:100%;overflow-wrap:anywhere}",
+  ".client-meeting-row>.meeting-text>small{color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".client-meeting-row>.pencil-edit{margin-left:auto;flex:0 0 auto}",
+  ".client-grid .section>.rows>li.row{display:block}",
+  // At a desktop width the client container is a plain flow root and its two
+  // upper cards start side by side: Profile floats left and Work clears back
+  // under it, Engagements floats right. Meetings is the one continuation that
+  // does not float: it stays in normal flow after both floats, clears right and
+  // takes the right-hand width with an automatic leading margin, so it begins
+  // directly beneath whichever right-hand column ends first instead of being
+  // held down by the earlier left float. The four children are half the
+  // container minus half the gutter and every track shrinks, so each column
+  // grows to its own content and the shared record grid (other pages) keeps its
+  // own two tracks here.
+  "@media (min-width:901px){.client-grid{gap:var(--space-6)}.client-pair{display:flow-root}.client-pair>*{width:calc(50% - var(--space-2));float:left;margin-bottom:var(--space-4);min-width:0}.client-pair>#profile,.client-pair>.client-work-area{clear:left}.client-pair>[data-panel=engagements]{float:right;clear:right;margin-left:var(--space-4)}.client-pair>.client-meeting-area{float:none;clear:right;margin-left:auto}.record-grid:not(.detail-single){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}",
+  // The banner's contour artwork: the reference's 40% width, its negative 8%
+  // right offset and the composited --featured-line stroke, decorative and
+  // clipped to the hero behind every word.
+  ".client-hero .waves{position:absolute;right:-8%;top:0;width:40%;height:100%;pointer-events:none;fill:none;stroke:var(--featured-line);stroke-width:1}",
+  // A generous banner: 172 px tall at rest, a 72 px initials tile, a client-only
+  // heading token near the reference's 41 px and a name that wraps rather than
+  // widening the banner.
+  ".client-hero{position:relative;overflow:clip;min-height:10.75rem;padding:var(--space-6) var(--space-6);gap:var(--space-4) var(--space-6);align-items:center}",
+  ".client-hero>*:not(.waves){position:relative;z-index:1}",
+  // The initials tile takes the reference's pale lavender ground and dark
+  // indigo letters in both themes, through a client-specific token pair so the
+  // shared semantic information colours elsewhere are untouched.
+  ".client-hero .hero-initial{display:flex;align-items:center;justify-content:center;width:4.5rem;height:4.5rem;border-radius:var(--radius-panel);background:var(--client-initial-bg);color:var(--client-initial-text);font-weight:var(--weight-bold);font-size:var(--size-lg);letter-spacing:var(--tracking-heading);flex:0 0 auto}",
+  ".client-hero h1{font-size:var(--size-h1-client);font-weight:var(--weight-bold);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);min-width:0;overflow-wrap:anywhere}",
+  // The border uses --focus-rail so the control edge clears 3:1 against the
+  // banner while the decorative contours stay subdued. The control itself takes
+  // the light surface with the reading ink, including after a visit, and keeps a
+  // readable hover and the shared visible focus outline.
+  ".client-hero>.action-secondary{display:inline-flex;align-items:center;gap:var(--space-1);border:1px solid var(--focus-rail);background:var(--surface);color:var(--text);margin-top:var(--space-0)}",
+  ".client-hero>.action-secondary:link,.client-hero>.action-secondary:visited{color:var(--text)}",
+  ".client-hero>.action-secondary:hover,.client-hero>.action-secondary:focus-visible{background:var(--surface-muted);color:var(--text)}",
+  ".client-hero>.action-secondary .ico{width:15px;height:15px}",
+  // The board destination is the anchor itself, carrying the board glyph, the
+  // readable label and the forward arrow: one focus stop, one wrapping unit.
+  ".client-jump a.board-link{margin-left:auto;display:inline-flex;align-items:center;gap:var(--space-2);color:var(--accent);min-width:0;max-width:100%;flex-wrap:nowrap}",
+  ".client-jump a.board-link:link,.client-jump a.board-link:visited{color:var(--accent)}",
+  ".client-jump a.board-link:hover,.client-jump a.board-link:focus-visible{background:var(--surface-muted);color:var(--accent);text-decoration:underline}",
+  ".client-jump a.board-link>.ico{width:16px;height:16px}",
+  ".client-jump a.board-link>span{min-width:0;overflow-wrap:anywhere}",
+  // The record titles both client-profile grids print — the engagement and
+  // project names and the task, meeting and decision titles in their rows —
+  // take the theme's reading ink at rest and after a visit, so a stored name
+  // reads as the page's own text rather than as a coloured link. The accent
+  // hover, the hover underline and the shared focus outline are unchanged.
+  ".client-pair .eng-title a,.client-pair .target a,.client-pair .record h3 a{color:var(--text)}",
+  ".client-pair .eng-title a:link,.client-pair .eng-title a:visited,.client-pair .target a:link,.client-pair .target a:visited,.client-pair .record h3 a:link,.client-pair .record h3 a:visited{color:var(--text)}",
+  ".client-pair .eng-title a:hover,.client-pair .target a:hover,.client-pair .record h3 a:hover,.client-pair .eng-title a:focus-visible,.client-pair .target a:focus-visible,.client-pair .record h3 a:focus-visible{color:var(--accent)}",
+  // The desktop Profile takes the reference's proportional label and value
+  // tracks with a shrinkable value column: the value starts a fixed share of
+  // the card in from the label start, the adjoining cell borders stay
+  // continuous, and a long value still wraps inside its own row.
+  "@media (min-width:901px){.client-pair .profile>dl{grid-template-columns:minmax(0,.6fr) minmax(0,1.4fr);column-gap:var(--space-2)}}",
+  // The five record detail pages: one light header card carrying the family's
+  // glyph and written label, the shell's own h1, the record's facts as divided
+  // label-over-value rows and its visible family-specific Edit action. It shares
+  // the panel surface the cards below it use, so the page opens on one quiet
+  // card rather than a second featured hero.
+  ".record-header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:var(--space-2) var(--space-4);background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-4);margin:var(--space-4) 0;min-width:0}",
+  ".record-header .head-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);flex:0 0 auto}",
+  ".record-header .head-icon .ico{width:16px;height:16px}",
+  ".record-header .client-head-text{min-width:0}",
+  ".record-header .client-type{margin:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.13em;color:var(--muted)}",
+  ".record-header h1{margin:var(--space-1) 0 var(--space-2);font-size:var(--size-lg);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);color:var(--text);min-width:0;overflow-wrap:anywhere}",
+  ".record-header .record-facts{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);column-gap:var(--space-4);margin:var(--space-0);font-size:var(--size-sm);min-width:0}",
+  ".record-header .record-facts dt{font-weight:var(--weight-semibold);color:var(--muted);border-top:1px solid var(--divider);padding:var(--space-2) var(--space-0) var(--space-1);min-width:0;overflow-wrap:anywhere}",
+  ".record-header .record-facts dd{margin:var(--space-0);border-top:1px solid var(--divider);padding:var(--space-2) var(--space-0) var(--space-1);min-width:0;overflow-wrap:anywhere;color:var(--text);font-variant-numeric:tabular-nums}",
+  ".record-header .record-facts dt:first-of-type,.record-header .record-facts dd:first-of-type{border-top:var(--space-0) solid var(--divider)}",
+  ".record-header>.record-edit{margin:var(--space-0);justify-self:end;overflow-wrap:anywhere}",
+  ".record-header>.record-edit .ico{width:15px;height:15px}",
+  ".record-grid>.grid-span-last{grid-column:1/-1}",
+  ".record-grid>.section.plain>.panelhead>.head-icon{display:none}",
+
+  ...TRANSCRIPT_STYLES,
+
+  "@media (min-width:901px){.detail-grid.hierarchy-detail{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.detail-grid.hierarchy-detail>.grid-span-last{grid-column:1/-1}.project-detail{grid-template-rows:max-content 1fr auto}.project-detail>[data-record-panel=Details]{grid-area:1/1}.project-detail>[data-record-panel=Work]{grid-area:1/2/3}.project-detail>[data-record-panel=Meetings]{grid-area:2/1}}",
+  "@media (max-width:560px){h1{font-size:var(--size-h1-phone)}.content{padding:var(--space-0) var(--space-3) var(--space-8)}.tasks-table{min-width:0;width:100%;max-width:100%;display:block}.tasks-table>thead,.tasks-table>tbody{display:block;min-width:0;max-width:100%}.tasks-table>thead>tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}.tasks-table>thead>tr>th{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0) var(--space-0) var(--space-1);max-width:100%}.tasks-table>thead>tr>th.col-status,.tasks-table>thead>tr>th.col-owner{position:absolute;width:1px;height:1px;margin:0;padding:0;border:var(--space-0) solid var(--divider);clip:rect(0 0 0 0);clip-path:inset(50%)}.tasks-table>tbody>tr{display:grid;gap:var(--space-1) var(--space-3);min-width:0;max-width:100%;border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0)}.tasks-table>tbody>tr>td{display:block;border-bottom:var(--space-0) solid var(--divider);padding:var(--space-0);min-width:0;max-width:100%;overflow-wrap:anywhere}.tasks-table .phone-label{display:block;font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted)}.client-header{grid-template-columns:auto minmax(0,1fr);align-items:start;gap:var(--space-2) var(--space-3)}.client-header>.action-secondary{grid-column:1/-1;justify-self:start}.client-hero{padding:var(--space-3);gap:var(--space-3)}.client-hero h1{font-size:var(--size-h1-phone)}.client-hero .hero-initial{width:50px;height:50px;font-size:var(--size-md);border-radius:var(--radius-control)}.client-jump{gap:var(--space-1) var(--space-2);margin:var(--space-2) 0 var(--space-3);padding:var(--space-0) var(--space-0) var(--space-2)}.client-jump a{padding:var(--space-2) var(--space-1)}.client-jump a.board-link{margin-left:auto;gap:var(--space-1);padding-right:var(--space-0)}.client-grid .project{padding:var(--space-2)}.record-header{grid-template-columns:auto minmax(0,1fr)}.record-header>.record-edit{grid-column:1/-1;justify-self:start}.record-header .record-facts{grid-template-columns:minmax(0,1fr)}.record-header .record-facts dd{border-top:var(--space-0) solid var(--divider);padding-top:var(--space-0)}.stats{grid-template-columns:minmax(0,1fr)}.stat{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:var(--space-3);row-gap:var(--space-0);padding:var(--space-3) var(--space-4)}.stat-label{grid-column:1;grid-row:1}.stat .hint{grid-column:1;grid-row:2}.stat strong{grid-column:2;grid-row:1/span 2;justify-self:end;align-self:center;text-align:right}.stat .contour{width:45%}.source-facts,[data-passage-facts],.conflict-row{grid-template-columns:minmax(0,1fr)}.client-grid .section>.panelhead+*{padding:var(--space-0) var(--space-2)}.client-grid .engagement-content{padding:var(--space-2)}.client-grid .project{padding:var(--space-2);margin-block:var(--space-2)}.client-grid li.row{padding:var(--space-2) var(--space-2)}.client-grid ul.counts[data-count-scope=project]{grid-template-columns:repeat(4,minmax(max-content,1fr));gap:var(--space-1) var(--space-2)}.client-grid ul.counts[data-count-scope=project] li{min-width:max-content}.client-grid .facts{column-gap:var(--space-2);row-gap:var(--space-1)}.client-grid .facts .badge{padding:var(--space-0) var(--space-1)}.client-grid .facts .date{padding-left:var(--space-0);margin-left:auto;gap:var(--space-1);flex-wrap:nowrap;text-wrap:nowrap}.client-grid .facts .date>time{text-wrap:nowrap}.row-content>.facts{column-gap:var(--space-2);row-gap:var(--space-1)}.row-content>.facts .date{padding-left:var(--space-0);gap:var(--space-1);flex-wrap:nowrap;text-wrap:nowrap}.row-content>.facts .date>time{text-wrap:nowrap}.engagement-detail ul.counts[data-count-scope]{grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-1) var(--space-2);padding-inline:var(--space-2)}.engagement-detail ul.counts[data-count-scope] .badge{padding:var(--space-0)}.engagement-detail ul.counts[data-count-scope] li{min-width:var(--space-0);max-width:100%}.engagement-detail>.section>.panelhead~*,.engagement-detail>.section>section,.engagement-detail>.section>section>section{padding-inline:var(--space-0)}.engagement-detail>.section>[data-tally-block]>:is(h3,p){padding-inline:var(--space-2)}.client-grid.engagement-detail li.row{padding-inline:var(--space-2)}.client-grid.engagement-detail .group-head>h2,.client-grid.engagement-detail .group-head>.header-actions{padding-inline:var(--space-2)}.engagement-detail section>:is(h2,.group-head,p){padding:var(--space-0) var(--space-2)}.due-list .rowtop .target,.due-list .rowtop .field[data-field-label=Status]{flex-direction:column;flex-wrap:nowrap;align-items:flex-start;row-gap:var(--space-1)}.due-list .rowtop .target .field-value{flex-grow:1;flex-shrink:1;flex-basis:auto}.client-grid.project-detail>.section>:is(section,[data-tally-block])>:is(h2,h3,p,dl,ul){padding-left:var(--space-2);padding-right:var(--space-2)}.client-grid.project-detail>.section>:is(section,[data-tally-block])>ul.rows{padding-left:var(--space-0);padding-right:var(--space-0)}.client-grid.project-detail>.section>:is(section,[data-tally-block])>ul.rows>li.row{padding-left:var(--space-2);padding-right:var(--space-2)}.client-grid.project-detail>.section>:is(h2,dl,p){padding-left:var(--space-2);padding-right:var(--space-2)}.client-grid.project-detail ul.counts[data-count-scope]{grid-template-columns:repeat(4,minmax(0,1fr));padding-left:var(--space-2);padding-right:var(--space-2)}.client-grid.project-detail ul.counts[data-count-scope] li{min-width:var(--space-0)}.client-grid.project-detail ul.counts[data-count-scope] .badge{text-wrap:wrap;white-space:normal;overflow-wrap:break-word;word-break:normal}.client-grid.project-detail .header-actions{margin-left:auto;gap:var(--space-1) var(--space-3)}.client-grid.project-detail>:is([data-record-panel=Details],[data-record-panel=Work],[data-record-panel=Meetings])>[data-panel-head]{padding-left:var(--space-2);padding-right:var(--space-2)}.client-grid.project-detail>[data-record-panel=Meetings]>ul[data-row-list]>li.row{padding-left:var(--space-2);padding-right:var(--space-2)}}",
+].join("");

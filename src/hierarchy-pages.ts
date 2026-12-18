@@ -8,6 +8,7 @@
  * added without changing the surrounding navigation, forms or child lists.
  */
 import {
+  dataAttr,
   escapeHtml,
   fieldErrorsFor,
   FormError,
@@ -446,6 +447,118 @@ function nested(title: string, body: string, marker = "", action = ""): string {
  */
 function headerActions(...actions: readonly string[]): string {
   return `<div class="header-actions" data-header-actions>${actions.join("\n")}</div>`;
+}
+
+/**
+ * One segmented header action group: the same trusted link fragments as
+ * `headerActions`, wrapped so the panel head draws one joined control bar with
+ * its own dividers.
+ */
+function segmentedActions(...actions: readonly string[]): string {
+  return `<div class="header-actions tools" data-header-actions>${actions.join("\n")}</div>`;
+}
+
+/**
+ * One decorative engagement glyph, marked with the same `IconName` that drew it
+ * so a reader can name the cue beside the word it accompanies. The wrapper is
+ * `aria-hidden`, so assistive technology never announces the graphic.
+ */
+function markedGlyph(name: IconName): string {
+  return `<span class="glyph" data-icon="${escapeHtml(name)}" aria-hidden="true">${icon(name)}</span>`;
+}
+
+/**
+ * One engagement project control: its short visible label with the project's
+ * own escaped name in the accessible name, so repeated project actions stay
+ * distinguishable to assistive technology.
+ */
+function projectQualifiedLink(
+  href: string,
+  label: string,
+  accessibleName: string,
+  fixedClass: string,
+  glyph: string,
+): string {
+  return richLink(
+    href,
+    fixedClass,
+    `${glyph}<span>${escapeHtml(label)}</span>`,
+    dataAttr("aria-label", accessibleName),
+  );
+}
+
+/**
+ * One counted engagement history: a smaller section band whose visible
+ * quantity is marked where it is rendered, so a reader separates the count of
+ * rows from the history's own title.
+ */
+function countedHistory(title: string, quantity: number, level: "h3" | "h4", body: string): string {
+  return `<section><${level}>${escapeHtml(title)} <span class="quantity" data-quantity>${quantity}</span></${level}>${body}</section>`;
+}
+
+/**
+ * One engagement project group: its named head, the project's own three
+ * controls, its totals immediately beneath the head and then its populated
+ * histories or the one empty sentence.
+ */
+function engagementProjectGroup(
+  project: Project,
+  store: Store,
+  clientId: string,
+  engagementId: string,
+  today: string,
+): string {
+  const work = projectWork(store, clientId, engagementId, project.id);
+  const headingId = `project-heading-${project.id}`;
+  const name = project.name;
+  const head = [
+    `<div class="group-head" data-group-head>`,
+    `<h3 id="${escapeHtml(headingId)}"><span class="level">${escapeHtml("Project")}</span> ${escapeHtml(name)}</h3>`,
+    headerActions(
+      projectQualifiedLink(
+        `/projects/${encodeURIComponent(project.id)}`,
+        "Open project",
+        `Open project ${name}`,
+        "ui-link open-project",
+        markedGlyph("open-folder"),
+      ),
+      projectQualifiedLink(
+        createStartHref("task", { kind: "project", id: project.id }),
+        "Add task",
+        `Add task to ${name}`,
+        "secondary-add ui-link",
+        markedGlyph("plus"),
+      ),
+      projectQualifiedLink(
+        createStartHref("work-item", { kind: "project", id: project.id }),
+        "Add work item",
+        `Add work item to ${name}`,
+        "secondary-add ui-link",
+        markedGlyph("plus"),
+      ),
+    ),
+    `</div>`,
+  ].join("");
+  const totals = `<section data-tally-block="project"><h4>${escapeHtml("Project totals")}</h4>${scopeTally(
+    store,
+    clientId,
+    { engagementId, projectId: project.id },
+    "project",
+  )}</section>`;
+  const tasks = taskEntries(work.tasks);
+  const items = itemEntries(work.items);
+  const histories: string[] = [];
+  if (tasks.length > 0) {
+    histories.push(countedHistory("Tasks", tasks.length, "h4", workList("/tasks", tasks, { today, clientRow: true })));
+  }
+  if (items.length > 0) {
+    histories.push(countedHistory("Work items", items.length, "h4", workList("/items", items, { today, clientRow: true })));
+  }
+  const body =
+    histories.length === 0
+      ? `<p>${escapeHtml("No tasks or work items recorded yet.")}</p>`
+      : histories.join("\n");
+  return `<section aria-labelledby="${escapeHtml(headingId)}" data-project-scope="${escapeHtml(project.id)}">${head}${totals}${body}</section>`;
 }
 
 /**
@@ -1053,44 +1166,40 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
     body: rowsOr(projectRows, "No projects yet."),
   };
 
-  // Each visible project keeps its own group: its encoded Open project link and
-  // its two scoped creation controls sit beside the group's heading, then its
-  // own histories (or the one empty sentence) and finally its Project totals,
-  // so a project task is never counted against the engagement twice.
-  const projectSections = projects.map((project) => {
-    const work = projectWork(store, clientId, engagementId, project.id);
-    const body = [
-      scopeHistories(
-        taskEntries(work.tasks),
-        itemEntries(work.items),
-        today,
-        { tasks: "Tasks", items: "Work items" },
-        "No tasks or work items recorded yet.",
-      ),
-      // The totals container is marked where it is rendered, so the sheet never
-      // has to infer which wrapper is a tally from its page position: both of
-      // Work's tally containers carry `data-tally-block`, and the one inline
-      // inset is stated on the lists, headings and sentences inside them.
-      nested(
-        "Project totals",
-        scopeTally(store, clientId, { engagementId, projectId: project.id }, "project"),
-        'data-tally-block="project"',
-      ),
-    ].join("\n");
-    return nested(
-      `Project ${project.name}`,
-      body,
-      `data-project-scope="${escapeHtml(project.id)}"`,
-      headerActions(
-        uiLink(`/projects/${encodeURIComponent(project.id)}`, "Open project"),
-        secondaryAddLink(createStartHref("task", { kind: "project", id: project.id }), "Add task"),
-        secondaryAddLink(
-          createStartHref("work-item", { kind: "project", id: project.id }),
-          "Add work item",
-        ),
+  // Each visible project keeps its own named group: its own heading carries
+  // the Project label above the escaped name, its three scoped controls follow
+  // beside it, its Project totals sit immediately beneath the head and its
+  // populated histories (or the one empty sentence) come last, so a project
+  // task is never counted against the engagement twice.
+  const projectSections = projects.map((project) =>
+    engagementProjectGroup(project, store, clientId, engagementId, today),
+  );
+
+  // The projectless histories keep the same subordinate treatment beneath the
+  // Work heading, with their own visible quantities.
+  const projectlessTasks = taskEntries(only.tasks);
+  const projectlessItems = itemEntries(only.items);
+  const projectlessHistories: string[] = [];
+  if (projectlessTasks.length > 0) {
+    projectlessHistories.push(
+      countedHistory(
+        "Tasks without a project",
+        projectlessTasks.length,
+        "h3",
+        workList("/tasks", projectlessTasks, { today, clientRow: true }),
       ),
     );
-  });
+  }
+  if (projectlessItems.length > 0) {
+    projectlessHistories.push(
+      countedHistory(
+        "Work items without a project",
+        projectlessItems.length,
+        "h3",
+        workList("/items", projectlessItems, { today, clientRow: true }),
+      ),
+    );
+  }
 
   // Work opens on the engagement-wide tally: the projectless tasks and every
   // visible project's tasks counted once each, ahead of the projectless
@@ -1098,19 +1207,15 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   const workSection: PageSection = {
     title: "Work",
     icon: "tasks",
-    action: headerActions(
+    action: segmentedActions(
       primaryAddLink(taskHref, "Add task"),
       secondaryAddLink(itemHref, "Add work item"),
     ),
     body: [
-      `<div class="scope-tally" data-tally-block="engagement"><h3 class="tally-heading">Task counts</h3>${scopeTally(store, clientId, { engagementId }, "engagement")}</div>`,
-      scopeHistories(
-        taskEntries(only.tasks),
-        itemEntries(only.items),
-        today,
-        { tasks: "Tasks without a project", items: "Work items without a project" },
-        "No tasks or work items without a project.",
-      ),
+      `<div class="scope-tally" data-tally-block="engagement"><h3 class="tally-heading">${escapeHtml("Task counts")}</h3>${scopeTally(store, clientId, { engagementId }, "engagement")}</div>`,
+      projectlessHistories.length === 0
+        ? `<p>${escapeHtml("No tasks or work items without a project.")}</p>`
+        : projectlessHistories.join("\n"),
       ...projectSections,
     ].join("\n"),
   };
@@ -1122,9 +1227,13 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   const meetingSectionContent: PageSection = {
     title: "Meetings",
     icon: "meeting" as const,
-    action: headerActions(
+    action: segmentedActions(
       secondaryAddLink(meetingHref, "Add meeting"),
-      uiLink(engagementImportHref(engagement.id), "Import transcript"),
+      richLink(
+        engagementImportHref(engagement.id),
+        "ui-link",
+        `${markedGlyph("upload")}<span>${escapeHtml("Import transcript")}</span>`,
+      ),
     ),
     body: meetingList(meetings, { editName: true, clientRow: true }),
   };

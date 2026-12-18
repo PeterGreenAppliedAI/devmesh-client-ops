@@ -1,0 +1,76 @@
+title:	Clarify engagement actions and Work hierarchy, and align the Work and Meetings headers
+state:	OPEN
+author:	PeterGreenAppliedAI (PeterGreenAppliedAI)
+labels:	goal-part
+comments:	1
+assignees:	
+projects:	
+milestone:	
+issue-type:	
+parent:	
+sub-issues:	
+sub-issues-completed:	
+blocked-by:	
+blocking:	
+number:	609
+--
+Part 1 of 1 of goal #445, written by the spec writer (Astra) and run by the goal run.
+
+Quality profile: MVP
+Visual reference: design/goal-445/ at 3f7cfef81beeb56c1aff1a71f7475d92865f6eb0
+
+## Scope
+
+Restyle the existing engagement detail GET at `/engagements/:id` to distinguish opening a project from creating work, make the project histories subordinate to Work and correct the alignment of the adjacent panel headers and compact action groups. Keep this change confined to the engagement detail surface.
+
+The checked-out `engagementShowPage` currently emits plain Open project and Import transcript links, renders nested sections with the same heading level as their parent and places Project totals after the histories. The shared primary action also supplies a top margin inside the Work action group. The engagement grid already has a panel margin reset. Preserve the alignment it provides and address the remaining discrepancies against the approved reference.
+
+## Files and behaviour
+
+- In `src/hierarchy-pages.ts`, update `engagementShowPage` and its private rendering helpers. Keep `recordPage`, the existing panel order, `engagementOnlyWork`, `projectWork`, `scopeTally`, `workList` and `meetingList` as the sources of the page and its records. Keep the engagement-wide Task counts first, followed by projectless work or its existing empty message, then visible projects in their existing order.
+- Give a project its own named heading and action group. Use `richLink`, escaped labels and attributes, and the existing encoded destinations. Open project goes to `/projects/<id>`, Add task to `/projects/<id>/tasks/new` and Add work item to `/projects/<id>/items/new`. Give these repeated actions the project-qualified accessible names in the reference while keeping their short visible labels. Keep the engagement actions at `/engagements/<id>/tasks/new`, `/engagements/<id>/items/new`, `/engagements/<id>/meetings/new`, `/engagements/<id>/transcripts/import` and `/engagements/<id>/projects/new`.
+- Render Project totals immediately after its project header, followed by populated Tasks and Work items histories in that order. Derive the heading quantities from the visible rows in that history, including completed tasks and closed items. Retain the separately calculated open-item phrase and four task status counts, including zeroes. An empty project still shows its totals and the existing empty sentence. Preserve projectless grouping and the standalone project page’s current behaviour when adapting shared helpers.
+- In `src/ui-icons.ts`, extend the existing `IconName` and geometry table only with the approved open-folder and upload glyphs, using the existing decorative `icon` renderer. Keep the current folder glyph for Projects and plus glyphs for creation. This additive icon vocabulary is the only authorized exported type change. Keep existing function signatures and exports intact.
+- In `src/ui-style.ts`, amend the engagement-specific rules in `UI_STYLE`. Scope the changes to the engagement detail grid and its contents. Keep the shared stylesheet delivery, theme tokens, focus treatment, primary action target and existing responsive shell. Keep the standalone project, client and other record surfaces unchanged.
+- Update the engagement description in `ARCHITECTURE.md` to reflect the revised hierarchy, totals order and action cues. Leave its Rules section unchanged.
+
+## Boundaries and budgets
+
+Keep existing visibility, archive inheritance, record ordering, counts, date and urgency calculations, escaping, edit controls, form destinations and GET read-only behaviour. Keep routing, storage, the shared HTML and record renderers, navigation, dependencies, build configuration, test runner, CI, `docs/UI_STANDARD.md` and `design/` unchanged. The test changes described below are confined to the affected engagement expectations and their readers. Preserve unrelated tests and existing coverage.
+
+There is no declared engagement HTML or shared stylesheet byte cap. Authorize zero budget increases. Keep `PASSAGES_PAGE_MAX_BYTES` and `PAGE_BYTE_LIMIT` at 262144 bytes, `PASSAGES_PAGE_MAX_ROWS` and `PAGE_ROW_LIMIT` at 20, the passages `TIMING_LIMIT_MS` at 1000 and `TARGET_MS` at 300, and `DEFAULT_MAX_BODY_BYTES` at 16384 bytes. Keep the transcript stylesheet byte calculation and the remaining repository limits unchanged.
+
+**Done when**
+
+D1: At 1366 px in the light theme, `/engagements/engagement-1` matches the approved mockup's `engagements-engagement-1.html` component for component: the DevMesh and Client operations rail with icon navigation for Home, Search, Due, selected Clients, Tasks, Work items and Meetings, dotted client shortcuts and Archived at the foot, the top Workspace › Clients › client › engagement breadcrumb and plus-and-chevron New record disclosure, the full-width building-icon Engagement card with title, status pill, visible-project count, Engagement board link and pencil Edit engagement, the sliders-icon Details card with Objectives beside the folder-icon Projects card with plus Add project and four linked name-and-status rows, then Work on the left and Meetings on the right. Work has its checked-box icon and paired plus Add task and plus Add work item controls, Task counts with the open-item phrase and Open, In progress, Waiting and Done figures, the projectless empty message, then Website Refresh, Pricing Study, Onboarding Guide and Hiring Plan groups with Project label, name, open-folder Open project and the two plus creation links. Website Refresh shows Project totals with 2 open work items and figures 1, 1, 1, 1, then Tasks 4 with linked titles, trailing named pencils, initials avatars, owners, priority glyphs and words, status pills, calendar dates and applicable urgency labels, then Work items 4 with linked titles, trailing named pencils, kinds and state pills. The other three groups show zero totals and their empty message. Meetings has its video icon, paired plus Add meeting and upload Import transcript controls and eight dated rows with month/day tiles, linked titles, readable dates and named pencils. The full-width archive-icon Record management panel with its Archive… disclosure comes last.
+
+D2: With the Retainer engagement containing Prototype, eight open Draft tasks, Access and Kickoff, `GET /engagements/engagement-1` at 1366 px in light and dark shows Work and Meetings starting level in the row beneath Details and Projects. The two headers have equal heights, level heading and icon centres and level bottom dividers. Add task and Add work item are vertically centred with the Work heading and icon. The corresponding edges and centres differ by at most 0.5 CSS px.
+
+D3: With Pricing review (`project-1`) containing the open task Draft the quarterly plan, the open decision Decide on the regional split and the meeting Weekly check-in, `GET /engagements/engagement-1` at 390 and 1366 px in light and dark shows the open-folder Open project link opening `/projects/project-1`, beside plus Add task and plus Add work item leading to `/projects/project-1/tasks/new` and `/projects/project-1/items/new`. Project totals shows 1 Open, 0 In progress, 0 Waiting, 0 Done and 1 open work item before Tasks 1 and Work items 1. Those three subsection headings are smaller than Work. The three project action labels share a baseline, and Add meeting and upload Import transcript share a baseline within their own group, with at most 0.5 CSS px difference within either group. At 390 px the Work, project and Meetings action groups sit below their headings, with complete, separately usable labels inside the viewport.
+
+## Design guidance (not done)
+
+Use the approved HTML, `style.css`, `NOTES.md` and the four supplied reference images as the design guide. The component comparison uses the equivalent populated state. Keep live names, counts, dates and links data-driven. The reviewer compares the desktop light page with the reference side by side. Exact colours, dimensions, typography and spacing are guidance.
+
+- Retain the two-column desktop arrangement and single-column phone reading order. Let the upper cards end at their own content heights and begin the next pair on the shared grid row. Keep Meetings at its natural content height.
+- Give Work and Meetings a common header treatment with vertically centred icon, heading and trailing segmented actions. Remove the inherited standalone primary-action margin within Work. Use consistent label line boxes and vertical padding within each action group. Keep the filled Add task, quieter Add work item and paired meeting controls. Preserve the existing target and keyboard focus requirements.
+- Use the tinted open-folder link and the reference upload symbol. Keep text visible beside the icons. Use the project label and name above the totals, compact inline number-and-status pairs, the open-item phrase beside the tally title, and smaller section bands with quantities separated from their labels. Follow the reference’s heading structure with Work as the panel heading, project names beneath it and their totals and histories beneath the project. Give projectless histories the corresponding subordinate treatment.
+- Keep record titles, facts, avatars, status chips, date tiles and pencils in the existing record components. Let long names wrap within their available space. On phones give the actions their own row and keep the project navigation cue distinct in both colour schemes.
+
+## Tests (guidance, not done)
+
+Use the repository’s `node:test` style and existing `test/browser-styles.ts` fixture with `playwright-core` 1.49.1 and the supplied offline Chromium. Use the live rendered route at 390 and 1366 px with both colour schemes. Read user-visible text, grouping, counts, destinations, accessible names and order through `test/record-page.ts`, `test/page-reader.ts`, semantic roles and the existing `data-record-panel`, `data-panel-head`, `data-project-scope`, `data-group-head`, `data-header-actions`, `data-tally-block` and row markers. Associate an icon marker with the glyph actually rendered so the action cue can be distinguished from a plus. Keep escaping and injection checks on raw HTML.
+
+- Rewrite the affected tests in `test/hierarchy-record-ui.test.ts` named `reads the engagement's record names apart from its creation controls at both widths and themes`, `follows the scoped creation links of an engagement and a project`, `reads an engagement's facts, scoped tallies and child rows from the panels that own them` and `reads the project group's heading, actions, rows and totals inside Work`. Replace the old zero-graphic expectations, identical navigation treatment, forced stacked tally captions, histories-before-totals order, exact heading tags and old layout assumptions with the visible cues, relationships, order, counts, readable aligned tallies and working destinations. Preserve coverage of record-name distinction, scoped counts, projectless work, row order, edits, visited links and standalone project behaviour.
+- Adapt `test/record-page.ts` group and part readers to read a group's own heading across the revised levels and expose its quantity separately from its title. Preserve existing panel and standalone project readings. In `test/archive-pages.test.ts`, migrate the literal `<h2>Project Prototype` exclusion in `hides effectively archived projects and their work from the engagement page` to the scoped group and visible-title reader, retaining the archived-record and count checks.
+- In `test/transcript-library.integration.test.ts`, rewrite `historyImportLink` and `importActionOf` used by `imports through the histories, reads every source, archives a project and survives a restart` to discover the displayed Import transcript link through the shared page reader, including its decorative upload graphic. Preserve uniqueness, scope, actual link following and the full import and restart coverage.
+- Measure rendered panel and header edges, icon and action centres and text fragments in Chromium. Use actual text ranges or an equivalent browser baseline measurement for adjacent labels, with the existing layout tolerance. Read relative heading sizes and the phone viewport fit from the rendered document. Avoid class-name, exact-markup and authored CSS assertions or a hand-built cascade. Keep the mockup comparison with the factory reviewer.
+- Capture a regression that fails on the incoming checkout, including the missing navigation glyph, the project totals order and the oversized nested headings. Retain the panel-top observation as regression coverage where it already passes. Keep `test/browser-styles.ts`, `test/page-reader.ts`, `test/client-acceptance.test.ts`, `test/leaf-record-ui.test.ts`, `test/work-pages.test.ts`, the stylesheet and paging suites and unrelated tests unchanged. Run `npm run typecheck`, `npm run build` and `npm test`.
+
+If a corrected check shows the product breaking what it requires, make the smallest product change that satisfies it and name it in the pull request; never bend or loosen the check to agree with the product.
+fc57d22 Serve a guarded loopback JSON operation endpoint and list clients (#605)
+3f7cfef Design for goal #445 (approved mockup) (#606)
+b1efbc0 Show status-specific task title symbols in the shared Tasks list (#597)
+54ede4d Design for goal #444 (approved mockup) (#595)
+5d22187 Replace the final stylesheet audit dependency and delete the CSS reader (#577)
+?? .codeaf/

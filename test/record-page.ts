@@ -172,6 +172,40 @@ function readRows(page: Page, scope: PageElement | undefined): RecordRow[] {
 }
 
 /** Every tally phrase inside the scope, in document order. */
+/**
+ * The first heading inside an element's own band: the element's own children
+ * and the children of its marked head wrappers, never a child section's
+ * heading, so a nested group can never supply its parent's title.
+ */
+function ownHeadingIn(element: PageElement): PageElement | undefined {
+  const candidates: PageElement[] = [];
+  for (const child of element.children) {
+    if (child.tag === "section") continue;
+    candidates.push(child);
+    if (marks(child, "data-group-head") || marks(child, "data-panel-head")) {
+      candidates.push(...child.children);
+    }
+  }
+  return candidates.find((candidate) => /^h[1-6]$/.test(candidate.tag));
+}
+
+/** One heading's visible words without the separately marked history quantity. */
+function titleWithoutQuantity(page: Page, heading: PageElement): string {
+  const quantities = page.within(heading, "data-quantity").map((element) => visibleText(element));
+  let title = visibleText(heading);
+  for (const quantity of quantities) {
+    if (title.endsWith(` ${quantity}`)) title = title.slice(0, -(quantity.length + 1)).trim();
+  }
+  return title;
+}
+
+/** One section's own heading title, apart from its child sections' headings. */
+function ownHeadingTitle(page: Page, element: PageElement): string {
+  const heading = ownHeadingIn(element);
+  return heading === undefined ? "" : titleWithoutQuantity(page, heading);
+}
+
+/** One nested group's own histories and controls, read from its own heading. */
 function readCounts(page: Page, scope: PageElement | undefined): string[] {
   if (scope === undefined) return [];
   const phrases: string[] = [];
@@ -459,7 +493,7 @@ export class RecordPage {
       .descendants(scope)
       .filter((element) => element.tag === "section")
       .map((element) => ({
-        title: visibleText(this.page.descendants(element).find((child) => child.tag === "h2")),
+        title: ownHeadingTitle(this.page, element),
         element,
         text: visibleText(element),
         rows: readRows(this.page, element),
@@ -474,6 +508,33 @@ export class RecordPage {
           .map((child) => visibleText(child)),
         forms: readForms(this.page, element),
       }));
+  }
+
+  /**
+   * One nested group's visible history quantities, in document order, each read
+   * from the separately marked element that prints it, so a count is never
+   * inferred from a history's title or its rows.
+   */
+  quantities(scope: PageElement): number[] {
+    return this.page.within(scope, "data-quantity").map((element) => {
+      const text = visibleText(element);
+      assert.match(text, /^\d+$/, `a visible history quantity reads as a number, got ${JSON.stringify(text)}`);
+      return Number(text);
+    });
+  }
+
+  /** One group's visible history titles, each read apart from its quantity. */
+  historyTitles(scope: PageElement): string[] {
+    return this.page
+      .descendants(scope)
+      .filter((element) => /^h[1-6]$/.test(element.tag))
+      .filter((element) => this.page.within(element, "data-quantity").length > 0)
+      .map((element) => titleWithoutQuantity(this.page, element));
+  }
+
+  /** One section's own visible heading title, apart from any child section's. */
+  ownTitle(scope: PageElement): string {
+    return ownHeadingTitle(this.page, scope);
   }
 
   /** One nested group of a panel by its heading; a missing heading fails here. */
@@ -529,11 +590,10 @@ export class RecordPage {
     // or figures beside it. So the wrappers are flattened one level, and every
     // part keeps its place in document order.
     const parts: PanelPart[] = [];
-    const headingIn = (element: PageElement): PageElement | undefined =>
-      [element, ...this.page.descendants(element)].find((candidate) => candidate.tag === "h2");
+    const headingIn = (element: PageElement): PageElement | undefined => ownHeadingIn(element);
     for (const child of scope.children) {
       const heading = headingIn(child);
-      const title = heading === undefined ? "" : visibleText(heading);
+      const title = heading === undefined ? "" : titleWithoutQuantity(this.page, heading);
       if (child.tag === "h2") {
         parts.push({ kind: "heading", title, scope: "", element: child });
         continue;
@@ -542,12 +602,14 @@ export class RecordPage {
         parts.push({ kind: "header-actions", title: "", scope: "", element: child });
         continue;
       }
-      if (child.tag === "section") {
-        parts.push({ kind: "group", title, scope: attrOf(child, "data-project-scope"), element: child });
+      if (child.tag === "section" && marks(child, "data-tally-block")) {
+        parts.push({ kind: "tally", title, scope: "", element: child });
+        const items = this.page.within(child, "data-tally").find((inner) => attrOf(inner, "data-tally") === "open-items");
+        if (items !== undefined) parts.push({ kind: "open-items", title: "", scope: "", element: items });
         continue;
       }
-      if (marks(child, "data-count-scope")) {
-        parts.push({ kind: "tally", title: "", scope: attrOf(child, "data-count-scope"), element: child });
+      if (child.tag === "section") {
+        parts.push({ kind: "group", title, scope: attrOf(child, "data-project-scope"), element: child });
         continue;
       }
       if (attrOf(child, "data-tally") === "open-items") {
