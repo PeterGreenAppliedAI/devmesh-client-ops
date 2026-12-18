@@ -107,6 +107,8 @@ async function newFixture(): Promise<Fixture> {
     updateMeeting: (id, edit) => inner.updateMeeting(id, edit),
     setArchived: (kind, id, archived) => inner.setArchived(kind, id, archived),
     updateTimeSettings: (edit) => inner.updateTimeSettings(edit),
+    createTimeEntry: (input) => inner.createTimeEntry(input),
+    updateTimeEntry: (id, edit) => inner.updateTimeEntry(id, edit),
     listTasks: (filter) => inner.listTasks(filter),
     moveTask: (id, status, scope, expected) => inner.moveTask(id, status, scope, expected),
     listItems: (filter) => inner.listItems(filter),
