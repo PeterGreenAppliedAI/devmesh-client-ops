@@ -32,6 +32,11 @@ import {
   setWorkItemStateOperation,
   attachTranscriptOperation,
 } from "./ops-writes.ts";
+import {
+  createTimeEntryOperation,
+  listTimeEntriesOperation,
+  updateTimeEntryOperation,
+} from "./ops-time.ts";
 
 /** One JSON reply the shell writes as `application/json; charset=utf-8`. */
 export interface OpsReply {
@@ -63,7 +68,7 @@ function errorReply(status: number, error: string): OpsReply {
 function placementMissingMessage(error: MissingRecordError): string | undefined {
   const message = error.message;
   if (!message.endsWith(".")) return undefined;
-  for (const family of ["client", "engagement", "project", "task", "work item", "meeting"] as const) {
+  for (const family of ["client", "engagement", "project", "task", "work item", "meeting", "time entry"] as const) {
     if (message.startsWith(`Unknown ${family} `) && message.length > `Unknown ${family} .`.length) {
       return message;
     }
@@ -331,22 +336,28 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * due operation reads the clock, deriving the server's local calendar day once
  * through `localCalendarToday`; every other read operation reads no time.
  *
- * The eight asynchronous writes are the one exception to the synchronous read
- * shape: the three work creates resolve placement from one `store.snapshot()`,
- * the three hierarchy creates check their single direct parent against one
- * snapshot without any placement inference, and the two status operations check
- * the exact visible id against one snapshot. Each branch awaits the store's
- * serialized mutation exactly once and returns an awaitable reply whose status
- * and body exist only after that commit has settled. A refused write is mapped
- * the same way — `400` with a `ValidationError`'s own readable reason (the two
- * status reasons become the form's own `Choose a valid status` and
- * `Choose a valid state` prompts, the two hierarchy status reasons become
- * `Choose a valid status` and the three hierarchy name reasons become
- * `Name is required`), `404` with the resolver's or visibility check's
- * unknown-target message or the generic `Not found.`, and `500` with the fixed
- * generic reason — while the failure still reaches the JSON error mapping.
- * Every other branch stays synchronous because its caller reads the status and
- * body directly.
+ * The nine synchronous reads answer a plain reply the caller reads directly:
+ * the five lookups, the search, the two task lists and `list_time_entries`,
+ * whose own `ValidationError` (an impossible or reversed date range) is mapped
+ * inline to a readable `400`.
+ *
+ * The eleven asynchronous writes are the one exception to the synchronous read
+ * shape: the three work creates and `create_time_entry` resolve placement from
+ * one `store.snapshot()`, the three hierarchy creates check their single direct
+ * parent against one snapshot without any placement inference, the two status
+ * operations check the exact visible id against one snapshot and
+ * `update_time_entry` hands its edit straight to the store's own locked
+ * partial update. Each branch awaits the store's serialized mutation exactly
+ * once and returns an awaitable reply whose status and body exist only after
+ * that commit has settled. A refused write is mapped the same way — `400` with
+ * a `ValidationError`'s own readable reason (the two status reasons become the
+ * form's own `Choose a valid status` and `Choose a valid state` prompts, the
+ * two hierarchy status reasons become `Choose a valid status` and the three
+ * hierarchy name reasons become `Name is required`), `404` with the resolver's
+ * or visibility check's unknown-target message or the generic `Not found.`,
+ * and `500` with the fixed generic reason — while the failure still reaches
+ * the JSON error mapping. Every other branch stays synchronous because its
+ * caller reads the status and body directly.
  */
 export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array): OpsReply {
   const envelope = readEnvelope(bytes);
@@ -417,6 +428,18 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
         return pendingWriteReply(setWorkItemStateOperation(store, args));
       case "attach_transcript":
         return pendingWriteReply(attachTranscriptOperation(store, args));
+      case "create_time_entry":
+        return pendingWriteReply(createTimeEntryOperation(store, args));
+      case "update_time_entry":
+        return pendingWriteReply(updateTimeEntryOperation(store, args));
+      case "list_time_entries": {
+        try {
+          return reply(200, { result: listTimeEntriesOperation(store, args) });
+        } catch (error) {
+          if (error instanceof ValidationError) return errorReply(400, validationReason(error.message));
+          throw error;
+        }
+      }
       default:
         return errorReply(400, OPS_UNKNOWN_OPERATION);
     }
