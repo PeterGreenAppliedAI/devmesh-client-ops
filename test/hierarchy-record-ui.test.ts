@@ -3140,3 +3140,566 @@ describe("record reader: the populated engagement and project example", () => {
   });
 });
 
+
+describe("hierarchy: project task deadlines on phones", () => {
+  /**
+   * The approved example workspace: Northwind Advisory, its Spring Planning
+   * Review engagement and the Website Refresh project holding the issue's four
+   * dated tasks in stored order. The reference day is local noon on 18 Dec
+   * 2026, so task-1 is Overdue, tasks 2 and 3 are Due soon and the done task-4
+   * carries no urgency.
+   */
+  const EXAMPLE = [
+    {
+      id: "task-1",
+      title: "Draft the quarterly plan",
+      owner: "Sam Rivera",
+      initials: "SR",
+      priority: "Low",
+      status: "Open",
+      statusValue: "open",
+      date: "Wed 16 Dec 2026",
+      datetime: "2026-12-16",
+      urgency: "Overdue",
+      tone: "--danger-bg",
+      ink: "--danger-text",
+    },
+    {
+      id: "task-2",
+      title: "Confirm the workshop agenda",
+      owner: "Sam Rivera 2",
+      initials: "SR",
+      priority: "Normal",
+      status: "In progress",
+      statusValue: "in_progress",
+      date: "Fri 18 Dec 2026",
+      datetime: "2026-12-18",
+      urgency: "Due soon",
+      tone: "--info-bg",
+      ink: "--info-text",
+    },
+    {
+      id: "task-3",
+      title: "Wait for the signed scope",
+      owner: "Sam Rivera 3",
+      initials: "SR",
+      priority: "High",
+      status: "Waiting",
+      statusValue: "waiting",
+      date: "Mon 21 Dec 2026",
+      datetime: "2026-12-21",
+      urgency: "Due soon",
+      tone: "--info-bg",
+      ink: "--info-text",
+    },
+    {
+      id: "task-4",
+      title: "Prepare the year-end review",
+      owner: "Sam Rivera 4",
+      initials: "SR",
+      priority: "Low",
+      status: "Done",
+      statusValue: "done",
+      date: "Sun 17 Jan 2027",
+      datetime: "2027-01-17",
+      urgency: "",
+      tone: "",
+      ink: "",
+    },
+  ] as const;
+
+  async function websiteRefresh(store: Store): Promise<void> {
+    const client = await store.createClient({ name: "Northwind Advisory" });
+    const engagement = await store.createEngagement({
+      clientId: client.id,
+      name: "Spring Planning Review",
+    });
+    const project = await store.createProject({
+      engagementId: engagement.id,
+      name: "Website Refresh",
+    });
+    assert.equal(project.id, "project-1", "the project takes the first id");
+    const base = { clientId: client.id, engagementId: engagement.id, projectId: project.id };
+    const created = await Promise.all(
+      EXAMPLE.map((row) =>
+        store.createTask({
+          ...base,
+          title: row.title,
+          owner: row.owner,
+          priority: row.priority.toLowerCase() as "low" | "normal" | "high",
+          status: row.statusValue,
+          dueDate: row.datetime,
+        }),
+      ),
+    );
+    assert.deepEqual(
+      created.map((task) => task.id),
+      EXAMPLE.map((row) => row.id),
+      "the four tasks are stored in the issue's order",
+    );
+  }
+
+  /** One row's measured geometry, as Chromium laid it out. */
+  async function measureRow(view: BrowserPage, id: string) {
+    const row = view.locator(`[data-record-panel="Work"] [data-row-content][data-record-id="${id}"]`);
+    assert.equal(await row.count(), 1, `the project page draws ${id} once`);
+    return await row.evaluate((element) => {
+      const box = (rect: DOMRect) => ({
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      });
+      const rectOf = (root: Element, selector: string) => {
+        const found = root.querySelector(selector);
+        return found === null ? null : box(found.getBoundingClientRect());
+      };
+      const fragmentsOf = (root: Element): typeof rects => {
+        const rects: { left: number; top: number; right: number; bottom: number; width: number; height: number }[] = [];
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+          if ((node.textContent ?? "").trim() === "") continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          for (const part of Array.from(range.getClientRects())) {
+            if (part.width > 0 && part.height > 0) rects.push(box(part));
+          }
+        }
+        return rects;
+      };
+      const content = box(element.getBoundingClientRect());
+      const facts = element.querySelector("[data-row-facts]")!;
+      const deadline = facts.querySelector(".deadline");
+      const date = facts.querySelector("[data-row-date]")!;
+      const time = date.querySelector("time")!;
+      const titleAnchor = element.querySelector("[data-row-title] a:not([href$='/edit'])")!;
+      const pencil = element.querySelector("[data-row-title] a[href$='/edit']")!;
+      const urgency = facts.querySelector('[data-fact="urgency"]');
+      const owner = facts.querySelector('[data-fact="owner"]')!;
+      const priority = facts.querySelector('[data-fact="priority"]')!;
+      const status = facts.querySelector('[data-fact="status"]')!;
+      const avatar = owner.parentElement!.querySelector(".avatar") ?? owner.parentElement!;
+      const panel = element.closest("[data-record-panel]")!;
+      const rowItem = element.closest("li") ?? element;
+      const rowStyle = getComputedStyle(element);
+      const urgencyStyle = urgency === null ? null : getComputedStyle(urgency);
+      return {
+        content,
+        contentEdges: {
+          left: content.left,
+          right: content.right - parseFloat(rowStyle.paddingRight),
+        },
+        panel: box(panel.getBoundingClientRect()),
+        rowItem: box(rowItem.getBoundingClientRect()),
+        rowScroll: {
+          width: rowItem.scrollWidth,
+          clientWidth: rowItem.clientWidth,
+          contentScrollWidth: element.scrollWidth,
+          contentClientWidth: element.clientWidth,
+        },
+        titleLine: box(element.querySelector("[data-row-title]")!.getBoundingClientRect()),
+        factsLine: box(facts.getBoundingClientRect()),
+        title: box(titleAnchor.getBoundingClientRect()),
+        titleFragments: fragmentsOf(titleAnchor),
+        titleText: (titleAnchor.textContent ?? "").trim(),
+        titleHref: titleAnchor.getAttribute("href") ?? "",
+        pencil: box(pencil.getBoundingClientRect()),
+        pencilHref: pencil.getAttribute("href") ?? "",
+        pencilName: (pencil.textContent ?? "").trim(),
+        calendar: box(date.querySelector("svg")!.getBoundingClientRect()),
+        date: box(date.getBoundingClientRect()),
+        time: box(time.getBoundingClientRect()),
+        timeFragments: fragmentsOf(time),
+        timeText: (time.textContent ?? "").trim(),
+        timeDateTime: time.getAttribute("datetime") ?? "",
+        deadline: deadline === null ? null : box(deadline.getBoundingClientRect()),
+        urgency:
+          urgency === null
+            ? null
+            : {
+                box: box(urgency.getBoundingClientRect()),
+                fragments: fragmentsOf(urgency),
+                text: (urgency.textContent ?? "").trim(),
+                background: urgencyStyle!.backgroundColor,
+                ink: urgencyStyle!.color,
+              },
+        owner: box(owner.getBoundingClientRect()),
+        ownerFragments: fragmentsOf(owner),
+        ownerText: (owner.textContent ?? "").trim(),
+        avatar: box(avatar.getBoundingClientRect()),
+        avatarText: (avatar.textContent ?? "").trim(),
+        priority: box(priority.getBoundingClientRect()),
+        priorityText: (priority.textContent ?? "").trim(),
+        status: box(status.getBoundingClientRect()),
+        statusText: (status.textContent ?? "").trim(),
+        factsFragments: fragmentsOf(facts),
+        viewport: { width: window.innerWidth, scrollWidth: document.documentElement.scrollWidth },
+      };
+    });
+  }
+
+  /** True when a box paints with nonzero width and height. */
+  function draws(box: { width: number; height: number }): boolean {
+    return box.width > 0 && box.height > 0;
+  }
+
+  /** True when two boxes share no area beyond fractional rounding. */
+  function clearOf(
+    first: { left: number; top: number; right: number; bottom: number },
+    second: { left: number; top: number; right: number; bottom: number },
+  ): boolean {
+    return (
+      first.right <= second.left + LAYOUT_EPSILON ||
+      first.left >= second.right - LAYOUT_EPSILON ||
+      first.bottom <= second.top + LAYOUT_EPSILON ||
+      first.top >= second.bottom - LAYOUT_EPSILON
+    );
+  }
+
+  it("D1: places each project task's date beneath its title and its facts on the third line at 390 px in both themes", async () => {
+    const server = await running();
+    const restore = withSystemClock(() => new Date(2026, 11, 18, 12, 0, 0));
+    try {
+      await websiteRefresh(server.store);
+      // The reader sees each stored record, its destinations and its complete
+      // date exactly once in the Work panel's Tasks history.
+      const page = await send(server.origin, "/projects/project-1");
+      assert.equal(page.status, 200, "the project page answers");
+      const record = readRecord(page.body);
+      const work = record.section("Work");
+      assert.deepEqual(
+        record.groups(work.element).map((group) => group.title),
+        ["Tasks"],
+        "the populated Tasks history stays under its own heading",
+      );
+      assert.deepEqual(
+        record.group(work.element, "Tasks").rows.map((row) => row.id),
+        EXAMPLE.map((row) => row.id),
+        "the Tasks history keeps the stored order",
+      );
+      for (const row of EXAMPLE) {
+        const title = record.rowTitleElement(row.id);
+        assert.ok(title !== undefined, `${row.id} draws its linked title`);
+        assert.equal(visibleText(title), row.title, `${row.id} names its stored title`);
+        assert.equal(title.href, `/tasks/${row.id}`, `${row.id} links to its record`);
+        const edit = record.rowEditElement(row.id);
+        assert.ok(edit !== undefined, `${row.id} draws its pencil`);
+        assert.equal(edit.href, `/tasks/${row.id}/edit`, `${row.id} pencil opens its edit form`);
+        const read = record.row(row.id);
+        assert.equal(read.datetime, row.datetime, `${row.id} keeps its machine-readable date`);
+        assert.ok(read.text.includes(row.date), `${row.id} prints its full readable date`);
+      }
+
+      for (const theme of THEMES) {
+        const at = `${theme} 390`;
+        await browserFixture.withPage(
+          { origin: server.origin, path: "/projects/project-1" },
+          { width: 390, theme },
+          async (view) => {
+            const panel = recordPanel(view, "Work");
+            assert.equal(await panel.count(), 1, `${at}: the Work panel is drawn once`);
+            const tokens = await computedTokens(view, [
+              "--danger-bg",
+              "--danger-text",
+              "--info-bg",
+              "--info-text",
+            ]);
+            const calendarStarts: number[] = [];
+            let previousBottom = Number.NEGATIVE_INFINITY;
+            for (const row of EXAMPLE) {
+              const measured = await measureRow(view, row.id);
+              const where = `${at} ${row.id}`;
+              // The row's whole content stands inside the Work panel and the
+              // page fits the viewport horizontally.
+              for (const part of [
+                measured.content,
+                measured.title,
+                measured.pencil,
+                measured.calendar,
+                measured.time,
+                measured.owner,
+                measured.avatar,
+                measured.priority,
+                measured.status,
+              ]) {
+                assert.ok(draws(part), `${where}: every part paints`);
+                assert.ok(part.left >= measured.panel.left - LAYOUT_EPSILON, `${where}: a part starts inside the Work panel`);
+                assert.ok(part.right <= measured.panel.right + LAYOUT_EPSILON, `${where}: a part ends inside the Work panel`);
+              }
+              for (const fragment of measured.factsFragments) {
+                assert.ok(
+                  fragment.left >= measured.contentEdges.left - LAYOUT_EPSILON &&
+                    fragment.right <= measured.contentEdges.right + LAYOUT_EPSILON,
+                  `${where}: a facts fragment sits inside the row's content edge (${fragment.left.toFixed(2)}–${fragment.right.toFixed(2)} vs ${measured.contentEdges.left.toFixed(2)}–${measured.contentEdges.right.toFixed(2)})`,
+                );
+              }
+              assert.ok(
+                measured.rowScroll.contentScrollWidth <= measured.rowScroll.contentClientWidth + LAYOUT_EPSILON,
+                `${where}: the row never scrolls sideways`,
+              );
+              assert.ok(
+                measured.rowItem.top >= previousBottom - LAYOUT_EPSILON,
+                `${where}: the rows follow in stored order`,
+              );
+              previousBottom = measured.rowItem.bottom;
+              // First line: the linked title and its named pencil share it,
+              // the title first and the pencil clear of it.
+              assert.ok(measured.titleLine.bottom <= measured.date.top + LAYOUT_EPSILON,
+                `${where}: the title line sits directly above the date`);
+              const pencilCentre = (measured.pencil.top + measured.pencil.bottom) / 2;
+              assert.ok(
+                pencilCentre >= measured.title.top - 4 && pencilCentre <= measured.title.bottom + 4,
+                `${where}: the title and pencil share the first line`,
+              );
+              assert.ok(measured.title.right <= measured.pencil.left + LAYOUT_EPSILON,
+                `${where}: the pencil rides after the title, unobstructed`);
+              assert.ok(measured.pencil.right <= measured.contentEdges.right + LAYOUT_EPSILON,
+                `${where}: the pencil stays inside the row`);
+              assert.equal(measured.titleText, row.title, `${where}: the complete title is printed`);
+              assert.equal(measured.titleHref, `/tasks/${row.id}`, `${where}: the title destination`);
+              assert.equal(measured.pencilHref, `/tasks/${row.id}/edit`, `${where}: the pencil destination`);
+              assert.equal(measured.pencilName, `Edit ${row.title}`, `${where}: the pencil is named for its record`);
+              // Second line: the calendar and the full date start at the same
+              // leading edge directly beneath the title.
+              assert.ok(
+                Math.abs(measured.calendar.left - measured.title.left) <= LAYOUT_EPSILON,
+                `${where}: the calendar starts at the title's leading edge (${measured.calendar.left.toFixed(2)} vs ${measured.title.left.toFixed(2)})`,
+              );
+              assert.ok(
+                Math.abs(measured.date.left - measured.calendar.left) <= LAYOUT_EPSILON,
+                `${where}: the date starts at the calendar's leading edge`,
+              );
+              calendarStarts.push(measured.calendar.left);
+              assert.ok(measured.calendar.right <= measured.time.left + LAYOUT_EPSILON,
+                `${where}: the calendar stands beside its date`);
+              assert.ok(Math.abs(measured.time.top - measured.calendar.top) <= 4,
+                `${where}: the calendar and the date share one line`);
+              assert.equal(measured.timeFragments.length, 1, `${where}: the date stays on one line`);
+              assert.equal(measured.timeText, row.date, `${where}: the full date is printed`);
+              assert.equal(measured.timeDateTime, row.datetime, `${where}: the stored date is kept`);
+              // The urgency sits beside its own date on that same line, or is
+              // absent for the done task whose date is alone there.
+              if (row.urgency === "") {
+                assert.equal(measured.urgency, null, `${where}: no urgency is shown`);
+              } else {
+                assert.ok(measured.urgency !== null, `${where}: the urgency is shown`);
+                const urgency = measured.urgency!;
+                assert.equal(urgency.text, row.urgency, `${where}: the urgency words the deadline`);
+                assert.ok(draws(urgency.box), `${where}: the urgency paints`);
+                assert.ok(urgency.box.left >= measured.time.right - LAYOUT_EPSILON,
+                  `${where}: the urgency sits after its date`);
+                assert.ok(
+                  urgency.box.top >= measured.date.top - 4 && urgency.box.bottom <= measured.date.bottom + 4,
+                  `${where}: the urgency shares the date's line`,
+                );
+                assert.ok(
+                  sameComputedColor(urgency.background, tokens.colors[row.tone]!),
+                  `${where}: the urgency takes its ${row.tone} tone (${urgency.background} vs ${tokens.colors[row.tone]})`,
+                );
+                assert.ok(
+                  sameComputedColor(urgency.ink, tokens.colors[row.ink]!),
+                  `${where}: the urgency words its tone's ink`,
+                );
+              }
+              // Third line: the owner with initials, the priority and the
+              // status share the line beneath the date, the status at the
+              // trailing edge of the remaining facts.
+              const facts = [measured.owner, measured.avatar, measured.priority, measured.status];
+              for (const part of facts) {
+                assert.ok(part.top >= measured.date.bottom - LAYOUT_EPSILON,
+                  `${where}: a metadata part sits on the line below the date`);
+                assert.ok(part.left >= measured.contentEdges.left - LAYOUT_EPSILON &&
+                  part.right <= measured.contentEdges.right + LAYOUT_EPSILON,
+                  `${where}: a metadata part sits inside the row's content edge`);
+              }
+              const tops = facts.map((part) => part.top);
+              const bottoms = facts.map((part) => part.bottom);
+              assert.ok(Math.max(...tops) - Math.min(...tops) <= 4,
+                `${where}: the owner, priority and status share one line (tops ${tops.map((one) => one.toFixed(1)).join(", ")})`);
+              assert.ok(Math.min(...bottoms) >= Math.max(...bottoms) - 8,
+                `${where}: every metadata part sits in that one band`);
+              assert.ok(
+                measured.avatar.right <= measured.owner.left + LAYOUT_EPSILON &&
+                  measured.avatar.left <= measured.owner.left + LAYOUT_EPSILON,
+                `${where}: the initials lead the owner's name (avatar ${measured.avatar.left.toFixed(2)}–${measured.avatar.right.toFixed(2)} vs owner ${measured.owner.left.toFixed(2)}–${measured.owner.right.toFixed(2)})`,
+              );
+              assert.equal(measured.avatarText, row.initials, `${where}: the initials are printed`);
+              assert.equal(measured.ownerText, row.owner, `${where}: the whole owner name is printed`);
+              assert.ok(measured.ownerFragments.every((fragment) =>
+                fragment.left >= measured.contentEdges.left - LAYOUT_EPSILON &&
+                fragment.right <= measured.contentEdges.right + LAYOUT_EPSILON,
+              ), `${where}: the owner's name wraps inside the row without clipping`);
+              assert.ok(measured.priorityText.includes(row.priority), `${where}: the priority word is shown`);
+              assert.equal(measured.statusText, row.status, `${where}: the status word is shown`);
+              assert.ok(Math.abs(measured.status.right - measured.contentEdges.right) <= LAYOUT_EPSILON,
+                `${where}: the status takes the trailing edge of the facts (${measured.status.right.toFixed(2)} vs ${measured.contentEdges.right.toFixed(2)})`);
+              assert.ok(measured.priority.right <= measured.status.left + LAYOUT_EPSILON,
+                `${where}: the priority stays ahead of the status`);
+              assert.ok(measured.owner.right <= measured.priority.left + LAYOUT_EPSILON,
+                `${where}: the owner stays ahead of the priority`);
+            }
+            for (let index = 1; index < calendarStarts.length; index += 1) {
+              assert.ok(
+                Math.abs(calendarStarts[index]! - calendarStarts[0]!) <= LAYOUT_EPSILON,
+                `${at}: every task's calendar shares one leading edge`,
+              );
+            }
+            const scroll = await view.evaluate(() => ({
+              width: window.innerWidth,
+              scrollWidth: document.documentElement.scrollWidth,
+            }));
+            assert.ok(
+              scroll.scrollWidth <= scroll.width + 1,
+              `${at}: the project page fits the viewport horizontally (${scroll.scrollWidth} vs ${scroll.width})`,
+            );
+          },
+        );
+      }
+    } finally {
+      restore();
+      await server.close();
+    }
+  });
+
+  it("D2: keeps task-2's calendar and date together and its badge on the next line when only 170 px is available", async () => {
+    const server = await running();
+    const restore = withSystemClock(() => new Date(2026, 11, 18, 12, 0, 0));
+    try {
+      await websiteRefresh(server.store);
+      const example = EXAMPLE[1];
+      for (const theme of THEMES) {
+        const at = `${theme} 170 px`;
+        await browserFixture.withPage(
+          { origin: server.origin, path: "/projects/project-1" },
+          { width: 390, theme },
+          async (view) => {
+            const tokens = await computedTokens(view, ["--info-bg", "--info-text"]);
+            const row = view.locator(
+              `[data-record-panel="Work"] [data-row-content][data-record-id="${example.id}"]`,
+            );
+            assert.equal(await row.count(), 1, `${at}: task-2 is drawn once`);
+            // Only this row's content box is constrained; the emitted
+            // stylesheet is untouched.
+            await row.evaluate((element) => {
+              (element as HTMLElement).style.width = "170px";
+            });
+            const width = await row.evaluate((element) => element.getBoundingClientRect().width);
+            assert.ok(Math.abs(width - 170) <= LAYOUT_EPSILON, `${at}: the row offers 170 px (${width})`);
+            const measured = await measureRow(view, example.id);
+            assert.ok(Math.abs(measured.content.width - 170) <= LAYOUT_EPSILON,
+              `${at}: the measured content is 170 px wide`);
+            const edges = { left: measured.content.left, right: measured.content.left + 170 };
+            // The complete title wraps inside the narrow row, above the date.
+            assert.equal(
+              measured.titleFragments.map((fragment) => fragment.left >= edges.left - LAYOUT_EPSILON &&
+                fragment.right <= edges.right + LAYOUT_EPSILON).every(Boolean),
+              true,
+              `${at}: the whole title wraps inside the narrowed row`,
+            );
+            const titleLines = new Set(measured.titleFragments.map((fragment) => Math.round(fragment.top)));
+            assert.ok(titleLines.size >= 2, `${at}: the long title wraps onto more than one line (${titleLines.size})`);
+            assert.equal(
+              measured.titleFragments.map(() => "").length > 0 &&
+                measured.titleText === example.title,
+              true,
+              `${at}: the complete title is still written`,
+            );
+            assert.ok(measured.titleLine.bottom <= measured.date.top + LAYOUT_EPSILON,
+              `${at}: the date follows beneath the wrapped title`);
+            // The pencil keeps its own space beside the wrapped title.
+            assert.ok(draws(measured.pencil), `${at}: the pencil paints`);
+            assert.ok(measured.pencil.left >= measured.title.right - LAYOUT_EPSILON ||
+              measured.title.right <= measured.pencil.left + LAYOUT_EPSILON,
+              `${at}: the pencil stays clear of the title`);
+            assert.ok(measured.pencil.right <= edges.right + LAYOUT_EPSILON,
+              `${at}: the pencil stays inside the narrowed row`);
+            assert.ok(measured.pencil.left >= edges.left - LAYOUT_EPSILON,
+              `${at}: the pencil stays inside the leading edge`);
+            assert.equal(measured.pencilHref, `/tasks/${example.id}/edit`, `${at}: the pencil destination`);
+            assert.equal(measured.pencilName, `Edit ${example.title}`, `${at}: the pencil keeps its name`);
+            // The calendar and the whole date stay together on one line.
+            assert.equal(measured.timeFragments.length, 1, `${at}: the date stays on one line`);
+            assert.ok(measured.calendar.right <= measured.time.left + LAYOUT_EPSILON,
+              `${at}: the calendar stays beside the date`);
+            assert.ok(Math.abs(measured.time.top - measured.calendar.top) <= 4,
+              `${at}: the calendar shares the date's line`);
+            assert.equal(measured.timeText, example.date, `${at}: the whole date is printed`);
+            assert.equal(measured.timeDateTime, example.datetime, `${at}: the stored date is kept`);
+            assert.ok(measured.time.left >= edges.left - LAYOUT_EPSILON &&
+              measured.time.right <= edges.right + LAYOUT_EPSILON,
+              `${at}: the date stays inside the narrowed row`);
+            assert.ok(measured.calendar.left >= edges.left - LAYOUT_EPSILON,
+              `${at}: the calendar stays inside the narrowed row`);
+            // The intact badge moves as a whole onto the next line, ahead of
+            // the owner, the priority and the status.
+            assert.ok(measured.urgency !== null, `${at}: the urgency badge is drawn`);
+            const urgency = measured.urgency!;
+            assert.equal(urgency.text, example.urgency, `${at}: the badge keeps its word`);
+            assert.ok(urgency.fragments.length >= 1, `${at}: the badge paints text`);
+            assert.ok(Math.max(...urgency.fragments.map((one) => one.top)) -
+              Math.min(...urgency.fragments.map((one) => one.top)) <= 4,
+              `${at}: the badge stays whole on one line`);
+            assert.ok(urgency.box.top >= measured.date.bottom - LAYOUT_EPSILON,
+              `${at}: the badge starts on the line beneath the date (${urgency.box.top.toFixed(2)} vs ${measured.date.bottom.toFixed(2)})`);
+            assert.ok(Math.abs(urgency.box.left - measured.date.left) <= LAYOUT_EPSILON,
+              `${at}: the badge takes the leading edge beneath the date`);
+            assert.ok(urgency.box.right <= edges.right + LAYOUT_EPSILON,
+              `${at}: the whole badge fits inside the row`);
+            assert.ok(draws(urgency.box), `${at}: the badge paints`);
+            assert.ok(
+              sameComputedColor(urgency.background, tokens.colors["--info-bg"]!),
+              `${at}: the badge keeps its information tone (${urgency.background})`,
+            );
+            assert.ok(sameComputedColor(urgency.ink, tokens.colors["--info-text"]!),
+              `${at}: the badge keeps its information ink`);
+            // The owner, the priority and the status follow below the badge,
+            // each fully visible and clear of the others.
+            for (const [name, part] of [
+              ["the owner", measured.owner],
+              ["the initials", measured.avatar],
+              ["the priority", measured.priority],
+              ["the status", measured.status],
+            ] as const) {
+              assert.ok(draws(part), `${at}: ${name} paints`);
+              assert.ok(part.top >= urgency.box.bottom - LAYOUT_EPSILON,
+                `${at}: ${name} follows beneath the badge`);
+              assert.ok(part.left >= edges.left - LAYOUT_EPSILON &&
+                part.right <= edges.right + LAYOUT_EPSILON,
+                `${at}: ${name} stays inside the narrowed row`);
+            }
+            for (const fragment of measured.ownerFragments) {
+              assert.ok(fragment.left >= edges.left - LAYOUT_EPSILON &&
+                fragment.right <= edges.right + LAYOUT_EPSILON,
+                `${at}: the whole owner name stays inside the narrowed row`);
+            }
+            assert.equal(measured.ownerText, example.owner, `${at}: the whole owner name is printed`);
+            assert.equal(measured.avatarText, example.initials, `${at}: the initials are printed`);
+            assert.ok(measured.priorityText.includes(example.priority), `${at}: the priority word is printed`);
+            assert.equal(measured.statusText, example.status, `${at}: the status word is printed`);
+            for (const other of [measured.owner, measured.avatar, measured.priority, measured.status]) {
+              assert.ok(clearOf(urgency.box, other), `${at}: the badge stays clear of the facts beneath it`);
+            }
+            for (const [first, second] of [
+              [measured.owner, measured.priority],
+              [measured.priority, measured.status],
+            ] as const) {
+              assert.ok(
+                clearOf(first, second) || Math.abs(first.top - second.top) > 4,
+                `${at}: the facts stay clear of one another`,
+              );
+            }
+            assert.ok(
+              measured.rowScroll.contentScrollWidth <= measured.rowScroll.contentClientWidth + LAYOUT_EPSILON,
+              `${at}: nothing overflows the narrowed row sideways (${measured.rowScroll.contentScrollWidth} vs ${measured.rowScroll.contentClientWidth})`,
+            );
+          },
+        );
+      }
+    } finally {
+      restore();
+      await server.close();
+    }
+  });
+});

@@ -720,6 +720,15 @@ export function workList(
      * instead of the compact single-run row every other page keeps.
      */
     readonly clientRow?: boolean;
+    /**
+     * Opt in to the project's task row presentation: a dated task's calendar
+     * date and its urgency label move into one deadline wrapper inside the
+     * facts group, so the page's scoped rules can place the pair as one unit
+     * beneath the title on a narrow list while keeping the desktop placement
+     * on the facts line. Absent, the urgency stays the separate trailing line
+     * and every other caller's markup is unchanged.
+     */
+    readonly projectTasks?: boolean;
   } = {},
 ): string {
   const parts: string[] = [];
@@ -784,10 +793,9 @@ export function workList(
           facts.push(`<span data-fact="state" data-value="${escapeHtml(state!)}">${statusBadge(state!)}</span>`);
         }
         let urgency = "";
+        let deadlineDate = "";
         if (known && dueDate !== undefined && dueDate !== "") {
-          facts.push(
-            `<span class="date" data-row-date>${icon("calendar")}<time datetime="${escapeHtml(dueDate)}">${escapeHtml(readableDate(dueDate))}</time></span>`,
-          );
+          deadlineDate = `<span class="date" data-row-date>${icon("calendar")}<time datetime="${escapeHtml(dueDate)}">${escapeHtml(readableDate(dueDate))}</time></span>`;
           const reference = options.today ?? localCalendarToday();
           urgency = dueLabel(status!, dueDate, reference);
         }
@@ -796,6 +804,18 @@ export function workList(
           urgency === ""
             ? ""
             : `<p class="urgency ${urgencyClass}" data-fact="urgency">${escapeHtml(urgency)}</p>`;
+        // A dated project task groups its date and its urgency in one wrapper
+        // inside the facts group, so the page's scoped rules move the pair as
+        // one unit; an undated task adds nothing. Every other caller keeps the
+        // date among the facts and the urgency as its separate trailing line.
+        if (options.projectTasks === true) {
+          if (deadlineDate !== "") {
+            facts.push(`<div class="deadline">${deadlineDate}${urgencyLine}</div>`);
+          }
+        } else if (deadlineDate !== "") {
+          facts.push(deadlineDate);
+        }
+        const trailingUrgency = options.projectTasks === true ? "" : urgencyLine;
         const content = [
           `<div class="row-content" data-row-content data-record-id="${escapeHtml(entry.id)}">`,
           `<div class="rowtop" data-row-title><span class="target">${titleLink(href, entry.title)}</span>${pencilEditLink(
@@ -803,7 +823,7 @@ export function workList(
             entry.title,
           )}</div>`,
           `<div class="facts" data-row-facts>${facts.join(" ")}</div>`,
-          urgencyLine,
+          trailingUrgency,
           "</div>",
         ].join("");
         return `<li class="row">${content}</li>`;
@@ -861,7 +881,8 @@ export function workList(
   // The list that holds the rows is marked where it is rendered, so the inset
   // the phone layout gives the rows is read from this very element instead of
   // being inferred from its place beside the panel header.
-  parts.push(`<ul class="rows" data-row-list>${rows}</ul>`);
+  const listClass = options.projectTasks === true ? "rows task-list" : "rows";
+  parts.push(`<ul class="${listClass}" data-row-list>${rows}</ul>`);
   return parts.join("\n");
 }
 

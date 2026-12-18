@@ -1867,12 +1867,6 @@ describe("client page: the phone tallies and the one task row", () => {
           scopeSelector: '[data-record-panel="Work"]',
           rowLocator: (view) => view.locator(`[data-record-panel="Work"] [data-row-content][data-record-id="${w.open.id}"]`),
         },
-        {
-          name: "project",
-          path: projectPath,
-          scopeSelector: '[data-record-panel="Work"]',
-          rowLocator: (view) => view.locator(`[data-record-panel="Work"] [data-row-content][data-record-id="${w.open.id}"]`),
-        },
       ];
 
       for (const route of routes) {
@@ -1991,6 +1985,126 @@ describe("client page: the phone tallies and the one task row", () => {
             void route;
           });
         }
+      }
+
+      // The project's own Tasks history places the same stored task's deadline
+      // beneath its title: the calendar and the whole date start at the title's
+      // leading edge on the second line, the urgency (absent here, because this
+      // task is not due soon) would ride beside that date, and the owner,
+      // priority and status share the third line with the status at the
+      // trailing edge. The title, its named pencil and both destinations are
+      // the same facts the other two routes check.
+      for (const theme of THEMES) {
+        const at = `project ${theme} ${PHONE}`;
+        await browserFixture.withPage({ origin: server.origin, path: projectPath }, { width: PHONE, theme }, async (view) => {
+          assert.ok(await view.locator('[data-record-panel="Work"]').count() > 0, `${at}: the project draws its Work panel`);
+          const row = view.locator(`[data-record-panel="Work"] [data-row-content][data-record-id="${w.open.id}"]`);
+          assert.equal(await row.count(), 1, `${at}: the project draws the stored task once`);
+          const geometry = await row.evaluate((element) => {
+            const boxOf = (rect: DOMRect) => ({
+              left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height,
+            });
+            const fragmentsOf = (root: Element) => {
+              const boxes: ReturnType<typeof boxOf>[] = [];
+              const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                if ((node.textContent ?? "").trim() === "") continue;
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                for (const rect of Array.from(range.getClientRects())) {
+                  if (rect.width > 0 && rect.height > 0) boxes.push(boxOf(rect));
+                }
+              }
+              return boxes;
+            };
+            const rect = element.getBoundingClientRect();
+            const rowStyle = getComputedStyle(element);
+            const titleLine = element.querySelector("[data-row-title]")!;
+            const factsLine = element.querySelector("[data-row-facts]")!;
+            const titleAnchor = titleLine.querySelector("a:not([href$='/edit'])")!;
+            const pencil = titleLine.querySelector("a[href$='/edit']")!;
+            const date = factsLine.querySelector("[data-row-date]")!;
+            const time = date.querySelector("time")!;
+            const owner = factsLine.querySelector('[data-fact="owner"]')!;
+            const priority = factsLine.querySelector('[data-fact="priority"]')!;
+            const status = factsLine.querySelector('[data-fact="status"]')!;
+            const urgency = factsLine.querySelector('[data-fact="urgency"]');
+            return {
+              content: {
+                left: rect.left + parseFloat(rowStyle.paddingLeft),
+                right: rect.right - parseFloat(rowStyle.paddingRight),
+              },
+              titleLine: boxOf(titleLine.getBoundingClientRect()),
+              titleAnchor: boxOf(titleAnchor.getBoundingClientRect()),
+              pencil: boxOf(pencil.getBoundingClientRect()),
+              date: boxOf(date.getBoundingClientRect()),
+              calendar: boxOf(date.querySelector("svg")!.getBoundingClientRect()),
+              time: boxOf(time.getBoundingClientRect()),
+              timeText: (time.textContent ?? "").trim(),
+              timeDateTime: time.getAttribute("datetime") ?? "",
+              timeFragments: fragmentsOf(time),
+              owner: boxOf(owner.getBoundingClientRect()),
+              ownerText: (owner.textContent ?? "").trim(),
+              ownerInitials: (owner.parentElement!.querySelector(".avatar")?.textContent ?? "").trim(),
+              priority: boxOf(priority.getBoundingClientRect()),
+              priorityText: (priority.textContent ?? "").trim(),
+              status: boxOf(status.getBoundingClientRect()),
+              statusText: (status.textContent ?? "").trim(),
+              urgency: urgency === null ? null : boxOf(urgency.getBoundingClientRect()),
+              titleText: (titleAnchor.textContent ?? "").trim(),
+              titleHref: titleAnchor.getAttribute("href") ?? "",
+              pencilHref: pencil.getAttribute("href") ?? "",
+              pencilName: (pencil.textContent ?? "").trim(),
+            };
+          });
+          // First line: the title and its named pencil, then the deadline
+          // directly beneath them at the same leading edge.
+          assert.ok(geometry.titleAnchor.bottom <= geometry.date.top + LAYOUT_EPSILON,
+            `${at}: the title sits above the date`);
+          const pencilCentre = (geometry.pencil.top + geometry.pencil.bottom) / 2;
+          assert.ok(pencilCentre >= geometry.titleAnchor.top - LAYOUT_EPSILON &&
+            pencilCentre <= geometry.titleAnchor.bottom + LAYOUT_EPSILON,
+            `${at}: the title and its pencil share the upper row`);
+          assert.ok(geometry.titleAnchor.right <= geometry.pencil.left + LAYOUT_EPSILON,
+            `${at}: the pencil rides after the title`);
+          assert.ok(geometry.pencil.right <= geometry.content.right + LAYOUT_EPSILON,
+            `${at}: the pencil stays inside the row`);
+          assert.ok(Math.abs(geometry.calendar.left - geometry.titleAnchor.left) <= LAYOUT_EPSILON,
+            `${at}: the calendar starts at the title's leading edge (${geometry.calendar.left.toFixed(2)} vs ${geometry.titleAnchor.left.toFixed(2)})`);
+          assert.ok(Math.abs(geometry.date.left - geometry.calendar.left) <= LAYOUT_EPSILON,
+            `${at}: the date starts at the calendar's leading edge`);
+          assert.ok(geometry.calendar.right <= geometry.time.left + LAYOUT_EPSILON,
+            `${at}: the calendar stands beside its date`);
+          assert.ok(Math.abs(geometry.time.top - geometry.calendar.top) <= 4,
+            `${at}: the calendar and the date share one line`);
+          assert.equal(geometry.timeFragments.length, 1, `${at}: the date stays on one line`);
+          assert.equal(geometry.timeText, "Fri 15 Jan 2027", `${at}: the whole date is printed`);
+          assert.equal(geometry.timeDateTime, "2027-01-15", `${at}: the stored date is kept`);
+          assert.equal(geometry.urgency, null, `${at}: a task due beyond the horizon shows no urgency`);
+          // Third line: the owner with initials, the priority and the status
+          // share the line beneath the date, the status at the trailing edge.
+          for (const part of [geometry.owner, geometry.priority, geometry.status]) {
+            assert.equal(draws(part), true, `${at}: each metadata part is drawn`);
+            assert.ok(part.top >= geometry.date.bottom - LAYOUT_EPSILON,
+              `${at}: each metadata part sits beneath the date`);
+            assert.ok(part.left >= geometry.content.left - LAYOUT_EPSILON &&
+              part.right <= geometry.content.right + LAYOUT_EPSILON,
+              `${at}: each metadata part sits inside the row's content edges`);
+          }
+          const tops = [geometry.owner.top, geometry.priority.top, geometry.status.top];
+          assert.ok(Math.max(...tops) - Math.min(...tops) <= 4,
+            `${at}: the owner, priority and status share one line (tops ${tops.map((one) => one.toFixed(1)).join(", ")})`);
+          assert.equal(geometry.ownerText, "Sam Rivera", `${at}: the whole owner name is printed`);
+          assert.equal(geometry.ownerInitials, "SR", `${at}: the owner's initials ride the same fact`);
+          assert.ok(geometry.priorityText.includes("Low"), `${at}: the priority word is printed`);
+          assert.equal(geometry.statusText, "Open", `${at}: the status word is printed`);
+          assert.ok(Math.abs(geometry.status.right - geometry.content.right) <= LAYOUT_EPSILON,
+            `${at}: the status takes the trailing edge of the facts (${geometry.status.right.toFixed(2)} vs ${geometry.content.right.toFixed(2)})`);
+          assert.equal(geometry.titleText, "Draft the quarterly plan", `${at}: the linked title`);
+          assert.equal(geometry.titleHref, `/tasks/${w.open.id}`, `${at}: the title destination`);
+          assert.equal(geometry.pencilHref, `/tasks/${w.open.id}/edit`, `${at}: the pencil destination`);
+          assert.equal(geometry.pencilName, "Edit Draft the quarterly plan", `${at}: the pencil keeps its accessible name`);
+        });
       }
 
       // The client profile's own row states every fact the metadata line holds,
