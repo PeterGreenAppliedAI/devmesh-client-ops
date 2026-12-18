@@ -30,6 +30,7 @@ import {
   createWorkItemOperation,
   setTaskStatusOperation,
   setWorkItemStateOperation,
+  attachTranscriptOperation,
 } from "./ops-writes.ts";
 
 /** One JSON reply the shell writes as `application/json; charset=utf-8`. */
@@ -62,7 +63,7 @@ function errorReply(status: number, error: string): OpsReply {
 function placementMissingMessage(error: MissingRecordError): string | undefined {
   const message = error.message;
   if (!message.endsWith(".")) return undefined;
-  for (const family of ["client", "engagement", "project", "task", "work item"] as const) {
+  for (const family of ["client", "engagement", "project", "task", "work item", "meeting"] as const) {
     if (message.startsWith(`Unknown ${family} `) && message.length > `Unknown ${family} .`.length) {
       return message;
     }
@@ -104,14 +105,35 @@ function validationReason(message: string): string {
 }
 
 /**
- * Map a refused or failed write to the API's own reply: a record or placement
- * refusal answers `400` with its readable reason, a missing target answers
- * `404` with the resolver's known unknown-target message or, for anything
- * else, the generic `Not found.`, and any other failure answers `500` with the
- * fixed generic reason so no exception message, path or store detail leaks.
+ * The transcript importer's classified content refusal, when `error` carries
+ * the importer's structurally checked `parser_refused` classification: its
+ * mapped status and the nested readable refusal message. Any other validation
+ * error is not a content refusal.
+ */
+function transcriptRefusal(error: ValidationError): { readonly status: number; readonly message: string } | undefined {
+  const classified = error as ValidationError & { readonly code?: unknown; readonly refusal?: unknown };
+  if (classified.code !== "parser_refused") return undefined;
+  const refusal = classified.refusal as { readonly code?: unknown; readonly message?: unknown } | undefined;
+  if (typeof refusal !== "object" || refusal === null) return undefined;
+  if (typeof refusal.code !== "string" || typeof refusal.message !== "string") return undefined;
+  return { status: refusal.code === "too_large" ? 413 : 400, message: refusal.message };
+}
+
+/**
+ * Map a refused or failed write to the API's own reply: a classified transcript
+ * content refusal answers `413` for `too_large` and `400` otherwise with the
+ * refusal's own readable message, a record or placement refusal answers `400`
+ * with its readable reason, a missing target answers `404` with the resolver's
+ * known unknown-target message or, for anything else, the generic
+ * `Not found.`, and any other failure answers `500` with the fixed generic
+ * reason so no exception message, path or store detail leaks.
  */
 function writeFailure(error: unknown): OpsReply {
-  if (error instanceof ValidationError) return errorReply(400, validationReason(error.message));
+  if (error instanceof ValidationError) {
+    const refusal = transcriptRefusal(error);
+    if (refusal !== undefined) return errorReply(refusal.status, refusal.message);
+    return errorReply(400, validationReason(error.message));
+  }
   if (error instanceof MissingRecordError) {
     return errorReply(404, placementMissingMessage(error) ?? "Not found.");
   }
@@ -393,6 +415,8 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
         return pendingWriteReply(setTaskStatusOperation(store, args));
       case "set_work_item_state":
         return pendingWriteReply(setWorkItemStateOperation(store, args));
+      case "attach_transcript":
+        return pendingWriteReply(attachTranscriptOperation(store, args));
       default:
         return errorReply(400, OPS_UNKNOWN_OPERATION);
     }

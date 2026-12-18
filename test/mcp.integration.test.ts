@@ -1,5 +1,5 @@
 /**
- * One sequential end-to-end session of the complete 16-tool workflow: a real
+ * One sequential end-to-end session of the complete 17-tool workflow: a real
  * stdio MCP child behind the SDK client, driven against one temporary web
  * workspace on an ephemeral loopback port. North / Build / Launch is seeded
  * through the owned store, and every tool call is compared with the committed
@@ -29,6 +29,7 @@ const EXPECTED_TOOLS = [
   "create_meeting",
   "set_task_status",
   "set_work_item_state",
+  "attach_transcript",
 ];
 
 type Json = Record<string, unknown>;
@@ -65,8 +66,8 @@ const SCOPE = {
   project: { id: "project-1", name: "Launch" },
 };
 
-describe("MCP integration: the complete 16-tool Claude Desktop workflow", () => {
-  it("discovers all 16 tools, creates, looks up, queries, updates and refuses archival in one session", async () => {
+describe("MCP integration: the complete 17-tool Claude Desktop workflow", () => {
+  it("discovers all 17 tools, creates, looks up, queries, updates and refuses archival in one session", async () => {
     const harness = await startHarness({ now: () => new Date(2026, 11, 21, 12) });
     try {
       const store = harness.store;
@@ -74,10 +75,10 @@ describe("MCP integration: the complete 16-tool Claude Desktop workflow", () => 
       await store.createEngagement({ clientId: "client-1", name: "Build" });
       await store.createProject({ engagementId: "engagement-1", name: "Launch" });
 
-      // Discovery: the sorted names and count are the literal 16-name list.
+      // Discovery: the sorted names and count are the literal 17-name list.
       const listed = await harness.client.listTools();
       const names = listed.tools.map((tool) => tool.name).sort();
-      assert.equal(names.length, 16, "exactly 16 tools are advertised");
+      assert.equal(names.length, 17, "exactly 17 tools are advertised");
       assert.deepEqual(names, [...EXPECTED_TOOLS].sort(), "the advertised names match the literal expected catalogue");
 
       // The two update schemas are closed two-field objects.

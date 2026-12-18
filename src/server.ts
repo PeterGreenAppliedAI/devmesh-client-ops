@@ -44,12 +44,108 @@ import {
   type MultipartFile,
   type MultipartOutcome,
 } from "./transcript-multipart.ts";
+import { MAX_CONTENT_BYTES } from "./transcript.ts";
 
 export { escapeHtml, FormError, redirect, renderForm, renderFormError, renderPage } from "./html.ts";
 export type { FieldError, FieldSpec, Page, Redirect } from "./html.ts";
 
 /** The request body limit: a form body is small. */
 export const DEFAULT_MAX_BODY_BYTES = 16 * 1024;
+
+/**
+ * The inclusive JSON wire ceiling for a candidate `attach_transcript` body: six
+ * bytes per content byte cover a JSON Unicode escape of one ASCII content byte,
+ * plus the ordinary 16 KiB allowance for the surrounding envelope. No other
+ * operation gains it; the shell checks the completed body establishes that one
+ * operation before dispatch.
+ */
+const ATTACH_TRANSCRIPT_MAX_BODY_BYTES = 6 * MAX_CONTENT_BYTES + DEFAULT_MAX_BODY_BYTES;
+
+/** The bounded prefix inspected when a JSON body first crosses the ordinary limit. */
+const JSON_PREFIX_BYTES = DEFAULT_MAX_BODY_BYTES;
+
+/** The one operation a body above the ordinary limit may establish. */
+const ATTACH_TRANSCRIPT_OPERATION = "attach_transcript";
+
+/**
+ * An optional JSON collection policy for the captured operation slot: the hard
+ * ceiling the body may reach, and the bounded prefix test that decides whether
+ * a body first crossing the ordinary limit is a candidate attachment envelope.
+ */
+interface JsonCollectionPolicy {
+  readonly hardLimit: number;
+  readonly acceptsPrefix: (prefix: string) => boolean;
+}
+
+/** True for the four JSON whitespace characters. */
+function isJsonWhitespace(text: string, at: number): boolean {
+  const ch = text[at];
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
+/** The first index at or after `from` that is not JSON whitespace. */
+function skipJsonWhitespace(text: string, from: number): number {
+  let at = from;
+  while (at < text.length && isJsonWhitespace(text, at)) at += 1;
+  return at;
+}
+
+/** True when the character at `at` ends a JSON token or the prefix ends there. */
+function endsToken(text: string, at: number): boolean {
+  if (at >= text.length) return true;
+  const ch = text[at];
+  return ch === "," || ch === "}" || isJsonWhitespace(text, at);
+}
+
+/**
+ * Recognize, inside the bounded prefix, an anchored opening object whose first
+ * member either names the attach_transcript operation or opens the arguments
+ * object, so both ordinary JSON member orders stay usable. Any other prefix —
+ * whitespace only, another operation, or a non-object — is refused.
+ */
+function acceptsAttachTranscriptPrefix(prefix: string): boolean {
+  const open = skipJsonWhitespace(prefix, 0);
+  if (prefix[open] !== "{") return false;
+  const member = skipJsonWhitespace(prefix, open + 1);
+  if (prefix.startsWith('"operation"', member)) {
+    const colon = skipJsonWhitespace(prefix, member + '"operation"'.length);
+    if (prefix[colon] !== ":") return false;
+    const value = skipJsonWhitespace(prefix, colon + 1);
+    const token = `"${ATTACH_TRANSCRIPT_OPERATION}"`;
+    return prefix.startsWith(token, value) && endsToken(prefix, value + token.length);
+  }
+  if (prefix.startsWith('"arguments"', member)) {
+    const colon = skipJsonWhitespace(prefix, member + '"arguments"'.length);
+    if (prefix[colon] !== ":") return false;
+    return prefix[skipJsonWhitespace(prefix, colon + 1)] === "{";
+  }
+  return false;
+}
+
+/**
+ * Confirm a completed oversized body establishes the attach_transcript
+ * operation: fatal UTF-8 decoding, JSON parsing and an own top-level
+ * `operation` equal to that name. The complete envelope and schema validation
+ * still run afterwards in the operation entry point. A body that cannot
+ * establish the operation is refused through the shell's 413 path.
+ */
+function establishesAttachTranscript(bytes: Uint8Array): boolean {
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return false;
+  }
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (typeof envelope !== "object" || envelope === null || Array.isArray(envelope)) return false;
+  if (!Object.prototype.hasOwnProperty.call(envelope, "operation")) return false;
+  return (envelope as { readonly operation?: unknown }).operation === ATTACH_TRANSCRIPT_OPERATION;
+}
 
 /**
  * A route's result: a page, a redirect, a plain-text error, or a binary body.
@@ -523,24 +619,51 @@ function isMediaType(header: string | undefined, expected: string): boolean {
  * caller writes the 413. Incomplete framing answers 400. The connection is then
  * answered in full instead of being dropped under the client.
  */
-function readBody(message: IncomingMessage, limit: number): Promise<Buffer> {
+function readBody(message: IncomingMessage, limit: number, policy?: JsonCollectionPolicy): Promise<Buffer> {
   const declaredHeader = message.headers["content-length"];
   const declared = typeof declaredHeader === "string" && /^\d+$/.test(declaredHeader) ? Number(declaredHeader) : null;
-  if (declared !== null && declared > limit) return Promise.reject(new Rejection(413));
+  // The declared length is checked against the applicable hard ceiling before
+  // any byte is read: the ordinary limit, or a policy's own ceiling.
+  const ceiling = policy === undefined ? limit : policy.hardLimit;
+  if (declared !== null && declared > ceiling) return Promise.reject(new Rejection(413));
   return new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     let settled = false;
+    // A policy-backed body above the ordinary limit stays collected only once
+    // the bounded prefix authorized it. The decision is made once.
+    let authorized = policy === undefined;
+    /** The first bounded bytes collected so far, for the one prefix inspection. */
+    function prefixText(): string {
+      const parts: Buffer[] = [];
+      let remaining = JSON_PREFIX_BYTES;
+      for (const chunk of chunks) {
+        if (remaining <= 0) break;
+        parts.push(chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk);
+        remaining -= parts[parts.length - 1].byteLength;
+      }
+      return Buffer.concat(parts).toString("utf8");
+    }
     function onData(chunk: string | Buffer): void {
       if (settled) return;
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       size += buffer.byteLength;
-      if (size > limit) {
+      if (size > ceiling) {
         settled = true;
         reject(new Rejection(413));
         return;
       }
       chunks.push(buffer);
+      if (authorized || size <= limit) return;
+      // The body first crossed the ordinary limit: inspect the bounded prefix
+      // once. A policy that refuses it settles the promise now, before the
+      // stream finishes, and the listeners keep draining the remainder.
+      if (policy !== undefined && policy.acceptsPrefix(prefixText())) {
+        authorized = true;
+        return;
+      }
+      settled = true;
+      reject(new Rejection(413));
     }
     function onEnd(): void {
       cleanup();
@@ -1061,7 +1184,17 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         if (!isJsonContentType(singleHeader(req, "content-type"))) {
           throw new Rejection(415);
         }
-        const bytes = await readBody(req, DEFAULT_MAX_BODY_BYTES);
+        // Only this captured JSON slot may collect above the ordinary limit,
+        // and only for a candidate attach_transcript envelope: the bounded
+        // prefix authorizes continued collection and the completed oversized
+        // body must establish that one own top-level operation before dispatch.
+        const bytes = await readBody(req, DEFAULT_MAX_BODY_BYTES, {
+          hardLimit: ATTACH_TRANSCRIPT_MAX_BODY_BYTES,
+          acceptsPrefix: acceptsAttachTranscriptPrefix,
+        });
+        if (bytes.byteLength > DEFAULT_MAX_BODY_BYTES && !establishesAttachTranscript(bytes)) {
+          throw new Rejection(413);
+        }
         const reply = await opsRoute.run(bytes);
         if (!claimReply(req, res, state)) return;
         send(res, reply.status, reply.body, "application/json; charset=utf-8");

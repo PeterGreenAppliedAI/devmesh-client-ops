@@ -18,6 +18,8 @@
  * projection in `src/ops-records.ts`.
  */
 import { MissingRecordError } from "./model.ts";
+import { submitTranscript } from "./transcript-import.ts";
+import { transcriptService, type TranscriptImportOutcome } from "./transcript-store.ts";
 import type {
   EngagementStatus,
   ItemKind,
@@ -303,4 +305,41 @@ export async function setWorkItemStateOperation(
   visibleItem(store.snapshot(), itemId);
   const item = await store.updateItem(itemId, { state: optionalString(args, "state") as ItemState });
   return { item: workItemDetail(store.snapshot(), item) };
+}
+
+/**
+ * Find one visible meeting by its exact stored id in the committed snapshot. An
+ * absent id and an effectively archived meeting (its own flag or an archived
+ * ancestor) are the same refusal, naming the meeting the caller asked for.
+ */
+function visibleMeeting(snapshot: Snapshot, meetingId: string): void {
+  const meeting = snapshot.meetings.find((entry) => entry.id === meetingId);
+  if (meeting === undefined || isEffectivelyArchived(snapshot, meeting)) {
+    throw new MissingRecordError(`Unknown meeting ${meetingId}.`);
+  }
+}
+
+/**
+ * Attach plain transcript text to one visible meeting through the existing web
+ * paste importer on the running store. The supplied id is a stored id, so it is
+ * encoded once for the importer's raw URL segment, and the text is passed
+ * unchanged: validation, canonical reuse, original retention, queueing,
+ * persistence and activity stay with the borrowed transcript service, so this
+ * handler opens no second store and performs no separate meeting edit. Only the
+ * committed meeting id and the classified outcome are projected.
+ */
+export async function attachTranscriptOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{ readonly meetingId: string; readonly outcome: TranscriptImportOutcome }> {
+  const meetingId = optionalString(args, "meetingId") ?? "";
+  const text = optionalString(args, "text") ?? "";
+  visibleMeeting(store.snapshot(), meetingId);
+  const imported = await submitTranscript(transcriptService(store), {
+    kind: "meeting",
+    rawId: encodeURIComponent(meetingId),
+    fields: { paste: text },
+    file: null,
+  });
+  return { meetingId: imported.meeting.id, outcome: imported.outcome };
 }
