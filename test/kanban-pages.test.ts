@@ -20,12 +20,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import {
+  allCardIds,
   boardScope,
   cardOfId,
   boardCardOf,
   boardTokens,
   boardTracksIn,
   cardLayoutOf,
+  historyCardLayoutOf,
+  historyPeriodOf,
+  historyRowLayoutOf,
+  historyRowsTracksIn,
+  type BoardHistoryPeriod,
   laneCounts,
   laneHeadingOf,
   laneOfKind,
@@ -298,7 +304,8 @@ describe("board paths", () => {
 
   it("reflows the lanes and keeps the panel's facts and controls reachable at every width", async () => {
     // A board with one card in Open, one in Waiting and one in Done, so every
-    // lane that anchors its panel in a different direction is exercised.
+    // lane that anchors its panel in a different direction is exercised and the
+    // finished card can be revealed as its own period's card.
     const tasks = [
       seedTask("open", "Open one"),
       seedTask("waiting", "Waiting one"),
@@ -319,14 +326,23 @@ describe("board paths", () => {
     const revealed = readKanban(revealedHtml);
     assert.deepEqual(revealed.historyPeriods.flatMap((one) => one.cards).map((card) => card.id), [tasks[2]!.id],
       "the finished task is revealed in the board's grouped history");
-    assert.deepEqual(read.lanes.map((lane) => lane.name), ["Open", "In progress", "Waiting"]);
+    assert.deepEqual(revealed.lanes.map((lane) => lane.name), ["Open", "In progress", "Waiting"]);
+    const finishedPeriod = revealed.historyPeriods[0]!;
     for (const [width, tracks] of [[1366, 3], [1000, 2], [560, 1]] as const) {
-      await browserFixture.withPage({ html }, { width, theme: "light" }, async (view) => {
+      // The revealed finished card is checked with the same facts and control
+      // checks as the active lanes, its period standing in place of the lane,
+      // and its period draws its own finished cards on the same columns.
+      await browserFixture.withPage({ html: revealedHtml }, { width, theme: "light" }, async (view) => {
         assert.equal((await boardTracksIn(view, `${width}px board`)).length, tracks,
           `${width}px: the board draws ${tracks} column${tracks === 1 ? "" : "s"}`);
-        for (const task of tasks.slice(0, 2)) {
-          const layout = await cardLayoutOf(view, task.status, task.id);
-          const at = `${width}px / ${task.title}`;
+        assert.equal((await historyRowsTracksIn(view, finishedPeriod.period)).length, tracks,
+          `${width}px: the finished period draws ${tracks} column${tracks === 1 ? "" : "s"}`);
+        for (const task of tasks) {
+          const at0 = `${width}px / ${task.title}`;
+          const layout = task.status === "done"
+            ? await historyCardLayoutOf(view, finishedPeriod.period, task.id)
+            : await cardLayoutOf(view, task.status, task.id);
+          const at = at0;
           // The panel's five facts and its form never grow the card or its lane,
           // and they are all shown with one select and one submit between them.
           assert.equal(layout.cardKeepsHeight, true, `${at}: the card keeps its closed height`);
@@ -344,9 +360,11 @@ describe("board paths", () => {
     }
     // The panel takes no card or lane space in either theme.
     for (const theme of ["light", "dark"] as const) {
-      await browserFixture.withPage({ html }, { width: 1366, theme }, async (view) => {
-        for (const task of tasks.slice(0, 2)) {
-          const layout = await cardLayoutOf(view, task.status, task.id);
+      await browserFixture.withPage({ html: revealedHtml }, { width: 1366, theme }, async (view) => {
+        for (const task of tasks) {
+          const layout = task.status === "done"
+            ? await historyCardLayoutOf(view, finishedPeriod.period, task.id)
+            : await cardLayoutOf(view, task.status, task.id);
           assert.equal(layout.cardKeepsHeight, true, `${theme}: the card keeps its closed height`);
           assert.equal(layout.laneKeepsHeight, true, `${theme}: the lane keeps its closed height`);
         }
@@ -703,6 +721,96 @@ describe("a board read once, the way an operator meets it", () => {
       assert.equal(cardOfId(after, task.id)!.title, "Draft the brief");
     } finally {
       await server.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Revealed finished rows: one finished card in each expanded week
+// ---------------------------------------------------------------------------
+
+describe("revealed finished rows", () => {
+  it("lays one finished card in each expanded week across the period, keeping its tools, dates and Done badge", async () => {
+    // The reference day is pinned at midday on 18 December 2026, so the two
+    // finished days fall into This week and Last week and the board's own local
+    // system day names the same day.
+    let now = new Date(2026, 11, 17, 12, 0, 0);
+    const restore = withSystemClock(() => now);
+    let server: Running | undefined;
+    try {
+      server = await running();
+      const h = await hierarchy(server.store);
+      const base = { clientId: h.client.id, engagementId: h.engagement.id };
+      // The store stamps each finished task's completion day from its own
+      // clock, so the first week's card is finished on the reference week and
+      // the second's on the week before it.
+      const thisWeek = await server.store.createTask({
+        ...base,
+        title: "Send the workshop notes",
+        status: "done",
+        owner: "Sam Rivera",
+        priority: "low",
+        dueDate: "2026-12-18",
+      });
+      now = new Date(2026, 11, 10, 12, 0, 0);
+      const lastWeek = await server.store.createTask({
+        ...base,
+        title: "Review the homepage copy",
+        status: "done",
+        owner: "Sam Rivera",
+        priority: "low",
+        dueDate: "2026-12-11",
+      });
+      now = new Date(2026, 11, 18, 12, 0, 0);
+      const stored = server.store.snapshot().tasks;
+      assert.equal(stored.find((one) => one.id === thisWeek.id)?.finishedOn, "2026-12-17");
+      assert.equal(stored.find((one) => one.id === lastWeek.id)?.finishedOn, "2026-12-10");
+      const page = await send(server.origin, { path: "/kanban", cookie: "devmesh_show_done=1" });
+      const board = readKanban(page.body);
+      const revealed = ["this-week", "last-week"].map((key) => historyPeriodOf(board, key));
+      assert.equal(revealed.every((one) => one !== undefined), true, "both expanded weeks are revealed");
+      const periods = revealed as readonly BoardHistoryPeriod[];
+      assert.deepEqual(periods.map((one) => one.open), [true, true], "both week bars open on arrival");
+      assert.deepEqual(
+        periods.map((one) => one.cards.map((card) => card.id)),
+        [[thisWeek.id], [lastWeek.id]],
+        "each week holds its own single finished card",
+      );
+      assert.ok(periods[0]!.summary.includes("1 done"), "the week bar counts its one done card");
+      for (const [width, tracks] of [[1366, 3], [1000, 2], [560, 1]] as const) {
+        await browserFixture.withPage({ html: page.body }, { width, theme: "light" }, async (view) => {
+          for (const task of [thisWeek, lastWeek]) {
+            const at = `${width}px / ${task.title}`;
+            const period = task === thisWeek ? "this-week" : "last-week";
+            assert.equal((await historyRowsTracksIn(view, period)).length, tracks,
+              `${width}px: the ${period} period draws ${tracks} column${tracks === 1 ? "" : "s"}`);
+            const layout = await historyCardLayoutOf(view, period, task.id);
+            assert.equal(layout.cardKeepsHeight, true, `${at}: the finished card keeps its closed height`);
+            assert.equal(layout.oneSelectAndSubmit, true, `${at}: the form's select and submit are shown`);
+            assert.deepEqual(layout.factLabels, ["Client", "Engagement", "Project", "Owner", "Due date"], `${at}: every fact row is labelled`);
+            assert.equal(layout.factValues.length, 5, `${at}: every fact row prints a value`);
+            assert.equal(layout.closeShown, true, `${at}: the × is offered while the panel is open`);
+            assert.ok(layout.panelWidth > 0, `${at}: the panel states its own width`);
+            assert.ok(layout.triggerWidth > 0, `${at}: the trigger is rendered`);
+            if (width === 1366) {
+              // Above two columns one finished card in a period spans it as a
+              // horizontal row: title and client in one column, owner beside
+              // them, the finish above the due line, and the priority, Done
+              // badge and options in their own last column.
+              const row = await historyRowLayoutOf(view, period, task.id);
+              assert.equal(row.titleAndClientStacked, true, `${at}: title and client share the first column`);
+              assert.equal(row.ownerBesideTitle, true, `${at}: the owner sits beside the title`);
+              assert.equal(row.finishAboveDue, true, `${at}: the finish line sits above its own due line`);
+              assert.equal(row.toolsInOwnColumn, true, `${at}: the tools sit in their own column`);
+              assert.equal(row.toolsShown, true, `${at}: every tool is rendered`);
+              assert.deepEqual(row.toolTexts.slice(0, 2), ["Low", "Done"], `${at}: priority and Done badge read in order`);
+            }
+          }
+        });
+      }
+    } finally {
+      await server?.close();
+      restore();
     }
   });
 });
@@ -1722,9 +1830,22 @@ describe("board archives", () => {
       const stored = server.store.snapshot().tasks.find((candidate) => candidate.id === task.id)!;
       assert.equal(stored.status, "done");
       assert.equal(stored.archived, true, "the move keeps the flag");
-      // The redirected board still hides the archived task.
-      const board = await send(server.origin, { path: "/kanban" });
-      assert.deepEqual(laneTaskIds(readKanban(board.body), "Done"), [], "the active board draws no Done lane");
+      // The redirected board still hides the archived task. The board draws
+      // three active lanes and, with Show done on, its finished history; the
+      // archived task appears in neither its displayed cards nor the finished
+      // count the switch states.
+      const board = await send(server.origin, { path: "/kanban", cookie: "devmesh_show_done=1" });
+      assert.equal(board.status, 200);
+      const boardReading = readKanban(board.body);
+      assert.equal(boardReading.showDone?.enabled, true, "the remembered Show done choice is on");
+      assert.equal(
+        allCardIds(boardReading).includes(task.id),
+        false,
+        "no lane or revealed period displays the archived task",
+      );
+      assert.equal(boardReading.historyPeriods.some((period) => period.cards.some((card) => card.id === task.id)), false,
+        "the revealed finished history holds no archived card");
+      assert.equal(boardReading.showDone?.count, "0", "the finished count leaves the archived task out");
     } finally {
       await server.close();
     }

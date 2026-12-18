@@ -384,7 +384,7 @@ function card(
   // ancestry links or the form.
   return [
     `<li class="row board-card" data-row data-record-id="${escapeHtml(task.id)}">`,
-    `<div class="card-tools">`,
+    `<div class="card-tools" data-field="tools">`,
     priority,
     statusField,
     `<details class="card-options" data-disclosure="options"><summary aria-label="Task options for ${escapeHtml(task.title)}">${icon("more")}<span class="visually-hidden">${TASK_OPTIONS}</span><span class="close-position" aria-hidden="true"><span class="close-hit" data-close>${icon("close")}</span></span></summary>`,
@@ -869,6 +869,13 @@ export const BOARD_STYLE = [
   ".board-history .history-period+.history-period{margin-top:var(--space-2)}",
   ".board-history .history-rows{list-style:none;margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-0);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-3);align-items:start}",
   ".board-history .board-card{margin-bottom:var(--space-0)}",
+  // A period that holds one finished card lays it out as the reference's one
+  // horizontal row spanning the period: the title and client in the first
+  // column, the owner in the second, the finish and due lines in the third and
+  // the priority, Done badge and options in the last. Two or more cards in a
+  // period keep the card grid above.
+  ".board-history .history-rows>.board-card:only-child{grid-column:1/-1}",
+  "@media (min-width:1001px){.board-history .history-rows>.board-card:only-child{grid-template-columns:minmax(0,1.4fr) minmax(124px,1fr) minmax(210px,1fr) auto;align-items:center;gap:var(--space-2) var(--space-4);padding:var(--space-3) var(--space-4)}.board-history .history-rows>.board-card:only-child .card-face{display:contents}.board-history .history-rows>.board-card:only-child .card-title{grid-column:1;grid-row:1;margin:var(--space-0)}.board-history .history-rows>.board-card:only-child .card-client{grid-column:1;grid-row:2}.board-history .history-rows>.board-card:only-child .card-owner{grid-column:2;grid-row:1/3;margin:var(--space-0)}.board-history .history-rows>.board-card:only-child .finished{grid-column:3;grid-row:1}.board-history .history-rows>.board-card:only-child .card-bottom{grid-column:3;grid-row:2;padding-top:var(--space-0);border-top:0}.board-history .history-rows>.board-card:only-child .card-tools{grid-column:4;grid-row:1/3}}",
   // A history card spans the whole content column, so its ellipsis already sits
   // at the far right: the panel and its × drop beneath the trigger, right-aligned
   // and bounded to the viewport, instead of floating off the page edge.

@@ -409,14 +409,101 @@ export function boardCardOf(view: BrowserPage, lane: string, taskId: string): Lo
   return boardLaneOf(view, lane).locator(`[data-record-id="${taskId}"]`).first();
 }
 
-/** One revealed history period inside the board, found by its period key. */
+/**
+ * The Board panel's own history region, holding the revealed finished periods,
+ * with a main-scoped fallback for a standalone board.
+ */
+export function boardHistoryOf(view: BrowserPage): Locator {
+  return view
+    .locator('[data-panel="task-board"] [data-board-history]')
+    .or(view.locator('main [data-board-history]'))
+    .first();
+}
+
+/** One revealed history period inside the board history, found by its period key. */
 export function boardHistoryPeriodOf(view: BrowserPage, period: string): Locator {
-  return view.locator(`[data-history-period="${period}"]`).first();
+  return boardHistoryOf(view).locator(`[data-history-period="${period}"]`).first();
 }
 
 /** One card inside a revealed history period, found by the stored task id. */
 export function boardHistoryCardOf(view: BrowserPage, period: string, taskId: string): Locator {
   return boardHistoryPeriodOf(view, period).locator(`[data-record-id="${taskId}"]`).first();
+}
+
+/** The list of finished cards one revealed period draws, which shares the board's grid. */
+export function boardHistoryRowsOf(view: BrowserPage, period: string): Locator {
+  return boardHistoryPeriodOf(view, period).locator("ul").first();
+}
+
+/** The number of used grid tracks one revealed period draws its cards on. */
+export async function historyRowsTracksIn(view: BrowserPage, period: string): Promise<number[]> {
+  const rows = boardHistoryRowsOf(view, period);
+  const css = await computedStyle(rows, ["grid-template-columns"]);
+  return usedTracks(css["grid-template-columns"] ?? "", `${period} history rows`);
+}
+
+/**
+ * One single finished card's horizontal layout, as its period lays it out: the
+ * title and client stacked in the first column, the owner beside them in the
+ * second, the finish line above the due line in the third and the priority,
+ * Done badge and options tools in the last.
+ */
+export interface HistoryRowLayout {
+  /** True when the title and the client sit in one column, the client below. */
+  readonly titleAndClientStacked: boolean;
+  /** True when the owner sits right of title and client and left of the dates. */
+  readonly ownerBesideTitle: boolean;
+  /** True when the finish line and its due line share one column, finish above. */
+  readonly finishAboveDue: boolean;
+  /** True when the priority, Done badge and options tools sit in their own last column. */
+  readonly toolsInOwnColumn: boolean;
+  /** The tools' own priority wording, status badge and options summary, in order. */
+  readonly toolTexts: readonly string[];
+  /** True when every one of those tools is rendered inside the row. */
+  readonly toolsShown: boolean;
+}
+
+/** Read one revealed finished card's horizontal per-period layout live. */
+export async function historyRowLayoutOf(
+  view: BrowserPage,
+  period: string,
+  taskId: string,
+): Promise<HistoryRowLayout> {
+  const card = boardHistoryCardOf(view, period, taskId);
+  const what = `${taskId} finished row`;
+  const title = card.locator('[data-field="title"]').first();
+  const client = card.locator('[data-field="face"] [data-field="client"]').first();
+  const owner = card.locator('[data-field="face"] [data-field="owner"]').first();
+  const finished = card.locator('[data-field="finished"]').first();
+  const due = card.locator('[data-field="date"]').first();
+  const tools = card.locator('[data-field="tools"]').first();
+  const [titleBox, clientBox, ownerBox, finishedBox, dueBox, toolsBox] = await Promise.all([
+    renderedBox(title, `${what} title`),
+    renderedBox(client, `${what} client`),
+    renderedBox(owner, `${what} owner`),
+    renderedBox(finished, `${what} finished`),
+    renderedBox(due, `${what} due`),
+    renderedBox(tools, `${what} tools`),
+  ]);
+  const priority = tools.locator('[data-field="priority"]').first();
+  const status = tools.locator('[data-field="status"]').first();
+  const options = tools.locator('[data-disclosure="options"] summary').first();
+  const toolTexts = [
+    (await priority.innerText()).trim(),
+    (await status.innerText()).trim(),
+    (await options.innerText()).trim(),
+  ];
+  const toolsShown =
+    (await priority.isVisible()) && (await status.isVisible()) && (await options.isVisible());
+  const leftAligned = (a: number, b: number): boolean => Math.abs(a - b) <= LAYOUT_EPSILON;
+  return {
+    titleAndClientStacked: leftAligned(titleBox.left, clientBox.left) && clientBox.top >= titleBox.bottom - LAYOUT_EPSILON,
+    ownerBesideTitle: ownerBox.left >= titleBox.right - LAYOUT_EPSILON && ownerBox.left < finishedBox.left,
+    finishAboveDue: leftAligned(finishedBox.left, dueBox.left) && dueBox.top >= finishedBox.bottom - LAYOUT_EPSILON,
+    toolsInOwnColumn: toolsBox.left >= dueBox.right - LAYOUT_EPSILON && toolsBox.top <= titleBox.bottom,
+    toolTexts,
+    toolsShown,
+  };
 }
 
 /** The number of used grid tracks the board itself draws at the live width. */
@@ -523,8 +610,32 @@ export async function cardLayoutOf(
   laneKind: string,
   taskId: string,
 ): Promise<CardLayout> {
-  const card = boardCardOf(view, laneKind, taskId);
-  const lane = boardLaneOf(view, laneKind);
+  return await cardLayoutIn(
+    boardCardOf(view, laneKind, taskId),
+    boardLaneOf(view, laneKind),
+    taskId,
+  );
+}
+
+/**
+ * One revealed finished card's disclosed panel as the browser lays it out when
+ * opened natively: the same five facts, one select and one submit as a lane
+ * card, measured against the period that holds it in place of a lane.
+ */
+export async function historyCardLayoutOf(
+  view: BrowserPage,
+  period: string,
+  taskId: string,
+): Promise<CardLayout> {
+  return await cardLayoutIn(
+    boardHistoryCardOf(view, period, taskId),
+    boardHistoryPeriodOf(view, period),
+    taskId,
+  );
+}
+
+/** Measure one card's native options disclosure against the container holding it. */
+async function cardLayoutIn(card: Locator, lane: Locator, taskId: string): Promise<CardLayout> {
   const details = card.locator('details[data-disclosure="options"]').first();
   const summary = details.locator("summary").first();
   const what = `${taskId} options`;
