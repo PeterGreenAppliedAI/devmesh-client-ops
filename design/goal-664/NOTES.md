@@ -1,11 +1,16 @@
-# Show done
+# Finished work
 
-**A · Inline history** puts the switch beside List and Board. The table keeps its columns when finished tasks appear. I recommend A because the switch stays easy to find even when the open list is long.
+Show done and Show closed sit beside the relevant list controls. Both default to off. The count beside each switch shows how many records it reveals. Totals include finished work regardless of visibility.
 
-**B · Completion timeline** puts the switch below open work. A vertical line connects weekly groups and collapsed months, making it easy to scan back through time.
+- **Tasks** opens with three active rows. Turn on Show done to see the original undated task under Earlier. Switching between List and Board keeps the filter.
+- **Kanban** previews a remembered on state. Three active lanes stay in place, with completed cards and their move controls below.
+- **Work items** previews Show closed on. Closed rows keep the table columns and show the closing date beneath the title.
+- **Client** adds Show done to Current tasks. Open blockers and Decisions share a Work items panel and one Show closed switch.
+- **Engagement** places each switch beside the corresponding project list heading.
+- **Project** gives Tasks and Work items independent switches and keeps the totals visible.
 
-**C · Weekly comparison** starts on Board. The two latest weeks sit side by side below active lanes and stack on phones.
+This week and Last week start open. Earlier months collapse to one row each. Earlier holds records without dates. Kanban and Work items include three extra synthetic examples each. Append `#history` to the other page addresses to try those examples with the switches.
 
-A shows the default with the four supplied tasks. The undated completion sits in Earlier. B and C preview a remembered choice with three additional synthetic completions. To try that history in A, append `#history` to the page address and turn on Show done.
+The static files demonstrate filtering and grouping. Saving preferences and recording or clearing dates on completion or reopening belong to the app and its interfaces. Search still covers all records. Filtering never archives anything.
 
-The switch works across both views. These static mockups don’t save preferences or record dates. Work items would use the same pattern with Show closed. Search stays unchanged.
+Markup, controls and responsive CSS rules were checked. The sandbox prevented Chromium from starting, so rendered layouts remain unverified.
