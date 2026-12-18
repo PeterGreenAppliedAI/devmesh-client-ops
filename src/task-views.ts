@@ -25,6 +25,7 @@ import { createStartHref } from "./create-start-pages.ts";
 import { escapeHtml, primaryAddLink, renderPage, type Page } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
 import { icon } from "./ui-icons.ts";
+import { historySwitch } from "./history-controls.ts";
 import type { Snapshot } from "./store.ts";
 
 /** The two views the Task view switch offers, in bar order. */
@@ -55,6 +56,12 @@ export interface TaskDocument {
   readonly board: TaskPanel;
   /** Extra stylesheets this document carries after its own, such as the board addition. */
   readonly styles?: readonly string[];
+  /** The remembered Show done choice both panels share. */
+  readonly showDone?: boolean;
+  /** How many finished tasks the switch counts, visible or not. */
+  readonly doneCount?: number;
+  /** The effective List sort the List view's return form keeps. */
+  readonly listSort?: string;
 }
 
 /**
@@ -115,8 +122,32 @@ function boardIntro(heroHtml: string, toolbarHtml: string): string {
  * the same toolbar, so the switch and the creation action share one row at
  * every width and an empty workspace keeps both.
  */
-function toolbar(initial: TaskView, action: string): string {
+function toolbar(
+  initial: TaskView,
+  action: string,
+  showDone: boolean,
+  doneCount: number,
+  listSort: string,
+): string {
   const listChecked = initial === "list";
+  // The one remembered Show done choice, rendered once per view so the form a
+  // person activates posts the canonical destination of the view they see:
+  // List returns to `/tasks` keeping its effective sort, Board to `/kanban`.
+  // The checked view radio decides which one is visually shown and reachable,
+  // so the hidden panel's form leaves the keyboard sequence with it.
+  const listForm = historySwitch({
+    kind: "done",
+    enabled: showDone,
+    count: doneCount,
+    returnTo: "/tasks",
+    sort: listSort,
+  });
+  const boardForm = historySwitch({
+    kind: "done",
+    enabled: showDone,
+    count: doneCount,
+    returnTo: "/kanban",
+  });
   return [
     `<div class="toolbar" data-tasks-toolbar>`,
     `<fieldset class="views" data-view-switch>`,
@@ -124,6 +155,9 @@ function toolbar(initial: TaskView, action: string): string {
     choice("list", "List", icon("list"), TASK_LIST_ID, listChecked),
     choice("board", "Board", icon("board"), TASK_BOARD_ID, !listChecked),
     `</fieldset>`,
+    `<span class="toolbar-divider" aria-hidden="true"></span>`,
+    `<div class="toolbar-switch" data-history-switch-view="list">${listForm}</div>`,
+    `<div class="toolbar-switch" data-history-switch-view="board">${boardForm}</div>`,
     `<div class="toolbar-action" data-collection-action="tasks">${action}</div>`,
     `</div>`,
   ].join("");
@@ -146,7 +180,13 @@ function panel(one: TaskPanel): string {
 export function renderTasksDocument(document: TaskDocument): Page {
   const action = primaryAddLink(createStartHref("task"), "Add task", "add-task");
   const board = document.initial === "board";
-  const controls = toolbar(document.initial, action);
+  const controls = toolbar(
+    document.initial,
+    action,
+    document.showDone ?? false,
+    document.doneCount ?? 0,
+    document.listSort ?? "",
+  );
   const body = [
     `<style>${TASK_STYLE}</style>`,
     ...(document.styles ?? []).map((one) => `<style>${one}</style>`),
@@ -197,6 +237,13 @@ export const TASK_STYLE = [
   ".view-choice:hover span{color:var(--accent)}",
   ".view-choice input:focus-visible+span{outline:2px solid var(--accent);outline-offset:1px}",
   ".view-choice input:checked+span{background:var(--surface);color:var(--accent);box-shadow:none}",
+  // The toolbar's divider and the two view-specific switch forms: the checked
+  // view radio decides which switch is shown, so the inactive one is out of
+  // sight, out of assistive technology and out of sequential focus.
+  ".toolbar-divider{display:inline-block;width:1px;height:24px;background:var(--divider);flex:0 0 auto}",
+  ".toolbar-switch{display:flex;align-items:center;min-width:0}",
+  "[data-tasks-toolbar] [data-history-switch]{margin:var(--space-0)}",
+  "main:has(#view-list:checked) [data-history-switch-view=board],main:has(#view-board:checked) [data-history-switch-view=list]{display:none}",
   ".toolbar-action{display:flex;align-items:center;min-width:0;max-width:100%}",
   ".toolbar-action .action-primary{margin-top:0}",
   // The inactive panel is removed from sight, from assistive technology and
@@ -206,6 +253,20 @@ export const TASK_STYLE = [
   // The list panel's own surface, table and phone grouping.
   ".collection-table{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);overflow:hidden}",
   ".table-scroll{overflow-x:auto}",
+  // The List's revealed history keeps the same fixed column tracks as the
+  // leading table, so a finished row lines up under the same headings; the
+  // finish line sits beneath the linked title outside its marked value.
+  "@media (min-width:761px){" +
+    ".tasks-table{table-layout:fixed}" +
+    ".tasks-table .col-title{width:29.1%}" +
+    ".tasks-table .col-status{width:13.95%}" +
+    ".tasks-table .col-owner{width:15.65%}" +
+    ".tasks-table .col-due{width:25.25%}" +
+    ".tasks-table td{overflow-wrap:anywhere}" +
+    "}",
+  ".task-finished{margin-top:2px}",
+  ".collection-table>.history{border:0;border-top:1px solid var(--divider);border-radius:0;padding:var(--space-2)}",
+  ".collection-table>.history .history-period>summary{border-radius:0}",
   // The Tasks table reuses the shared responsive Tasks table rules in
   // `UI_STYLE`: only the document-local spacing and surface are added here, so
   // the sheet's own desktop headings and its 560 px query — which shows the
@@ -261,6 +322,8 @@ export const TASK_STYLE = [
     ".views{padding:var(--space-0) var(--space-1)}" +
     ".view-choice span{padding:var(--space-1) var(--space-2);min-height:var(--space-8)}" +
     ".toolbar-action{padding:var(--space-0)}" +
+    ".toolbar-divider{display:none}" +
+    ".toolbar-switch{order:3;flex:1 1 100%}" +
     // The board's own bar would otherwise keep its board padding and phone
     // alignment after this sheet; the composed document sets it compact here.
     "[data-panel=task-board] [data-board-header]{padding:var(--space-1) var(--space-3);margin:var(--space-1) var(--space-0);align-items:center}" +

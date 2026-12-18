@@ -40,11 +40,21 @@ export interface HistoryPeriodReading<T = CollectionRow> {
  * The one switch of that kind on the page, with its state and submitted fields.
  * A missing or duplicated switch fails here rather than reading a lookalike.
  */
-export function readHistorySwitch(page: Page, kind: string): HistorySwitchReading {
-  const found = page
+export function readHistorySwitch(page: Page, kind: string, view?: string): HistorySwitchReading {
+  const candidates = page
     .withAttr("data-history-switch")
     .filter((one) => attrOf(one, "data-history-switch") === kind);
-  assert.equal(found.length, 1, `exactly one ${kind} switch is drawn`);
+  // A composed Tasks document draws one switch form per view inside its own
+  // `data-history-switch-view` marker, so a caller reading one panel names its
+  // view; a standalone page carries one unwrapped form and falls back to it.
+  const scoped =
+    view === undefined
+      ? candidates
+      : candidates.filter((one) =>
+          one.ancestors.some((ancestor) => attrOf(ancestor, "data-history-switch-view") === view),
+        );
+  const found = scoped.length > 0 ? scoped : candidates;
+  assert.equal(found.length, 1, `exactly one ${kind} switch is drawn for ${view ?? "the page"}`);
   const form = found[0]!;
   const button = page.descendants(form).find((one) => attrOf(one, "role") === "switch");
   assert.ok(button !== undefined, `the ${kind} switch exposes the switch role`);

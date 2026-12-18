@@ -358,8 +358,10 @@ function card(
     ? `<span class="card-status" data-field="status">${statusBadge("done")}</span>`
     : "";
   const finishedDate = historyFinishDate("done", task.finishedOn);
+  const finishedCheck =
+    '<svg class="ico check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><path d="m8 12 2.75 2.75L16 9"></path></svg>';
   const finished = history
-    ? `<p class="finished" data-field="finished">${finishedDate === "" ? "Finish date not recorded" : finishedDate}</p>`
+    ? `<p class="finished" data-field="finished">${finishedCheck}${finishedDate === "" ? "Finish date not recorded" : finishedDate}</p>`
     : "";
   // The stored priority token supplies both the chip's own tone class and the
   // glyph beside the words, exactly as the dashboard draws it: double chevrons
@@ -576,30 +578,23 @@ export interface BoardFragmentOptions {
 }
 
 /**
- * The board's own header and lanes as one fragment. Without options it is the
- * four counted lanes the workspace Tasks document composes; with options it is
- * the scoped board: three active lanes, the counted Show done switch beside the
- * scope picker and, when the switch is on, the grouped finished cards beneath.
- * The local day is passed in, so a caller derives it once.
+ * The board's own header and lanes as one fragment, shared by the scoped
+ * boards and the workspace Tasks document: three active lanes, the counted Show
+ * done switch beside the scope picker unless an enclosing toolbar supplies it
+ * (`includeSwitch: false`) and, when the switch is on, the grouped finished
+ * cards beneath. The local day is passed in, so a caller derives it once.
  */
 export function renderBoardFragment(
   board: KanbanBoard,
   snapshot: Snapshot,
   today: string,
-  options?: BoardFragmentOptions,
+  options: BoardFragmentOptions = {},
 ): string {
   const lookup: CardLookup = {
     clients: new Map(snapshot.clients.map((client) => [client.id, client])),
     engagements: new Map(snapshot.engagements.map((engagement) => [engagement.id, engagement])),
     projects: new Map(snapshot.projects.map((project) => [project.id, project])),
   };
-  if (options === undefined) {
-    const columns = board.groups.map((group) => column(group, board, lookup, today)).join("\n");
-    return [
-      `<div class="boardbar" data-board-header>${boardHeading()}${scopePicker(snapshot, board)}</div>`,
-      `<div class="board" role="group" aria-label="Kanban board">${columns}</div>`,
-    ].join("\n");
-  }
   const showDone = options.showDone ?? false;
   const includeSwitch = options.includeSwitch ?? true;
   const active = board.groups.filter((group) => group.kind !== "done");
@@ -647,7 +642,7 @@ export function renderBoardFragment(
  */
 export function renderBoard(snapshot: Snapshot, scope: BoardScope, showDone = false): Page {
   const today = localCalendarToday();
-  if (scope.kind === "all") return renderWorkspaceTaskPage("board", snapshot, today);
+  if (scope.kind === "all") return renderWorkspaceTaskPage("board", snapshot, today, undefined, showDone);
   const board = selectKanban(snapshot, scope);
   const notice = boardNotice(snapshot, board);
   const creation = boardCreation(snapshot, board);
@@ -684,9 +679,10 @@ export function renderWorkspaceTaskPage(
   snapshot: Snapshot,
   today: string,
   requestedSort?: string,
+  showDone = false,
 ): Page {
   const query = requestedSort === undefined ? undefined : new URLSearchParams([["sort", requestedSort]]);
-  const content = renderWorkspaceCollectionContent("tasks", snapshot, today, query);
+  const content = renderWorkspaceCollectionContent("tasks", snapshot, today, query, false, showDone);
   const board = selectKanban(snapshot, { kind: "all" });
   return renderTasksDocument({
     snapshot,
@@ -694,8 +690,15 @@ export function renderWorkspaceTaskPage(
     initial,
     summary: boardSummary(board),
     list: { id: TASK_LIST_ID, label: "Task list", fragment: content.body },
-    board: { id: TASK_BOARD_ID, label: "Task board", fragment: renderBoardFragment(board, snapshot, today) },
-    styles: [BOARD_STYLE],
+    board: {
+      id: TASK_BOARD_ID,
+      label: "Task board",
+      fragment: renderBoardFragment(board, snapshot, today, { showDone, includeSwitch: false }),
+    },
+    styles: [BOARD_STYLE, HISTORY_STYLE],
+    showDone,
+    doneCount: content.doneCount,
+    listSort: content.active.sort,
   });
 }
 
@@ -751,8 +754,8 @@ export const BOARD_STYLE = [
   ".scope-nav li{margin:var(--space-1) var(--space-0);overflow-wrap:anywhere}",
   ".scope-nav a[aria-current=page]{font-weight:var(--weight-bold);color:var(--accent)}",
   ".scope-nav a[aria-current=page]:visited{color:var(--accent)}",
-  // Four lanes side by side at the laptop width, two and then one below.
-  ".board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-3);align-items:stretch}",
+  // Three active lanes side by side at the laptop width, two and then one below.
+  ".board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-3);align-items:stretch}",
   ".board-column{min-width:0;border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-3);background:var(--surface-muted);overflow-wrap:anywhere}",
   // A lane's heading sits directly on the neutral lane, with no tinted band:
   // a decorative status dot, the status in words in ordinary heading ink and
@@ -772,7 +775,6 @@ export const BOARD_STYLE = [
   ".column-open h2{color:var(--muted)}",
   ".column-in_progress h2{color:var(--info-text)}",
   ".column-waiting h2{color:var(--warning-text)}",
-  ".column-done h2{color:var(--success-text)}",
   // A short card: the priority and the options control in one top row, then
   // the linked title, the linked client with its coloured dot, the owner with
   // initials, and the dated foot. Everything wraps rather than clipping.
@@ -828,14 +830,14 @@ export const BOARD_STYLE = [
   // card: it opens to the right from Open and In progress, and to the left from
   // Waiting and Done, pointing back at its trigger.
   ".board-card .card-options-body{position:absolute;top:var(--space-0);left:calc(100% + var(--space-3));right:auto;z-index:1;width:19.25rem;max-width:none;margin:var(--space-0);padding:var(--space-0);border:1px solid var(--divider);border-radius:var(--radius-panel);background:var(--surface);color:var(--text);font-size:var(--size-sm);min-width:0;overflow-wrap:anywhere}",
-  ".column-waiting .card-options-body,.column-done .card-options-body{left:auto;right:calc(100% + var(--space-3))}",
+  ".column-waiting .card-options-body{left:auto;right:calc(100% + var(--space-3))}",
   ".card-options[open] .close-position{display:flex;justify-content:flex-end;position:absolute;top:var(--space-0);left:calc(100% + var(--space-3));right:auto;width:19.25rem;padding:var(--space-3);pointer-events:none;z-index:2}",
-  ".column-waiting .card-options[open] .close-position,.column-done .card-options[open] .close-position{left:auto;right:calc(100% + var(--space-3))}",
+  ".column-waiting .card-options[open] .close-position{left:auto;right:calc(100% + var(--space-3))}",
   // The pointer that joins the panel to its trigger, drawn from the panel's own
   // surface and divider, pointing left at an Open or In progress card and right
   // at a Waiting or Done one.
   ".board-card .card-options-body::before{content:\"\";position:absolute;z-index:0;top:var(--space-4);left:calc(var(--space-1) * -1.5);width:var(--space-2);height:var(--space-2);transform:rotate(45deg);background:var(--surface);border-left:1px solid var(--divider);border-bottom:1px solid var(--divider)}",
-  ".column-waiting .card-options-body::before,.column-done .card-options-body::before{right:calc(var(--space-1) * -1.5);left:auto;transform:rotate(225deg)}",
+  ".column-waiting .card-options-body::before{right:calc(var(--space-1) * -1.5);left:auto;transform:rotate(225deg)}",
   ".board-card .panel-heading{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-3) var(--space-12) var(--space-3) var(--space-4);border-bottom:1px solid var(--divider)}",
   ".board-card .panel-heading [role=heading]{margin:var(--space-0);font-size:var(--size-base);font-weight:var(--weight-semibold);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading)}",
   ".board-card .heading-icon{display:grid;flex:0 0 auto;place-items:center;width:var(--space-8);height:var(--space-8);border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text)}",
@@ -854,8 +856,7 @@ export const BOARD_STYLE = [
   ".move-form select{flex:1 1 auto;width:var(--space-0);min-width:0;max-width:none;min-height:var(--space-8);margin:var(--space-0)}",
   ".move-form button{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);flex:0 0 auto;width:auto;margin:var(--space-0);min-height:var(--space-8);padding:var(--space-1) var(--space-3)}",
   ".move-form button .ico{width:15px;height:15px}",
-  "@media (max-width:1000px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}}",
-  "@media (max-width:560px){.board{grid-template-columns:minmax(0,1fr)}}",
+
   // Below two columns the panel has no neighbouring lane to float over: it
   // anchors under the ellipsis and is bounded to the card's own space, so both
   // the status select and the Move submit stay on the screen.
@@ -863,21 +864,23 @@ export const BOARD_STYLE = [
   // Show done switch beside the scope picker, grouped finished cards beneath the
   // lanes and the completion line on each finished card face.
   ".board-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--space-2);min-width:0;max-width:100%}",
-  ".board[data-board-mode=scoped]{grid-template-columns:repeat(3,minmax(0,1fr))}",
+
   ".board-history{min-width:0;margin-top:var(--space-3)}",
   ".board-history .history-period+.history-period{margin-top:var(--space-2)}",
-  ".board-history .history-rows{list-style:none;margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-0)}",
-  ".board-history .board-card{margin-bottom:var(--space-2)}",
+  ".board-history .history-rows{list-style:none;margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-0);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-3);align-items:start}",
+  ".board-history .board-card{margin-bottom:var(--space-0)}",
   // A history card spans the whole content column, so its ellipsis already sits
   // at the far right: the panel and its × drop beneath the trigger, right-aligned
   // and bounded to the viewport, instead of floating off the page edge.
   ".board-history .board-card .card-options-body,.board-history .card-options[open] .close-position{top:calc(100% + var(--space-2));left:auto;right:var(--space-0);width:min(19.25rem,calc(100vw - var(--space-12)))}",
   ".board-history .card-options-body::before{display:none}",
   ".board-history .finished{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);font-size:var(--size-xs);color:var(--success-text);font-weight:var(--weight-semibold);margin:var(--space-0);min-width:0}",
+  ".board-history .finished .ico{width:16px;height:16px;flex:0 0 auto}",
+  ".board-history .board-card .card-tools .badge{margin-right:auto}",
   ".board-card .card-status{display:inline-flex;align-items:center;flex:0 0 auto}",
-  "@media (max-width:1000px){.board[data-board-mode=scoped]{grid-template-columns:repeat(2,minmax(0,1fr))}}",
-  "@media (max-width:560px){.board[data-board-mode=scoped]{grid-template-columns:minmax(0,1fr)}.board-controls{justify-content:flex-start}}",
-  "@media (max-width:1000px){.board-card .card-options-body{top:calc(100% + var(--space-2));left:auto;right:var(--space-0);width:min(19.25rem,calc((100vw - var(--space-12)) / 2))}.card-options[open] .close-position{top:calc(100% + var(--space-2));left:auto;right:var(--space-0);width:min(19.25rem,calc((100vw - var(--space-12)) / 2))}.column-waiting .card-options-body,.column-done .card-options-body{right:var(--space-0)}.column-waiting .card-options[open] .close-position,.column-done .card-options[open] .close-position{right:var(--space-0)}.card-options-body::before{display:none}}",
+  "@media (max-width:1000px){.board,.board-history .history-rows{grid-template-columns:repeat(2,minmax(0,1fr))}}",
+  "@media (max-width:560px){.board,.board-history .history-rows{grid-template-columns:minmax(0,1fr)}.board-controls{justify-content:flex-start}}",
+  "@media (max-width:1000px){.board-card .card-options-body{top:calc(100% + var(--space-2));left:auto;right:var(--space-0);width:min(19.25rem,calc((100vw - var(--space-12)) / 2))}.card-options[open] .close-position{top:calc(100% + var(--space-2));left:auto;right:var(--space-0);width:min(19.25rem,calc((100vw - var(--space-12)) / 2))}.column-waiting .card-options-body{right:var(--space-0)}.column-waiting .card-options[open] .close-position{right:var(--space-0)}.card-options-body::before{display:none}}",
   "@media (max-width:560px){.boardbar{align-items:flex-start}.board-card .card-options-body,.card-options[open] .close-position{width:min(19.25rem,calc(100vw - var(--space-12)))}.board-card .panel-heading{padding-right:var(--space-8)}}",
 ].join("");
 

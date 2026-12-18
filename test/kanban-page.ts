@@ -725,7 +725,7 @@ export function readKanban(html: string): KanbanPage {
       .map((element) => laneOf(page, element)),
     showDone:
       page.withAttr("data-history-switch").some((one) => attrOf(one, "data-history-switch") === "done")
-        ? readHistorySwitch(page, "done")
+        ? readHistorySwitch(page, "done", "board")
         : undefined,
     historyPeriods: readHistoryPeriodsIn(page, scope, (element) => cardOf(page, element)).map(
       (one: HistoryPeriodReading<BoardCard>): BoardHistoryPeriod => ({

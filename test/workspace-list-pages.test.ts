@@ -536,8 +536,13 @@ describe("workspace lists: the table, its rows and their links", () => {
       assert.deepEqual(badgesOf(byTitle.get("Seven days")!.field("Due date")!.markup), [{ label: "Due soon", tone: "info" }],
         "a due-soon deadline takes the information tone");
       assert.deepEqual(badgesOf(byTitle.get("Eight days")!.field("Due date")!.markup), []);
-      assert.deepEqual(badgesOf(byTitle.get("Finished")!.field("Due date")!.markup), [], "a done task has no attention badge");
-      assert.deepEqual(badgesOf(byTitle.get("Finished")!.field("Status")!.markup), [{ label: "Done", tone: "success" }]);
+      assert.equal(byTitle.has("Finished"), false, "a done task stays hidden while Show done is off");
+      const revealed = await send(app.origin, { path: "/tasks", cookie: "devmesh_show_done=1" });
+      const revealedList = readCollection(revealed.body, "tasks");
+      const finishedRow = revealedList.historyRow(finished.id)!;
+      assert.ok(finishedRow !== undefined, "Show done reveals the finished task");
+      assert.deepEqual(badgesOf(finishedRow.field("Due date")!.markup), [], "a done task has no attention badge");
+      assert.deepEqual(badgesOf(finishedRow.field("Status")!.markup), [{ label: "Done", tone: "success" }]);
       // The same record states its workflow status and its deadline separately.
       const waitingRow = collection.row(waiting.id)!;
       assert.deepEqual(badgesOf(waitingRow.field("Status")!.markup), [{ label: "Waiting", tone: "warning" }]);
@@ -2085,8 +2090,8 @@ describe("workspace lists: the composed Tasks document", () => {
         // Add task stays its own action, distinct from both row links.
         assert.equal(list.add?.href, "/new/task", `${path} keeps Add task as the collection action`);
         const board = readKanban(reply.body);
-        assert.deepEqual(board.lanes.map((lane) => lane.count), [1, 0, 0, 0],
-          `${path} draws the same task in the board panel`);
+        assert.deepEqual(board.lanes.map((lane) => lane.count), [1, 0, 0],
+          `${path} draws the same task in the board's three active lanes`);
         assert.equal(board.picker, "Scope: All work", `${path} keeps the closed scope picker`);
         // D2: on the closed card face the title is the readable record and the
         // client name is its own link, both reaching their records.
@@ -2145,8 +2150,10 @@ describe("workspace lists: the composed Tasks document", () => {
         const list = readCollection(reply.body, "tasks");
         assert.equal(list.guidance, "No tasks in this workspace yet.", `${path} keeps the empty sentence`);
         const board = readKanban(reply.body);
-        assert.deepEqual(board.lanes.map((lane) => lane.count), [0, 0, 0, 0],
-          `${path} still counts four empty lanes`);
+        assert.deepEqual(board.lanes.map((lane) => lane.count), [0, 0, 0],
+          `${path} still counts three empty active lanes`);
+        assert.equal(board.showDone?.count, "0", `${path} counts no finished task`);
+        assert.equal(board.showDone?.enabled, false, `${path} opens with Show done off`);
         // The illustrated heading, its counted summary and the shared control row
         // stay in the document with nothing to show.
         const intro = page.withAttr("data-tasks-intro")[0] ?? page.withAttr("data-tasks-hero")[0];
@@ -2300,7 +2307,7 @@ describe("workspace lists: the composed Tasks document", () => {
         });
       };
       const check = (rows: ReturnType<typeof readRows>, at: string) => {
-        assert.equal(rows.length, 5, `${at}: the List draws every task once`);
+        assert.equal(rows.length, 4, `${at}: the List draws every active task once`);
         for (const row of rows) {
           if (row.expected === undefined) continue;
           assert.deepEqual(
@@ -2324,9 +2331,9 @@ describe("workspace lists: the composed Tasks document", () => {
         const rows = readRows(reply.body);
         check(rows, `${path} (default due-date order)`);
         assert.deepEqual(
-          rows.slice(0, 4).map((row) => row.links[0]?.label),
-          examples.map((one) => one.title),
-          `${path}: the default order reads the four examples in due-date order`,
+          rows.slice(0, 3).map((row) => row.links[0]?.label),
+          examples.slice(0, 3).map((one) => one.title),
+          `${path}: the default order reads the three active examples in due-date order`,
         );
         // A different sort reorders the records; each symbol still follows its
         // own stored record rather than a row position.
@@ -2339,18 +2346,31 @@ describe("workspace lists: the composed Tasks document", () => {
           [
             "Confirm the workshop agenda",
             "Draft the quarterly plan",
-            "Prepare the year-end review",
             longTitle.title,
             "Wait for the signed scope",
           ],
-          `${path}: the title sort reorders the same records`,
+          `${path}: the title sort reorders the same active records`,
+        );
+        // Turning Show done on reveals the finished example under its period.
+        const revealed = readCollection(
+          (await send(app.origin, { path: `${path === "/kanban" ? "/tasks" : path}?sort=title`, cookie: "devmesh_show_done=1" })).body,
+          "tasks",
+        );
+        const doneRow = revealed.historyRow(stored[3]!.id)!;
+        assert.ok(doneRow !== undefined, `${path}: Show done reveals the finished example`);
+        assert.deepEqual(
+          { glyph: doneRow.field("Title")?.glyph, status: doneRow.field("Status")?.text, due: doneRow.field("Due date")?.text },
+          { glyph: "circle-check", status: "Done", due: "Sun 17 Jan 2027" },
+          `${path}: the revealed done task keeps its own symbol, badge and date`,
         );
       }
 
       // The Board entry selects List through its own native switch, and the list
       // panel is then observed at both widths in both themes.
-      const boardEntry = (await send(app.origin, { path: "/kanban" })).body;
-      const wanted = [...stored.map((entry) => entry.id), longTitle.id];
+      // Show done is remembered so the revealed done example sits in the List
+      // panel's grouped history and every one of the four status symbols is observed.
+      const boardEntry = (await send(app.origin, { path: "/kanban", cookie: "devmesh_show_done=1" })).body;
+      const wanted = [...stored.slice(0, 3).map((entry) => entry.id), stored[3]!.id, longTitle.id];
       for (const theme of ["light", "dark"] as const) {
         for (const width of [1366, 390] as const) {
           const at = `${width} px ${theme}`;
@@ -2512,7 +2532,7 @@ describe("workspace lists: the composed Tasks document", () => {
               const ring = anyStroke("ringTop");
               return { reading, paintedFill, paintedStroke, anyFill, anyStroke, ring };
             };
-            const ids = stored.map((entry) => entry.id);
+            const ids = wanted;
             const open = shapesOf(ids[0]!);
             assert.equal(open.ring, true, `${at}: the Open symbol outlines a ring`);
             assert.equal(open.anyFill("centre"), false, `${at}: the Open symbol is a hollow circle`);
@@ -2595,7 +2615,7 @@ describe("workspace lists: the composed Tasks document", () => {
 
             // Keyboard order: Tab reaches the title link without ever landing on
             // the decorative symbol.
-            for (const id of ids.slice(0, 4)) {
+            for (const id of ids) {
               const anchor = panel.locator(`[data-record-id="${id}"] [data-field-value="Title"] a`).first();
               const handle = await anchor.elementHandle();
               assert.ok(handle !== null, `${at}: ${id} keeps a title link`);

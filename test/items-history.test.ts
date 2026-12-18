@@ -390,9 +390,12 @@ describe("Work items: Show closed leaves search, Tasks and Meetings alone", () =
       // The closed item's own page still opens, and Tasks keeps its own document.
       const tasksPage = (await send(harness.origin, { path: "/tasks", cookie: "devmesh_show_closed=1" })).body;
       const tasks = readCollection(tasksPage, "tasks");
-      assert.deepEqual(tasks.ids, ["task-1"], "Tasks ignores the closed preference");
-      assert.deepEqual(tasks.historyPeriods, [], "Tasks draws no closed history");
-      assert.equal(tasksPage.includes("data-history-switch"), false, "Tasks keeps its own output");
+      assert.deepEqual(tasks.ids, [], "the done task is hidden while Show done is off");
+      assert.deepEqual(tasks.historyPeriods, [], "the revealed done history stays hidden");
+      const tasksSwitch = readHistorySwitch(new Page(tasksPage), "done");
+      assert.equal(tasksSwitch.enabled, false, "the closed preference never turns Show done on");
+      assert.equal(tasksSwitch.count, "1", "Tasks counts its own finished task");
+      assert.equal(tasksSwitch.fields["returnTo"], "/tasks", "the List switch returns to Tasks");
     } finally {
       await harness.close();
     }

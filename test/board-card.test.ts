@@ -188,11 +188,15 @@ describe("a board card shows its decisions and discloses the rest", () => {
         const label = JSON.stringify(scope);
         assert.deepEqual(
           board.lanes.map((lane) => lane.kind),
-          scoped
-            ? ["open", "in_progress", "waiting"]
-            : ["open", "in_progress", "waiting", "done"],
-          `${label}: the lanes read in document order`,
+          ["open", "in_progress", "waiting"],
+          `${label}: the three active lanes read in document order`,
         );
+        // The done tasks of that reading stay reachable through the remembered
+        // switch, on the scoped board's own reveal and the all-scope document's.
+        if (scope.kind === "all") {
+          const revealed = readKanban(renderBoard(snapshot, scope, true).html);
+          assert.ok(revealed.historyPeriods.length > 0, `${label}: Show done reveals the finished cards`);
+        }
         const ids = [
           ...board.lanes.flatMap((lane) => lane.cards.map((card) => card.id)),
           ...board.historyPeriods.flatMap((period) => period.cards.map((card) => card.id)),

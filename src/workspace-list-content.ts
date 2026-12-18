@@ -220,17 +220,22 @@ function taskRow(
   task: Snapshot["tasks"][number],
   today: string,
   clientNames: ReadonlyMap<string, string>,
+  history = false,
 ): string {
   const dueDate = task.dueDate ?? "";
   const attention = dueDate === "" ? "" : taskAttentionBadge(task.status, dueDate, today);
   const dateCell = dueDate === "" ? unavailable("Not set") : `${time(dueDate)}${attention === "" ? "" : ` ${attention}`}`;
+  // A finished task drawn in its history table states its own completion line
+  // beneath the linked title, outside the title's marked value; a legacy task
+  // with no recorded finish day earns no line and no invented day.
+  const finishLine = history ? historyFinishDate("done", task.finishedOn) || "Finish date not recorded" : "";
   const owner =
     task.owner === ""
       ? unavailable("Not set")
       : `<span class="person"><b class="avatar" aria-hidden="true">${escapeHtml(initialsOf(task.owner))}</b>${escapeHtml(task.owner)}</span>`;
   return [
     `<tr role="row" data-row data-record-id="${escapeHtml(task.id)}">`,
-    `<td role="cell" class="cell cell-title">${fieldValue("Title", `${taskGlyph(task.status)}${uiLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}`)}</td>`,
+    `<td role="cell" class="cell cell-title">${fieldValue("Title", `${taskGlyph(task.status)}${uiLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}`)}${finishLine === "" ? "" : `<div class="task-finished">${finishLine}</div>`}</td>`,
     `<td role="cell" class="cell cell-status">${fieldValue("Status", statusBadge(task.status))}</td>`,
     `<td role="cell" class="cell cell-owner">${phoneLabel("Owner")}${fieldValue("Owner", owner)}</td>`,
     `<td role="cell" class="cell cell-due">${phoneLabel("Due date")}${fieldValue("Due date", dateCell)}</td>`,
@@ -466,8 +471,8 @@ function meetingRow(
 interface TableHistory {
   /** Every displayed item, open and revealed closed together, for the optional columns. */
   readonly display: readonly ItemPresentation[];
-  /** The populated closed history groups, in the order they are drawn. */
-  readonly groups: readonly FinishedGroup<ItemPresentation>[];
+  /** The populated history groups of the family, in the order they are drawn. */
+  readonly groups: readonly FinishedGroup<unknown>[];
 }
 
 function tableBody(
@@ -501,7 +506,7 @@ function tableBody(
       ? []
       : history === undefined
         ? (records as readonly ItemPresentation[])
-        : [...(records as readonly ItemPresentation[]), ...history.groups.flatMap((group) => group.rows)];
+        : [...(records as readonly ItemPresentation[]), ...history.groups.flatMap((group) => group.rows as readonly ItemPresentation[])];
   const showsOwner = displayedItems.some((item) => itemOwner(item) !== "");
   const showsDue = displayedItems.some((item) => itemDueDate(item) !== "");
   const clientNames = new Map<string, string>();
@@ -570,7 +575,7 @@ function tableBody(
       ? historySections<ItemPresentation>({
           kind: "closed",
           today,
-          groups: history.groups,
+          groups: history.groups as readonly FinishedGroup<ItemPresentation>[],
           row: (group) => [
             '<table class="collection-grid items-table" role="table" aria-label="Closed work items">',
             '<tbody role="rowgroup">',
@@ -581,7 +586,23 @@ function tableBody(
             "</table>",
           ].join("\n"),
         })
-      : "";
+      : family === "tasks" && history !== undefined && history.groups.length > 0
+        ? historySections<Snapshot["tasks"][number]>({
+            kind: "done",
+            today,
+            groups: history.groups as readonly FinishedGroup<Snapshot["tasks"][number]>[],
+            row: (group) => [
+              '<table class="tasks-table" role="table" aria-label="Finished tasks" data-history-table>',
+              '<thead role="rowgroup"><tr role="row" aria-label="Finished tasks">',
+              ...headerCells,
+              "</tr></thead>",
+              '<tbody role="rowgroup">',
+              ...group.rows.map((task) => taskRow(task, today, clientNames, true)),
+              "</tbody>",
+              "</table>",
+            ].join("\n"),
+          })
+        : "";
   const columns =
     family === "items"
       ? ` data-items-columns="${2 + (showsOwner ? 1 : 0) + (showsDue ? 1 : 0)}"`
@@ -621,8 +642,10 @@ export interface CollectionContent {
   readonly active: SortLink;
   /** The records the leading table draws, in the selector's order. */
   readonly records: readonly { readonly id: string }[];
-  /** The page introduction's counted history switch, or "" when the family has none. */
+  /** The page introduction's counted history switch, or "" when the family renders none. */
   readonly history: string;
+  /** How many hidden finished records the family's history choice counts, done tasks for Tasks. */
+  readonly doneCount: number;
 }
 
 /**
@@ -637,6 +660,7 @@ export function renderWorkspaceCollectionContent(
   today: string,
   query?: URLSearchParams,
   showClosed = false,
+  showDone = false,
 ): CollectionContent {
   const spec = FAMILIES[family];
   const requested = query?.get("sort") ?? undefined;
@@ -647,12 +671,38 @@ export function renderWorkspaceCollectionContent(
     addHref,
     spec.addLabel,
   )}</div>`;
+  if (family === "tasks") {
+    // Tasks: partition the selector's complete result in the renderer, so
+    // archive eligibility, ordering and the full selected family stay the
+    // selector's own. Active rows keep the selector's order; the done rows are
+    // counted before any visibility filter and grouped only when revealed.
+    const all = selected as readonly Snapshot["tasks"][number][];
+    const open = all.filter((task) => task.status !== "done");
+    const done = all.filter((task) => task.status === "done");
+    const groups = showDone ? groupFinished(done, today) : [];
+    const toggle = historySwitch({
+      kind: "done",
+      enabled: showDone,
+      count: done.length,
+      returnTo: FAMILIES.tasks.path,
+      sort: active.sort,
+    });
+    let body: string;
+    if (all.length === 0) {
+      body = `<p data-collection-empty="tasks">${escapeHtml(spec.empty)}</p>`;
+    } else if (open.length === 0 && !showDone) {
+      body = `<p data-collection-empty="tasks">No open tasks.</p>`;
+    } else {
+      body = tableBody("tasks", open, today, snapshot, active, { display: [], groups });
+    }
+    return { body, action, active, records: open, history: toggle, doneCount: done.length };
+  }
   if (family !== "items") {
     const body =
       selected.length === 0
         ? `<p data-collection-empty="${escapeHtml(family)}">${escapeHtml(spec.empty)}</p>`
         : tableBody(family, selected, today, snapshot, active);
-    return { body, action, active, records: selected, history: "" };
+    return { body, action, active, records: selected, history: "", doneCount: 0 };
   }
   // Work items: partition the selector's complete result in the renderer, so
   // archive eligibility, ordering and the full selected family stay the
@@ -681,7 +731,7 @@ export function renderWorkspaceCollectionContent(
       groups,
     });
   }
-  return { body, action, active, records: open, history };
+  return { body, action, active, records: open, history, doneCount: 0 };
 }
 
 /**

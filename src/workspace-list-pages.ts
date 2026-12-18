@@ -244,7 +244,13 @@ export function renderWorkspaceListPage(
   history: HistoryPreferences = { showDone: false, showClosed: false },
 ): Page {
   if (family === "tasks") {
-    return renderWorkspaceTaskPage("list", snapshot, localCalendarToday(now), query?.get("sort") ?? undefined);
+    return renderWorkspaceTaskPage(
+      "list",
+      snapshot,
+      localCalendarToday(now),
+      query?.get("sort") ?? undefined,
+      history.showDone,
+    );
   }
   const spec = FAMILIES[family];
   const today = localCalendarToday(now);

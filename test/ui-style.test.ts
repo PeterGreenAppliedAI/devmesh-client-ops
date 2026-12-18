@@ -534,7 +534,7 @@ describe("ui-style: the served documents share one stylesheet", () => {
         // those bytes inline. A page's own additions follow the shared sheet.
         assert.equal(styles.href, UI_STYLESHEET_PATH, `${name} links the shared sheet at its content-addressed URL`);
         assert.equal(styles.shared, UI_STYLE, `${name} resolves the shared stylesheet as its base`);
-        const expectedLocal = name === "/kanban" ? 2 : 0;
+        const expectedLocal = name === "/kanban" ? 3 : 0;
         assert.equal(styles.local.length, expectedLocal, `${name} adds only its own local sheet blocks`);
         assert.ok(!html.includes(UI_STYLE), `${name} carries no inline copy of the shared sheet`);
         assert.equal((html.match(/<link[\s>]/g) ?? []).length, 1, `${name} links one asset and no other`);
@@ -581,7 +581,7 @@ describe("ui-style: the served documents share one stylesheet", () => {
       // The head emits the shared stylesheet once; the Tasks document's own
       // addition and the board's own addition follow it inside the body, and
       // neither declares a base token.
-      assert.equal(blocks.length, 3, "the board emits the base stylesheet and its two additions");
+      assert.equal(blocks.length, 4, "the board emits the base stylesheet and its three additions");
       assert.equal(blocks[0], UI_STYLE, "the board's base stylesheet is the shared stylesheet");
       assert.ok(blocks.includes(BOARD_STYLE), "the board's own addition is inserted once");
       assert.equal(blocks.filter((block) => block === BOARD_STYLE).length, 1, "the board addition appears once");
@@ -1146,9 +1146,9 @@ describe("ui-style: both palettes clear WCAG AA", () => {
 
 describe("ui-style: board behavior and the UI-21 boundary", () => {
   it("keeps four columns, the two- and one-column rules, full-width moves and status labels", async () => {
-    assert.match(BOARD_STYLE, /\.board\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
-    assert.match(BOARD_STYLE, /@media \(max-width:1000px\)\{\.board\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}\}/);
-    assert.match(BOARD_STYLE, /@media \(max-width:560px\)\{\.board\{grid-template-columns:minmax\(0,1fr\)\}\}/);
+    assert.match(BOARD_STYLE, /\.board\{[^}]*grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
+    assert.match(BOARD_STYLE, /@media \(max-width:1000px\)\{\.board,\.board-history \.history-rows\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}\}/);
+    assert.match(BOARD_STYLE, /@media \(max-width:560px\)\{\.board,\.board-history \.history-rows\{grid-template-columns:minmax\(0,1fr\)\}/);
     // The move button is a compact outlined action beside its select, never
     // stretched across the panel: it keeps its words and its arrow glyph.
     assert.match(BOARD_STYLE, /\.move-form button\{[^}]*width:auto/);
@@ -1164,9 +1164,9 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
       { kind: "all" },
     ).html;
     const read = readKanban(lanes);
-    assert.deepEqual(read.lanes.map((lane) => lane.name), ["Open", "In progress", "Waiting", "Done"],
-      "the four statuses read in order");
-    assert.deepEqual(read.lanes.map((lane) => lane.count), [0, 0, 0, 0], "each lane shows its tally");
+    assert.deepEqual(read.lanes.map((lane) => lane.name), ["Open", "In progress", "Waiting"],
+      "the three active statuses read in order");
+    assert.deepEqual(read.lanes.map((lane) => lane.count), [0, 0, 0], "each active lane shows its tally");
     assert.match(BOARD_STYLE, /\.lane-name span\{[^}]*color:var\(--text\)/, "the status words keep heading ink");
     assert.match(BOARD_STYLE, /\.lane-name i\{[^}]*background:currentColor/, "each dot paints the colour its heading carries");
     // Open takes the neutral token and In progress keeps the blue one, so the
@@ -1179,7 +1179,7 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
       await browserFixture.withPage({ html: lanes }, { width: 1366, theme }, async (view) => {
         const tokens = await emittedBoardTokens(view);
         const dots = new Map<string, string>();
-        for (const lane of ["open", "in_progress", "waiting", "done"]) {
+        for (const lane of ["open", "in_progress", "waiting"]) {
           const heading = await laneHeadingOf(view, lane);
           assert.equal(heading.atLeadingEdge, true, `the ${lane} heading groups at the leading edge in ${theme}`);
           assert.ok(sameComputedColor(heading.nameInk, tokens.text), `the ${lane} words keep heading ink in ${theme}`);
@@ -1195,8 +1195,7 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
         assert.ok(sameComputedColor(dots.get("in_progress")!, tokens.info), `the In progress dot stays blue in ${theme}`);
         assert.ok(!sameComputedColor(dots.get("open")!, dots.get("in_progress")!), `Open and In progress dots differ in ${theme}`);
         assert.ok(sameComputedColor(dots.get("waiting")!, tokens.warning), `the Waiting dot keeps its tone in ${theme}`);
-        assert.ok(sameComputedColor(dots.get("done")!, tokens.success), `the Done dot keeps its tone in ${theme}`);
-        assert.equal((await boardTracksIn(view, `${theme} empty board`)).length, 4, `four lanes side by side in ${theme}`);
+        assert.equal((await boardTracksIn(view, `${theme} empty board`)).length, 3, `three active lanes side by side in ${theme}`);
       });
     }
     assert.doesNotMatch(BOARD_STYLE, /\.lane-head\{[^}]*background:/, "no lane heading band is tinted");
@@ -1221,7 +1220,7 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
     // neighbours so the panel is not covered.
     assert.match(BOARD_STYLE, /\.board-card \.card-options-body\{[^}]*position:absolute/);
     assert.match(BOARD_STYLE, /\.board-card \.card-options-body\{[^}]*width:19\.25rem/);
-    assert.match(BOARD_STYLE, /\.column-waiting \.card-options-body,\.column-done \.card-options-body\{[^}]*right:calc\(100% \+ var\(--space-3\)\)/);
+    assert.match(BOARD_STYLE, /\.column-waiting \.card-options-body\{[^}]*right:calc\(100% \+ var\(--space-3\)\)/);
     assert.match(BOARD_STYLE, /:has\(\.card-options\[open\]\)\{z-index:3\}/);
     // The priority chip never shrinks and never breaks between glyph and word.
     assert.match(BOARD_STYLE, /\.board-card \.priority\{[^}]*flex:0 0 auto[^}]*white-space:nowrap/);
@@ -1252,7 +1251,7 @@ describe("ui-style: board behavior and the UI-21 boundary", () => {
       await view.addStyleTag({ content: "section.board-column[data-lane].lane{border-top:1px solid var(--divider)}" });
       await settle(view);
       const tokens = await emittedBoardTokens(view);
-      for (const lane of ["open", "in_progress", "waiting", "done"]) {
+      for (const lane of ["open", "in_progress", "waiting"]) {
         const borders = await laneBordersOf(view, lane);
         assert.equal(borders.topWidth, 1, `the equivalent ${lane} top edge is still one hairline`);
         assert.ok(sameComputedColor(borders.topColor, tokens.divider),
@@ -1382,9 +1381,9 @@ function topLevelQuery(style: string, condition: string): number {
 }
 
 describe("ui-style: reflow at the specified widths", () => {
-  it("computes one, two and four board columns at the specified widths", async () => {
+  it("computes one, two and three board columns at the specified widths", async () => {
     // The board's own grid: four columns, two at 800, one at 390.
-    assert.equal(await boardColumnsAt(1366), 4, "four columns at 1366 px");
+    assert.equal(await boardColumnsAt(1366), 3, "three active columns at 1366 px");
     assert.equal(await boardColumnsAt(1000), 2, "two columns at 1000 px");
     assert.equal(await boardColumnsAt(800), 2, "two columns at 800 px");
     assert.equal(await boardColumnsAt(560), 1, "one column at 560 px");
