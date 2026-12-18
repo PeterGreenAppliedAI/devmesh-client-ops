@@ -1397,7 +1397,7 @@ const REDIRECT_HEADERS: Readonly<Record<string, string>> = Object.freeze({
  * record that exists in the store, escaped through `redirect`, and matched
  * against these exact segment shapes.
  */
-const INTERNAL_REDIRECT_PATHS: readonly string[] = Object.freeze(["/", "/health", "/kanban"]);
+const INTERNAL_REDIRECT_PATHS: readonly string[] = Object.freeze(["/", "/health", "/kanban", "/tasks", "/items"]);
 const INTERNAL_REDIRECT_PATTERNS: readonly RegExp[] = Object.freeze([
   /^\/clients\/[A-Za-z0-9_-]+$/,
   /^\/engagements\/[A-Za-z0-9_-]+$/,

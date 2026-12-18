@@ -45,6 +45,13 @@ import {
   type MultipartOutcome,
 } from "./transcript-multipart.ts";
 import { MAX_CONTENT_BYTES } from "./transcript.ts";
+import {
+  HISTORY_PREFERENCE_FAILURE,
+  historyPreference,
+  isHistoryDestination,
+  readHistoryPreferences,
+  type HistoryPreferences,
+} from "./history-preferences.ts";
 
 export { escapeHtml, FormError, redirect, renderForm, renderFormError, renderPage } from "./html.ts";
 export type { FieldError, FieldSpec, Page, Redirect } from "./html.ts";
@@ -259,6 +266,14 @@ export interface RouteRequest {
    * `get`, exactly as a browser form does.
    */
   readonly query?: URLSearchParams;
+  /**
+   * The browser's remembered visibility choices, supplied only to an eligible
+   * GET: the collection routes `/tasks` and `/items`, the `/kanban` board, the
+   * three hierarchy detail families and their three scoped board paths. Both
+   * choices default to off when the request carries no cookie, and every other
+   * route keeps its request shape without this property.
+   */
+  readonly history?: HistoryPreferences;
 }
 
 /**
@@ -341,6 +356,14 @@ export interface Routes {
    * `/api/ops` fall through to the ordinary dispatch like any other path.
    */
   readonly ops?: { readonly post: OpsOperationRoute };
+  /**
+   * The optional fixed preference slot for `/preferences/history`. Its one
+   * entry is an ordinary POST route with no store access, resolved by exact
+   * path before the hierarchy extension; a request with another method is
+   * refused in dispatch with `Allow: POST`, and an absent slot lets the path
+   * fall through to the ordinary dispatch unchanged.
+   */
+  readonly historyPreferences?: { readonly post: Route & { readonly method: "POST" } };
   readonly hierarchy?: PathRouteTable<unknown>;
 }
 
@@ -1282,6 +1305,19 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
           : isGet && routes.due !== undefined && path === "/due" && route === routes.due.get
             ? { query: new URLSearchParams(queryText) }
             : {};
+      // The remembered visibility choices are read from the `Cookie` header
+      // once, only for an eligible GET: the fixed `/tasks` and `/items` slots
+      // dispatch captured, the `/kanban` board, the three hierarchy detail
+      // families and their scoped boards. Every other request — including a
+      // POST and an unrelated GET — keeps its request shape without `history`.
+      const historyEligible =
+        isGet &&
+        (matched instanceof FixedWorkspaceSlot
+          ? matched.path === "/tasks" || matched.path === "/items"
+          : isHistoryDestination(path) && path !== "/tasks" && path !== "/items");
+      const history = historyEligible
+        ? { history: readHistoryPreferences(singleHeader(req, "cookie")) }
+        : {};
       const result = await route.render({
         method,
         path,
@@ -1289,6 +1325,7 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         form,
         file,
         ...decodedQuery,
+        ...history,
       });
       // The shared ownership check: another path may already own this
       // request's settlement or the socket's one closing reply, and this path
@@ -1472,6 +1509,13 @@ function dispatch(
   if (path === "/api/ops" && routes.ops !== undefined) {
     return method === "POST" ? new OpsSlot(routes.ops.post) : new MethodRefusal("POST");
   }
+  // The history preference endpoint is a POST-only fixed slot on its exact
+  // literal path, named here before any other slot is read and before the
+  // hierarchy extension: another method is refused with `Allow: POST`, and an
+  // absent slot lets the path fall through to the ordinary dispatch unchanged.
+  if (path === "/preferences/history" && routes.historyPreferences !== undefined) {
+    return method === "POST" ? routes.historyPreferences.post : new MethodRefusal("POST");
+  }
   if (path === "/due" && routes.due !== undefined) {
     return method === "GET" ? routes.due.get : new MethodRefusal("GET");
   }
@@ -1594,6 +1638,26 @@ export function appRoutes(
   // The fixed JSON operation slot: every request through it reaches the one
   // owned store and the same injected clock as the pages, and no operation
   // reaches a route, a form or a query.
+  // The guarded preference form: the shell keeps the Host, Origin, media type
+  // and body guards, so the handler sees only the decoded form. A valid
+  // submission answers with the internal redirect the shared builder allows
+  // and exactly one preference cookie; an invalid one answers `400` without
+  // echoing the supplied destination and without writing a cookie.
+  const historyPreferences: Route & { readonly method: "POST" } = {
+    method: "POST",
+    render(request) {
+      const outcome = historyPreference(request.form);
+      if (outcome === HISTORY_PREFERENCE_FAILURE) {
+        return response(400, "Choose a valid history preference.");
+      }
+      const target = redirect(outcome.location);
+      return {
+        location: target.location,
+        headers: { ...target.headers, "Set-Cookie": outcome.cookie },
+      };
+    },
+  };
+
   const ops: OpsOperationRoute = {
     method: "POST",
     run(bytes) {
@@ -1606,6 +1670,7 @@ export function appRoutes(
     health: { get: healthRoute },
     due: { get: due },
     ops: { post: ops },
+    historyPreferences: { post: historyPreferences },
     workspaceGets: {
       "/search": { get: search },
       "/tasks": { get: list("tasks") },
