@@ -22,7 +22,10 @@ import {
 import { listDueTasks, listOpenTasks, searchRecords, type OpenTaskQuery, type TaskQueryFilters } from "./ops-queries.ts";
 import { localCalendarToday } from "./dashboard.ts";
 import {
+  createClientOperation,
+  createEngagementOperation,
   createMeetingOperation,
+  createProjectOperation,
   createTaskOperation,
   createWorkItemOperation,
   setTaskStatusOperation,
@@ -68,19 +71,35 @@ function placementMissingMessage(error: MissingRecordError): string | undefined 
 }
 
 /**
- * The store's enum validators' own reasons for the two status-changing
- * operations, mapped to the wording the record form shows a person. Every
- * other validation reason is passed through unchanged.
+ * The store's validators' own reasons, mapped to the wording the same record
+ * forms show a person. The two status operations' enum reasons and the two
+ * hierarchy status validators' enum reasons share one choice prompt; the three
+ * hierarchy name validators share one required-name prompt. Every other
+ * validation reason is passed through unchanged.
  */
 const TASK_STATUS_REASON = "task.status must be one of open, in_progress, waiting, done";
 const ITEM_STATE_REASON = "work item.state must be one of open, closed";
+const STATUS_VOCABULARY_SUFFIX = "must be one of planned, active, on_hold, completed";
+const HIERARCHY_STATUS_REASONS: readonly string[] = [
+  `engagement.status ${STATUS_VOCABULARY_SUFFIX}`,
+  `project.status ${STATUS_VOCABULARY_SUFFIX}`,
+];
 const TASK_STATUS_CHOICE = "Choose a valid status";
 const ITEM_STATE_CHOICE = "Choose a valid state";
+const HIERARCHY_STATUS_CHOICE = "Choose a valid status";
+const HIERARCHY_NAME_REQUIRED = "Name is required";
+const HIERARCHY_NAME_REASONS: readonly string[] = [
+  "client.name must be nonblank",
+  "engagement.name must be nonblank",
+  "project.name must be nonblank",
+];
 
 /** One validation failure's API wording: the form's choice prompt or the reason as is. */
 function validationReason(message: string): string {
   if (message === TASK_STATUS_REASON) return TASK_STATUS_CHOICE;
   if (message === ITEM_STATE_REASON) return ITEM_STATE_CHOICE;
+  if (HIERARCHY_STATUS_REASONS.includes(message)) return HIERARCHY_STATUS_CHOICE;
+  if (HIERARCHY_NAME_REASONS.includes(message)) return HIERARCHY_NAME_REQUIRED;
   return message;
 }
 
@@ -290,18 +309,22 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * due operation reads the clock, deriving the server's local calendar day once
  * through `localCalendarToday`; every other read operation reads no time.
  *
- * The five asynchronous writes are the one exception to the synchronous read
- * shape: the three creates resolve placement from one `store.snapshot()`, the
- * two status operations check the exact visible id against one snapshot, and
- * each branch awaits the store's serialized mutation exactly once and returns
- * an awaitable reply whose status and body exist only after that commit has
- * settled. A refused write is mapped the same way — `400` with a
- * `ValidationError`'s own readable reason (the two status reasons become the
- * form's own `Choose a valid status` and `Choose a valid state` prompts), `404`
- * with the resolver's unknown-target message or the generic `Not found.`, and
- * `500` with the fixed generic reason — while the failure still reaches the
- * JSON error mapping. Every other branch stays synchronous because its caller
- * reads the status and body directly.
+ * The eight asynchronous writes are the one exception to the synchronous read
+ * shape: the three work creates resolve placement from one `store.snapshot()`,
+ * the three hierarchy creates check their single direct parent against one
+ * snapshot without any placement inference, and the two status operations check
+ * the exact visible id against one snapshot. Each branch awaits the store's
+ * serialized mutation exactly once and returns an awaitable reply whose status
+ * and body exist only after that commit has settled. A refused write is mapped
+ * the same way — `400` with a `ValidationError`'s own readable reason (the two
+ * status reasons become the form's own `Choose a valid status` and
+ * `Choose a valid state` prompts, the two hierarchy status reasons become
+ * `Choose a valid status` and the three hierarchy name reasons become
+ * `Name is required`), `404` with the resolver's or visibility check's
+ * unknown-target message or the generic `Not found.`, and `500` with the fixed
+ * generic reason — while the failure still reaches the JSON error mapping.
+ * Every other branch stays synchronous because its caller reads the status and
+ * body directly.
  */
 export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array): OpsReply {
   const envelope = readEnvelope(bytes);
@@ -354,6 +377,12 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
         const result = listDueTasks(store.snapshot(), today, taskFilterArguments(args));
         return reply(200, { result });
       }
+      case "create_client":
+        return pendingWriteReply(createClientOperation(store, args));
+      case "create_engagement":
+        return pendingWriteReply(createEngagementOperation(store, args));
+      case "create_project":
+        return pendingWriteReply(createProjectOperation(store, args));
       case "create_task":
         return pendingWriteReply(createTaskOperation(store, args));
       case "create_work_item":
