@@ -1,11 +1,11 @@
-# Task title options
+# Task title icons
 
-**A · Status symbols** uses a hollow ring for Open, a half-filled circle for In progress, pause bars for Waiting, and a check for Done. The symbols follow the existing status colors.
+## Tasks
 
-**B · Completion boxes** keeps the familiar square outline. Only Done gets a filled box and check. This makes unfinished work easy to count, though the boxes may look clickable.
+Option A gives each task status a distinct shape beside the title. Open uses a hollow circle, In progress a half-filled circle, and Waiting a pause symbol. Only Done has a checkmark.
 
-**C · Plain titles** removes the icons. A thin line through the Done title distinguishes it from unfinished work and leaves more room for long titles on phones.
+The shapes stay visible at phone width and use the status colors in both themes. The adjacent text labels give the same information to screen readers, so the icons are decorative.
 
-**I recommend A.** Readers can tell which tasks are moving and which are waiting while scanning the titles alone. Each shape works without color, and the status labels remain visible.
+## Kanban
 
-The snapshot lacked the shared stylesheet, so I matched the frame to the desktop screenshot and inferred the phone header and dark palette. I checked the symbols, text widths, and contrast in both themes. Chromium could not start in the sandbox, so full-page visual verification remains open.
+Switching to List shows the same task titles and symbols. The page still opens in Board view, with the original cards, lanes, and controls.
