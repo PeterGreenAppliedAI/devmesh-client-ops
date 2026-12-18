@@ -691,10 +691,17 @@ export function renderWorkspaceCollectionContent(
  * collection and is never scrolled away with the last column.
  */
 export function collectionIntro(h1Html: string, action: string, history = ""): string {
+  const heading = `<div class="collection-intro-text">${h1Html}</div>`;
+  if (history === "") return [`<div class="collection-intro">`, heading, action, "</div>"].join("\n");
+  // A counted history switch sits beside the heading in one left-aligned group
+  // with the mockup's divider, while the creation action keeps its own right
+  // alignment; the group wraps inside itself on narrow screens.
   return [
-    `<div class="collection-intro${history === "" ? "" : " collection-intro-history"}">`,
-    `<div class="collection-intro-text">${h1Html}</div>`,
+    `<div class="collection-intro collection-intro-history">`,
+    `<div class="collection-intro-group">`,
+    heading,
     history,
+    "</div>",
     action,
     "</div>",
   ].join("\n");

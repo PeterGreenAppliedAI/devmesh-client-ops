@@ -129,6 +129,15 @@ export const COLLECTION_GRID_STYLE = [
  * strip keeps its two reachable header links above the records.
  */
 export const ITEMS_GRID_STYLE = [
+  // The heading and its counted history switch form one left-aligned, vertically
+  // centred group divided by the mockup's rule, while the primary Add action
+  // keeps its own right alignment; the group wraps within itself when narrow.
+  ".collection-intro-history{align-items:center}",
+  ".collection-intro-group{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);min-width:0;flex:1 1 20rem}",
+  ".collection-intro-group>.collection-intro-text{flex:0 1 auto;min-width:0}",
+  ".collection-intro-group>[data-history-switch]{position:relative;margin-left:var(--space-1);padding-left:var(--space-4)}",
+  ".collection-intro-group>[data-history-switch]::before{content:\"\";position:absolute;left:0;top:50%;height:24px;width:1px;transform:translateY(-50%);background:var(--divider)}",
+  ".collection-intro-history>.collection-action{margin-left:auto}",
   ".items-panel{overflow:hidden}",
   ".items-panel>p.collection-sort-label{display:none;margin:var(--space-0);padding:var(--space-2) var(--space-3) var(--space-0);color:var(--muted);font-size:var(--size-xs);font-weight:var(--weight-semibold)}",
   ".items-panel>p.items-empty{display:block;margin:var(--space-0);padding:var(--space-6) var(--space-4);text-align:center;color:var(--muted);font-size:var(--size-sm)}",
@@ -206,6 +215,9 @@ export const ITEMS_GRID_STYLE = [
     ".items-table .item-finished{margin-top:var(--space-1);line-height:var(--line-height-badge)}" +
     ".items-table td.cell-client{padding-left:var(--space-2)}" +
     ".items-table td.cell-client a,.items-table .item-kind{font-size:var(--size-xs)}" +
+    ".collection-intro-group{flex:1 1 100%;gap:var(--space-1) var(--space-3)}" +
+    ".collection-intro-group>[data-history-switch]{margin-left:var(--space-0);padding-left:var(--space-0)}" +
+    ".collection-intro-group>[data-history-switch]::before{display:none}" +
     "}",
 ].join("");
 /** The narrow-layout rules of the two ranges the rail leaves shallow. */
