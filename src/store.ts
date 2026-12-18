@@ -76,6 +76,7 @@ import { resolvePlacement } from "./ops-placement.ts";
 import {
   parseTimeEntry,
   projectTimeEntry,
+  requireInvoiceLine,
   validateTimeEntryCreate,
   validateTimeEntryEdit,
   type TimeEntry,
@@ -85,6 +86,11 @@ import {
   type TimeEntryTrustedCreate,
   type TimeEntryView,
 } from "./time-entries.ts";
+import {
+  INVOICE_REVIEW_CHANGED,
+  selectInvoicePreview,
+  type InvoiceStampReview,
+} from "./invoice-memo.ts";
 import {
   canonicalIdentityOf,
   canonicalize,
@@ -1998,6 +2004,28 @@ export interface Store {
    * unchanged and a confirmed entry must keep a nonblank description.
    */
   updateTimeEntry(id: string, edit: TimeEntryEdit): Promise<TimeEntryView>;
+  /**
+   * Stamp every listed time entry with one full invoice number inside a single
+   * serialized commit. The ids must be a nonempty array of distinct nonblank
+   * strings and the number a nonblank single-line text. Every requested record
+   * must exist, be visible, be confirmed and carry either the empty number or
+   * the same number; any refusal leaves the whole batch and the file unchanged.
+   * The committed entries come back projected in request order and no activity
+   * event is recorded. With a reviewed selection, the commit rebuilds the shared
+   * preview from its own draft and refuses a changed or unpriced selection with
+   * `Time entries changed. Update the preview.`.
+   */
+  setTimeEntriesInvoice(
+    timeEntryIds: readonly string[],
+    invoiceNumber: string,
+    reviewed?: InvoiceStampReview,
+  ): Promise<readonly TimeEntryView[]>;
+  /**
+   * Clear one visible time entry's invoice number inside the serialized queue,
+   * unlocking it for ordinary edits and returning its shared projection with no
+   * activity event.
+   */
+  clearTimeEntryInvoice(timeEntryId: string): Promise<TimeEntryView>;
   /** Tasks of a client, optionally narrowed to one engagement or project. */
   listTasks(filter: WorkFilter): readonly Task[];
   /**
@@ -2023,6 +2051,64 @@ export interface Store {
    * socket release.
    */
   close(): Promise<void>;
+}
+
+/**
+ * Validate a stamp batch: a nonempty array of distinct nonblank string ids,
+ * kept exactly as supplied. Every refusal happens before any record is read.
+ */
+function requireInvoiceBatch(value: unknown): readonly string[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new ValidationError("timeEntryIds must be a nonempty array of ids");
+  }
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const id of value) {
+    if (typeof id !== "string" || id.trim() === "") {
+      throw new ValidationError("timeEntryIds must be nonblank strings");
+    }
+    if (seen.has(id)) {
+      throw new ValidationError(`timeEntryIds repeats ${JSON.stringify(id)}`);
+    }
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * Refuse a guarded stamp when rebuilding the reviewed preview from the draft
+ * no longer yields the same ordered ids, full invoice number and exact memo.
+ * The rebuild reads only the draft's own snapshot, so an intervening edit,
+ * a newly unpriced or unbillable entry, a missing prefix or a missing rate all
+ * surface as the one reviewed-selection message.
+ */
+function requireReviewedSelection(
+  draft: State,
+  ids: readonly string[],
+  invoiceNumber: string,
+  reviewed: InvoiceStampReview,
+): void {
+  let preview;
+  try {
+    preview = selectInvoicePreview(snapshotOf(draft), {
+      suffix: reviewed.suffix,
+      from: reviewed.from,
+      to: reviewed.to,
+    });
+  } catch {
+    throw new ValidationError(INVOICE_REVIEW_CHANGED);
+  }
+  const sameIds =
+    preview.timeEntryIds.length === ids.length &&
+    preview.timeEntryIds.every((id, index) => id === ids[index]);
+  if (
+    preview.invoiceNumber !== invoiceNumber ||
+    preview.memo !== reviewed.memo ||
+    !sameIds
+  ) {
+    throw new ValidationError(INVOICE_REVIEW_CHANGED);
+  }
 }
 
 class StoreImpl implements Store {
@@ -2787,15 +2873,23 @@ class StoreImpl implements Store {
     );
   }
 
+  /**
+   * Look one time entry up in the supplied draft, reporting a missing record or
+   * an effectively hidden one (an archived ancestor) exactly alike: archival
+   * hides the record without rewriting it.
+   */
+  private visibleTimeEntry(draft: State, id: string): TimeEntry {
+    const current = findRecord(draft.timeEntries, id, "time entry");
+    if (isEffectivelyArchived(draft, current)) {
+      throw new MissingRecordError(`No time entry with id ${JSON.stringify(id)}`);
+    }
+    return current;
+  }
+
   updateTimeEntry(id: string, edit: TimeEntryEdit): Promise<TimeEntryView> {
     return this.enqueue(() =>
       this.commit((draft: State) => {
-        const current = findRecord(draft.timeEntries, id, "time entry");
-        // A hidden entry (an archived ancestor) is reported exactly like an
-        // absent one: archival hides the record from edits without rewriting it.
-        if (isEffectivelyArchived(draft, current)) {
-          throw new MissingRecordError(`No time entry with id ${JSON.stringify(id)}`);
-        }
+        const current = this.visibleTimeEntry(draft, id);
         if (current.invoiceNumber !== "") {
           throw new ValidationError("An invoiced time entry cannot be edited");
         }
@@ -2806,6 +2900,57 @@ class StoreImpl implements Store {
           entry.id === id ? updated : entry,
         );
         return { value: projectTimeEntry(updated) };
+      }),
+    );
+  }
+
+  setTimeEntriesInvoice(
+    timeEntryIds: readonly string[],
+    invoiceNumber: string,
+    reviewed?: InvoiceStampReview,
+  ): Promise<readonly TimeEntryView[]> {
+    return this.enqueue(() =>
+      this.commit((draft: State) => {
+        const ids = requireInvoiceBatch(timeEntryIds);
+        const number = requireInvoiceLine(invoiceNumber, "invoiceNumber");
+        // Resolve and validate the whole batch before any record is replaced, so
+        // a refused id leaves every requested entry exactly as it was stored.
+        const updates = new Map<string, TimeEntry>();
+        for (const id of ids) {
+          const current = this.visibleTimeEntry(draft, id);
+          if (current.state !== "confirmed") {
+            throw new ValidationError(
+              `Time entry ${JSON.stringify(id)} must be confirmed before it can be invoiced`,
+            );
+          }
+          if (current.invoiceNumber !== "" && current.invoiceNumber !== number) {
+            throw new ValidationError(
+              `Time entry ${JSON.stringify(id)} is already on invoice ${JSON.stringify(current.invoiceNumber)}`,
+            );
+          }
+          updates.set(id, parseTimeEntry({ ...current, invoiceNumber: number }));
+        }
+        if (reviewed !== undefined) {
+          requireReviewedSelection(draft, ids, number, reviewed);
+        }
+        draft.timeEntries = draft.timeEntries.map((entry) => updates.get(entry.id) ?? entry);
+        return { value: ids.map((id) => projectTimeEntry(updates.get(id) as TimeEntry)) };
+      }),
+    );
+  }
+
+  clearTimeEntryInvoice(timeEntryId: string): Promise<TimeEntryView> {
+    return this.enqueue(() =>
+      this.commit((draft: State) => {
+        if (typeof timeEntryId !== "string" || timeEntryId.trim() === "") {
+          throw new ValidationError("timeEntryId must be a nonblank string");
+        }
+        const current = this.visibleTimeEntry(draft, timeEntryId);
+        const cleared = parseTimeEntry({ ...current, invoiceNumber: "" });
+        draft.timeEntries = draft.timeEntries.map((entry) =>
+          entry.id === cleared.id ? cleared : entry,
+        );
+        return { value: projectTimeEntry(cleared) };
       }),
     );
   }
