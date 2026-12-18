@@ -31,8 +31,11 @@ import { escapeHtml } from "../src/html.ts";
 import { readCollection } from "./collection-page.ts";
 import {
   browserStyles,
+  computedContrast,
+  computedStyle,
   focusedStyle,
   hoverStyle,
+  isPaintedColor,
   livePresentation,
   observePair,
   presentationsDistinct,
@@ -1919,6 +1922,27 @@ describe("workspace lists: the Tasks List at 390 px", () => {
       }
       const detail = await send(app.origin, { path: row.href });
       assert.equal(detail.status, 200, "the linked title opens the record");
+      // The title's status symbol stays visible beside the linked title on a
+      // phone, and the decoration stays outside the accessible name: the title
+      // link is the one thing focus reaches, and the symbol takes no focus.
+      for (const theme of ["light", "dark"] as const) {
+        await browserFixture.withPage({ html: reply.body }, { width: 390, theme }, async (view: BrowserPage) => {
+          const value = view.locator(`[data-panel="task-list"] [data-record-id="${task.id}"] [data-field-value="Title"]`);
+          const symbol = value.locator("[data-icon]");
+          assert.equal(await symbol.count(), 1, `${theme}: the title draws one status symbol`);
+          assert.equal(await symbol.first().isVisible(), true, `${theme}: the status symbol stays visible at 390 px`);
+          const box = await symbol.first().boundingBox();
+          assert.ok(box !== null && box.width > 0 && box.height > 0, `${theme}: the status symbol has nonzero bounds`);
+          assert.equal(await symbol.first().getAttribute("aria-hidden"), "true",
+            `${theme}: the status symbol is hidden from assistive technology`);
+          const anchor = value.locator("a").first();
+          const anchorBox = await anchor.boundingBox();
+          assert.ok(anchorBox !== null && box !== null && box.x + box.width <= anchorBox.x + 0.5,
+            `${theme}: the status symbol sits before the linked title`);
+          const name = await anchor.evaluate((element) => (element.textContent ?? "").trim());
+          assert.equal(name, "Draft the quarterly plan", `${theme}: the link's accessible name is the title alone`);
+        });
+      }
     } finally {
       await app.close();
     }
@@ -2135,6 +2159,431 @@ describe("workspace lists: the composed Tasks document", () => {
           [[label, "ascending"]], `${control.href} marks only its own header, ascending`);
         assert.deepEqual(seen.sortLinks.filter((one) => one.directionShown).map((one) => one.direction),
           ["ascending"], `${control.href} words the direction once`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  // D1: each stored status draws its own status symbol beside the linked title,
+  // in the List on both entry URLs and after a re-sort, with the written status
+  // badge beside it. The four symbols are distinguished by the shape actually
+  // drawn in Chromium, not by their markup: a hollow ring, a right-half-filled
+  // ring, two separated pause bars inside a ring and a filled disk with a tick.
+  it("draws one status-specific symbol before each linked title at both entry URLs and under a re-sort", async () => {
+    const app = await running(undefined, { fixedClock: true });
+    try {
+      // The reference day that reproduces the example rows' attention badges.
+      app.ticks.set(new Date(2026, 11, 18, 12, 0, 0));
+      const northwind = await seedClient(app.store, "Northwind Advisory");
+      const examples = [
+        {
+          title: "Draft the quarterly plan",
+          status: "open" as const,
+          dueDate: "2026-12-16",
+          priority: "low" as const,
+          glyph: "circle",
+          badge: "Open",
+          due: "Wed 16 Dec 2026 Overdue",
+        },
+        {
+          title: "Confirm the workshop agenda",
+          status: "in_progress" as const,
+          dueDate: "2026-12-18",
+          priority: "normal" as const,
+          glyph: "circle-half",
+          badge: "In progress",
+          due: "Fri 18 Dec 2026 Due soon",
+        },
+        {
+          title: "Wait for the signed scope",
+          status: "waiting" as const,
+          dueDate: "2026-12-21",
+          priority: "high" as const,
+          glyph: "pause",
+          badge: "Waiting",
+          due: "Mon 21 Dec 2026 Due soon",
+        },
+        {
+          title: "Prepare the year-end review",
+          status: "done" as const,
+          dueDate: "2027-01-17",
+          priority: "low" as const,
+          glyph: "circle-check",
+          badge: "Done",
+          due: "Sun 17 Jan 2027",
+        },
+      ];
+      const stored: { readonly id: string; readonly index: number }[] = [];
+      for (const example of examples) {
+        const task = await app.store.createTask({
+          clientId: northwind.clientId,
+          engagementId: northwind.engagementId,
+          title: example.title,
+          owner: "Sam Rivera",
+          status: example.status,
+          priority: example.priority,
+          dueDate: example.dueDate,
+        });
+        stored.push({ id: task.id, index: stored.length });
+      }
+      // One long unbroken title, so a narrow viewport has to wrap the linked
+      // title onto more than one line beside its symbol.
+      const longTitle = await app.store.createTask({
+        clientId: northwind.clientId,
+        engagementId: northwind.engagementId,
+        title: "Prepare" + "x".repeat(40) + "the year-end review",
+        owner: "Sam Rivera",
+        status: "in_progress",
+        priority: "normal",
+        dueDate: "2027-02-01",
+      });
+
+      const readRows = (html: string) => {
+        const list = readCollection(html, "tasks");
+        return list.rows.map((row) => {
+          const record = stored.find((entry) => entry.id === row.id);
+          const title = row.field("Title")!;
+          const status = row.field("Status")!;
+          const due = row.field("Due date")!;
+          return {
+            id: row.id,
+            expected: record === undefined ? undefined : examples[record.index]!,
+            glyph: title.glyph,
+            links: title.links,
+            status: status.text,
+            due: due.text,
+          };
+        });
+      };
+      const check = (rows: ReturnType<typeof readRows>, at: string) => {
+        assert.equal(rows.length, 5, `${at}: the List draws every task once`);
+        for (const row of rows) {
+          if (row.expected === undefined) continue;
+          assert.deepEqual(
+            { glyph: row.glyph, links: row.links, status: row.status, due: row.due },
+            {
+              glyph: row.expected.glyph,
+              links: [{ label: row.expected.title, href: `/tasks/${row.id}` }],
+              status: row.expected.badge,
+              due: row.expected.due,
+            },
+            `${at}: ${row.expected.title} draws its own status symbol, linked title, written status and dated badge`,
+          );
+        }
+      };
+
+      for (const path of ["/tasks", "/kanban"] as const) {
+        const reply = await send(app.origin, { path });
+        assert.equal(reply.status, 200, `${path}: ${reply.body}`);
+        const group = readRadioGroup(new Page(reply.body), "Task view")!;
+        assert.equal(group.selected, path === "/tasks" ? "list" : "board", `${path} keeps its entry choice`);
+        const rows = readRows(reply.body);
+        check(rows, `${path} (default due-date order)`);
+        assert.deepEqual(
+          rows.slice(0, 4).map((row) => row.links[0]?.label),
+          examples.map((one) => one.title),
+          `${path}: the default order reads the four examples in due-date order`,
+        );
+        // A different sort reorders the records; each symbol still follows its
+        // own stored record rather than a row position.
+        const sorted = await send(app.origin, { path: `${path === "/kanban" ? "/tasks" : path}?sort=title` });
+        assert.equal(sorted.status, 200);
+        const sortedRows = readRows(sorted.body);
+        check(sortedRows, `${path}: /tasks?sort=title`);
+        assert.deepEqual(
+          sortedRows.map((row) => row.links[0]?.label),
+          [
+            "Confirm the workshop agenda",
+            "Draft the quarterly plan",
+            "Prepare the year-end review",
+            longTitle.title,
+            "Wait for the signed scope",
+          ],
+          `${path}: the title sort reorders the same records`,
+        );
+      }
+
+      // The Board entry selects List through its own native switch, and the list
+      // panel is then observed at both widths in both themes.
+      const boardEntry = (await send(app.origin, { path: "/kanban" })).body;
+      const wanted = [...stored.map((entry) => entry.id), longTitle.id];
+      for (const theme of ["light", "dark"] as const) {
+        for (const width of [1366, 390] as const) {
+          const at = `${width} px ${theme}`;
+          await browserFixture.withPage({ html: boardEntry }, { width, theme }, async (view: BrowserPage) => {
+            const listChoice = view.locator('[data-view="list"]');
+            assert.equal(await view.locator("#view-list").isChecked(), false, `${at}: Board opens checked`);
+            await listChoice.click();
+            assert.equal(await view.locator("#view-list").isChecked(), true, `${at}: the native switch selects List`);
+            const panel = view.locator('[data-panel="task-list"]');
+            assert.equal(await panel.isVisible(), true, `${at}: the List panel shows`);
+            assert.equal(await view.locator('[data-panel="task-board"]').isVisible(), false,
+              `${at}: the Board panel is hidden`);
+            const readings = await view.evaluate(({ ids, longId }) => {
+              const root = document.querySelector('[data-panel="task-list"]');
+              if (root === null) throw new Error("no List panel");
+              const visible = (el: Element): boolean => {
+                const box = el.getBoundingClientRect();
+                if (box.width <= 0 || box.height <= 0) return false;
+                for (let node: Element | null = el; node !== null; node = node.parentElement) {
+                  const css = getComputedStyle(node);
+                  if (css.display === "none" || css.visibility === "hidden") return false;
+                  if (css.clipPath === "inset(50%)") return false;
+                }
+                return true;
+              };
+              // Sample points in the viewBox's own units, chosen so each shape
+              // differs where the four symbols differ.
+              const points = {
+                ringTop: [12, 3.4],
+                leftMid: [9.6, 12],
+                rightMid: [14.4, 12],
+                centre: [12, 12],
+                diskTop: [12, 4],
+                barA: [9.5, 13.5],
+                barB: [14.5, 13.5],
+                tickStart: [7.8, 12.4],
+                tickTip: [16.3, 8.8],
+              } as const;
+              const read = (id: string) => {
+                const value = root.querySelector(`[data-record-id="${CSS.escape(id)}"] [data-field-value="Title"]`);
+                if (value === null) throw new Error(`no Title value for ${id}`);
+                const anchor = value.querySelector("a");
+                if (anchor === null) throw new Error(`${id}: the Title value draws no link`);
+                const before = Array.from(value.children).filter(
+                  (child) => child.compareDocumentPosition(anchor) === Node.DOCUMENT_POSITION_FOLLOWING,
+                );
+                const symbol = before.length === 1 ? before[0] : null;
+                const svg = symbol?.querySelector("svg") ?? null;
+                const tileBox = symbol?.getBoundingClientRect() ?? null;
+                const anchorBox = anchor.getBoundingClientRect();
+                const range = document.createRange();
+                range.selectNodeContents(anchor);
+                const lines = Array.from(range.getClientRects()).filter((one) => one.width > 0 && one.height > 0);
+                const lineTops = Array.from(new Set(lines.map((one) => Math.round(one.top))));
+                const firstLine = lines.length === 0
+                  ? null
+                  : lines.reduce((best, one) => (one.top < best.top ? one : best), lines[0]);
+                const shapes = svg === null
+                  ? []
+                  : Array.from(svg.querySelectorAll("circle,path,rect,line,polyline,polygon")).map((shape) => {
+                      const css = getComputedStyle(shape);
+                      const geometry = shape as SVGGeometryElement;
+                      const box = svg instanceof SVGSVGElement && svg.viewBox.baseVal.width > 0
+                        ? svg.viewBox.baseVal
+                        : null;
+                      const point = (name: keyof typeof points): SVGPoint => {
+                        const xy = points[name];
+                        const created = svg.createSVGPoint();
+                        created.x = box === null ? xy[0] : box.x + (xy[0] / 24) * box.width;
+                        created.y = box === null ? xy[1] : box.y + (xy[1] / 24) * box.height;
+                        return created;
+                      };
+                      const fillPainted = css.fill !== "none" && css.fill !== "transparent" && !/rgba\(\s*0,\s*0,\s*0,\s*0\s*\)/.test(css.fill);
+                      const strokePainted =
+                        css.stroke !== "none" &&
+                        css.stroke !== "transparent" &&
+                        !/rgba\(\s*0,\s*0,\s*0,\s*0\s*\)/.test(css.stroke) &&
+                        (Number.parseFloat(css.strokeWidth) || 0) > 0;
+                      const fills: Record<string, boolean> = {};
+                      const strokes: Record<string, boolean> = {};
+                      for (const name of Object.keys(points) as (keyof typeof points)[]) {
+                        if (fillPainted) fills[name] = geometry.isPointInFill(point(name));
+                        if (strokePainted) strokes[name] = geometry.isPointInStroke(point(name));
+                      }
+                      return { fill: css.fill, stroke: css.stroke, fillPainted, strokePainted, fills, strokes };
+                    });
+                const wrapperStyle = symbol === null ? null : getComputedStyle(symbol);
+                return {
+                  found: symbol !== null,
+                  pointNames: Object.keys(points),
+                  visible: symbol !== null && visible(symbol),
+                  hiddenFromAt: symbol !== null && symbol.getAttribute("aria-hidden") === "true",
+                  role: symbol?.getAttribute("role") ?? "",
+                  tag: symbol?.tagName.toLowerCase() ?? "",
+                  wrapperBg: wrapperStyle?.backgroundColor ?? "",
+                  wrapperColour: wrapperStyle?.color ?? "",
+                  anchorName: (anchor.textContent ?? "").replace(/\s+/g, " ").trim(),
+                  anchorBox: { top: anchorBox.top, left: anchorBox.left, width: anchorBox.width, height: anchorBox.height },
+                  tileBox: tileBox === null
+                    ? null
+                    : { top: tileBox.top, left: tileBox.left, width: tileBox.width, height: tileBox.height },
+                  tileAfter: tileBox === null || anchorBox === null ? false : tileBox.right <= anchorBox.left + 0.5,
+                  firstLine: firstLine === null
+                    ? null
+                    : { top: firstLine.top, bottom: firstLine.bottom, left: firstLine.left },
+                  lineCount: lineTops.length,
+                  svgHiddenFromAt: svg?.getAttribute("aria-hidden") === "true",
+                  svgFocusable: svg?.getAttribute("focusable") ?? "",
+                  svgBox: svg === null
+                    ? null
+                    : (() => {
+                        const b = svg.getBoundingClientRect();
+                        return { width: b.width, height: b.height };
+                      })(),
+                  svgOwner: svg?.closest("a,button,summary,[tabindex]") === null ? true : false,
+                  interactive: symbol === null
+                    ? false
+                    : symbol.matches("a,button,input,select,textarea,summary,[tabindex],[role=button],[role=link]") ||
+                      symbol.querySelector("a,button,input,select,textarea,summary,[tabindex]") !== null,
+                  shapes,
+                  longId,
+                };
+              };
+              return ids.map(read);
+            }, { ids: wanted, longId: longTitle.id });
+
+            for (const reading of readings.map((one, index) => ({ ...one, id: wanted[index]! }))) {
+              assert.equal(reading.found, true, `${at}: ${reading.id} draws one symbol beside its title`);
+              assert.equal(reading.visible, true, `${at}: ${reading.id} shows that symbol`);
+              assert.equal(reading.hiddenFromAt, true, `${at}: ${reading.id} hides the decoration from assistive technology`);
+              assert.equal(reading.interactive, false, `${at}: ${reading.id} keeps the symbol noninteractive`);
+              assert.equal(reading.role, "", `${at}: ${reading.id} gives the symbol no role`);
+              assert.equal(reading.tileAfter, true, `${at}: ${reading.id} places the symbol before the title link`);
+              assert.equal(reading.svgHiddenFromAt, true, `${at}: ${reading.id} hides the drawn SVG from assistive technology`);
+              assert.equal(reading.svgFocusable, "false", `${at}: ${reading.id} keeps the SVG unfocusable`);
+              assert.ok(reading.svgBox !== null && reading.svgBox.width > 0 && reading.svgBox.height > 0,
+                `${at}: ${reading.id} draws the symbol with nonzero bounds`);
+              // The symbol stays on the title's first line, including when the
+              // long title wraps: its vertical centre lies inside the first
+              // line's own band, not the whole wrapped link.
+              assert.ok(reading.firstLine !== null && reading.tileBox !== null, `${at}: ${reading.id} measures the first line`);
+              if (reading.id === longTitle.id) {
+                assert.ok(reading.lineCount > 1, `${at}: the long title wraps onto more than one line`);
+              }
+              const centre = reading.tileBox!.top + reading.tileBox!.height / 2;
+              assert.ok(
+                centre >= reading.firstLine!.top && centre <= reading.firstLine!.bottom,
+                `${at}: ${reading.id} aligns the symbol with the first line of the title (${centre} vs ${reading.firstLine!.top}..${reading.firstLine!.bottom})`,
+              );
+            }
+
+            // The four example records, by stored id: each draws a distinct shape.
+            const shapesOf = (id: string) => {
+              const reading = readings[wanted.indexOf(id)]!;
+              const paintedFill = reading.shapes.filter((one) => one.fillPainted);
+              const paintedStroke = reading.shapes.filter((one) => one.strokePainted);
+              const anyFill = (name: string): boolean => paintedFill.some((one) => one.fills[name] === true);
+              const anyStroke = (name: string): boolean => paintedStroke.some((one) => one.strokes[name] === true);
+              const ring = anyStroke("ringTop");
+              return { reading, paintedFill, paintedStroke, anyFill, anyStroke, ring };
+            };
+            const ids = stored.map((entry) => entry.id);
+            const open = shapesOf(ids[0]!);
+            assert.equal(open.ring, true, `${at}: the Open symbol outlines a ring`);
+            assert.equal(open.anyFill("centre"), false, `${at}: the Open symbol is a hollow circle`);
+            assert.equal(open.anyFill("rightMid") || open.anyFill("leftMid"), false,
+              `${at}: the Open circle holds no filled half`);
+            assert.ok(
+              !open.paintedStroke.some((one) => one.strokes.tickStart === true || one.strokes.tickTip === true) &&
+                open.anyFill("diskTop") === false,
+              `${at}: the Open symbol carries neither a tick nor a filled disk`,
+            );
+            assert.equal(open.anyStroke("barA") || open.anyStroke("barB"), false,
+              `${at}: the Open symbol draws no pause bars`);
+
+            const active = shapesOf(ids[1]!);
+            assert.equal(active.ring, true, `${at}: the In progress symbol outlines a ring`);
+            assert.equal(active.anyFill("rightMid"), true, `${at}: the In progress circle fills its right half`);
+            assert.equal(active.anyFill("leftMid"), false, `${at}: the In progress circle leaves its left half empty`);
+            assert.equal(active.anyFill("diskTop"), false, `${at}: the In progress symbol draws no filled disk`);
+            assert.equal(active.paintedStroke.some((one) => one.strokes.tickStart === true || one.strokes.tickTip === true), false,
+              `${at}: the In progress symbol carries no tick`);
+
+            const waiting = shapesOf(ids[2]!);
+            assert.equal(waiting.ring, true, `${at}: the Waiting symbol outlines a ring`);
+            assert.equal(waiting.anyStroke("barA"), true, `${at}: the Waiting symbol draws the left pause bar`);
+            assert.equal(waiting.anyStroke("barB"), true, `${at}: the Waiting symbol draws the right pause bar`);
+            assert.equal(waiting.anyStroke("centre"), false, `${at}: a gap separates the two pause bars`);
+            assert.equal(waiting.anyFill("centre"), false, `${at}: the Waiting circle holds no filled area`);
+            assert.equal(waiting.paintedStroke.some((one) => one.strokes.tickStart === true || one.strokes.tickTip === true), false,
+              `${at}: the Waiting symbol carries no tick`);
+
+            const done = shapesOf(ids[3]!);
+            assert.equal(done.anyFill("centre"), true, `${at}: the Done symbol fills its disk`);
+            assert.equal(done.anyFill("leftMid") && done.anyFill("rightMid") && done.anyFill("diskTop"), true,
+              `${at}: the Done disk is filled across`);
+            const tickStrokes = done.paintedStroke.filter((one) => one.strokes.tickStart === true || one.strokes.tickTip === true);
+            assert.ok(
+              tickStrokes.some((one) => one.strokes.tickStart === true && one.strokes.tickTip === true),
+              `${at}: the Done symbol strokes a checkmark across the disk`,
+            );
+
+            // Contrast: every painted defining stroke or fill reads at 3:1 or
+            // better against the surface it is actually drawn on — an earlier
+            // painted fill under the same sample point, else the symbol's tile.
+            const pointNames = readings[0]?.pointNames ?? [];
+            for (const { id, ...one } of readings.map((entry, index) => ({ ...entry, id: wanted[index]! }))) {
+              const tile = one.wrapperBg;
+              assert.ok(isPaintedColor(tile), `${at}: ${id} paints the symbol's tile`);
+              const over = (index: number, name: string): string => {
+                for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
+                  const under = one.shapes[earlier]!;
+                  if (under.fillPainted && under.fills[name] === true) return under.fill;
+                }
+                return tile;
+              };
+              for (const [index, shape] of one.shapes.entries()) {
+                if (shape.fillPainted) {
+                  assert.ok(isPaintedColor(shape.fill), `${at}: ${id} fills opaquely`);
+                  const name = pointNames.find((key) => shape.fills[key] === true) ?? pointNames[0] ?? "centre";
+                  const behind = over(index, name);
+                  assert.ok(computedContrast(shape.fill, behind) >= 3,
+                    `${at}: ${id}'s fill ${shape.fill} contrasts with ${behind} at ${name} (${computedContrast(shape.fill, behind).toFixed(2)})`);
+                }
+                if (shape.strokePainted) {
+                  assert.ok(isPaintedColor(shape.stroke), `${at}: ${id} strokes opaquely`);
+                  const name = pointNames.find((key) => shape.strokes[key] === true) ?? pointNames[0] ?? "centre";
+                  const behind = over(index, name);
+                  assert.ok(computedContrast(shape.stroke, behind) >= 3,
+                    `${at}: ${id}'s stroke ${shape.stroke} contrasts with ${behind} at ${name} (${computedContrast(shape.stroke, behind).toFixed(2)})`);
+                }
+              }
+            }
+            // The Done tick is stroked in an ink distinct from the disk, at 3:1.
+            const doneReading = readings[wanted.indexOf(ids[3]!)]!;
+            const diskFill = doneReading.shapes.find((one) => one.fillPainted && one.fills.centre === true)?.fill ?? "";
+            const tickStroke = doneReading.shapes.find((one) => one.strokePainted && one.strokes.tickStart === true)?.stroke ?? "";
+            assert.ok(isPaintedColor(diskFill) && isPaintedColor(tickStroke), `${at}: the Done disk and tick are painted`);
+            assert.notEqual(tickStroke, diskFill, `${at}: the Done tick contrasts with the disk by colour`);
+            assert.ok(computedContrast(tickStroke, diskFill) >= 3,
+              `${at}: the Done tick ${tickStroke} contrasts with its disk ${diskFill} (${computedContrast(tickStroke, diskFill).toFixed(2)})`);
+
+            // Keyboard order: Tab reaches the title link without ever landing on
+            // the decorative symbol.
+            for (const id of ids.slice(0, 4)) {
+              const anchor = panel.locator(`[data-record-id="${id}"] [data-field-value="Title"] a`).first();
+              const handle = await anchor.elementHandle();
+              assert.ok(handle !== null, `${at}: ${id} keeps a title link`);
+              await view.mouse.move(0, 0);
+              await view.evaluate(() => {
+                const active = document.activeElement;
+                if (active instanceof HTMLElement) active.blur();
+              });
+              let reached = false;
+              for (let presses = 0; presses < 400 && !reached; presses += 1) {
+                await view.keyboard.press("Tab");
+                const where = await view.evaluate(() => {
+                  const active = document.activeElement;
+                  if (active === null) return { onGlyph: false, onSymbol: false };
+                  const onGlyph =
+                    active.tagName.toLowerCase() === "svg" ||
+                    active.closest("[data-icon]") !== null ||
+                    active.hasAttribute("data-icon") ||
+                    false;
+                  return { onGlyph, onSymbol: active.matches("[data-icon]") };
+                });
+                assert.equal(where.onGlyph, false, `${at}: ${id}: Tab never lands on the decorative symbol`);
+                assert.equal(where.onSymbol, false, `${at}: ${id}: the symbol wrapper never takes focus`);
+                reached = await view.evaluate((element) => document.activeElement === element, handle);
+              }
+              assert.ok(reached, `${at}: keyboard Tab reaches the ${id} title link`);
+              const focused = await computedStyle(anchor, ["outline-style", "outline-width"]);
+              assert.equal(focused["outline-style"], "solid", `${at}: ${id} keeps its visible title focus ring`);
+            }
+          });
+        }
       }
     } finally {
       await app.close();

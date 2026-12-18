@@ -225,8 +225,20 @@ export const TASK_STYLE = [
   ".tasks-table .cell-title a:link,.tasks-table .cell-title a:visited{color:var(--text);font-weight:650}",
   ".tasks-table .cell-client a:link,.tasks-table .cell-client a:visited{color:var(--muted)}",
   ".tasks-table td:first-child,.tasks-table th:first-child{padding-left:var(--space-4)}",
-  ".task-glyph{display:inline-flex;align-items:center;justify-content:center;color:var(--info-text);background:var(--info-bg);border-radius:var(--radius-control);width:var(--space-6);height:var(--space-6);vertical-align:middle;margin-right:var(--space-2)}",
-  ".task-glyph .ico{width:17px;height:17px}",
+  // The title value is one first-line-aligned row: the nonshrinking status tile
+  // opens it and the title link takes the remaining room and wraps inside it.
+  ".tasks-table .cell-title [data-field-value]{display:flex;align-items:flex-start;min-height:var(--space-6)}",
+  ".tasks-table .cell-title a{min-width:0;overflow-wrap:anywhere}",
+  // The status symbol: one compact rounded tile whose ink and surface follow
+  // the stored status, so Open is neutral, In progress takes the information
+  // pair, Waiting the warning pair and Done the success pair. The Done tick is
+  // stroked in the theme surface, so it reads against its filled disk.
+  ".task-glyph{display:inline-flex;align-items:center;justify-content:center;flex:none;color:var(--info-text);background:var(--info-bg);border-radius:var(--radius-control);width:var(--space-6);height:var(--space-6);vertical-align:middle;margin-right:var(--space-2)}",
+  ".task-glyph .ico{width:19px;height:19px;stroke-width:2}",
+  ".task-glyph[data-icon=circle]{color:var(--muted);background:var(--surface-muted)}",
+  ".task-glyph[data-icon=pause]{color:var(--warning-text);background:var(--warning-bg)}",
+  ".task-glyph[data-icon=circle-check]{color:var(--success-text);background:var(--success-bg)}",
+  ".task-glyph[data-icon=circle-check] .tick{stroke:var(--surface)}",
   ".tasks-table .person{display:inline-flex;align-items:center;gap:var(--space-2)}",
   ".avatar{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;border-radius:var(--radius-pill);width:var(--space-6);height:var(--space-6);background:var(--info-bg);color:var(--info-text);font-size:var(--size-xs);flex:none;letter-spacing:.02em;font-weight:var(--weight-bold)}",
   ".tasks-table time,.board-column time{font-variant-numeric:tabular-nums}",
@@ -276,6 +288,9 @@ export const TASK_STYLE = [
     ".tasks-table td.cell-owner,.tasks-table td.cell-due,.tasks-table td.cell-client{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:var(--space-1) var(--space-2);padding:var(--space-1) var(--space-0)}" +
     ".tasks-table .sort-direction{display:inline;margin-left:var(--space-2);padding-left:var(--space-2);border-left:1px solid var(--divider);color:var(--muted);font-size:var(--size-xs);font-weight:var(--weight-semibold)}" +
     ".phone-label{display:inline;color:var(--muted);font-size:var(--size-xs);flex:0 0 auto}" +
-    ".task-glyph{display:none}" +
+    // The symbol stays visible on a phone: a compact 21 px tile holding 17 px
+    // artwork, so the shape beside the linked title still differs by status.
+    ".task-glyph{display:inline-flex;width:21px;height:21px;margin-right:6px;border-radius:6px}" +
+    ".task-glyph .ico{width:17px;height:17px}" +
     "}",
 ].join("");

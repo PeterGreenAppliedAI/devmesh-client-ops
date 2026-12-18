@@ -21,6 +21,7 @@ import { escapeHtml, link, primaryAddLink, richLink, uiLink } from "./html.ts";
 import { initialsOf, isCalendarDate } from "./dashboard.ts";
 import { icon } from "./ui-icons.ts";
 import { titleLink } from "./work-pages.ts";
+import type { TaskStatus } from "./model.ts";
 import { enumLabel, readableDate, statusBadge, taskAttentionBadge } from "./ui-values.ts";
 import { selectWorkspaceRecords } from "./workspace-lists.ts";
 import { meetingLabels } from "./meeting-labels.ts";
@@ -208,9 +209,54 @@ function fieldValue(label: string, value: string): string {
 }
 
 /**
- * One task row: the task glyph and linked title, status badge, owner with a
- * decorative initials avatar, date with the shared deadline badge, client. The
- * desktop column order stays Title, Status, Owner, Due date, Client.
+ * One stored task status's title symbol: the `data-icon` name the page reader
+ * reports and the trusted SVG geometry drawn inside the decorative wrapper.
+ * The mapping is exhaustive over the stored status type, so the name and the
+ * drawn shape are always selected together and neither can drift from the
+ * other. The names follow the approved reference: a hollow circle for open,
+ * a right-half-filled circle for in progress, two pause bars inside a circle
+ * for waiting and a filled circle carrying a checkmark for done.
+ */
+const TASK_STATUS_GLYPHS: Readonly<
+  Record<TaskStatus, { readonly name: string; readonly geometry: string }>
+> = Object.freeze({
+  open: {
+    name: "circle",
+    geometry: '<circle cx="12" cy="12" r="8.75"/>',
+  },
+  in_progress: {
+    name: "circle-half",
+    geometry:
+      '<circle cx="12" cy="12" r="8.75"/><path d="M12 5.8a6.2 6.2 0 0 1 0 12.4Z" fill="currentColor" stroke="none"/>',
+  },
+  waiting: {
+    name: "pause",
+    geometry: '<circle cx="12" cy="12" r="8.75"/><path d="M9.5 9v6m5-6v6" stroke-width="2.5"/>',
+  },
+  done: {
+    name: "circle-check",
+    geometry:
+      '<circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path class="tick" d="m7.5 12 3 3 6-6.4" stroke-width="2.4"/>',
+  },
+});
+
+/**
+ * The hidden, unfocusable decorative status symbol of a task title. The stored
+ * status selects the name and the geometry together, and the wrapper carries
+ * the name the page reader reports, so a reading names the symbol actually
+ * drawn. The SVG is decorative too: it is hidden from assistive technology and
+ * never takes focus.
+ */
+function taskGlyph(status: TaskStatus): string {
+  const selected = TASK_STATUS_GLYPHS[status];
+  return `<span class="task-glyph" data-icon="${selected.name}" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${selected.geometry}</svg></span>`;
+}
+
+/**
+ * One task row: the status-specific title symbol and linked title, status
+ * badge, owner with a decorative initials avatar, date with the shared deadline
+ * badge, client. The desktop column order stays Title, Status, Owner, Due date,
+ * Client.
  */
 function taskRow(
   task: Snapshot["tasks"][number],
@@ -226,7 +272,7 @@ function taskRow(
       : `<span class="person"><b class="avatar" aria-hidden="true">${escapeHtml(initialsOf(task.owner))}</b>${escapeHtml(task.owner)}</span>`;
   return [
     `<tr role="row" data-row data-record-id="${escapeHtml(task.id)}">`,
-    `<td role="cell" class="cell cell-title">${fieldValue("Title", `<span class="task-glyph" aria-hidden="true">${icon("tasks")}</span>${uiLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}`)}</td>`,
+    `<td role="cell" class="cell cell-title">${fieldValue("Title", `${taskGlyph(task.status)}${uiLink(`/tasks/${encodeURIComponent(task.id)}`, task.title)}`)}</td>`,
     `<td role="cell" class="cell cell-status">${fieldValue("Status", statusBadge(task.status))}</td>`,
     `<td role="cell" class="cell cell-owner">${phoneLabel("Owner")}${fieldValue("Owner", owner)}</td>`,
     `<td role="cell" class="cell cell-due">${phoneLabel("Due date")}${fieldValue("Due date", dateCell)}</td>`,
