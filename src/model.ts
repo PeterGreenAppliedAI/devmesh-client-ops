@@ -132,6 +132,25 @@ function optionalArchived(value: unknown, what: string): boolean | undefined {
   return value;
 }
 
+/**
+ * Accept an absent completion date, and a present one only on a record that is
+ * in its finished state: a done task or a closed work item. The field is
+ * server-owned, so a caller can never supply one; a stored undated finished
+ * record stays valid and no date is invented for it.
+ */
+function optionalFinishedOn(
+  value: unknown,
+  what: string,
+  finished: boolean,
+): string | undefined {
+  if (value === undefined) return undefined;
+  const date = requireDate(value, what);
+  if (!finished) {
+    throw new ValidationError(`${what} is only valid on a finished record`);
+  }
+  return date;
+}
+
 /** Keep the archival flag when one is given; otherwise the field is absent. */
 function withArchived<T extends { archived?: boolean }>(
   record: T,
@@ -295,6 +314,11 @@ export interface Task {
   context: string;
   /** True when the record is archived; false or absent means active. */
   archived?: boolean;
+  /**
+   * The local calendar day the task entered `done`, as YYYY-MM-DD. The store
+   * owns the field; an undated legacy done record is valid without it.
+   */
+  finishedOn?: string;
 }
 
 export interface WorkItem {
@@ -308,6 +332,11 @@ export interface WorkItem {
   state: ItemState;
   /** True when the record is archived; false or absent means active. */
   archived?: boolean;
+  /**
+   * The local calendar day the item entered `closed`, as YYYY-MM-DD. The store
+   * owns the field; an undated legacy closed record is valid without it.
+   */
+  finishedOn?: string;
 }
 
 export interface Meeting {
@@ -389,6 +418,7 @@ const TASK_KEYS = [
   "dueDate",
   "context",
   "archived",
+  "finishedOn",
 ] as const;
 const ITEM_KEYS = [
   "id",
@@ -400,6 +430,7 @@ const ITEM_KEYS = [
   "context",
   "state",
   "archived",
+  "finishedOn",
 ] as const;
 const MEETING_KEYS = [
   "id",
@@ -428,7 +459,10 @@ export function parseTask(value: unknown, what = "task"): Task {
   if (projectId !== undefined) task.projectId = projectId;
   const dueDate = optionalDate(record.dueDate, `${what}.dueDate`);
   if (dueDate !== undefined) task.dueDate = dueDate;
-  return withArchived(task, optionalArchived(record.archived, `${what}.archived`));
+  withArchived(task, optionalArchived(record.archived, `${what}.archived`));
+  const finishedOn = optionalFinishedOn(record.finishedOn, `${what}.finishedOn`, task.status === "done");
+  if (finishedOn !== undefined) task.finishedOn = finishedOn;
+  return task;
 }
 
 export function parseWorkItem(value: unknown, what = "work item"): WorkItem {
@@ -445,7 +479,10 @@ export function parseWorkItem(value: unknown, what = "work item"): WorkItem {
   };
   const projectId = requireOptionalParentId(record.projectId, `${what}.projectId`);
   if (projectId !== undefined) item.projectId = projectId;
-  return withArchived(item, optionalArchived(record.archived, `${what}.archived`));
+  withArchived(item, optionalArchived(record.archived, `${what}.archived`));
+  const finishedOn = optionalFinishedOn(record.finishedOn, `${what}.finishedOn`, item.state === "closed");
+  if (finishedOn !== undefined) item.finishedOn = finishedOn;
+  return item;
 }
 
 export function parseMeeting(value: unknown, what = "meeting"): Meeting {

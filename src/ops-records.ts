@@ -77,6 +77,7 @@ export interface OpsTaskDetail {
   readonly dueDate?: string;
   readonly context: string;
   readonly archived?: boolean;
+  readonly finishedOn?: string;
   readonly scope: OpsScope;
 }
 
@@ -91,6 +92,7 @@ export interface OpsWorkItemDetail {
   readonly context: string;
   readonly state: WorkItem["state"];
   readonly archived?: boolean;
+  readonly finishedOn?: string;
   readonly scope: OpsScope;
 }
 
@@ -271,6 +273,7 @@ export function taskDetail(snapshot: Snapshot, task: Task): OpsTaskDetail {
     dueDate?: string;
     context: string;
     archived?: boolean;
+    finishedOn?: string;
     scope: OpsScope;
   } = {
     id: task.id,
@@ -286,6 +289,7 @@ export function taskDetail(snapshot: Snapshot, task: Task): OpsTaskDetail {
   if (task.projectId !== undefined) detail.projectId = task.projectId;
   if (task.dueDate !== undefined) detail.dueDate = task.dueDate;
   if (task.archived !== undefined) detail.archived = task.archived;
+  if (task.finishedOn !== undefined) detail.finishedOn = task.finishedOn;
   return detail;
 }
 
@@ -301,6 +305,7 @@ export function workItemDetail(snapshot: Snapshot, item: WorkItem): OpsWorkItemD
     context: string;
     state: WorkItem["state"];
     archived?: boolean;
+    finishedOn?: string;
     scope: OpsScope;
   } = {
     id: item.id,
@@ -314,6 +319,7 @@ export function workItemDetail(snapshot: Snapshot, item: WorkItem): OpsWorkItemD
   };
   if (item.projectId !== undefined) detail.projectId = item.projectId;
   if (item.archived !== undefined) detail.archived = item.archived;
+  if (item.finishedOn !== undefined) detail.finishedOn = item.finishedOn;
   return detail;
 }
 

@@ -68,7 +68,12 @@ const SCOPE = {
 
 describe("MCP integration: the complete 17-tool Claude Desktop workflow", () => {
   it("discovers all 17 tools, creates, looks up, queries, updates and refuses archival in one session", async () => {
-    const harness = await startHarness({ now: () => new Date(2026, 11, 21, 12) });
+    const harness = await startHarness({
+      now: () => new Date(2026, 11, 21, 12),
+      // The store's own clock stamps the journal and the completion date, so it
+      // is pinned to the same December day independently of the route clock.
+      storeNow: () => new Date(2026, 11, 21, 12),
+    });
     try {
       const store = harness.store;
       await store.createClient({ name: "North" });
@@ -213,14 +218,18 @@ describe("MCP integration: the complete 17-tool Claude Desktop workflow", () => 
       assert.equal(done["title"], "Send draft");
       assert.equal(done["owner"], "Sam");
       assert.deepEqual(done["scope"], SCOPE);
+      assert.equal(done["finishedOn"], "2026-12-21", "the MCP detail carries the local completion day");
       assert.equal(store.snapshot().tasks.find((entry) => entry.id === capturedTaskId)?.status, "done");
+      assert.equal(store.snapshot().tasks.find((entry) => entry.id === capturedTaskId)?.finishedOn, "2026-12-21");
 
       const closed = obj((await callJson(harness, "set_work_item_state", { itemId: capturedItemId, state: "closed" }))["item"]);
       assert.equal(closed["id"], capturedItemId);
       assert.equal(closed["state"], "closed");
       assert.equal(closed["title"], "Choose date");
       assert.deepEqual(closed["scope"], SCOPE);
+      assert.equal(closed["finishedOn"], "2026-12-21", "the closed item detail carries its completion day");
       assert.equal(store.snapshot().items.find((entry) => entry.id === capturedItemId)?.state, "closed");
+      assert.equal(store.snapshot().items.find((entry) => entry.id === capturedItemId)?.finishedOn, "2026-12-21");
 
       // Done tasks leave the open and dueSoon lists; closed items stay in project detail.
       const afterOpen = obj(await callJson(harness, "list_open_tasks", {}));
@@ -237,6 +246,24 @@ describe("MCP integration: the complete 17-tool Claude Desktop workflow", () => 
       assert.ok(visible !== undefined, "Send draft remains visible in project detail");
       assert.equal(visible["title"], "Send draft");
       assert.equal(store.snapshot().tasks.find((entry) => entry.id === capturedTaskId)?.archived, undefined);
+
+      // The date is server-owned: a supplied finishedOn is refused, and reopening
+      // the item through the bridge drops the field from the returned detail and
+      // the stored record.
+      const refused = await callError(harness, "set_task_status", {
+        taskId: capturedTaskId,
+        status: "done",
+        finishedOn: "2026-12-18",
+      });
+      assert.match(refused, /finishedOn/);
+      assert.equal(store.snapshot().tasks.find((entry) => entry.id === capturedTaskId)?.finishedOn, "2026-12-21");
+      const reopened = obj((await callJson(harness, "set_work_item_state", { itemId: capturedItemId, state: "open" }))["item"]);
+      assert.equal(reopened["state"], "open");
+      assert.equal("finishedOn" in reopened, false, "reopening omits the completion field");
+      assert.equal(
+        "finishedOn" in (store.snapshot().items.find((entry) => entry.id === capturedItemId) ?? {}),
+        false,
+      );
     } finally {
       await harness.close();
     }

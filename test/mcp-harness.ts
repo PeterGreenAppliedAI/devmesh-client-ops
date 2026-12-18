@@ -27,6 +27,12 @@ export const MCP_ENTRY_PATH = fileURLToPath(new URL("../src/mcp.ts", import.meta
 export interface McpHarnessOptions {
   /** The clock handed to `appRoutes`, as `test/due-pages.test.ts` does. */
   readonly now?: () => Date;
+  /**
+   * The clock handed to `openStore`, independently of the route clock: it
+   * stamps journal events and finish dates inside the serialized commit, so a
+   * test can pin the local calendar day a transition is recorded on.
+   */
+  readonly storeNow?: () => Date;
 }
 
 /** One running fixture: the store, the bound port and the live MCP session. */
@@ -101,7 +107,10 @@ export async function startHarness(options: McpHarnessOptions = {}): Promise<Mcp
   };
 
   try {
-    store = await openStore(directory);
+    store = await openStore(
+      directory,
+      options.storeNow === undefined ? {} : { now: options.storeNow },
+    );
     const routes = options.now === undefined
       ? registerRoutes(store)
       : { ...registerRoutes(store), ...appRoutes(store, { now: options.now }) };

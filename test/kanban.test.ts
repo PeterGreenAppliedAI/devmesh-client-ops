@@ -312,7 +312,8 @@ describe("kanban task movement", () => {
           const journalAt = store.snapshot().activity!.length;
           const moved = await store.moveTask(task.id, to, scope);
           assert.equal(moved.status, to, `${from} -> ${to}`);
-          // Only the status changed: every other field is preserved exactly.
+          // Only the status changed: every other field is preserved exactly,
+          // and the completion date follows the finished state alone.
           const { id, clientId, engagementId, projectId, title, priority, owner, dueDate, context } = moved;
           assert.deepEqual(
             { id, clientId, engagementId, projectId, title, priority, owner, dueDate, context },
@@ -328,6 +329,16 @@ describe("kanban task movement", () => {
               context: "Context",
             },
           );
+          if (to === "done") {
+            assert.equal(moved.finishedOn, "2026-02-03", `${from} -> done stamps the local day`);
+          } else {
+            assert.equal("finishedOn" in moved, false, `${from} -> ${to} carries no completion date`);
+          }
+          assert.equal(
+            store.snapshot().tasks.find((entry) => entry.id === task.id)?.finishedOn,
+            to === "done" ? "2026-02-03" : undefined,
+            `${from} -> ${to} is persisted with its date`,
+          );
           const journal = store.snapshot().activity!;
           assert.equal(journal.length, journalAt + 1, `${from} -> ${to} records one event`);
           const event = journal.at(-1)!;
@@ -342,6 +353,7 @@ describe("kanban task movement", () => {
       await store.moveTask(task.id, "done", scope);
       const reopened = await store.moveTask(task.id, "waiting", scope);
       assert.equal(reopened.status, "waiting");
+      assert.equal("finishedOn" in reopened, false, "reopening drops the completion date");
     } finally {
       await store.close();
     }
@@ -361,6 +373,14 @@ describe("kanban task movement", () => {
         const moved = await store.moveTask(task.id, status, { kind: "all" });
         assert.equal(moved.status, status, `${status} -> ${status}`);
         assert.equal(store.snapshot().activity!.length, journalBefore, `${status} -> ${status} records no event`);
+        // A same-status save preserves the date the finished record already
+        // holds, and a done task that has none stays undated.
+        const settled = store.snapshot().tasks.find((entry) => entry.id === task.id)!;
+        assert.equal(
+          settled.finishedOn,
+          status === "done" ? "2026-02-03" : undefined,
+          `${status} -> ${status} keeps its completion date`,
+        );
       }
     } finally {
       await store.close();
@@ -546,6 +566,7 @@ describe("kanban task movement", () => {
         PersistenceError,
       );
       assert.equal(store.snapshot().tasks[0].status, "open");
+      assert.equal("finishedOn" in store.snapshot().tasks[0], false, "no date was published");
       const journal = store.snapshot().activity!;
       assert.equal(journal.length, 7);
       assert.ok(!journal.some((event) => event.targetKind === "task" && event.action === "edit"));
