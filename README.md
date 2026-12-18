@@ -5,3 +5,62 @@ Created by DevMesh Factory for the approved product specification product-443aea
 The factory bootstraps this repository from its reviewed node-npm template and then builds the product feature by feature, through reviewed pull requests.
 
 No client data, transcripts, credentials or business records belong in this repository.
+
+## Run the MCP stdio bridge from Claude Desktop over SSH
+
+The application exposes its JSON operations (`POST /api/ops`, served by the running web app on loopback) to desktop AI clients through a small standalone MCP stdio process, `dist/mcp.js`. The bridge is a *client* of the web application: it reads the operation catalogue, advertises each operation as a tool, and forwards each call to the fixed loopback endpoint `http://127.0.0.1:<port>/api/ops`. It never opens the workspace store, takes the workspace lock, or writes to stdout except for MCP protocol frames, so it can be spawned directly by Claude Desktop over SSH. All validation, storage ownership and writes stay in the web process.
+
+### Prerequisite: build on the remote machine
+
+From the checkout on the machine that runs the web app (the examples use `/opt/client-ops` as the absolute remote path; replace it with your own):
+
+```sh
+cd /opt/client-ops
+npm ci
+npm run build
+```
+
+This produces `dist/index.js` (the web app) and `dist/mcp.js` (the bridge). The bridge needs `node` on the remote `PATH`; the examples use `/usr/bin/node` as the absolute path, so replace it if Node lives elsewhere on that host.
+
+### Run the web application separately
+
+The bridge needs the web application already listening on the same port it is told to call. Start it in its own terminal or service on the remote machine:
+
+```sh
+node dist/index.js --port 3000
+```
+
+The port is the one **on the remote machine**. The default is `3000`; pass the same port to the bridge and to the web app.
+
+### Prerequisite: noninteractive SSH login
+
+Claude Desktop starts the bridge by running `ssh`. That command must succeed without any prompt, password or passphrase, so configure a key for the login account and confirm it works in a non-interactive session first:
+
+```sh
+ssh -T -o BatchMode=yes ops@example.invalid true
+```
+
+`BatchMode=yes` fails instead of prompting if the login is not already trustable. `-T` disables pseudo-terminal allocation so stdin/stdout carry MCP's JSON-RPC frames unmodified; that clean stdio is required — a banner, a login message or a startup log printed to stdout would corrupt the protocol stream. The bridge itself keeps stdout clean and reports startup failures on stderr only.
+
+### Configure Claude Desktop
+
+Open **Claude Desktop → Settings → Developer → Edit Config** (this opens `claude_desktop_config.json`, per the [local-server configuration guide](https://modelcontextprotocol.io/docs/develop/connect-local-servers)), merge the following example into its `mcpServers` object, and restart Claude Desktop:
+
+```json
+{"mcpServers":{"client-ops":{"command":"ssh","args":["-T","-o","BatchMode=yes","ops@example.invalid","/usr/bin/node","/opt/client-ops/dist/mcp.js","--port","3000"]}}}
+```
+
+What to replace, and what is synthetic:
+
+- `ops@example.invalid` — the synthetic SSH account and host. Replace both with your own login user and host name; keep none of these example values.
+- `/opt/client-ops` — a synthetic absolute path on the **remote** machine. Both `/opt/client-ops/dist/mcp.js` and the remote build directory must be absolute paths to your real checkout on the remote host.
+- `/usr/bin/node` — the absolute remote path of the Node 22+ binary that runs the bridge.
+- `3000` — the remote port the web application is listening on; it must match the `--port` the running `node dist/index.js` was started with.
+
+No credentials, real host names, SSH key paths or client records belong in this file or in the repository. Keep the SSH key in your own `~/.ssh/config` or agent; the config only names the account, command and remote paths.
+
+### Try it and diagnose a stopped web app
+
+After restarting Claude Desktop, ask which tools `client-ops` offers; the list advertises `list_clients` (an empty, closed object input), and later catalogue additions appear the same way without bridge changes. Calling `list_clients` returns one text block containing the JSON result: the active clients of the workspace in stored order, each with its `id`, `name` and `scope`. Supplying an argument the operation does not accept, such as `{"archive":true}`, returns an error result naming the unsupported field, and the session stays usable.
+
+If the web app is not running on the configured port, calls fail with the readable error `Cannot reach client-ops at http://127.0.0.1:3000. Start the web app and try again.` (with the port you configured). Tool discovery and the session itself still work, so a stopped web app is recognised by that message: start `node dist/index.js --port <P>` on the remote host and try the same tool again rather than reconnecting Claude Desktop.
