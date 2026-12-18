@@ -19,6 +19,8 @@ import {
   lookupMeeting,
   lookupProject,
 } from "./ops-lookups.ts";
+import { listDueTasks, listOpenTasks, searchRecords, type OpenTaskQuery, type TaskQueryFilters } from "./ops-queries.ts";
+import { localCalendarToday } from "./dashboard.ts";
 
 /** One JSON reply the shell writes as `application/json; charset=utf-8`. */
 export interface OpsReply {
@@ -59,6 +61,14 @@ function ownKeys(value: object): readonly string[] {
  * Validate one operation's arguments against its declared schema: only the
  * declared property keys, every required key present and every supplied value
  * of its declared type. Returns the readable reason, or null when valid.
+ *
+ * A declared string id is trimmed only to detect a blank one: every supplied
+ * string is passed to its handler unchanged, because lookups need the exact
+ * stored identity and the query arguments take the caller's own text. A
+ * property declared `allowBlank` — a search query or an optional task filter —
+ * accepts the empty string, which means "unrestricted" for a filter. A property
+ * that declares `choices` is a closed choice: any other supplied value, the
+ * empty string included, is refused naming the permitted values.
  */
 function validateArguments(schema: OpsOperation["inputSchema"], value: Record<string, unknown>): string | null {
   const properties = schema.properties;
@@ -70,11 +80,18 @@ function validateArguments(schema: OpsOperation["inputSchema"], value: Record<st
     if (!isDeclaredScalar(value[key], declared.type)) {
       return `Argument ${key} must be a ${declared.type}.`;
     }
-    // A declared string id is trimmed only to detect a blank one: a lookup
-    // compares the supplied string unchanged, because it needs the exact
-    // stored identity, so no id is normalised on its way to a handler.
     const supplied = value[key];
-    if (declared.type === "string" && typeof supplied === "string" && supplied.trim() === "") {
+    if (typeof supplied !== "string") continue;
+    if (declared.choices !== undefined) {
+      if (!declared.choices.includes(supplied)) {
+        return `Argument ${key} must be one of ${declared.choices.join(", ")}.`;
+      }
+      continue;
+    }
+    // Blank check, kept for every string argument that has no `allowBlank`: a
+    // lookup's id must name a record, while a query or a filter takes the
+    // empty string as meaningful. The supplied string is never normalised.
+    if (declared.allowBlank !== true && supplied.trim() === "") {
       return `Argument ${key} must not be blank.`;
     }
   }
@@ -89,6 +106,40 @@ function validateArguments(schema: OpsOperation["inputSchema"], value: Record<st
 /** The supplied string argument `key`, already validated against the schema. */
 function stringArgument(args: Record<string, unknown>, key: string): string {
   return args[key] as string;
+}
+
+/** An optional, schema-validated string argument: absent when the key was not supplied. */
+function optionalStringArgument(args: Record<string, unknown>, key: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(args, key) ? (args[key] as string) : undefined;
+}
+
+/** The shared exact task filters a task operation was given, absent keys omitted. */
+function taskFilterArguments(args: Record<string, unknown>): TaskQueryFilters {
+  const filters: {
+    owner?: string;
+    clientId?: string;
+    engagementId?: string;
+    projectId?: string;
+  } = {};
+  for (const key of ["owner", "clientId", "engagementId", "projectId"] as const) {
+    const supplied = optionalStringArgument(args, key);
+    if (supplied !== undefined) filters[key] = supplied;
+  }
+  return filters;
+}
+
+/** The validated `list_open_tasks` arguments: the shared filters plus any sort. */
+function openTaskArguments(args: Record<string, unknown>): OpenTaskQuery {
+  const filters = taskFilterArguments(args) as {
+    owner?: string;
+    clientId?: string;
+    engagementId?: string;
+    projectId?: string;
+    sort?: string;
+  };
+  const sort = optionalStringArgument(args, "sort");
+  if (sort !== undefined) filters.sort = sort;
+  return filters;
 }
 
 /** Validate the decoded UTF-8 body and return the operation it names. */
@@ -126,14 +177,20 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
 /**
  * Run one operation. The bytes are decoded as UTF-8, parsed as JSON and
  * validated against the catalogue before any handler runs; an unknown name is
- * refused with exactly `Unknown operation.`, and a declared string id that is
- * blank is refused with the argument's own name and `400`. Each lookup reads
- * exactly one `store.snapshot()` — the committed state, with no queue and no
- * I/O — and answers its own family result, wrapped as `{ result }`. A lookup
- * that finds no visible target answers `404` with `Unknown <family> <id>.`, an
- * expected `MissingRecordError` answers `404` with the generic `Not found.`,
- * and any other failure answers `500` with a fixed generic reason, so no
- * exception message, path, snapshot, journal or transcript reaches a response.
+ * refused with exactly `Unknown operation.`, a declared string id that is
+ * blank is refused with the argument's own name and `400`, a blank search
+ * query or task filter is accepted, and a supplied `sort` outside its three
+ * choices is refused naming them. Each operation reads exactly one
+ * `store.snapshot()` — the committed state, with no queue and no I/O — and
+ * answers its own result, wrapped as `{ result }`: the catalogue lookups
+ * answer their family result, the search answers its six record groups and
+ * the task operations answer their projected task lists. A lookup that finds
+ * no visible target answers `404` with `Unknown <family> <id>.`, an expected
+ * `MissingRecordError` answers `404` with the generic `Not found.`, and any
+ * other failure answers `500` with a fixed generic reason, so no exception
+ * message, path, snapshot, journal or transcript reaches a response. Only the
+ * due operation reads the clock, deriving the server's local calendar day once
+ * through `localCalendarToday`; every other operation reads no time.
  */
 export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array): OpsReply {
   const envelope = readEnvelope(bytes);
@@ -142,9 +199,6 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
   if (declared === undefined) return errorReply(400, OPS_UNKNOWN_OPERATION);
   const invalid = validateArguments(declared.inputSchema, envelope.args);
   if (invalid !== null) return errorReply(400, invalid);
-  // The clock is carried for the task operations a later issue adds; the first
-  // operation reads no time, so it is read here only when one does.
-  void clock;
   const args = envelope.args;
   try {
     switch (declared.name) {
@@ -174,6 +228,19 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
         const meetingId = stringArgument(args, "meetingId");
         const result = lookupMeeting(store.snapshot(), meetingId);
         if (result === OPS_MISSING) return errorReply(404, unknownRecord("meeting", meetingId));
+        return reply(200, { result });
+      }
+      case "search_records": {
+        const query = stringArgument(args, "query");
+        return reply(200, { result: searchRecords(store.snapshot(), query) });
+      }
+      case "list_open_tasks": {
+        const result = listOpenTasks(store.snapshot(), openTaskArguments(args));
+        return reply(200, { result });
+      }
+      case "list_due_tasks": {
+        const today = localCalendarToday(clock());
+        const result = listDueTasks(store.snapshot(), today, taskFilterArguments(args));
         return reply(200, { result });
       }
       default:
