@@ -897,7 +897,7 @@ export const UI_STYLE = [
   ".engagement-detail ul.counts[data-count-scope] .badge{text-wrap:wrap;overflow-wrap:break-word;word-break:normal}",
   ".engagement-detail>.section>section{margin:var(--space-0);padding:var(--space-2) var(--space-0);border-top:1px solid var(--divider)}",
   ".client-grid.engagement-detail>.section>:is(section,[data-tally-block]),.client-grid.engagement-detail .group-head{padding-inline:var(--space-0)}",
-  ".client-grid.engagement-detail :is(section>:is(h2,h3,h4,p),[data-tally-block]>:is(h3,p),[data-group-head]>:is(h3,.header-actions),ul.counts[data-count-scope],li.row){padding-inline:var(--space-4)}",
+  ".client-grid.engagement-detail :is(section>:is(h2,h3,h4,p),[data-tally-block]>:is(h3,p),ul.counts[data-count-scope],li.row){padding-inline:var(--space-4)}",
   // One header group carries its own controls in a wrapping row; the panel head
   // and the project head share the same vertical padding and minimum height so
   // the Work and Meetings bands line up.
@@ -927,8 +927,15 @@ export const UI_STYLE = [
   // A project group opens with a named head: the small Project label above the
   // escaped name, and its three controls beside it.
   ".engagement-detail [data-project-scope]{border-top:1px solid var(--outline)}",
-  ".engagement-detail [data-group-head]{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);padding-block:var(--space-2)}",
-  ".engagement-detail [data-group-head]>h3{display:flex;flex-direction:column;font-size:var(--size-md);line-height:var(--line-height-tight)}",
+  // The head itself carries the one shared horizontal inset, so the name and its
+  // actions sit inside the same gutter as every other leaf of the card.
+  ".client-grid.engagement-detail [data-group-head],.engagement-detail [data-group-head]{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);padding-block:var(--space-2);padding-inline:var(--space-4)}",
+  // The name is the shrinkable track beside the actions: it gives up width and
+  // wraps its own words, while the compact action group keeps its width, so all
+  // four reference names still fit with their actions at 1366 px. The phone rule
+  // below still stacks the two.
+  ".engagement-detail [data-group-head]>h3{display:flex;flex-direction:column;flex:1 1 auto;min-width:0;overflow-wrap:anywhere;font-size:var(--size-md);line-height:var(--line-height-tight)}",
+  ".engagement-detail [data-group-head] .header-actions{flex:0 0 auto;min-width:0;max-width:100%}",
   ".engagement-detail [data-group-head] .level{font-size:var(--size-xs);font-weight:var(--weight-bold);line-height:var(--line-height-tight);color:var(--muted);text-transform:uppercase;letter-spacing:.08em}",
   // Project totals lead the group: one caption over the four labelled counts
   // and the open-item phrase beside it, on the tinted inset surface.

@@ -653,6 +653,18 @@ describe("hierarchy: the example workspace's record names", () => {
         before: 1,
         after: 0,
       });
+      assert.deepEqual(graphicsAround(addGroupTask!), {
+        label: "Add task",
+        href: `/projects/${s.project.id}/tasks/new`,
+        before: 1,
+        after: 0,
+      });
+      assert.deepEqual(graphicsAround(addGroupItem!), {
+        label: "Add work item",
+        href: `/projects/${s.project.id}/items/new`,
+        before: 1,
+        after: 0,
+      });
       // Each project control keeps the project's own escaped name in its
       // accessible name, and its decorative glyph is marked with the name that
       // drew it.
