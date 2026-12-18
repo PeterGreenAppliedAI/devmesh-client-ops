@@ -17,6 +17,8 @@ import {
   type RoundingRule,
 } from "./model.ts";
 import { timeAmount, timeHours } from "./time-math.ts";
+import { requireTimerPauses } from "./timer-math.ts";
+import type { TimerPauseRecord } from "./timer.ts";
 
 /** What kind of work a time entry records. */
 export type TimeEntryKind = "meeting" | "build" | "prep" | "research" | "admin";
@@ -54,7 +56,9 @@ const PUBLIC_SOURCES: readonly TimeEntrySource[] = ["manual", "assistant"];
 
 /**
  * One durable time entry: the stored fields only. Hours and amount are never
- * stored; they are derived by `projectTimeEntry`.
+ * stored; they are derived by `projectTimeEntry`. A timer entry may also carry
+ * its private pause evidence and the original saved end, which end correction
+ * reads and ordinary projections omit.
  */
 export interface TimeEntry {
   id: string;
@@ -84,10 +88,24 @@ export interface TimeEntry {
   startedAt?: string;
   /** Canonical UTC timer stop, present only on a trusted timer entry. */
   endedAt?: string;
+  /**
+   * The private pause history of a stopped timer session: the ordered pairs the
+   * stop recorded, absent on an ordinary entry. It is excluded from projections.
+   */
+  pauseHistory?: readonly TimerPauseRecord[];
+  /**
+   * The original saved end of a timer entry, retained as the immutable upper
+   * bound for a later end correction. It is excluded from projections.
+   */
+  originalEndedAt?: string;
 }
 
-/** The projected view of a time entry: the stored fields plus derived values. */
-export interface TimeEntryView extends TimeEntry {
+/**
+ * The projected view of a time entry: the stored fields plus derived values.
+ * The private timer pause evidence and the original saved end stay in the
+ * stored record and never reach a projection, so they are absent here.
+ */
+export interface TimeEntryView extends Omit<TimeEntry, "pauseHistory" | "originalEndedAt"> {
   /** Billed hours: the worked minutes rounded by the entry's rounding rule. */
   readonly hours: number;
   /** The dollar amount earned, or null when no rate is set. */
@@ -124,6 +142,10 @@ export interface TimeEntryTrustedCreate extends TimeEntryInputBase {
   source?: TimeEntrySource;
   startedAt?: string;
   endedAt?: string;
+  /** Private pause evidence recorded by a timer stop, never supplied ordinarily. */
+  pauseHistory?: readonly TimerPauseRecord[];
+  /** The original saved end a timer stop recorded, kept as the correction bound. */
+  originalEndedAt?: string;
 }
 
 /** A partial edit of an unlocked time entry; omitted fields keep their value. */
@@ -154,6 +176,8 @@ export interface TimeEntryCreateFields {
   readonly source: TimeEntrySource;
   readonly startedAt?: string;
   readonly endedAt?: string;
+  readonly pauseHistory?: readonly TimerPauseRecord[];
+  readonly originalEndedAt?: string;
 }
 
 /** The validated partial edit; only supplied fields are present. */
@@ -180,7 +204,13 @@ const CREATE_KEYS = [
   "state",
   "source",
 ] as const;
-const TRUSTED_CREATE_KEYS = [...CREATE_KEYS, "startedAt", "endedAt"] as const;
+const TRUSTED_CREATE_KEYS = [
+  ...CREATE_KEYS,
+  "startedAt",
+  "endedAt",
+  "pauseHistory",
+  "originalEndedAt",
+] as const;
 const EDIT_KEYS = ["date", "minutes", "kind", "type", "description", "rate", "state"] as const;
 const TIME_ENTRY_KEYS = [
   "id",
@@ -199,6 +229,8 @@ const TIME_ENTRY_KEYS = [
   "source",
   "startedAt",
   "endedAt",
+  "pauseHistory",
+  "originalEndedAt",
 ] as const;
 
 function requireRecord(value: unknown, what: string): Record<string, unknown> {
@@ -390,6 +422,16 @@ export function parseTimeEntry(value: unknown, what = "time entry"): TimeEntry {
   } else if (startedAt !== undefined || endedAt !== undefined) {
     throw new ValidationError("Only a timer time entry may carry timer timestamps");
   }
+  if (source !== "timer" && (record.pauseHistory !== undefined || record.originalEndedAt !== undefined)) {
+    throw new ValidationError(`${what} cannot carry timer pause evidence on a non-timer entry`);
+  }
+  const evidence = timerEvidence(
+    record.pauseHistory,
+    record.originalEndedAt,
+    `${what}`,
+    source === "timer" ? startedAt : undefined,
+    source === "timer" ? endedAt : undefined,
+  );
   return {
     id,
     date,
@@ -407,7 +449,79 @@ export function parseTimeEntry(value: unknown, what = "time entry"): TimeEntry {
     source,
     ...(startedAt === undefined ? {} : { startedAt }),
     ...(endedAt === undefined ? {} : { endedAt }),
+    ...(evidence.pauseHistory === undefined ? {} : { pauseHistory: evidence.pauseHistory }),
+    ...(evidence.originalEndedAt === undefined ? {} : { originalEndedAt: evidence.originalEndedAt }),
   };
+}
+
+/**
+ * Validate the private pause evidence of a timer entry: the ordered pause
+ * pairs (canonical UTC timestamps with a null resume for one final open
+ * interval, chronological, nonoverlapping and never before the session start),
+ * and the original saved end, which is never earlier than the start nor
+ * earlier than the current saved end. Both fields are optional so that an
+ * existing timestamp-only timer entry keeps its stored shape: an absent
+ * history means no recorded pauses, and an absent original end means the
+ * current saved end is the immutable correction bound. Ordinary entries may
+ * carry neither.
+ */
+function timerEvidence(
+  pauseHistory: unknown,
+  originalEndedAt: unknown,
+  what: string,
+  startedAt: string | undefined,
+  endedAt: string | undefined,
+): { pauseHistory?: readonly TimerPauseRecord[]; originalEndedAt?: string } {
+  let pauses: TimerPauseRecord[] | undefined;
+  if (pauseHistory !== undefined) {
+    if (!Array.isArray(pauseHistory)) {
+      throw new ValidationError(`${what}.pauseHistory must be an array of pause intervals`);
+    }
+    const raw = pauseHistory as readonly unknown[];
+    pauses = [];
+    for (let index = 0; index < raw.length; index++) {
+      const entry: unknown = raw[index];
+      if (!Array.isArray(entry) || entry.length !== 2) {
+        throw new ValidationError(
+          `${what}.pauseHistory[${index}] must be a [pauseStart, resumeOrNull] pair`,
+        );
+      }
+      pauses.push(
+        canonicalPausePair(entry, `${what}.pauseHistory[${index}]`) as TimerPauseRecord,
+      );
+    }
+    if (startedAt !== undefined) {
+      requireTimerPauses(
+        new Date(startedAt).getTime(),
+        pauses.map((pause) => [
+          new Date(pause[0]).getTime(),
+          pause[1] === null ? null : new Date(pause[1]).getTime(),
+        ] as const),
+      );
+    }
+  }
+  let original: string | undefined;
+  if (originalEndedAt !== undefined) {
+    original = requireCanonicalTimestamp(originalEndedAt, `${what}.originalEndedAt`);
+    if (startedAt !== undefined && original < startedAt) {
+      throw new ValidationError(`${what}.originalEndedAt must not be before startedAt`);
+    }
+    if (endedAt !== undefined && endedAt > original) {
+      throw new ValidationError(`${what}.endedAt must not be after originalEndedAt`);
+    }
+  }
+  return {
+    ...(pauses === undefined ? {} : { pauseHistory: pauses }),
+    ...(original === undefined ? {} : { originalEndedAt: original }),
+  };
+}
+
+/** Require one canonical pause pair from a stored history. */
+function canonicalPausePair(entry: readonly unknown[], what: string): readonly [string, string | null] {
+  const pauseStart = requireCanonicalTimestamp(entry[0], `${what}[0]`);
+  const resumeOrNull =
+    entry[1] === null ? null : requireCanonicalTimestamp(entry[1], `${what}[1]`);
+  return [pauseStart, resumeOrNull] as const;
 }
 
 /**
@@ -452,6 +566,8 @@ export function validateTimeEntryCreate(
       : requireEnum(record.source, trusted ? TIME_ENTRY_SOURCES : PUBLIC_SOURCES, `${what}.source`);
   let startedAt: string | undefined;
   let endedAt: string | undefined;
+  let pauseHistory: readonly TimerPauseRecord[] | undefined;
+  let originalEndedAt: string | undefined;
   if (trusted) {
     startedAt =
       record.startedAt === undefined
@@ -468,9 +584,23 @@ export function validateTimeEntryCreate(
       if (endedAt < startedAt) {
         throw new ValidationError(`${what}.endedAt must not be before startedAt`);
       }
-    } else if (startedAt !== undefined || endedAt !== undefined) {
-      throw new ValidationError("Only a timer time entry may carry timer timestamps");
+    } else {
+      if (startedAt !== undefined || endedAt !== undefined) {
+        throw new ValidationError("Only a timer time entry may carry timer timestamps");
+      }
+      if (record.pauseHistory !== undefined || record.originalEndedAt !== undefined) {
+        throw new ValidationError("Only a timer time entry may carry timer pause evidence");
+      }
     }
+    const evidence = timerEvidence(
+      record.pauseHistory,
+      record.originalEndedAt,
+      what,
+      source === "timer" ? startedAt : undefined,
+      source === "timer" ? endedAt : undefined,
+    );
+    pauseHistory = evidence.pauseHistory;
+    originalEndedAt = evidence.originalEndedAt;
   }
   return {
     ...(clientId === undefined ? {} : { clientId }),
@@ -486,6 +616,8 @@ export function validateTimeEntryCreate(
     source,
     ...(startedAt === undefined ? {} : { startedAt }),
     ...(endedAt === undefined ? {} : { endedAt }),
+    ...(pauseHistory === undefined ? {} : { pauseHistory }),
+    ...(originalEndedAt === undefined ? {} : { originalEndedAt }),
   };
 }
 
@@ -554,8 +686,11 @@ export function validateTimeEntryEdit(value: unknown): TimeEntryEditFields {
  * arithmetic so mutation results and frozen snapshots always agree.
  */
 export function projectTimeEntry(entry: TimeEntry): TimeEntryView {
+  // The private timer pause evidence and the original saved end stay in the
+  // stored record alone: neither leaves the store through a projection.
+  const { pauseHistory: _pauses, originalEndedAt: _original, ...visible } = entry;
   return {
-    ...entry,
+    ...visible,
     hours: timeHours(entry.minutes, entry.roundingRule),
     amount: timeAmount(entry.minutes, entry.roundingRule, entry.rate),
   };

@@ -82,8 +82,12 @@ import {
   type TimeEntry,
   type TimeEntryCreate,
   type TimeEntryEdit,
+  type TimeEntryCreateFields,
   type TimeEntryEditFields,
+  type TimeEntryKind,
+  type TimeEntryState,
   type TimeEntryTrustedCreate,
+  type TimeEntryType,
   type TimeEntryView,
 } from "./time-entries.ts";
 import {
@@ -91,6 +95,20 @@ import {
   selectInvoicePreview,
   type InvoiceStampReview,
 } from "./invoice-memo.ts";
+import { stopDetails } from "./timer-math.ts";
+import {
+  parseRunningTimer,
+  pauseTimerRecord,
+  requireTimerTimestamp,
+  projectRunningTimer,
+  resumeTimerRecord,
+  startTimerRecord,
+  timerPausesInMilliseconds,
+  TIMER_KINDS,
+  type RunningTimer,
+  type RunningTimerView,
+  type TimerKind,
+} from "./timer.ts";
 import {
   canonicalIdentityOf,
   canonicalize,
@@ -148,6 +166,8 @@ export type {
   TimeEntryType,
   TimeEntryView,
 } from "./time-entries.ts";
+export type { RunningTimer, RunningTimerView, TimerKind } from "./timer.ts";
+export { TIMER_KINDS } from "./timer.ts";
 export {
   BusyStoreError,
   MissingRecordError,
@@ -157,8 +177,8 @@ export {
 
 /**
  * Version 7 adds the engagement terms (an optional hourly rate and a rounding
- * rule), the validated workspace time settings and the reserved empty timer
- * reservations.
+ * rule), the validated workspace time settings, the validated time ledger and
+ * the one running stopwatch record.
  */
 const SCHEMA_VERSION = 7;
 /** Version 1 stored only the client/engagement/project hierarchy. */
@@ -480,6 +500,11 @@ export interface Snapshot {
    * always supplies it frozen.
    */
   readonly timeEntries?: readonly TimeEntryView[];
+  /**
+   * The one running stopwatch record, or null when no session is open. It is
+   * detached and frozen, and a hand-built snapshot may omit it.
+   */
+  readonly runningTimer?: RunningTimer | null;
 }
 
 /** Internal file-system adapter, injectable so tests can simulate failures. */
@@ -548,12 +573,14 @@ export interface StoreOptions {
    */
   platform?: string;
   /**
-   * The clock that stamps journal events; defaults to the server clock
-   * (`() => new Date()`). It is read inside the serialized commit of a mutation
-   * that records an event, after the mutation has been built and validated, so
-   * events are stamped in commit order. A mutation that records no event does
-   * not read it. If it fails or returns a value that is not a canonical instant,
-   * the whole mutation is rejected as a persistence failure.
+   * The clock that stamps journal events and timestamps every timer
+   * transition; defaults to the server clock (`() => new Date()`). It is read
+   * inside the serialized commit of a mutation that records an event or moves
+   * the stopwatch, after the mutation has been built and validated, so events
+   * and timer instants are stamped in commit order. A mutation that neither
+   * records an event nor touches the timer does not read it. If it fails or
+   * returns a value that is not a canonical instant, the whole mutation is
+   * rejected as a persistence failure.
    */
   now?: () => Date;
 }
@@ -663,8 +690,8 @@ interface State {
   settings: TimeSettings;
   /** The validated work ledger; schema 7 stores every entry. */
   timeEntries: TimeEntry[];
-  /** Reserved for the running timer; schema 7 accepts only null. */
-  runningTimer: null;
+  /** The one validated running stopwatch record, or null when no session is open. */
+  runningTimer: RunningTimer | null;
 }
 
 /**
@@ -1474,10 +1501,12 @@ function parseState(text: string): State {
     }
   }
   // Version 7 stores the validated time settings, the validated time entries
-  // and the running timer reservation. The settings must be complete and
-  // valid, each entry is parsed and linked like any create, and the running
-  // timer is still reserved: schema 7 accepts only null. Legacy documents keep
-  // the defaults initialized in memory without rewriting the file on open.
+  // and the one running stopwatch record. The settings must be complete and
+  // valid, each entry is parsed and linked like any create, and the timer
+  // record is validated strictly — exact keys, canonical timestamps, pause
+  // chronology and the summed paused milliseconds — against the same parent
+  // chain check. Legacy documents keep the defaults initialized in memory
+  // without rewriting the file on open.
   if (latest) {
     if (!("settings" in record)) {
       throw new PersistenceError("Stored schema version 7 must contain settings");
@@ -1487,10 +1516,18 @@ function parseState(text: string): State {
     } catch (cause) {
       throw new PersistenceError("Stored settings are invalid", { cause });
     }
-    if (record.runningTimer !== null) {
-      throw new PersistenceError("Stored runningTimer must be null");
+    if (record.runningTimer !== null && record.runningTimer !== undefined) {
+      let timer: RunningTimer;
+      try {
+        timer = parseRunningTimer(record.runningTimer, "runningTimer");
+        requireWorkParents(state, timer.clientId, timer.engagementId, timer.projectId);
+      } catch (cause) {
+        throw new PersistenceError("Stored runningTimer is invalid", { cause });
+      }
+      state.runningTimer = timer;
+    } else {
+      state.runningTimer = null;
     }
-    state.runningTimer = null;
   }
   return state;
 }
@@ -1510,8 +1547,11 @@ function snapshotOf(state: State): Snapshot {
     transcripts: clone(state.transcripts),
     settings: clone(state.settings),
     // Every snapshot entry carries the one shared projection, so a reader and
-    // a mutation result always report the same hours and amount.
+    // a mutation result always report the same hours and amount. The running
+    // timer is cloned before the freeze so a reader can never reach committed
+    // state through it.
     timeEntries: clone(state.timeEntries.map(projectTimeEntry)),
+    runningTimer: state.runningTimer === null ? null : clone(state.runningTimer),
   });
 }
 
@@ -1963,6 +2003,151 @@ function failureOr(cause: unknown, cleanup: unknown): unknown {
   return new CombinedFailure(cause, cleanup);
 }
 
+/** Input fields accepted when starting a stopwatch session. */
+export interface TimerStart {
+  clientId?: string;
+  engagementId?: string;
+  projectId?: string;
+  /** Defaults to research. */
+  kind?: TimerKind;
+  /** Optional trimmed single-line note; blank when omitted. */
+  note?: string;
+}
+
+/** Input fields accepted when stopping the running session. */
+export interface TimerStop {
+  /** Explicit description wins over the session note; blank falls back. */
+  description?: string;
+  /** Canonical UTC end; omitted defaults to the clock instant. */
+  endedAt?: string;
+}
+
+/** The review fields a timer end correction may apply beside the new end. */
+export interface TimerEndCorrection {
+  date?: string;
+  kind?: TimeEntryKind;
+  type?: TimeEntryType;
+  description?: string;
+  /** Omitted preserves the stored rate; an explicit null leaves it unset. */
+  rate?: number | null;
+  state?: TimeEntryState;
+}
+
+/** What a stop or an end correction resolves with: the draft and its review flag. */
+export interface TimerStopResult {
+  readonly entry: TimeEntryView;
+  readonly over12Hours: boolean;
+}
+
+const TIMER_START_KEYS = ["clientId", "engagementId", "projectId", "kind", "note"] as const;
+const TIMER_STOP_KEYS = ["description", "endedAt"] as const;
+const TIMER_CORRECTION_KEYS = [
+  "date",
+  "kind",
+  "type",
+  "description",
+  "rate",
+  "state",
+] as const;
+
+/** Reject any key outside a closed list before a value is read. */
+function requireClosedKeys(record: Record<string, unknown>, keys: readonly string[], what: string): void {
+  for (const key of Object.keys(record)) {
+    if (!(keys as readonly string[]).includes(key)) {
+      throw new ValidationError(`${what} has unsupported field ${JSON.stringify(key)}`);
+    }
+  }
+}
+
+function requireKeyRecord(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ValidationError(`${what} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+/** Validate a note: single-line text, refused before trimming, then trimmed. */
+function requireTimerNote(value: unknown, what: string): string {
+  if (typeof value !== "string") {
+    throw new ValidationError(`${what} must be a string`);
+  }
+  if (/[\r\n\u2028\u2029]/.test(value)) {
+    throw new ValidationError(`${what} must be single-line text`);
+  }
+  return value.trim();
+}
+
+/**
+ * Validate the closed start input of a stopwatch session. The requested
+ * placement is kept as supplied so the shared resolver produces its own
+ * missing, ambiguous and mismatched messages; the kind defaults to research
+ * and the note to empty text.
+ */
+function requireTimerStart(value: unknown): {
+  readonly placement: { readonly clientId?: string; readonly engagementId?: string; readonly projectId?: string };
+  readonly kind: TimerKind;
+  readonly note: string;
+} {
+  const what = "timer";
+  const record = requireKeyRecord(value, what);
+  requireClosedKeys(record, TIMER_START_KEYS, what);
+  const placement: { clientId?: string; engagementId?: string; projectId?: string } = {};
+  for (const key of ["clientId", "engagementId", "projectId"] as const) {
+    const supplied = record[key];
+    if (supplied === undefined) continue;
+    if (typeof supplied !== "string") {
+      throw new ValidationError(`Argument ${key} must be a string.`);
+    }
+    placement[key] = supplied;
+  }
+  const kind =
+    record.kind === undefined
+      ? ("research" as TimerKind)
+      : (function validated(): TimerKind {
+          if (
+            typeof record.kind !== "string" ||
+            !(TIMER_KINDS as readonly string[]).includes(record.kind)
+          ) {
+            throw new ValidationError(`timer.kind must be one of ${TIMER_KINDS.join(", ")}`);
+          }
+          return record.kind as TimerKind;
+        })();
+  const note = record.note === undefined ? "" : requireTimerNote(record.note, "timer.note");
+  return { placement, kind, note };
+}
+
+/** Validate the closed stop input: an optional description and end instant. */
+function requireTimerStop(value: unknown): { readonly description?: string; readonly endedAt?: string } {
+  const what = "timer stop";
+  const record = requireKeyRecord(value, what);
+  requireClosedKeys(record, TIMER_STOP_KEYS, what);
+  const description =
+    record.description === undefined ? undefined : requireTimerNote(record.description, `${what}.description`);
+  const endedAt =
+    record.endedAt === undefined ? undefined : requireTimerTimestamp(record.endedAt, `${what}.endedAt`);
+  return {
+    ...(description === undefined ? {} : { description }),
+    ...(endedAt === undefined ? {} : { endedAt }),
+  };
+}
+
+/**
+ * Validate the review fields an end correction may accompany the new end
+ * with. Minutes are excluded because the corrected end determines the saved
+ * duration; every other ordinary edit field is accepted through the same
+ * shared edit validation the manual edit path uses.
+ */
+function requireTimerCorrection(value: unknown): TimeEntryEditFields {
+  if (value === undefined) return {};
+  const what = "timer end correction";
+  const record = requireKeyRecord(value, what);
+  requireClosedKeys(record, TIMER_CORRECTION_KEYS, what);
+  // An empty review object is valid: the corrected end alone already determines
+  // the saved minutes, so no ordinary edit field has to accompany it.
+  if (Object.keys(record).length === 0) return {};
+  return validateTimeEntryEdit(record);
+}
+
 export interface Store {
   /** Detached, read-only snapshot of the committed state. */
   snapshot(): Snapshot;
@@ -2026,6 +2211,41 @@ export interface Store {
    * activity event.
    */
   clearTimeEntryInvoice(timeEntryId: string): Promise<TimeEntryView>;
+  /**
+   * Start a stopwatch session at the clock instant: resolve the supplied
+   * placement, validate the kind (default research) and note, and, when a
+   * session is already running or paused, replace it in the same commit by
+   * saving its timer draft first. The result is the projected running timer.
+   * A failure leaves the previous session and every counter unchanged.
+   */
+  startTimer(input: TimerStart): Promise<RunningTimerView>;
+  /** Open a pause interval on the running timer at the clock instant. */
+  pauseTimer(): Promise<RunningTimerView>;
+  /** Close the open pause interval at the clock instant, accumulating pausedMs. */
+  resumeTimer(): Promise<RunningTimerView>;
+  /**
+   * Stop the running or paused session at the supplied end (defaulting to the
+   * clock instant): atomically clear the running timer and append one billable
+   * timer draft, returning it with its twelve-hour review flag.
+   */
+  stopTimer(input?: TimerStop): Promise<TimerStopResult>;
+  /**
+   * The detached read of the committed running timer at the supplied instant:
+   * elapsed milliseconds, floored elapsed minutes and the paused state. It
+   * reads no clock, takes no queue turn and writes nothing.
+   */
+  getRunningTimer(now: Date): RunningTimerView | null;
+  /**
+   * Correct a stopped timer draft's end within its immutable bounds — the
+   * start, the original saved end, the current saved end and `now` — and
+   * recompute its minutes and review flag against the retained pause history
+   * in one commit. The invoice lock is preserved.
+   */
+  correctTimerEntryEnd(
+    id: string,
+    endedAt: string,
+    edit?: TimerEndCorrection,
+  ): Promise<TimerStopResult>;
   /** Tasks of a client, optionally narrowed to one engagement or project. */
   listTasks(filter: WorkFilter): readonly Task[];
   /**
@@ -2454,9 +2674,15 @@ class StoreImpl implements Store {
    * the store and failed validation never reach here, so they record nothing.
    * If the clock fails or the event counter is exhausted, the whole mutation is
    * rejected before anything is persisted or published.
+   *
+   * A mutation that moves the stopwatch sets `usesClock` and receives the one
+   * validated clock reading of its commit as the second argument, so every
+   * timer instant in the mutation comes from the same instant that stamps the
+   * journal event and saves the draft in the one write.
    */
   private async commit<T>(
-    mutate: (draft: State) => MutationChange<T>,
+    mutate: (draft: State, at: string) => MutationChange<T>,
+    options: { readonly usesClock?: boolean } = {},
   ): Promise<T> {
     // An earlier operation may have failed recovery while this one waited.
     if (this.blocked) {
@@ -2466,16 +2692,17 @@ class StoreImpl implements Store {
       );
     }
     const draft: State = clone(this.state);
-    const change = mutate(draft);
-    if (change.event !== undefined || change.finished !== undefined) {
-      // The clock is read only for a mutation that records an event or stamps a
-      // completion date, so a no-op mutation keeps its ordinary persistence and
-      // failure behaviour. A failing or invalid clock rejects it as a
-      // persistence failure before anything is persisted. The event and the
-      // completion date share this one validated reading, and both are written
-      // into the same draft the record change was made in, so the record, its
-      // date and its event are saved by the one write below.
-      const at = this.clock();
+    // A mutation that moves the stopwatch reads the clock before its own
+    // validation, so every timer instant it writes comes from this commit's
+    // one validated reading and a failed clock rejects it before anything is
+    // persisted. A mutation that only records an event or stamps a completion
+    // date reads the clock after its own validation, exactly as before.
+    const timerAt = options.usesClock === true ? this.clock() : null;
+    const change = mutate(draft, timerAt ?? "");
+    const at =
+      timerAt ??
+      (change.event !== undefined || change.finished !== undefined ? this.clock() : null);
+    if (at !== null) {
       if (change.finished !== undefined) {
         change.finished.record.finishedOn = localFinishedOn(at);
       }
@@ -2822,13 +3049,14 @@ class StoreImpl implements Store {
   }
 
   /**
-   * Validate one create and append the complete entry to the supplied draft.
-   * The helper owns the trusted timer path too: a future timer stop calls it
-   * with timer provenance and its paired timestamps inside its own commit, and
-   * no ordinary caller can reach those fields.
+   * Validate one ordinary create, resolve its placement against the supplied
+   * draft and append the complete entry. The caller supplies only the closed
+   * public create shape, so an ordinary create can never forge timer
+   * provenance, its paired timestamps or the private pause evidence: those
+   * fields fail the create allowlist before any placement is resolved.
    */
-  private appendTimeEntry(draft: State, input: TimeEntryTrustedCreate): TimeEntry {
-    const fields = validateTimeEntryCreate(input, true);
+  private appendTimeEntry(draft: State, input: TimeEntryCreate): TimeEntry {
+    const fields = validateTimeEntryCreate(input, false);
     // The supplied placement is resolved against the current draft, so its
     // ambiguity, missing, hidden and mismatch messages are the resolver's own.
     const placement = resolvePlacement(draft, {
@@ -2837,10 +3065,22 @@ class StoreImpl implements Store {
       ...(fields.projectId === undefined ? {} : { projectId: fields.projectId }),
     });
     requireWorkParents(draft, placement.clientId, placement.engagementId, placement.projectId);
+    return this.appendResolvedTimeEntry(draft, placement, fields);
+  }
+
+  /**
+   * Share the trusted append of one entry whose placement chain is already
+   * resolved and validated: allocate the next id, copy the engagement's
+   * current billing terms, validate the complete record and append it. An
+   * explicit rate override (including zero, and an explicit null that leaves
+   * it unset) wins; an omitted rate inherits the engagement's current rate.
+   */
+  private appendResolvedTimeEntry(
+    draft: State,
+    placement: { readonly clientId: string; readonly engagementId: string; readonly projectId?: string },
+    fields: TimeEntryCreateFields,
+  ): TimeEntry {
     const engagement = findRecord(draft.engagements, placement.engagementId, "engagement");
-    // The stored terms are copied into the entry: an explicit rate override
-    // (including zero, and an explicit null that leaves it unset) wins, and an
-    // omitted rate inherits the engagement's current rate.
     const rate = fields.rate === undefined ? (engagement.hourlyRate ?? null) : fields.rate;
     const roundingRule = engagement.roundingRule ?? "quarter_hour";
     const entry = parseTimeEntry({
@@ -2860,6 +3100,8 @@ class StoreImpl implements Store {
       source: fields.source,
       ...(fields.startedAt === undefined ? {} : { startedAt: fields.startedAt }),
       ...(fields.endedAt === undefined ? {} : { endedAt: fields.endedAt }),
+      ...(fields.pauseHistory === undefined ? {} : { pauseHistory: fields.pauseHistory }),
+      ...(fields.originalEndedAt === undefined ? {} : { originalEndedAt: fields.originalEndedAt }),
     });
     draft.timeEntries.push(entry);
     return entry;
@@ -2871,6 +3113,143 @@ class StoreImpl implements Store {
         value: projectTimeEntry(this.appendTimeEntry(draft, input)),
       })),
     );
+  }
+
+  /**
+   * Stop one timer against the supplied commit draft: validate the chosen end
+   * against the session start and the commit instant through `stopDetails`,
+   * require the already-resolved parent chain (never the placement resolver,
+   * so an archived parent cannot strand a running session), copy the
+   * engagement's current pricing, derive the local start date with the
+   * `localFinishedOn` convention, append the billable timer draft carrying the
+   * original start, chosen end, kind, pause evidence and explicit description
+   * (falling back to the note, then empty text) and clear the running timer.
+   * Returns the projected draft with its twelve-hour review flag.
+   */
+  private stopRunningTimer(
+    draft: State,
+    timer: RunningTimer,
+    at: string,
+    options: { readonly description?: string; readonly endedAt?: string },
+  ): TimerStopResult {
+    const startMs = new Date(timer.startedAt).getTime();
+    const nowMs = new Date(at).getTime();
+    const endMs =
+      options.endedAt === undefined
+        ? nowMs
+        : new Date(requireTimerTimestamp(options.endedAt, "endedAt")).getTime();
+    const details = stopDetails(startMs, endMs, nowMs, timerPausesInMilliseconds(timer));
+    const endedAt = new Date(endMs).toISOString();
+    const placement = {
+      clientId: timer.clientId,
+      engagementId: timer.engagementId,
+      ...(timer.projectId === undefined ? {} : { projectId: timer.projectId }),
+    };
+    requireWorkParents(draft, timer.clientId, timer.engagementId, timer.projectId);
+    const selected =
+      options.description === undefined ? "" : options.description.trim();
+    const description = selected === "" ? timer.note : selected;
+    const fields = validateTimeEntryCreate(
+      {
+        clientId: timer.clientId,
+        engagementId: timer.engagementId,
+        ...(timer.projectId === undefined ? {} : { projectId: timer.projectId }),
+        date: localFinishedOn(timer.startedAt),
+        minutes: details.minutes,
+        kind: timer.kind,
+        type: "billable",
+        description,
+        state: "draft",
+        source: "timer",
+        startedAt: timer.startedAt,
+        endedAt,
+        pauseHistory: timer.pauses,
+        originalEndedAt: endedAt,
+      },
+      true,
+    );
+    const entry = this.appendResolvedTimeEntry(draft, placement, fields);
+    draft.runningTimer = null;
+    return { entry: projectTimeEntry(entry), over12Hours: details.needsReview };
+  }
+
+  /**
+   * Start one stopwatch session at the commit instant. The requested
+   * placement, kind and note are validated before any existing session is
+   * touched; a running or paused session is then replaced inside the same
+   * draft by stopping it through the private helper, and the new session is
+   * installed with the same clock reading. A failure anywhere rolls the whole
+   * draft back, leaving the prior timer, entries and counters unchanged.
+   */
+  startTimer(input: TimerStart): Promise<RunningTimerView> {
+    return this.enqueue(() =>
+      this.commit((draft: State, at: string) => {
+        const requested = requireTimerStart(input);
+        const placement = resolvePlacement(draft, requested.placement);
+        requireWorkParents(draft, placement.clientId, placement.engagementId, placement.projectId);
+        const fresh = startTimerRecord(placement, requested.kind, requested.note, at);
+        if (draft.runningTimer !== null) {
+          this.stopRunningTimer(draft, draft.runningTimer, at, {});
+        }
+        draft.runningTimer = fresh;
+        return { value: projectRunningTimer(fresh, new Date(at)) };
+      }, { usesClock: true }),
+    );
+  }
+
+  /** Open a pause interval on the running timer at the commit instant. */
+  pauseTimer(): Promise<RunningTimerView> {
+    return this.enqueue(() =>
+      this.commit((draft: State, at: string) => {
+        const current = draft.runningTimer;
+        if (current === null) {
+          throw new ValidationError("There is no running timer to pause");
+        }
+        const paused = pauseTimerRecord(current, at);
+        draft.runningTimer = paused;
+        return { value: projectRunningTimer(paused, new Date(at)) };
+      }, { usesClock: true }),
+    );
+  }
+
+  /** Close the open pause interval at the commit instant, accumulating pausedMs. */
+  resumeTimer(): Promise<RunningTimerView> {
+    return this.enqueue(() =>
+      this.commit((draft: State, at: string) => {
+        const current = draft.runningTimer;
+        if (current === null) {
+          throw new ValidationError("There is no running timer to resume");
+        }
+        const resumed = resumeTimerRecord(current, at);
+        draft.runningTimer = resumed;
+        return { value: projectRunningTimer(resumed, new Date(at)) };
+      }, { usesClock: true }),
+    );
+  }
+
+  /** Stop the running or paused session at the supplied end and save its draft. */
+  stopTimer(input: TimerStop = {}): Promise<TimerStopResult> {
+    return this.enqueue(() =>
+      this.commit((draft: State, at: string) => {
+        const timer = draft.runningTimer;
+        if (timer === null) {
+          throw new ValidationError("There is no running timer to stop");
+        }
+        const stop = requireTimerStop(input);
+        return { value: this.stopRunningTimer(draft, timer, at, stop) };
+      }, { usesClock: true }),
+    );
+  }
+
+  /**
+   * The detached read of the committed running timer at the supplied instant.
+   * It is synchronous: it takes no queue turn, reads no clock, writes no file
+   * and returns a fresh object that never reaches the committed state.
+   */
+  getRunningTimer(now: Date): RunningTimerView | null {
+    const timer = this.state.runningTimer;
+    if (timer === null) return null;
+    return projectRunningTimer(timer, now);
   }
 
   /**
@@ -2901,6 +3280,85 @@ class StoreImpl implements Store {
         );
         return { value: projectTimeEntry(updated) };
       }),
+    );
+  }
+
+  /**
+   * Correct the end of one stopped timer draft inside the serialized queue:
+   * the corrected instant is bounded by the session start, the immutable
+   * original saved end, the current saved end and the commit instant, its
+   * minutes and twelve-hour review flag are recomputed through `stopDetails`
+   * against the retained pause history, and any supplied review fields are
+   * merged in the same commit. The entry's placement, source and copied
+   * pricing are preserved unless explicitly edited, and the invoice lock and
+   * the parent-chain check still apply.
+   */
+  correctTimerEntryEnd(
+    id: string,
+    endedAt: string,
+    edit?: TimerEndCorrection,
+  ): Promise<TimerStopResult> {
+    return this.enqueue(() =>
+      this.commit((draft: State, at: string) => {
+        const current = this.visibleTimeEntry(draft, id);
+        if (current.invoiceNumber !== "") {
+          throw new ValidationError("An invoiced time entry cannot be edited");
+        }
+        if (current.source !== "timer" || current.startedAt === undefined || current.endedAt === undefined) {
+          throw new ValidationError("Only a stopped timer draft can have its end corrected");
+        }
+        if (current.state !== "draft") {
+          throw new ValidationError("Only a stopped timer draft can have its end corrected");
+        }
+        const changes = requireTimerCorrection(edit);
+        if (changes.minutes !== undefined) {
+          throw new ValidationError("timer end correction cannot supply minutes");
+        }
+        const correctedAt = requireTimerTimestamp(endedAt, "endedAt");
+        const startMs = new Date(current.startedAt).getTime();
+        const originalEnd = current.originalEndedAt ?? current.endedAt;
+        const bound = Math.min(
+          new Date(originalEnd).getTime(),
+          new Date(current.endedAt).getTime(),
+          new Date(at).getTime(),
+        );
+        const endMs = new Date(correctedAt).getTime();
+        if (endMs < startMs) {
+          throw new ValidationError("The corrected end must not be before the timer start");
+        }
+        if (endMs > bound) {
+          throw new ValidationError(
+            "The corrected end must not be after the original, current or clock instant",
+          );
+        }
+        const pauses = current.pauseHistory ?? [];
+        const details = stopDetails(
+          startMs,
+          endMs,
+          new Date(at).getTime(),
+          pauses.map(
+            (pause) =>
+              [
+                new Date(pause[0]).getTime(),
+                pause[1] === null ? null : new Date(pause[1]).getTime(),
+              ] as const,
+          ),
+        );
+        const updated = parseTimeEntry({
+          ...current,
+          ...changes,
+          endedAt: new Date(endMs).toISOString(),
+          originalEndedAt: originalEnd,
+          minutes: details.minutes,
+        });
+        requireWorkParents(draft, updated.clientId, updated.engagementId, updated.projectId);
+        draft.timeEntries = draft.timeEntries.map((entry) =>
+          entry.id === id ? updated : entry,
+        );
+        return {
+          value: { entry: projectTimeEntry(updated), over12Hours: details.needsReview },
+        };
+      }, { usesClock: true }),
     );
   }
 
