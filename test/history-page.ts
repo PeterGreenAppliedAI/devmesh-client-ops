@@ -26,14 +26,14 @@ export interface HistorySwitchReading {
 }
 
 /** One revealed period disclosure inside a collection's history panel. */
-export interface HistoryPeriodReading {
+export interface HistoryPeriodReading<T = CollectionRow> {
   readonly element: PageElement;
   readonly period: string;
   readonly kind: string;
   readonly count: string;
   readonly summary: string;
   readonly open: boolean;
-  readonly rows: readonly CollectionRow[];
+  readonly rows: readonly T[];
 }
 
 /**
@@ -65,11 +65,20 @@ export function readHistorySwitch(page: Page, kind: string): HistorySwitchReadin
   };
 }
 
-/** Every period disclosure the collection draws, in document order. */
-export function readHistoryPeriods(collection: CollectionPage): readonly HistoryPeriodReading[] {
-  const page = collection.page;
-  const main = page.elements.find((element) => element.tag === "main") ?? page.elements[0];
-  return page.within(main, "data-history-period").map((element) => {
+/**
+ * Every period disclosure under one page boundary, each read with a caller's own
+ * row mapper. The boundary is the page element a collection or a board panel
+ * owns, and the mapper turns one revealed row element into the caller's reading
+ * of that record, so a collection, a board or any other caller shares this one
+ * period reader.
+ */
+export function readHistoryPeriodsIn<T>(
+  page: Page,
+  boundary: PageElement | undefined,
+  row: (element: PageElement) => T,
+): readonly HistoryPeriodReading<T>[] {
+  const root = boundary ?? page.elements[0];
+  return page.within(root, "data-history-period").map((element) => {
     const reading = readDisclosure(page, element);
     return {
       element,
@@ -78,9 +87,16 @@ export function readHistoryPeriods(collection: CollectionPage): readonly History
       count: attrOf(element, "data-history-count"),
       summary: reading?.summary ?? "",
       open: reading?.open ?? false,
-      rows: (reading?.rows ?? []).map((one) => new CollectionRow(page, one)),
+      rows: (reading?.rows ?? []).map(row),
     };
   });
+}
+
+/** Every period disclosure the collection draws, in document order. */
+export function readHistoryPeriods(collection: CollectionPage): readonly HistoryPeriodReading[] {
+  const page = collection.page;
+  const main = page.elements.find((element) => element.tag === "main") ?? page.elements[0];
+  return readHistoryPeriodsIn(page, main, (element) => new CollectionRow(page, element));
 }
 
 /** One period by its key, such as `this-week`, `2026-11` or `earlier`. */

@@ -148,6 +148,7 @@ interface RequestOptions {
   readonly method?: string;
   readonly path?: string;
   readonly form?: Record<string, string>;
+  readonly cookie?: string;
 }
 
 /** Send one request over loopback HTTP with the canonical Host header. */
@@ -159,6 +160,7 @@ function send(base: string, options: RequestOptions = {}): Promise<Reply> {
     host: url.host,
     "content-length": Buffer.byteLength(body),
   };
+  if (options.cookie !== undefined) headers.cookie = options.cookie;
   if (method === "POST") {
     headers["content-type"] = "application/x-www-form-urlencoded";
     headers.origin = base;
@@ -800,8 +802,10 @@ describe("kanban cards: the same task facts in compact column rows", () => {
         const seen = readKanban(board.body);
         assert.deepEqual(
           seen.lanes.map((lane) => lane.name),
-          ["Open", "In progress", "Waiting", "Done"],
-          `${path} keeps the four counted lanes in order`,
+          path === "/kanban"
+            ? ["Open", "In progress", "Waiting", "Done"]
+            : ["Open", "In progress", "Waiting"],
+          `${path} keeps its counted active lanes in order`,
         );
         // The task is shown once, in In progress only.
         assert.deepEqual(
@@ -1089,9 +1093,17 @@ describe("kanban moves: the emitted form moves, refuses and corrects", () => {
       const reply = await send(server.origin, { method: "POST", path: form.action, form: Object.fromEntries(form.controls) });
       assert.equal(reply.status, 303);
       assert.equal(reply.headers["location"], `/projects/${seeded.projectId}/kanban`);
-      const after = await send(server.origin, { path: `/projects/${seeded.projectId}/kanban` });
+      const after = await send(server.origin, {
+        path: `/projects/${seeded.projectId}/kanban`,
+        cookie: "devmesh_show_done=1",
+      });
       const afterBoard = readKanban(after.body);
-      assert.deepEqual(laneTaskIds(afterBoard, "Done"), [seeded.taskId]);
+      assert.deepEqual(laneTaskIds(afterBoard, "Done"), []);
+      assert.deepEqual(
+        afterBoard.historyPeriods.flatMap((period) => period.cards.map((card) => card.id)),
+        [seeded.taskId],
+        "the moved task is revealed as finished while the switch is on",
+      );
       assert.deepEqual(laneTaskIds(afterBoard, "Waiting"), []);
       const journal = server.store.snapshot().activity ?? [];
       const event = journal[journal.length - 1];

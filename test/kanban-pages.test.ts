@@ -140,6 +140,7 @@ interface RequestOptions {
   readonly host?: string;
   readonly contentType?: string;
   readonly form?: Record<string, string>;
+  readonly cookie?: string;
 }
 
 /** Send a request to the running server over loopback HTTP. */
@@ -153,6 +154,7 @@ function send(base: string, options: RequestOptions = {}): Promise<Reply> {
     host: options.host ?? url.host,
     "content-length": Buffer.byteLength(body),
   };
+  if (options.cookie !== undefined) headers.cookie = options.cookie;
   if (method === "POST") {
     headers["content-type"] = options.contentType ?? "application/x-www-form-urlencoded";
     headers.origin = options.origin ?? base;
@@ -403,9 +405,12 @@ describe("a board read once, the way an operator meets it", () => {
       const board = readKanban(reply.body);
       assert.deepEqual(
         board.lanes.map((lane) => lane.name),
-        ["Open", "In progress", "Waiting", "Done"],
+        ["Open", "In progress", "Waiting"],
       );
-      assert.deepEqual(laneCounts(board), [1, 0, 1, 0]);
+      assert.deepEqual(laneCounts(board), [1, 0, 1]);
+      assert.equal(board.showDone?.count, "0", "the switch counts the scope's finished cards");
+      assert.equal(board.showDone?.enabled, false, "the switch is off by default");
+      assert.deepEqual(board.historyPeriods, [], "finished cards stay hidden while the switch is off");
       assert.equal(laneOfTask(board, seeded.waiting.id), "waiting");
       assert.equal(laneOfTask(board, seeded.open.id), "open");
       assert.deepEqual(laneOfKind(board, "waiting")?.cards.map((card) => card.id), [seeded.waiting.id]);
@@ -1216,8 +1221,17 @@ describe("board pages over HTTP", () => {
       });
       assert.equal(reply.status, 303);
       assert.equal(redirectTarget(reply), `/projects/${h.project.id}/kanban`);
-      const after = await send(server.origin, { path: redirectTarget(reply) });
-      assert.deepEqual(laneTaskIds(readKanban(after.body), "Done"), [task.id]);
+      const after = await send(server.origin, {
+        path: redirectTarget(reply),
+        cookie: "devmesh_show_done=1",
+      });
+      const afterBoard = readKanban(after.body);
+      assert.deepEqual(laneTaskIds(afterBoard, "Done"), []);
+      assert.deepEqual(
+        afterBoard.historyPeriods.flatMap((period) => period.cards.map((card) => card.id)),
+        [task.id],
+        "the finished task is revealed by the remembered switch",
+      );
     } finally {
       await server.close();
     }

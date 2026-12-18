@@ -151,11 +151,15 @@ describe("a board card shows its decisions and discloses the rest", () => {
           }
         }
       }
-      // Every lane of the active project board holds its own cards, and the
-      // Open lane holds more than one, so a lane is read card by card.
-      const projectBoard = readKanban(renderBoard(snapshot, { kind: "project", id: seeded.projectId }).html);
+      // Every active lane of the project board holds its own cards, and the
+      // Open lane holds more than one, so a lane is read card by card. The
+      // finished cards are revealed by the remembered preference and read with
+      // the same card reader as the active lanes.
+      const projectBoard = readKanban(
+        renderBoard(snapshot, { kind: "project", id: seeded.projectId }, true).html,
+      );
       let manyInOneLane = 0;
-      for (const heading of ["Open", "In progress", "Waiting", "Done"]) {
+      for (const heading of ["Open", "In progress", "Waiting"]) {
         const lane = laneNamed(projectBoard, heading);
         assert.ok(lane !== undefined, `the project board shows ${heading}`);
         assert.ok(lane!.cards.length > 0, `the ${heading} lane holds a card`);
@@ -163,20 +167,49 @@ describe("a board card shows its decisions and discloses the rest", () => {
         if (heading === "Open") manyInOneLane = lane!.cards.length;
       }
       assert.ok(manyInOneLane >= 2, "the Open lane holds more than one card");
+      const finished = projectBoard.historyPeriods.flatMap((period) => period.cards);
+      assert.ok(finished.length > 0, "Show done reveals the project board's finished cards");
+      for (const card of finished) {
+        assertFaceIsDecisions(
+          { ...card, date: card.date.replace(/^Due /, "") },
+          "project / finished",
+          seeded,
+        );
+        assert.equal(card.status.label, "Done", `${card.id}: the finished card states Done`);
+        assert.equal(card.status.tone, "success", `${card.id}: the Done badge carries its tone`);
+      }
       assert.ok(seen > 8, "the boards rendered many cards");
       // Every card is read from its own lane, once: one face and one disclosure
       // per card, the priority and options row before the face, and every lane's
       // heading counting the cards it actually draws.
       for (const scope of scopes.slice(0, 4)) {
-        const board = readKanban(renderBoard(snapshot, scope).html);
+        const scoped = scope.kind !== "all";
+        const board = readKanban(renderBoard(snapshot, scope, scoped).html);
         const label = JSON.stringify(scope);
         assert.deepEqual(
           board.lanes.map((lane) => lane.kind),
-          ["open", "in_progress", "waiting", "done"],
+          scoped
+            ? ["open", "in_progress", "waiting"]
+            : ["open", "in_progress", "waiting", "done"],
           `${label}: the lanes read in document order`,
         );
-        const ids = board.lanes.flatMap((lane) => lane.cards.map((card) => card.id));
+        const ids = [
+          ...board.lanes.flatMap((lane) => lane.cards.map((card) => card.id)),
+          ...board.historyPeriods.flatMap((period) => period.cards.map((card) => card.id)),
+        ];
         assert.equal(new Set(ids).size, ids.length, `${label}: every card names its own stored task`);
+        for (const card of board.historyPeriods.flatMap((period) => period.cards)) {
+          const at = `${label} / finished / ${card.id}`;
+          assert.equal(card.options?.summary, "Task options", `${at}: the disclosure is named Task options`);
+          assert.ok(card.oneFaceAndOneDisclosure, `${at}: one face and one disclosure per card`);
+          assert.ok(card.toolsBeforeFace, `${at}: the options row reads before the face`);
+          assert.deepEqual(
+            { id: card.id, tag: card.listItem.tag, insideList: card.listItem.insideList, listTag: card.listItem.listTag },
+            { id: card.id, tag: "li", insideList: true, listTag: "ul" },
+            `${at}: the card is one list item of its period's list`,
+          );
+          assert.equal(cardOfId(board, card.id), card, `${at}: the card is found once on the board`);
+        }
         for (const lane of board.lanes) {
           assert.equal(lane.count, lane.cards.length, `${label} / ${lane.name}: the heading counts its cards`);
           for (const card of lane.cards) {
