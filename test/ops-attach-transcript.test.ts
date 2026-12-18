@@ -182,7 +182,7 @@ const REVIEW_TEXT = "  Ada: Cobaltfinch approved.\r\n\r\nSam: " + "x".repeat(163
 const EXPECTED_D1 = JSON.stringify({ meetingId: "meeting-1", outcome: "attached" });
 
 describe("operations: attach_transcript discovery and D1", () => {
-  it("advertises 20 tools with a closed two-field schema and attaches literal text through MCP", async () => {
+  it("advertises 23 tools with a closed two-field schema and attaches literal text through MCP", async () => {
     await withHarness(async (started) => {
       await seed(started.store);
       await started.store.createMeeting({
@@ -196,7 +196,7 @@ describe("operations: attach_transcript discovery and D1", () => {
 
       const listed = await started.client.listTools();
       const names = listed.tools.map((tool) => tool.name);
-      assert.equal(names.length, 20, "exactly 20 tools are advertised");
+      assert.equal(names.length, 23, "exactly 23 tools are advertised");
       assert.ok(names.includes("attach_transcript"));
       const tool = listed.tools.find((entry) => entry.name === "attach_transcript");
       assert.ok(tool !== undefined);

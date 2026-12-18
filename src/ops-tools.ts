@@ -13,8 +13,8 @@
 import { ITEM_KINDS, ITEM_STATES, TASK_PRIORITIES, TASK_STATUSES } from "./model.ts";
 import { TIME_ENTRY_KINDS, TIME_ENTRY_STATES, TIME_ENTRY_TYPES } from "./time-entries.ts";
 
-/** One declared argument property of an operation's input schema. */
-export interface OpsOperationProperty {
+/** One declared scalar argument property of an operation's input schema. */
+export interface OpsScalarProperty {
   readonly type: "string" | "number" | "boolean";
   readonly description: string;
   /**
@@ -26,6 +26,20 @@ export interface OpsOperationProperty {
   /** The exact permitted values of a closed-choice string argument. */
   readonly choices?: readonly string[];
 }
+
+/**
+ * The one array argument shape the catalogue declares: a nonempty list of
+ * distinct nonblank strings. `items` is mandatory, so a later array of another
+ * member type has to say so explicitly and no scalar property carries it.
+ */
+export interface OpsArrayProperty {
+  readonly type: "array";
+  readonly description: string;
+  readonly items: { readonly type: "string" };
+}
+
+/** One declared argument property of an operation's input schema. */
+export type OpsOperationProperty = OpsScalarProperty | OpsArrayProperty;
 
 /** One catalogue entry: a name, a description and its object input schema. */
 export interface OpsOperation {
@@ -606,6 +620,70 @@ const OPERATIONS: readonly OpsOperation[] = [
     },
   },
   {
+    name: "build_invoice_memo",
+    description:
+      "Preview one invoice as plain-text memo lines without writing anything. Supply the literal invoice suffix as invoiceNumber — the configured workspace invoice_prefix is prepended with a hyphen, so a leading zero survives — and the inclusive period from and to as real YYYY-MM-DD calendar days. The memo selects the confirmed, billable, uninvoiced entries inside that period across the visible workspace, ordered by ascending date and then ascending numeric id: a header line naming the full invoice number and both days, one line per entry, one subtotal line per client and a final Total line, joined with LF and with no trailing newline. An impossible date, a from after to, a missing prefix or an unpriced entry answers 400 with a readable reason, and the entries stay unbilled.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        invoiceNumber: {
+          type: "string",
+          description:
+            "The literal invoice suffix for the simulation, without the configured prefix: the full number is written as <invoice_prefix>-<invoiceNumber>.",
+        },
+        from: {
+          type: "string",
+          description: "The inclusive first day of the preview period as a real YYYY-MM-DD calendar day.",
+        },
+        to: {
+          type: "string",
+          description: "The inclusive last day of the preview period as a real YYYY-MM-DD calendar day; a to before from is refused.",
+        },
+      },
+      required: ["invoiceNumber", "from", "to"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "set_time_entries_invoice",
+    description:
+      "Stamp one full invoice number on every listed time entry in a single atomic commit and return { timeEntries } in the request order. Supply timeEntryIds as a nonempty array of distinct nonblank stored entry ids and invoiceNumber as the full invoice text — the configured prefix included, for example DEMO-12. Every listed entry must be visible, confirmed and either uninvoiced or already carrying that same number: a missing or effectively archived id in the batch, a draft, or an entry on a different invoice answers with a readable refusal naming that entry and leaves the whole batch and the stored file unchanged. The entries keep their order, historical terms, placement and provenance and no activity event is recorded.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        timeEntryIds: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "The exact stored time entry ids to stamp, as list_time_entries returns them: a nonempty array of distinct nonblank strings. A scalar, an empty array, a repeated id, a blank id or a non-string member is refused before anything is committed.",
+        },
+        invoiceNumber: {
+          type: "string",
+          description:
+            "The full single-line invoice number to stamp on the whole batch, configured prefix included; an entry already carrying a different number is refused.",
+        },
+      },
+      required: ["timeEntryIds", "invoiceNumber"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "clear_time_entry_invoice",
+    description:
+      "Clear one visible time entry's invoice number back to the empty string in one atomic commit, unlocking it for ordinary edits, and return { timeEntry } with the committed record, its calculated hours and amount and its named scope. Supply the exact stored timeEntryId from list_time_entries; a missing or effectively archived entry answers 404 with Unknown time entry <timeEntryId>.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        timeEntryId: {
+          type: "string",
+          description: "The exact stored time entry id, as list_time_entries returns it; it must be nonblank.",
+        },
+      },
+      required: ["timeEntryId"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "list_time_entries",
     description:
       "List the workspace's visible time entries as { entries, byClient, totals } with each row's stored fields, calculated hours and amount and its named scope, ordered by ascending date and then ascending numeric id. Every supplied filter applies together: exact clientId, engagementId and projectId where nonempty (an omitted or empty string leaves that level unrestricted and an unknown value matches nothing), inclusive YYYY-MM-DD from and to calendar bounds (a real date; an impossible one or a from after to is refused with a readable 400), type (billable, bd, learning or admin_time), state (draft or confirmed), and the boolean unbilledOnly. With unbilledOnly: true only entries with an empty invoice number are retained in entries, and only the confirmed ones are counted in byClient and totals, so drafts stay listed without being aggregated as invoiceable work. Effectively archived entries and entries under an archived ancestor are excluded and the list is never capped.",
@@ -681,8 +759,11 @@ export function findOperation(name: string): OpsOperation | undefined {
   return OPS_OPERATIONS.find((entry) => entry.name === name);
 }
 
-/** The declared JSON type names a schema property accepts. */
-export function isDeclaredScalar(value: unknown, type: OpsOperationProperty["type"]): boolean {
+/**
+ * True when `value` is one of the declared scalar JSON types. Array properties
+ * are validated separately, so `array` is deliberately not a scalar type here.
+ */
+export function isDeclaredScalar(value: unknown, type: OpsScalarProperty["type"]): boolean {
   if (type === "string") return typeof value === "string";
   if (type === "number") return typeof value === "number" && Number.isFinite(value);
   return typeof value === "boolean";

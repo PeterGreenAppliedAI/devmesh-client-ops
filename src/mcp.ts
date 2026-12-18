@@ -103,15 +103,29 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * One advertised tool property. A scalar carries exactly its declared type and
+ * description; an array property additionally carries a fresh copy of its
+ * declared `items` object so the SDK's mutable schema type accepts it.
+ */
+type ToolProperty = {
+  readonly type: string;
+  readonly description: string;
+  readonly items?: { readonly type: string };
+};
+
+/**
  * Translate one catalogue entry into an MCP tool: the same name, description
  * and complete input schema, with its readonly arrays copied into the mutable
  * shape the SDK's tool type expects.
  */
 function toolFor(entry: OpsOperation) {
-  const properties: Record<string, { readonly type: string; readonly description: string }> = {};
+  const properties: Record<string, ToolProperty> = {};
   for (const key of Object.keys(entry.inputSchema.properties)) {
     const declared = entry.inputSchema.properties[key];
-    properties[key] = { type: declared.type, description: declared.description };
+    properties[key] =
+      declared.type === "array"
+        ? { type: declared.type, description: declared.description, items: { type: declared.items.type } }
+        : { type: declared.type, description: declared.description };
   }
   const inputSchema = {
     type: "object" as const,

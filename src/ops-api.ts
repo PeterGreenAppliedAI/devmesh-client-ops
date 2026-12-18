@@ -10,7 +10,12 @@
  */
 import { MissingRecordError, ValidationError } from "./model.ts";
 import type { Store } from "./store.ts";
-import { findOperation, isDeclaredScalar, type OpsOperation } from "./ops-tools.ts";
+import {
+  findOperation,
+  isDeclaredScalar,
+  type OpsArrayProperty,
+  type OpsOperation,
+} from "./ops-tools.ts";
 import { listClientEntries } from "./ops-records.ts";
 import {
   OPS_MISSING,
@@ -33,8 +38,11 @@ import {
   attachTranscriptOperation,
 } from "./ops-writes.ts";
 import {
+  buildInvoiceMemoOperation,
+  clearTimeEntryInvoiceOperation,
   createTimeEntryOperation,
   listTimeEntriesOperation,
+  setTimeEntriesInvoiceOperation,
   updateTimeEntryOperation,
 } from "./ops-time.ts";
 
@@ -214,6 +222,27 @@ function ownKeys(value: object): readonly string[] {
  * that declares `choices` is a closed choice: any other supplied value, the
  * empty string included, is refused naming the permitted values.
  */
+/**
+ * The readable refusal of one declared array argument, or null when it is a
+ * nonempty list of distinct nonblank strings. Duplicate ids are compared by
+ * exact string equality and each id is trimmed only to detect a blank one, so
+ * the supplied list is never normalised before it reaches its handler.
+ */
+function arrayArgumentReason(key: string, declared: OpsArrayProperty, value: unknown): string | null {
+  if (!Array.isArray(value)) return `Argument ${key} must be an array of strings.`;
+  if (value.length === 0) return `Argument ${key} must not be an empty array.`;
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string") {
+      return `Argument ${key} must contain only ${declared.items.type} values.`;
+    }
+    if (item.trim() === "") return `Argument ${key} must not contain a blank value.`;
+    if (seen.has(item)) return `Argument ${key} repeats ${JSON.stringify(item)}.`;
+    seen.add(item);
+  }
+  return null;
+}
+
 function validateArguments(schema: OpsOperation["inputSchema"], value: Record<string, unknown>): string | null {
   const properties = schema.properties;
   for (const key of ownKeys(value)) {
@@ -221,6 +250,11 @@ function validateArguments(schema: OpsOperation["inputSchema"], value: Record<st
       return `Unknown argument: ${key}.`;
     }
     const declared = properties[key];
+    if (declared.type === "array") {
+      const reason = arrayArgumentReason(key, declared, value[key]);
+      if (reason !== null) return reason;
+      continue;
+    }
     if (!isDeclaredScalar(value[key], declared.type)) {
       return `Argument ${key} must be a ${declared.type}.`;
     }
@@ -336,19 +370,23 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * due operation reads the clock, deriving the server's local calendar day once
  * through `localCalendarToday`; every other read operation reads no time.
  *
- * The nine synchronous reads answer a plain reply the caller reads directly:
- * the five lookups, the search, the two task lists and `list_time_entries`,
- * whose own `ValidationError` (an impossible or reversed date range) is mapped
- * inline to a readable `400`.
+ * The ten synchronous reads answer a plain reply the caller reads directly:
+ * the five lookups, the search, the two task lists, `list_time_entries` and
+ * `build_invoice_memo`, whose own `ValidationError` (an impossible or reversed
+ * date range, a missing invoice prefix or an unpriced entry) is mapped inline
+ * to a readable `400`.
  *
- * The eleven asynchronous writes are the one exception to the synchronous read
- * shape: the three work creates and `create_time_entry` resolve placement from
- * one `store.snapshot()`, the three hierarchy creates check their single direct
- * parent against one snapshot without any placement inference, the two status
- * operations check the exact visible id against one snapshot and
+ * The thirteen asynchronous writes are the one exception to the synchronous
+ * read shape: the three work creates and `create_time_entry` resolve placement
+ * from one `store.snapshot()`, the three hierarchy creates check their single
+ * direct parent against one snapshot without any placement inference, the two
+ * status operations check the exact visible id against one snapshot,
  * `update_time_entry` hands its edit straight to the store's own locked
- * partial update. Each branch awaits the store's serialized mutation exactly
- * once and returns an awaitable reply whose status and body exist only after
+ * partial update, and `set_time_entries_invoice` and `clear_time_entry_invoice`
+ * hand their validated ids and invoice number straight to the store's own
+ * atomic invoice mutations. Each branch awaits the store's serialized mutation
+ * exactly once and returns an awaitable reply whose status and body exist only
+ * after
  * that commit has settled. A refused write is mapped the same way — `400` with
  * a `ValidationError`'s own readable reason (the two status reasons become the
  * form's own `Choose a valid status` and `Choose a valid state` prompts, the
@@ -432,6 +470,18 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
         return pendingWriteReply(createTimeEntryOperation(store, args));
       case "update_time_entry":
         return pendingWriteReply(updateTimeEntryOperation(store, args));
+      case "set_time_entries_invoice":
+        return pendingWriteReply(setTimeEntriesInvoiceOperation(store, args));
+      case "clear_time_entry_invoice":
+        return pendingWriteReply(clearTimeEntryInvoiceOperation(store, args));
+      case "build_invoice_memo": {
+        try {
+          return reply(200, { result: buildInvoiceMemoOperation(store, args) });
+        } catch (error) {
+          if (error instanceof ValidationError) return errorReply(400, validationReason(error.message));
+          throw error;
+        }
+      }
       case "list_time_entries": {
         try {
           return reply(200, { result: listTimeEntriesOperation(store, args) });

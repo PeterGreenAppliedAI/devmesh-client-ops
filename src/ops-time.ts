@@ -1,16 +1,20 @@
 /**
  * The time-entry operations of the loopback JSON endpoint: `create_time_entry`,
- * `update_time_entry` and `list_time_entries`.
+ * `update_time_entry`, `list_time_entries`, `build_invoice_memo`,
+ * `set_time_entries_invoice` and `clear_time_entry_invoice`.
  *
- * The two mutations hand an explicit `TimeEntryCreate` or `TimeEntryEdit` to
- * the running store's serialized mutation exactly once and project the
- * committed record with the shared named scope of `src/ops-records.ts`. The
- * store keeps placement resolution, engagement pricing, defaults, allocation,
- * invoice locking and record validation; nothing here duplicates them. The list
- * handler is synchronous and returns the shared `listTimeEntries` result of
- * `src/time-queries.ts` unchanged, so visibility, ordering, inclusive date
- * validation, draft treatment and aggregation stay the query module's.
+ * Every mutation hands explicit values to the running store's serialized
+ * mutation exactly once and projects the committed record with the shared named
+ * scope of `src/ops-records.ts`. The store keeps placement resolution,
+ * engagement pricing, defaults, allocation, invoice locking and record
+ * validation; nothing here duplicates them. The read handlers are synchronous:
+ * `list_time_entries` returns the shared `listTimeEntries` result of
+ * `src/time-queries.ts` unchanged and `build_invoice_memo` returns the memo text
+ * `buildInvoiceMemo` of `src/invoice-memo.ts` alone produces, so visibility,
+ * ordering, date validation, draft treatment, aggregation and formatting stay
+ * in those modules.
  */
+import { buildInvoiceMemo } from "./invoice-memo.ts";
 import { MissingRecordError, ValidationError } from "./model.ts";
 import { linkedScope } from "./ops-records.ts";
 import { listTimeEntries, type TimeEntryFilters, type TimeEntryList, type TimeEntryRecord } from "./time-queries.ts";
@@ -36,7 +40,34 @@ function optionalString(args: Record<string, unknown>, key: string): string | un
 
 /** The committed record with its shared named scope, resolved from one snapshot. */
 function timeEntryRecord(store: Store, entry: TimeEntryView): TimeEntryRecord {
-  return { ...entry, scope: linkedScope(store.snapshot(), entry) };
+  return timeEntryRecordIn(store.snapshot(), entry);
+}
+
+/** The same projection against one supplied committed snapshot. */
+function timeEntryRecordIn(
+  snapshot: ReturnType<Store["snapshot"]>,
+  entry: TimeEntryView,
+): TimeEntryRecord {
+  return { ...entry, scope: linkedScope(snapshot, entry) };
+}
+
+/**
+ * One store refusal's API wording for the invoice mutations: a `MissingRecordError`
+ * raised by the store's own visibility check names the raw record, so it is
+ * rewritten to the same readable `Unknown time entry <id>.` reason the update
+ * operation gives, which the API maps to `404`. Every `ValidationError` reason
+ * — a draft in the batch, a conflicting invoice number, a missing prefix — is
+ * already readable and is passed through unchanged.
+ */
+function invoiceFailure(error: unknown): unknown {
+  if (!(error instanceof MissingRecordError)) return error;
+  const prefix = "No time entry with id ";
+  if (!error.message.startsWith(prefix)) return error;
+  try {
+    return new MissingRecordError(`Unknown time entry ${JSON.parse(error.message.slice(prefix.length)) as string}.`);
+  } catch {
+    return error;
+  }
 }
 
 /**
@@ -152,4 +183,67 @@ export function listTimeEntriesOperation(
   if (state !== undefined) filters.state = state as TimeEntryState;
   if (hasArgument(args, "unbilledOnly")) filters.unbilledOnly = args["unbilledOnly"] as boolean;
   return listTimeEntries(store.snapshot(), filters as TimeEntryFilters);
+}
+
+/**
+ * Preview one invoice as plain-text memo lines without writing anything. The
+ * validated `invoiceNumber` is the literal suffix, so the configured workspace
+ * prefix still applies, and the inclusive `from` / `to` days are passed
+ * straight through: one committed snapshot and those three values reach
+ * `buildInvoiceMemo` of `src/invoice-memo.ts`, whose unchanged string is
+ * returned as `{ text }`. Date, range, prefix and pricing validation stay in
+ * that module, and its `ValidationError` reaches the caller as a readable 400.
+ */
+export function buildInvoiceMemoOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): { readonly text: string } {
+  const text = buildInvoiceMemo(store.snapshot(), {
+    invoiceNumber: args["invoiceNumber"] as string,
+    from: args["from"] as string,
+    to: args["to"] as string,
+  });
+  return { text };
+}
+
+/**
+ * Stamp one full invoice number on every listed entry in one atomic store
+ * commit. The validated ids are handed to `store.setTimeEntriesInvoice`
+ * unchanged and exactly once, so the whole batch is validated and replaced
+ * inside that single serialized mutation and a refused id, a draft or a
+ * conflicting invoice leaves every entry as it was. The returned entries keep
+ * the store's request order and are projected with the shared named scope of
+ * `src/ops-records.ts` against one committed snapshot read after the commit.
+ */
+export async function setTimeEntriesInvoiceOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{ readonly timeEntries: readonly TimeEntryRecord[] }> {
+  const timeEntryIds = args["timeEntryIds"] as readonly string[];
+  const invoiceNumber = args["invoiceNumber"] as string;
+  try {
+    const committed = await store.setTimeEntriesInvoice(timeEntryIds, invoiceNumber);
+    const snapshot = store.snapshot();
+    return { timeEntries: committed.map((entry) => timeEntryRecordIn(snapshot, entry)) };
+  } catch (error) {
+    throw invoiceFailure(error);
+  }
+}
+
+/**
+ * Clear one entry's invoice number back to the empty string in one atomic store
+ * commit and return the committed record as `{ timeEntry }` with its named
+ * scope. The store keeps the blank-id, visibility and locking validation.
+ */
+export async function clearTimeEntryInvoiceOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{ readonly timeEntry: TimeEntryRecord }> {
+  const timeEntryId = args["timeEntryId"] as string;
+  try {
+    const entry = await store.clearTimeEntryInvoice(timeEntryId);
+    return { timeEntry: timeEntryRecord(store, entry) };
+  } catch (error) {
+    throw invoiceFailure(error);
+  }
 }
