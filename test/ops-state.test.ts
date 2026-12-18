@@ -144,6 +144,28 @@ async function withHarness(run: (started: McpHarness) => Promise<void>): Promise
   }
 }
 
+/** A local clock on the named day at midday, for one store fixture a test owns. */
+function localMidday(year: number, month: number, day: number): () => Date {
+  const at = new Date(year, month - 1, day, 12, 0, 0, 0);
+  return () => at;
+}
+
+/** Open one fixture whose store clock is pinned to the named local day. */
+async function withStoreClock(
+  year: number,
+  month: number,
+  day: number,
+  run: (started: McpHarness) => Promise<void>,
+): Promise<void> {
+  const started = await startHarness({ storeNow: localMidday(year, month, day) });
+  opened.push(started);
+  try {
+    await run(started);
+  } finally {
+    await started.close();
+  }
+}
+
 /** The last activity event of the snapshot. */
 function lastEvent(store: Store): Json {
   const activity = store.snapshot().activity ?? [];
@@ -541,6 +563,123 @@ describe("operations: state D2 — form, JSON and MCP parity on invalid enum val
       assert.equal(closed["state"], "closed");
       const itemPage = readRecord(await getHtml(started.origin, "/items/item-1"));
       assert.equal(itemPage.fact("State").text, "Closed");
+    });
+  });
+});
+
+describe("operations: finished dates on the state operations", () => {
+  it("stamps the web edit of an open task to Done on 17 December and keeps that date on a title edit on 18 December", async () => {
+    let day = new Date(2026, 11, 17, 12, 0, 0, 0);
+    const started = await startHarness({
+      now: () => day,
+      storeNow: () => day,
+    });
+    opened.push(started);
+    try {
+      await seedNorth(started);
+      // The web edit form submits the task to Done, and the store stamps the day.
+      const form = readForm(await getHtml(started.origin, "/tasks/task-1/edit")).values;
+      const reply = await postForm(started.origin, "/tasks/task-1/edit", { ...form, status: "done" });
+      assert.equal(reply.status, 303, "the form answers a redirect after saving");
+      const stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
+      assert.ok(stored !== undefined);
+      assert.equal(stored.status, "done");
+      assert.equal(stored.finishedOn, "2026-12-17");
+
+      // A title edit the next day retains the 17 December date.
+      day = new Date(2026, 11, 18, 12, 0, 0, 0);
+      const renamed = await started.store.updateTask("task-1", { title: "Send the draft" });
+      assert.equal(renamed.status, "done");
+      assert.equal(renamed.finishedOn, "2026-12-17");
+      assert.equal(
+        started.store.snapshot().tasks.find((entry) => entry.id === "task-1")?.finishedOn,
+        "2026-12-17",
+      );
+    } finally {
+      await started.close();
+    }
+  });
+
+  it("returns the local completion day from the JSON and MCP transitions, removes it on reopening and restamps on refinishing", async () => {
+    await withStoreClock(2026, 12, 18, async (started) => {
+      await seedNorth(started);
+      const store = started.store;
+      await store.updateTask("task-1", { status: "waiting" });
+
+      // The JSON endpoint stamps the day the store commit read.
+      const doneReply = await postJson(started.origin, {
+        operation: "set_task_status",
+        arguments: { taskId: "task-1", status: "done" },
+      });
+      assert.equal(doneReply.status, 200);
+      const doneTask = obj(obj(JSON.parse(doneReply.body))["result"]);
+      const task = obj(doneTask["task"]);
+      assert.equal(task["id"], "task-1");
+      assert.equal(task["status"], "done");
+      assert.equal(task["finishedOn"], "2026-12-18");
+      assert.equal(task["title"], "Send draft");
+      assert.equal(task["owner"], "Sam");
+      assert.equal(task["dueDate"], "2026-12-21");
+      assert.equal(store.snapshot().tasks.find((entry) => entry.id === "task-1")?.finishedOn, "2026-12-18");
+
+      // The MCP bridge forwards the same projection to the desktop client.
+      const closedItem = obj((await callJson(started, "set_work_item_state", { itemId: "item-1", state: "closed" }))["item"]);
+      assert.deepEqual(closedItem, {
+        id: "item-1",
+        clientId: "client-1",
+        engagementId: "engagement-1",
+        projectId: "project-1",
+        kind: "question",
+        title: "Choose date",
+        context: "",
+        state: "closed",
+        finishedOn: "2026-12-18",
+        scope: {
+          client: { id: "client-1", name: "North" },
+          engagement: { id: "engagement-1", name: "Build" },
+          project: { id: "project-1", name: "Launch" },
+        },
+      });
+      assert.equal(store.snapshot().items.find((entry) => entry.id === "item-1")?.finishedOn, "2026-12-18");
+
+      // Reopening through JSON omits the property from the returned record and the snapshot.
+      const reopenedReply = await postJson(started.origin, {
+        operation: "set_work_item_state",
+        arguments: { itemId: "item-1", state: "open" },
+      });
+      assert.equal(reopenedReply.status, 200);
+      const reopenedItem = obj(obj(JSON.parse(reopenedReply.body))["result"]);
+      assert.equal("finishedOn" in obj(reopenedItem["item"]), false);
+      assert.equal("finishedOn" in (store.snapshot().items.find((entry) => entry.id === "item-1") ?? {}), false);
+
+      // Moving the done task back to waiting drops the date as well.
+      const waiting = obj((await callJson(started, "set_task_status", { taskId: "task-1", status: "waiting" }))["task"]);
+      assert.equal("finishedOn" in waiting, false);
+      assert.equal("finishedOn" in (store.snapshot().tasks.find((entry) => entry.id === "task-1") ?? {}), false);
+    });
+  });
+
+  it("refuses a caller-supplied finishedOn argument on both operations without changing the snapshot", async () => {
+    await withStoreClock(2026, 12, 18, async (started) => {
+      await seedNorth(started);
+      const before = JSON.stringify(started.store.snapshot());
+      const documentBefore = committed(started);
+      for (const [operation, args] of [
+        ["set_task_status", { taskId: "task-1", status: "done", finishedOn: "2026-12-18" }],
+        ["set_work_item_state", { itemId: "item-1", state: "closed", finishedOn: "2026-12-18" }],
+      ] as const) {
+        const reply = await postJson(started.origin, { operation, arguments: args });
+        assert.equal(reply.status, 400, `${operation} refuses finishedOn`);
+        assert.deepEqual(JSON.parse(reply.body), { error: "Unknown argument: finishedOn." });
+      }
+      const text = await callError(started, "set_task_status", {
+        taskId: "task-1",
+        status: "done",
+        finishedOn: "2026-12-18",
+      });
+      assert.match(text, /finishedOn/);
+      assert.equal(JSON.stringify(started.store.snapshot()), before, "every refusal leaves the snapshot unchanged");
+      assert.equal(committed(started), documentBefore, "every refusal leaves the committed document unchanged");
     });
   });
 });

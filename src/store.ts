@@ -28,6 +28,7 @@ import {
   parseTask,
   parseWorkItem,
   PersistenceError,
+  requireDate,
   ValidationError,
   type Client,
   type Engagement,
@@ -1086,7 +1087,7 @@ function parseState(text: string): State {
     }
     const seen = new Set<string>();
     const parsedItems = values.map((value, index) => {
-      let parsed: { id: string; archived?: boolean };
+      let parsed: { id: string; archived?: boolean; finishedOn?: string };
       try {
         parsed = collection.parse(value, `${key}[${index}]`);
         // Only schema 4 may carry archival flags; older documents are read
@@ -1095,6 +1096,14 @@ function parseState(text: string): State {
         if (!flagsAllowed && parsed.archived !== undefined) {
           throw new ValidationError(
             `Stored schema version ${version} cannot contain an archived flag`,
+          );
+        }
+        // Completion dates are a schema 6 field: older documents keep their
+        // own exact-field rules, so a date in a pre-6 record is refused rather
+        // than dropped or turned into an undated one.
+        if (version !== SCHEMA_VERSION && parsed.finishedOn !== undefined) {
+          throw new ValidationError(
+            `Stored schema version ${version} cannot contain a finishedOn date`,
           );
         }
         // Schema 5 added the task status `waiting`. The legacy schemas keep
@@ -1487,6 +1496,29 @@ interface MutationChange<T> {
     readonly targetKind: ActivityTargetKind;
     readonly targetId: string;
   };
+  /**
+   * The draft record that is entering its finished state in this mutation. Its
+   * completion date is stamped inside `commit`, from the same validated clock
+   * reading that stamps this mutation's journal event, so the record and the
+   * event describe one instant and are saved by the one write.
+   */
+  readonly finished?: { readonly record: { finishedOn?: string } };
+}
+
+/**
+ * The store's local calendar day for a validated UTC instant, as YYYY-MM-DD.
+ * Local getters are used on purpose: the completion date is the day the
+ * server's own calendar shows, and it is read from the one clock reading the
+ * commit already validated rather than from a second reading.
+ */
+function localFinishedOn(instant: string): string {
+  const date = new Date(instant);
+  const text = `${String(date.getFullYear()).padStart(4, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  try {
+    return requireDate(text, "finishedOn");
+  } catch (cause) {
+    throw new PersistenceError("The activity clock returned an unrepresentable local date", { cause });
+  }
 }
 
 /**
@@ -1515,6 +1547,20 @@ function recordsMatch(before: object, after: object): boolean {
     archived: (record as { archived?: boolean }).archived === true,
   });
   return JSON.stringify(normalize(before)) === JSON.stringify(normalize(after));
+}
+
+/**
+ * Attach the completion stamp to an edit that genuinely enters the finished
+ * state. The same record object is named as the returned value and as the
+ * stamp target, so the clone the operation resolves with and the record the
+ * draft persists through the same field.
+ */
+function withFinished<T extends object>(
+  change: MutationChange<T>,
+  entering: boolean,
+  record: T,
+): MutationChange<T> {
+  return entering ? { ...change, finished: { record } } : change;
 }
 
 /**
@@ -2050,29 +2096,35 @@ class StoreImpl implements Store {
     }
     const draft: State = clone(this.state);
     const change = mutate(draft);
-    if (change.event !== undefined) {
-      // The clock is read only for a mutation that records an event, so a no-op
-      // mutation keeps its ordinary persistence and failure behaviour. A
-      // failing or invalid clock rejects it as a persistence failure before
-      // anything is persisted. The event is appended to the same draft the
-      // record change was made in, so the record and its event are saved by the
-      // one write below.
+    if (change.event !== undefined || change.finished !== undefined) {
+      // The clock is read only for a mutation that records an event or stamps a
+      // completion date, so a no-op mutation keeps its ordinary persistence and
+      // failure behaviour. A failing or invalid clock rejects it as a
+      // persistence failure before anything is persisted. The event and the
+      // completion date share this one validated reading, and both are written
+      // into the same draft the record change was made in, so the record, its
+      // date and its event are saved by the one write below.
       const at = this.clock();
-      let id: number;
-      try {
-        // An exhausted or inconsistent journal counter rejects the whole
-        // mutation as a persistence failure, publishing nothing.
-        id = allocateActivityId(draft);
-      } catch (cause) {
-        throw new PersistenceError("Failed to allocate the next activity event id", { cause });
+      if (change.finished !== undefined) {
+        change.finished.record.finishedOn = localFinishedOn(at);
       }
-      draft.activity.push({
-        id,
-        at,
-        action: change.event.action,
-        targetKind: change.event.targetKind,
-        targetId: change.event.targetId,
-      });
+      if (change.event !== undefined) {
+        let id: number;
+        try {
+          // An exhausted or inconsistent journal counter rejects the whole
+          // mutation as a persistence failure, publishing nothing.
+          id = allocateActivityId(draft);
+        } catch (cause) {
+          throw new PersistenceError("Failed to allocate the next activity event id", { cause });
+        }
+        draft.activity.push({
+          id,
+          at,
+          action: change.event.action,
+          targetKind: change.event.targetKind,
+          targetId: change.event.targetId,
+        });
+      }
     }
     await this.persist(draft);
     return clone(change.value);
@@ -2234,9 +2286,11 @@ class StoreImpl implements Store {
           context: "context" in fields ? fields.context : "",
         });
         draft.tasks.push(task);
+        // A task created in the finished state is stamped by this commit.
         return {
           value: task,
           event: { action: "create", targetKind: "task", targetId: task.id },
+          ...(task.status === "done" ? { finished: { record: task } } : {}),
         };
       }),
     );
@@ -2256,9 +2310,18 @@ class StoreImpl implements Store {
           "context",
         ]);
         const base = { ...current, projectId: clear ? undefined : parents.projectId };
+        const nextStatus = changes.status ?? current.status;
+        // The stored completion date belongs to the finished state alone: a
+        // record leaving `done` drops it before it is parsed again, and a
+        // record that stays done keeps its stored date (or its legacy absence).
+        if (nextStatus !== "done") delete (base as { finishedOn?: string }).finishedOn;
         const updated = parseTask({ ...base, ...parents, ...changes });
         draft.tasks = draft.tasks.map((t) => (t.id === id ? updated : t));
-        return editedChange("task", updated, current);
+        return withFinished(
+          editedChange("task", updated, current),
+          current.status !== "done" && updated.status === "done",
+          updated,
+        );
       }),
     );
   }
@@ -2280,6 +2343,7 @@ class StoreImpl implements Store {
         return {
           value: item,
           event: { action: "create", targetKind: "item", targetId: item.id },
+          ...(item.state === "closed" ? { finished: { record: item } } : {}),
         };
       }),
     );
@@ -2292,9 +2356,17 @@ class StoreImpl implements Store {
         const { clear, ...parents } = editedParents(draft, current, edit);
         const changes = supplied(edit, ["kind", "title", "context", "state"]);
         const base = { ...current, projectId: clear ? undefined : parents.projectId };
+        const nextState = changes.state ?? current.state;
+        // A reopened item drops its stored completion date before it is parsed
+        // again; a same-state edit keeps the date it already holds.
+        if (nextState !== "closed") delete (base as { finishedOn?: string }).finishedOn;
         const updated = parseWorkItem({ ...base, ...parents, ...changes });
         draft.items = draft.items.map((i) => (i.id === id ? updated : i));
-        return editedChange("item", updated, current);
+        return withFinished(
+          editedChange("item", updated, current),
+          current.state !== "closed" && updated.state === "closed",
+          updated,
+        );
       }),
     );
   }
@@ -2378,11 +2450,19 @@ class StoreImpl implements Store {
           );
         }
         // Rebuild the record with the new status; every other field, including
-        // links, due date and the archival flag, is untouched. The record is
-        // parsed again so the rebuilt record is still strictly valid.
-        const updated = parseTask({ ...current, status });
+        // links, due date and the archival flag, is untouched. A movement out of
+        // `done` drops the stored completion date, while a movement into `done`
+        // is stamped by this commit. The record is parsed again so the rebuilt
+        // record is still strictly valid.
+        const rebuilt: Record<string, unknown> = { ...current, status };
+        if (status !== "done") delete rebuilt.finishedOn;
+        const updated = parseTask(rebuilt);
         draft.tasks = draft.tasks.map((t) => (t.id === id ? updated : t));
-        return editedChange("task", updated, current);
+        return withFinished(
+          editedChange("task", updated, current),
+          current.status !== "done" && updated.status === "done",
+          updated,
+        );
       }),
     );
   }

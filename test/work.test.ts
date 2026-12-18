@@ -691,7 +691,9 @@ describe("parent links", () => {
 describe("work persistence", () => {
   it("persists tasks, items and meetings across restart", async () => {
     const dir = tempDir();
-    const store = await openStore(dir);
+    // A controlled local clock fixes the completion date the closed item earns
+    // when it is created in its finished state.
+    const store = await openStore(dir, { now: () => new Date(2026, 11, 18, 12) });
     let ids: { task: string; item: string; meeting: string };
     try {
       const h = await hierarchy(store);
@@ -753,6 +755,7 @@ describe("work persistence", () => {
           title: "Blocked",
           context: "Waiting on vendor",
           state: "closed",
+          finishedOn: "2026-12-18",
         },
       ]);
       assert.deepEqual(snapshot.meetings, [
