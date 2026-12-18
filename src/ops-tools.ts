@@ -10,6 +10,8 @@
  * operation extends this array and that explicit dispatch together.
  */
 
+import { ITEM_KINDS, ITEM_STATES, TASK_PRIORITIES, TASK_STATUSES } from "./model.ts";
+
 /** One declared argument property of an operation's input schema. */
 export interface OpsOperationProperty {
   readonly type: "string" | "number" | "boolean";
@@ -67,6 +69,30 @@ const TASK_FILTER_PROPERTIES: Readonly<Record<string, OpsOperationProperty>> = O
     type: "string",
     description:
       "Optional exact stored project id; omit or pass an empty string for every project. A supplied project id excludes work with no project, and an unknown value matches nothing.",
+    allowBlank: true,
+  },
+});
+
+/**
+ * The three optional placement arguments every create operation shares. The
+ * catalogue describes the scope choice in words because the MCP bridge
+ * advertises only each property's type and description, never its choices.
+ */
+const PLACEMENT_PROPERTIES: Readonly<Record<string, OpsOperationProperty>> = Object.freeze({
+  clientId: {
+    type: "string",
+    description:
+      "Optional stored client id. Supplying clientId on its own resolves to that client's sole effectively visible engagement and is refused naming the choices when the client has several, so supply engagementId whenever more than one is visible. A supplied clientId must agree with the stored chain of a supplied engagementId or projectId.",
+  },
+  engagementId: {
+    type: "string",
+    description:
+      "Optional stored engagement id. Its owning client is resolved from the store, so clientId may be omitted; a supplied clientId must name that same client. Omit projectId to keep the record under the engagement with no project.",
+  },
+  projectId: {
+    type: "string",
+    description:
+      "Optional stored project id. The project resolves its engagement and client from the store, and a supplied engagementId or clientId must match that stored chain. Omit it, or pass the empty string, to place the record under the engagement with no project.",
     allowBlank: true,
   },
 });
@@ -188,6 +214,114 @@ const OPERATIONS: readonly OpsOperation[] = [
         ...TASK_FILTER_PROPERTIES,
       },
       required: [],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_task",
+    description:
+      "Create one task at the supplied placement (clientId, engagementId or projectId — at least one is required, and clientId alone resolves only when that client has exactly one visible engagement) and return { task } with the committed record, its stored parent links and its named scope. Supplied optional values are kept exactly as given: status is one of open, in_progress, waiting, done and defaults to open; priority is one of low, normal, high and defaults to normal; owner and context default to empty text; dueDate is a real YYYY-MM-DD calendar day and a blank or omitted dueDate leaves the task undated. The title must be nonblank. A refused create leaves the records, counters and activity unchanged.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...PLACEMENT_PROPERTIES,
+        title: {
+          type: "string",
+          description: "The task's title, stored exactly as supplied; it must be nonblank.",
+          allowBlank: true,
+        },
+        status: {
+          type: "string",
+          description:
+            "Optional task status: open, in_progress, waiting or done. Omit for the default open; any other value is refused.",
+          choices: TASK_STATUSES,
+        },
+        priority: {
+          type: "string",
+          description:
+            "Optional task priority: low, normal or high. Omit for the default normal; any other value is refused.",
+          choices: TASK_PRIORITIES,
+        },
+        owner: {
+          type: "string",
+          description: "Optional owner name, stored exactly as supplied. Omit or pass an empty string for an unowned task.",
+          allowBlank: true,
+        },
+        dueDate: {
+          type: "string",
+          description:
+            "Optional due date as a real YYYY-MM-DD calendar day (no impossible date such as 2023-02-29). Omit or pass an empty string to leave the task undated.",
+          allowBlank: true,
+        },
+        context: {
+          type: "string",
+          description: "Optional context text, stored exactly as supplied. Omit or pass an empty string for no context.",
+          allowBlank: true,
+        },
+      },
+      required: ["title"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_work_item",
+    description:
+      "Create one work item at the supplied placement (clientId, engagementId or projectId — at least one is required, and clientId alone resolves only when that client has exactly one visible engagement) and return { item } with the committed record, its stored parent links and its named scope. The title must be nonblank and the kind is one of decision, question, blocker, commitment, waiting or follow_up. Optional context defaults to empty text and optional state is open or closed, defaulting to open. A refused create leaves the records, counters and activity unchanged.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...PLACEMENT_PROPERTIES,
+        title: {
+          type: "string",
+          description: "The work item's title, stored exactly as supplied; it must be nonblank.",
+          allowBlank: true,
+        },
+        kind: {
+          type: "string",
+          description:
+            "The work item kind: decision, question, blocker, commitment, waiting or follow_up. Any other value is refused.",
+          choices: ITEM_KINDS,
+        },
+        context: {
+          type: "string",
+          description: "Optional context text, stored exactly as supplied. Omit or pass an empty string for no context.",
+          allowBlank: true,
+        },
+        state: {
+          type: "string",
+          description: "Optional work item state: open or closed. Omit for the default open; any other value is refused.",
+          choices: ITEM_STATES,
+        },
+      },
+      required: ["title", "kind"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_meeting",
+    description:
+      "Create one meeting at the supplied placement (clientId, engagementId or projectId — at least one is required, and clientId alone resolves only when that client has exactly one visible engagement) and return { meeting } with the committed record, its stored parent links and its named scope. The title must be nonblank and the date is a required real YYYY-MM-DD calendar day (no impossible date such as 2023-02-29). Optional notes default to empty text. A refused create leaves the records, counters and activity unchanged.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...PLACEMENT_PROPERTIES,
+        title: {
+          type: "string",
+          description: "The meeting's title, stored exactly as supplied; it must be nonblank.",
+          allowBlank: true,
+        },
+        date: {
+          type: "string",
+          description: "The meeting date as a real YYYY-MM-DD calendar day; an impossible date is refused.",
+          allowBlank: true,
+        },
+        notes: {
+          type: "string",
+          description: "Optional meeting notes, stored exactly as supplied. Omit or pass an empty string for no notes.",
+          allowBlank: true,
+        },
+      },
+      required: ["title", "date"],
       additionalProperties: false,
     },
   },

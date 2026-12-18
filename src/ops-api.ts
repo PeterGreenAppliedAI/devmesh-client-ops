@@ -8,7 +8,7 @@
  * operation runs, and its result is a plain JSON value built by a projection,
  * never a snapshot, journal, transcript or exception detail.
  */
-import { MissingRecordError } from "./store.ts";
+import { MissingRecordError, ValidationError } from "./model.ts";
 import type { Store } from "./store.ts";
 import { findOperation, isDeclaredScalar, type OpsOperation } from "./ops-tools.ts";
 import { listClientEntries } from "./ops-records.ts";
@@ -21,6 +21,11 @@ import {
 } from "./ops-lookups.ts";
 import { listDueTasks, listOpenTasks, searchRecords, type OpenTaskQuery, type TaskQueryFilters } from "./ops-queries.ts";
 import { localCalendarToday } from "./dashboard.ts";
+import {
+  createMeetingOperation,
+  createTaskOperation,
+  createWorkItemOperation,
+} from "./ops-writes.ts";
 
 /** One JSON reply the shell writes as `application/json; charset=utf-8`. */
 export interface OpsReply {
@@ -45,6 +50,80 @@ function reply(status: number, value: unknown): OpsReply {
 
 function errorReply(status: number, error: string): OpsReply {
   return reply(status, { error });
+}
+
+/** True when a missing-record failure came from the placement resolver's own
+ * readable unknown-target messages, which name the supplied family and id. */
+function placementMissingMessage(error: MissingRecordError): string | undefined {
+  const message = error.message;
+  if (!message.endsWith(".")) return undefined;
+  for (const family of ["client", "engagement", "project"] as const) {
+    if (message.startsWith(`Unknown ${family} `) && message.length > `Unknown ${family} .`.length) {
+      return message;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Map a refused or failed write to the API's own reply: a record or placement
+ * refusal answers `400` with its readable reason, a missing target answers
+ * `404` with the resolver's known unknown-target message or, for anything
+ * else, the generic `Not found.`, and any other failure answers `500` with the
+ * fixed generic reason so no exception message, path or store detail leaks.
+ */
+function writeFailure(error: unknown): OpsReply {
+  if (error instanceof ValidationError) return errorReply(400, error.message);
+  if (error instanceof MissingRecordError) {
+    return errorReply(404, placementMissingMessage(error) ?? "Not found.");
+  }
+  return errorReply(500, OPS_GENERIC_FAILURE);
+}
+
+/** The settled reply of one write, never rejecting so its failure is a reply. */
+async function settleWrite(work: Promise<unknown>): Promise<OpsReply> {
+  try {
+    return reply(200, { result: await work });
+  } catch (error) {
+    return writeFailure(error);
+  }
+}
+
+/**
+ * An awaitable reply for a pending write. The queued mutation must commit
+ * before the status and body exist, so the object delegates `then` to the
+ * write's own promise and throws when a caller reads `status` or `body`
+ * before it has settled. The server already awaits `run(bytes)`, so awaiting
+ * this reply yields the committed `{ result }` or the mapped refusal, while
+ * every synchronous read keeps its plain `OpsReply`.
+ */
+function pendingWriteReply(work: Promise<unknown>): OpsReply {
+  let settled: OpsReply | undefined;
+  const settlement = settleWrite(work).then((value) => {
+    settled = value;
+    return value;
+  });
+  const requireSettled = (): OpsReply => {
+    if (settled === undefined) {
+      throw new Error("The create operation has not settled yet; await the reply before reading it.");
+    }
+    return settled;
+  };
+  const pending: OpsReply & PromiseLike<OpsReply> = {
+    get status(): number {
+      return requireSettled().status;
+    },
+    get body(): string {
+      return requireSettled().body;
+    },
+    then<TResult1 = OpsReply, TResult2 = never>(
+      onfulfilled?: ((value: OpsReply) => TResult1 | PromiseLike<TResult1>) | null,
+      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+    ): PromiseLike<TResult1 | TResult2> {
+      return settlement.then(onfulfilled, onrejected);
+    },
+  };
+  return pending;
 }
 
 /** A plain object: not null, not an array, not a primitive. */
@@ -190,7 +269,17 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * other failure answers `500` with a fixed generic reason, so no exception
  * message, path, snapshot, journal or transcript reaches a response. Only the
  * due operation reads the clock, deriving the server's local calendar day once
- * through `localCalendarToday`; every other operation reads no time.
+ * through `localCalendarToday`; every other read operation reads no time.
+ *
+ * The three create operations are the one exception to the synchronous read
+ * shape: their branch resolves placement from one `store.snapshot()`, awaits
+ * the store's serialized mutation exactly once and returns an awaitable reply
+ * whose status and body exist only after that commit has settled, so a refused
+ * create is mapped the same way — `400` with a `ValidationError`'s own readable
+ * reason, `404` with the placement resolver's unknown-target message or the
+ * generic `Not found.`, and `500` with the fixed generic reason — while the
+ * failure still reaches the JSON error mapping. Every other branch stays
+ * synchronous because its caller reads the status and body directly.
  */
 export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array): OpsReply {
   const envelope = readEnvelope(bytes);
@@ -243,6 +332,12 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
         const result = listDueTasks(store.snapshot(), today, taskFilterArguments(args));
         return reply(200, { result });
       }
+      case "create_task":
+        return pendingWriteReply(createTaskOperation(store, args));
+      case "create_work_item":
+        return pendingWriteReply(createWorkItemOperation(store, args));
+      case "create_meeting":
+        return pendingWriteReply(createMeetingOperation(store, args));
       default:
         return errorReply(400, OPS_UNKNOWN_OPERATION);
     }
