@@ -868,6 +868,11 @@ export const BOARD_STYLE = [
   ".board-history .history-period+.history-period{margin-top:var(--space-2)}",
   ".board-history .history-rows{list-style:none;margin:var(--space-2) var(--space-0) var(--space-0);padding:var(--space-0)}",
   ".board-history .board-card{margin-bottom:var(--space-2)}",
+  // A history card spans the whole content column, so its ellipsis already sits
+  // at the far right: the panel and its × drop beneath the trigger, right-aligned
+  // and bounded to the viewport, instead of floating off the page edge.
+  ".board-history .board-card .card-options-body,.board-history .card-options[open] .close-position{top:calc(100% + var(--space-2));left:auto;right:var(--space-0);width:min(19.25rem,calc(100vw - var(--space-12)))}",
+  ".board-history .card-options-body::before{display:none}",
   ".board-history .finished{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);font-size:var(--size-xs);color:var(--success-text);font-weight:var(--weight-semibold);margin:var(--space-0);min-width:0}",
   ".board-card .card-status{display:inline-flex;align-items:center;flex:0 0 auto}",
   "@media (max-width:1000px){.board[data-board-mode=scoped]{grid-template-columns:repeat(2,minmax(0,1fr))}}",
