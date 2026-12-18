@@ -604,6 +604,7 @@ describe("persistence", () => {
           name: "Eng",
           objectives: "Engagement goal",
           status: "on_hold",
+          roundingRule: "quarter_hour",
         },
       ]);
       assert.deepEqual(snapshot.projects, [

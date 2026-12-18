@@ -29,6 +29,8 @@ import {
   parseWorkItem,
   PersistenceError,
   requireDate,
+  requireRateCents,
+  requireRoundingRule,
   ValidationError,
   type Client,
   type Engagement,
@@ -38,6 +40,7 @@ import {
   type Meeting,
   type Project,
   type ProjectStatus,
+  type RoundingRule,
   type Task,
   type TaskPriority,
   type TaskStatus,
@@ -112,7 +115,8 @@ export type {
   TaskStatus,
   WorkItem,
 } from "./model.ts";
-export { ITEM_KINDS, ITEM_STATES, TASK_PRIORITIES, TASK_STATUSES } from "./model.ts";
+export { ITEM_KINDS, ITEM_STATES, ROUNDING_RULES, TASK_PRIORITIES, TASK_STATUSES } from "./model.ts";
+export type { RoundingRule } from "./model.ts";
 export {
   BusyStoreError,
   MissingRecordError,
@@ -121,10 +125,11 @@ export {
 } from "./model.ts";
 
 /**
- * Version 6 carries the hierarchy, the work collections, archival flags, the
- * activity journal and the transcript metadata.
+ * Version 7 adds the engagement terms (an optional hourly rate and a rounding
+ * rule), the validated workspace time settings and the reserved empty timer
+ * reservations.
  */
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 /** Version 1 stored only the client/engagement/project hierarchy. */
 const LEGACY_SCHEMA_VERSION = 1;
 /** Version 3 stored the hierarchy and work collections, without archival flags. */
@@ -133,6 +138,8 @@ const WORK_SCHEMA_VERSION = 3;
 const FLAGS_SCHEMA_VERSION = 4;
 /** Version 5 added the activity journal but predates the transcripts. */
 const JOURNAL_SCHEMA_VERSION = 5;
+/** Version 6 added the transcript metadata and predates billing settings. */
+const TRANSCRIPT_SCHEMA_VERSION = 6;
 const STORE_FILE = "workspace.json";
 const WORK_KEYS = ["tasks", "items", "meetings"] as const;
 const LEGACY_STATE_KEYS = [
@@ -150,7 +157,16 @@ const FLAGS_STATE_KEYS = [
 const ACTIVITY_KEYS = ["activity", "nextActivityId"] as const;
 const TRANSCRIPT_KEYS = ["transcripts"] as const;
 const JOURNAL_STATE_KEYS = [...FLAGS_STATE_KEYS, ...ACTIVITY_KEYS] as const;
-const STATE_KEYS = [...JOURNAL_STATE_KEYS, ...TRANSCRIPT_KEYS] as const;
+/** The exact top-level keys a version-6 document carries. */
+const PREVIOUS_STATE_KEYS = [...JOURNAL_STATE_KEYS, ...TRANSCRIPT_KEYS] as const;
+const SETTINGS_KEYS = ["weekly_target_hours", "idle_prompt_minutes", "invoice_prefix"] as const;
+const SETTINGS_TOP_KEY = ["settings"] as const;
+const TIMER_KEYS = ["timeEntries", "runningTimer"] as const;
+const STATE_KEYS = [
+  ...PREVIOUS_STATE_KEYS,
+  ...SETTINGS_TOP_KEY,
+  ...TIMER_KEYS,
+] as const;
 
 /** Input fields accepted when creating a client. */
 export interface ClientCreate {
@@ -171,12 +187,20 @@ export interface EngagementCreate {
   name: string;
   objectives?: string;
   status?: EngagementStatus;
+  /** Optional hourly billing rate in dollars; omitted means unset. */
+  hourlyRate?: number;
+  /** Optional rounding rule; omitted is stored as quarter_hour. */
+  roundingRule?: RoundingRule;
 }
 
-/** Partial update of an engagement; parent links are immutable. */
+/**
+ * Partial update of an engagement; parent links are immutable. A supplied
+ * hourlyRate sets the rate, an explicit null clears it, and omission preserves
+ * it.
+ */
 export type EngagementEdit = Partial<
-  Pick<EngagementCreate, "name" | "objectives" | "status">
->;
+  Pick<EngagementCreate, "name" | "objectives" | "status" | "roundingRule">
+> & { hourlyRate?: number | null };
 
 /** Input fields accepted when creating a project. */
 export interface ProjectCreate {
@@ -239,6 +263,86 @@ export interface WorkItemEdit extends Partial<
   /** Supplied parent links are ignored: a work item cannot move between parents. */
   clientId?: string;
   engagementId?: string;
+}
+
+/** The validated workspace time settings persisted in schema 7. */
+export interface TimeSettings {
+  /** The weekly target in hours: finite and at least 1. */
+  weekly_target_hours: number;
+  /** The idle prompt interval in minutes: a positive safe integer. */
+  idle_prompt_minutes: number;
+  /** The trimmed single-line invoice prefix; empty clears it. */
+  invoice_prefix: string;
+}
+
+/** A partial settings edit; omitted fields keep their current committed value. */
+export type TimeSettingsEdit = Partial<TimeSettings>;
+
+const DEFAULT_TIME_SETTINGS: TimeSettings = {
+  weekly_target_hours: 25,
+  idle_prompt_minutes: 90,
+  invoice_prefix: "",
+};
+
+/**
+ * Validate a complete set of workspace time settings and return a detached
+ * copy. The three stored keys are exact, the weekly target is finite and at
+ * least 1, the idle interval is a positive safe integer and the invoice prefix
+ * is single-line text that is trimmed (so blank text clears it).
+ */
+export function validateTimeSettings(value: unknown): TimeSettings {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ValidationError("settings must be an object");
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!(SETTINGS_KEYS as readonly string[]).includes(key)) {
+      throw new ValidationError(`settings has unsupported field ${JSON.stringify(key)}`);
+    }
+  }
+  for (const key of SETTINGS_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) {
+      throw new ValidationError(`settings is missing field ${JSON.stringify(key)}`);
+    }
+  }
+  const weekly = record.weekly_target_hours;
+  if (typeof weekly !== "number" || !Number.isFinite(weekly) || weekly < 1) {
+    throw new ValidationError("weekly_target_hours must be a finite number of at least 1");
+  }
+  const idle = record.idle_prompt_minutes;
+  if (typeof idle !== "number" || !Number.isSafeInteger(idle) || idle <= 0) {
+    throw new ValidationError("idle_prompt_minutes must be a positive whole number");
+  }
+  const prefix = record.invoice_prefix;
+  if (typeof prefix !== "string") {
+    throw new ValidationError("invoice_prefix must be a string");
+  }
+  if (/[\r\n\u2028\u2029]/.test(prefix)) {
+    throw new ValidationError("invoice_prefix must be single-line text");
+  }
+  return {
+    weekly_target_hours: weekly,
+    idle_prompt_minutes: idle,
+    invoice_prefix: prefix.trim(),
+  };
+}
+
+/** Extract a validated partial settings edit: only the three stored keys survive. */
+function settingsEdit(value: unknown): Partial<Record<keyof TimeSettings, unknown>> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ValidationError("settings edit must be an object");
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!(SETTINGS_KEYS as readonly string[]).includes(key)) {
+      throw new ValidationError(`settings has unsupported field ${JSON.stringify(key)}`);
+    }
+  }
+  const changes: Partial<Record<keyof TimeSettings, unknown>> = {};
+  for (const key of SETTINGS_KEYS) {
+    if (record[key] !== undefined) changes[key] = record[key];
+  }
+  return changes;
 }
 
 /** Input fields accepted when creating a meeting. */
@@ -334,6 +438,11 @@ export interface Snapshot {
    * absent list means no transcripts have been stored.
    */
   readonly transcripts?: readonly Transcript[];
+  /**
+   * The validated workspace time settings. Snapshots built by hand may omit
+   * them; an opened store always supplies the committed settings.
+   */
+  readonly settings?: TimeSettings;
 }
 
 /** Internal file-system adapter, injectable so tests can simulate failures. */
@@ -489,6 +598,11 @@ interface State {
   activity: ActivityEvent[];
   nextActivityId: number;
   transcripts: Transcript[];
+  settings: TimeSettings;
+  /** Reserved for the following time entries; schema 7 accepts only the empty list. */
+  timeEntries: readonly never[];
+  /** Reserved for the running timer; schema 7 accepts only null. */
+  runningTimer: null;
 }
 
 /**
@@ -565,6 +679,9 @@ function toJson(state: State): string {
     // Transcript metadata is stored exactly as validated: the stored source
     // and passage identities, original hash/length or pasted original text.
     transcripts: state.transcripts,
+    settings: state.settings,
+    timeEntries: state.timeEntries,
+    runningTimer: state.runningTimer,
     activity: state.activity,
     // The journal counter is the next event id to allocate. It is serialized as
     // it stands: the ceiling is a valid stored value, meaning the journal is
@@ -600,6 +717,9 @@ function emptyState(): State {
     activity: [],
     nextActivityId: 1,
     transcripts: [],
+    settings: { ...DEFAULT_TIME_SETTINGS },
+    timeEntries: [],
+    runningTimer: null,
   };
 }
 
@@ -1007,6 +1127,7 @@ function parseState(text: string): State {
   const version = record.schemaVersion;
   if (
     version !== SCHEMA_VERSION &&
+    version !== TRANSCRIPT_SCHEMA_VERSION &&
     version !== JOURNAL_SCHEMA_VERSION &&
     version !== FLAGS_SCHEMA_VERSION &&
     version !== WORK_SCHEMA_VERSION &&
@@ -1033,18 +1154,22 @@ function parseState(text: string): State {
   // boolean; `true` means archived and `false` means active, read exactly as an
   // absent flag.
   const legacy = version === LEGACY_SCHEMA_VERSION;
+  const latest = version === SCHEMA_VERSION;
+  const transcriptSchema = version === SCHEMA_VERSION || version === TRANSCRIPT_SCHEMA_VERSION;
   const journal =
-    version === SCHEMA_VERSION || version === JOURNAL_SCHEMA_VERSION;
-  const transcripts = version === SCHEMA_VERSION;
+    transcriptSchema || version === JOURNAL_SCHEMA_VERSION;
+  const transcripts = transcriptSchema;
   const flagsAllowed =
-    version === SCHEMA_VERSION || version === JOURNAL_SCHEMA_VERSION || version === FLAGS_SCHEMA_VERSION;
+    journal || version === FLAGS_SCHEMA_VERSION;
   const allowedKeys = legacy
     ? LEGACY_STATE_KEYS
-    : transcripts
+    : latest
       ? STATE_KEYS
-      : journal
-        ? JOURNAL_STATE_KEYS
-        : FLAGS_STATE_KEYS;
+      : transcriptSchema
+        ? PREVIOUS_STATE_KEYS
+        : journal
+          ? JOURNAL_STATE_KEYS
+          : FLAGS_STATE_KEYS;
   for (const key of Object.keys(record)) {
     if (!(allowedKeys as readonly string[]).includes(key)) {
       throw new PersistenceError(`Stored data has unsupported field ${JSON.stringify(key)}`);
@@ -1089,6 +1214,22 @@ function parseState(text: string): State {
     const parsedItems = values.map((value, index) => {
       let parsed: { id: string; archived?: boolean; finishedOn?: string };
       try {
+        // Engagement billing terms belong to schema 7 alone: a raw pre-7
+        // record is refused before the parser could default the rule.
+        if (
+          key === "engagements" &&
+          !latest &&
+          typeof value === "object" &&
+          value !== null &&
+          !Array.isArray(value)
+        ) {
+          const raw = value as Record<string, unknown>;
+          if (raw.hourlyRate !== undefined || raw.roundingRule !== undefined) {
+            throw new ValidationError(
+              `Stored schema version ${version} cannot contain engagement billing terms`,
+            );
+          }
+        }
         parsed = collection.parse(value, `${key}[${index}]`);
         // Only schema 4 may carry archival flags; older documents are read
         // strictly, so a flag on a version 1 or 3 record is refused rather
@@ -1101,7 +1242,7 @@ function parseState(text: string): State {
         // Completion dates are a schema 6 field: older documents keep their
         // own exact-field rules, so a date in a pre-6 record is refused rather
         // than dropped or turned into an undated one.
-        if (version !== SCHEMA_VERSION && parsed.finishedOn !== undefined) {
+        if (!transcriptSchema && parsed.finishedOn !== undefined) {
           throw new ValidationError(
             `Stored schema version ${version} cannot contain a finishedOn date`,
           );
@@ -1241,6 +1382,28 @@ function parseState(text: string): State {
       throw new PersistenceError(`Stored transcripts are invalid: ${(cause as Error)?.message}`, { cause });
     }
   }
+  // Version 7 stores the validated time settings and the reserved timer
+  // reservations. Both are required exactly as stored: complete valid settings,
+  // an empty entry list and a null running timer. Legacy documents keep the
+  // defaults initialized in memory without rewriting the file on open.
+  if (latest) {
+    if (!("settings" in record)) {
+      throw new PersistenceError("Stored schema version 7 must contain settings");
+    }
+    try {
+      state.settings = validateTimeSettings(record.settings);
+    } catch (cause) {
+      throw new PersistenceError("Stored settings are invalid", { cause });
+    }
+    if (!Array.isArray(record.timeEntries) || record.timeEntries.length !== 0) {
+      throw new PersistenceError("Stored timeEntries must be an empty array");
+    }
+    if (record.runningTimer !== null) {
+      throw new PersistenceError("Stored runningTimer must be null");
+    }
+    state.timeEntries = [];
+    state.runningTimer = null;
+  }
   return state;
 }
 
@@ -1257,6 +1420,7 @@ function snapshotOf(state: State): Snapshot {
     // journal, so a failed save can roll back to the previous disk contents.
     activity: clone(retainedActivity(state.activity)),
     transcripts: clone(state.transcripts),
+    settings: clone(state.settings),
   });
 }
 
@@ -1729,6 +1893,12 @@ export interface Store {
    * changed; restoring a parent preserves independently archived children.
    */
   setArchived(kind: ArchiveKind, id: string, archived: boolean): Promise<void>;
+  /**
+   * Merge a partial time-settings edit into the committed settings inside the
+   * serialized queue, validate the result and return the committed settings.
+   * Settings are not journaled: no activity event is recorded.
+   */
+  updateTimeSettings(edit: TimeSettingsEdit): Promise<TimeSettings>;
   /** Tasks of a client, optionally narrowed to one engagement or project. */
   listTasks(filter: WorkFilter): readonly Task[];
   /**
@@ -1778,6 +1948,13 @@ class StoreImpl implements Store {
    * published from a failed save.
    */
   private blocked: PersistenceError | null = null;
+  /**
+   * The original legacy document text, retained until the first durable save so
+   * a directory-flush failure after rename can restore the exact original bytes
+   * instead of rewriting them under the current schema. Null once a save has
+   * committed the current document text.
+   */
+  private originalText: string | null;
 
   constructor(
     state: State,
@@ -1786,7 +1963,9 @@ class StoreImpl implements Store {
     now: () => Date,
     originals: OriginalStore,
     lock: WorkspaceLock,
+    originalText: string | null = null,
   ) {
+    this.originalText = originalText;
     this.state = state;
     this.fs = fs;
     this.now = now;
@@ -1968,7 +2147,8 @@ class StoreImpl implements Store {
         // committed state back, including its own directory flush, so disk and
         // memory agree before any later write; then reject without publishing.
         try {
-          this.replaceFile(this.state);
+          if (this.originalText === null) this.replaceFile(this.state);
+          else this.replaceText(this.originalText);
           this.fs.fsyncDirectorySync(this.directory);
         } catch (restoreCause) {
           this.blocked = new PersistenceError(
@@ -1983,6 +2163,7 @@ class StoreImpl implements Store {
 
     // Only now, after the file is safely in place, acknowledge the new state.
     this.state = next;
+    this.originalText = null;
   }
 
   /**
@@ -1993,13 +2174,18 @@ class StoreImpl implements Store {
    * file now holds `state` even if a later directory flush fails.
    */
   private replaceFile(state: State): boolean {
+    return this.replaceText(toJson(state));
+  }
+
+  /** Replace the store file with exact document text, as `replaceFile` does. */
+  private replaceText(document: string): boolean {
     const tempPath = `${this.storePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
     let fd: number | null = null;
     let tempCreated = false;
     try {
       fd = this.fs.openSync(tempPath, "wx");
       tempCreated = true;
-      writeFully(this.fs, fd, toJson(state));
+      writeFully(this.fs, fd, document);
       this.fs.fsyncSync(fd);
       // Clear ownership only after close returns; a close that reports failure
       // might have left the descriptor open, and cleanup must close it again.
@@ -2199,13 +2385,21 @@ class StoreImpl implements Store {
       this.commit((draft: State) => {
         const clientId = requireParentId(input.clientId, "clientId", "client");
         findRecord(draft.clients, clientId, "client");
-        const fields = supplied(input, ["name", "objectives", "status"]);
+        const fields = supplied(input, [
+          "name",
+          "objectives",
+          "status",
+          "hourlyRate",
+          "roundingRule",
+        ]);
         const engagement = parseEngagement({
           id: this.nextId(draft, "engagements"),
           clientId,
           name: fields.name,
           objectives: "objectives" in fields ? fields.objectives : "",
           status: "status" in fields ? fields.status : "planned",
+          ...("hourlyRate" in fields ? { hourlyRate: fields.hourlyRate } : {}),
+          ...("roundingRule" in fields ? { roundingRule: fields.roundingRule } : {}),
         });
         draft.engagements.push(engagement);
         return {
@@ -2220,8 +2414,19 @@ class StoreImpl implements Store {
     return this.enqueue(() =>
       this.commit((draft: State) => {
         const current = findRecord(draft.engagements, id, "engagement");
-        const changes = supplied(edit, ["name", "objectives", "status"]);
-        const updated = parseEngagement({ ...current, ...changes });
+        const changes = supplied(edit, [
+          "name",
+          "objectives",
+          "status",
+          "hourlyRate",
+          "roundingRule",
+        ]);
+        const base: Record<string, unknown> = { ...current };
+        const { hourlyRate, ...rest } = changes;
+        // An explicit null edit clears the stored rate; omission preserves it.
+        if (hourlyRate === null) delete base.hourlyRate;
+        else if (hourlyRate !== undefined) base.hourlyRate = hourlyRate;
+        const updated = parseEngagement({ ...base, ...rest });
         draft.engagements = draft.engagements.map((e) => (e.id === id ? updated : e));
         return editedChange("engagement", updated, current);
       }),
@@ -2420,6 +2625,17 @@ class StoreImpl implements Store {
     );
   }
 
+  updateTimeSettings(edit: TimeSettingsEdit): Promise<TimeSettings> {
+    return this.enqueue(() =>
+      this.commit((draft: State) => {
+        const changes = settingsEdit(edit);
+        const settings = validateTimeSettings({ ...draft.settings, ...changes });
+        draft.settings = settings;
+        return { value: settings };
+      }),
+    );
+  }
+
   listTasks(filter: WorkFilter): readonly Task[] {
     return selectWork(this.state.tasks, filter);
   }
@@ -2524,6 +2740,7 @@ export async function openStore(
     }
 
     let state = emptyState();
+    let originalText: string | null = null;
     if (fs.existsSync(storePath)) {
       let text: string;
       try {
@@ -2536,6 +2753,7 @@ export async function openStore(
         throw new PersistenceError("Failed to read workspace data", { cause });
       }
       state = parseState(text);
+      originalText = text;
     }
     // The original store shares the canonical workspace directory and, on
     // POSIX, its directory-durability rules; it never reads or writes
@@ -2544,7 +2762,7 @@ export async function openStore(
       platform,
       ...(options.originalsFs === undefined ? {} : { fs: options.originalsFs }),
     });
-    return new StoreImpl(state, fs, canonicalDirectory, now, originals, lock);
+    return new StoreImpl(state, fs, canonicalDirectory, now, originals, lock, originalText);
   } catch (error) {
     if (lock !== null) {
       try {

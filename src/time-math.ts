@@ -6,18 +6,15 @@
  * every amount is derived from billed whole minutes and integer cents rather
  * than from a formatted display string.
  */
-import { ValidationError } from "./model.ts";
+import {
+  ROUNDING_RULES,
+  requireRateCents,
+  requireRoundingRule,
+  ValidationError,
+  type RoundingRule,
+} from "./model.ts";
 
-/** The rounding a worked minute count takes before hours or money derive from it. */
-export type RoundingRule = "none" | "quarter_hour" | "half_hour" | "whole_hour";
-
-/** Every rounding rule the workspace accepts, in the order the forms offer them. */
-export const ROUNDING_RULES: readonly RoundingRule[] = [
-  "none",
-  "quarter_hour",
-  "half_hour",
-  "whole_hour",
-];
+export { ROUNDING_RULES, requireRateCents, requireRoundingRule, type RoundingRule };
 
 /**
  * The minute step each rule advances to. `none` is zero because it bills the
@@ -36,14 +33,6 @@ function requireWorkedMinutes(minutes: unknown): number {
     throw new ValidationError("minutes must be a positive whole number");
   }
   return minutes;
-}
-
-/** Require one of the four supported rounding rules. */
-function requireRoundingRule(rule: unknown): RoundingRule {
-  if (typeof rule !== "string" || !(ROUNDING_RULES as readonly string[]).includes(rule)) {
-    throw new ValidationError(`rule must be one of ${ROUNDING_RULES.join(", ")}`);
-  }
-  return rule as RoundingRule;
 }
 
 /**
@@ -85,35 +74,6 @@ export function formatTimeHours(minutes: number, rule: RoundingRule): string {
   if (remainder === 15n) return `${whole}.25`;
   if (remainder === 30n) return `${whole}.5`;
   return `${whole}.75`;
-}
-
-/**
- * The integer cents a rate spells, read from the number's own decimal text
- * rather than from binary multiplication, so `0.29` is 29 cents and not a
- * sub-cent rate. A rate is nonnegative, finite and carries at most two decimal
- * places; exponent notation is expanded before the cents are counted.
- */
-function requireRateCents(rate: unknown): bigint {
-  if (typeof rate !== "number" || !Number.isFinite(rate)) {
-    throw new ValidationError("rate must be a finite number or null");
-  }
-  if (rate < 0) {
-    throw new ValidationError("rate must not be negative");
-  }
-  const match = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(String(rate));
-  if (match === null) {
-    throw new ValidationError("rate must be a nonnegative number with at most two decimal places");
-  }
-  const fraction = match[2] ?? "";
-  const exponent = match[3] === undefined ? 0 : Number(match[3]);
-  const digits = BigInt(match[1] + fraction);
-  const scale = fraction.length - exponent;
-  if (scale <= 2) return digits * 10n ** BigInt(2 - scale);
-  const divisor = 10n ** BigInt(scale - 2);
-  if (digits % divisor !== 0n) {
-    throw new ValidationError("rate must have at most two decimal places");
-  }
-  return digits / divisor;
 }
 
 /**

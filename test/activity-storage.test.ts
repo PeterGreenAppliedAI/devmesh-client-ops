@@ -193,7 +193,7 @@ describe("activity journal storage", () => {
       await store.close();
     }
     const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
-    assert.equal(saved.schemaVersion, 6);
+    assert.equal(saved.schemaVersion, 7);
     assert.deepEqual(saved.activity, [
       event({ id: 1, action: "create", targetKind: "client", targetId: "client-1" }),
       event({ id: 2, action: "create", targetKind: "engagement", targetId: "engagement-1" }),
@@ -244,7 +244,7 @@ describe("activity journal storage", () => {
       await store.close();
     }
     const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
-    assert.equal(saved.schemaVersion, 6);
+    assert.equal(saved.schemaVersion, 7);
     assert.deepEqual(saved.activity.slice(0, journal.length), journal);
     assert.equal(saved.activity.length, journal.length + 1);
     assert.equal(saved.nextActivityId, 9);
@@ -330,7 +330,7 @@ describe("activity journal storage", () => {
           await saving.close();
         }
         const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
-        assert.equal(saved.schemaVersion, 6);
+        assert.equal(saved.schemaVersion, 7);
         assert.deepEqual(saved.activity, [
           event({ id: 1, action: "restore", targetKind: "client", targetId: "client-1" }),
         ]);
@@ -344,7 +344,7 @@ describe("activity journal storage", () => {
           await saving.close();
         }
         const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
-        assert.equal(saved.schemaVersion, 6);
+        assert.equal(saved.schemaVersion, 7);
         assert.deepEqual(saved.activity, [
           event({ id: 1, action: "edit", targetKind: "client", targetId: "client-1" }),
         ]);

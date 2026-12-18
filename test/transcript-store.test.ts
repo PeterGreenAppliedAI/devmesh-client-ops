@@ -156,7 +156,7 @@ describe("transcript store: create, attach and reopen", () => {
     }
     // The committed document holds the record, its counter and its event.
     const saved = JSON.parse(readFileSync(storePath(dir), "utf8"));
-    assert.equal(saved.schemaVersion, 6);
+    assert.equal(saved.schemaVersion, 7);
     assert.equal(saved.transcripts.length, 1);
     assert.equal(saved.meetings.length, 1);
     assert.equal(saved.activity.length, 3);

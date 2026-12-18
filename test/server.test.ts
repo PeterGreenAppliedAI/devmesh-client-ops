@@ -104,6 +104,7 @@ function instrumentedStore(inner: Store, calls: Calls): Store {
     createMeeting: (input) => count(() => inner.createMeeting(input)),
     updateMeeting: (id, edit) => count(() => inner.updateMeeting(id, edit)),
     setArchived: (kind, id, archived) => count(() => inner.setArchived(kind, id, archived)),
+    updateTimeSettings: (edit) => count(() => inner.updateTimeSettings(edit)),
     listTasks: (filter) => inner.listTasks(filter),
     moveTask: (id, status, scope, expected) => count(() => inner.moveTask(id, status, scope, expected)),
     listItems: (filter) => inner.listItems(filter),
