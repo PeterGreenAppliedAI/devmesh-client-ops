@@ -765,7 +765,12 @@ describe("kanban: every column of an active board offers the scope's Add task", 
           assert.doesNotMatch(lane.outer, /[?&]status=/, `${heading} names no status`);
         }
         // An empty lane is its heading alone: no sentence, no action.
-        if (path !== "/kanban") {
+        if (path === "/kanban") {
+          const doneLane = laneNamed(read, "Done")!;
+          assert.equal(doneLane.cards.length, 0, `${path} shows an empty Done lane`);
+          assert.equal(doneLane.count, 0, "the empty lane still shows its zero");
+          assert.doesNotMatch(doneLane.outer, /No completed tasks|action-secondary/);
+        } else {
           const doneLane = laneNamed(read, "Done");
           assert.equal(doneLane, undefined, `${path} draws no Done lane while the switch is off`);
         }
