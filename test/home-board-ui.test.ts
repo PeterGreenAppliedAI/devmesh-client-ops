@@ -802,9 +802,7 @@ describe("kanban cards: the same task facts in compact column rows", () => {
         const seen = readKanban(board.body);
         assert.deepEqual(
           seen.lanes.map((lane) => lane.name),
-          path === "/kanban"
-            ? ["Open", "In progress", "Waiting", "Done"]
-            : ["Open", "In progress", "Waiting"],
+          ["Open", "In progress", "Waiting"],
           `${path} keeps its counted active lanes in order`,
         );
         // The task is shown once, in In progress only.
@@ -866,7 +864,7 @@ describe("kanban cards: the same task facts in compact column rows", () => {
       const seen = readKanban(text);
       assert.deepEqual(
         seen.lanes.map((lane) => [lane.name, lane.count]),
-        [["Open", 0], ["In progress", 1], ["Waiting", 1], ["Done", 1]],
+        [["Open", 0], ["In progress", 1], ["Waiting", 1]],
       );
       assert.deepEqual(laneTaskIds(seen, "Open"), [], "the open lane is empty");
       assert.ok(!text.includes('class="card-list"'), "no lane keeps the panel list");
@@ -963,11 +961,20 @@ describe("kanban cards: the same task facts in compact column rows", () => {
         "no redundant Waiting chip on the face");
       assert.deepEqual(waitingCard.disclosedDue, { label: "Due soon", tone: "info" });
 
-      const done = cardOfId(seen, seeded.doneId)!;
+      // The done task stays out of the three active lanes and is revealed by
+      // the switch under its period, where it keeps its own Done badge.
+      assert.equal(cardOfId(seen, seeded.doneId), undefined, "a done task stays out of the active lanes");
+      const revealed = readKanban(
+        (await send(server.origin, { path: "/kanban", cookie: "devmesh_show_done=1" })).body,
+      );
+      const done = cardOfId(revealed, seeded.doneId)!;
+      assert.ok(done !== undefined, "Show done reveals the done task");
       assert.equal(done.day, "2028-02-29");
-      assert.equal(done.date, "Tue 29 Feb 2028");
+      assert.equal(done.date, "Due Tue 29 Feb 2028");
       assert.equal(done.attention, "", "a done task earns no attention badge");
-      assert.deepEqual(done.faceBadges, [], "a done task earns no attention badge");
+      assert.deepEqual(done.faceBadges, [], "a done task earns no attention badge on its face");
+      assert.equal(done.status.label, "Done", "the revealed done card states Done");
+      assert.equal(done.status.tone, "success", "the Done badge carries its tone");
       assert.deepEqual(done.disclosedDue, { label: "", tone: "" }, "nor does its Due date fact");
 
       // The lane inks stay the workflow tones in both themes, so the Waiting
@@ -982,9 +989,9 @@ describe("kanban cards: the same task facts in compact column rows", () => {
         assert.ok(!sameComputedColor(waiting.dotInk, progress.dotInk), "Waiting and In progress lanes are told apart");
       });
 
-      // The board reflows from four lanes to two and then one, and the opened
+      // The board reflows from three lanes to two and then one, and the opened
       // Task options keeps its facts and its form inside the card at each width.
-      for (const [width, tracks] of [[1366, 4], [1000, 2], [560, 1]] as const) {
+      for (const [width, tracks] of [[1366, 3], [1000, 2], [560, 1]] as const) {
         await onRoute(server.origin, "/kanban", width, "light", async (view) => {
           assert.equal((await boardTracksIn(view, `${width}px board`)).length, tracks,
             `${tracks} lane${tracks === 1 ? "" : "s"} side by side at ${width} px`);

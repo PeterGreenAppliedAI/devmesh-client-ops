@@ -1019,10 +1019,7 @@ describe("F2 daily operations integration", () => {
       const readBoard = async (path: string): Promise<string> => {
         // A scoped board keeps its finished cards behind the remembered Show
         // done switch, so the membership checks reveal them with the cookie.
-        const board = await send(base, {
-          path,
-          cookie: path === "/kanban" ? undefined : "devmesh_show_done=1",
-        });
+        const board = await send(base, { path, cookie: "devmesh_show_done=1" });
         assert.equal(board.status, 200, path);
         assert.ok(board.body.includes('aria-current="page"'), `${path} marks itself current`);
         // The one closed picker holds the grouped navigation offering every
@@ -1068,46 +1065,30 @@ describe("F2 daily operations integration", () => {
           "Done": "done",
         };
         const seen = readKanban(board);
-        if (path === "/kanban") {
-          // The workspace Board panel keeps its four counted lanes.
-          for (const title of Object.keys(groupStatus)) {
-            const lane = laneIn(board, title);
-            assert.ok(lane !== undefined, `${path} has the ${title} column`);
-            // The displayed count is the lane's own membership, card for card.
-            assert.equal(lane.count, lane.cards.length, `${path}: ${title} shows the count it holds`);
-            for (const card of lane.cards) {
-              assert.ok(!cards.has(card.id), `${card.id} appears once`);
-              cards.set(card.id, card.outer);
-              // The card's movement form starts on its lane's own status.
-              assert.equal(parseForm(card.outer, `/tasks/${card.id}/move`).controls.get("status"), groupStatus[title]);
-            }
+        // Every board draws its three active lanes and reveals its finished
+        // cards beneath them, grouped, with the same card reader.
+        for (const title of ["Open", "In progress", "Waiting"]) {
+          const lane = laneIn(board, title);
+          assert.ok(lane !== undefined, `${path} has the ${title} lane`);
+          assert.equal(lane.count, lane.cards.length, `${path}: ${title} shows the count it holds`);
+          for (const card of lane.cards) {
+            assert.ok(!cards.has(card.id), `${card.id} appears once`);
+            cards.set(card.id, card.outer);
+            assert.equal(parseForm(card.outer, `/tasks/${card.id}/move`).controls.get("status"), groupStatus[title]);
           }
-        } else {
-          // A scoped board draws its three active lanes and reveals its
-          // finished cards beneath them, grouped, with the same card reader.
-          for (const title of ["Open", "In progress", "Waiting"]) {
-            const lane = laneIn(board, title);
-            assert.ok(lane !== undefined, `${path} has the ${title} lane`);
-            assert.equal(lane.count, lane.cards.length, `${path}: ${title} shows the count it holds`);
-            for (const card of lane.cards) {
-              assert.ok(!cards.has(card.id), `${card.id} appears once`);
-              cards.set(card.id, card.outer);
-              assert.equal(parseForm(card.outer, `/tasks/${card.id}/move`).controls.get("status"), groupStatus[title]);
-            }
-          }
-          assert.equal(laneIn(board, "Done"), undefined, `${path} draws no Done lane`);
-          assert.equal(seen.showDone?.enabled, true, `${path} keeps the remembered Show done switch on`);
-          for (const period of seen.historyPeriods) {
-            for (const card of period.cards) {
-              assert.ok(!cards.has(card.id), `${card.id} appears once`);
-              cards.set(card.id, card.outer);
-              assert.equal(card.status.label, "Done", `${card.id}: the finished card states Done`);
-              assert.equal(
-                parseForm(card.outer, `/tasks/${card.id}/move`).controls.get("status"),
-                groupStatus["Done"],
-                `${card.id}: the finished card's form starts on its own status`,
-              );
-            }
+        }
+        assert.equal(laneIn(board, "Done"), undefined, `${path} draws no Done lane`);
+        assert.equal(seen.showDone?.enabled, true, `${path} keeps the remembered Show done switch on`);
+        for (const period of seen.historyPeriods) {
+          for (const card of period.cards) {
+            assert.ok(!cards.has(card.id), `${card.id} appears once`);
+            cards.set(card.id, card.outer);
+            assert.equal(card.status.label, "Done", `${card.id}: the finished card states Done`);
+            assert.equal(
+              parseForm(card.outer, `/tasks/${card.id}/move`).controls.get("status"),
+              groupStatus["Done"],
+              `${card.id}: the finished card's form starts on its own status`,
+            );
           }
         }
         assert.deepEqual([...cards.keys()].sort(), [...expectedTasks[path]].sort(), `${path} shows its own tasks`);
