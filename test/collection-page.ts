@@ -22,7 +22,7 @@
  */
 import assert from "node:assert/strict";
 import type { Locator } from "playwright-core";
-import { attrOf, glyphIn, Page, spokenText, visibleText, type PageElement } from "./page-reader.ts";
+import { attrOf, glyphIn, Page, readDisclosure, spokenText, visibleText, type PageElement } from "./page-reader.ts";
 import { browserStyles, computedPixel, LAYOUT_EPSILON, type BrowserPage, type PageOptions } from "./browser-styles.ts";
 
 /** One anchor as a person reads it: its whole visible name and its destination. */
@@ -1229,6 +1229,44 @@ export class CollectionPage {
   /** The stored ids this collection draws, in document order. */
   get ids(): readonly string[] {
     return this.rows.map((row) => row.id);
+  }
+
+  /**
+   * The remembered-history disclosures this collection draws under its leading
+   * table, in the order they stand. Each period keeps its own summary, open
+   * state and revealed rows, read through the shared disclosure reader.
+   */
+  get historyPeriods(): readonly {
+    readonly period: string;
+    readonly kind: string;
+    readonly count: string;
+    readonly summary: string;
+    readonly open: boolean;
+    readonly rows: readonly CollectionRow[];
+  }[] {
+    const pool = this.panel === undefined ? this.page.elements : this.page.within(this.panel, "data-history-period");
+    return pool.map((element) => {
+      const reading = readDisclosure(this.page, element);
+      return {
+        period: attrOf(element, "data-history-period"),
+        kind: attrOf(element, "data-history-kind"),
+        count: attrOf(element, "data-history-count"),
+        summary: reading?.summary ?? "",
+        open: reading?.open ?? false,
+        rows: (reading?.rows ?? []).map((one) => new CollectionRow(this.page, one)),
+      };
+    });
+  }
+
+  /** The stored ids the revealed history draws, in document order. */
+  get historyIds(): readonly string[] {
+    return this.historyPeriods.flatMap((one) => one.rows.map((row) => row.id));
+  }
+
+  /** The one revealed history row carrying that stored id, if it is unique. */
+  historyRow(id: string): CollectionRow | undefined {
+    const found = this.historyPeriods.flatMap((one) => one.rows).filter((row) => row.id === id);
+    return found.length === 1 ? found[0] : undefined;
   }
 
   /** The one row carrying that stored id inside this collection, if it exists. */

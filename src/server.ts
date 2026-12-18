@@ -1631,7 +1631,7 @@ export function appRoutes(
   const list = (family: WorkspaceListFamily): Route & { readonly method: "GET" } => ({
     method: "GET",
     render(request) {
-      return renderWorkspaceListPage(family, store.snapshot(), clock(), request.query);
+      return renderWorkspaceListPage(family, store.snapshot(), clock(), request.query, request.history);
     },
   });
 

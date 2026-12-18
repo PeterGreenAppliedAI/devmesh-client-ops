@@ -26,6 +26,9 @@ import { selectWorkspaceRecords } from "./workspace-lists.ts";
 import { meetingLabels } from "./meeting-labels.ts";
 import { collisionIds, numberedLabel } from "./record-labels.ts";
 import { visibleRecords } from "./archive-pages.ts";
+import { groupFinished, type FinishedGroup } from "./finished-history.ts";
+import { historyFinishDate, historySections, historySwitch } from "./history-controls.ts";
+import type { HistoryPreferences } from "./history-preferences.ts";
 import type { Snapshot } from "./store.ts";
 
 /** The three workspace collection families this module renders. */
@@ -307,12 +310,18 @@ function itemRow(
   item: ItemPresentation,
   clientNames: ReadonlyMap<string, string>,
   columns: { readonly owner: boolean; readonly due: boolean },
+  history = false,
 ): string {
   const owner = itemOwner(item);
   const due = itemDueDate(item);
+  // A closed record drawn in its history table states its own closing date
+  // beneath the linked title, outside the title's value wrapper; an undated
+  // record earns no line and no invented day.
+  const closedOn = history ? historyFinishDate("closed", item.finishedOn) : "";
+  const titleValue = fieldValue("Title", titleLink(`/items/${encodeURIComponent(item.id)}`, item.title));
   const cells: string[] = [
     `<tr role="row" data-row data-record-id="${escapeHtml(item.id)}">`,
-    `<td role="cell" class="cell cell-title">${fieldValue("Title", titleLink(`/items/${encodeURIComponent(item.id)}`, item.title))}</td>`,
+    `<td role="cell" class="cell cell-title">${titleValue}${closedOn === "" ? "" : `<div class="item-finished">${closedOn}</div>`}</td>`,
     `<td role="cell" class="cell cell-type">${fieldValue("Type", `${itemGlyph(item.kind)}<span class="item-kind" data-item-kind>${escapeHtml(enumLabel(item.kind))}</span>`)}</td>`,
     `<td role="cell" class="cell cell-status">${fieldValue("Status", statusBadge(item.state))}</td>`,
   ];
@@ -454,12 +463,20 @@ function meetingRow(
  * order, a wrapping sort group named `Sort by` for the headers' own links, and
  * a body row per record whose fields each pair a phone label with its value.
  */
+interface TableHistory {
+  /** Every displayed item, open and revealed closed together, for the optional columns. */
+  readonly display: readonly ItemPresentation[];
+  /** The populated closed history groups, in the order they are drawn. */
+  readonly groups: readonly FinishedGroup<ItemPresentation>[];
+}
+
 function tableBody(
   family: WorkspaceListFamily,
   records: readonly { readonly id: string }[],
   today: string,
   snapshot: Snapshot,
   active: SortLink,
+  history?: TableHistory,
 ): string {
   const spec = FAMILIES[family];
   const grid = family !== "tasks";
@@ -479,7 +496,12 @@ function tableBody(
   // collection, so Owner and Due date appear only when at least one visible
   // record carries that value. Both flags come from the same records the rows
   // draw, so a column can never head a list in which nothing supplies it.
-  const displayedItems = family === "items" ? (records as readonly ItemPresentation[]) : [];
+  const displayedItems =
+    family !== "items"
+      ? []
+      : history === undefined
+        ? (records as readonly ItemPresentation[])
+        : [...(records as readonly ItemPresentation[]), ...history.groups.flatMap((group) => group.rows)];
   const showsOwner = displayedItems.some((item) => itemOwner(item) !== "");
   const showsDue = displayedItems.some((item) => itemDueDate(item) !== "");
   const clientNames = new Map<string, string>();
@@ -538,8 +560,34 @@ function tableBody(
             headerFor(spec.dateHeading, linkFor("date"), dateHook),
             headerFor("Client", linkFor("client"), "col col-client"),
           ];
+  // The revealed closed groups are drawn in their own aligned tables inside the
+  // shared native period disclosures, after the leading open table and inside
+  // the same collection panel. Each disclosure's callback returns one complete
+  // labelled table with its own body, so no disclosure ever sits inside a table
+  // row group.
+  const historyHtml =
+    family === "items" && history !== undefined && history.groups.length > 0
+      ? historySections<ItemPresentation>({
+          kind: "closed",
+          today,
+          groups: history.groups,
+          row: (group) => [
+            '<table class="collection-grid items-table" role="table" aria-label="Closed work items">',
+            '<tbody role="rowgroup">',
+            ...group.rows.map((item) =>
+              itemRow(item, clientNames, { owner: showsOwner, due: showsDue }, true),
+            ),
+            "</tbody>",
+            "</table>",
+          ].join("\n"),
+        })
+      : "";
+  const columns =
+    family === "items"
+      ? ` data-items-columns="${2 + (showsOwner ? 1 : 0) + (showsDue ? 1 : 0)}"`
+      : "";
   return [
-    `<div class="collection-table${family === "items" ? " items-panel" : ""}">`,
+    `<div class="collection-table${family === "items" ? " items-panel" : ""}"${columns}>`,
     // The sort group's own label above the controls: a phone-only visible strip
     // on the Tasks table, and the labelled group Work items and Meetings use at
     // both widths.
@@ -558,6 +606,7 @@ function tableBody(
     "</tbody>",
     "</table>",
     "</div>",
+    historyHtml,
     "</div>",
   ].join("\n");
 }
@@ -570,8 +619,10 @@ export interface CollectionContent {
   readonly action: string;
   /** The heading the table marks as sorted. */
   readonly active: SortLink;
-  /** The records the table draws, in the selector's order. */
+  /** The records the leading table draws, in the selector's order. */
   readonly records: readonly { readonly id: string }[];
+  /** The page introduction's counted history switch, or "" when the family has none. */
+  readonly history: string;
 }
 
 /**
@@ -585,23 +636,52 @@ export function renderWorkspaceCollectionContent(
   snapshot: Snapshot,
   today: string,
   query?: URLSearchParams,
+  showClosed = false,
 ): CollectionContent {
   const spec = FAMILIES[family];
   const requested = query?.get("sort") ?? undefined;
   const active = activeSort(family, requested);
-  const records = selectWorkspaceRecords(snapshot, family, requested);
+  const selected = selectWorkspaceRecords(snapshot, family, requested);
   const addHref = createStartHref(spec.add);
   const action = `<div class="collection-action" data-collection-action="${escapeHtml(family)}">${primaryAddLink(
     addHref,
     spec.addLabel,
   )}</div>`;
-  const body =
-    records.length === 0
-      ? family === "items"
-        ? `<p class="collection-empty items-empty" data-collection-empty="items">${escapeHtml(spec.empty)}</p>`
-        : `<p data-collection-empty="${escapeHtml(family)}">${escapeHtml(spec.empty)}</p>`
-      : tableBody(family, records, today, snapshot, active);
-  return { body, action, active, records };
+  if (family !== "items") {
+    const body =
+      selected.length === 0
+        ? `<p data-collection-empty="${escapeHtml(family)}">${escapeHtml(spec.empty)}</p>`
+        : tableBody(family, selected, today, snapshot, active);
+    return { body, action, active, records: selected, history: "" };
+  }
+  // Work items: partition the selector's complete result in the renderer, so
+  // archive eligibility, ordering and the full selected family stay the
+  // selector's own. Open records keep the selector's order; the closed ones are
+  // counted before any visibility filter and grouped only when revealed.
+  const all = selected as readonly ItemPresentation[];
+  const open = all.filter((item) => item.state !== "closed");
+  const closed = all.filter((item) => item.state === "closed");
+  const shownClosed = showClosed ? closed : [];
+  const groups = showClosed ? groupFinished(closed, today) : [];
+  const history = historySwitch({
+    kind: "closed",
+    enabled: showClosed,
+    count: closed.length,
+    returnTo: FAMILIES.items.path,
+    sort: active.sort,
+  });
+  let body: string;
+  if (all.length === 0) {
+    body = `<p class="collection-empty items-empty" data-collection-empty="items">${escapeHtml(spec.empty)}</p>`;
+  } else if (open.length === 0 && !showClosed) {
+    body = `<p class="collection-empty items-empty" data-collection-empty="items">No open work items.</p>`;
+  } else {
+    body = tableBody("items", open, today, snapshot, active, {
+      display: [...open, ...shownClosed],
+      groups,
+    });
+  }
+  return { body, action, active, records: open, history };
 }
 
 /**
@@ -610,10 +690,18 @@ export function renderWorkspaceCollectionContent(
  * rather than inside a table's scroll region, so it stays visible for an empty
  * collection and is never scrolled away with the last column.
  */
-export function collectionIntro(h1Html: string, action: string): string {
+export function collectionIntro(h1Html: string, action: string, history = ""): string {
+  const heading = `<div class="collection-intro-text">${h1Html}</div>`;
+  if (history === "") return [`<div class="collection-intro">`, heading, action, "</div>"].join("\n");
+  // A counted history switch sits beside the heading in one left-aligned group
+  // with the mockup's divider, while the creation action keeps its own right
+  // alignment; the group wraps inside itself on narrow screens.
   return [
-    '<div class="collection-intro">',
-    `<div class="collection-intro-text">${h1Html}</div>`,
+    `<div class="collection-intro collection-intro-history">`,
+    `<div class="collection-intro-group">`,
+    heading,
+    history,
+    "</div>",
     action,
     "</div>",
   ].join("\n");
