@@ -61,7 +61,7 @@ No credentials, real host names, SSH key paths or client records belong in this 
 
 ### Try it and diagnose a stopped web app
 
-After restarting Claude Desktop, ask which tools `client-ops` offers. The bridge advertises the whole closed catalogue of 20 tools from `src/ops-tools.ts`, so later catalogue additions appear the same way without bridge changes:
+After restarting Claude Desktop, ask which tools `client-ops` offers. The bridge advertises the whole closed catalogue of 23 tools from `src/ops-tools.ts`, so later catalogue additions appear the same way without bridge changes:
 
 - **Lookups** — `list_clients` (an empty, closed object input), `get_client`, `get_engagement`, `get_project` and `get_meeting`.
 - **Queries** — `search_records` (one literal, case-insensitive query over the six record groups), `list_open_tasks` and `list_due_tasks` (overdue and the next seven days from the server's local today).
@@ -70,6 +70,7 @@ After restarting Claude Desktop, ask which tools `client-ops` offers. The bridge
 - **Status updates** — `set_task_status` and `set_work_item_state`.
 - **Transcript attachment** — `attach_transcript` (one meeting id and plain text, inside an inclusive 10 MiB content allowance; Word and PDF uploads stay on the web import pages).
 - **Time entries** — `create_time_entry` (one assistant-sourced entry under the usual placement rules), `update_time_entry` (a partial edit of one visible unlocked entry) and `list_time_entries` (the shared time query with its hierarchy, date, type, state and unbilled filters and its client and overall totals).
+- **Invoices** — `build_invoice_memo` (the read-only preview text for a literal suffix and an inclusive period), `set_time_entries_invoice` (one atomic full-number stamp over a nonempty array of distinct entry ids, returned in request order) and `clear_time_entry_invoice` (one entry cleared back to an empty invoice number).
 
 Calling `list_clients` returns one text block containing the JSON result: the active clients of the workspace in stored order, each with its `id`, `name` and `scope`. Supplying an argument the operation does not accept, such as `{"archive":true}`, returns an error result naming the unsupported field, and the session stays usable.
 
