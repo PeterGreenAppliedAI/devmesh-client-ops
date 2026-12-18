@@ -1101,6 +1101,17 @@ export const UI_STYLE = [
   ".record-header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:var(--space-2) var(--space-4);background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);padding:var(--space-4);margin:var(--space-4) 0;min-width:0}",
   ".record-header .head-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);flex:0 0 auto}",
   ".record-header .head-icon .ico{width:16px;height:16px}",
+    // A task record's header carries the task list's own status symbol in the
+    // leading header slot, so the title states the stored status: the same
+    // rounded tile footprint, and the list's neutral, information, warning and
+    // success token pairs scoped to the record header alone, with the Done
+    // tick stroked in the theme surface so it reads against its filled disk.
+    ".record-header .task-glyph{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);flex:0 0 auto}",
+    ".record-header .task-glyph .ico{width:16px;height:16px;stroke-width:2}",
+    ".record-header .task-glyph[data-icon=circle]{color:var(--muted);background:var(--surface-muted)}",
+    ".record-header .task-glyph[data-icon=pause]{color:var(--warning-text);background:var(--warning-bg)}",
+    ".record-header .task-glyph[data-icon=circle-check]{color:var(--success-text);background:var(--success-bg)}",
+    ".record-header .task-glyph[data-icon=circle-check] .tick{stroke:var(--surface)}",
   ".record-header .client-head-text{min-width:0}",
   ".record-header .client-type{margin:var(--space-0);font-size:var(--size-xs);font-weight:var(--weight-semibold);text-transform:uppercase;letter-spacing:.13em;color:var(--muted)}",
   ".record-header h1{margin:var(--space-1) 0 var(--space-2);font-size:var(--size-lg);line-height:var(--line-height-tight);letter-spacing:var(--tracking-heading);color:var(--text);min-width:0;overflow-wrap:anywhere}",

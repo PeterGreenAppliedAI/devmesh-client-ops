@@ -1,3 +1,5 @@
+import type { TaskStatus } from "./model.ts";
+
 /**
  * The frame's inline icon vocabulary: the drawn DevMesh mark and one fixed set
  * of named geometries taken from the approved reference. Every glyph is trusted
@@ -109,6 +111,50 @@ export function priorityGlyph(priority: string): string {
     priority === "high" ? "high" : priority === "normal" ? "flag" : priority === "low" ? "low" : undefined;
   if (name === undefined) return "";
   return `<span class="glyph" data-icon="${name}">${icon(name)}</span>`;
+}
+
+/**
+ * One stored task status's title symbol: the `data-icon` name the page reader
+ * reports and the trusted SVG geometry drawn inside the decorative wrapper.
+ * The mapping is exhaustive over the stored status type, so the name and the
+ * drawn shape are always selected together and neither can drift from the
+ * other. The names follow the approved reference: a hollow circle for open,
+ * a right-half-filled circle for in progress, two pause bars inside a circle
+ * for waiting and a filled circle carrying a checkmark for done.
+ */
+const TASK_STATUS_GLYPHS: Readonly<
+  Record<TaskStatus, { readonly name: string; readonly geometry: string }>
+> = Object.freeze({
+  open: {
+    name: "circle",
+    geometry: '<circle cx="12" cy="12" r="8.75"/>',
+  },
+  in_progress: {
+    name: "circle-half",
+    geometry:
+      '<circle cx="12" cy="12" r="8.75"/><path d="M12 5.8a6.2 6.2 0 0 1 0 12.4Z" fill="currentColor" stroke="none"/>',
+  },
+  waiting: {
+    name: "pause",
+    geometry: '<circle cx="12" cy="12" r="8.75"/><path d="M9.5 9v6m5-6v6" stroke-width="2.5"/>',
+  },
+  done: {
+    name: "circle-check",
+    geometry:
+      '<circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path class="tick" d="m7.5 12 3 3 6-6.4" stroke-width="2.4"/>',
+  },
+});
+
+/**
+ * The hidden, unfocusable decorative status symbol of a task title. The stored
+ * status selects the name and the geometry together, and the wrapper carries
+ * the name the page reader reports, so a reading names the symbol actually
+ * drawn. The SVG is decorative too: it is hidden from assistive technology and
+ * never takes focus.
+ */
+export function taskGlyph(status: TaskStatus): string {
+  const selected = TASK_STATUS_GLYPHS[status];
+  return `<span class="task-glyph" data-icon="${selected.name}" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${selected.geometry}</svg></span>`;
 }
 
 /**
