@@ -28,12 +28,8 @@ export interface OpsOperation {
   };
 }
 
-/**
- * The closed catalogue, in declaration order. Entries are looked up by exact
- * name with a linear scan, so no inherited object property can ever be taken
- * for an operation.
- */
-export const OPS_OPERATIONS: readonly OpsOperation[] = Object.freeze([
+/** The catalogue entries, typed so each nested object literal is checked against the entry shape. */
+const OPERATIONS: readonly OpsOperation[] = [
   {
     name: "list_clients",
     description: "List the active clients of the workspace in stored order.",
@@ -44,7 +40,72 @@ export const OPS_OPERATIONS: readonly OpsOperation[] = Object.freeze([
       additionalProperties: false,
     },
   },
-]);
+  {
+    name: "get_client",
+    description:
+      "Get one client's stored profile with its visible engagements and their projects. Supply the client id from list_clients.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        clientId: { type: "string", description: "The stored client id, as list_clients returns it." },
+      },
+      required: ["clientId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_engagement",
+    description:
+      "Get one engagement's stored profile with its visible projects and its tasks, work items and meetings. Supply the engagement id from get_client.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        engagementId: {
+          type: "string",
+          description: "The stored engagement id, as get_client returns it.",
+        },
+      },
+      required: ["engagementId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_project",
+    description:
+      "Get one project's stored profile with its tasks, work items and meetings. Supply the project id from get_client.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "The stored project id, as get_client returns it." },
+      },
+      required: ["projectId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_meeting",
+    description:
+      "Get one meeting's stored title, date and notes with its named scope. Supply the meeting id from get_engagement or get_project.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        meetingId: {
+          type: "string",
+          description: "The stored meeting id, as get_engagement or get_project returns it.",
+        },
+      },
+      required: ["meetingId"],
+      additionalProperties: false,
+    },
+  },
+];
+
+/**
+ * The closed catalogue, in declaration order. Entries are looked up by exact
+ * name with a linear scan, so no inherited object property can ever be taken
+ * for an operation.
+ */
+export const OPS_OPERATIONS: readonly OpsOperation[] = Object.freeze(OPERATIONS);
 
 /**
  * Find one catalogue entry by its exact name, or undefined when the catalogue

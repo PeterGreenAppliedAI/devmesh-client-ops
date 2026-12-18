@@ -12,6 +12,13 @@ import { MissingRecordError } from "./store.ts";
 import type { Store } from "./store.ts";
 import { findOperation, isDeclaredScalar, type OpsOperation } from "./ops-tools.ts";
 import { listClientEntries } from "./ops-records.ts";
+import {
+  OPS_MISSING,
+  lookupClient,
+  lookupEngagement,
+  lookupMeeting,
+  lookupProject,
+} from "./ops-lookups.ts";
 
 /** One JSON reply the shell writes as `application/json; charset=utf-8`. */
 export interface OpsReply {
@@ -24,6 +31,11 @@ const OPS_GENERIC_FAILURE = "An unexpected error occurred.";
 
 /** The exact reason for an operation name the catalogue does not declare. */
 const OPS_UNKNOWN_OPERATION = "Unknown operation.";
+
+/** The reason for an unknown or effectively archived lookup target of a family. */
+function unknownRecord(family: string, id: string): string {
+  return `Unknown ${family} ${id}.`;
+}
 
 function reply(status: number, value: unknown): OpsReply {
   return { status, body: JSON.stringify(value) };
@@ -58,6 +70,13 @@ function validateArguments(schema: OpsOperation["inputSchema"], value: Record<st
     if (!isDeclaredScalar(value[key], declared.type)) {
       return `Argument ${key} must be a ${declared.type}.`;
     }
+    // A declared string id is trimmed only to detect a blank one: a lookup
+    // compares the supplied string unchanged, because it needs the exact
+    // stored identity, so no id is normalised on its way to a handler.
+    const supplied = value[key];
+    if (declared.type === "string" && typeof supplied === "string" && supplied.trim() === "") {
+      return `Argument ${key} must not be blank.`;
+    }
   }
   for (const key of schema.required) {
     if (!Object.prototype.hasOwnProperty.call(value, key)) {
@@ -65,6 +84,11 @@ function validateArguments(schema: OpsOperation["inputSchema"], value: Record<st
     }
   }
   return null;
+}
+
+/** The supplied string argument `key`, already validated against the schema. */
+function stringArgument(args: Record<string, unknown>, key: string): string {
+  return args[key] as string;
 }
 
 /** Validate the decoded UTF-8 body and return the operation it names. */
@@ -102,8 +126,14 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
 /**
  * Run one operation. The bytes are decoded as UTF-8, parsed as JSON and
  * validated against the catalogue before any handler runs; an unknown name is
- * refused with exactly `Unknown operation.`. A missing record answers 404 and
- * any other failure answers 500 with a fixed generic reason.
+ * refused with exactly `Unknown operation.`, and a declared string id that is
+ * blank is refused with the argument's own name and `400`. Each lookup reads
+ * exactly one `store.snapshot()` — the committed state, with no queue and no
+ * I/O — and answers its own family result, wrapped as `{ result }`. A lookup
+ * that finds no visible target answers `404` with `Unknown <family> <id>.`, an
+ * expected `MissingRecordError` answers `404` with the generic `Not found.`,
+ * and any other failure answers `500` with a fixed generic reason, so no
+ * exception message, path, snapshot, journal or transcript reaches a response.
  */
 export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array): OpsReply {
   const envelope = readEnvelope(bytes);
@@ -115,11 +145,36 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
   // The clock is carried for the task operations a later issue adds; the first
   // operation reads no time, so it is read here only when one does.
   void clock;
+  const args = envelope.args;
   try {
     switch (declared.name) {
       case "list_clients": {
         const snapshot = store.snapshot();
         return reply(200, { result: { clients: listClientEntries(snapshot) } });
+      }
+      case "get_client": {
+        const clientId = stringArgument(args, "clientId");
+        const result = lookupClient(store.snapshot(), clientId);
+        if (result === OPS_MISSING) return errorReply(404, unknownRecord("client", clientId));
+        return reply(200, { result });
+      }
+      case "get_engagement": {
+        const engagementId = stringArgument(args, "engagementId");
+        const result = lookupEngagement(store.snapshot(), engagementId);
+        if (result === OPS_MISSING) return errorReply(404, unknownRecord("engagement", engagementId));
+        return reply(200, { result });
+      }
+      case "get_project": {
+        const projectId = stringArgument(args, "projectId");
+        const result = lookupProject(store.snapshot(), projectId);
+        if (result === OPS_MISSING) return errorReply(404, unknownRecord("project", projectId));
+        return reply(200, { result });
+      }
+      case "get_meeting": {
+        const meetingId = stringArgument(args, "meetingId");
+        const result = lookupMeeting(store.snapshot(), meetingId);
+        if (result === OPS_MISSING) return errorReply(404, unknownRecord("meeting", meetingId));
+        return reply(200, { result });
       }
       default:
         return errorReply(400, OPS_UNKNOWN_OPERATION);
