@@ -103,6 +103,61 @@ function endsToken(text: string, at: number): boolean {
  * object, so both ordinary JSON member orders stay usable. Any other prefix —
  * whitespace only, another operation, or a non-object — is refused.
  */
+/**
+ * Inside the bounded prefix, decide whether the `operation` member whose key
+ * ends at `at` rules the body out. Only a value the prefix already identifies
+ * as something other than the attach_transcript operation refuses; a key, colon
+ * or value the prefix has not reached yet leaves collection open.
+ */
+function refusesOperation(prefix: string, at: number): boolean {
+  const colon = skipJsonWhitespace(prefix, at);
+  if (colon >= prefix.length) return false;
+  if (prefix[colon] !== ":") return true;
+  const value = skipJsonWhitespace(prefix, colon + 1);
+  if (value >= prefix.length) return false;
+  const token = `"${ATTACH_TRANSCRIPT_OPERATION}"`;
+  const rest = prefix.length - value;
+  if (rest < token.length) return !token.startsWith(prefix.slice(value));
+  return !(prefix.startsWith(token, value) && endsToken(prefix, value + token.length));
+}
+
+/**
+ * Walk the rest of the bounded prefix from inside the arguments object, tracking
+ * nesting, and refuse as soon as a later top-level `operation` member has a
+ * value the prefix already identifies as a different operation. An operation
+ * that is still unknown, or that is the attach_transcript operation, keeps the
+ * body collecting.
+ */
+function rejectsLaterOperation(prefix: string, from: number): boolean {
+  let at = from;
+  let depth = 1;
+  while (at < prefix.length) {
+    const ch = prefix[at];
+    if (ch === '"') {
+      at += 1;
+      while (at < prefix.length && prefix[at] !== '"') {
+        if (prefix[at] === "\\") at += 1;
+        at += 1;
+      }
+      at += 1;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      depth += 1;
+    } else if (ch === "}" || ch === "]") {
+      depth -= 1;
+    } else if (depth === 0 && ch === ",") {
+      const key = skipJsonWhitespace(prefix, at + 1);
+      if (prefix.startsWith('"operation"', key)) {
+        return refusesOperation(prefix, key + '"operation"'.length);
+      }
+      return false;
+    }
+    at += 1;
+  }
+  return false;
+}
+
 function acceptsAttachTranscriptPrefix(prefix: string): boolean {
   const open = skipJsonWhitespace(prefix, 0);
   if (prefix[open] !== "{") return false;
@@ -117,7 +172,9 @@ function acceptsAttachTranscriptPrefix(prefix: string): boolean {
   if (prefix.startsWith('"arguments"', member)) {
     const colon = skipJsonWhitespace(prefix, member + '"arguments"'.length);
     if (prefix[colon] !== ":") return false;
-    return prefix[skipJsonWhitespace(prefix, colon + 1)] === "{";
+    const argsOpen = skipJsonWhitespace(prefix, colon + 1);
+    if (prefix[argsOpen] !== "{") return false;
+    return !rejectsLaterOperation(prefix, argsOpen + 1);
   }
   return false;
 }
