@@ -11,6 +11,7 @@
  * Standard output is reserved for MCP protocol frames; only startup failures
  * are written to stderr.
  */
+import { request as httpRequest } from "node:http";
 import { pathToFileURL } from "node:url";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -121,12 +122,8 @@ function toolFor(entry: OpsOperation) {
   return { name: entry.name, description: entry.description, inputSchema };
 }
 
-/** The fixed transport settings every forwarding call uses; no argument shapes these. */
-const FORWARDING: RequestInit = {
-  redirect: "manual",
-  credentials: "omit",
-  referrerPolicy: "no-referrer",
-};
+/** The fixed request headers every forwarding call sends; no argument shapes these. */
+const FORWARDING: Record<string, string> = { "content-type": "application/json" };
 
 const FORWARD_TIMEOUT_MS = 10000;
 
@@ -141,22 +138,40 @@ async function forward(
   args: unknown,
   pending: Set<AbortController>,
 ): Promise<ToolOutcome> {
-  const { url, origin } = endpoint(port);
+  const { origin } = endpoint(port);
   const controller = new AbortController();
   pending.add(controller);
   const timer = setTimeout(() => controller.abort(), FORWARD_TIMEOUT_MS);
   let status = 0;
   let text = "";
   try {
-    const reply = await fetch(url, {
-      ...FORWARDING,
-      method: "POST",
-      headers: { "content-type": "application/json", origin },
-      body: JSON.stringify({ operation, arguments: args }),
-      signal: controller.signal,
+    const reply = await new Promise<{ readonly status: number; readonly text: string }>((resolve, reject) => {
+      const request = httpRequest({
+        hostname: "127.0.0.1",
+        port,
+        path: "/api/ops",
+        method: "POST",
+        headers: { ...FORWARDING, origin },
+      });
+      const cancel = () => {
+        const error = new Error("The client-ops request was aborted.");
+        error.name = "AbortError";
+        request.destroy(error);
+      };
+      controller.signal.addEventListener("abort", cancel, { once: true });
+      request.on("close", () => controller.signal.removeEventListener("abort", cancel));
+      request.on("error", reject);
+      request.on("response", (head) => {
+        let body = "";
+        head.setEncoding("utf8");
+        head.on("data", (chunk: string) => { body += chunk; });
+        head.on("error", reject);
+        head.on("end", () => resolve({ status: head.statusCode ?? 0, text: body }));
+      });
+      request.end(JSON.stringify({ operation, arguments: args }));
     });
     status = reply.status;
-    text = await reply.text();
+    text = reply.text;
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {
       return failure(`The client-ops request timed out after ${FORWARD_TIMEOUT_MS} ms.`);
