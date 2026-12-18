@@ -41,8 +41,13 @@ import {
   buildInvoiceMemoOperation,
   clearTimeEntryInvoiceOperation,
   createTimeEntryOperation,
+  getRunningTimerOperation,
   listTimeEntriesOperation,
+  pauseTimerOperation,
+  resumeTimerOperation,
   setTimeEntriesInvoiceOperation,
+  startTimerOperation,
+  stopTimerOperation,
   updateTimeEntryOperation,
 } from "./ops-time.ts";
 
@@ -367,26 +372,31 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * `MissingRecordError` answers `404` with the generic `Not found.`, and any
  * other failure answers `500` with a fixed generic reason, so no exception
  * message, path, snapshot, journal or transcript reaches a response. Only the
- * due operation reads the clock, deriving the server's local calendar day once
- * through `localCalendarToday`; every other read operation reads no time.
+ * due operation and `get_running_timer` read the clock, deriving the server's
+ * local calendar day once through `localCalendarToday` and the timer's elapsed
+ * minutes from the one instant `clock()` returns; every other read operation
+ * reads no time.
  *
- * The ten synchronous reads answer a plain reply the caller reads directly:
- * the five lookups, the search, the two task lists, `list_time_entries` and
+ * The eleven synchronous reads answer a plain reply the caller reads directly:
+ * the five lookups, the search, the two task lists, `list_time_entries`,
  * `build_invoice_memo`, whose own `ValidationError` (an impossible or reversed
  * date range, a missing invoice prefix or an unpriced entry) is mapped inline
- * to a readable `400`.
+ * to a readable `400`, and `get_running_timer`, whose store read receives the
+ * one instant `clock()` returned for its elapsed calculation.
  *
- * The thirteen asynchronous writes are the one exception to the synchronous
+ * The seventeen asynchronous writes are the one exception to the synchronous
  * read shape: the three work creates and `create_time_entry` resolve placement
  * from one `store.snapshot()`, the three hierarchy creates check their single
  * direct parent against one snapshot without any placement inference, the two
  * status operations check the exact visible id against one snapshot,
  * `update_time_entry` hands its edit straight to the store's own locked
- * partial update, and `set_time_entries_invoice` and `clear_time_entry_invoice`
+ * partial update, `set_time_entries_invoice` and `clear_time_entry_invoice`
  * hand their validated ids and invoice number straight to the store's own
- * atomic invoice mutations. Each branch awaits the store's serialized mutation
- * exactly once and returns an awaitable reply whose status and body exist only
- * after
+ * atomic invoice mutations, and the four stopwatch writes `start_timer`,
+ * `pause_timer`, `resume_timer` and `stop_timer` hand only their allowlisted
+ * arguments to the store's own serialized timer transitions. Each branch awaits
+ * the store's serialized mutation exactly once and returns an awaitable reply
+ * whose status and body exist only after
  * that commit has settled. A refused write is mapped the same way — `400` with
  * a `ValidationError`'s own readable reason (the two status reasons become the
  * form's own `Choose a valid status` and `Choose a valid state` prompts, the
@@ -474,6 +484,22 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
         return pendingWriteReply(setTimeEntriesInvoiceOperation(store, args));
       case "clear_time_entry_invoice":
         return pendingWriteReply(clearTimeEntryInvoiceOperation(store, args));
+      case "start_timer":
+        return pendingWriteReply(startTimerOperation(store, args));
+      case "pause_timer":
+        return pendingWriteReply(pauseTimerOperation(store));
+      case "resume_timer":
+        return pendingWriteReply(resumeTimerOperation(store));
+      case "stop_timer":
+        return pendingWriteReply(stopTimerOperation(store, args));
+      case "get_running_timer": {
+        try {
+          return reply(200, { result: getRunningTimerOperation(store, clock()) });
+        } catch (error) {
+          if (error instanceof ValidationError) return errorReply(400, validationReason(error.message));
+          throw error;
+        }
+      }
       case "build_invoice_memo": {
         try {
           return reply(200, { result: buildInvoiceMemoOperation(store, args) });

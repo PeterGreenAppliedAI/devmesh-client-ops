@@ -1,5 +1,5 @@
 /**
- * One sequential end-to-end session of the complete 23-tool workflow: a real
+ * One sequential end-to-end session of the complete 28-tool workflow: a real
  * stdio MCP child behind the SDK client, driven against one temporary web
  * workspace on an ephemeral loopback port. North / Build / Launch is seeded
  * through the owned store, and every tool call is compared with the committed
@@ -36,6 +36,11 @@ const EXPECTED_TOOLS = [
   "build_invoice_memo",
   "set_time_entries_invoice",
   "clear_time_entry_invoice",
+  "start_timer",
+  "pause_timer",
+  "resume_timer",
+  "get_running_timer",
+  "stop_timer",
 ];
 
 type Json = Record<string, unknown>;
@@ -72,8 +77,8 @@ const SCOPE = {
   project: { id: "project-1", name: "Launch" },
 };
 
-describe("MCP integration: the complete 23-tool Claude Desktop workflow", () => {
-  it("discovers all 23 tools, creates, looks up, queries, updates and refuses archival in one session", async () => {
+describe("MCP integration: the complete 28-tool Claude Desktop workflow", () => {
+  it("discovers all 28 tools, creates, looks up, queries, updates and refuses archival in one session", async () => {
     const harness = await startHarness({
       now: () => new Date(2026, 11, 21, 12),
       // The store's own clock stamps the journal and the completion date, so it
@@ -86,10 +91,10 @@ describe("MCP integration: the complete 23-tool Claude Desktop workflow", () => 
       await store.createEngagement({ clientId: "client-1", name: "Build" });
       await store.createProject({ engagementId: "engagement-1", name: "Launch" });
 
-      // Discovery: the sorted names and count are the literal 23-name list.
+      // Discovery: the sorted names and count are the literal 28-name list.
       const listed = await harness.client.listTools();
       const names = listed.tools.map((tool) => tool.name).sort();
-      assert.equal(names.length, 23, "exactly 23 tools are advertised");
+      assert.equal(names.length, 28, "exactly 28 tools are advertised");
       assert.deepEqual(names, [...EXPECTED_TOOLS].sort(), "the advertised names match the literal expected catalogue");
 
       // The two update schemas are closed two-field objects.

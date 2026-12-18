@@ -15,8 +15,8 @@
  * in those modules.
  */
 import { buildInvoiceMemo } from "./invoice-memo.ts";
-import { MissingRecordError, ValidationError } from "./model.ts";
-import { linkedScope } from "./ops-records.ts";
+import { MissingRecordError, requireDate, ValidationError } from "./model.ts";
+import { linkedScope, type OpsScope } from "./ops-records.ts";
 import { listTimeEntries, type TimeEntryFilters, type TimeEntryList, type TimeEntryRecord } from "./time-queries.ts";
 import {
   type TimeEntryCreate,
@@ -26,7 +26,12 @@ import {
   type TimeEntryType,
   type TimeEntryView,
 } from "./time-entries.ts";
-import type { Store } from "./store.ts";
+import {
+  requireTimerTimestamp,
+  type RunningTimerView,
+  type TimerKind,
+} from "./timer.ts";
+import type { Store, TimerStart, TimerStop } from "./store.ts";
 
 /** True when the validated arguments supplied `key` at all, blank values included. */
 function hasArgument(args: Record<string, unknown>, key: string): boolean {
@@ -246,4 +251,167 @@ export async function clearTimeEntryInvoiceOperation(
   } catch (error) {
     throw invoiceFailure(error);
   }
+}
+
+/** One ISO instant: a calendar day, a time of day, optional milliseconds and an explicit zone. */
+const ISO_INSTANT =
+  /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:?\d{2})$/;
+
+/**
+ * Normalise one supplied timer end instant to canonical UTC. The value must be
+ * an ISO date and time carrying an explicit `Z` or numeric timezone offset: the
+ * calendar day is validated by the shared `requireDate`, the time of day and
+ * the offset ranges are checked before any conversion, and an impossible or
+ * nonfinite instant is refused with a readable `ValidationError`. The canonical
+ * UTC string is what the store's `requireTimerTimestamp` accepts.
+ */
+export function normalizeTimerEndedAt(value: string, what = "timer stop.endedAt"): string {
+  const match = ISO_INSTANT.exec(value);
+  if (match === null) {
+    throw new ValidationError(`${what} must be an ISO timestamp with an explicit timezone`);
+  }
+  requireDate(match[1], what);
+  const hour = Number(match[2]);
+  const minute = Number(match[3]);
+  const second = Number(match[4]);
+  if (hour > 23 || minute > 59 || second > 59) {
+    throw new ValidationError(`${what} must be a real time of day`);
+  }
+  const zone = match[6];
+  if (zone !== "Z") {
+    const digits = zone.slice(1).replace(":", "");
+    const offsetHours = Number(digits.slice(0, 2));
+    const offsetMinutes = Number(digits.slice(2, 4));
+    if (offsetHours > 23 || offsetMinutes > 59) {
+      throw new ValidationError(`${what} must carry a valid timezone offset`);
+    }
+  }
+  const instant = new Date(value);
+  const time = instant.getTime();
+  if (!Number.isFinite(time)) {
+    throw new ValidationError(`${what} must be a real instant`);
+  }
+  return requireTimerTimestamp(instant.toISOString(), what);
+}
+
+/** One running timer as the JSON and MCP API returns it: named scope, no pause evidence. */
+export interface TimerRecord {
+  readonly clientId: string;
+  readonly engagementId: string;
+  readonly projectId?: string;
+  readonly scope: OpsScope;
+  readonly startedAt: string;
+  readonly kind: TimerKind;
+  readonly note: string;
+  readonly pausedMs: number;
+  readonly paused: boolean;
+  readonly elapsedMinutes: number;
+}
+
+/** One timer response: the committed running session, or null when none is open. */
+export interface TimerResult {
+  readonly timer: TimerRecord | null;
+}
+
+/**
+ * Project one committed running timer against a committed snapshot: the
+ * placement ids, the shared named scope, the canonical start, kind and note,
+ * the accumulated closed-pause milliseconds, the paused state and the floored
+ * elapsed minutes. `pausedAt`, the pause history and the raw millisecond total
+ * are private evidence and never leave the projection.
+ */
+function timerRecordIn(
+  snapshot: ReturnType<Store["snapshot"]>,
+  view: RunningTimerView,
+): TimerRecord {
+  const pausedMs = snapshot.runningTimer?.pausedMs ?? 0;
+  return {
+    clientId: view.clientId,
+    engagementId: view.engagementId,
+    ...(view.projectId === undefined ? {} : { projectId: view.projectId }),
+    scope: linkedScope(snapshot, view),
+    startedAt: view.startedAt,
+    kind: view.kind,
+    note: view.note,
+    pausedMs,
+    paused: view.paused,
+    elapsedMinutes: view.elapsedMinutes,
+  };
+}
+
+/** The committed running timer's projection from the snapshot it was committed in. */
+function timerRecord(store: Store, view: RunningTimerView): TimerRecord {
+  return timerRecordIn(store.snapshot(), view);
+}
+
+/**
+ * Start the workspace stopwatch and return { timer } with the committed session.
+ * Only the allowlisted arguments the caller supplied are copied into the
+ * store's `TimerStart`, so an omitted kind keeps the research default and an
+ * omitted note stays blank. The store's one awaited commit resolves placement,
+ * validates kind and note and atomically replaces any running session — saving
+ * it as a timer draft first — and the returned projection reads the snapshot
+ * that commit left behind.
+ */
+export async function startTimerOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<TimerResult> {
+  const input: TimerStart = {};
+  for (const key of ["clientId", "engagementId", "projectId"] as const) {
+    const value = optionalString(args, key);
+    if (value !== undefined) input[key] = value;
+  }
+  const kind = optionalString(args, "kind");
+  if (kind !== undefined) input.kind = kind as TimerKind;
+  const note = optionalString(args, "note");
+  if (note !== undefined) input.note = note;
+  const view = await store.startTimer(input);
+  return { timer: timerRecord(store, view) };
+}
+
+/** Open a pause interval on the running timer at the store's commit instant. */
+export async function pauseTimerOperation(store: Store): Promise<TimerResult> {
+  const view = await store.pauseTimer();
+  return { timer: timerRecord(store, view) };
+}
+
+/** Close the open pause interval at the store's commit instant, accumulating pausedMs. */
+export async function resumeTimerOperation(store: Store): Promise<TimerResult> {
+  const view = await store.resumeTimer();
+  return { timer: timerRecord(store, view) };
+}
+
+/**
+ * Read the committed running timer at the supplied operation instant through the
+ * store's synchronous projection: no queue turn and no write. An absent session
+ * answers { timer: null }.
+ */
+export function getRunningTimerOperation(store: Store, now: Date): TimerResult {
+  const view = store.getRunningTimer(now);
+  if (view === null) return { timer: null };
+  return { timer: timerRecord(store, view) };
+}
+
+/**
+ * Stop the running or paused session and return { timeEntry } with the
+ * committed timer draft: the store's calculated hours, amount and canonical
+ * timestamps, the entry's named scope and the twelve-hour review flag. An
+ * omitted endedAt keeps the store's commit instant; a supplied endedAt is
+ * normalised to canonical UTC first, and an omitted description falls back to
+ * the session note inside the store's own commit.
+ */
+export async function stopTimerOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{ readonly timeEntry: TimeEntryRecord & { readonly over12Hours: boolean } }> {
+  const input: TimerStop = {};
+  const description = optionalString(args, "description");
+  if (description !== undefined) input.description = description;
+  const endedAt = optionalString(args, "endedAt");
+  if (endedAt !== undefined) input.endedAt = normalizeTimerEndedAt(endedAt);
+  const result = await store.stopTimer(input);
+  return {
+    timeEntry: { ...timeEntryRecord(store, result.entry), over12Hours: result.over12Hours },
+  };
 }
