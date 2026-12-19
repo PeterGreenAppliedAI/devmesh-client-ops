@@ -16,7 +16,7 @@
  * rounding rule are shown as they were stored.
  */
 import { isEffectivelyArchived } from "./archive.ts";
-import { actionLink, dataAttr, escapeHtml, link, renderFormSummary, type FieldError } from "./html.ts";
+import { actionLink, dataAttr, escapeHtml, link, renderFormSummary, richLink, type FieldError } from "./html.ts";
 import { type RoundingRule } from "./model.ts";
 import { resolvePlacement } from "./ops-placement.ts";
 import { collisionIds, numberedLabel } from "./record-labels.ts";
@@ -96,6 +96,10 @@ export interface EditorInput {
   readonly prefix: string;
   /** True when a stopped-timer draft carries the authoritative over-12 flag. */
   readonly over12Hours?: boolean;
+  /** True to present a stopped-timer review as an in-page `:target` fragment. */
+  readonly fragment?: boolean;
+  /** Which compact dialog to draw: a draft review or a confirmed-entry edit. */
+  readonly variant?: "review" | "entry";
 }
 
 /** One visible client option, its display name resolved once. */
@@ -616,7 +620,7 @@ function stateSelection(input: EditorInput): string {
   const errors = input.errors ?? [];
   const selected = valueOf(input.values ?? {}, "state", entry.state);
   const control =
-    `<select id="${escapeHtml(controlId(input.prefix, "state"))}" name="state">${enumOptions(TIME_ENTRY_STATES, (value: TimeEntryState) => (value === "confirmed" ? "Confirmed" : "Draft"), selected)}</select>`;
+    `<select id="${escapeHtml(controlId(input.prefix, "state"))}" name="state" data-field="state">${enumOptions(TIME_ENTRY_STATES, (value: TimeEntryState) => (value === "confirmed" ? "Confirmed" : "Draft"), selected)}</select>`;
   return labelled(input.prefix, "state", "State", control, errors, "te-field te-wide");
 }
 
@@ -816,7 +820,9 @@ export function renderReviewDialog(input: EditorInput): string {
   if (entry === undefined) return "";
   const prefix = input.prefix;
   const values = input.values ?? {};
-  const dialogId = `te-review-${prefix}`;
+  const fragment = input.fragment === true;
+  const variant = input.variant ?? "review";
+  const dialogId = fragment ? entry.id : `te-review-${prefix}`;
   const titleId = `${prefix}-review-title`;
   const defaultRate = entry.rate === null ? "" : String(entry.rate);
   const minutes = parsedMinutesText(valueOf(values, "minutes", String(entry.minutes))) ?? entry.minutes;
@@ -825,10 +831,29 @@ export function renderReviewDialog(input: EditorInput): string {
   const timerControls = entry.source === "timer" && entry.startedAt !== undefined
     ? renderTimerSessionControls(input, entry)
     : "";
+  const title = variant === "entry" ? "Edit time entry" : "Review draft";
+  const closeControl = fragment
+    ? richLink("#drafts", "te-xbtn ui-link", icon("close"), `${dataAttr("aria-label", "Close")}${dataAttr("data-fragment-close", entry.id)}`)
+    : `<button type="button" class="te-xbtn" popovertarget="${escapeHtml(dialogId)}" aria-label="Close">${icon("close")}</button>`;
+  const actions = variant === "entry"
+    ? stateSelection(input) +
+      `<div class="te-commit te-pop-commit">` +
+      `<button type="submit" class="action-primary">${icon("check")}<span>Save changes</span></button>` +
+      (fragment
+        ? actionLink("action-secondary ui-link", "#drafts", "Cancel")
+        : `<button type="button" class="action-secondary" popovertarget="${escapeHtml(dialogId)}">Cancel</button>`) +
+      `</div>`
+    : `<div class="te-commit te-pop-commit">` +
+      `<button type="submit" name="state" value="draft" class="action-secondary"><span>Save draft</span></button>` +
+      `<button type="submit" name="state" value="confirmed" class="action-primary">${icon("check")}<span>Confirm entry</span></button>` +
+      `</div>`;
+  const wrapper = fragment
+    ? `class="te-dialog te-fragment"${dataAttr("data-fragment", entry.id)}`
+    : `class="te-dialog" popover="auto"`;
   return (
-    `<section id="${escapeHtml(dialogId)}" class="te-dialog" popover="auto" aria-labelledby="${escapeHtml(titleId)}" data-time-editor data-mode="review"${dataAttr("data-dialog", prefix)}${dataAttr("data-instance", prefix)}${dataAttr("data-rule", entry.roundingRule)}${dataAttr("data-default-rate", defaultRate)}>` +
-    `<div class="te-pane-title"><h2 id="${escapeHtml(titleId)}">${icon("draft")}<span>Review draft</span></h2>` +
-    `<button type="button" class="te-xbtn" popovertarget="${escapeHtml(dialogId)}" aria-label="Close">${icon("close")}</button></div>` +
+    `<section id="${escapeHtml(dialogId)}" ${wrapper} aria-labelledby="${escapeHtml(titleId)}" data-time-editor data-mode="review"${dataAttr("data-dialog", prefix)}${dataAttr("data-instance", prefix)}${dataAttr("data-rule", entry.roundingRule)}${dataAttr("data-default-rate", defaultRate)}>` +
+    `<div class="te-pane-title"><h2 id="${escapeHtml(titleId)}">${icon(variant === "entry" ? "edit" : "draft")}<span>${escapeHtml(title)}</span></h2>` +
+    `${closeControl}</div>` +
     `<div class="te-pop-body">` +
     renderSummary(input) +
     savedScopeLine(input) +
@@ -837,10 +862,7 @@ export function renderReviewDialog(input: EditorInput): string {
     timerControls +
     editable +
     amountReadout(minutes, entry.roundingRule, effectiveRate) +
-    `<div class="te-commit te-pop-commit">` +
-    `<button type="submit" name="state" value="draft" class="action-secondary"><span>Save draft</span></button>` +
-    `<button type="submit" name="state" value="confirmed" class="action-primary">${icon("check")}<span>Confirm entry</span></button>` +
-    `</div>` +
+    actions +
     `</form>` +
     `</div>` +
     `</section>`
