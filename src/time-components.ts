@@ -146,7 +146,7 @@ export function renderWeeklyPanel(
       return (
         `<li class="tw-day"${dataAttr("data-day", day.date)}${current}${tone}>` +
         `<span class="tw-day-hours" data-day-hours>${escapeHtml(invoiceHours(day.hours))}</span>` +
-        `<span class="tw-bar" data-day-bar aria-hidden="true" style="height:${share}%"></span>` +
+        `<span class="tw-plot" data-day-plot aria-hidden="true"><span class="tw-bar" data-day-bar data-day-share="${share}" style="height:${share}%"></span></span>` +
         `<time datetime="${escapeHtml(day.date)}">${escapeHtml(weekdayOf(day.date) || String(index + 1))}</time>` +
         `</li>`
       );
