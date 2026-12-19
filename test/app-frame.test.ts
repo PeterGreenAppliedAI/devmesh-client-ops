@@ -457,7 +457,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       // Only the Time ledger opts into the fixed editor script; every other
       // primary destination stays script-free. Nothing here runs a timer, so no
       // fixture expects the timer bar.
-      const primaryScripts: Readonly<Record<string, ExpectedScripts>> = { "/time": ["timeEditor"], "/engagements/engagement-1": ["timeEditor"] };
+      const primaryScripts: Readonly<Record<string, ExpectedScripts>> = { "/time": ["timeEditor"] };
       for (const [, href] of PRIMARY_PAIRS) {
         const reply = await send(server.origin, { path: href });
         assert.equal(reply.status, 200, href);
@@ -515,9 +515,10 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       for (const [path, current] of cases) {
         const reply = await send(server.origin, { path });
         assert.equal(reply.status, 200, path);
-        // The engagement page opts into the shared editor script for its
-        // scoped Start timer dialog's dependent placement controls.
-        if (/^\/engagements\/[^/]+$/.test(path)) assertHtmlResponse(reply, path, ["timeEditor"]);
+        // The engagement, client and project detail pages opt into the shared
+        // editor script for their scoped Start timer dialog's dependent
+        // placement controls; every other destination stays script-free.
+        if (/^\/(engagements|clients|projects)\/(?!new$)[^/]+$/.test(path)) assertHtmlResponse(reply, path, ["timeEditor"]);
         else assertHtmlResponse(reply, path);
         assertPrimary(reply.body, current, path);
       }
@@ -549,7 +550,9 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
 
       const detail = await send(server.origin, { path: `/clients/${due.id}` });
       assert.equal(detail.status, 200);
-      assertHtmlResponse(detail, "the client named Due");
+      // The client page opts into the shared editor script for its scoped
+      // Start timer dialog's dependent placement controls.
+      assertHtmlResponse(detail, "the client named Due", ["timeEditor"]);
       assertPrimary(detail.body, "/clients", "the client named Due");
       assertShortcuts(detail.body, s.clients.map((c) => c.id), due.id, "the client named Due");
       // The exact active-client href/name pairs are in stored order, and the
@@ -1365,7 +1368,9 @@ describe("app frame: the shell reader's three acceptance cases", () => {
       assert.equal(due.name, "Due", "the first seeded client is named exactly Due");
       const reply = await send(server.origin, { path: `/clients/${due.id}` });
       assert.equal(reply.status, 200);
-      assertHtmlResponse(reply, "the client's own page");
+      // The client page opts into the shared editor script for its scoped
+      // Start timer dialog's dependent placement controls.
+      assertHtmlResponse(reply, "the client's own page", ["timeEditor"]);
       const shell = readShell(reply.body);
       // The rail and the phone Menu each name Clients as their current
       // Workspace destination, read from that copy's own Primary landmark.

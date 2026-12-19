@@ -1531,30 +1531,32 @@ describe("hierarchy pages", () => {
       );
       // The Profile section states the one quiet sentence.
       assert.match(sectionOf(empty.body, "Profile"), /No profile details yet\./);
-      // The Work pair keeps its Current tasks and Decisions panels with one
-      // client-wide chooser each and their own quiet guidance, and never renders
-      // the empty next-step categories.
+      // The Work stack keeps its Current tasks and Work items cards, each with
+      // its own client-wide chooser and quiet guidance; the Meetings stack holds
+      // Meetings and the closing Decisions card, which owns the page's one Add
+      // work item action. No empty next-step category card renders.
       const emptyWork = clientWorkFragment(empty.body);
       const emptyTasks = sectionIn(emptyWork, "Current tasks");
       assert.match(emptyTasks, /No current tasks\./);
       assert.equal(anchorLabelled(emptyTasks, "Add task").href, `/new/task?client=${client.id}`);
       const emptyItems = sectionIn(emptyWork, "Work items");
-      assert.equal(anchorLabelled(emptyItems, "Add work item").href, `/new/work-item?client=${client.id}`);
       assert.match(emptyItems, /No open work items\./);
+      assert.equal(
+        (emptyWork.match(/class="secondary-add ui-link"/g) ?? []).length,
+        0,
+        "the Work stack carries no work-item creation action",
+      );
       assert.equal(
         (emptyWork.match(/class="action-primary primary-add ui-link"/g) ?? []).length,
         1,
         "one Add task in the Work stack",
       );
+      const emptyMeetings = clientMeetingFragment(empty.body);
+      assert.equal(anchorLabelled(sectionIn(emptyMeetings, "Decisions"), "Add work item").href, `/new/work-item?client=${client.id}`);
       assert.equal(
-        (emptyWork.match(/class="secondary-add ui-link"/g) ?? []).length,
-        1,
-        "one Add work item in the Work stack",
-      );
-      assert.equal(
-        (clientMeetingFragment(empty.body).match(/class="secondary-add ui-link"/g) ?? []).length,
-        1,
-        "one Add meeting in the Meetings stack",
+        (emptyMeetings.match(/class="secondary-add ui-link"/g) ?? []).length,
+        2,
+        "one Add meeting and one Add work item in the Meetings stack",
       );
       for (const title of ["Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items"]) {
         assert.ok(!empty.body.includes(`<h2>${title}</h2>`), title);
@@ -1577,16 +1579,21 @@ describe("hierarchy pages", () => {
       assert.ok(!engagements.includes("Add an engagement before adding projects."), "the prerequisite belongs to a client with no engagement");
       const work = clientWorkFragment(filled.body);
       assert.ok(work.includes(`href="/new/task?client=${client.id}" class="action-primary primary-add ui-link">`));
-      assert.ok(
-        work.includes(`href="/new/work-item?client=${client.id}" class="secondary-add ui-link">`),
-        "the client's one Add work item leads the Work items card of the Work stack",
-      );
       assert.ok(!work.includes("/tasks/new"));
       assert.ok(!work.includes("/items/new"));
+      // The client's one Add work item leads the Decisions card that closes the
+      // Meetings stack, and is the page's only work-item creation action.
+      const meetingsFragment = clientMeetingFragment(filled.body);
+      assert.ok(
+        meetingsFragment.includes(`href="/new/work-item?client=${client.id}" class="secondary-add ui-link">`),
+        "the client's one Add work item leads the Decisions card",
+      );
+      assert.equal(filled.body.split(`href="/new/work-item?client=${client.id}"`).length - 1, 1,
+        "exactly one Add work item on the client page");
       assert.ok(!filled.body.includes("/engagements//"));
       // The client's own work lists never open the engagement as if it had been
       // chosen: they keep the client scope.
-      for (const fragment of [work, clientMeetingFragment(filled.body)]) {
+      for (const fragment of [work, meetingsFragment]) {
         assert.ok(!fragment.includes(`/engagements/${engagement.id}`));
       }
     } finally {

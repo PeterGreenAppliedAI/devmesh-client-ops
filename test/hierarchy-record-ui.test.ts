@@ -1170,12 +1170,16 @@ describe("hierarchy: summaries and direct sections", () => {
       assert.equal(board.before, 1, "a decorative graphic precedes the label");
       assert.equal(board.after, 1, "a decorative graphic follows the label");
       assert.equal(anchorLabelled(jump, "Client board").href, `/clients/${s.client.id}/kanban`);
+      // The approved client mockup's cards down the page: Profile, Engagements,
+      // Current tasks, the remaining-groups Work items card, Meetings, the
+      // Decisions card that closes the Meetings stack, then Record management.
       assert.deepEqual(sectionHeadings(client.body), [
         "Profile",
         "Engagements",
         "Current tasks",
         "Work items",
         "Meetings",
+        "Decisions",
         "Record management",
       ]);
 
@@ -1280,11 +1284,13 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       assert.ok(!work.includes(`href="/tasks/${s.siblingTask.id}"`));
       assert.ok(!page.body.includes("Sibling task"));
       // The client's one Add task chooser leads its Current tasks panel, before
-      // that panel's rows; its one Add work item chooser leads Decisions.
+      // that panel's rows; its one Add work item chooser leads the Decisions
+      // card that closes the Meetings stack.
       const current = sectionIn(work, "Current tasks");
       assert.equal(anchorLabelled(current, "Add task").href, `/new/task?client=${s.client.id}`);
-      assert.equal(anchorLabelled(work, "Add work item").href, `/new/work-item?client=${s.client.id}`);
       assert.equal(anchorLabelled(current, "Add task").href, `/new/task?client=${s.client.id}`);
+      const meetingsStack = fragmentOf(mainBody(page.body), "meetings");
+      assert.equal(anchorLabelled(meetingsStack, "Add work item").href, `/new/work-item?client=${s.client.id}`);
       assert.ok(current.indexOf("Add task") < current.indexOf('<li class="row">'));
 
       // Following it offers exactly this client's engagements.
@@ -1299,16 +1305,25 @@ describe("hierarchy: client-scoped work and creation paths", () => {
 
       // Current tasks carries both tasks; Decisions keeps its panel with its one
       // chooser even when the client has no decision yet, and the empty
-      // categories render no heading at all.
+      // categories render no heading or band at all.
       assert.ok(current.includes(`href="/tasks/${s.onlyTask.id}"`));
       assert.ok(current.includes(`href="/tasks/${s.projectTask.id}"`));
       const workItemsCard = sectionIn(work, "Work items");
       assert.match(workItemsCard, /No open work items\./);
-      assert.equal(anchorLabelled(workItemsCard, "Add work item").href, `/new/work-item?client=${s.client.id}`);
+      assert.deepEqual(
+        anchorsOf(workItemsCard).filter((a) => a.label === "Add work item"),
+        [],
+        "the Work items card carries no creation action of its own",
+      );
+      const decisionsCard = sectionIn(meetingsStack, "Decisions");
+      assert.equal(anchorLabelled(decisionsCard, "Add work item").href, `/new/work-item?client=${s.client.id}`);
+      assert.match(decisionsCard, /No decisions recorded yet\./);
       for (const empty of ["Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items"]) {
         assert.ok(!work.includes(`<h3>${empty}</h3>`), empty);
       }
-      const meetings = sectionIn(fragmentOf(mainBody(page.body), "meetings"), "Meetings");
+      // An empty client draws no Open blockers card beside Current tasks.
+      assert.ok(!work.includes('data-work-group="open-blockers"'), "no empty blockers card");
+      const meetings = sectionIn(meetingsStack, "Meetings");
       assert.equal(anchorLabelled(meetings, "Add meeting").href, `/new/meeting?client=${s.client.id}`);
       const meetingChooser = await send(server.origin, anchorLabelled(meetings, "Add meeting").href);
       assert.deepEqual(
@@ -1344,8 +1359,12 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       ]) {
         assert.equal((main.match(new RegExp(`<a href="${href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`, "g")) ?? []).length, 1, href);
       }
-      // The client page's one filled action is its Add task.
-      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1);
+      // The client page's one filled action is its Add task. The Start timer
+      // dialog's own submit control lives in the closed popover, so only the
+      // page's anchors carry a visible filled action.
+      assert.equal((page.body.match(/<a [^>]*class="action-primary[^"]*"/g) ?? []).length, 1);
+      const heroActions = new ClientPage(page.body).header!.actions.map((action) => action.label);
+      assert.deepEqual(heroActions, ["Start timer", "Edit client"], "the client hero offers Start timer then Edit client");
     } finally {
       await server.close();
     }
@@ -1481,19 +1500,28 @@ describe("hierarchy: client-scoped work and creation paths", () => {
         1,
         "one Add task in the Work stack",
       );
+      // The one Add work item lives in the Decisions card of the Meetings
+      // stack, beside the one Add meeting of Meetings: each card states its
+      // own creation action exactly once.
+      const emptyMeetings = clientMeetingFragment(mainBody(page.body));
       assert.equal(
-        (emptyWork.match(/class="secondary-add ui-link"/g) ?? []).length,
-        1,
-        "one Add work item in the Work stack",
+        (emptyMeetings.match(/class="secondary-add ui-link"/g) ?? []).length,
+        2,
+        "one Add meeting and one Add work item in the Meetings stack",
       );
       assert.equal(
-        (clientMeetingFragment(mainBody(page.body)).match(/class="secondary-add ui-link"/g) ?? []).length,
-        1,
-        "one Add meeting in the Meetings stack",
+        anchorLabelled(sectionIn(emptyMeetings, "Decisions"), "Add work item").href,
+        `/new/work-item?client=${client.id}`,
       );
-      assert.match(sectionIn(clientMeetingFragment(mainBody(page.body)), "Meetings"), /No meetings recorded yet\./);
-      // The client page's one filled action is its Add task.
-      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1);
+      assert.equal(
+        anchorLabelled(sectionIn(emptyMeetings, "Meetings"), "Add meeting").href,
+        `/new/meeting?client=${client.id}`,
+      );
+      assert.match(sectionIn(emptyMeetings, "Meetings"), /No meetings recorded yet\./);
+      assert.match(sectionIn(emptyMeetings, "Decisions"), /No decisions recorded yet\./);
+      // The client page's one filled action is its Add task; the timer dialog's
+      // own submit control sits in the closed popover rather than in the flow.
+      assert.equal((page.body.match(/<a [^>]*class="action-primary[^"]*"/g) ?? []).length, 1);
 
       // The task, item and meeting choosers offer that same client prerequisite.
       for (const [path, label] of [
@@ -1773,10 +1801,11 @@ describe("hierarchy: one readable detail per record", () => {
       const meetings = clientMeetingFragment(mainBody(page.body));
 
       // Each Edit anchor is located by its own destination, and its accessible
-      // name is the quiet `Edit` plus the row's own stored title.
+      // name is the quiet `Edit` plus the row's own stored title. The open
+      // decision row sits in the Decisions card of the Meetings stack.
       for (const [fragment, href, title] of [
         [work, `/tasks/${task.id}/edit`, "Task <review> & plan"],
-        [work, `/items/${item.id}/edit`, "Decision <now> & then"],
+        [meetings, `/items/${item.id}/edit`, "Decision <now> & then"],
         [meetings, `/meetings/${meeting.id}/edit`, "Kickoff <1> & 2"],
       ] as const) {
         const edit = anchorsOf(fragment).filter((a) => a.href === href);
@@ -1796,7 +1825,8 @@ describe("hierarchy: one readable detail per record", () => {
       // The escaped metacharacter never reaches the markup raw.
       assert.ok(work.includes(escapeHtml("Task <review> & plan")));
       assert.ok(!work.includes("Task <review> & plan"));
-      assert.ok(work.includes(escapeHtml("Decision <now> & then")));
+      assert.ok(meetings.includes(escapeHtml("Decision <now> & then")));
+      assert.ok(!work.includes(escapeHtml("Decision <now> & then")));
       assert.ok(meetings.includes(escapeHtml("Kickoff <1> & 2")));
     } finally {
       await server.close();
@@ -2571,7 +2601,13 @@ describe("hierarchy: the client detail page read by its own panels", () => {
       assert.deepEqual(page.section("current-tasks")?.guidance, ["No current tasks."]);
       assert.deepEqual(page.section("work-items")?.guidance, ["No open work items."]);
       assert.equal(page.section("meetings")?.link("Add meeting")?.href, `/new/meeting?client=${client.id}`);
-      assert.equal(page.section("work-items")?.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+      // The one Add work item sits beside the Decisions heading, the right
+      // column's closing card; the Decisions card states its own quiet sentence
+      // until a decision is recorded.
+      const decisions = page.section("decisions");
+      assert.ok(decisions !== undefined, "the Decisions card is drawn");
+      assert.equal(decisions!.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+      assert.deepEqual(decisions!.guidance, ["No decisions recorded yet."]);
 
       // The jump bar follows the header and lands on real fragments.
       assert.deepEqual(page.jump.map((link) => link.label), ["Profile", "Work", "Meetings", "Client board"]);
@@ -2646,7 +2682,7 @@ describe("hierarchy: the client detail page read by its own panels", () => {
       const page = new ClientPage(reply.body);
 
       assert.equal(page.section("current-tasks")?.row(task.id)?.title, "Task <review> & plan");
-      assert.equal(page.section("work-items")?.row(item.id)?.title, "Decision <now> & then");
+      assert.equal(page.section("decisions")?.row(item.id)?.title, "Decision <now> & then");
       assert.equal(page.section("meetings")?.row(meeting.id)?.title, "Kickoff <1> & 2");
       assert.equal(page.section("current-tasks")?.row(task.id)?.edit?.label, "Edit Task <review> & plan");
       // The raw markup still escapes each metacharacter once, in the element

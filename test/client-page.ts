@@ -314,10 +314,19 @@ export class ClientSection {
     return visibleText(heading);
   }
 
-  /** True when this scope is a nested category group rather than a top-level card. */
+  /**
+   * True when this scope is a nested category group inside another card rather
+   * than a top-level card: a marked section that sits inside another marked
+   * section is a nested band, while every marked section directly in the page's
+   * flow is a card of its own whatever its key.
+   */
   get nested(): boolean {
-    const tag = attrOf(this.element, "data-work-group");
-    return tag !== "" && !["current-tasks", "work-items"].includes(tag);
+    if (attrOf(this.element, "data-work-group") === "") return false;
+    return this.element.ancestors.some(
+      (ancestor) =>
+        ancestor.tag === "section" &&
+        (attrOf(ancestor, "data-panel") !== "" || attrOf(ancestor, "data-work-group") !== ""),
+    );
   }
 
   /** Every anchor inside this panel alone, in document order. */
@@ -558,6 +567,23 @@ export class ClientHeader {
   /** The decorative initials the hero spells from the stored name. */
   get initials(): string {
     return visibleText(firstMarked(this.page, this.element, "data-fact", "initials"));
+  }
+
+  /**
+   * The header's own actions in the order the header reads them: every anchor
+   * and button inside the banner, the Start timer trigger before the named
+   * Edit client anchor. A button contributes the destination it names (its
+   * `data-edit-href`) and otherwise an empty href, so the reader never invents
+   * a link for a popover trigger.
+   */
+  get actions(): readonly ClientLink[] {
+    return this.page
+      .descendants(this.element)
+      .filter((element) => element.tag === "a" || element.tag === "button")
+      .map((element) => ({
+        label: visibleText(element),
+        href: element.tag === "a" ? (element.href ?? "") : attrOf(element, "data-edit-href"),
+      }));
   }
 
   /** The header's own Edit client action. */
