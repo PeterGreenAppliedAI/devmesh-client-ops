@@ -1333,18 +1333,57 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
               assert.equal(record.sectionTitles().at(-1), "Record management", `${at}: management closes the page`);
               const edit = record.edit();
               assert.match(edit.label, /^Edit /, `${at}: the header edit names what it edits`);
-              // The engagement header offers its ordered actions (Start timer
-              // beside Edit engagement) and the full edit destination is still
-              // reachable from the page, whether as a direct anchor or through
-              // the edit disclosure's own control.
-              const headerEdit = record
-                .summaryActions()
-                .filter((action) => action.href === edit.href && action.label === edit.label);
-              assert.equal(headerEdit.length, 1, `${at}: one labelled header Edit action`);
-              const reachable =
-                record.linksTo(edit.href).length +
-                new Page(html).withAttr("data-edit-href").filter((node) => attrOf(node, "data-edit-href") === edit.href).length;
-              assert.ok(reachable >= 1, `${at}: the full edit destination stays reachable`);
+              // The header's own controls are read in their order, with the
+              // labelled Edit named once, and the full edit destination is
+              // checked as an actual anchor: inside the edit disclosure when the
+              // header opens one, otherwise as the header's direct Edit anchor.
+              const headerActions = record.summaryActions();
+              assert.ok(headerActions.length >= 1, `${at}: the header offers its actions`);
+              assert.deepEqual(
+                headerActions.at(-1),
+                { label: edit.label, href: edit.href },
+                `${at}: the header's last action is the labelled Edit`,
+              );
+              assert.equal(
+                headerActions.filter((action) => action.label === edit.label).length,
+                1,
+                `${at}: one labelled header Edit action`,
+              );
+              if (name === "GET /engagements/:id") {
+                // The engagement header offers Start timer then Edit engagement.
+                assert.deepEqual(
+                  headerActions.map((action) => action.label),
+                  ["Start timer", "Edit engagement"],
+                  `${at}: the header actions read in order`,
+                );
+              }
+              const documentPage = new Page(html);
+              const disclosureId = attrOf(
+                documentPage
+                  .withAttr("data-edit-href")
+                  .find((node) => attrOf(node, "data-edit-href") === edit.href),
+                "popovertarget",
+              );
+              if (disclosureId !== "") {
+                const dialog = documentPage.byId(disclosureId);
+                assert.ok(dialog !== undefined, `${at}: the edit disclosure opens a dialog`);
+                const fullEditAnchors = documentPage.links(dialog).filter((anchor) => anchor.href === edit.href);
+                assert.equal(
+                  fullEditAnchors.length,
+                  1,
+                  `${at}: one anchor to the full edit form inside the edit disclosure`,
+                );
+                assert.ok(
+                  visibleText(fullEditAnchors[0]).trim().length > 0,
+                  `${at}: the disclosure's edit anchor is labelled`,
+                );
+              } else {
+                assert.equal(
+                  record.linksTo(edit.href).filter((anchor) => anchor.label === edit.label).length,
+                  1,
+                  `${at}: one labelled Edit destination`,
+                );
+              }
               for (const section of record.sections()) {
                 assert.ok(section.title.length > 0, `${at}: every panel names itself`);
               }
