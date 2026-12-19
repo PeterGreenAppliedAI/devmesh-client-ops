@@ -2131,6 +2131,31 @@ function requireTimerStop(value: unknown): { readonly description?: string; read
   };
 }
 
+/** The readable refusal a stale timer expectation raises inside the commit. */
+const TIMER_CHANGED = "The timer changed. Refresh the page and try again.";
+
+/**
+ * Compare a caller's optional session identity expectation with the committed
+ * running timer inside the serialized commit, before anything is changed. An
+ * omitted expectation accepts whatever session is committed, keeping every
+ * existing caller unchanged; an empty string expects no session at all and a
+ * canonical instant must be the committed session's own `startedAt`.
+ */
+function requireQueuedTimer(
+  expectedStart: string | undefined,
+  current: RunningTimer | null,
+): void {
+  if (expectedStart === undefined) return;
+  if (expectedStart === "") {
+    if (current === null) return;
+    throw new ValidationError(TIMER_CHANGED);
+  }
+  const expected = requireTimerTimestamp(expectedStart, "expectedStart");
+  if (current === null || current.startedAt !== expected) {
+    throw new ValidationError(TIMER_CHANGED);
+  }
+}
+
 /**
  * Validate the review fields an end correction may accompany the new end
  * with. Minutes are excluded because the corrected end determines the saved
@@ -2218,17 +2243,17 @@ export interface Store {
    * saving its timer draft first. The result is the projected running timer.
    * A failure leaves the previous session and every counter unchanged.
    */
-  startTimer(input: TimerStart): Promise<RunningTimerView>;
+  startTimer(input: TimerStart, expectedStart?: string): Promise<RunningTimerView>;
   /** Open a pause interval on the running timer at the clock instant. */
-  pauseTimer(): Promise<RunningTimerView>;
+  pauseTimer(expectedStart?: string): Promise<RunningTimerView>;
   /** Close the open pause interval at the clock instant, accumulating pausedMs. */
-  resumeTimer(): Promise<RunningTimerView>;
+  resumeTimer(expectedStart?: string): Promise<RunningTimerView>;
   /**
    * Stop the running or paused session at the supplied end (defaulting to the
    * clock instant): atomically clear the running timer and append one billable
    * timer draft, returning it with its twelve-hour review flag.
    */
-  stopTimer(input?: TimerStop): Promise<TimerStopResult>;
+  stopTimer(input?: TimerStop, expectedStart?: string): Promise<TimerStopResult>;
   /**
    * The detached read of the committed running timer at the supplied instant:
    * elapsed milliseconds, floored elapsed minutes and the paused state. It
@@ -3181,12 +3206,16 @@ class StoreImpl implements Store {
    * installed with the same clock reading. A failure anywhere rolls the whole
    * draft back, leaving the prior timer, entries and counters unchanged.
    */
-  startTimer(input: TimerStart): Promise<RunningTimerView> {
+  startTimer(input: TimerStart, expectedStart?: string): Promise<RunningTimerView> {
     return this.enqueue(() =>
       this.commit((draft: State, at: string) => {
         const requested = requireTimerStart(input);
         const placement = resolvePlacement(draft, requested.placement);
         requireWorkParents(draft, placement.clientId, placement.engagementId, placement.projectId);
+        // The session identity is compared with the committed timer before the
+        // replacement's automatic stop touches anything, so a stale page cannot
+        // replace a session that started after it was drawn.
+        requireQueuedTimer(expectedStart, draft.runningTimer);
         const fresh = startTimerRecord(placement, requested.kind, requested.note, at);
         if (draft.runningTimer !== null) {
           this.stopRunningTimer(draft, draft.runningTimer, at, {});
@@ -3198,10 +3227,11 @@ class StoreImpl implements Store {
   }
 
   /** Open a pause interval on the running timer at the commit instant. */
-  pauseTimer(): Promise<RunningTimerView> {
+  pauseTimer(expectedStart?: string): Promise<RunningTimerView> {
     return this.enqueue(() =>
       this.commit((draft: State, at: string) => {
         const current = draft.runningTimer;
+        requireQueuedTimer(expectedStart, current);
         if (current === null) {
           throw new ValidationError("There is no running timer to pause");
         }
@@ -3213,10 +3243,11 @@ class StoreImpl implements Store {
   }
 
   /** Close the open pause interval at the commit instant, accumulating pausedMs. */
-  resumeTimer(): Promise<RunningTimerView> {
+  resumeTimer(expectedStart?: string): Promise<RunningTimerView> {
     return this.enqueue(() =>
       this.commit((draft: State, at: string) => {
         const current = draft.runningTimer;
+        requireQueuedTimer(expectedStart, current);
         if (current === null) {
           throw new ValidationError("There is no running timer to resume");
         }
@@ -3228,10 +3259,11 @@ class StoreImpl implements Store {
   }
 
   /** Stop the running or paused session at the supplied end and save its draft. */
-  stopTimer(input: TimerStop = {}): Promise<TimerStopResult> {
+  stopTimer(input: TimerStop = {}, expectedStart?: string): Promise<TimerStopResult> {
     return this.enqueue(() =>
       this.commit((draft: State, at: string) => {
         const timer = draft.runningTimer;
+        requireQueuedTimer(expectedStart, timer);
         if (timer === null) {
           throw new ValidationError("There is no running timer to stop");
         }

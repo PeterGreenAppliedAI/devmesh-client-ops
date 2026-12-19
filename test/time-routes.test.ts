@@ -1,0 +1,852 @@
+/**
+ * Guarded time form actions and route matching: exact path matching, the
+ * optional renderer callbacks, the form adapters and the store transitions they
+ * guard.
+ *
+ * The tests use real on-disk stores in temporary directories, a shared mutable
+ * clock, and presentation callbacks supplied by each test. Route results are
+ * exercised through the same `Render` results the HTTP shell sends, and the
+ * store is inspected through its own snapshot.
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import { FormError, redirect } from "../src/html.ts";
+import { MissingRecordError, ValidationError } from "../src/model.ts";
+import { selectInvoicePreview } from "../src/invoice-memo.ts";
+import { openStore, type Store } from "../src/store.ts";
+import { matchTimePath, previewDigest, timeRoutes, type TimeRouteOptions } from "../src/time-routes.ts";
+import { localDayOf, localTimeOf, readEntryEditForm } from "../src/time-forms.ts";
+import type { RouteResult } from "../src/server.ts";
+import type { FieldSpec } from "../src/html.ts";
+
+const roots: string[] = [];
+const opened: Store[] = [];
+after(async () => {
+  for (const store of opened) await store.close();
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "time-routes-"));
+  roots.push(dir);
+  return dir;
+}
+
+/** One workspace: a priced engagement and a project under it, prefix DEMO. */
+async function seeded(clock?: { readonly now: () => Date }): Promise<Store> {
+  const store = await openStore(tempDir(), clock === undefined ? {} : { now: clock.now });
+  opened.push(store);
+  await store.createClient({ name: "North" });
+  await store.createEngagement({
+    clientId: "client-1",
+    name: "Retainer",
+    hourlyRate: 100,
+    roundingRule: "quarter_hour",
+  });
+  await store.createProject({ engagementId: "engagement-1", name: "Workshop" });
+  void clock;
+  return store;
+}
+
+/** A shared mutable clock: each read is the value the test set last. */
+function mutableClock(start: string): { now: () => Date; set: (instant: string) => void } {
+  let current = new Date(start);
+  return {
+    now: () => new Date(current),
+    set: (instant: string) => {
+      current = new Date(instant);
+    },
+  };
+}
+
+/** The redirect target of one result, or null when it is not a redirect. */
+function locationOf(result: RouteResult): string | null {
+  return "location" in result ? result.location : null;
+}
+
+/** A page result with its `html` state marker, or an empty string. */
+function pageHtml(result: RouteResult): string {
+  return "html" in result ? result.html : "";
+}
+
+/** One form submission as the decoded browser form. */
+function form(fields: Record<string, string>): Readonly<Record<string, string>> {
+  return fields;
+}
+
+/** Call the matched POST route for one path and return its result. */
+async function post(
+  store: Store,
+  options: TimeRouteOptions,
+  path: string,
+  fields: Record<string, string>,
+): Promise<RouteResult> {
+  const table = timeRoutes(store, options);
+  const matched = table.match(path);
+  assert.notEqual(matched, null, `expected ${path} to match`);
+  const route = table.route(matched!, "POST");
+  assert.notEqual(route, undefined, `expected a POST route on ${path}`);
+  return route!.render({
+    method: "POST",
+    path,
+    origin: "http://127.0.0.1:3000",
+    form: form(fields),
+    file: null,
+  });
+}
+
+/** Read one committed entry through the store snapshot. */
+function storedEntry(store: Store, id: string) {
+  return (store.snapshot().timeEntries ?? []).find((entry) => entry.id === id);
+}
+
+describe("matchTimePath and the time route table", () => {
+  it("D1 route: matches the fixed destinations and the canonical entry pattern", () => {
+    assert.deepEqual(matchTimePath("/time"), { pattern: "/time" });
+    assert.deepEqual(matchTimePath("/new/time-entry"), { pattern: "/new/time-entry" });
+    assert.deepEqual(matchTimePath("/time/invoice-memo"), { pattern: "/time/invoice-memo" });
+    assert.deepEqual(matchTimePath("/time/time-1"), { pattern: "/time/time-N", id: "time-1" });
+    assert.deepEqual(matchTimePath("/time/time-12?x=1"), { pattern: "/time/time-N", id: "time-12" });
+    assert.deepEqual(matchTimePath("/time/settings"), { pattern: "/time/settings" });
+    assert.deepEqual(matchTimePath("/time/timer/start"), { pattern: "/time/timer/start" });
+    assert.deepEqual(matchTimePath("/time/timer/stop"), { pattern: "/time/timer/stop" });
+    assert.deepEqual(matchTimePath("/time/time-7/clear-invoice"), {
+      pattern: "/time/time-N/clear-invoice",
+      id: "time-7",
+    });
+    assert.deepEqual(matchTimePath("/time/invoice-memo/preview"), {
+      pattern: "/time/invoice-memo/preview",
+    });
+    assert.deepEqual(matchTimePath("/time/invoice-memo/mark"), { pattern: "/time/invoice-memo/mark" });
+  });
+
+  it("D1 route: refuses malformed segments, leading zeros, zero and unsafe suffixes", () => {
+    for (const path of [
+      "/time/time-0",
+      "/time/time-01",
+      "/time/time-1a",
+      "/time/time-+1",
+      "/time/time-1.0",
+      "/time/time-99999999999999999999",
+      "/time/time-1/",
+      "/time/time-1/edit",
+      "/urn:time-1",
+      "/time/",
+      "/time/time-",
+      "/time/nope",
+      "/time/time-0/clear-invoice",
+      "/time/time-01/clear-invoice",
+    ]) {
+      assert.equal(matchTimePath(path), null, path);
+    }
+  });
+
+  it("D1 route: refuses an unsafe redirect destination and keeps the allowlist closed", () => {
+    assert.equal(redirect("/time").location, "/time");
+    assert.equal(redirect("/new/time-entry").location, "/new/time-entry");
+    assert.equal(redirect("/time/time-1").location, "/time/time-1");
+    assert.equal(redirect("/time/invoice-memo").location, "/time/invoice-memo");
+    for (const target of [
+      "/elsewhere",
+      "//evil.example/time",
+      "/\\evil.example",
+      "/time/time-0",
+      "/time/time-01",
+      "/time/time-99999999999999999999",
+      "/time/../../etc/passwd",
+      " time",
+      "/time%2Ftime-1",
+      "/time/time-1/edit",
+      "/time/time-1/clear-invoice",
+    ]) {
+      assert.throws(() => redirect(target), target);
+    }
+  });
+
+  it("D1 route: leaves an absent renderer unregistered and an unsupported method undefined", async () => {
+    const store = await seeded();
+    const table = timeRoutes(store, {});
+    const time = table.route({ pattern: "/time" }, "GET");
+    assert.equal(time, undefined);
+    assert.equal(table.route({ pattern: "/new/time-entry" }, "GET"), undefined);
+    assert.equal(table.route({ pattern: "/time/invoice-memo" }, "GET"), undefined);
+    assert.equal(table.route({ pattern: "/time/time-N", id: "time-1" }, "GET"), undefined);
+    assert.equal(table.route({ pattern: "/time/settings" }, "GET"), undefined);
+    assert.equal(table.route({ pattern: "/time/timer/start" }, "GET"), undefined);
+    assert.equal(table.route({ pattern: "/time/invoice-memo/preview" }, "POST"), undefined);
+    assert.equal(table.route({ pattern: "/time", id: undefined }, "POST"), undefined);
+    assert.equal(table.route({ pattern: "/time/time-N" }, "POST"), undefined);
+
+    // The supplied renderers are called with the snapshot, the clock and the
+    // matched id, and lookup itself reads and writes nothing.
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const seen: string[] = [];
+    const withPages = timeRoutes(store, {
+      now: clock.now,
+      time: (context) => {
+        seen.push(`time:${context.snapshot.clients.length}`);
+        return { html: "time" } as never;
+      },
+      entry: (context) => {
+        seen.push(`entry:${context.id ?? ""}`);
+        return { html: "entry" } as never;
+      },
+    });
+    const before = JSON.stringify(store.snapshot());
+    const page = await withPages.route({ pattern: "/time" }, "GET")!.render({
+      method: "GET",
+      path: "/time",
+      origin: "http://127.0.0.1:3000",
+      form: {},
+      file: null,
+    });
+    assert.equal(pageHtml(page), "time");
+    await withPages.route({ pattern: "/time/time-N", id: "time-4" }, "GET")!.render({
+      method: "GET",
+      path: "/time/time-4",
+      origin: "http://127.0.0.1:3000",
+      form: {},
+      file: null,
+    });
+    assert.deepEqual(seen, ["time:1", "entry:time-4"]);
+    assert.equal(JSON.stringify(store.snapshot()), before);
+  });
+});
+
+describe("D1 manual entry creation", () => {
+  it("D1: commits time-1 as a confirmed manual entry and redirects to /time", async () => {
+    const store = await seeded();
+    const clock = mutableClock("2026-12-18T12:00:00.000Z");
+    const result = await post(store, { now: clock.now }, "/new/time-entry", {
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "50",
+      kind: "prep",
+      description: "Prepare agenda",
+      action: "confirm",
+    });
+    assert.equal(locationOf(result), "/time");
+    const entry = storedEntry(store, "time-1");
+    assert.notEqual(entry, undefined);
+    assert.equal(entry!.source, "manual");
+    assert.equal(entry!.state, "confirmed");
+    assert.equal(entry!.minutes, 50);
+    assert.equal(entry!.description, "Prepare agenda");
+    assert.equal(entry!.projectId, "project-1");
+  });
+
+  it("D1: selects draft for the draft action, inherits pricing and refuses bad numbers", async () => {
+    const store = await seeded();
+    const result = await post(store, {}, "/new/time-entry", {
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "15",
+      kind: "build",
+      description: "Draft",
+      action: "draft",
+    });
+    assert.equal(locationOf(result), "/time");
+    const draft = storedEntry(store, "time-1");
+    assert.equal(draft!.state, "draft");
+    assert.equal(draft!.rate, 100);
+
+    for (const minutes of ["0", "01", "-5", "50.5", "abc", "", "1e3", " 5"]) {
+      await assert.rejects(
+        () =>
+          post(store, {}, "/new/time-entry", {
+            projectId: "project-1",
+            date: "2026-12-18",
+            minutes,
+            kind: "prep",
+            description: "x",
+            action: "confirm",
+          }),
+        (error: unknown) => error instanceof FormError,
+        minutes,
+      );
+    }
+    // Nothing was written by any refused submission.
+    assert.equal((store.snapshot().timeEntries ?? []).length, 1);
+  });
+
+  it("D1: a rate override is honoured and a blank rate inherits the engagement rate", async () => {
+    const store = await seeded();
+    await post(store, {}, "/new/time-entry", {
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      description: "Zero rate",
+      rate: "0",
+      action: "confirm",
+    });
+    await post(store, {}, "/new/time-entry", {
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      description: "Blank rate",
+      rate: "",
+      action: "confirm",
+    });
+    assert.equal(storedEntry(store, "time-1")!.rate, 0);
+    assert.equal(storedEntry(store, "time-2")!.rate, 100);
+    await assert.rejects(
+      () =>
+        post(store, {}, "/new/time-entry", {
+          projectId: "project-1",
+          date: "2026-12-18",
+          minutes: "30",
+          kind: "prep",
+          description: "Bad rate",
+          rate: "1.234",
+          action: "confirm",
+        }),
+      (error: unknown) => error instanceof FormError,
+    );
+  });
+
+  it("D1: refuses unsupported fields and an unknown placement selector", async () => {
+    const store = await seeded();
+    await assert.rejects(
+      () =>
+        post(store, {}, "/new/time-entry", {
+          projectId: "project-1",
+          date: "2026-12-18",
+          minutes: "30",
+          kind: "prep",
+          description: "x",
+          action: "confirm",
+          source: "timer",
+        }),
+      (error: unknown) => error instanceof FormError && /unsupported field/.test((error as Error).message),
+    );
+    await assert.rejects(
+      () =>
+        post(store, {}, "/new/time-entry", {
+          projectId: "project-99",
+          date: "2026-12-18",
+          minutes: "30",
+          kind: "prep",
+          description: "x",
+          action: "confirm",
+        }),
+      (error: unknown) => error instanceof FormError && /project-99/.test((error as Error).message),
+    );
+    await assert.rejects(
+      () =>
+        post(store, {}, "/new/time-entry", {
+          projectId: "project-1",
+          date: "2026-12-18",
+          minutes: "30",
+          kind: "prep",
+          description: "x",
+        }),
+      (error: unknown) => error instanceof FormError,
+    );
+  });
+
+  it("D1: a refused form keeps its action, submitted values and controls", async () => {
+    const store = await seeded();
+    const submitted = {
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "0",
+      kind: "prep",
+      description: "Keep me",
+      action: "confirm",
+    };
+    await assert.rejects(
+      () => post(store, {}, "/new/time-entry", submitted),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        assert.equal(error.action, "/new/time-entry");
+        assert.equal(error.values.minutes, "0");
+        assert.equal(error.values.description, "Keep me");
+        assert.equal(error.values.action, "confirm");
+        assert.ok(error.fields.some((field: FieldSpec) => field.name === "minutes"));
+        return true;
+      },
+    );
+  });
+});
+
+describe("D2 time settings", () => {
+  it("D2: commits the three settings and refuses idle minutes of zero", async () => {
+    const store = await seeded();
+    const result = await post(store, {}, "/time/settings", {
+      weekly_target_hours: "30",
+      idle_prompt_minutes: "45",
+      invoice_prefix: "DEMO",
+    });
+    assert.equal(locationOf(result), "/time");
+    const settings = store.snapshot().settings!;
+    assert.equal(settings.weekly_target_hours, 30);
+    assert.equal(settings.idle_prompt_minutes, 45);
+    assert.equal(settings.invoice_prefix, "DEMO");
+
+    await assert.rejects(
+      () =>
+        post(store, {}, "/time/settings", {
+          weekly_target_hours: "30",
+          idle_prompt_minutes: "0",
+          invoice_prefix: "DEMO",
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        assert.equal(error.action, "/time/settings");
+        assert.equal(error.values.weekly_target_hours, "30");
+        assert.equal(error.values.idle_prompt_minutes, "0");
+        assert.equal(error.values.invoice_prefix, "DEMO");
+        assert.ok(error.fieldErrors.some((fieldError) => fieldError.field === "idle_prompt_minutes"));
+        return true;
+      },
+    );
+    assert.equal(store.snapshot().settings!.idle_prompt_minutes, 45);
+  });
+
+  it("D2: refuses a fractional idle interval and a below-target weekly hours value", async () => {
+    const store = await seeded();
+    for (const idle of ["4.5", "45.0", "-1", "abc"]) {
+      await assert.rejects(
+        () =>
+          post(store, {}, "/time/settings", {
+            idle_prompt_minutes: idle,
+            invoice_prefix: "DEMO",
+          }),
+        (error: unknown) => error instanceof FormError,
+        idle,
+      );
+    }
+    for (const hours of ["0", "0.5", "abc", "2e2"]) {
+      await assert.rejects(
+        () =>
+          post(store, {}, "/time/settings", {
+            weekly_target_hours: hours,
+            invoice_prefix: "DEMO",
+          }),
+        (error: unknown) => error instanceof FormError,
+        hours,
+      );
+    }
+    // A partial edit keeps the committed values it did not name.
+    await post(store, {}, "/time/settings", { invoice_prefix: "ACME" });
+    assert.equal(store.snapshot().settings!.weekly_target_hours, 25);
+    assert.equal(store.snapshot().settings!.invoice_prefix, "ACME");
+  });
+});
+
+describe("D3 timer transitions", () => {
+  it("D3: a stale stop reports the timer changed and leaves the 09:30 session running", async () => {
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const store = await seeded(clock);
+    const options = { now: clock.now };
+    await post(store, options, "/time/timer/start", {
+      projectId: "project-1",
+      kind: "prep",
+      note: "First",
+      startedAt: "",
+    });
+    const first = store.snapshot().runningTimer!;
+    assert.equal(first.startedAt, "2026-12-18T09:00:00.000Z");
+
+    clock.set("2026-12-18T09:30:00.000Z");
+    await post(store, options, "/time/timer/start", {
+      projectId: "project-1",
+      kind: "prep",
+      note: "Replacement",
+      startedAt: "2026-12-18T09:00:00.000Z",
+    });
+    const replacement = store.snapshot().runningTimer!;
+    assert.equal(replacement.startedAt, "2026-12-18T09:30:00.000Z");
+
+    clock.set("2026-12-18T10:00:00.000Z");
+    await assert.rejects(
+      () =>
+        post(store, options, "/time/timer/stop", {
+          startedAt: "2026-12-18T09:00:00.000Z",
+          description: "Stale stop",
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        assert.match((error as Error).message, /timer changed/i);
+        assert.equal(error.action, "/time/timer/stop");
+        return true;
+      },
+    );
+    const still = store.snapshot().runningTimer!;
+    assert.equal(still.startedAt, "2026-12-18T09:30:00.000Z");
+  });
+
+  it("D3: pause, resume and stop require the identity the page showed", async () => {
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const store = await seeded(clock);
+    const options = { now: clock.now };
+    await post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" });
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+
+    clock.set("2026-12-18T09:15:00.000Z");
+    await post(store, options, "/time/timer/pause", { startedAt });
+    assert.equal(store.snapshot().runningTimer!.pausedAt, "2026-12-18T09:15:00.000Z");
+
+    clock.set("2026-12-18T09:20:00.000Z");
+    await post(store, options, "/time/timer/resume", { startedAt });
+    assert.equal(store.snapshot().runningTimer!.pausedAt, undefined);
+
+    // A stale identity is refused by the queued check, not by the store state.
+    await assert.rejects(
+      () => post(store, options, "/time/timer/pause", { startedAt: "2026-12-18T08:00:00.000Z" }),
+      (error: unknown) => error instanceof FormError && /timer changed/i.test((error as Error).message),
+    );
+    // A missing identity is refused before any transition is attempted.
+    await assert.rejects(
+      () => post(store, options, "/time/timer/stop", { description: "No identity" }),
+      (error: unknown) => error instanceof FormError,
+    );
+
+    clock.set("2026-12-18T10:45:00.000Z");
+    const result = await post(store, options, "/time/timer/stop", {
+      startedAt,
+      description: "Worked the plan",
+    });
+    assert.equal(locationOf(result), "/time");
+    assert.equal(store.snapshot().runningTimer, null);
+    const entry = storedEntry(store, "time-1");
+    assert.equal(entry!.source, "timer");
+    assert.equal(entry!.description, "Worked the plan");
+    assert.equal(entry!.minutes, 100);
+  });
+
+  it("D3: the stop destination follows the injected stopped-draft choice", async () => {
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const store = await seeded(clock);
+    const options = {
+      now: clock.now,
+      stoppedDraft: (entry: { readonly id: string }, over12Hours: boolean) =>
+        over12Hours ? ("entry" as const) : ("time" as const),
+    };
+    await post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" });
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+    clock.set("2026-12-18T10:00:00.000Z");
+    const result = await post(store, options, "/time/timer/stop", { startedAt });
+    assert.equal(locationOf(result), "/time");
+
+    // Over twelve hours: the choice names the committed entry's own editor.
+    clock.set("2026-12-19T09:00:00.000Z");
+    await post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" });
+    const second = store.snapshot().runningTimer!.startedAt;
+    clock.set("2026-12-19T22:00:00.000Z");
+    const over = await post(store, options, "/time/timer/stop", { startedAt: second });
+    assert.equal(locationOf(over), "/time/time-2");
+  });
+
+  it("D3: an explicit empty expectation allows a start with no session", async () => {
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const store = await seeded(clock);
+    const options = { now: clock.now };
+    await post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" });
+    await assert.rejects(
+      () => post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" }),
+      (error: unknown) => error instanceof FormError && /timer changed/i.test((error as Error).message),
+    );
+    // The omitted expectation of a non-browser caller still replaces the session.
+    await store.startTimer({ projectId: "project-1" });
+    assert.equal(store.snapshot().runningTimer!.startedAt, "2026-12-18T09:00:00.000Z");
+  });
+});
+
+describe("partial edits and corrected ends", () => {
+  it("preserves an omitted field and applies a partial date, minutes and kind edit", async () => {
+    const store = await seeded();
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: 30,
+      kind: "prep",
+      description: "Original",
+      state: "draft",
+    });
+    const result = await post(store, {}, "/time/time-1", { kind: "build", minutes: "45" });
+    assert.equal(locationOf(result), "/time");
+    const entry = storedEntry(store, "time-1")!;
+    assert.equal(entry.kind, "build");
+    assert.equal(entry.minutes, 45);
+    assert.equal(entry.date, "2026-12-18");
+    assert.equal(entry.description, "Original");
+    assert.equal(entry.rate, 100);
+  });
+
+  it("keeps supplied values and identity, and omits unsupplied fields, on a refused partial edit", async () => {
+    const store = await seeded();
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: 30,
+      kind: "prep",
+      description: "Original",
+    });
+    const entry = storedEntry(store, "time-1")!;
+    await assert.rejects(
+      () => post(store, {}, "/time/time-1", { minutes: "0", description: "Kept" }),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        const names = error.fields.map((field: FieldSpec) => field.name);
+        // Only the controls that were supplied come back, plus the entry path's
+        // own identity; the omitted editable fields stay omitted on retry.
+        assert.deepEqual([...names].sort(), ["description", "id", "minutes"]);
+        assert.equal(error.fields.find((field: FieldSpec) => field.name === "id")!.value, "time-1");
+        assert.deepEqual(error.values, { minutes: "0", description: "Kept" });
+        return true;
+      },
+    );
+    // The store still holds the original entry untouched.
+    assert.equal(storedEntry(store, "time-1")!.minutes, 30);
+    assert.equal(storedEntry(store, "time-1")!.description, "Original");
+  });
+
+  it("preserves the stored instant when the shown local end controls are unchanged", async () => {
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const store = await seeded(clock);
+    const options = { now: clock.now };
+    await post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" });
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+    // A stopped draft whose stored end carries seconds is shown at minute precision.
+    clock.set("2026-12-18T10:00:45.000Z");
+    await post(store, options, "/time/timer/stop", { startedAt });
+    const saved = storedEntry(store, "time-1")!;
+    assert.equal(saved.endedAt, "2026-12-18T10:00:45.000Z");
+
+    const shown = { endTime: localTimeOf(saved.endedAt!), endDate: localDayOf(saved.endedAt!) };
+    const form = readEntryEditForm({ minutes: "45", ...shown }, saved);
+    assert.equal(form.endedAt, undefined, "an unchanged local end is not converted or replaced");
+
+    const result = await post(store, options, "/time/time-1", { minutes: "45", ...shown });
+    assert.equal(locationOf(result), "/time");
+    const edited = storedEntry(store, "time-1")!;
+    assert.equal(edited.minutes, 45);
+    assert.equal(edited.endedAt, "2026-12-18T10:00:45.000Z");
+  });
+
+  it("refuses an unknown entry path, a malformed id and a mismatched hidden id", async () => {
+    const store = await seeded();
+    await assert.rejects(
+      () => post(store, {}, "/time/time-99", { minutes: "20" }),
+      (error: unknown) => error instanceof MissingRecordError,
+    );
+    assert.equal(matchTimePath("/time/time-01"), null);
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: 30,
+      kind: "prep",
+      description: "Original",
+    });
+    await assert.rejects(
+      () => post(store, {}, "/time/time-1", { id: "time-2", minutes: "20" }),
+      (error: unknown) => error instanceof ValidationError,
+    );
+  });
+
+  it("keeps an unchanged local end and permits an ordinary minutes edit of a stopped draft", async () => {
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const store = await seeded(clock);
+    const options = { now: clock.now };
+    await post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" });
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+    clock.set("2026-12-18T10:00:00.000Z");
+    await post(store, options, "/time/timer/stop", { startedAt });
+    const saved = storedEntry(store, "time-1")!;
+    assert.equal(saved.minutes, 60);
+    assert.equal(saved.endedAt, "2026-12-18T10:00:00.000Z");
+
+    // The local end the page shows: the stored end's own local minute.
+    const localEnd = `${String(new Date(saved.endedAt!).getHours()).padStart(2, "0")}:${String(
+      new Date(saved.endedAt!).getMinutes(),
+    ).padStart(2, "0")}`;
+    const result = await post(store, options, "/time/time-1", {
+      minutes: "45",
+      endTime: localEnd,
+    });
+    assert.equal(locationOf(result), "/time");
+    const edited = storedEntry(store, "time-1")!;
+    assert.equal(edited.minutes, 45);
+    assert.equal(edited.endedAt, "2026-12-18T10:00:00.000Z");
+  });
+
+  it("corrects a changed local end in one commit and accepts an explicit overnight date", async () => {
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const store = await seeded(clock);
+    const options = { now: clock.now };
+    await post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" });
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+    clock.set("2026-12-18T10:00:00.000Z");
+    await post(store, options, "/time/timer/stop", { startedAt });
+
+    const day = new Date(startedAt);
+    const localDay = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(
+      day.getDate(),
+    ).padStart(2, "0")}`;
+    // A changed end plus review fields land in one correction commit.
+    const result = await post(store, options, "/time/time-1", {
+      endTime: "09:30",
+      endDate: localDay,
+      description: "Corrected",
+    });
+    assert.equal(locationOf(result), "/time/time-1");
+    const corrected = storedEntry(store, "time-1")!;
+    assert.equal(corrected.minutes, 30);
+    assert.equal(corrected.description, "Corrected");
+    assert.equal(new Date(corrected.endedAt!).getHours(), 9);
+    assert.equal(new Date(corrected.endedAt!).getMinutes(), 30);
+  });
+
+  it("refuses a malformed end time and a changed end before the stored start", async () => {
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const store = await seeded(clock);
+    const options = { now: clock.now };
+    await post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" });
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+    clock.set("2026-12-18T09:40:00.000Z");
+    await post(store, options, "/time/timer/stop", { startedAt });
+    await assert.rejects(
+      () => post(store, options, "/time/time-1", { endTime: "9:30" }),
+      (error: unknown) => error instanceof FormError,
+    );
+    await assert.rejects(
+      () => post(store, options, "/time/time-1", { endTime: "08:00" }),
+      (error: unknown) =>
+        error instanceof FormError && /corrected end must not be before/.test((error as Error).message),
+    );
+  });
+});
+
+describe("invoice preview and marking", () => {
+  it("previews read-only and marks the reviewed selection", async () => {
+    const store = await seeded();
+    await store.updateTimeSettings({ invoice_prefix: "DEMO" });
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-14",
+      minutes: 45,
+      kind: "prep",
+      description: "Plan",
+      state: "confirmed",
+    });
+    const preview = selectInvoicePreview(store.snapshot(), {
+      suffix: "1024",
+      from: "2026-12-01",
+      to: "2026-12-31",
+    });
+    const seen: string[] = [];
+    const options = {
+      presentPreview: (context: { readonly digest: string; readonly preview: typeof preview }) => {
+        seen.push(`${context.preview.invoiceNumber}:${context.digest}`);
+        return { html: `preview ${context.preview.invoiceNumber}` } as never;
+      },
+    };
+    const before = JSON.stringify(store.snapshot());
+    const shown = await post(store, options, "/time/invoice-memo/preview", {
+      suffix: "1024",
+      from: "2026-12-01",
+      to: "2026-12-31",
+    });
+    assert.match(pageHtml(shown), /preview DEMO-1024/);
+    assert.equal(JSON.stringify(store.snapshot()), before);
+    assert.match(seen[0], /^DEMO-1024:[0-9a-f]{64}$/);
+  });
+
+  it("refuses a stale preview and a changed selection before and during assignment", async () => {
+    const store = await seeded();
+    await store.updateTimeSettings({ invoice_prefix: "DEMO" });
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-14",
+      minutes: 45,
+      kind: "prep",
+      description: "Plan",
+      state: "confirmed",
+    });
+    const preview = selectInvoicePreview(store.snapshot(), {
+      suffix: "1024",
+      from: "2026-12-01",
+      to: "2026-12-31",
+    });
+    const digest = previewDigest(preview, "1024");
+    const formValues = {
+      suffix: "1024",
+      from: "2026-12-01",
+      to: "2026-12-31",
+      invoiceNumber: preview.invoiceNumber,
+      digest,
+    };
+
+    // A tampered digest or number is refused before any entry is stamped.
+    await assert.rejects(
+      () => post(store, {}, "/time/invoice-memo/mark", { ...formValues, digest: "0".repeat(64) }),
+      (error: unknown) => error instanceof FormError && /changed/.test((error as Error).message),
+    );
+    await assert.rejects(
+      () => post(store, {}, "/time/invoice-memo/mark", { ...formValues, invoiceNumber: "DEMO-9999" }),
+      (error: unknown) => error instanceof FormError,
+    );
+
+    // A second entry created after the preview changes the rebuilt selection,
+    // so the stale digest is refused.
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-15",
+      minutes: 30,
+      kind: "build",
+      description: "Later",
+      state: "confirmed",
+    });
+    await assert.rejects(
+      () => post(store, {}, "/time/invoice-memo/mark", formValues),
+      (error: unknown) => error instanceof FormError && /changed/.test((error as Error).message),
+    );
+    assert.equal(storedEntry(store, "time-1")!.invoiceNumber, "");
+
+    // The fresh preview marks both entries and returns to the memo page.
+    const fresh = selectInvoicePreview(store.snapshot(), {
+      suffix: "1024",
+      from: "2026-12-01",
+      to: "2026-12-31",
+    });
+    const result = await post(store, {}, "/time/invoice-memo/mark", {
+      suffix: "1024",
+      from: "2026-12-01",
+      to: "2026-12-31",
+      invoiceNumber: fresh.invoiceNumber,
+      digest: previewDigest(fresh, "1024"),
+    });
+    assert.equal(locationOf(result), "/time/invoice-memo");
+    assert.equal(storedEntry(store, "time-1")!.invoiceNumber, "DEMO-1024");
+    assert.equal(storedEntry(store, "time-2")!.invoiceNumber, "DEMO-1024");
+  });
+
+  it("clears one entry's invoice lock and redirects to its editor", async () => {
+    const store = await seeded();
+    await store.updateTimeSettings({ invoice_prefix: "DEMO" });
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-14",
+      minutes: 45,
+      kind: "prep",
+      description: "Plan",
+      state: "confirmed",
+    });
+    await store.setTimeEntriesInvoice(["time-1"], "DEMO-1024");
+    const result = await post(store, {}, "/time/time-1/clear-invoice", {});
+    assert.equal(locationOf(result), "/time/time-1");
+    assert.equal(storedEntry(store, "time-1")!.invoiceNumber, "");
+    // Clearing an unknown entry propagates the store's missing-record refusal.
+    await assert.rejects(
+      () => post(store, {}, "/time/time-9/clear-invoice", {}),
+      (error: unknown) => error instanceof MissingRecordError,
+    );
+  });
+});
+

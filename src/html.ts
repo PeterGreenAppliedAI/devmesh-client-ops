@@ -1397,7 +1397,19 @@ const REDIRECT_HEADERS: Readonly<Record<string, string>> = Object.freeze({
  * record that exists in the store, escaped through `redirect`, and matched
  * against these exact segment shapes.
  */
-const INTERNAL_REDIRECT_PATHS: readonly string[] = Object.freeze(["/", "/health", "/kanban", "/tasks", "/items"]);
+const INTERNAL_REDIRECT_PATHS: readonly string[] = Object.freeze([
+  "/",
+  "/health",
+  "/kanban",
+  "/tasks",
+  "/items",
+  // The time pages and the guarded time form destinations: every time write
+  // redirects to one of these fixed paths, and a successful invoice review
+  // returns to the invoice memo page.
+  "/time",
+  "/new/time-entry",
+  "/time/invoice-memo",
+]);
 const INTERNAL_REDIRECT_PATTERNS: readonly RegExp[] = Object.freeze([
   /^\/clients\/[A-Za-z0-9_-]+$/,
   /^\/engagements\/[A-Za-z0-9_-]+$/,
@@ -1412,9 +1424,21 @@ const INTERNAL_REDIRECT_PATTERNS: readonly RegExp[] = Object.freeze([
   /^\/projects\/[A-Za-z0-9_-]+\/kanban$/,
 ]);
 
+/**
+ * True for one canonical time-entry detail path `/time/time-N`. The suffix
+ * follows the store's own id convention: a positive safe integer without a
+ * leading zero, so zero, a leading zero and an unsafe large suffix are all
+ * refused, and no other time path shape is ever accepted by this check.
+ */
+function isTimeEntryDetailPath(pathname: string): boolean {
+  const match = /^\/time\/time-([1-9][0-9]*)$/.exec(pathname);
+  return match !== null && Number.isSafeInteger(Number(match[1]));
+}
+
 function isInternalPath(pathname: string): boolean {
   return (
     INTERNAL_REDIRECT_PATHS.includes(pathname) ||
+    isTimeEntryDetailPath(pathname) ||
     INTERNAL_REDIRECT_PATTERNS.some((pattern) => pattern.test(pathname))
   );
 }
