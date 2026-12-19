@@ -35,6 +35,7 @@ import {
   type Page,
 } from "./html.ts";
 import { layoutContextFor } from "./layout.ts";
+import { renderWeeklyPanel } from "./time-components.ts";
 import { collisionIds, numberedLabel } from "./record-labels.ts";
 import type { Client, Engagement, Meeting, Project, Snapshot, Task, WorkItem } from "./store.ts";
 import { icon, priorityGlyph, type IconName } from "./ui-icons.ts";
@@ -1529,8 +1530,10 @@ export function renderDashboard(
   const grid = `<div class="home-grid${secondary === "" ? " home-single" : ""}">${workPanel}${
     secondary === "" ? "" : `<div class="home-panel home-secondary">${secondary}</div>`
   }</div>`;
+  const weekly = renderWeeklyPanel({ snapshot, now, prefix: "home" }, "home");
   const body = [
     tiles(agendaResult, byKind, context),
+    weekly,
     grid,
   ].join("\n");
   const layout = layoutContextFor("/", snapshot);
