@@ -321,7 +321,7 @@ function assertHtmlResponse(reply: Reply, where: string, scripts: ExpectedScript
   assert.equal(skip.target?.tag, "main", `${where} resolves the skip link's fragment to the main landmark`);
 }
 
-/** The one New record disclosure and its four ordinary links, in order. */
+/** The one New record disclosure and its five ordinary links, in order. */
 function newLinks(body: string): Link[] {
   const disclosure = readShell(body).newRecord();
   assert.equal(disclosure.disclosure.summary, "New record", "the one creation disclosure is named in visible text");
@@ -429,6 +429,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
           ["Task", "/new/task"],
           ["Work item", "/new/work-item"],
           ["Meeting", "/new/meeting"],
+          ["Time entry", "/new/time-entry"],
         ],
       );
       assert.ok(!readShell(home.body).newRecord().element.outer.includes("<form"), "opening New… submits nothing");
@@ -443,11 +444,15 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
               ? "/tasks"
               : link.href === "/new/work-item"
                 ? "/items"
-                : "/meetings";
+                : link.href === "/new/time-entry"
+                  ? "/time"
+                  : "/meetings";
         assertPrimary(reply.body, expected, link.href);
         // The New… destinations are application documents too: each carries
-        // the same CSP, no script or external asset and one main landmark.
-        assertHtmlResponse(reply, link.href);
+        // the same CSP, no script or external asset and one main landmark. The
+        // dedicated Time entry page is the one creation page that opts into the
+        // fixed time-editor script.
+        assertHtmlResponse(reply, link.href, link.href === "/new/time-entry" ? ["timeEditor"] : NO_SCRIPTS);
       }
       // Only the Time ledger opts into the fixed editor script; every other
       // primary destination stays script-free. Nothing here runs a timer, so no
@@ -880,7 +885,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
     // `src/layout.ts` and `src/create-start-pages.ts` import each other. A child
     // loads the chooser first and renders one frame, so a New… href evaluated
     // at module initialization would read `createStartHref` before its family
-    // table exists and throw; rendered at call time the four links are correct.
+    // table exists and throw; rendered at call time the five links are correct.
     const script = [
       'import { createStartHref } from "./src/create-start-pages.ts";',
       'import { renderLayoutDocument } from "./src/layout.ts";',
@@ -905,8 +910,9 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
         ["Task", "/new/task"],
         ["Work item", "/new/work-item"],
         ["Meeting", "/new/meeting"],
+        ["Time entry", "/new/time-entry"],
       ],
-      "the first rendered frame carries the four creation links",
+      "the first rendered frame carries the five creation links",
     );
     assertPrimary(document, null, "a context with no section");
   });
@@ -926,8 +932,8 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
       assert.equal(creation.disclosure.open, false, "New record arrives closed");
       assert.deepEqual(
         creation.links.map((link) => link.href),
-        ["/clients/new", "/new/task", "/new/work-item", "/new/meeting"],
-        "the four creation links, in order",
+        ["/clients/new", "/new/task", "/new/work-item", "/new/meeting", "/new/time-entry"],
+        "the five creation links, in order",
       );
       // The rail's own copy names its Workspace list in its own visible title,
       // read inside the rail alone and never from the breadcrumb's `Workspace`.
@@ -1073,7 +1079,7 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
         assert.equal(shell.location().length, 2, path + " carries exactly the Workspace and section entries");
         assert.deepEqual(
           newLinks(reply.body).map((link) => link.label),
-          ["Client", "Task", "Work item", "Meeting"],
+          ["Client", "Task", "Work item", "Meeting", "Time entry"],
           path + " keeps New record in the same bar",
         );
       }
@@ -1250,7 +1256,7 @@ describe("app frame: the four acceptance cases", () => {
     }
   });
 
-  it("offers one top-bar creation disclosure whose four anchors resolve as GETs", async () => {
+  it("offers one top-bar creation disclosure whose five anchors resolve as GETs", async () => {
     const server = await running();
     try {
       await seed(server.store);
@@ -1265,6 +1271,7 @@ describe("app frame: the four acceptance cases", () => {
           ["Task", "/new/task"],
           ["Work item", "/new/work-item"],
           ["Meeting", "/new/meeting"],
+          ["Time entry", "/new/time-entry"],
         ],
       );
       for (const link of newLinks(reply.body)) {
@@ -1402,7 +1409,7 @@ describe("app frame: the shell reader's three acceptance cases", () => {
     }
   });
 
-  it("D3: finds the closed New record disclosure and its four destinations in order", async () => {
+  it("D3: finds the closed New record disclosure and its five destinations in order", async () => {
     const server = await running();
     try {
       await seed(server.store);
@@ -1414,8 +1421,8 @@ describe("app frame: the shell reader's three acceptance cases", () => {
       assert.equal(creation.disclosure.open, false, "the New record disclosure arrives closed");
       assert.deepEqual(
         creation.links.map((link) => link.href),
-        ["/clients/new", "/new/task", "/new/work-item", "/new/meeting"],
-        "the four creation destinations, in order",
+        ["/clients/new", "/new/task", "/new/work-item", "/new/meeting", "/new/time-entry"],
+        "the five creation destinations, in order",
       );
       // Each destination the disclosure names answers a GET on this server.
       for (const link of creation.links) {

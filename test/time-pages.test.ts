@@ -142,7 +142,7 @@ describe("registered Time pages", () => {
     clock.at(9, 42);
     const stopped = await send(base, { method: "POST", path: "/time/timer/stop", form: { startedAt, description: "Project preparation" } });
     assert.equal(stopped.status, 303);
-    assert.equal(stopped.headers.location, "/time#time-1", "the stop redirects to the committed entry anchor");
+    assert.equal(stopped.headers.location, "/time/time-1", "the stop redirects to the committed entry's own page");
 
     const draft = (store.snapshot().timeEntries ?? []).find((entry) => entry.id === "time-1");
     assert.ok(draft !== undefined, "the stopped session saved one draft");

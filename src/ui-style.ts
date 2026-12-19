@@ -193,6 +193,11 @@ const TIME_EDITOR_STYLES = [
   ".te-amount strong[data-state=unpriced]{color:var(--muted);font-size:var(--size-base)}",
   ".te-commit{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;min-width:0}",
   ".te-commit .te-hint{margin:var(--space-0);flex:1 0 100%}",
+  ".te-estimate .te-commit{border-top:1px solid var(--divider);padding:var(--space-4)}",
+  // The amount card stacks its commit actions at desktop widths; the compact
+  // dialogs keep their single-row action layout.
+  "@media (min-width:1001px){.te-estimate .te-commit:not(.te-pop-commit){flex-direction:column;align-items:stretch}}",
+  ".te-field select[disabled]{background:var(--soft);border-color:var(--divider);color:var(--muted)}",
   ".te-pop-commit{justify-content:flex-end}",
   ".te-readout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:var(--space-1) var(--space-3);align-items:baseline;padding:var(--space-3) var(--space-0);border-top:1px solid var(--divider);font-size:var(--size-sm);color:var(--muted);min-width:0}",
   ".te-readout b{font-size:var(--size-base);font-weight:var(--weight-bold);color:var(--text);text-align:right;overflow-wrap:anywhere}",
