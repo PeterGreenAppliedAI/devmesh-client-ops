@@ -1356,6 +1356,18 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
                   ["Start timer", "Edit engagement"],
                   `${at}: the header actions read in order`,
                 );
+              } else if (name === "GET /projects/:id") {
+                // The project header offers Start timer then Edit project, and
+                // that Edit still carries the project's own edit destination.
+                assert.deepEqual(
+                  headerActions.map((action) => action.label),
+                  ["Start timer", "Edit project"],
+                  `${at}: the header actions read in order`,
+                );
+                assert.ok(
+                  headerActions.at(-1)?.href.includes("/projects/"),
+                  `${at}: the project's Edit keeps its own destination`,
+                );
               }
               const documentPage = new Page(html);
               const disclosureId = attrOf(
