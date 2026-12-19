@@ -1344,8 +1344,12 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       ]) {
         assert.equal((main.match(new RegExp(`<a href="${href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`, "g")) ?? []).length, 1, href);
       }
-      // The client page's one filled action is its Add task.
-      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1);
+      // The client page's one filled action is its Add task. The Start timer
+      // dialog's own submit control lives in the closed popover, so only the
+      // page's anchors carry a visible filled action.
+      assert.equal((page.body.match(/<a [^>]*class="action-primary[^"]*"/g) ?? []).length, 1);
+      const heroActions = new ClientPage(page.body).header!.actions.map((action) => action.label);
+      assert.deepEqual(heroActions, ["Start timer", "Edit client"], "the client hero offers Start timer then Edit client");
     } finally {
       await server.close();
     }
@@ -1492,8 +1496,9 @@ describe("hierarchy: client-scoped work and creation paths", () => {
         "one Add meeting in the Meetings stack",
       );
       assert.match(sectionIn(clientMeetingFragment(mainBody(page.body)), "Meetings"), /No meetings recorded yet\./);
-      // The client page's one filled action is its Add task.
-      assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 1);
+      // The client page's one filled action is its Add task; the timer dialog's
+      // own submit control sits in the closed popover rather than in the flow.
+      assert.equal((page.body.match(/<a [^>]*class="action-primary[^"]*"/g) ?? []).length, 1);
 
       // The task, item and meeting choosers offer that same client prerequisite.
       for (const [path, label] of [

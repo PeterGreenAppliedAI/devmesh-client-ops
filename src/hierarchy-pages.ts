@@ -38,8 +38,8 @@ import { icon, type IconName } from "./ui-icons.ts";
 import { secondaryAddLink, pencilEditLink, primaryAddLink } from "./html.ts";
 import { initialsOf, localCalendarToday } from "./dashboard.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { layoutContextFor } from "./layout.ts";
-import { renderStartTimerDialog, startTimerTrigger } from "./time-components.ts";
+import { currentInstant, layoutContextFor } from "./layout.ts";
+import { renderStartTimerDialog, renderTimerStart, startTimerTrigger } from "./time-components.ts";
 import type {
   Client,
   ClientCreate,
@@ -1112,6 +1112,7 @@ function clientHeader(
   engagementCount: number,
   editHref: string,
   heading: string,
+  startTrigger = "",
 ): string {
   return [
     '<header class="client-header client-hero" data-client-header>',
@@ -1124,7 +1125,9 @@ function clientHeader(
       tallyPhrase(engagementCount, "visible engagement", "visible engagements"),
     )}</span></p>`,
     "</div>",
-    pencilEditLinkNamed(editHref, "Edit client"),
+    startTrigger === ""
+      ? pencilEditLinkNamed(editHref, "Edit client")
+      : `<div class="record-actions" data-record-actions>${startTrigger}${pencilEditLinkNamed(editHref, "Edit client")}</div>`,
     "</header>",
   ].join("\n");
 }
@@ -1135,7 +1138,7 @@ function clientHeader(
  * the page's own reader can look up and a screen reader hears it too.
  */
 function pencilEditLinkNamed(href: string, label: string): string {
-  return richLink(href, "action-secondary ui-link", `${icon("edit")}<span>${escapeHtml(label)}</span>`);
+  return richLink(href, "action-secondary ui-link record-edit", `${icon("edit")}<span>${escapeHtml(label)}</span>`);
 }
 
 /**
@@ -1151,7 +1154,8 @@ function clientShowPage(
   preferences: HistoryPreferences = { showDone: false, showClosed: false },
 ): Page {
   const clientId = client.id;
-  const today = localCalendarToday();
+  const now = currentInstant(() => new Date());
+  const today = localCalendarToday(now);
   // An archived client's choosers are dead ends: the scoped Add destinations
   // refuse a hidden client, so the page offers no child-creation action and its
   // management section names the Restore control once instead.
@@ -1247,6 +1251,14 @@ function clientShowPage(
 
   const editHref = `/clients/${encodeURIComponent(clientId)}/edit`;
   const boardHref = `/clients/${encodeURIComponent(clientId)}/kanban`;
+  // The scoped Start timer: one prefix for the trigger and the dialog it opens,
+  // the client placed by its own id so the shared resolver offers the sole
+  // visible engagement or both choices when the client has several. An
+  // effectively archived client starts nothing and keeps only its Edit control.
+  const timerPrefix = `client-${clientId}`;
+  const clientTimer = archived
+    ? undefined
+    : renderTimerStart({ snapshot, now, prefix: timerPrefix }, { clientId });
   // The one client detail path every remembered switch on this page returns
   // to after storing its choice, built once so the two switches cannot drift.
   const returnTo = `/clients/${encodeURIComponent(clientId)}`;
@@ -1313,6 +1325,7 @@ function clientShowPage(
       marker: 'data-panel="record-management"',
       className: "records client-management",
     }),
+    clientTimer?.dialog ?? "",
   ].join("\n");
 
   return renderPage(client.name, body, {
@@ -1324,7 +1337,9 @@ function clientShowPage(
         engagements.length,
         editHref,
         heading,
+        clientTimer?.trigger ?? "",
       ),
+    ...(clientTimer === undefined ? {} : { editor: true }),
   });
 }
 
@@ -1581,8 +1596,19 @@ function projectShowPage(
   const clientId = client.id;
   const engagementId = engagement.id;
   const projectId = project.id;
-  const today = localCalendarToday();
+  const now = currentInstant(() => new Date());
+  const today = localCalendarToday(now);
   const work = projectWork(store, clientId, engagementId, projectId);
+  // The project's scoped Start timer: the trigger opens the dialog and both
+  // preselected the project's own stored client, engagement and project. An
+  // effectively archived project starts nothing and keeps only its Edit control.
+  const archivedProject = isEffectivelyArchived(snapshot, project);
+  const projectTimer = archivedProject
+    ? undefined
+    : renderTimerStart(
+        { snapshot, now, prefix: `project-${projectId}` },
+        { clientId, engagementId, projectId },
+      );
 
   const taskHref = createStartHref("task", { kind: "project", id: projectId });
   const itemHref = createStartHref("work-item", { kind: "project", id: projectId });
@@ -1659,8 +1685,20 @@ function projectShowPage(
     ],
     editHref: `/projects/${encodeURIComponent(projectId)}/edit`,
     editLabel: "Edit project",
+    ...(projectTimer === undefined
+      ? {}
+      : {
+          headerAction: `${projectTimer.trigger}${pencilEditLinkNamed(
+            `/projects/${encodeURIComponent(projectId)}/edit`,
+            "Edit project",
+          )}`,
+        }),
+    after: projectTimer?.dialog ?? "",
     sections: [detailsSection, workSection, meetingSectionContent, managementSection],
-    layout: layoutContextFor(`/projects/${encodeURIComponent(projectId)}`, snapshot),
+    layout: {
+      ...layoutContextFor(`/projects/${encodeURIComponent(projectId)}`, snapshot),
+      ...(projectTimer === undefined ? {} : { editor: true }),
+    },
     gridClass: " hierarchy-detail project-detail",
     spanLast: true,
   });

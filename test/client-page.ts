@@ -560,6 +560,23 @@ export class ClientHeader {
     return visibleText(firstMarked(this.page, this.element, "data-fact", "initials"));
   }
 
+  /**
+   * The header's own actions in the order the header reads them: every anchor
+   * and button inside the banner, the Start timer trigger before the named
+   * Edit client anchor. A button contributes the destination it names (its
+   * `data-edit-href`) and otherwise an empty href, so the reader never invents
+   * a link for a popover trigger.
+   */
+  get actions(): readonly ClientLink[] {
+    return this.page
+      .descendants(this.element)
+      .filter((element) => element.tag === "a" || element.tag === "button")
+      .map((element) => ({
+        label: visibleText(element),
+        href: element.tag === "a" ? (element.href ?? "") : attrOf(element, "data-edit-href"),
+      }));
+  }
+
   /** The header's own Edit client action. */
   get edit(): ClientLink | undefined {
     const found = anchorsIn(this.page, this.element).filter((link) => link.label === "Edit client");

@@ -263,6 +263,25 @@ export function startTimerTrigger(prefix: string, label = "Start timer"): string
   );
 }
 
+/**
+ * One scoped Start timer composition: the trigger that opens the dialog by its
+ * shared instance prefix and the dialog itself, built from the same
+ * `TimeComponentsInput` and optional `PlacementChoice` so the two can never
+ * drift apart or repeat the prefix rule at a call site. The returned
+ * `trigger` and `dialog` are separate fragments because a composing layout
+ * places the trigger in its header action slot and the dialog after the
+ * detail grid, outside every panel.
+ */
+export function renderTimerStart(
+  input: TimeComponentsInput,
+  placement?: PlacementChoice,
+): { readonly trigger: string; readonly dialog: string } {
+  return {
+    trigger: startTimerTrigger(input.prefix),
+    dialog: renderStartTimerDialog(input, placement),
+  };
+}
+
 /** The reusable Time settings trigger that opens the dialog by its unique id. */
 export function timeSettingsTrigger(prefix: string, label = "Settings"): string {
   const dialogId = `${prefix}-settings`;
