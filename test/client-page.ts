@@ -620,6 +620,20 @@ export class ClientPage {
     return byTitle.length === 1 ? byTitle[0] : undefined;
   }
 
+  /**
+   * The nested work-category sections inside one card, in document order. Each
+   * group carries its own marker key and its own heading, so the order a reader
+   * meets the populated categories is read from the page rather than inferred
+   * from the order records were stored.
+   */
+  categoriesIn(section: ClientSection | undefined): readonly ClientSection[] {
+    if (section === undefined) return [];
+    return this.page
+      .descendants(section.element)
+      .filter((element) => element.tag === "section" && attrOf(element, "data-work-group") !== "")
+      .map((element) => new ClientSection(this.page, element));
+  }
+
   /** The ordered profile facts the Profile panel prints. */
   get profile(): readonly ClientFact[] {
     const section = this.section("profile");

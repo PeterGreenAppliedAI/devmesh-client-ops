@@ -833,6 +833,15 @@ describe("workspace integration: linked overview and restart", () => {
         ["Meetings"],
         "the Meetings destination carries Meetings alone",
       );
+      // The nested category headings inside the populated Work items card: the
+      // open kinds in their fixed order, with Decisions last.
+      const workItemsCard = clientPage.section("work-items");
+      assert.ok(workItemsCard !== undefined, "the page renders its Work items card");
+      assert.deepEqual(
+        clientPage.categoriesIn(workItemsCard).map((group) => group.title),
+        ["Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items", "Decisions"],
+        "the populated nested categories read inside Work items in order, Decisions last",
+      );
       const nextStepGroup = (slug: string): ClientSection => {
         const found = clientPage.section(slug);
         assert.ok(found !== undefined, `the page renders the ${slug} group`);

@@ -2903,6 +2903,35 @@ describe("client page: the blocker panel and both tally scopes", () => {
         "the closed blocker leaves no band behind",
       );
       assert.deepEqual(closedRead.section("work-items")?.guidance, ["No open work items."], "the Work items card states its quiet empty sentence");
+
+      // The Decisions band follows the same icon-led pattern as the blocker
+      // band: its own heading carries the shared decision glyph decoratively
+      // inside the Work items card, with the one open decision listed beneath.
+      const decision = await server.store.createItem({
+        clientId: client.id,
+        engagementId: engagement.id,
+        kind: "decision",
+        title: "Pick the review format",
+        state: "open",
+      });
+      const decisionsPage = await send(server.origin, `/clients/${client.id}`);
+      assert.equal(decisionsPage.status, 200);
+      const decisionsRead = new ClientPage(decisionsPage.body);
+      const decisionsBand = decisionsRead.section("decisions");
+      assert.ok(decisionsBand !== undefined, "the Work items card draws its Decisions band when a decision is open");
+      assert.equal(decisionsBand!.title, "Decisions");
+      assert.ok(
+        decisionsBand!.element.ancestors.includes(decisionsRead.section("work-items")!.element),
+        "the Decisions band sits inside the Work items card",
+      );
+      const decisionHeading = decisionsRead.page
+        .descendants(decisionsBand!.element)
+        .find((element) => element.tag === "h3");
+      assert.ok(decisionHeading !== undefined, "the Decisions band states its own heading");
+      assert.ok(decisionHeading!.outer.includes(icon("decision")), "the heading draws the shared decision glyph");
+      const decisionGlyph = decisionsRead.page.descendants(decisionHeading).find((one) => one.tag === "svg");
+      assert.equal(attrOf(decisionGlyph, "aria-hidden"), "true", "the heading's glyph is decorative");
+      assert.deepEqual(decisionsBand!.rows.map((one) => one.id), [decision.id], "the band holds the one open decision");
     } finally {
       await server.close();
     }
