@@ -52,7 +52,8 @@ export type IconName =
   | "stopwatch"
   | "draft"
   | "paper"
-  | "lock";
+  | "lock"
+  | "play";
 
 /** The fixed geometry table: one trusted path set per icon name. */
 const GEOMETRY: Readonly<Record<IconName, string>> = {
@@ -99,6 +100,7 @@ const GEOMETRY: Readonly<Record<IconName, string>> = {
   paper:
     '<path d="M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM9 8h6m-6 4h6m-6 4h4"/>',
   lock: '<path d="M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/>',
+  play: '<path d="M7 4 20 12 7 20Z"/>',
 };
 
 /**

@@ -207,7 +207,7 @@ function submittedPlacement(values: SavedValues): {
  * alone. A refusal is simply "not resolved", so the fragment renders an
  * explanatory prerequisite instead of guessing a chain.
  */
-function resolvePlacementOrNull(
+export function resolvePlacementOrNull(
   snapshot: Snapshot,
   clientId: string,
   engagementId: string,
