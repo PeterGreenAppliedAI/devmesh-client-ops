@@ -744,80 +744,57 @@ function newProjectHref(engagementId: string): string {
 }
 
 /**
- * One populated open work-item category inside the client's combined Work items
- * card: its marker key where it is rendered, the stored kind it selects, its
- * visible heading and its own decorative glyph. The order of the categories is
- * the order a reader meets their headings, so the selection reads them in that
- * order instead of in the order the records happen to be stored.
+ * One populated open work-item category of the client page: its marker key
+ * where it is rendered, the stored kind it selects, its visible heading and the
+ * dedicated card class it is drawn in. The order in this table is the order a
+ * reader meets the category cards, so the selection reads them in that order
+ * instead of in the order the records happen to be stored.
  */
 interface WorkCategory {
   readonly slug: string;
   readonly kind: string;
   readonly title: string;
+  readonly className: string;
+  readonly icon: IconName;
 }
 
-/** The six open work-item categories of the client's Work items card, in order. */
+/** The six open work-item categories of the client page, in fixed order. */
 const CLIENT_WORK_CATEGORIES: readonly WorkCategory[] = [
-  { slug: "open-blockers", kind: "blocker", title: "Open blockers" },
-  { slug: "open-questions", kind: "question", title: "Open questions" },
-  { slug: "open-follow-ups", kind: "follow_up", title: "Open follow-ups" },
-  { slug: "open-commitments", kind: "commitment", title: "Open commitments" },
-  { slug: "open-waiting-items", kind: "waiting", title: "Open waiting items" },
-  { slug: "decisions", kind: "decision", title: "Decisions" },
+  { slug: "open-blockers", kind: "blocker", title: "Open blockers", className: "client-blockers", icon: "alert" },
+  { slug: "open-questions", kind: "question", title: "Open questions", className: "client-questions", icon: "items" },
+  { slug: "open-follow-ups", kind: "follow_up", title: "Open follow-ups", className: "client-follow-ups", icon: "arrow" },
+  { slug: "open-commitments", kind: "commitment", title: "Open commitments", className: "client-commitments", icon: "items" },
+  { slug: "open-waiting-items", kind: "waiting", title: "Open waiting items", className: "client-waiting", icon: "clock" },
+  { slug: "decisions", kind: "decision", title: "Decisions", className: "client-decisions", icon: "decision" },
 ];
+const CLIENT_BLOCKER_CATEGORY = CLIENT_WORK_CATEGORIES[0]!;
+const CLIENT_DECISION_CATEGORY = CLIENT_WORK_CATEGORIES[CLIENT_WORK_CATEGORIES.length - 1]!;
 
 /**
- * The trusted decorative glyph of one open category: the existing alert and
- * decision icons for blockers and decisions, the arrow and clock for
- * follow-ups and waiting items, and the workspace list's own question and
- * commitment outlines for the remaining two bands, so the same kind never
- * borrows a different family's picture.
- */
-function workCategoryIcon(kind: string): string {
-  if (kind === "blocker") return icon("alert");
-  if (kind === "decision") return icon("decision");
-  if (kind === "follow_up") return icon("arrow");
-  if (kind === "waiting") return icon("clock");
-  if (kind === "question") {
-    return '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.1a2.65 2.65 0 1 1 4 2.35c-1.05.6-1.4.88-1.4 2.05m0 3h.01"/></svg>';
-  }
-  return '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="9" height="4" x="7.5" y="2" rx="1.5"/><path d="M7 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-1M8.5 13l2.5 2.5 5-5"/></svg>';
-}
-
-/**
- * One populated open category inside the combined Work items card: an
- * icon-led heading band, then that category's own rows in the shared work-row
- * presentation. The group carries its own marker key, so a reader picks a
- * category by that key rather than by its position among the headings or by
+ * One populated open category as its own card: the shared card head with the
+ * category's own icon, escaped heading and optional action, then that category's
+ * own rows in the shared work-row presentation. The card is marked with its own
+ * category key and its own card class where it is rendered, so a reader picks a
+ * category by that key rather than by its position among the cards or by
  * slicing the page between two heading strings. Only populated categories are
  * ever rendered, so a category never states its own emptiness beside a heading.
  */
-function workCategoryGroup(
+function workCategoryCard(
   category: WorkCategory,
   entries: readonly WorkEntry[],
   today: string,
+  action: string,
 ): string {
   const body = workList("/items", entries, { today, editName: true, clientRow: true });
-  return [
-    `<section data-work-group="${escapeHtml(category.slug)}">`,
-    `<h3 class="kind-title">${workCategoryIcon(category.kind)}${escapeHtml(category.title)}</h3>`,
-    body,
-    "</section>",
-  ].join("");
+  return panelWith(
+    { title: category.title, icon: category.icon, action, body },
+    { marker: `data-work-group="${escapeHtml(category.slug)}"`, className: category.className },
+  );
 }
 
-/**
- * The grouped presentation of the client's open work items: the ordered open
- * entries are filtered by each category in turn and only the populated
- * categories render, each with its own heading band and rows. The input order
- * within one category is preserved exactly as the store returned it, and the
- * finished side is never handed here.
- */
-function clientWorkGroups(open: readonly WorkEntry[], today: string): string {
-  return CLIENT_WORK_CATEGORIES.map((category) => ({ category, entries: open.filter((entry) => entry.kind === category.kind) }))
-    .filter((group) => group.entries.length > 0)
-    .map((group) => workCategoryGroup(group.category, group.entries, today))
-    .join("\n");
+/** One populated category's own entries, keeping the store's order. */
+function categoryEntries(open: readonly WorkEntry[], category: WorkCategory): readonly WorkEntry[] {
+  return open.filter((entry) => entry.kind === category.kind);
 }
 
 /**
@@ -900,13 +877,15 @@ function scopeTally(
  * The client's Work and Meetings panels. Current tasks always renders (the Work
  * jump needs a stable destination whatever the task count) and leads the Work
  * stack with the client's one Add task chooser, its counted Show done switch
- * and the shared grouped history of the client's done tasks. Beneath it, one
- * layers-icon Work items card carries the client's one Add work item chooser,
- * its counted Show closed switch, the populated open category bands and one
- * shared chronological history across every closed kind. Both cards render
- * their switch, their chooser and their quiet empty sentence even at zero
- * counts; only populated open categories leave a heading. The Meetings stack
- * holds the meeting history alone, with the client's one Add meeting chooser.
+ * and the shared grouped history of the client's done tasks. Beneath it every
+ * populated open work-item category except Decisions renders as its own card,
+ * Open blockers first; the one shared Show closed switch and the shared closed
+ * history travel with the Work stack, so the closed kinds stay in one
+ * chronological history. The Meetings stack holds the meeting history with the
+ * client's one Add meeting chooser, then the Decisions card with the client's
+ * one Add work item chooser when decisions are open, or the quiet sentence that
+ * no decision is open. The Work stack carries the `#work` destination and the
+ * Meetings stack carries the `#meetings` destination.
  */
 function clientWorkPanels(
   tasks: readonly Task[],
@@ -957,22 +936,20 @@ function clientWorkPanels(
     },
     { marker: 'data-work-group="current-tasks"', className: "client-work" },
   );
-  const workItemsBody = [
-    itemList.active === "" ? `<p>${escapeHtml("No open work items.")}</p>` : itemList.active,
-    itemList.history,
-  ].join("\n");
-  const workItemsPanel = panelWith(
-    {
-      title: "Work items",
-      icon: "items",
-      action: [
-        itemList.switch,
-        choosers.item === "" ? "" : secondaryAddLink(choosers.item, "Add work item"),
-      ].join(""),
-      body: workItemsBody,
-    },
-    { marker: 'data-work-group="work-items"', className: "client-items" },
-  );
+  // The ordered Work stack: Current tasks, then one card per populated open
+  // category — Open blockers first, Decisions never here because its card
+  // closes the Meetings stack. The shared closed history is rendered once, at
+  // the end of the Work stack, together with the counted Show closed switch.
+  const workCategories = CLIENT_WORK_CATEGORIES.filter((category) => category !== CLIENT_DECISION_CATEGORY);
+  const openEntries = items.filter((item) => item.state !== "closed");
+  const workGroups = workCategories
+    .map((category) => ({
+      category,
+      entries: categoryEntries(itemEntries(openEntries), category),
+    }))
+    .filter((group) => group.entries.length > 0)
+    .map((group) => workCategoryCard(group.category, group.entries, today, ""));
+  const openDecisions = categoryEntries(itemEntries(openEntries), CLIENT_DECISION_CATEGORY);
   const meetingsPanel = panelWith(
     {
       title: "Meetings",
@@ -982,16 +959,43 @@ function clientWorkPanels(
     },
     { marker: 'data-panel="meetings"', className: "client-meetings" },
   );
+  const decisionsPanel = panelWith(
+    {
+      title: CLIENT_DECISION_CATEGORY.title,
+      icon: CLIENT_DECISION_CATEGORY.icon,
+      action: choosers.item === "" ? "" : secondaryAddLink(choosers.item, "Add work item"),
+      body:
+        openDecisions.length === 0
+          ? `<p>${escapeHtml("No decisions recorded yet.")}</p>`
+          : workList("/items", openDecisions, { today, editName: true, clientRow: true }),
+    },
+    { marker: 'data-work-group="decisions"', className: CLIENT_DECISION_CATEGORY.className },
+  );
+  // The shared closed history and its counted Show closed switch render once:
+  // they lead the Work stack beneath Current tasks and its populated categories
+  // as the one place the closed kinds live, so enabling the choice reveals one
+  // chronological history across every kind.
+  const closedHistoryBlock = [
+    `<div class="client-work-history" data-work-group="work-items">`,
+    itemList.switch,
+    openEntries.length === 0 ? `<p>${escapeHtml("No open work items.")}</p>` : "",
+    itemList.history,
+    "</div>",
+  ].join("\n");
   // Two sibling wrappers, never nested in one another: the Work stack carries
-  // the `#work` destination (Current tasks leads it, one Work items card
-  // follows) and the Meetings stack carries `#meetings` (Meetings alone). The
-  // page puts both of them, and the Profile and Engagements panels, in one flow
-  // container whose columns continue independently at a desktop width, so a
-  // long engagement list never pushes Current tasks down and a long work list
-  // never widens the meetings column.
+  // the `#work` destination (Current tasks leads it) and the Meetings stack
+  // carries `#meetings` (Meetings leads it, Decisions closes it). The page puts
+  // both of them, and the Profile and Engagements panels, in one flow container
+  // whose columns continue independently at a desktop width, so a long
+  // engagement list never pushes Current tasks down and a long work list never
+  // widens the meetings column.
   return [
-    `<div class="client-stack client-work-area" id="work">${currentTasksPanel}\n${workItemsPanel}</div>`,
-    `<div class="client-stack client-meeting-area" id="meetings">${meetingsPanel}</div>`,
+    `<div class="client-stack client-work-area" id="work">${[
+      currentTasksPanel,
+      ...workGroups,
+      closedHistoryBlock,
+    ].join("\n")}</div>`,
+    `<div class="client-stack client-meeting-area" id="meetings">${[meetingsPanel, decisionsPanel].join("\n")}</div>`,
   ].join("\n");
 }
 
