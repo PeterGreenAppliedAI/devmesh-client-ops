@@ -22,6 +22,15 @@ npm run build
 
 This produces `dist/index.js` (the web app) and `dist/mcp.js` (the bridge). The bridge needs `node` on the remote `PATH`; the examples use `/usr/bin/node` as the absolute path, so replace it if Node lives elsewhere on that host.
 
+The bridge also starts through a symlink to the built entry. Node resolves the link to `dist/mcp.js`, so a differently named link runs the same bridge:
+
+```sh
+ln -s /opt/client-ops/dist/mcp.js /opt/client-ops/bridge.js
+node /opt/client-ops/bridge.js --port 3000
+```
+
+Here `/opt/client-ops/bridge.js` is a symlink to `/opt/client-ops/dist/mcp.js`; a link with another name or location works the same way once it points at the built bridge. The direct launch `node dist/mcp.js --port 3000` below stays equally valid, and Claude Desktop may name either path.
+
 ### Run the web application separately
 
 The bridge needs the web application already listening on the same port it is told to call. Start it in its own terminal or service on the remote machine:
