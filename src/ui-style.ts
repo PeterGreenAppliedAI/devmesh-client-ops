@@ -159,6 +159,10 @@ const TIMER_STYLES = [
  */
 const TIME_EDITOR_STYLES = [
   ".te-editor,.te-editor-pop{display:flex;flex-direction:column;gap:var(--space-4);min-width:0}",
+  // The manual and timer editors are forms, so the sheet's generic `form` cap of
+  // 32 rem would squeeze their two-column ledger. A class-scoped selector beats
+  // that element rule, whether the editor is the form itself or wraps one.
+  "form.te-editor,form.te-editor-pop,.te-editor>form,.te-editor-pop>form{max-width:none;width:100%}",
   ".te-ledger{display:grid;grid-template-columns:minmax(0,2fr) minmax(315px,1fr);gap:var(--space-6);align-items:start;min-width:0}",
   ".te-panel,.te-estimate{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);min-width:0;padding:var(--space-0)}",
   ".te-pane-title{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-4);min-width:0}",
@@ -214,6 +218,9 @@ const TIME_EDITOR_STYLES = [
   ".te-xbtn .ico{width:16px;height:16px}",
   ".te-locked .te-pop-body .te-hint{font-size:var(--size-base);color:var(--text)}",
   ".te-locked [data-invoice-number]{color:var(--text);overflow-wrap:anywhere}",
+  // The ledger's amount card needs 315 px of its own track, so the two columns
+  // stack well before the panel's fields would be squeezed past their values.
+  "@media (max-width:1000px){.te-ledger{grid-template-columns:minmax(0,1fr)}}",
   "@media (max-width:760px){.te-ledger{grid-template-columns:minmax(0,1fr)}.te-placement,.te-fields,.te-session-fields{grid-template-columns:minmax(0,1fr)}.te-commit{flex-direction:column;align-items:stretch}}",
 ];
 
