@@ -17,7 +17,7 @@ import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { readKanban, submittedValues } from "./kanban-page.ts";
 import { fileURLToPath } from "node:url";
-import { PAGE_HEADERS, escapeHtml, trustedScriptHash } from "../src/html.ts";
+import { PAGE_HEADERS, escapeHtml, trustedScriptHash, type TrustedScriptName } from "../src/html.ts";
 import { createHash } from "node:crypto";
 import { registerRoutes } from "../src/index.ts";
 import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
@@ -241,53 +241,67 @@ function isRootRelative(href: string): boolean {
 }
 
 /**
- * The shared assertion for every application HTML response, successful or a
- * correctable 400: the PAGE_HEADERS content-security policy (which now permits
- * this origin's own linked stylesheet and inline style blocks), no script beyond the two trusted inline ones, no
- * off-origin asset, and a single main landmark with the skip link. The one
- * linked resource is the shared sheet at its content-addressed path, and the
- * document carries no inline copy of those bytes.
+ * The trusted scripts one fixture is explicitly permitted to emit, named
+ * independently of whatever the response itself chose to carry. Every fixture
+ * defaults to none, so a page that starts emitting the Time editor or the
+ * timer bar where it never did fails here instead of passing because its own
+ * policy agrees with its own document.
  */
-function assertHtmlResponse(reply: Reply, where: string): void {
+type ExpectedScripts = readonly TrustedScriptName[];
+const NO_SCRIPTS: ExpectedScripts = [];
+
+/** The quoted source expression of one trusted script's exact inline bytes. */
+function trustedExpression(name: TrustedScriptName): string {
+  return `'${trustedScriptHash(name)}'`;
+}
+
+/** The SHA-256 source expression of one emitted inline script body. */
+function digestExpression(body: string): string {
+  const digest = createHash("sha256").update(Buffer.from(body, "utf8")).digest("base64");
+  return `'sha256-${digest}'`;
+}
+
+/**
+ * The shared assertion for every application HTML response, successful or a
+ * correctable 400: the PAGE_HEADERS content-security policy (which permits
+ * this origin's own linked stylesheet and inline style blocks), no script
+ * beyond the trusted inline ones the fixture explicitly expects, no off-origin
+ * asset, and a single main landmark with the skip link. The one linked
+ * resource is the shared sheet at its content-addressed path, and the document
+ * carries no inline copy of those bytes.
+ */
+function assertHtmlResponse(reply: Reply, where: string, scripts: ExpectedScripts = NO_SCRIPTS): void {
   assert.match(String(reply.headers["content-type"]), /^text\/html; charset=utf-8/, `${where} is HTML`);
   assert.equal(reply.headers["cache-control"], "no-store", `${where} is never cached`);
   const basePolicy = PAGE_HEADERS["Content-Security-Policy"];
   const policy = String(reply.headers["content-security-policy"]);
   // Every script element in the document, opening tag included. Only a bare
   // inline <script> is ever permitted here: an attribute (src, nonce, async,
-  // type, ...) is a script this assertion cannot vouch for, and the old blanket
-  // "no <script at all" check must still hold for fixtures that emit none.
+  // type, ...) is a script this assertion cannot vouch for, and an ordinary
+  // fixture expects no script element at all.
   const scriptTags = [...reply.body.matchAll(/<script\b[^>]*>/g)].map((match) => match[0]);
   const scriptBodies = [...reply.body.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+  const closings = [...reply.body.matchAll(/<\/script\s*>/g)].length;
   for (const tag of scriptTags) {
     assert.equal(tag, "<script>", `${where} emits only bare inline script elements, never ${tag}`);
   }
   assert.equal(scriptTags.length, scriptBodies.length, `${where} pairs every script element with a body it opens`);
-  const trustedHashes = new Set([`'${trustedScriptHash("timerBar")}'`, `'${trustedScriptHash("timeEditor")}'`]);
-  const hashesOf = (script: string): string =>
-    `'sha256-${createHash("sha256").update(Buffer.from(script, "utf8")).digest("base64")}'`;
-  // A script-free page keeps the ordinary policy exactly. A page that opts into
-  // a trusted script (the Time ledger's editor, or a page carrying the running
-  // timer) carries exactly the hashes of the scripts it emits, appended to the
-  // same base policy, so no broader script permission is ever granted.
-  if (scriptBodies.length === 0) {
-    assert.equal(scriptTags.length, 0, `${where} loads no script`);
-    assert.equal(policy, basePolicy, `${where} carries the PAGE_HEADERS CSP`);
-  } else {
-    const expected = scriptBodies.map(hashesOf);
-    assert.ok(
-      policy.startsWith(`${basePolicy}; script-src `),
-      `${where} keeps the base policy and appends only its script hashes`,
-    );
-    assert.equal(
-      policy.slice(`${basePolicy}; script-src `.length),
-      expected.join(" "),
-      `${where} authorizes exactly the hashes of the scripts its document emits`,
-    );
-    for (const hash of expected) {
-      assert.ok(trustedHashes.has(hash), `${where} authorizes only the trusted script hashes (${hash})`);
-    }
-  }
+  assert.equal(closings, scriptTags.length, `${where} closes exactly the script elements it opens`);
+  const expectedBodies = scripts.map(trustedExpression);
+  assert.deepEqual(
+    scriptBodies.map(digestExpression),
+    expectedBodies,
+    `${where} emits the trusted scripts expected for this fixture (${scripts.join(", ") || "none"})`,
+  );
+  const expectedPolicy =
+    scripts.length === 0
+      ? basePolicy
+      : `${basePolicy}; script-src ${scripts.map(trustedExpression).join(" ")}`;
+  assert.equal(
+    policy,
+    expectedPolicy,
+    `${where} keeps the base PAGE_HEADERS CSP and authorizes exactly the expected trusted script hashes (${scripts.join(", ") || "none"})`,
+  );
   assert.match(
     policy,
     /^default-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'(; script-src 'sha256-[A-Za-z0-9+/=]+'( 'sha256-[A-Za-z0-9+/=]+')*)?$/,
@@ -435,11 +449,15 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
         // the same CSP, no script or external asset and one main landmark.
         assertHtmlResponse(reply, link.href);
       }
+      // Only the Time ledger opts into the fixed editor script; every other
+      // primary destination stays script-free. Nothing here runs a timer, so no
+      // fixture expects the timer bar.
+      const primaryScripts: Readonly<Record<string, ExpectedScripts>> = { "/time": ["timeEditor"] };
       for (const [, href] of PRIMARY_PAIRS) {
         const reply = await send(server.origin, { path: href });
         assert.equal(reply.status, 200, href);
         // Every followed destination carries the shared document guarantees.
-        assertHtmlResponse(reply, href);
+        assertHtmlResponse(reply, href, primaryScripts[href] ?? NO_SCRIPTS);
       }
       assert.equal(JSON.stringify(server.store.snapshot()), before, "following the creation links writes nothing");
       assertShortcuts(home.body, s.clients.map((c) => c.id), null, "home");
