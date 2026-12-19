@@ -243,7 +243,7 @@ function isRootRelative(href: string): boolean {
 /**
  * The shared assertion for every application HTML response, successful or a
  * correctable 400: the PAGE_HEADERS content-security policy (which now permits
- * this origin's own linked stylesheet and inline style blocks), no script, no
+ * this origin's own linked stylesheet and inline style blocks), no script beyond the two trusted inline ones, no
  * off-origin asset, and a single main landmark with the skip link. The one
  * linked resource is the shared sheet at its content-addressed path, and the
  * document carries no inline copy of those bytes.
@@ -253,7 +253,16 @@ function assertHtmlResponse(reply: Reply, where: string): void {
   assert.equal(reply.headers["cache-control"], "no-store", `${where} is never cached`);
   const basePolicy = PAGE_HEADERS["Content-Security-Policy"];
   const policy = String(reply.headers["content-security-policy"]);
+  // Every script element in the document, opening tag included. Only a bare
+  // inline <script> is ever permitted here: an attribute (src, nonce, async,
+  // type, ...) is a script this assertion cannot vouch for, and the old blanket
+  // "no <script at all" check must still hold for fixtures that emit none.
+  const scriptTags = [...reply.body.matchAll(/<script\b[^>]*>/g)].map((match) => match[0]);
   const scriptBodies = [...reply.body.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+  for (const tag of scriptTags) {
+    assert.equal(tag, "<script>", `${where} emits only bare inline script elements, never ${tag}`);
+  }
+  assert.equal(scriptTags.length, scriptBodies.length, `${where} pairs every script element with a body it opens`);
   const trustedHashes = new Set([`'${trustedScriptHash("timerBar")}'`, `'${trustedScriptHash("timeEditor")}'`]);
   const hashesOf = (script: string): string =>
     `'sha256-${createHash("sha256").update(Buffer.from(script, "utf8")).digest("base64")}'`;
@@ -262,6 +271,7 @@ function assertHtmlResponse(reply: Reply, where: string): void {
   // timer) carries exactly the hashes of the scripts it emits, appended to the
   // same base policy, so no broader script permission is ever granted.
   if (scriptBodies.length === 0) {
+    assert.equal(scriptTags.length, 0, `${where} loads no script`);
     assert.equal(policy, basePolicy, `${where} carries the PAGE_HEADERS CSP`);
   } else {
     const expected = scriptBodies.map(hashesOf);
