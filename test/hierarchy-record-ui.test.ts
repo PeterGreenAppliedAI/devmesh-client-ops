@@ -1196,10 +1196,18 @@ describe("hierarchy: summaries and direct sections", () => {
         label: "Edit engagement",
         href: `/engagements/${s.e1.id}/edit`,
       });
+      // The engagement header offers its ordered actions, Start timer then
+      // Edit engagement, and the full edit destination stays reachable (the
+      // edit disclosure trigger names it on the page beside the popover form).
+      assert.deepEqual(
+        engagementRecord.summaryActions().map((action) => action.label),
+        ["Start timer", "Edit engagement"],
+        "the engagement header keeps its ordered actions",
+      );
       assert.equal(
-        engagementRecord.linksTo(`/engagements/${s.e1.id}/edit`).filter((a) => a.label === "Edit engagement").length,
-        1,
-        "one labelled Edit engagement destination in main",
+        engagementRecord.summaryActions().find((action) => action.label === "Edit engagement")?.href,
+        `/engagements/${s.e1.id}/edit`,
+        "the header edit leads to the engagement's full edit form",
       );
       assert.deepEqual(engagementRecord.sectionTitles(), ["Details", "Projects", "Work", "Meetings", "Record management"]);
 
@@ -1235,7 +1243,12 @@ describe("hierarchy: summaries and direct sections", () => {
         assert.match(mainBody(page.body).trimStart(), /^<header class="record-header"[\s\S]*<h1>[\s\S]*?<\/h1>[\s\S]*data-record="facts"/);
         assert.ok(mainBody(page.body).indexOf('data-record="summary"') < mainBody(page.body).indexOf("<section"));
         assert.equal((page.body.match(/<h1>/g) ?? []).length, 1);
-        assert.equal(anchorsOf(mainBody(page.body)).filter((a) => a.label === edit).length, 1);
+        // The header carries the labelled edit action exactly once, and it
+        // names the record's full edit destination.
+        const headerEdits = readRecord(page.body)
+          .summaryActions()
+          .filter((action) => action.label === edit && action.href.endsWith("/edit"));
+        assert.equal(headerEdits.length, 1, `${edit} appears once in the header actions`);
       }
       assert.equal((client.body.match(/<h1>/g) ?? []).length, 1);
       assert.equal(anchorsOf(clientMain).filter((a) => a.label === "Edit client").length, 1);

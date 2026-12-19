@@ -457,7 +457,7 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       // Only the Time ledger opts into the fixed editor script; every other
       // primary destination stays script-free. Nothing here runs a timer, so no
       // fixture expects the timer bar.
-      const primaryScripts: Readonly<Record<string, ExpectedScripts>> = { "/time": ["timeEditor"] };
+      const primaryScripts: Readonly<Record<string, ExpectedScripts>> = { "/time": ["timeEditor"], "/engagements/engagement-1": ["timeEditor"] };
       for (const [, href] of PRIMARY_PAIRS) {
         const reply = await send(server.origin, { path: href });
         assert.equal(reply.status, 200, href);
@@ -515,7 +515,10 @@ describe("app frame: the header, the two menus and the shortcuts", () => {
       for (const [path, current] of cases) {
         const reply = await send(server.origin, { path });
         assert.equal(reply.status, 200, path);
-        assertHtmlResponse(reply, path);
+        // The engagement page opts into the shared editor script for its
+        // scoped Start timer dialog's dependent placement controls.
+        if (/^\/engagements\/[^/]+$/.test(path)) assertHtmlResponse(reply, path, ["timeEditor"]);
+        else assertHtmlResponse(reply, path);
         assertPrimary(reply.body, current, path);
       }
       // A manually supplied context with no section marks nothing, whatever the

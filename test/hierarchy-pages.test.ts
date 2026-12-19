@@ -1124,7 +1124,11 @@ describe("hierarchy pages", () => {
         const detail = await send(server.origin, { path: `/engagements/${engagementIds[index]}` });
         assert.ok(containsEscaped(detail.body, `Project of ${engagementIds[index]}`));
         const other = engagementIds[1 - index];
-        assert.ok(!detail.body.includes(`Project of ${other}`));
+        // The other engagement's own project row is absent; the timer
+        // dialog's placement options list every engagement, so only the
+        // project row itself is read.
+        const projectRows = readRecord(detail.body).section("Projects").rows.map((row) => row.title);
+        assert.ok(!projectRows.includes(`Project of ${other}`), "the other engagement's project is not listed");
       }
 
       // The project detail shows the full breadcrumb chain: client, engagement.

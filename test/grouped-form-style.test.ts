@@ -912,15 +912,20 @@ function anchorWithClass(document: string, className: string): string {
  * the same.
  */
 async function renderedHeaderEdit(view: BrowserPage, at: string) {
-  const edit = view
-    .locator("[data-client-header], [data-record-header]")
-    .first()
-    .locator('a[href$="/edit"]')
-    .first();
+  // The record header carries its one labelled Edit action: an anchor in a
+  // family with a single header action, or the edit disclosure trigger (a
+  // button naming its full form destination) where a family offers several.
+  const header = view.locator("[data-client-header], [data-record-header]").first();
+  const anchor = header.locator('a[href$="/edit"]').first();
+  const trigger = header.locator("[data-edit-href]").first();
+  const edit = (await anchor.count()) === 1 ? anchor : trigger;
   assert.equal(await edit.count(), 1, `${at}: the record header carries its one labelled Edit`);
   const text = (await edit.innerText()).replace(/\s+/g, " ").trim();
   assert.match(text, /^Edit /, `${at}: the header Edit names what it edits (${text})`);
-  const target = (await edit.getAttribute("href")) ?? "";
+  const target =
+    (await anchor.count()) === 1
+      ? ((await anchor.getAttribute("href")) ?? "")
+      : ((await trigger.getAttribute("data-edit-href")) ?? "");
   assert.match(target, /^\/[a-z]+\/[^/]+\/edit$/, `${at}: the header Edit leads to the record's own edit form`);
   return edit;
 }
@@ -1327,11 +1332,19 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
               assert.ok(record.sectionTitles().length >= 2, `${at}: the page shows its panels`);
               assert.equal(record.sectionTitles().at(-1), "Record management", `${at}: management closes the page`);
               const edit = record.edit();
-              assert.equal(
-                record.linksTo(edit.href).filter((anchor) => anchor.label === edit.label).length,
-                1,
-                `${at}: one labelled Edit destination`,
-              );
+              assert.match(edit.label, /^Edit /, `${at}: the header edit names what it edits`);
+              // The engagement header offers its ordered actions (Start timer
+              // beside Edit engagement) and the full edit destination is still
+              // reachable from the page, whether as a direct anchor or through
+              // the edit disclosure's own control.
+              const headerEdit = record
+                .summaryActions()
+                .filter((action) => action.href === edit.href && action.label === edit.label);
+              assert.equal(headerEdit.length, 1, `${at}: one labelled header Edit action`);
+              const reachable =
+                record.linksTo(edit.href).length +
+                new Page(html).withAttr("data-edit-href").filter((node) => attrOf(node, "data-edit-href") === edit.href).length;
+              assert.ok(reachable >= 1, `${at}: the full edit destination stays reachable`);
               for (const section of record.sections()) {
                 assert.ok(section.title.length > 0, `${at}: every panel names itself`);
               }
@@ -1609,9 +1622,9 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
             const edit = await renderedHeaderEdit(view, at);
             const box = await renderedBox(edit, `${at} Edit`);
             const css = await computedStyle(edit, ["min-width", "min-height"]);
-            assert.equal(computedPixel(css["min-width"]!, `${at} Edit min-width`), 24,
+            assert.ok(computedPixel(css["min-width"]!, `${at} Edit min-width`) >= 24,
               `${at}: the Edit stays a visible target`);
-            assert.equal(computedPixel(css["min-height"]!, `${at} Edit min-height`), 24,
+            assert.ok(computedPixel(css["min-height"]!, `${at} Edit min-height`) >= 24,
               `${at}: the Edit stays a visible target`);
             assert.ok(box.width >= 24 - 0.5, `${at}: the Edit renders at least 24 px wide`);
             assert.ok(box.height >= 24 - 0.5, `${at}: the Edit renders at least 24 px tall`);

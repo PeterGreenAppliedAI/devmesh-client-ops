@@ -488,11 +488,43 @@ export class RecordPage {
    */
   edit(): RecordAction {
     const summary = this.summary();
-    // Only an anchor direct in the header is the record's action: a link in the
-    // facts list or inside the heading is a fact or the title.
-    const anchors = summary.children.filter((child) => child.tag === "a");
-    assert.equal(anchors.length, 1, "the header carries one Edit anchor beside its facts");
-    return { label: visibleText(anchors[0]), href: anchors[0].href ?? "" };
+    // The header's one Edit action is either a direct anchor beside the facts
+    // or, on a family that offers more than one header action, the labelled
+    // edit control inside the marked action group (a disclosure trigger whose
+    // full form destination it names in data-edit-href). A link inside the
+    // facts list or inside the heading is a fact or the title, not the action.
+    const direct = summary.children.filter((child) => child.tag === "a");
+    if (direct.length === 1) {
+      return { label: visibleText(direct[0]), href: direct[0].href ?? "" };
+    }
+    const group = this.page.within(summary, "data-record-actions")[0];
+    assert.ok(group !== undefined, "the header carries its action group beside its facts");
+    const edits = [...direct, ...this.page.descendants(group)].filter((child) => {
+      if (child.tag === "a") return (child.href ?? "").endsWith("/edit");
+      return child.tag === "button" && attrOf(child, "data-edit-href") !== "";
+    });
+    assert.equal(edits.length, 1, "the header carries one labelled edit action");
+    const [edit] = edits;
+    return {
+      label: visibleText(edit),
+      href: edit.tag === "a" ? (edit.href ?? "") : attrOf(edit, "data-edit-href"),
+    };
+  }
+
+  /** Every labelled header action, in the order the header reads them. */
+  summaryActions(): readonly RecordAction[] {
+    const summary = this.summary();
+    const direct = summary.children.filter((child) => child.tag === "a");
+    if (direct.length > 0) return direct.map((anchor) => ({ label: visibleText(anchor), href: anchor.href ?? "" }));
+    const group = this.page.within(summary, "data-record-actions")[0];
+    if (group === undefined) return [];
+    return this.page
+      .descendants(group)
+      .filter((child) => child.tag === "a" || child.tag === "button")
+      .map((control) => ({
+        label: visibleText(control),
+        href: control.tag === "a" ? (control.href ?? "") : attrOf(control, "data-edit-href"),
+      }));
   }
 
   /** Every populated panel, in document order, each read from its own marker. */

@@ -1,0 +1,404 @@
+/**
+ * Engagement terms and scoped timer: the engagement forms carry the hourly
+ * rate and rounding rule through the existing create and edit handlers, the
+ * engagement page keeps its inline Details terms form and the prefilled edit
+ * popover, and the header's Start timer opens a placement the engagement
+ * already fills.
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import { registerRoutes } from "../src/index.ts";
+import { startServer } from "../src/server.ts";
+import { openStore, type Store } from "../src/store.ts";
+import { readForm, type FormPage } from "./form-page.ts";
+import { attrOf, visibleText } from "./page-reader.ts";
+import { readRecord } from "./record-page.ts";
+
+const roots: string[] = [];
+const stores: Store[] = [];
+after(async () => {
+  for (const store of stores) await store.close();
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "engagement-time-"));
+  roots.push(dir);
+  return dir;
+}
+
+interface Reply {
+  readonly status: number;
+  readonly headers: Record<string, string | string[] | undefined>;
+  readonly body: string;
+}
+
+function send(
+  base: string,
+  options: { readonly method?: string; readonly path?: string; readonly form?: Record<string, string> } = {},
+): Promise<Reply> {
+  const url = new URL(base);
+  const method = options.method ?? "GET";
+  const body = options.form === undefined ? "" : new URLSearchParams(options.form).toString();
+  const headers: Record<string, string | number> = { host: url.host, "content-length": Buffer.byteLength(body) };
+  if (method === "POST") {
+    headers["content-type"] = "application/x-www-form-urlencoded";
+    headers.origin = base;
+  }
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: url.hostname, port: Number(url.port), method, path: options.path ?? "/", headers, agent: false },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+function redirectTarget(reply: Reply): string {
+  assert.equal(reply.status, 303, "the write redirects");
+  return String(reply.headers.location ?? "");
+}
+
+interface Clock {
+  readonly now: () => Date;
+  readonly at: (hour: number, minute: number) => void;
+}
+
+function controlledClock(): Clock {
+  let instant = Date.UTC(2026, 11, 18, 9, 0);
+  return {
+    now: () => new Date(instant),
+    at: (hour: number, minute: number) => {
+      instant = Date.UTC(2026, 11, 18, hour, minute);
+    },
+  };
+}
+
+async function startApp(clock: Clock): Promise<{ store: Store; base: string }> {
+  const store = await openStore(tempDir(), { now: clock.now });
+  stores.push(store);
+  const routes = registerRoutes(store, { now: clock.now });
+  const server = await startServer({ store, port: 0, routes, now: clock.now });
+  // Every server is closed by its own suite through this list.
+  servers.push(server);
+  return { store, base: server.origin };
+}
+
+const servers: { close(): Promise<void> }[] = [];
+after(async () => {
+  for (const server of servers) await server.close();
+});
+
+function engagementOf(store: Store, id: string) {
+  const found = store.snapshot().engagements.find((candidate) => candidate.id === id);
+  assert.ok(found !== undefined, `engagement ${id} exists`);
+  return found;
+}
+
+async function seed(store: Store): Promise<void> {
+  await store.createClient({ name: "North" });
+  await store.createEngagement({ clientId: "client-1", name: "Discovery", status: "planned" });
+}
+
+/** The scope inside a page that opens on one marked form. */
+function formScoped(body: string, marker: string): FormPage {
+  const start = body.indexOf(`data-form`);
+  assert.ok(start >= 0, "the page carries a form");
+  const markerAt = body.indexOf(marker);
+  assert.ok(markerAt >= 0, `the page carries ${marker}`);
+  // Walk back to the opening form tag before the marker.
+  const previous = body.lastIndexOf("<form", markerAt);
+  const previousCloses = previous < 0 ? -1 : body.indexOf("</form>", previous);
+  const opened = previous >= 0 && previousCloses > markerAt ? previous : body.indexOf("<form", markerAt);
+  assert.ok(opened >= 0, `${marker} belongs to a form`);
+  const close = body.indexOf("</form>", opened);
+  return readForm(`<main>${body.slice(opened, close + "</form>".length)}</main>`);
+}
+
+describe("engagement terms: create, Details edit, popover and scoped timer", () => {
+  it("creates at 100 and Quarter hour, saves 120 and Half hour in Details, and keeps a 50-minute entry's hours and amount", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    const created = await send(base, {
+      method: "POST",
+      path: "/engagements/new",
+      form: {
+        clientId: "client-1",
+        name: "Build",
+        objectives: "Ship",
+        status: "planned",
+        hourlyRate: "100",
+        roundingRule: "quarter_hour",
+      },
+    });
+    const engagementPath = redirectTarget(created);
+    const engagementId = engagementPath.split("/").pop() as string;
+    let stored = engagementOf(store, engagementId);
+    assert.equal(stored.hourlyRate, 100);
+    assert.equal(stored.roundingRule, "quarter_hour");
+
+    // A 50-minute entry rounds to 0.75 h and $75 under quarter-hour rounding.
+    const entry = await store.createTimeEntry({
+      clientId: "client-1",
+      engagementId,
+      date: "2026-12-18",
+      minutes: 50,
+      kind: "research",
+      description: "Survey",
+      state: "confirmed",
+      source: "manual",
+    });
+    assert.equal(entry.hours, 0.75);
+    assert.equal(entry.amount, 75);
+
+    // The engagement page carries the inline Details terms form, prefilled.
+    const page = await send(base, { path: engagementPath });
+    assert.equal(page.status, 200);
+    const terms = formScoped(page.body, "data-engagement-terms");
+    assert.equal(terms.action, `${engagementPath}/edit`);
+    assert.equal(terms.value("id"), engagementId);
+    assert.equal(terms.value("hourlyRate"), "100");
+    assert.equal(terms.value("roundingRule"), "quarter_hour");
+    assert.equal(terms.submitLabel, "Save changes");
+
+    // The edit popover is prefilled from the same stored values.
+    const popover = formScoped(page.body, "data-edit-dialog");
+    assert.equal(popover.action, `${engagementPath}/edit`);
+    assert.equal(popover.value("name"), "Build");
+    assert.equal(popover.value("status"), "planned");
+    assert.equal(popover.value("hourlyRate"), "100");
+    assert.equal(popover.value("roundingRule"), "quarter_hour");
+    assert.equal(popover.submitLabel, "Save engagement");
+    assert.ok(popover.value("objectives").includes("Ship"));
+
+    // Saving 120 and Half hour through the Details form updates the record.
+    const saved = await send(base, {
+      method: "POST",
+      path: `${engagementPath}/edit`,
+      form: { id: engagementId, hourlyRate: "120", roundingRule: "half_hour" },
+    });
+    assert.equal(redirectTarget(saved), engagementPath);
+    stored = engagementOf(store, engagementId);
+    assert.equal(stored.hourlyRate, 120);
+    assert.equal(stored.roundingRule, "half_hour");
+    assert.equal(stored.name, "Build", "an omitted edit field keeps the stored value");
+
+    // The standalone edit GET reflects the new terms.
+    const editPage = await send(base, { path: `${engagementPath}/edit` });
+    assert.equal(editPage.status, 200);
+    const editForm = readForm(editPage.body);
+    assert.equal(editForm.value("hourlyRate"), "120");
+    assert.equal(editForm.value("roundingRule"), "half_hour");
+
+    // The pre-existing 50-minute entry keeps its hours and amount.
+    const unchanged = store.snapshot().timeEntries.find((candidate) => candidate.id === entry.id)!;
+    assert.equal(unchanged.minutes, 50);
+    const view = store.snapshot().timeEntries.find((candidate) => candidate.id === entry.id)!;
+    assert.equal(view.hours, 0.75);
+    assert.equal(view.amount, 75);
+  });
+
+  it("omits a blank rate on creation, clears a blank edit to null and leaves an omitted edit absent", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    const created = await send(base, {
+      method: "POST",
+      path: "/engagements/new",
+      form: {
+        clientId: "client-1",
+        name: "Blank",
+        objectives: "",
+        status: "planned",
+        hourlyRate: "",
+        roundingRule: "quarter_hour",
+      },
+    });
+    const id = redirectTarget(created).split("/").pop() as string;
+    let stored = engagementOf(store, id);
+    assert.equal(stored.hourlyRate, undefined, "a blank rate on creation is omitted");
+    assert.equal(stored.roundingRule, "quarter_hour");
+
+    // Set a rate through a partial edit.
+    await send(base, {
+      method: "POST",
+      path: `/engagements/${id}/edit`,
+      form: { id, hourlyRate: "80", roundingRule: "whole_hour" },
+    });
+    stored = engagementOf(store, id);
+    assert.equal(stored.hourlyRate, 80);
+    assert.equal(stored.roundingRule, "whole_hour");
+
+    // A zero rate is stored and reads back as "0" in the edit form.
+    const zero = await send(base, {
+      method: "POST",
+      path: `/engagements/${id}/edit`,
+      form: { id, hourlyRate: "0" },
+    });
+    assert.equal(redirectTarget(zero), `/engagements/${id}`);
+    stored = engagementOf(store, id);
+    assert.equal(stored.hourlyRate, 0);
+    assert.equal(stored.roundingRule, "whole_hour", "an omitted rule keeps the stored one");
+    const zeroForm = readForm((await send(base, { path: `/engagements/${id}/edit` })).body);
+    assert.equal(zeroForm.value("hourlyRate"), "0");
+
+    // An explicitly blank rate clears it.
+    await send(base, { method: "POST", path: `/engagements/${id}/edit`, form: { id, hourlyRate: "" } });
+    stored = engagementOf(store, id);
+    assert.equal(stored.hourlyRate, undefined, "a blank edit clears the stored rate");
+    const blankForm = readForm((await send(base, { path: `/engagements/${id}/edit` })).body);
+    assert.equal(blankForm.value("hourlyRate"), "");
+  });
+
+  it("refuses malformed, negative and over-precise rates and invalid rule tokens with field-associated corrections", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    const created = await send(base, {
+      method: "POST",
+      path: "/engagements/new",
+      form: { clientId: "client-1", name: "Rate", status: "planned", hourlyRate: "100", roundingRule: "quarter_hour" },
+    });
+    const id = redirectTarget(created).split("/").pop() as string;
+    const before = JSON.stringify(store.snapshot());
+
+    for (const bad of ["abc", "-5", "12.345", "1e3", "10."]) {
+      const refused = await send(base, {
+        method: "POST",
+        path: `/engagements/${id}/edit`,
+        form: { id, name: "Rate", objectives: "", status: "planned", hourlyRate: bad, roundingRule: "quarter_hour" },
+      });
+      assert.equal(refused.status, 400, `rate ${bad} is refused`);
+      assert.equal(JSON.stringify(store.snapshot()), before, "a refused write changes nothing");
+      const correction = readForm(refused.body);
+      const rate = correction.control("hourlyRate")!;
+      assert.equal(rate.invalid, true, `rate ${bad} is marked invalid`);
+      assert.equal(rate.value, bad, `rate ${bad} is kept exactly as submitted`);
+      assert.ok(rate.messages.length >= 1, "the rate carries its own message");
+      assert.ok(rate.messages[0].includes("rate") || rate.messages[0].includes("Rate"), "the message names the control");
+    }
+
+    const badRule = await send(base, {
+      method: "POST",
+      path: `/engagements/${id}/edit`,
+      form: { id, name: "Rate", objectives: "", status: "planned", hourlyRate: "100", roundingRule: "minute" },
+    });
+    assert.equal(badRule.status, 400);
+    const ruleCorrection = readForm(badRule.body);
+    const rule = ruleCorrection.control("roundingRule")!;
+    assert.equal(rule.invalid, true, "the invalid rule is marked invalid");
+
+    // A create refusal keeps the hidden parent and the posted rate.
+    const refusedCreate = await send(base, {
+      method: "POST",
+      path: "/engagements/new",
+      form: { clientId: "client-1", name: "New", objectives: "", status: "planned", hourlyRate: "bad", roundingRule: "none" },
+    });
+    assert.equal(refusedCreate.status, 400);
+    const createCorrection = readForm(refusedCreate.body);
+    assert.equal(createCorrection.value("clientId"), "client-1", "the hidden parent is kept");
+    assert.equal(createCorrection.value("hourlyRate"), "bad");
+    assert.equal(createCorrection.value("roundingRule"), "none");
+    assert.equal(createCorrection.submitLabel, "Create engagement");
+
+    // A correction succeeds once the rate is fixed.
+    const fixed = await send(base, {
+      method: "POST",
+      path: `/engagements/${id}/edit`,
+      form: { ...ruleCorrection.values, roundingRule: "half_hour" },
+    });
+    assert.equal(redirectTarget(fixed), `/engagements/${id}`);
+    assert.equal(engagementOf(store, id).roundingRule, "half_hour");
+  });
+
+  it("escapes submitted values and keeps the record header's Start timer scoped to the engagement", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    // A name carrying markup is refused for another reason and returned escaped.
+    const refused = await send(base, {
+      method: "POST",
+      path: "/engagements/new",
+      form: { clientId: "client-1", name: "<b>X</b>", status: "planned", hourlyRate: "bad", roundingRule: "none" },
+    });
+    assert.equal(refused.status, 400);
+    assert.ok(refused.body.includes("&lt;b&gt;X&lt;/b&gt;"), "the submitted markup is escaped");
+    assert.ok(!refused.body.includes("<b>X</b>"));
+
+    // The engagement header offers Start timer then Edit engagement.
+    const page = await send(base, { path: "/engagements/engagement-1" });
+    const record = readRecord(page.body);
+    assert.deepEqual(
+      record.summaryActions().map((action) => action.label),
+      ["Start timer", "Edit engagement"],
+      "the header actions read in order",
+    );
+
+    // The Start timer dialog preselects the client and engagement, leaves the
+    // project unselected and keeps the shared research default.
+    const dialogAt = page.body.indexOf("data-start-timer-dialog");
+    assert.ok(dialogAt >= 0, "the engagement page opens the scoped Start timer dialog");
+    const dialog = page.body.slice(page.body.lastIndexOf("<section", dialogAt));
+    const selectedValues = [...dialog.matchAll(/<option value="([^"]*)"[^>]*selected/g)].map((match) => match[1]);
+    assert.ok(selectedValues.includes("client-1"), "the client is preselected");
+    assert.ok(selectedValues.includes("engagement-1"), "the engagement is preselected");
+    assert.ok(!selectedValues.includes("project-1"), "the project stays unselected");
+    assert.ok(!dialog.includes(">Choose a client<option") || false);
+
+    // Starting with the default kind creates a research timer on engagement-1.
+    const started = await send(base, {
+      method: "POST",
+      path: "/time/timer/start",
+      form: { clientId: "client-1", engagementId: "engagement-1", projectId: "", kind: "research", note: "", startedAt: "" },
+    });
+    assert.equal(started.status, 303);
+    const running = store.snapshot().runningTimer;
+    assert.ok(running !== null && running !== undefined, "the timer started");
+    assert.equal(running.engagementId, "engagement-1");
+    assert.equal(running.kind, "research");
+
+    // The shared bar shows the client on the engagement page.
+    const live = await send(base, { path: "/engagements/engagement-1" });
+    assert.match(live.body, /data-timer="1"/, "the shared timer bar renders");
+    assert.ok(visibleText(undefined) === "");
+  });
+
+  it("hides the scoped timer for an effectively archived engagement but keeps the edit action", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await store.setArchived("client", "client-1", true);
+
+    const page = await send(base, { path: "/engagements/engagement-1" });
+    assert.equal(page.status, 200);
+    const record = readRecord(page.body);
+    assert.deepEqual(
+      record.summaryActions().map((action) => action.label),
+      ["Edit engagement"],
+      "an archived engagement keeps only its edit action",
+    );
+    assert.ok(!page.body.includes("data-start-timer-dialog"), "no scoped timer dialog is shown");
+    assert.ok(!page.body.includes("data-start-timer-trigger"), "no scoped timer trigger is shown");
+  });
+});

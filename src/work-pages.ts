@@ -417,6 +417,15 @@ export interface RecordPageOptions {
   readonly facts: readonly SummaryFact[];
   readonly editHref: string;
   readonly editLabel: string;
+  /**
+   * An optional trusted header action slot, rendered in place of the default
+   * Edit anchor: a family that offers more than one header action (Start timer
+   * beside Edit engagement) supplies its own already-escaped controls in the
+   * order they read, and every other family keeps the default Edit rendering.
+   */
+  readonly headerAction?: string;
+  /** Trusted popover dialogs rendered after the detail grid, outside any panel. */
+  readonly after?: string;
   readonly sections: readonly PageSection[];
   readonly layout?: LayoutContext;
   /**
@@ -469,7 +478,9 @@ export function recordPage(options: RecordPageOptions): Page {
     "__HEADING__",
     `<dl class="record-facts" data-record="facts">${facts}</dl>`,
     "</div>",
-    secondaryLinkNamed(options.editHref, options.editLabel),
+    options.headerAction === undefined
+      ? secondaryLinkNamed(options.editHref, options.editLabel)
+      : `<div class="record-actions" data-record-actions>${options.headerAction}</div>`,
     "</header>",
   ].join("\n");
   const quiet = options.sections
@@ -516,7 +527,7 @@ export function recordPage(options: RecordPageOptions): Page {
       : `<div class="detail-grid client-grid record-grid${
           panels.length === 1 ? " detail-single" : ""
         }${options.gridClass === undefined ? "" : escapeHtml(options.gridClass)}">${panels.join("\n")}</div>`;
-  const details = [quiet, grid].filter((part) => part !== "").join("\n");
+  const details = [quiet, grid, options.after ?? ""].filter((part) => part !== "").join("\n");
   // A page rendered without the shell has no heading hook, so it shows the same
   // labelled facts in the plain summary surface and the bare document's `h1`
   // names the record; a page rendered through the shell composes its header
