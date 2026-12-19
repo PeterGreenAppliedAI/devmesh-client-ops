@@ -18,6 +18,7 @@ import { MissingRecordError, ValidationError } from "../src/model.ts";
 import { selectInvoicePreview } from "../src/invoice-memo.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { matchTimePath, previewDigest, timeRoutes, type TimeRouteOptions } from "../src/time-routes.ts";
+import { localDayOf, localTimeOf, readEntryEditForm } from "../src/time-forms.ts";
 import type { RouteResult } from "../src/server.ts";
 import type { FieldSpec } from "../src/html.ts";
 
@@ -576,6 +577,57 @@ describe("partial edits and corrected ends", () => {
     assert.equal(entry.date, "2026-12-18");
     assert.equal(entry.description, "Original");
     assert.equal(entry.rate, 100);
+  });
+
+  it("keeps supplied values and identity, and omits unsupplied fields, on a refused partial edit", async () => {
+    const store = await seeded();
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: 30,
+      kind: "prep",
+      description: "Original",
+    });
+    const entry = storedEntry(store, "time-1")!;
+    await assert.rejects(
+      () => post(store, {}, "/time/time-1", { minutes: "0", description: "Kept" }),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        const names = error.fields.map((field: FieldSpec) => field.name);
+        // Only the controls that were supplied come back, plus the entry path's
+        // own identity; the omitted editable fields stay omitted on retry.
+        assert.deepEqual([...names].sort(), ["description", "id", "minutes"]);
+        assert.equal(error.fields.find((field: FieldSpec) => field.name === "id")!.value, "time-1");
+        assert.deepEqual(error.values, { minutes: "0", description: "Kept" });
+        return true;
+      },
+    );
+    // The store still holds the original entry untouched.
+    assert.equal(storedEntry(store, "time-1")!.minutes, 30);
+    assert.equal(storedEntry(store, "time-1")!.description, "Original");
+  });
+
+  it("preserves the stored instant when the shown local end controls are unchanged", async () => {
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const store = await seeded(clock);
+    const options = { now: clock.now };
+    await post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" });
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+    // A stopped draft whose stored end carries seconds is shown at minute precision.
+    clock.set("2026-12-18T10:00:45.000Z");
+    await post(store, options, "/time/timer/stop", { startedAt });
+    const saved = storedEntry(store, "time-1")!;
+    assert.equal(saved.endedAt, "2026-12-18T10:00:45.000Z");
+
+    const shown = { endTime: localTimeOf(saved.endedAt!), endDate: localDayOf(saved.endedAt!) };
+    const form = readEntryEditForm({ minutes: "45", ...shown }, saved);
+    assert.equal(form.endedAt, undefined, "an unchanged local end is not converted or replaced");
+
+    const result = await post(store, options, "/time/time-1", { minutes: "45", ...shown });
+    assert.equal(locationOf(result), "/time");
+    const edited = storedEntry(store, "time-1")!;
+    assert.equal(edited.minutes, 45);
+    assert.equal(edited.endedAt, "2026-12-18T10:00:45.000Z");
   });
 
   it("refuses an unknown entry path, a malformed id and a mismatched hidden id", async () => {

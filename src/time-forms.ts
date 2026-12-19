@@ -529,8 +529,8 @@ export function readTimerStopForm(form: FormValues, sessionStart: string | null)
   const input: TimerStop = {};
   const description = text(values, "description");
   if (description !== undefined) (input as { description?: string }).description = description;
-  const endedAt = readEndControl(values, action, fields, sessionStart);
-  if (endedAt !== undefined) (input as { endedAt?: string }).endedAt = endedAt;
+  const end = readEndControl(values, action, fields, sessionStart);
+  if (end !== undefined) (input as { endedAt?: string }).endedAt = end.instant;
   return { input, expectedStart, values, fields };
 }
 
@@ -544,12 +544,28 @@ export interface EntryEditForm {
 }
 
 /**
+ * The controls a corrected partial edit is shown with: only the controls the
+ * submission itself carried, so an omitted editable field stays omitted on
+ * retry instead of being re-submitted as its stored value, plus the entry's
+ * hidden identity, which carries the authoritative id the matched path named
+ * and never anything the form supplied.
+ */
+function editFieldsFor(values: Record<string, string>, entry: TimeEntryView): readonly FieldSpec[] {
+  return Object.freeze(
+    ENTRY_EDIT_FIELDS.filter(
+      (field) => field.name === "id" || supplied(values, field.name),
+    ).map((field) => (field.name === "id" ? { ...field, value: entry.id } : field)),
+  );
+}
+
+/**
  * Read the partial edit of one visible entry. Only supplied editable fields
  * are built, so an omitted control keeps its stored value; a blank edit rate is
  * an explicit null and an omitted one is left out, exactly as the store
- * distinguishes them. A supplied local end is compared with the stored end at
- * the control's own minute precision, so an unchanged end keeps the stored
- * seconds and permits an ordinary minutes edit.
+ * distinguishes them. A supplied local end is compared as a local calendar day
+ * and `HH:mm` minute with the stored end's own local components, before any
+ * conversion of a changed end to UTC, so an unchanged control keeps the stored
+ * instant exactly as it is and permits an ordinary minutes edit.
  */
 export function readEntryEditForm(
   form: FormValues,
@@ -557,7 +573,7 @@ export function readEntryEditForm(
 ): EntryEditForm {
   const action = "entry-edit";
   const values = readActionForm(action, form);
-  const fields = ENTRY_EDIT_FIELDS;
+  const fields = editFieldsFor(values, entry);
   const edit: {
     date?: string;
     minutes?: number;
@@ -590,11 +606,15 @@ export function readEntryEditForm(
     edit.state = enumValue<TimeEntryState>(stateText, TIME_ENTRY_STATES, "state", action, values, fields);
   }
   const submittedEnd = readEndControl(values, action, fields, entry.startedAt ?? null);
+  // The displayed controls are compared with the stored end's own local
+  // calendar day and minute, the precision they are shown with, before a
+  // changed end is converted to a UTC instant.
   const unchanged =
     submittedEnd !== undefined &&
     entry.endedAt !== undefined &&
-    minuteOf(submittedEnd) === minuteOf(entry.endedAt);
-  const endedAt = unchanged ? undefined : submittedEnd;
+    localDayOf(entry.endedAt) === submittedEnd.day &&
+    localTimeOf(entry.endedAt) === submittedEnd.time;
+  const endedAt = submittedEnd === undefined || unchanged ? undefined : submittedEnd.instant;
   if (Object.keys(edit).length === 0 && endedAt === undefined) {
     const message = "Supply at least one change to the entry.";
     throw refusal(action, values, fields, message);
@@ -608,22 +628,27 @@ export function readEntryEditForm(
   };
 }
 
-/** The whole minute one instant falls in, so two instants compare at control precision. */
-function minuteOf(instant: string): number {
-  return Math.floor(new Date(instant).getTime() / 60000);
+/** One read end control: the local day and `HH:mm` it shows and its UTC instant. */
+interface EndControl {
+  readonly day: string;
+  readonly time: string;
+  readonly instant: string;
 }
 
 /**
  * Read the optional local end control: an `HH:mm` time against the given day
  * (the stored session's server-local day by default) and an optional explicit
  * `YYYY-MM-DD` day for an overnight change. Both empty means no end supplied.
+ * The local components are returned beside the converted instant, so an editor
+ * can compare the controls a person saw with the stored end's own local
+ * calendar before a changed value is converted to UTC.
  */
 function readEndControl(
   values: Record<string, string>,
   action: TimeAction,
   fields: readonly FieldSpec[],
   sessionStart: string | null,
-): string | undefined {
+): EndControl | undefined {
   const timeText = text(values, "endTime") ?? "";
   const dateText = text(values, "endDate") ?? "";
   if (timeText === "" && dateText === "") return undefined;
@@ -641,7 +666,7 @@ function readEndControl(
     const message = "endTime must be a real HH:mm time on a real endDate.";
     throw refusal(action, values, fields, message, errorsFor(message, values, fields));
   }
-  return instant;
+  return { day, time: timeText, instant };
 }
 
 /**
@@ -655,6 +680,17 @@ export function localDayOf(instant: string): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * The server-local `HH:mm` minute of one instant, the precision a local time
+ * control is displayed with, using the runtime's own local calendar so it is
+ * read in the same day and zone the stored session was shown in.
+ */
+export function localTimeOf(instant: string): string {
+  const date = new Date(instant);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
 /**
