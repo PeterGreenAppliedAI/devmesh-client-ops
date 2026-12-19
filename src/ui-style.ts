@@ -322,6 +322,7 @@ export const TIME_COMPONENT_STYLES = [
   ".tw-day{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:var(--space-1);height:96px;min-width:0;font-size:var(--size-xs);line-height:1.1rem;color:var(--muted)}",
   ".tw-day-hours{font-weight:var(--weight-semibold);color:var(--text);font-variant-numeric:tabular-nums}",
   ".tw-day[data-zero=true] .tw-day-hours{color:var(--muted)}",
+  ".tw-plot{display:flex;align-items:flex-end;justify-content:center;flex:1 1 auto;width:100%;min-height:0;min-width:0}",
   ".tw-bar{display:block;width:68%;max-width:36px;min-height:2px;border-radius:4px 4px 1px 1px;background:var(--info-line)}",
   ".tw-day[aria-current=date] .tw-day-hours,.tw-day[aria-current=date] time{color:var(--accent)}",
   ".tw-day[aria-current=date] time{font-weight:var(--weight-bold)}",
@@ -1531,6 +1532,7 @@ export const UI_STYLE = [
   "[data-week-panel=home] .tw-actions{gap:var(--space-2) var(--space-4)}",
   "[data-week-panel=home] .tw-data{padding:var(--space-3) var(--space-0)}",
   "[data-week-panel=home] .tw-day{height:96px}",
+  "[data-week-panel=home] .tw-plot{min-height:var(--space-0)}",
   // The phone arrangement: the heading and its date range on the left with the
   // two actions beside them, the metric value beside its billable line with the
   // meter across the full width, seven readable bars and stacked shortcuts.

@@ -457,4 +457,59 @@ describe("weekly panel reflow", () => {
       assert.equal(await page.locator("#narrow-start").isVisible(), true, "the Start timer trigger is reachable on a narrow screen");
     });
   });
+
+  it("scales each day's bar against its own drawing area, excluding the value and weekday label, at 1366 px", async () => {
+    const { snapshot } = await seeded();
+    const rendered = renderPage(
+      "Time",
+      renderWeeklyPanel({ snapshot, now: NOW, prefix: "scale" }, "home"),
+      layout(snapshot),
+    );
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openPage(page, rendered);
+      const panel = page.locator('[data-week-panel="home"]');
+      const measured = await panel.locator("[data-day]").evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const day = node as HTMLElement;
+          const plot = day.querySelector<HTMLElement>("[data-day-plot]");
+          const bar = day.querySelector<HTMLElement>("[data-day-bar]");
+          const hours = day.querySelector<HTMLElement>("[data-day-hours]")?.getBoundingClientRect();
+          const label = day.querySelector("time")?.getBoundingClientRect();
+          const plotBox = plot?.getBoundingClientRect();
+          const barBox = bar?.getBoundingClientRect();
+          return {
+            share: Number(bar?.getAttribute("data-day-share") ?? "NaN"),
+            plotHeight: plotBox?.height ?? 0,
+            barHeight: barBox?.height ?? 0,
+            plotWidth: plotBox?.width ?? 0,
+            plotTop: plotBox?.top ?? 0,
+            plotBottom: plotBox?.bottom ?? 0,
+            valuesBottom: hours?.bottom ?? 0,
+            labelTop: label?.top ?? 0,
+          };
+        }),
+      );
+      assert.equal(measured.length, 7, "seven measured days");
+      assert.deepEqual(
+        measured.map((day) => day.share),
+        [82, 91, 64, 100, 27, 0, 0],
+        "the week's shares follow its daily values",
+      );
+      for (const day of measured) {
+        assert.ok(day.plotHeight > 0 && day.plotWidth > 0, "every day has a drawing area");
+        assert.ok(day.plotTop >= day.valuesBottom - 1, "the drawing area starts below the day's value");
+        assert.ok(day.plotBottom <= day.labelTop + 1, "the drawing area ends above the weekday label");
+        const expected = Math.max(2, (day.share / 100) * day.plotHeight);
+        assert.ok(
+          Math.abs(day.barHeight - expected) <= 2,
+          `a ${day.share}% bar measures ${day.barHeight}px against a ${day.plotHeight}px drawing area (expected ${expected}px)`,
+        );
+      }
+      const tallest = Math.max(...measured.map((day) => day.barHeight));
+      const shortest = measured.find((day) => day.share === 100);
+      assert.ok(shortest !== undefined && shortest.barHeight === tallest, "the largest day fills the drawing area");
+      const zero = measured.filter((day) => day.share === 0);
+      assert.ok(zero.every((day) => day.barHeight === 2), "an empty day keeps a 2px baseline bar");
+    });
+  });
 });
