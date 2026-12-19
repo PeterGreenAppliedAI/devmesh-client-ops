@@ -40,6 +40,8 @@ import { isEffectivelyArchived, type ArchiveRecord } from "./archive.ts";
 import { layoutContextFor, type LayoutAncestryLink, type LayoutContext } from "./layout.ts";
 import { initialsOf, localCalendarToday } from "./dashboard.ts";
 import { dueLabel, enumLabel, readableDate, statusBadge } from "./ui-values.ts";
+import { historyFinishDate } from "./history-controls.ts";
+import type { HistoryPreferenceKind } from "./history-preferences.ts";
 import { archiveControl, archiveNotice, archiveNoticeFor, visibleRecords, type ArchiveFamily } from "./archive-pages.ts";
 import { collisionIds, numberedLabel } from "./record-labels.ts";
 import {
@@ -671,6 +673,12 @@ export interface WorkEntry {
    */
   readonly kind?: string;
   readonly state?: string;
+  /**
+   * The server-owned completion day of a finished record, when stored. An
+   * absent property stays absent, so an undated legacy finished row invents no
+   * date and the finished-row presentation states that absence instead.
+   */
+  readonly finishedOn?: string;
 }
 
 /**
@@ -738,6 +746,15 @@ export function workList(
      * and every other caller's markup is unchanged.
      */
     readonly projectTasks?: boolean;
+    /**
+     * Opt in to the finished-row presentation of the composed row: the row is
+     * marked `data-row` for a shared disclosure reader, a finished task labels
+     * its due date distinctly without an urgency, and a separate closing line
+     * states the finish or closing day through `historyFinishDate`, or names
+     * the missing date for an undated legacy record. Absent, every other
+     * caller keeps its existing output exactly.
+     */
+    readonly finished?: HistoryPreferenceKind;
   } = {},
 ): string {
   const parts: string[] = [];
@@ -801,12 +818,15 @@ export function workList(
           facts.push(`<span data-fact="kind">${escapeHtml(enumLabel(kind!))}</span>`);
           facts.push(`<span data-fact="state" data-value="${escapeHtml(state!)}">${statusBadge(state!)}</span>`);
         }
+        const finishedKind = options.finished;
         let urgency = "";
         let deadlineDate = "";
         if (known && dueDate !== undefined && dueDate !== "") {
-          deadlineDate = `<span class="date" data-row-date>${icon("calendar")}<time datetime="${escapeHtml(dueDate)}">${escapeHtml(readableDate(dueDate))}</time></span>`;
+          const dueWord =
+            finishedKind === undefined ? "" : `<span class="due-label">${escapeHtml("Due")}</span>`;
+          deadlineDate = `<span class="date" data-row-date>${icon("calendar")}${dueWord}<time datetime="${escapeHtml(dueDate)}">${escapeHtml(readableDate(dueDate))}</time></span>`;
           const reference = options.today ?? localCalendarToday();
-          urgency = dueLabel(status!, dueDate, reference);
+          urgency = finishedKind === undefined ? dueLabel(status!, dueDate, reference) : "";
         }
         const urgencyClass = urgency === "Overdue" ? "late" : urgency === "Due soon" ? "soon" : "";
         const urgencyLine =
@@ -825,14 +845,25 @@ export function workList(
           facts.push(deadlineDate);
         }
         const trailingUrgency = options.projectTasks === true ? "" : urgencyLine;
+        const finishedLine =
+          finishedKind === undefined
+            ? ""
+            : `<div class="finished" data-finished-line>${
+                historyFinishDate(finishedKind, entry.finishedOn) ||
+                escapeHtml(
+                  finishedKind === "done" ? "Finish date not recorded" : "Closing date not recorded",
+                )
+              }</div>`;
+        const holder = finishedKind === undefined ? "" : " data-row";
         const content = [
-          `<div class="row-content" data-row-content data-record-id="${escapeHtml(entry.id)}">`,
+          `<div class="row-content" data-row-content data-record-id="${escapeHtml(entry.id)}"${holder}>`,
           `<div class="rowtop" data-row-title><span class="target">${titleLink(href, entry.title)}</span>${pencilEditLink(
             `${href}/edit`,
             entry.title,
           )}</div>`,
           `<div class="facts" data-row-facts>${facts.join(" ")}</div>`,
           trailingUrgency,
+          finishedLine,
           "</div>",
         ].join("");
         return `<li class="row">${content}</li>`;
@@ -1050,6 +1081,7 @@ export function taskEntries(tasks: readonly Task[]): readonly WorkEntry[] {
     status: task.status,
     owner: task.owner,
     ...(task.dueDate === undefined ? {} : { dueDate: task.dueDate }),
+    ...(task.finishedOn === undefined ? {} : { finishedOn: task.finishedOn }),
   }));
 }
 
@@ -1062,6 +1094,7 @@ export function itemEntries(items: readonly WorkItem[]): readonly WorkEntry[] {
     detail: describeItem(item),
     kind: item.kind,
     state: item.state,
+    ...(item.finishedOn === undefined ? {} : { finishedOn: item.finishedOn }),
   }));
 }
 

@@ -26,6 +26,7 @@ import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { ClientPage } from "./client-page.ts";
 import { readForm } from "./form-page.ts";
+import { readScopedHistorySwitch } from "./history-page.ts";
 import { readRecord, type RecordPage } from "./record-page.ts";
 import { attrOf, glyphIn, graphicsAround, visibleText, type PageElement } from "./page-reader.ts";
 import {
@@ -102,6 +103,8 @@ interface RequestOptions {
   readonly path?: string;
   readonly origin?: string;
   readonly form?: Record<string, string>;
+  /** The browser's cookies, sent as one header so a remembered choice arrives. */
+  readonly cookie?: string;
 }
 
 /** Send one request over loopback HTTP with the canonical Host header. */
@@ -117,6 +120,7 @@ function send(base: string, options: RequestOptions = {}): Promise<Reply> {
     headers["content-type"] = "application/x-www-form-urlencoded";
     headers.origin = options.origin ?? base;
   }
+  if (options.cookie !== undefined) headers.cookie = options.cookie;
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       {
@@ -1024,14 +1028,29 @@ describe("leaf record pages: scoped history rows", () => {
       );
       assert.equal(tasks.rows[0].detailHref, `/tasks/${seeded.taskId}`);
       assert.match(tasks.rows[0].editHref, /\/edit$/);
+      // The open item is listed on arrival; the closed one is counted by its
+      // switch and revealed on the remembered choice.
       const items = withItems.group(workWithItems.element, "Work items");
       assert.deepEqual(
         items.rows.map((row) => [row.title, row.detailHref]),
-        [
-          ["Access", `/items/${access.id}`],
-          ["Sign-off", `/items/${signoff.id}`],
-        ],
-        "the closed item stays in this project's own history",
+        [["Access", `/items/${access.id}`]],
+        "the open item is listed in this project's own Work items",
+      );
+      const closedSwitch = readScopedHistorySwitch(withItems.page, items.element, "closed");
+      assert.equal(closedSwitch.label, "Show closed 1", "the closed item is counted behind the switch");
+      const revealed = readRecord(
+        (await send(server.origin, { path: `/projects/${seeded.projectId}`, cookie: "devmesh_show_closed=1" })).body,
+      );
+      const revealedItems = revealed.group(revealed.section("Work").element, "Work items");
+      assert.deepEqual(
+        revealedItems.rows.map((row) => [row.title, row.detailHref]),
+        [["Access", `/items/${access.id}`]],
+        "the open item stays in the active list",
+      );
+      assert.deepEqual(
+        revealed.revealedRows(revealedItems.element).map((row) => [row.title, row.detailHref]),
+        [["Sign-off", `/items/${signoff.id}`]],
+        "the revealed history holds the closed item alone",
       );
       const draftLink = record.page.withHref(`/tasks/${seeded.taskId}`)[0];
       const addTaskGroup = record.page

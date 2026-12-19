@@ -21,7 +21,8 @@ import {
   type Page,
   type Redirect,
 } from "./html.ts";
-import { renderDashboard } from "./dashboard.ts";
+import { localCalendarToday, renderDashboard } from "./dashboard.ts";
+import { renderWorkspaceTaskPage } from "./kanban-pages.ts";
 import { renderDuePage } from "./due-pages.ts";
 import { renderCreateStartPage, type CreateStartFamily } from "./create-start-pages.ts";
 import { renderWorkspaceListPage, type WorkspaceListFamily } from "./workspace-list-pages.ts";
@@ -343,6 +344,7 @@ export interface Routes {
     readonly "/search"?: { readonly get: Route & { readonly method: "GET" } };
     readonly "/tasks"?: { readonly get: Route & { readonly method: "GET" } };
     readonly "/items"?: { readonly get: Route & { readonly method: "GET" } };
+    readonly "/kanban"?: { readonly get: Route & { readonly method: "GET" } };
     readonly "/meetings"?: { readonly get: Route & { readonly method: "GET" } };
     readonly "/new/task"?: { readonly get: Route & { readonly method: "GET" } };
     readonly "/new/work-item"?: { readonly get: Route & { readonly method: "GET" } };
@@ -1313,8 +1315,11 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
       const historyEligible =
         isGet &&
         (matched instanceof FixedWorkspaceSlot
-          ? matched.path === "/tasks" || matched.path === "/items"
-          : isHistoryDestination(path) && path !== "/tasks" && path !== "/items");
+          ? matched.path === "/tasks" || matched.path === "/items" || matched.path === "/kanban"
+          : isHistoryDestination(path) &&
+            path !== "/tasks" &&
+            path !== "/items" &&
+            path !== "/kanban");
       const history = historyEligible
         ? { history: readHistoryPreferences(singleHeader(req, "cookie")) }
         : {};
@@ -1530,6 +1535,7 @@ function dispatch(
     (path === "/search" ||
       path === "/tasks" ||
       path === "/items" ||
+      path === "/kanban" ||
       path === "/meetings" ||
       path === "/new/task" ||
       path === "/new/work-item" ||
@@ -1635,6 +1641,24 @@ export function appRoutes(
     },
   });
 
+  // The whole-workspace board is the same composed Tasks document served at
+  // `/tasks`, entered with Board selected. It is a fixed workspace GET beside
+  // the three collection lists so it shares the one injected clock: the board's
+  // dates, urgency badges and grouped history derive the same reference day as
+  // Home, Due and the List entry rather than reading the system clock directly.
+  const kanban: Route & { readonly method: "GET" } = {
+    method: "GET",
+    render(request) {
+      return renderWorkspaceTaskPage(
+        "board",
+        store.snapshot(),
+        localCalendarToday(clock()),
+        undefined,
+        request.history?.showDone ?? false,
+      );
+    },
+  };
+
   // The fixed JSON operation slot: every request through it reaches the one
   // owned store and the same injected clock as the pages, and no operation
   // reaches a route, a form or a query.
@@ -1675,6 +1699,7 @@ export function appRoutes(
       "/search": { get: search },
       "/tasks": { get: list("tasks") },
       "/items": { get: list("items") },
+      "/kanban": { get: kanban },
       "/meetings": { get: list("meetings") },
       "/new/task": { get: createStart("task") },
       "/new/work-item": { get: createStart("work-item") },

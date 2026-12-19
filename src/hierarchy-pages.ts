@@ -28,6 +28,9 @@ import {
 import { isEffectivelyArchived } from "./archive.ts";
 import { ENGAGEMENT_STATUSES, MissingRecordError, ValidationError } from "./model.ts";
 import { statusBadge } from "./ui-values.ts";
+import { HISTORY_STYLE } from "./history-controls.ts";
+import { scopedHistory } from "./scoped-history.ts";
+import type { HistoryPreferences } from "./history-preferences.ts";
 import { collisionIds, numberedLabel } from "./record-labels.ts";
 import { meetingLabels } from "./meeting-labels.ts";
 import { icon, type IconName } from "./ui-icons.ts";
@@ -101,6 +104,13 @@ export interface HierarchyRequest {
   readonly path: string;
   /** The form fields of an accepted POST; empty for a GET. */
   readonly form: Readonly<Record<string, string>>;
+  /**
+   * The browser's decoded history visibility choices for this request, absent
+   * when the route does not forward any. A route that reads it decides for
+   * itself which of its lists apply the preference; a route that ignores it
+   * keeps both choices off.
+   */
+  readonly history?: HistoryPreferences;
 }
 
 /** A guarded hierarchy route; `render` runs only after the request checks pass. */
@@ -684,6 +694,65 @@ function scopeHistories(
     histories.push(nested(headings.items, workList("/items", itemRows, { today, clientRow: true })));
   }
   return histories.length === 0 ? `<p>${escapeHtml(empty)}</p>` : histories.join("\n");
+}
+
+/**
+ * One project's Work panel list: its Tasks then its Work items, each family
+ * built by the shared scoped-history helper from that family's complete
+ * eligible records. A family that has any eligible record keeps its heading and
+ * its counted switch, with its active rows first and its remembered history
+ * directly beneath them; a family with no eligible record at all is omitted. A
+ * panel whose two families are both empty states the one plain sentence.
+ */
+function projectWorkPanel(
+  tasks: readonly Task[],
+  items: readonly WorkItem[],
+  today: string,
+  preferences: HistoryPreferences,
+  returnTo: string,
+): string {
+  if (tasks.length === 0 && items.length === 0) {
+    return `<p>${escapeHtml("No tasks or work items recorded yet.")}</p>`;
+  }
+  const taskList = scopedHistory({
+    family: "task",
+    records: tasks,
+    today,
+    preferences,
+    returnTo,
+    scope: "project Tasks",
+    projectTasks: true,
+  });
+  const itemList = scopedHistory({
+    family: "work-item",
+    records: items,
+    today,
+    preferences,
+    returnTo,
+    scope: "project Work items",
+  });
+  const families: string[] = [];
+  if (tasks.length > 0) {
+    families.push(
+      nested(
+        "Tasks",
+        `${taskList.active}${taskList.history}`,
+        'data-work-family="tasks"',
+        `<div class="group-toolbar" data-group-toolbar>${taskList.switch}</div>`,
+      ),
+    );
+  }
+  if (items.length > 0) {
+    families.push(
+      nested(
+        "Work items",
+        `${itemList.active}${itemList.history}`,
+        'data-work-family="work-items"',
+        `<div class="group-toolbar" data-group-toolbar>${itemList.switch}</div>`,
+      ),
+    );
+  }
+  return families.join("\n");
 }
 
 /**
@@ -1280,7 +1349,15 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
  * Record management. Only this project's own selection is shown, so a sibling
  * project's work never appears.
  */
-function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Page {
+function projectShowPage(
+  project: Project,
+  snapshot: Snapshot,
+  store: Store,
+  preferences: HistoryPreferences = {
+    showDone: false,
+    showClosed: false,
+  },
+): Page {
   const engagement = findRecord(snapshot.engagements, project.engagementId, "engagement");
   const client = findRecord(snapshot.clients, engagement.clientId, "client");
   const clientId = client.id;
@@ -1317,13 +1394,16 @@ function projectShowPage(project: Project, snapshot: Snapshot, store: Store): Pa
     title: "Work",
     icon: "tasks",
     action: headerActions(primaryAddLink(taskHref, "Add task"), secondaryAddLink(itemHref, "Add work item")),
-    body: scopeHistories(
-      taskEntries(work.tasks),
-      itemEntries(work.items),
-      today,
-      { tasks: "Tasks", items: "Work items" },
-      "No tasks or work items recorded yet.",
-    ),
+    body: [
+      `<style>${HISTORY_STYLE}</style>`,
+      projectWorkPanel(
+        work.tasks,
+        work.items,
+        today,
+        preferences,
+        `/projects/${encodeURIComponent(projectId)}`,
+      ),
+    ].join("\n"),
   };
 
   const meetings = projectMeetings(store, clientId, engagementId, projectId);
@@ -1844,6 +1924,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
             findRecord(snapshot().projects, idFromPath(request.path), "project"),
             snapshot(),
             store,
+            request.history ?? { showDone: false, showClosed: false },
           ),
       },
     },

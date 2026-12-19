@@ -1823,7 +1823,11 @@ describe("client page: the phone tallies and the one task row", () => {
       // covers every page the row template reaches, not just the two routes.
       const projectPage = await send(server.origin, projectPath);
       assert.equal(projectPage.status, 200);
-      assert.equal(servedStyles(projectPage.body).local.length, 0, "the served project page adds no local stylesheet");
+      // The project page adds exactly the remembered-history controls' one
+      // local block, scoped to its own hooks, and no other local rule.
+      const projectLocal = servedStyles(projectPage.body).local;
+      assert.equal(projectLocal.length, 1, "the served project page adds one local history-controls block");
+      assert.ok(projectLocal[0]!.includes("[data-history-switch]"), "the local block is the history controls' sheet");
 
       // The same stored task is read under Current tasks on the client profile
       // and under Work -> Project -> Tasks on the engagement and the project.

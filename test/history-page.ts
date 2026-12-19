@@ -76,6 +76,46 @@ export function readHistorySwitch(page: Page, kind: string, view?: string): Hist
 }
 
 /**
+ * One switch of that kind inside a named page boundary, such as one family's
+ * group on a project or engagement page where several switches of the same
+ * kind may be drawn. The boundary is the element the caller's own reader found
+ * for that scope, and a missing or duplicated switch inside it fails here
+ * rather than borrowing another scope's switch.
+ */
+export function readScopedHistorySwitch(
+  page: Page,
+  boundary: PageElement | undefined,
+  kind: string,
+): HistorySwitchReading {
+  assert.ok(boundary !== undefined, `the ${kind} switch's scope is drawn`);
+  const candidates = page
+    .within(boundary, "data-history-switch")
+    .filter((one) => attrOf(one, "data-history-switch") === kind);
+  // The boundary itself may be the form when a caller hands the switch's own
+  // wrapper, so a form carrying the marker counts as its own candidate.
+  if (attrOf(boundary, "data-history-switch") === kind) candidates.unshift(boundary);
+  assert.equal(candidates.length, 1, `exactly one ${kind} switch is drawn in this scope`);
+  const form = candidates[0]!;
+  const button = page.descendants(form).find((one) => attrOf(one, "role") === "switch");
+  assert.ok(button !== undefined, `the ${kind} switch exposes the switch role`);
+  const fields: Record<string, string> = {};
+  for (const input of page.descendants(form)) {
+    const name = attrOf(input, "name");
+    if (name !== "") fields[name] = attrOf(input, "value");
+  }
+  return {
+    element: form,
+    button,
+    label: visibleText(button).replace(/\s+/g, " ").trim(),
+    enabled: attrOf(button, "aria-checked") === "true",
+    count: attrOf(form, "data-history-count"),
+    formAction: attrOf(form, "action"),
+    formMethod: attrOf(form, "method").toLowerCase(),
+    fields,
+  };
+}
+
+/**
  * Every period disclosure under one page boundary, each read with a caller's own
  * row mapper. The boundary is the page element a collection or a board panel
  * owns, and the mapper turns one revealed row element into the caller's reading

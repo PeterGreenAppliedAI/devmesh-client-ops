@@ -24,6 +24,7 @@ import { UI_STYLE } from "../src/ui-style.ts";
 import { ClientPage } from "./client-page.ts";
 import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
+import { readScopedHistorySwitch } from "./history-page.ts";
 import type { PageElement } from "./page-reader.ts";
 import { attrOf, glyphIn, graphicsAround, visibleText } from "./page-reader.ts";
 import {
@@ -64,15 +65,41 @@ const browserFixture = browserStyles();
 const WIDTHS = [390, 1366] as const;
 const THEMES: readonly Theme[] = ["light", "dark"];
 
-/** Run one observation at each width and theme against the same live route. */
+/**
+ * Make the browser send these remembered history choices on its next document
+ * request and reload the open page, so the revealed rows are in the live
+ * document exactly as a returning reader meets them.
+ */
+async function rememberHistory(
+  view: BrowserPage,
+  origin: string,
+  choices: readonly (readonly [string, string])[],
+): Promise<void> {
+  await view.context().addCookies(
+    choices.map(([name, value]) => ({ name, value, url: origin })),
+  );
+  await view.reload();
+}
+
+/** Run one observation at each width and theme with no remembered history. */
 async function atEachViewport<T>(
   origin: string,
   path: string,
   run: (view: BrowserPage, width: number, theme: Theme, at: string) => Promise<T>,
 ): Promise<void> {
+  await atEachViewportWith(origin, path, [], run);
+}
+
+async function atEachViewportWith<T>(
+  origin: string,
+  path: string,
+  history: readonly (readonly [string, string])[],
+  run: (view: BrowserPage, width: number, theme: Theme, at: string) => Promise<T>,
+): Promise<void> {
   for (const width of WIDTHS) {
     for (const theme of THEMES) {
       await browserFixture.withPage({ origin, path }, { width, theme }, async (view) => {
+        if (history.length > 0) await rememberHistory(view, origin, history);
         await run(view, width, theme, `${width}/${theme}`);
       });
     }
@@ -338,7 +365,12 @@ interface Reply {
 }
 
 /** Send one request over loopback HTTP with the canonical Host header. */
-function send(base: string, path: string, form?: Record<string, string>): Promise<Reply> {
+function send(
+  base: string,
+  path: string,
+  form?: Record<string, string>,
+  cookie?: string,
+): Promise<Reply> {
   const url = new URL(base);
   const method = form === undefined ? "GET" : "POST";
   const body = form === undefined ? "" : new URLSearchParams(form).toString();
@@ -350,6 +382,7 @@ function send(base: string, path: string, form?: Record<string, string>): Promis
     headers["content-type"] = "application/x-www-form-urlencoded";
     headers.origin = base;
   }
+  if (cookie !== undefined) headers.cookie = cookie;
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       { host: url.hostname, port: Number(url.port), method, path, headers, agent: false },
@@ -1884,20 +1917,57 @@ describe("hierarchy: human counts, dates and status badges", () => {
         ["Tasks", "Work items"],
         "the histories follow under their own subgroup headings",
       );
+      // On arrival only the active records are listed. The done task and the
+      // closed item are counted by their own switches and revealed by the
+      // remembered choice, in their own family's history.
+      const tasksGroup = record.group(work.element, "Tasks");
       assert.deepEqual(
-        record.group(work.element, "Tasks").rows.map((row) => row.title),
-        ["Draft", "Second open", "Progress", "Finished"],
-        "Tasks holds every one of this project's own tasks",
+        tasksGroup.rows.map((row) => row.title),
+        ["Draft", "Second open", "Progress"],
+        "Tasks lists the active tasks of this project in stored order",
       );
       const items = record.group(work.element, "Work items");
       assert.deepEqual(
         items.rows.map((row) => row.title),
-        ["Access", "Sign-off"],
-        "Work items holds Access then Sign-off, the closed one included",
+        ["Access"],
+        "Work items lists the open item; the closed one waits behind its switch",
       );
       assert.equal(items.rows[0].detailHref, `/items/${access.id}`);
-      assert.equal(items.rows[1].detailHref, `/items/${signoff.id}`);
-      assert.equal(items.rows[1].editHref, `/items/${signoff.id}/edit`);
+      const doneSwitch = readScopedHistorySwitch(record.page, tasksGroup.element, "done");
+      assert.equal(doneSwitch.label, "Show done 1", "the done task is counted behind Show done");
+      assert.equal(doneSwitch.enabled, false, "Show done starts off");
+      const closedSwitch = readScopedHistorySwitch(record.page, items.element, "closed");
+      assert.equal(closedSwitch.label, "Show closed 1", "the closed item is counted behind Show closed");
+      assert.equal(closedSwitch.enabled, false, "Show closed starts off");
+      const shown = readRecord(
+        (
+          await send(
+            server.origin,
+            "/projects/project-1",
+            undefined,
+            "devmesh_show_done=1; devmesh_show_closed=1",
+          )
+        ).body,
+      );
+      const shownWork = shown.section("Work");
+      assert.equal(
+        readScopedHistorySwitch(shown.page, shown.group(shownWork.element, "Tasks").element, "done").enabled,
+        true,
+        "the remembered done choice turns Show done on",
+      );
+      assert.deepEqual(
+        shown.revealedRows(shown.group(shownWork.element, "Tasks").element).map((row) => row.title),
+        ["Finished"],
+        "the done task is revealed in its family's history",
+      );
+      assert.deepEqual(
+        shown.revealedRows(shown.group(shownWork.element, "Work items").element).map((row) => row.title),
+        ["Sign-off"],
+        "the closed item is revealed in its own family's history",
+      );
+      const signoffRow = shown.revealedRows(shown.group(shownWork.element, "Work items").element)[0];
+      assert.equal(signoffRow?.detailHref, `/items/${signoff.id}`);
+      assert.equal(signoffRow?.editHref, `/items/${signoff.id}/edit`);
 
       // D3 layout: the Work heading, each history's own heading and the Draft,
       // Access and Sign-off rows all begin and end at one inset from the Work
@@ -1908,7 +1978,11 @@ describe("hierarchy: human counts, dates and status badges", () => {
       const draftEdge = record.rowTitleElement(draft.id);
       const kickoffEdge = record.rowTitleElement(kickoff.id);
       assert.ok(draftEdge !== undefined && kickoffEdge !== undefined, "both the Draft and Kickoff rows draw their titles");
-      await atEachViewport(server.origin, "/projects/project-1", async (view, width, theme, at) => {
+      await atEachViewportWith(
+        server.origin,
+        "/projects/project-1",
+        [["devmesh_show_closed", "1"]],
+        async (view, width, theme, at) => {
         const workPanel = recordPanel(view, "Work");
         const meetingsPanel = recordPanel(view, "Meetings");
         assert.equal(await workPanel.count(), 1, `${at}: the page draws its Work panel once`);
@@ -1917,8 +1991,8 @@ describe("hierarchy: human counts, dates and status badges", () => {
         // heading and actions sit inside the one inset the header owns.
         const workHeading = workPanel.locator(":scope > [data-panel-head]");
         assert.equal(await workHeading.count(), 1, `${at}: the Work card draws its own header`);
-        const tasksHeading = view.locator('section:has(> h2:text-is("Tasks")) > h2').first();
-        const itemsHeading = view.locator('section:has(> h2:text-is("Work items")) > h2').first();
+        const tasksHeading = view.locator('[data-work-family="tasks"] h2').first();
+        const itemsHeading = view.locator('[data-work-family="work-items"] h2').first();
         const reference = await accumulatedInlineEdges(workHeading, workPanel, `${at} Work heading`);
         assert.ok(reference.start > 0 && reference.end > 0, `${at}: the Work heading keeps a gutter from both edges`);
         assert.ok(Math.abs(reference.end - reference.start) <= LAYOUT_EPSILON,
@@ -1938,7 +2012,8 @@ describe("hierarchy: human counts, dates and status badges", () => {
         const kickoffEdges = await accumulatedInlineEdges(rowTitle(view, kickoff.id), meetingsPanel, `${at} Kickoff`);
         const draftEdges = await accumulatedInlineEdges(rowTitle(view, draft.id), workPanel, `${at} Draft`);
         assertEdgesEqual(kickoffEdges, draftEdges, `${at}: Kickoff begins and ends at the Meetings content edge, as Draft does in Work`);
-      });
+        },
+      );
       // D2: the meeting row carries its own dated tile, the linked title, the
       // readable date and its edit control; D3: Finished closes Tasks before the
       // Work items heading, and Access opens Work items after it.
@@ -1950,50 +2025,50 @@ describe("hierarchy: human counts, dates and status badges", () => {
       );
       assert.equal(meetingRow.detailHref, `/meetings/${kickoff.id}`, "Kickoff links to its record");
       assert.equal(meetingRow.editHref, `/meetings/${kickoff.id}/edit`, "Kickoff links to its edit form");
-      const finishedRow = record.row(finished.id);
-      assert.equal(finishedRow.title, "Finished", "the last task keeps its own row");
+      const finishedRow = shown.revealedRows(shown.section("Work").element).find((row) => row.id === finished.id);
+      assert.equal(finishedRow?.title, "Finished", "the done task keeps its own revealed row");
       // D3: the final task of a populated history closes without a bottom rule,
       // and the Work items section that follows supplies the one visible divider
       // between them. The final row is read in its real last-child state and the
       // section through the sheet each width and theme applies, so restoring the
       // duplicate bottom border on the last row fails here.
-      const finishedLi = record
-        .rowTitleElement(finished.id)!
-        .ancestors.find((ancestor) => ancestor.tag === "li");
-      assert.ok(finishedLi !== undefined, "Finished sits in its own list item");
-      const siblings = finishedLi!.ancestors[finishedLi!.ancestors.length - 1]?.children.filter(
-        (child) => child.tag === "li",
-      );
-      assert.equal(siblings?.[siblings.length - 1], finishedLi, "Finished is actually its list's last row");
+      // The active task list closes with its last active row without a second
+      // bottom rule, and the Work items family that follows supplies the one
+      // visible divider between the families. The revealed done task sits in
+      // its own history inside the Tasks family, ahead of the Work items one.
       await atEachViewport(server.origin, "/projects/project-1", async (view, width, theme, at) => {
-        const finishedTitle = rowTitle(view, finished.id);
-        assert.equal(await finishedTitle.count(), 1, `${at}: Finished keeps its own row`);
-        const finishedRow = finishedTitle.locator("xpath=ancestor::li[1]");
-        assert.equal(await finishedRow.count(), 1, `${at}: Finished sits in its own list item`);
-        const lastRow = await finishedRow.evaluate((element) => element === element.parentElement?.lastElementChild);
-        assert.ok(lastRow, `${at}: Finished is actually its list's last row`);
-        const rowCss = await computedStyle(finishedRow, ["border-bottom-width"]);
-        assert.equal(
-          computedPixel(rowCss["border-bottom-width"]!, `${at} Finished bottom border`),
-          0,
-          `${at}: Finished draws no bottom divider of its own`,
-        );
-        const itemsSection = view.locator('section:has(> h2:text-is("Work items"))').first();
-        assert.equal(await itemsSection.count(), 1, `${at}: the next history is Work items`);
+        const tasksSection = view.locator('[data-work-family="tasks"]').first();
+        const itemsSection = view.locator('[data-work-family="work-items"]').first();
+        assert.equal(await tasksSection.count(), 1, `${at}: the Tasks family is drawn`);
+        assert.equal(await itemsSection.count(), 1, `${at}: the Work items family is drawn`);
         const sectionCss = await computedStyle(itemsSection, ["border-top-width", "border-top-style"]);
         assert.ok(
           computedPixel(sectionCss["border-top-width"]!, `${at} Work items top border`) > 0 &&
             sectionCss["border-top-style"] === "solid",
-          `${at}: the Work items section supplies the single top divider after Finished`,
+          `${at}: the Work items family supplies the single top divider after Tasks`,
         );
-        assert.ok(await precedes(finishedTitle, itemsSection), `${at}: Finished precedes the Work items section`);
+        assert.ok(await precedes(tasksSection, itemsSection), `${at}: Tasks precedes Work items`);
+        const lastActive = view.locator('[data-work-family="tasks"] [data-row-content][data-record-id="task-3"]');
+        assert.equal(await lastActive.count(), 1, `${at}: the Progress row is drawn`);
+        const lastRow = lastActive.locator("xpath=ancestor::li[1]");
+        assert.ok(
+          await lastRow.evaluate((element) => element === element.parentElement?.lastElementChild),
+          `${at}: Progress closes the active Tasks list`,
+        );
+        const rowCss = await computedStyle(lastRow, ["border-bottom-width"]);
+        assert.equal(
+          computedPixel(rowCss["border-bottom-width"]!, `${at} Progress bottom border`),
+          0,
+          `${at}: the last active row draws no bottom divider of its own`,
+        );
         const firstItem = itemsSection.locator('[data-row-content]').first();
         assert.equal(await firstItem.getAttribute("data-record-id"), access.id, `${at}: Access opens Work items`);
         assert.ok(await precedes(itemsSection, rowTitle(view, access.id)), `${at}: Access follows the Work items heading`);
       });
       assert.ok(
-        record.order(record.rowTitleElement(finished.id)!) < record.order(items.element),
-        "Finished precedes the Work items heading",
+        shown.order(shown.rowTitleElement(finished.id)!) <
+          shown.order(shown.group(shown.section("Work").element, "Work items").element),
+        "the revealed done task precedes the Work items heading",
       );
       assert.ok(
         record.order(record.rowTitleElement(access.id)!) > record.order(items.element),
@@ -3374,12 +3449,36 @@ describe("hierarchy: project task deadlines on phones", () => {
         ["Tasks"],
         "the populated Tasks history stays under its own heading",
       );
+      const ACTIVE: readonly (typeof EXAMPLE)[number][] = EXAMPLE.filter(
+        (row) => row["statusValue"] !== "done",
+      );
       assert.deepEqual(
         record.group(work.element, "Tasks").rows.map((row) => row.id),
-        EXAMPLE.map((row) => row.id),
-        "the Tasks history keeps the stored order",
+        ACTIVE.map((row) => row.id),
+        "the Tasks list keeps the stored order of the active tasks",
       );
-      for (const row of EXAMPLE) {
+      // The done task is counted by its own switch and revealed on the
+      // remembered choice, with its date and both destinations intact.
+      const doneSwitch = readScopedHistorySwitch(record.page, record.group(work.element, "Tasks").element, "done");
+      assert.equal(doneSwitch.label, "Show done 1", "the done task is counted behind Show done");
+      assert.equal(doneSwitch.enabled, false, "Show done starts off");
+      const shown = readRecord(
+        (await send(server.origin, "/projects/project-1", undefined, "devmesh_show_done=1")).body,
+      );
+      const revealed = shown.revealedRows(shown.section("Work").element);
+      assert.deepEqual(
+        revealed.map((row) => row.id),
+        ["task-4"],
+        "the revealed history holds the done task alone",
+      );
+      assert.equal(revealed[0]?.datetime, "2027-01-17", "the revealed row keeps its machine-readable date");
+      assert.ok(revealed[0]?.text.includes("Sun 17 Jan 2027"), "the revealed row prints its readable date");
+      assert.deepEqual(
+        [revealed[0]?.detailHref, revealed[0]?.editHref],
+        ["/tasks/task-4", "/tasks/task-4/edit"],
+        "the revealed row keeps both its destinations",
+      );
+      for (const row of ACTIVE) {
         const title = record.rowTitleElement(row.id);
         assert.ok(title !== undefined, `${row.id} draws its linked title`);
         assert.equal(visibleText(title), row.title, `${row.id} names its stored title`);
@@ -3406,6 +3505,10 @@ describe("hierarchy: project task deadlines on phones", () => {
               "--info-bg",
               "--info-text",
             ]);
+            // The done task is revealed through the remembered Show done choice
+            // so its deadline and finish line are measured in the same live
+            // document as the active rows.
+            await rememberHistory(view, server.origin, [["devmesh_show_done", "1"]]);
             const calendarStarts: number[] = [];
             let previousBottom = Number.NEGATIVE_INFINITY;
             for (const row of EXAMPLE) {

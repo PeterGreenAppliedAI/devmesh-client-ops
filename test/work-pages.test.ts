@@ -8,6 +8,7 @@ import { escapeHtml } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
+import { readScopedHistorySwitch } from "./history-page.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import {
@@ -75,6 +76,8 @@ interface RequestOptions {
   readonly path?: string;
   readonly origin?: string;
   readonly form?: Record<string, string>;
+  /** The browser's cookies, sent as one header so a remembered choice arrives. */
+  readonly cookie?: string;
 }
 
 /** Send a request to the running server over loopback HTTP. */
@@ -93,6 +96,7 @@ function send(base: string, options: RequestOptions = {}): Promise<Reply> {
     headers["content-type"] = "application/x-www-form-urlencoded";
     headers.origin = options.origin ?? base;
   }
+  if (options.cookie !== undefined) headers.cookie = options.cookie;
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       {
@@ -2290,17 +2294,29 @@ describe("work pages: lists and rollups", () => {
 
       const page = await send(server.origin, { path: `/projects/${h.project.id}` });
       assert.equal(page.status, 200);
-      // Every task links to its detail and edit workflow, closed/completed included.
-      for (const task of [openTask, doneTask]) {
-        assert.match(page.body, new RegExp(`href="/tasks/${task.id}"`));
-        assert.match(page.body, new RegExp(`href="/tasks/${task.id}/edit"`));
-      }
+      // The open task links to its detail and edit workflow on arrival; the
+      // finished task and the closed item wait behind their switches.
+      assert.match(page.body, new RegExp(`href="/tasks/${openTask.id}"`));
+      assert.match(page.body, new RegExp(`href="/tasks/${openTask.id}/edit"`));
       assert.ok(containsEscaped(page.body, "Open project task"));
-      assert.ok(containsEscaped(page.body, "Done project task"));
-      // The closed item is listed too.
-      assert.match(page.body, new RegExp(`href="/items/${closedItem.id}"`));
-      assert.match(page.body, new RegExp(`href="/items/${closedItem.id}/edit"`));
-      assert.ok(containsEscaped(page.body, "Closed project item"));
+      assert.ok(!page.body.includes("Done project task"), "a done task waits behind Show done");
+      assert.ok(!page.body.includes("Closed project item"), "a closed item waits behind Show closed");
+      const offPage = readRecord(page.body);
+      const shown = await send(server.origin, {
+        path: `/projects/${h.project.id}`,
+        cookie: "devmesh_show_done=1; devmesh_show_closed=1",
+      });
+      // Every task links to its detail and edit workflow once shown, the
+      // closed and completed ones included.
+      for (const task of [openTask, doneTask]) {
+        assert.match(shown.body, new RegExp(`href="/tasks/${task.id}"`));
+        assert.match(shown.body, new RegExp(`href="/tasks/${task.id}/edit"`));
+      }
+      assert.ok(containsEscaped(shown.body, "Open project task"));
+      assert.ok(containsEscaped(shown.body, "Done project task"));
+      assert.match(shown.body, new RegExp(`href="/items/${closedItem.id}"`));
+      assert.match(shown.body, new RegExp(`href="/items/${closedItem.id}/edit"`));
+      assert.ok(containsEscaped(shown.body, "Closed project item"));
       // Work outside the project is not listed.
       assert.ok(!page.body.includes("Engagement task"));
       assert.ok(!page.body.includes("Sibling task"));
@@ -2318,8 +2334,8 @@ describe("work pages: lists and rollups", () => {
         ["Open", "In progress", "Waiting", "Done"],
       );
       assert.equal(tally.openItems, "0 open work items");
-      // The closed item stays in the project's own Work history, in its own
-      // Work items subgroup, beside the two tasks.
+      // Both families keep their headings and counted switches; on arrival the
+      // active task is listed and the closed item is hidden behind its switch.
       const work = record.section("Work");
       assert.deepEqual(
         record.groups(work.element).map((group) => group.title),
@@ -2327,8 +2343,28 @@ describe("work pages: lists and rollups", () => {
       );
       assert.deepEqual(
         record.group(work.element, "Work items").rows.map((row) => row.title),
+        [],
+        "the closed item waits behind Show closed",
+      );
+      assert.equal(
+        readScopedHistorySwitch(offPage.page, record.group(work.element, "Work items").element, "closed").label,
+        "Show closed 1",
+        "the closed item is counted before the choice is applied",
+      );
+      const itemSwitch = readScopedHistorySwitch(
+        offPage.page,
+        record.group(work.element, "Work items").element,
+        "closed",
+      );
+      const cookie = `devmesh_show_closed=${itemSwitch.fields["value"]}`;
+      assert.equal(itemSwitch.fields["value"], "1", "the off switch submits the on value");
+      const revealed = readRecord(
+        (await send(server.origin, { path: `/projects/${h.project.id}`, cookie })).body,
+      );
+      assert.deepEqual(
+        revealed.revealedRows(revealed.section("Work").element).map((row) => row.title),
         ["Closed project item"],
-        "the closed item is listed too",
+        "the closed item is revealed by its switch",
       );
       // Creation links are offered.
       assert.match(page.body, new RegExp(`href="/projects/${h.project.id}/tasks/new"`));
