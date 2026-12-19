@@ -281,7 +281,7 @@ function newLinks(body: string): { href: string; label: string }[] {
   }));
 }
 
-/** The eight fixed primary destinations, in order, as name/href pairs. */
+/** The nine fixed primary destinations, in order, as name/href pairs. */
 const PRIMARY_PAIRS = [
   ["Home", "/"],
   ["Search", "/search"],
@@ -290,6 +290,7 @@ const PRIMARY_PAIRS = [
   ["Tasks", "/tasks"],
   ["Work items", "/items"],
   ["Meetings", "/meetings"],
+  ["Time", "/time"],
   ["Archived", "/archived"],
 ] as const;
 
@@ -1026,7 +1027,7 @@ describe("due: navigation and dashboard counts", () => {
           assert.deepEqual(
             nav.map((entry) => [entry.label, entry.href]),
             PRIMARY_PAIRS.map((pair) => [...pair]),
-            `${fixture.path} carries the eight fixed destinations in order`,
+            `${fixture.path} carries the nine fixed destinations in order`,
           );
           assert.deepEqual(
             nav.filter((entry) => entry.current).map((entry) => entry.href),
@@ -1083,7 +1084,7 @@ describe("due: navigation and dashboard counts", () => {
         assert.deepEqual(
           nav.map((entry) => [entry.label, entry.href]),
           PRIMARY_PAIRS.map((pair) => [...pair]),
-          "the record page carries the eight fixed destinations in order",
+          "the record page carries the nine fixed destinations in order",
         );
         assert.deepEqual(
           nav.filter((entry) => entry.current).map((entry) => entry.href),

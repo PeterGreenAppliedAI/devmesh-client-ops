@@ -17,7 +17,8 @@ import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { readKanban, submittedValues } from "./kanban-page.ts";
 import { fileURLToPath } from "node:url";
-import { PAGE_HEADERS, escapeHtml } from "../src/html.ts";
+import { PAGE_HEADERS, escapeHtml, trustedScriptHash } from "../src/html.ts";
+import { createHash } from "node:crypto";
 import { registerRoutes } from "../src/index.ts";
 import { layoutContextFor, renderLayoutDocument } from "../src/layout.ts";
 import { startServer } from "../src/server.ts";
@@ -122,7 +123,7 @@ function pairsOf(links: readonly { label: string; href: string }[]): string[][] 
   return links.map((link) => [link.label, link.href]);
 }
 
-/** The seven Workspace destinations of each navigation copy, in document order. */
+/** The eight Workspace destinations of each navigation copy, in document order. */
 function primaryNavs(body: string): Link[][] {
   return readShell(body)
     .workspaceLinks()
@@ -168,6 +169,7 @@ const WORKSPACE_PAIRS: readonly (readonly [string, string])[] = [
   ["Tasks", "/tasks"],
   ["Work items", "/items"],
   ["Meetings", "/meetings"],
+  ["Time", "/time"],
 ];
 
 const PRIMARY_PAIRS: readonly (readonly [string, string])[] = [
@@ -175,14 +177,14 @@ const PRIMARY_PAIRS: readonly (readonly [string, string])[] = [
   ["Archived", "/archived"],
 ];
 
-/** Assert the eight exact ordered primary pairs, and which one is current. */
+/** Assert the nine exact ordered primary pairs, and which one is current. */
 function assertPrimary(body: string, current: string | null, where: string): void {
   const shell = readShell(body);
   for (const nav of primaryNavs(body)) {
     assert.deepEqual(
       pairsOf(nav),
       WORKSPACE_PAIRS.map((pair) => [...pair]),
-      `${where} carries the seven Workspace destinations in order`,
+      `${where} carries the eight Workspace destinations in order`,
     );
     assert.deepEqual(
       nav.filter((link) => link.current === "page").map((link) => link.href),
@@ -249,17 +251,38 @@ function isRootRelative(href: string): boolean {
 function assertHtmlResponse(reply: Reply, where: string): void {
   assert.match(String(reply.headers["content-type"]), /^text\/html; charset=utf-8/, `${where} is HTML`);
   assert.equal(reply.headers["cache-control"], "no-store", `${where} is never cached`);
-  assert.equal(
-    reply.headers["content-security-policy"],
-    PAGE_HEADERS["Content-Security-Policy"],
-    `${where} carries the PAGE_HEADERS CSP`,
-  );
+  const basePolicy = PAGE_HEADERS["Content-Security-Policy"];
+  const policy = String(reply.headers["content-security-policy"]);
+  const scriptBodies = [...reply.body.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+  const trustedHashes = new Set([`'${trustedScriptHash("timerBar")}'`, `'${trustedScriptHash("timeEditor")}'`]);
+  const hashesOf = (script: string): string =>
+    `'sha256-${createHash("sha256").update(Buffer.from(script, "utf8")).digest("base64")}'`;
+  // A script-free page keeps the ordinary policy exactly. A page that opts into
+  // a trusted script (the Time ledger's editor, or a page carrying the running
+  // timer) carries exactly the hashes of the scripts it emits, appended to the
+  // same base policy, so no broader script permission is ever granted.
+  if (scriptBodies.length === 0) {
+    assert.equal(policy, basePolicy, `${where} carries the PAGE_HEADERS CSP`);
+  } else {
+    const expected = scriptBodies.map(hashesOf);
+    assert.ok(
+      policy.startsWith(`${basePolicy}; script-src `),
+      `${where} keeps the base policy and appends only its script hashes`,
+    );
+    assert.equal(
+      policy.slice(`${basePolicy}; script-src `.length),
+      expected.join(" "),
+      `${where} authorizes exactly the hashes of the scripts its document emits`,
+    );
+    for (const hash of expected) {
+      assert.ok(trustedHashes.has(hash), `${where} authorizes only the trusted script hashes (${hash})`);
+    }
+  }
   assert.match(
-    String(reply.headers["content-security-policy"]),
-    /^default-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'$/,
-    `${where} forbids scripts, keeps default-src 'none' and permits this origin's stylesheet`,
+    policy,
+    /^default-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'(; script-src 'sha256-[A-Za-z0-9+/=]+'( 'sha256-[A-Za-z0-9+/=]+')*)?$/,
+    `${where} keeps default-src 'none', forbids broad script permissions and permits this origin's stylesheet`,
   );
-  assert.ok(!reply.body.includes("<script"), `${where} loads no script`);
   const styles = servedStyles(reply.body);
   assert.equal(styles.href, UI_STYLESHEET_PATH, `${where} links the shared sheet at its content-addressed URL`);
   assert.ok(!reply.body.includes(styles.shared), `${where} carries no inline copy of the shared sheet`);
@@ -1168,10 +1191,10 @@ describe("app frame: the four acceptance cases", () => {
       const reply = await send(server.origin, { path: "/" });
       assert.equal(reply.status, 200);
       assertHtmlResponse(reply, "/");
-      // Seven Workspace destinations, and only Home marked, whatever the
+      // Eight Workspace destinations, and only Home marked, whatever the
       // client named Due is called.
       for (const nav of primaryNavs(reply.body)) {
-        assert.equal(nav.length, 7, "seven Workspace destinations");
+        assert.equal(nav.length, 8, "eight Workspace destinations");
         assert.deepEqual(nav.filter((link) => link.current).map((link) => link.href), ["/"]);
       }
       for (const nav of archivedLinks(reply.body)) {

@@ -36,6 +36,8 @@ import {
   type TranscriptImportRoute,
   type TranscriptImportRoutes,
 } from "./transcript-import-pages.ts";
+import { composeTimeRoutes } from "./time-pages.ts";
+import { matchTimePath, type TimeMatch } from "./time-routes.ts";
 import { BusyStoreError, openStore, type Store } from "./store.ts";
 
 export function health(): { status: "ok" } {
@@ -148,6 +150,12 @@ export interface HierarchyPathMatch {
     readonly sourceId: string;
     readonly page?: number;
   };
+  /**
+   * Set only for a path the Time matcher accepted: the matched Time pattern and
+   * its canonical committed id, when the pattern names one. Such a match never
+   * falls into a hierarchy, work, meeting, archive or import lookup.
+   */
+  readonly time?: TimeMatch;
 }
 
 /**
@@ -160,7 +168,10 @@ export interface HierarchyPathMatch {
  * records (including records hidden through an archived parent) exactly as
  * every list, tally and history does.
  */
-export function registerRoutes(store: Store): Routes {
+export function registerRoutes(
+  store: Store,
+  options: { readonly now?: () => Date } = {},
+): Routes {
   // The transcript import routes are built over the same owned store, and their
   // transcript service borrows that store, so an import and every ordinary
   // store write share the store's one mutation queue and originals; the
@@ -168,7 +179,7 @@ export function registerRoutes(store: Store): Routes {
   // when an import POST first needs it, so registering the routes (and a
   // startup that never imports) needs nothing beyond what every existing page
   // already reads.
-  const base: Routes = appRoutes(store);
+  const base: Routes = appRoutes(store, options);
   const hierarchy = hierarchyRoutes(store);
   const work = workRoutes(store);
   const meetings = meetingRoutes(store);
@@ -176,6 +187,7 @@ export function registerRoutes(store: Store): Routes {
   const archived = archivedRoutes(store).archived;
   const kanban = kanbanRoutes(store);
   const imports = transcriptImportRoutes(store);
+  const time = composeTimeRoutes(store, options.now);
   const table: PathRouteTable<HierarchyPathMatch> = {
     match: (path: string) => {
       // The archive endpoints and the archived discovery page are matched
@@ -186,6 +198,11 @@ export function registerRoutes(store: Store): Routes {
       const archiveMatch = matchArchivePath(path);
       if (archiveMatch !== null) return archiveMatch;
       if (path.split("?")[0] === "/archived") return { pattern: "/archived", id: "" };
+      // The guarded Time destinations are exact fixed shapes and the canonical
+      // `/time/time-N` entry pattern, so they are matched before any unrelated
+      // hierarchy fallback can claim one of their segments.
+      const timeMatch = matchTimePath(path);
+      if (timeMatch !== null) return { pattern: "/archived", id: "", time: timeMatch };
       const matched = matchHierarchyPath(path);
       if (matched !== null) return matched;
       // The board paths (`/kanban`, `/:family/:id/kanban` and
@@ -211,6 +228,9 @@ export function registerRoutes(store: Store): Routes {
       // shapes, never a request-controlled destination. The archive endpoints
       // are POST-only: a GET finds the unarchive slot's `get`, which is absent,
       // and the shell answers 405 before any handler runs.
+      if (matched.time !== undefined) {
+        return time.route(matched.time, method);
+      }
       if (matched.pattern === "/archived") {
         return method === "GET" ? adaptRoute(archived.get) : undefined;
       }

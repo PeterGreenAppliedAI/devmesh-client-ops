@@ -238,7 +238,7 @@ function newMenuLinks(body: string): { href: string; label: string }[] {
     .links.map((link) => ({ href: link.href, label: link.label }));
 }
 
-/** The eight fixed primary destinations, in order, as name/href pairs. */
+/** The nine fixed primary destinations, in order, as name/href pairs. */
 const PRIMARY_PAIRS = [
   ["Home", "/"],
   ["Search", "/search"],
@@ -247,6 +247,7 @@ const PRIMARY_PAIRS = [
   ["Tasks", "/tasks"],
   ["Work items", "/items"],
   ["Meetings", "/meetings"],
+  ["Time", "/time"],
   ["Archived", "/archived"],
 ] as const;
 
@@ -457,7 +458,7 @@ describe("layout: every application page is wrapped in the shared shell", () => 
         assert.deepEqual(
           links.map((link) => [link.label, link.href]),
           PRIMARY_PAIRS.map((pair) => [...pair]),
-          `${path} carries the eight fixed destinations in order`,
+          `${path} carries the nine fixed destinations in order`,
         );
         // The one global destination marks its own section current.
         assert.deepEqual(
@@ -633,7 +634,7 @@ describe("layout: every application page is wrapped in the shared shell", () => 
         assert.deepEqual(
           links.map((link) => [link.label, link.href]),
           PRIMARY_PAIRS.map((pair) => [...pair]),
-          `${entry.path} carries the eight fixed destinations in order`,
+          `${entry.path} carries the nine fixed destinations in order`,
         );
         assert.deepEqual(
           links.filter((link) => link.current).map((link) => link.href),
@@ -841,7 +842,7 @@ describe("layout: every application page is wrapped in the shared shell", () => 
       assert.deepEqual(
         navLinks(reply.body).map((link) => [link.label, link.href]),
         PRIMARY_PAIRS.map((pair) => [...pair]),
-        "the eight fixed destinations in order",
+        "the nine fixed destinations in order",
       );
       assert.deepEqual(
         navLinks(reply.body).filter((link) => link.current).map((link) => link.href),

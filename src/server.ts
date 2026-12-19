@@ -12,6 +12,9 @@ import type { AddressInfo, Socket } from "node:net";
 import {
   escapeHtml,
   FormError,
+  layoutScripts,
+  PAGE_HEADERS,
+  pageHeadersFor,
   redirect,
   renderForm,
   renderFormError,
@@ -31,8 +34,10 @@ import { health } from "./index.ts";
 import { UI_STYLE } from "./ui-style.ts";
 import { UI_STYLESHEET_PATH } from "./ui-stylesheet.ts";
 import {
+  currentInstant,
   layoutContextFor,
   layoutContextForFormError,
+  runWithTimerScope,
   type LayoutContext,
 } from "./layout.ts";
 import { MissingRecordError, ValidationError, type Store } from "./store.ts";
@@ -385,6 +390,13 @@ export interface ServerOptions {
   readonly store: Store;
   readonly port: number;
   readonly routes: Routes;
+  /**
+   * The injected reference clock for the request-scoped timer projection, so
+   * the header's running timer, an explicit page layout and every transcript
+   * measurement in one response agree on the same instant. Absent, the wall
+   * clock is read lazily once per response.
+   */
+  readonly now?: () => Date;
 }
 
 export interface StartedServer {
@@ -485,6 +497,76 @@ function sendPage(res: ServerResponse, status: number, page: Page): void {
   send(res, status, page.html, "text/html; charset=utf-8", page.headers);
 }
 
+/**
+ * Merge a wrapped page's own response headers with the headers of the document
+ * the shell actually rendered, case-insensitively. Unrelated route headers are
+ * kept, and the content-security policy keeps its original restrictions while
+ * authorizing exactly the trusted script hashes the rendered document selects:
+ * an existing `script-src` directive is folded into the one directive rather
+ * than duplicated, and no broad script permission is ever added.
+ */
+function mergeWrappedHeaders(
+  routeHeaders: Readonly<Record<string, string>>,
+  rendered: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const merged = new Map<string, { name: string; value: string }>();
+  for (const [name, value] of Object.entries(rendered)) {
+    merged.set(name.toLowerCase(), { name, value });
+  }
+  const scriptSources = scriptSourcesOf(rendered["Content-Security-Policy"] ?? PAGE_HEADERS["Content-Security-Policy"]);
+  for (const [name, value] of Object.entries(routeHeaders)) {
+    const key = name.toLowerCase();
+    if (key === "content-security-policy") {
+      merged.set(key, { name, value: withScriptSources(value, scriptSources) });
+    } else {
+      const existing = merged.get(key);
+      merged.set(key, { name: existing === undefined ? name : existing.name, value });
+    }
+  }
+  if (!merged.has("content-security-policy") && scriptSources.length > 0) {
+    merged.set("content-security-policy", {
+      name: "Content-Security-Policy",
+      value: withScriptSources(PAGE_HEADERS["Content-Security-Policy"], scriptSources),
+    });
+  }
+  const headers: Record<string, string> = {};
+  for (const entry of merged.values()) headers[entry.name] = entry.value;
+  return headers;
+}
+
+/** The source expressions of a policy's `script-src` directive, in order. */
+function scriptSourcesOf(policy: string): readonly string[] {
+  for (const directive of policy.split(";")) {
+    const tokens = directive.trim().split(/\s+/).filter((token) => token !== "");
+    if (tokens.length > 0 && tokens[0].toLowerCase() === "script-src") return tokens.slice(1);
+  }
+  return [];
+}
+
+/**
+ * One policy with a single `script-src` directive carrying the existing
+ * directive's own sources plus the rendered document's authorized hashes, in
+ * order and without duplicates. A policy that already authorizes every
+ * supplied source is returned unchanged.
+ */
+function withScriptSources(policy: string, additions: readonly string[]): string {
+  const existing = scriptSourcesOf(policy);
+  if (additions.every((source) => existing.includes(source))) return policy;
+  const sources = [...existing];
+  for (const source of additions) {
+    if (!sources.includes(source)) sources.push(source);
+  }
+  const kept = policy
+    .split(";")
+    .map((directive) => directive.trim())
+    .filter((directive) => directive !== "")
+    .filter((directive) => (directive.split(/\s+/)[0] ?? "").toLowerCase() !== "script-src");
+  kept.push(`script-src ${sources.join(" ")}`);
+  return kept.join("; ");
+}
+
+
+
 function sendRedirect(res: ServerResponse, target: Redirect): void {
   // A POST/redirect/GET: 303 keeps the follow-up a GET, so GET never mutates
   // when the browser follows it.
@@ -543,9 +625,14 @@ function sendLayoutPage(
   const layout = layoutContextFor(requestPath, store.snapshot());
   // Replace the document with the shell but keep the page's own response
   // headers: only the markup is rebuilt here, so a route that returned its own
-  // headers through `Page` keeps them at the response boundary.
+  // headers through `Page` keeps them at the response boundary, with the
+  // trusted script hashes the rendered shell actually authorizes merged into
+  // the policy rather than replaced.
   const rendered = renderPage(page.title, page.body, layout);
-  sendPage(res, status, { ...rendered, headers: page.headers });
+  sendPage(res, status, {
+    ...rendered,
+    headers: mergeWrappedHeaders(page.headers, rendered.headers),
+  });
 }
 
 /**
@@ -884,6 +971,7 @@ function rejectionMessage(status: number): string {
 
 export async function startServer(options: ServerOptions): Promise<StartedServer> {
   const { routes } = options;
+  const clock = options.now ?? ((): Date => new Date());
   let canonical = "";
   let allowed: ReadonlyArray<{ origin: string; authority: string }> = [];
 
@@ -972,7 +1060,11 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
     req.once("error", inputLost);
     res.once("finish", state.replyDone);
     res.once("close", state.replyDone);
-    void handle(req, res, state).catch(() => {
+    // One request runs inside the response-scoped clock: its first clock read
+    // fixes one reference instant shared by the header timer, the page body and
+    // every transcript measurement, and a request refused before any render
+    // reads no clock at all.
+    void runWithTimerScope(clock, () => handle(req, res, state)).catch(() => {
       // A path that already settled this request owns its reply or closure.
       if (state.settled) return;
       if (res.headersSent || res.writableEnded || res.destroyed || !req.socket.writable) {
