@@ -1356,14 +1356,14 @@ describe("operational: a client detail page's own section creation links", () =>
       assert.equal(meetings.title, "Meetings");
       assert.equal(meetings.link("Add meeting")?.href, `/new/meeting?client=${client.id}`);
 
-      const decisions = page.section("decisions");
-      assert.ok(decisions !== undefined, "the Decisions panel is marked");
-      assert.equal(decisions.title, "Decisions");
+      const decisions = page.section("work-items");
+      assert.ok(decisions !== undefined, "the Work items card is marked");
+      assert.equal(decisions.title, "Work items");
       assert.equal(decisions.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
 
       // Each creation link lives in its own panel, not elsewhere on the page.
       assert.equal(meetings.link("Add work item"), undefined);
-      assert.equal(decisions.link("Add meeting"), undefined);
+      assert.equal(decisions?.link("Add meeting"), undefined);
       assert.equal(page.section("current-tasks")?.link("Add task")?.href, `/new/task?client=${client.id}`);
     } finally {
       await server.close();

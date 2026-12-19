@@ -1534,17 +1534,23 @@ describe("hierarchy pages", () => {
       const emptyTasks = sectionIn(emptyWork, "Current tasks");
       assert.match(emptyTasks, /No current tasks\./);
       assert.equal(anchorLabelled(emptyTasks, "Add task").href, `/new/task?client=${client.id}`);
-      assert.equal(anchorLabelled(sectionIn(clientMeetingFragment(empty.body), "Decisions"), "Add work item").href, `/new/work-item?client=${client.id}`);
-      assert.match(sectionIn(clientMeetingFragment(empty.body), "Decisions"), /No decisions recorded yet\./);
+      const emptyItems = sectionIn(emptyWork, "Work items");
+      assert.equal(anchorLabelled(emptyItems, "Add work item").href, `/new/work-item?client=${client.id}`);
+      assert.match(emptyItems, /No open work items\./);
       assert.equal(
         (emptyWork.match(/class="action-primary primary-add ui-link"/g) ?? []).length,
         1,
-        "one Add task in the Work pair",
+        "one Add task in the Work stack",
+      );
+      assert.equal(
+        (emptyWork.match(/class="secondary-add ui-link"/g) ?? []).length,
+        1,
+        "one Add work item in the Work stack",
       );
       assert.equal(
         (clientMeetingFragment(empty.body).match(/class="secondary-add ui-link"/g) ?? []).length,
-        2,
-        "one Add work item and one Add meeting in the Meetings pair",
+        1,
+        "one Add meeting in the Meetings stack",
       );
       for (const title of ["Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items"]) {
         assert.ok(!empty.body.includes(`<h2>${title}</h2>`), title);
@@ -1568,10 +1574,8 @@ describe("hierarchy pages", () => {
       const work = clientWorkFragment(filled.body);
       assert.ok(work.includes(`href="/new/task?client=${client.id}" class="action-primary primary-add ui-link">`));
       assert.ok(
-        clientMeetingFragment(filled.body).includes(
-          `href="/new/work-item?client=${client.id}" class="secondary-add ui-link">`,
-        ),
-        "the client's one Add work item leads Decisions in the Meetings pair",
+        work.includes(`href="/new/work-item?client=${client.id}" class="secondary-add ui-link">`),
+        "the client's one Add work item leads the Work items card of the Work stack",
       );
       assert.ok(!work.includes("/tasks/new"));
       assert.ok(!work.includes("/items/new"));

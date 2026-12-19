@@ -1072,6 +1072,31 @@ export const UI_STYLE = [
   ".client-meeting-row>.meeting-text>small{color:var(--muted);min-width:0;overflow-wrap:anywhere}",
   ".client-meeting-row>.pencil-edit{margin-left:auto;flex:0 0 auto}",
   ".client-grid .section>.rows>li.row{display:block}",
+  // The client Work stack's remembered history: both cards carry one counted
+  // switch in their heading bar, between the heading and the trailing Add
+  // action, aligned on one row and taking the free width so the two switches of
+  // the stack begin at the same edge. Its inherited button margin is reset so
+  // the control sits in the band rather than below it, and a phone width gives
+  // the switch its own aligned row beneath the heading.
+  ".client-pair.client-pair.client-grid .panelhead [data-history-switch]{flex:1 1 auto;margin:var(--space-0) auto var(--space-0) var(--space-0);min-width:0;max-width:100%}",
+  ".client-pair.client-pair.client-grid .panelhead [data-history-switch] button{margin-top:var(--space-0);margin-bottom:var(--space-0)}",
+  ".client-pair.client-grid [data-work-group] .panelhead{flex-wrap:wrap}",
+  // One open category band: an icon-led heading on the quiet inset surface of
+  // the mockup, spanning the card with the card's own gutter, followed by that
+  // category's rows.
+  ".client-pair.client-pair.client-grid .kind-title{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-0) var(--space-4);padding:var(--space-2);font-size:var(--size-sm);font-weight:var(--weight-semibold);line-height:var(--line-height);color:var(--text);background:var(--surface-muted);border-radius:var(--radius-control);min-width:0;overflow-wrap:anywhere}",
+  ".client-pair.client-pair.client-grid .kind-title .ico{width:16px;height:16px;flex:0 0 auto;color:var(--muted)}",
+  ".client-pair.client-pair.client-grid .section>.panelhead+[data-work-group]{padding:var(--space-0)}",
+  ".client-pair.client-grid [data-work-group]{min-width:0}",
+  // The revealed history sits at the card's own content inset: one period
+  // panel inside the gutter, each period bar and each revealed row stated on
+  // that same edge, and the finished date line quiet text inside the row.
+  ".client-pair.client-pair.client-grid .history{margin:var(--space-2) var(--space-4) var(--space-3);padding:var(--space-0);border:var(--space-0) solid var(--divider);border-radius:var(--space-0);background:var(--surface);min-width:0}",
+  ".client-pair.client-pair.client-grid .history .history-period>summary{padding:var(--space-2);border-radius:var(--radius-control);min-height:32px}",
+  ".client-pair.client-pair.client-grid .history [data-row-list]>li.row{padding-inline:var(--space-2)}",
+  ".client-pair.client-pair.client-grid .history .history-finished{display:block;margin-top:var(--space-1);font-size:var(--size-xs);font-weight:var(--weight-semibold);color:var(--success-text)}",
+  ".client-pair.client-pair.client-grid .history [data-history-period=earlier] .history-finished{color:var(--muted);font-weight:var(--weight-regular)}",
+  "@media (max-width:760px){.client-pair.client-pair.client-grid .panelhead [data-history-switch]{flex-basis:100%;margin:var(--space-1) var(--space-0) var(--space-0)}.client-pair.client-pair.client-grid .kind-title{margin-inline:var(--space-2)}.client-pair.client-pair.client-grid .history{margin-inline:var(--space-2)}}",
   // At a desktop width the client container is a plain flow root and its two
   // upper cards start side by side: Profile floats left and Work clears back
   // under it, Engagements floats right. Meetings is the one continuation that

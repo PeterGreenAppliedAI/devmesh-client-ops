@@ -1174,8 +1174,8 @@ describe("hierarchy: summaries and direct sections", () => {
         "Profile",
         "Engagements",
         "Current tasks",
+        "Work items",
         "Meetings",
-        "Decisions",
         "Record management",
       ]);
 
@@ -1270,7 +1270,7 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       // that panel's rows; its one Add work item chooser leads Decisions.
       const current = sectionIn(work, "Current tasks");
       assert.equal(anchorLabelled(current, "Add task").href, `/new/task?client=${s.client.id}`);
-      assert.equal(anchorLabelled(fragmentOf(mainBody(page.body), "meetings"), "Add work item").href, `/new/work-item?client=${s.client.id}`);
+      assert.equal(anchorLabelled(work, "Add work item").href, `/new/work-item?client=${s.client.id}`);
       assert.equal(anchorLabelled(current, "Add task").href, `/new/task?client=${s.client.id}`);
       assert.ok(current.indexOf("Add task") < current.indexOf('<li class="row">'));
 
@@ -1289,11 +1289,11 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       // categories render no heading at all.
       assert.ok(current.includes(`href="/tasks/${s.onlyTask.id}"`));
       assert.ok(current.includes(`href="/tasks/${s.projectTask.id}"`));
-      const decisions = sectionIn(fragmentOf(mainBody(page.body), "meetings"), "Decisions");
-      assert.match(decisions, /No decisions recorded yet\./);
-      assert.equal(anchorLabelled(decisions, "Add work item").href, `/new/work-item?client=${s.client.id}`);
+      const workItemsCard = sectionIn(work, "Work items");
+      assert.match(workItemsCard, /No open work items\./);
+      assert.equal(anchorLabelled(workItemsCard, "Add work item").href, `/new/work-item?client=${s.client.id}`);
       for (const empty of ["Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items"]) {
-        assert.ok(!work.includes(`<h2>${empty}</h2>`), empty);
+        assert.ok(!work.includes(`<h3>${empty}</h3>`), empty);
       }
       const meetings = sectionIn(fragmentOf(mainBody(page.body), "meetings"), "Meetings");
       assert.equal(anchorLabelled(meetings, "Add meeting").href, `/new/meeting?client=${s.client.id}`);
@@ -1462,11 +1462,21 @@ describe("hierarchy: client-scoped work and creation paths", () => {
       // beside their own quiet empty sentences.
       const emptyWork = clientWorkFragment(mainBody(page.body));
       assert.match(sectionIn(clientWorkFragment(mainBody(page.body)), "Current tasks"), /No current tasks\./);
-      assert.match(sectionIn(clientMeetingFragment(mainBody(page.body)), "Decisions"), /No decisions recorded yet\./);
+      assert.match(sectionIn(clientWorkFragment(mainBody(page.body)), "Work items"), /No open work items\./);
       assert.equal(
         emptyWork.split('class="action-primary primary-add ui-link"').length - 1,
         1,
-        "one Add task in the Work pair",
+        "one Add task in the Work stack",
+      );
+      assert.equal(
+        (emptyWork.match(/class="secondary-add ui-link"/g) ?? []).length,
+        1,
+        "one Add work item in the Work stack",
+      );
+      assert.equal(
+        (clientMeetingFragment(mainBody(page.body)).match(/class="secondary-add ui-link"/g) ?? []).length,
+        1,
+        "one Add meeting in the Meetings stack",
       );
       assert.match(sectionIn(clientMeetingFragment(mainBody(page.body)), "Meetings"), /No meetings recorded yet\./);
       // The client page's one filled action is its Add task.
@@ -1753,7 +1763,7 @@ describe("hierarchy: one readable detail per record", () => {
       // name is the quiet `Edit` plus the row's own stored title.
       for (const [fragment, href, title] of [
         [work, `/tasks/${task.id}/edit`, "Task <review> & plan"],
-        [meetings, `/items/${item.id}/edit`, "Decision <now> & then"],
+        [work, `/items/${item.id}/edit`, "Decision <now> & then"],
         [meetings, `/meetings/${meeting.id}/edit`, "Kickoff <1> & 2"],
       ] as const) {
         const edit = anchorsOf(fragment).filter((a) => a.href === href);
@@ -1773,6 +1783,7 @@ describe("hierarchy: one readable detail per record", () => {
       // The escaped metacharacter never reaches the markup raw.
       assert.ok(work.includes(escapeHtml("Task <review> & plan")));
       assert.ok(!work.includes("Task <review> & plan"));
+      assert.ok(work.includes(escapeHtml("Decision <now> & then")));
       assert.ok(meetings.includes(escapeHtml("Kickoff <1> & 2")));
     } finally {
       await server.close();
@@ -2545,9 +2556,9 @@ describe("hierarchy: the client detail page read by its own panels", () => {
 
       assert.deepEqual(page.section("profile")?.guidance, ["No profile details yet."]);
       assert.deepEqual(page.section("current-tasks")?.guidance, ["No current tasks."]);
-      assert.deepEqual(page.section("decisions")?.guidance, ["No decisions recorded yet."]);
+      assert.deepEqual(page.section("work-items")?.guidance, ["No open work items."]);
       assert.equal(page.section("meetings")?.link("Add meeting")?.href, `/new/meeting?client=${client.id}`);
-      assert.equal(page.section("decisions")?.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+      assert.equal(page.section("work-items")?.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
 
       // The jump bar follows the header and lands on real fragments.
       assert.deepEqual(page.jump.map((link) => link.label), ["Profile", "Work", "Meetings", "Client board"]);
@@ -2622,7 +2633,7 @@ describe("hierarchy: the client detail page read by its own panels", () => {
       const page = new ClientPage(reply.body);
 
       assert.equal(page.section("current-tasks")?.row(task.id)?.title, "Task <review> & plan");
-      assert.equal(page.section("decisions")?.row(item.id)?.title, "Decision <now> & then");
+      assert.equal(page.section("work-items")?.row(item.id)?.title, "Decision <now> & then");
       assert.equal(page.section("meetings")?.row(meeting.id)?.title, "Kickoff <1> & 2");
       assert.equal(page.section("current-tasks")?.row(task.id)?.edit?.label, "Edit Task <review> & plan");
       // The raw markup still escapes each metacharacter once, in the element

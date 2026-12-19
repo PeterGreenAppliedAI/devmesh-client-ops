@@ -1,0 +1,451 @@
+/**
+ * Remembered Show done and Show closed on the client detail page, end to end
+ * over real loopback HTTP: the Current tasks card reveals the client's done
+ * tasks under the shared periods and the Work items card reveals its closed
+ * items across every kind in one history, each behind its own counted switch,
+ * while the Meetings stack keeps its own history and the two choices stay
+ * independent.
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import { registerRoutes } from "../src/index.ts";
+import { appRoutes, startServer, type Routes } from "../src/server.ts";
+import { openStore, type Store } from "../src/store.ts";
+import { ClientPage } from "./client-page.ts";
+import { readScopedHistorySwitch, readHistoryPeriodsIn } from "./history-page.ts";
+import { attrOf, type PageElement } from "./page-reader.ts";
+
+const roots: string[] = [];
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "client-history-"));
+  roots.push(dir);
+  return dir;
+}
+
+/** Pin the local system day at midday so no time zone moves the reference day. */
+function withSystemClock(read: () => Date): () => void {
+  const Real = Date;
+  class FixedDate extends Real {
+    constructor(...args: unknown[]) {
+      if (args.length === 0) super(read().getTime());
+      else super(...(args as [number]));
+    }
+
+    static override now(): number {
+      return read().getTime();
+    }
+  }
+  globalThis.Date = FixedDate as unknown as DateConstructor;
+  return () => {
+    globalThis.Date = Real;
+  };
+}
+
+/** Point the injected clock at one stored day and return its restore callback. */
+function clockOn(year: number, month: number, date: number): () => void {
+  return withSystemClock(() => new Date(year, month - 1, date, 12, 0, 0));
+}
+
+interface Reply {
+  readonly status: number;
+  readonly headers: Record<string, string | string[] | undefined>;
+  readonly body: string;
+}
+
+function send(
+  base: string,
+  options: { method?: string; path?: string; form?: Record<string, string>; cookie?: string } = {},
+): Promise<Reply> {
+  const url = new URL(base);
+  const method = options.method ?? "GET";
+  const body = options.form === undefined ? "" : new URLSearchParams(options.form).toString();
+  const headers: Record<string, string | number> = {
+    host: url.host,
+    "content-length": Buffer.byteLength(body),
+  };
+  if (method === "POST") {
+    headers["content-type"] = "application/x-www-form-urlencoded";
+    headers.origin = base;
+  }
+  if (options.cookie !== undefined) headers.cookie = options.cookie;
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: url.hostname, port: Number(url.port), method, path: options.path ?? "/", headers, agent: false },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+function cookieOf(reply: Reply): string {
+  const raw = reply.headers["set-cookie"];
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  return (first ?? "").split(";")[0] ?? "";
+}
+
+function seeded(): string {
+  const directory = tempDir();
+  writeFileSync(
+    join(directory, "workspace.json"),
+    JSON.stringify({
+      schemaVersion: 6,
+      clients: [
+        {
+          id: "client-1",
+          name: "Northwind Advisory",
+          background: "",
+          contacts: "",
+          stakeholders: "",
+          requirements: "",
+          objectives: "",
+        },
+      ],
+      engagements: [
+        { id: "engagement-1", clientId: "client-1", name: "Discovery", objectives: "", status: "active" },
+        { id: "engagement-2", clientId: "client-1", name: "Delivery", objectives: "", status: "active" },
+      ],
+      projects: [
+        { id: "project-1", engagementId: "engagement-1", name: "Pricing review", objectives: "", status: "active" },
+        {
+          id: "project-2",
+          engagementId: "engagement-1",
+          name: "Legacy audit",
+          objectives: "",
+          status: "completed",
+          archived: true,
+        },
+      ],
+      tasks: [
+        {
+          id: "task-1",
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          projectId: "project-1",
+          title: "Waiting on the client",
+          status: "waiting",
+          priority: "high",
+          owner: "Sam Rivera",
+          dueDate: "2027-01-15",
+          context: "",
+        },
+        {
+          id: "task-2",
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          projectId: "project-1",
+          title: "Dated done task",
+          status: "done",
+          priority: "normal",
+          owner: "",
+          context: "",
+          finishedOn: "2026-12-17",
+        },
+        {
+          id: "task-3",
+          clientId: "client-1",
+          engagementId: "engagement-2",
+          title: "Undated done task",
+          status: "done",
+          priority: "normal",
+          owner: "",
+          context: "",
+        },
+        {
+          id: "task-4",
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          projectId: "project-2",
+          title: "Archived project done task",
+          status: "done",
+          priority: "normal",
+          owner: "",
+          context: "",
+          finishedOn: "2026-12-16",
+        },
+      ],
+      items: [
+        {
+          id: "item-1",
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          kind: "blocker",
+          title: "Await finance approval",
+          context: "",
+          state: "open",
+        },
+        {
+          id: "item-2",
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          kind: "decision",
+          title: "Pricing sheet is out of date",
+          context: "",
+          state: "open",
+        },
+        {
+          id: "item-3",
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          kind: "question",
+          title: "Closed question",
+          context: "",
+          state: "closed",
+          finishedOn: "2026-12-17",
+        },
+        {
+          id: "item-4",
+          clientId: "client-1",
+          engagementId: "engagement-2",
+          kind: "decision",
+          title: "Closed decision",
+          context: "",
+          state: "closed",
+          finishedOn: "2026-12-10",
+        },
+      ],
+      meetings: [
+        {
+          id: "meeting-1",
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          title: "Weekly check-in",
+          date: "2026-12-03",
+          notes: "",
+        },
+      ],
+      activity: [],
+      nextActivityId: 1,
+      transcripts: [],
+      nextIds: { clients: 2, engagements: 3, projects: 3, tasks: 5, items: 5, meetings: 2 },
+    }),
+    "utf8",
+  );
+  return directory;
+}
+
+const IDS = {
+  client: "client-1",
+  waiting: "task-1",
+  doneWeek: "task-2",
+  doneUndated: "task-3",
+  doneArchived: "task-4",
+  blocker: "item-1",
+  decision: "item-2",
+  closedQuestion: "item-3",
+  closedDecision: "item-4",
+  meeting: "meeting-1",
+} as const;
+
+async function started(clock: () => Date): Promise<{ origin: string; store: Store; close(): Promise<void> }> {
+  const store = await openStore(seeded(), { now: clock });
+  const server = await startServer({
+    store,
+    port: 0,
+    routes: { ...registerRoutes(store), ...appRoutes(store, { now: clock }) } as Routes,
+  });
+  return {
+    origin: server.origin,
+    store,
+    async close() {
+      await server.close();
+      await store.close();
+    },
+  };
+}
+
+describe("client detail: remembered Show done and Show closed", () => {
+  it("reveals the client's done tasks under their periods and keeps the enabled choice", async () => {
+    const restore = clockOn(2026, 12, 18);
+    const app = await started(() => new Date(2026, 11, 18, 12, 0, 0));
+    const server = { origin: app.origin };
+    try {
+      const w = IDS;
+      const path = `/clients/${w.client}`;
+
+      // At 18 December the page shows only the waiting task, with Show done
+      // counted for the two visible done tasks and off.
+      const page = await send(server.origin, { path });
+      assert.equal(page.status, 200);
+      const read = new ClientPage(page.body);
+      const current = read.section("current-tasks");
+      assert.ok(current !== undefined);
+      assert.deepEqual(current!.rows.map((row) => row.id), [w.waiting], "only the waiting task is current");
+      const showDone = readScopedHistorySwitch(read.page, current!.element, "done");
+      assert.equal(showDone.label, "Show done 2");
+      assert.equal(showDone.enabled, false);
+      assert.equal(showDone.formAction, "/preferences/history");
+      assert.equal(showDone.formMethod, "post");
+      assert.equal(showDone.fields["value"], "1");
+      assert.equal(showDone.fields["kind"], "done");
+      assert.equal(showDone.fields["returnTo"], path);
+      const hidden = readHistoryPeriodsIn(read.page, current!.element, (element: PageElement) =>
+        attrOf(element, "data-record-id"),
+      );
+      assert.deepEqual(hidden, [], "the finished groups are revealed only when the choice is on");
+
+      // Activating the switch stores the choice and redirects back to the page.
+      const toggled = await send(server.origin, {
+        method: "POST",
+        path: showDone.formAction,
+        form: showDone.fields,
+      });
+      assert.equal(toggled.status, 303);
+      assert.equal(String(toggled.headers.location), path);
+      const cookie = cookieOf(toggled);
+      assert.match(cookie, /^devmesh_show_done=/);
+
+      // The remembered choice reveals the dated done task under This week and
+      // leaves the undated one in the collapsed Earlier group.
+      const enabled = await send(server.origin, { path, cookie });
+      const enabledRead = new ClientPage(enabled.body);
+      const enabledCurrent = enabledRead.section("current-tasks")!;
+      const periods = readHistoryPeriodsIn(enabledRead.page, enabledCurrent.element, (element) => element);
+      assert.deepEqual(
+        periods.map((one) => [one.period, one.count]),
+        [
+          ["this-week", "1"],
+          ["earlier", "1"],
+        ],
+        "the three visible done tasks group into This week and Earlier",
+      );
+      assert.deepEqual(
+        periods.map((one) => one.open),
+        [true, false],
+        "This week opens and Earlier stays collapsed",
+      );
+      const weekRows = readHistoryPeriodsIn(enabledRead.page, enabledCurrent.element, (element) => element)[0]!;
+      const weekIds = weekRows.rows.map((row) => attrOf(row, "data-record-id"));
+      assert.ok(weekIds.includes(w.doneWeek), "the dated done task sits under This week");
+      assert.equal(enabledRead.page.descendants(weekRows.element).some((e) => e.text.includes("Finished on")), true);
+
+      // Opening Earlier exposes the undated legacy task with its own message,
+      // its detail link and its named edit link.
+      const bodyText = enabled.body;
+      assert.ok(bodyText.includes("Undated done task"), "the undated legacy task is revealed");
+      assert.ok(bodyText.includes(`href="/tasks/${w.doneUndated}"`), "its detail link is present");
+      assert.ok(bodyText.includes(`href="/tasks/${w.doneUndated}/edit"`), "its named edit link is present");
+      assert.ok(bodyText.includes("Edit Undated done task"), "its edit control is named");
+      // The archived project's task is excluded from the visible selection.
+      assert.ok(!bodyText.includes(`/tasks/${w.doneArchived}`), "an archived project's task is not visible");
+
+      // Fresh browser state keeps the choice off and the count unchanged.
+      const fresh = await send(server.origin, { path });
+      const freshRead = new ClientPage(fresh.body);
+      assert.equal(
+        readScopedHistorySwitch(freshRead.page, freshRead.section("current-tasks")!.element, "done").enabled,
+        false,
+      );
+      // The board link leaves for the client's own board.
+      assert.equal(freshRead.boardLink?.href, `${path}/kanban`);
+    } finally {
+      await app.close();
+      restore();
+    }
+  });
+
+  it("reveals closed work items across every kind once behind Show closed, keeping Meetings apart", async () => {
+    const restore = clockOn(2026, 12, 18);
+    const app = await started(() => new Date(2026, 11, 18, 12, 0, 0));
+    const server = { origin: app.origin };
+    try {
+      const w = IDS;
+      const path = `/clients/${w.client}`;
+      const meeting = { id: IDS.meeting };
+
+      const page = await send(server.origin, { path });
+      const read = new ClientPage(page.body);
+      // The Work items card holds the open blocker and open decision only.
+      const workItems = read.section("work-items");
+      assert.ok(workItems !== undefined, "the Work items card is drawn");
+      assert.equal(workItems!.title, "Work items");
+      const showClosed = readScopedHistorySwitch(read.page, workItems!.element, "closed");
+      assert.equal(showClosed.label, "Show closed 2");
+      assert.equal(showClosed.enabled, false);
+      assert.equal(showClosed.fields["returnTo"], path);
+      assert.deepEqual(
+        read.page
+          .within(workItems!.element, "data-work-group")
+          .map((one) => attrOf(one, "data-work-group")),
+        ["open-blockers", "decisions"],
+        "only the populated open categories render, in the documented order",
+      );
+      assert.equal(workItems!.link("Add work item")?.href, `/new/work-item?client=${w.client}`);
+      assert.equal(workItems!.row(w.blocker)?.status, "Open");
+      assert.equal(workItems!.row(w.decision)?.kind, "Decision");
+      assert.ok(!workItems!.rows.some((row) => row.id === w.closedQuestion));
+      assert.ok(!workItems!.rows.some((row) => row.id === w.closedDecision));
+
+      // The Meetings stack carries its own history, and the Show done choice on
+      // Current tasks is still off.
+      assert.deepEqual(read.jumpTargetTitles("#meetings"), ["Meetings"]);
+      assert.equal(read.meetingsSection?.row(IDS.meeting)?.title, "Weekly check-in");
+      const showDone = readScopedHistorySwitch(read.page, read.section("current-tasks")!.element, "done");
+      assert.equal(showDone.enabled, false);
+
+      // Enabling Show closed adds the closed question under This week and the
+      // closed decision under Last week, each once, with its Closed badge and
+      // its own date line.
+      const toggled = await send(server.origin, { method: "POST", path: showClosed.formAction, form: showClosed.fields });
+      const cookie = cookieOf(toggled);
+      const revealed = await send(server.origin, { path, cookie });
+      const revealedRead = new ClientPage(revealed.body);
+      const revealedWork = revealedRead.section("work-items")!;
+      const periods = readHistoryPeriodsIn(revealedRead.page, revealedWork.element, (element) => element);
+      assert.deepEqual(
+        periods.map((one) => [one.period, one.count]),
+        [
+          ["this-week", "1"],
+          ["last-week", "1"],
+        ],
+        "one shared history groups the closed kinds into This week and Last week",
+      );
+      const rowIds = periods.flatMap((one) =>
+        one.rows.map((row) => attrOf(row, "data-record-id")),
+      );
+      assert.deepEqual([...rowIds].sort(), [w.closedQuestion, w.closedDecision].sort());
+      assert.equal(revealed.body.split(`href="/items/${w.closedQuestion}"`).length - 1, 1);
+      assert.equal(revealed.body.split(`href="/items/${w.closedDecision}"`).length - 1, 1);
+      // Each revealed closed row badges its state and states its closing date.
+      for (const id of [w.closedQuestion, w.closedDecision]) {
+        const rowElement = revealedRead.page
+          .within(revealedWork.element, "data-record-id")
+          .find((element) => attrOf(element, "data-record-id") === id);
+        assert.ok(rowElement !== undefined, `${id} is revealed by its own record id`);
+        const time = revealedRead.page.descendants(rowElement).find((element) => attrOf(element, "data-history-date") !== "");
+        assert.ok(time !== undefined || revealedRead.page.within(rowElement, "data-history-date").length > 0,
+          `${id} states its closing date`);
+      }
+      assert.ok(revealed.body.includes("Closed"), "the closed rows badge their state");
+      // The Show done choice stayed off while Show closed is on.
+      assert.equal(
+        readScopedHistorySwitch(revealedRead.page, revealedRead.section("current-tasks")!.element, "done").enabled,
+        false,
+      );
+      // The Meetings panel still owns its own history alone.
+      assert.deepEqual(revealedRead.jumpTargetTitles("#meetings"), ["Meetings"]);
+    } finally {
+      await app.close();
+      restore();
+    }
+  });
+});

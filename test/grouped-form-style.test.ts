@@ -1410,7 +1410,7 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
             const clientPage = new ClientPage(html);
             assert.deepEqual(
               clientPage.sections.map((one) => one.title),
-              ["Profile", "Engagements", "Current tasks", "Meetings", "Decisions", "Record management"],
+              ["Profile", "Engagements", "Current tasks", "Work items", "Meetings", "Record management"],
               `${at}: the panels follow the document order`,
             );
             const inFlow = clientPage.page.elements.filter((one) => {
@@ -1419,6 +1419,35 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
               return inGrid && !attrOf(one, "class").includes("client-management");
             });
             assert.equal(inFlow.length, 5, `${at}: four cards and two stacks in the flow`);
+            // The two Work cards and the one Meetings card are the top-level
+            // cards inside those stacks: the nested open categories sit inside
+            // the Work items card and are never top-level cards of their own.
+            const workStack = clientPage.page.byId("work");
+            const meetingsStack = clientPage.page.byId("meetings");
+            assert.ok(workStack !== undefined, `${at}: the Work stack carries its #work destination`);
+            assert.ok(meetingsStack !== undefined, `${at}: the Meetings stack carries its #meetings destination`);
+            assert.deepEqual(
+              clientPage.page
+                .descendants(workStack)
+                .filter((one) => one.tag === "section" && attrOf(one, "data-work-group") !== "")
+                .map((one) => attrOf(one, "data-work-group")),
+              ["current-tasks", "work-items"],
+              `${at}: the Work stack holds Current tasks then Work items`,
+            );
+            assert.deepEqual(
+              clientPage.page
+                .descendants(meetingsStack)
+                .filter((one) => one.tag === "section" && attrOf(one, "data-panel") !== "")
+                .map((one) => attrOf(one, "data-panel")),
+              ["meetings"],
+              `${at}: the Meetings stack holds Meetings alone`,
+            );
+            const topLevelCards = clientPage.sections.filter((one) => !one.nested);
+            assert.deepEqual(
+              topLevelCards.map((one) => one.title),
+              ["Profile", "Engagements", "Current tasks", "Work items", "Meetings", "Record management"],
+              `${at}: the page's top-level cards are counted separately from the nested category sections`,
+            );
             assert.equal(
               clientPage.page.elements.filter((one) => attrOf(one, "class").includes("client-management")).length,
               1,
@@ -1476,18 +1505,23 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
               const profile = boxes["Profile"]!;
               const engagements = boxes["Engagements"]!;
               const tasks = boxes["Current tasks"]!;
+              const items = boxes["Work items"]!;
               const meetings = boxes["Meetings"]!;
-              const decisions = boxes["Decisions"]!;
               // Two paired columns: the left half starts at the grid's edge and
               // the right half ends at its edge, with a positive gutter between.
               assert.ok(Math.abs(profile.left - gridBox.left) <= 0.5, `${at}: Profile leads the left column`);
               assert.ok(Math.abs(engagements.right - gridBox.right) <= 0.5, `${at}: Engagements closes the right column`);
               assert.ok(engagements.left - profile.right > 0, `${at}: the paired columns keep a gutter`);
               assert.ok(Math.abs(tasks.left - profile.left) <= 0.5, `${at}: the Work stack continues the left column`);
-              assert.ok(Math.abs(decisions.right - engagements.right) <= 0.5,
+              assert.ok(Math.abs(meetings.right - engagements.right) <= 0.5,
                 `${at}: the Meetings stack closes the right column`);
               assert.ok(meetings.top >= engagements.bottom - 0.5, `${at}: Meetings follows Engagements in the right column`);
               assert.ok(tasks.top >= profile.bottom - 0.5, `${at}: Current tasks follows Profile in the left column`);
+              assert.ok(items.top >= tasks.bottom - 0.5, `${at}: Work items follows Current tasks in the left column`);
+              assert.ok(
+                Math.abs(items.left - profile.left) <= 0.5 && Math.abs(items.right - profile.right) <= 0.5,
+                `${at}: Work items shares the left column with Profile and Current tasks`,
+              );
               // Management sits outside the paired flow, full width, last.
               const management = view.locator('[data-panel="record-management"]').first();
               assert.equal(await management.count(), 1, `${at}: management is drawn once`);
@@ -1505,10 +1539,10 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
               `${at}: Profile is the first jump`);
             assert.deepEqual(clientPage.jumpTargetTitles("#profile"), ["Profile"],
               `${at}: Profile lands on the Profile card`);
-            assert.deepEqual(clientPage.jumpTargetTitles("#work"), ["Current tasks"],
-              `${at}: Work lands on Current tasks`);
-            assert.deepEqual(clientPage.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"],
-              `${at}: Meetings lands on Meetings then Decisions`);
+            assert.deepEqual(clientPage.jumpTargetTitles("#work"), ["Current tasks", "Work items"],
+              `${at}: Work lands on Current tasks then Work items`);
+            assert.deepEqual(clientPage.jumpTargetTitles("#meetings"), ["Meetings"],
+              `${at}: Meetings lands on Meetings alone`);
             const rowContents = view.locator("[data-row-content]");
             const rowCount = await rowContents.count();
             assert.ok(rowCount >= 1, `${at}: the client detail serves rows`);

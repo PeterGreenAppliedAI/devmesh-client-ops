@@ -786,22 +786,31 @@ describe("workspace integration: linked overview and restart", () => {
           "the closed Alpha blocker is absent from the page",
         );
       }
-      const questions = sectionOf(overview.body, "Open questions");
-      assert.match(questions, new RegExp(`href="/items/${ids.items[1]}"`));
-      assert.ok(!questions.includes(`href="/items/${ids.items[7]}"`)); // beta question
+      const questions = new ClientPage(overview.body).section("open-questions");
+      assert.ok(questions !== undefined, "the Work items card carries the Open questions band");
+      assert.ok(questions!.links.some((one) => one.href === `/items/${ids.items[1]}`), "the open Alpha question is listed");
+      assert.ok(!questions!.links.some((one) => one.href === `/items/${ids.items[7]}`), "the Beta question in another client is absent");
 
-      // Decisions list every decision of this client, open or closed, across
-      // its engagements (Alpha's open one, the closed alpha-project one and
-      // Beta's), and no other kind of item.
-      const decisions = sectionOf(overview.body, "Decisions");
+      // The Work items card lists this client's open work items only, across
+      // every kind and engagement, with the closed records behind the counted
+      // Show closed switch. The closed decision is not an open row.
+      const decisionsBand = new ClientPage(overview.body).section("decisions");
+      assert.ok(decisionsBand !== undefined, "the Work items card carries the Decisions band");
       assert.deepEqual(
-        [...decisions.matchAll(/href="\/items\/([^"/]+)"/g)].map((match) => match[1]),
-        [ids.items[0], ids.items[6], ids.items[7]],
+        decisionsBand!.links
+          .map((one) => one.href)
+          .filter((href) => /^\/items\/[^/]+$/.test(href)),
+        [`/items/${ids.items[0]}`, `/items/${ids.items[7]}`],
+        "only the open decisions are listed before Show closed is enabled",
       );
       // A decision's kind is plain stored vocabulary and its state carries the
       // shared semantic badge, both read from the row's structured fields.
-      assert.match(decisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"[^>]*><span class="badge badge-success" data-tone="success">Closed<\/span>/);
-      assert.match(decisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"[^>]*><span class="badge" data-tone="neutral">Open<\/span>/);
+      assert.deepEqual(
+        decisionsBand!.row(ids.items[0])?.statusBadge,
+        { word: "Open", tone: "neutral" },
+        "an open decision badges its own state with the neutral tone",
+      );
+      assert.equal(decisionsBand!.row(ids.items[0])?.kind, "Decision", "the decision names its kind");
       // The closed decision is reachable and shows its closed state.
       const closedDecisionPage = await send(base, { path: `/items/${ids.items[6]}` });
       assert.equal(closedDecisionPage.status, 200);
@@ -816,26 +825,39 @@ describe("workspace integration: linked overview and restart", () => {
       const clientPage = new ClientPage(overview.body);
       assert.deepEqual(
         clientPage.jumpTargetTitles("#work"),
-        ["Current tasks", "Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items"],
-        "the Work destination begins with Current tasks and continues with the populated kinds",
+        ["Current tasks", "Work items"],
+        "the Work destination carries only its two cards",
       );
       assert.deepEqual(
         clientPage.jumpTargetTitles("#meetings"),
-        ["Meetings", "Decisions"],
-        "the Meetings destination begins with Meetings, with Decisions after it",
+        ["Meetings"],
+        "the Meetings destination carries Meetings alone",
+      );
+      // The nested category headings inside the populated Work items card: the
+      // open kinds in their fixed order, with Decisions last.
+      const workItemsCard = clientPage.section("work-items");
+      assert.ok(workItemsCard !== undefined, "the page renders its Work items card");
+      assert.deepEqual(
+        clientPage.categoriesIn(workItemsCard).map((group) => group.title),
+        ["Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items", "Decisions"],
+        "the populated nested categories read inside Work items in order, Decisions last",
       );
       const nextStepGroup = (slug: string): ClientSection => {
         const found = clientPage.section(slug);
         assert.ok(found !== undefined, `the page renders the ${slug} group`);
         return found;
       };
-      // Decisions lists every decision regardless of its state, and sits in the
-      // meeting group beside the meeting history.
+      // The Decisions band lives inside the Work items card and lists the open
+      // decisions; the closed ones stay behind the counted switch.
       const decisionsGroup = clientPage.section("decisions");
-      assert.ok(decisionsGroup !== undefined, "the page renders its Decisions panel");
+      assert.ok(decisionsGroup !== undefined, "the page renders its Decisions band");
       assert.ok(
-        decisionsGroup!.links.some((one) => one.href === `/items/${ids.items[6]}`),
-        "Decisions lists the closed decision",
+        decisionsGroup!.links.some((one) => one.href === `/items/${ids.items[0]}`),
+        "the Decisions band lists the open decision",
+      );
+      assert.ok(
+        !decisionsGroup!.links.some((one) => one.href === `/items/${ids.items[6]}`),
+        "the closed decision sits behind the switch",
       );
       const followUps = nextStepGroup("open-follow-ups");
       const commitments = nextStepGroup("open-commitments");
@@ -1176,9 +1198,9 @@ describe("workspace integration: linked overview and restart", () => {
       // The empty work panels each state their own quiet sentence beside their
       // one client-wide chooser, and the empty next-step headings are not drawn.
       assert.match(sectionOf(emptyOverview.body, "Current tasks"), /No current tasks\./);
-      assert.match(sectionOf(emptyOverview.body, "Decisions"), /No decisions recorded yet\./);
+      assert.match(sectionOf(emptyOverview.body, "Work items"), /No open work items\./);
       for (const heading of ["Open follow-ups", "Open commitments", "Open waiting items"]) {
-        assert.ok(!emptyOverview.body.includes(`<h2>${heading}</h2>`), heading);
+        assert.ok(!emptyOverview.body.includes(`<h3>${heading}</h3>`), heading);
       }
       assert.match(sectionOf(emptyOverview.body, "Meetings"), /No meetings recorded yet\./);
       assert.ok(!emptyOverview.body.includes("/engagements//"));
@@ -1311,14 +1333,28 @@ describe("workspace integration: linked overview and restart", () => {
       );
       assert.match(nextStepGroup(restartedWork, "open-follow-ups"), new RegExp(`href="/items/${ids.items[5]}"`));
 
-      // The closed decision, a decision listed regardless of its state, is
-      // still linked from the restarted overview, together with the open ones.
-      const restartedDecisions = sectionOf(overview.body, "Decisions");
+      // The open decisions stay listed after restart, and the closed decision
+      // is reachable once the remembered Show closed choice is enabled.
+      const restartedDecisions = new ClientPage(overview.body).section("decisions");
+      assert.ok(restartedDecisions !== undefined, "the restarted page keeps its Decisions band");
       assert.deepEqual(
-        [...restartedDecisions.matchAll(/href="\/items\/([^"/]+)"/g)].map((match) => match[1]),
-        [ids.items[0], ids.items[6], ids.items[7]],
+        restartedDecisions!.links
+          .map((one) => one.href)
+          .filter((href) => /^\/items\/[^/]+$/.test(href)),
+        [`/items/${ids.items[0]}`, `/items/${ids.items[7]}`],
       );
-      assert.match(restartedDecisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"[^>]*><span class="badge badge-success" data-tone="success">Closed<\/span>/);
+      const restartedWithHistory = await send(app.url, {
+        path: `/clients/${ids.client}`,
+        cookie: "devmesh_show_closed=1",
+      });
+      assert.ok(
+        restartedWithHistory.body.includes(`href="/items/${ids.items[6]}"`),
+        "Show closed reveals the closed decision after restart",
+      );
+      assert.match(
+        restartedWithHistory.body,
+        /<span data-fact="kind">Decision<\/span> <span data-fact="state"[^>]*><span class="badge badge-success" data-tone="success">Closed<\/span>/,
+      );
       // The completed and closed work is still reachable in the record lists.
       const restartedAlpha = await send(app.url, { path: `/engagements/${ids.engagements[0]}` });
       assert.ok(!restartedAlpha.body.includes(`href="/tasks/${ids.tasks[2]}"`), "the done task stays behind Show done");
