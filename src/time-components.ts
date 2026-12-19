@@ -117,9 +117,13 @@ export function weeklyPercent(week: TimeWeek): number {
  * and the invoice memo. Time mode labels the total Confirmed hours; Home mode
  * supplies Log time and Open Time.
  */
-export function renderWeeklyPanel(input: TimeComponentsInput, mode: WeekPanelMode): string {
+export function renderWeeklyPanel(
+  input: TimeComponentsInput,
+  mode: WeekPanelMode,
+  selected?: TimeWeek,
+): string {
   const today = referenceDayOf(input.now);
-  const week = selectTimeWeek(input.snapshot, today);
+  const week = selected ?? selectTimeWeek(input.snapshot, today);
   const totalText = `${invoiceHours(week.totalHours)} h`;
   const targetText = `of ${invoiceHours(week.targetHours)} h target`;
   const billableText = `${invoiceHours(week.billableHours)} h`;
