@@ -112,6 +112,15 @@ export interface LayoutContext {
    * caller opts the page into the shared live timer bar.
    */
   readonly timer?: TimerContext;
+  /**
+   * An optional explicit opt-in for the fixed time-entry editor script: true
+   * when the page body holds one or more time-entry editors (a manual entry,
+   * a stopped-timer draft, a compact review dialog or a locked-entry notice).
+   * Absent or false leaves the page's script selection exactly as it was, so
+   * an ordinary, timer-only or locked-only layout keeps its existing trusted
+   * selection.
+   */
+  readonly editor?: boolean;
 }
 
 /**

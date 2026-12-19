@@ -47,7 +47,10 @@ export type IconName =
   | "decision"
   | "open-folder"
   | "upload"
-  | "close";
+  | "close"
+  | "memo"
+  | "stopwatch"
+  | "draft";
 
 /** The fixed geometry table: one trusted path set per icon name. */
 const GEOMETRY: Readonly<Record<IconName, string>> = {
@@ -88,6 +91,9 @@ const GEOMETRY: Readonly<Record<IconName, string>> = {
     '<path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h6a2 2 0 0 1 2 2v2M3 18l3-7h16l-3.3 8H4z"/>',
   upload: '<path d="M12 15V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  memo: '<path d="M5 21V3l3 2 4-2 4 2 3-2v18l-3-2-4 2-4-2zM9 9h6m-6 4h6"/>',
+  stopwatch: '<path d="M9 2h6m-3 0v3m7 2 2-2m-9 4v5l3 1M12 5a8.5 8.5 0 1 0 .01 0"/>',
+  draft: '<path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M17 3l4 4-10 10-5 1 1-5z"/>',
 };
 
 /**

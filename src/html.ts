@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 
 import { TIMER_BAR_SCRIPT } from "./timer-bar.ts";
+import { TIME_EDITOR_SCRIPT } from "./time-editor-script.ts";
 
 const HTML_ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -233,13 +234,15 @@ export const PAGE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
  * elapsed-time and idle-prompt script; a later fixed editor script joins this
  * closed vocabulary without opening a caller-supplied path.
  */
-export type TrustedScriptName = "timerBar";
+export type TrustedScriptName = "timerBar" | "timeEditor";
 
 /** The exact bytes of one trusted static script, read only through this switch. */
 function trustedScriptSource(name: TrustedScriptName): string {
   switch (name) {
     case "timerBar":
       return TIMER_BAR_SCRIPT;
+    case "timeEditor":
+      return TIME_EDITOR_SCRIPT;
     default: {
       const unknown: never = name;
       throw new Error(`Unknown trusted script: ${String(unknown)}`);
@@ -275,9 +278,19 @@ export function pageHeadersFor(names: readonly TrustedScriptName[] = []): Readon
   });
 }
 
-/** The trusted scripts one layout context opts into: only a timer-bearing layout. */
+/**
+ * The trusted scripts one layout context opts into, in the closed order the
+ * selection names: the timer bar when a timer context was supplied, and the
+ * fixed time-entry editor when the page opted into it. An ordinary page, a
+ * timer-only layout and a locked-only layout keep exactly the selection they
+ * had before; an editor alone or beside a timer emits and authorizes just the
+ * scripts its own layout selected, once each.
+ */
 export function layoutScripts(context: LayoutContext): readonly TrustedScriptName[] {
-  return context.timer === undefined ? [] : ["timerBar"];
+  const scripts: TrustedScriptName[] = [];
+  if (context.timer !== undefined) scripts.push("timerBar");
+  if (context.editor === true) scripts.push("timeEditor");
+  return scripts;
 }
 
 /**
