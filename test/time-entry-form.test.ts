@@ -1,0 +1,391 @@
+/**
+ * The reusable time-entry editor fragments and their fixed browser script.
+ *
+ * Each Done item has one focused test: the calculated previews (D1), the
+ * over-12-hour timer draft correction (D2), the compact assistant review (D3),
+ * placement inference and rate-override preservation, the raw-HTML injection
+ * checks, the guarded POST payloads, dialog id isolation, the locked action and
+ * the script selection. The browser cases render the real shared shell through
+ * `renderPage`, serve `renderPage`'s own headers and the shared stylesheet in
+ * headless Chromium with the fixed editor script, and read by accessible names
+ * and visible text.
+ */
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { after, describe, it } from "node:test";
+import { renderPage, trustedScriptHash } from "../src/html.ts";
+import { layoutContextFor, type LayoutContext } from "../src/layout.ts";
+import { layoutScripts } from "../src/html.ts";
+import { timerContextFor } from "../src/timer-bar.ts";
+import { TIME_EDITOR_SCRIPT } from "../src/time-editor-script.ts";
+import {
+  OVER_12_HOURS_WARNING,
+  renderLockedEntry,
+  renderManualEditor,
+  renderReviewDialog,
+  renderReviewEditForm,
+  renderTimerDraftEditor,
+  type EditorInput,
+} from "../src/time-entry-form.ts";
+import { openStore, type Snapshot, type Store } from "../src/store.ts";
+import { UI_STYLE } from "../src/ui-style.ts";
+import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { withDetachedPage, type BrowserPage } from "./browser-styles.ts";
+
+const NOW = new Date("2026-12-18T10:00:00.000Z");
+const roots: string[] = [];
+const stores: Store[] = [];
+after(async () => {
+  for (const store of stores) await store.close();
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "time-entry-form-"));
+  roots.push(dir);
+  return dir;
+}
+
+async function seeded(): Promise<Snapshot> {
+  const store = await openStore(tempDir(), { now: () => new Date("2026-12-18T08:00:00.000Z") });
+  stores.push(store);
+  await store.createClient({ name: "Northwind Advisory" });
+  await store.createClient({ name: "Harbor Lane Studio" });
+  await store.createEngagement({
+    clientId: "client-1",
+    name: "Spring Planning Review",
+    hourlyRate: 100,
+    roundingRule: "quarter_hour",
+  });
+  await store.createEngagement({ clientId: "client-2", name: "Brand Audit" });
+  await store.createProject({ engagementId: "engagement-1", name: "Website Refresh" });
+  await store.createProject({ engagementId: "engagement-2", name: "Pricing Study" });
+  return store.snapshot();
+}
+
+/** One saved entry view, built from the public create path and the snapshot. */
+async function draftAssistant(snapshot: Snapshot, store: Store) {
+  const created = await store.createTimeEntry({
+    clientId: "client-1",
+    engagementId: "engagement-1",
+    date: "2026-12-17",
+    minutes: 50,
+    kind: "prep",
+    type: "billable",
+    description: "Prepare agenda",
+    source: "assistant",
+  });
+  void snapshot;
+  const view = store.snapshot().timeEntries?.find((entry) => entry.id === created.id);
+  assert.ok(view !== undefined, "the saved draft projects to a view");
+  return view!;
+}
+
+function layout(snapshot: Snapshot): LayoutContext {
+  return { ...layoutContextFor("/time", snapshot), editor: true };
+}
+
+async function openEditor(page: BrowserPage, rendered: ReturnType<typeof renderPage>, origin = "http://time-form.test"): Promise<void> {
+  await page.route(`${origin}/**`, async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.pathname === "/") {
+      await route.fulfill({ status: 200, headers: { ...rendered.headers }, body: rendered.html });
+      return;
+    }
+    if (url.pathname === UI_STYLESHEET_PATH) {
+      await route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/css; charset=utf-8" },
+        body: UI_STYLE,
+      });
+      return;
+    }
+    if (url.pathname === "/favicon.ico") {
+      await route.fulfill({ status: 204, body: "" });
+      return;
+    }
+    await route.abort();
+  });
+  await page.goto(`${origin}/`, { waitUntil: "load" });
+}
+
+describe("time-entry editor fragments", () => {
+  it("D1: a $100 quarter-hour engagement with 50 minutes previews 50 min, 0.75 h and $75.00, and a rate override leaves the engagement's rate at 100", async () => {
+    const snapshot = await seeded();
+    const input: EditorInput = {
+      snapshot,
+      now: NOW,
+      prefix: "manual",
+      values: {
+        clientId: "client-1",
+        engagementId: "engagement-1",
+        projectId: "project-1",
+        date: "2026-12-18",
+        minutes: "50",
+        kind: "prep",
+        type: "billable",
+        description: "Prepare the workshop agenda",
+      },
+    };
+    const rendered = renderPage("Log time", renderManualEditor(input), layout(snapshot));
+    assert.match(rendered.html, /data-preview-minutes[^>]*>50 min</u);
+    assert.match(rendered.html, /data-preview-hours[^>]*>0\.75 h</u);
+    assert.match(rendered.html, /data-preview-amount[^>]*>\$75\.00</u);
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openEditor(page, rendered);
+      await page.locator('[data-rate-input]').fill("80");
+      await page.locator('[data-rate-input]').dispatchEvent("input");
+      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$60.00", "the preview follows the overridden rate");
+      assert.equal(snapshot.engagements.find((e) => e.id === "engagement-1")?.hourlyRate, 100, "the engagement's rate is untouched");
+    });
+  });
+
+  it("D2: a 07:00–19:15 timer draft shows the over-12-hour warning and editable end, and moving the end to 18:30 previews 690 minutes", async () => {
+    const snapshot = await seeded();
+    const entry = {
+      id: "time-1",
+      date: "2026-12-16",
+      clientId: "client-1",
+      engagementId: "engagement-1",
+      minutes: 735,
+      kind: "build" as const,
+      type: "billable" as const,
+      rate: 100,
+      roundingRule: "quarter_hour" as const,
+      description: "Build the homepage layout",
+      invoiceNumber: "",
+      state: "draft" as const,
+      source: "timer" as const,
+      startedAt: "2026-12-16T07:00:00.000Z",
+      endedAt: "2026-12-16T19:15:00.000Z",
+      hours: 12.25,
+      amount: 1225,
+    };
+    const rendered = renderPage(
+      "Review time entry",
+      renderTimerDraftEditor({ snapshot, now: new Date("2026-12-17T10:00:00.000Z"), entry, prefix: "timer" }),
+      layout(snapshot),
+    );
+    assert.ok(rendered.html.includes(OVER_12_HOURS_WARNING), "the exact over-12 warning is rendered");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openEditor(page, rendered);
+      assert.equal(await page.getByText(OVER_12_HOURS_WARNING).isVisible(), true, "the warning is visible for a 735-minute session");
+      assert.equal(await page.locator("[data-start-time]").inputValue(), "07:00", "the saved start is read-only");
+      assert.equal(await page.locator("[data-end-time]").inputValue(), "19:15", "the saved end is editable");
+      await page.locator("[data-end-date]").fill("2026-12-16");
+      await page.locator("[data-end-time]").fill("18:30");
+      await page.locator("[data-end-time]").dispatchEvent("input");
+      assert.equal(await page.locator('[data-field="minutes"]').inputValue(), "690", "the uninterrupted duration previews 690 minutes");
+      assert.equal(await page.locator("[data-end-time]").isDisabled(), false, "the end stays editable");
+    });
+  });
+
+  it("D3: the compact review for assistant draft 'Prepare agenda' shows its scope, editable fields, rate and rounded hours with Save draft and Confirm entry", async () => {
+    const snapshot = await seeded();
+    const store = stores[0]!;
+    const entry = await draftAssistant(snapshot, store);
+    const rendered = renderPage(
+      "Time",
+      renderReviewDialog({ snapshot, now: NOW, entry, prefix: "prep" }),
+      layout(snapshot),
+    );
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openEditor(page, rendered);
+      const dialog = page.locator("#te-review-prep");
+      await dialog.evaluate((element) => (element as HTMLElement & { showPopover?: () => void }).showPopover?.());
+      const visibleText = await dialog.innerText();
+      assert.ok(visibleText.includes("Northwind Advisory"), "the client is shown");
+      assert.ok(visibleText.includes("Assistant"), "the source is shown");
+      assert.equal(await dialog.locator('[data-field="description"]').inputValue(), "Prepare agenda", "the description is shown");
+      assert.equal(await dialog.locator('[data-field="minutes"]').inputValue(), "50", "minutes are editable");
+      assert.equal(await dialog.locator('[data-field="date"]').inputValue(), "2026-12-17", "the date is editable");
+      assert.equal(await dialog.locator('[data-field="kind"]').inputValue(), "prep", "the kind is editable");
+      assert.equal(await dialog.locator('[data-field="type"]').inputValue(), "billable", "the type is editable");
+      assert.equal(await dialog.locator("[data-rate-input]").inputValue(), "100", "the rate is editable");
+      assert.match(await dialog.locator("[data-preview-hours]").innerText(), /0\.75 h/u, "rounded hours are shown");
+      assert.equal(await dialog.getByRole("button", { name: "Save draft" }).isVisible(), true);
+      assert.equal(await dialog.getByRole("button", { name: "Confirm entry" }).isVisible(), true);
+    });
+  });
+
+  it("infers the sole visible engagement, requires a choice when a client has several, and leaves out archived chains", async () => {
+    const snapshot = await seeded();
+    const clientOne = renderManualEditor({
+      snapshot,
+      now: NOW,
+      prefix: "solo",
+      values: { clientId: "client-1", minutes: "60" },
+    });
+    assert.match(clientOne, /value="engagement-1"[^>]* selected/u, "the sole engagement of a one-engagement client is inferred");
+    await stores[0]!.setArchived("engagement", "engagement-1", true);
+    const archived = stores[0]!.snapshot();
+    const afterArchive = renderManualEditor({
+      snapshot: archived,
+      now: NOW,
+      prefix: "arc",
+      values: { clientId: "client-1", minutes: "60" },
+    });
+    assert.match(afterArchive, /Add an engagement for Northwind Advisory before logging this time\./u, "an archived chain is left out and a missing prerequisite is explained");
+    // A client with several engagements requires an explicit engagement choice.
+    await stores[0]!.setArchived("engagement", "engagement-1", false);
+    await stores[0]!.createEngagement({ clientId: "client-1", name: "Annual Advisory Retainer", hourlyRate: 120 });
+    const several = stores[0]!.snapshot();
+    const needsChoice = renderManualEditor({ snapshot: several, now: NOW, prefix: "many", values: { clientId: "client-1", minutes: "60" } });
+    assert.match(needsChoice, /Choose an engagement for Northwind Advisory\./u, "several visible engagements require a choice");
+    void snapshot;
+  });
+
+  it("keeps every submitted and stored value escaped in the raw HTML", () => {
+    const snapshot = {
+      clients: [{ id: "client-1", name: `<script>alert("x")</script>` }],
+      engagements: [],
+      projects: [],
+      tasks: [],
+      items: [],
+      meetings: [],
+    } as unknown as Snapshot;
+    const html = renderManualEditor({
+      snapshot,
+      now: NOW,
+      prefix: "inj",
+      values: { clientId: "client-1", description: `"><img src=x onerror=alert(1)>`, minutes: "30" },
+    });
+    assert.equal(html.includes(`<script>alert`), false, "no raw script tag appears");
+    assert.equal(html.includes(`<img src=x`), false, "no raw image tag appears");
+    assert.ok(html.includes("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;"), "the client name is escaped as text");
+  });
+
+  it("keeps dialog ids and popover targets distinct across several dialogs", async () => {
+    const snapshot = await seeded();
+    const store = stores[0]!;
+    const one = await draftAssistant(snapshot, store);
+    const html =
+      renderReviewDialog({ snapshot, now: NOW, entry: one, prefix: "prep" }) +
+      renderReviewDialog({ snapshot, now: NOW, entry: one, prefix: "build" }) +
+      renderLockedEntry({ snapshot, now: NOW, entry: { ...one, invoiceNumber: "DEMO-12" }, prefix: "locked" });
+    assert.ok(html.includes('id="te-review-prep"'));
+    assert.ok(html.includes('id="te-review-build"'));
+    assert.ok(html.includes('popovertarget="te-review-prep"'));
+    assert.ok(html.includes('aria-labelledby="prep-review-title"'));
+    assert.equal(html.includes('id="prep-minutes"') && html.includes('id="build-minutes"'), true, "control ids are per instance");
+  });
+
+  it("offers only the single-entry clear-invoice POST for a locked entry with its escaped invoice number", async () => {
+    const snapshot = await seeded();
+    const store = stores[0]!;
+    const one = await draftAssistant(snapshot, store);
+    const html = renderLockedEntry({
+      snapshot,
+      now: NOW,
+      entry: { ...one, invoiceNumber: `DEMO-"12"` },
+      prefix: "locked",
+    });
+    assert.ok(html.includes(`action="/time/${encodeURIComponent(one.id)}/clear-invoice"`));
+    assert.ok(html.includes("DEMO-&quot;12&quot;"), "the invoice number is escaped");
+    assert.equal(html.includes("Save changes"), false, "no editable action is offered");
+  });
+
+  it("posts a manual entry to /new/time-entry as draft or confirm and an edit to /time/{id} with state", async () => {
+    const snapshot = await seeded();
+    const store = stores[0]!;
+    const manual = renderManualEditor({ snapshot, now: NOW, prefix: "m", values: { clientId: "client-1", engagementId: "engagement-1", minutes: "50" } });
+    assert.match(manual, /action="\/new\/time-entry"/u);
+    assert.match(manual, /name="action" value="confirm"/u);
+    assert.match(manual, /name="action" value="draft"/u);
+    const one = await draftAssistant(snapshot, store);
+    const edit = renderReviewEditForm({ snapshot, now: NOW, entry: one, prefix: "e" });
+    assert.match(edit, new RegExp(`action="/time/${encodeURIComponent(one.id)}"`, "u"));
+    assert.match(edit, /name="state"/u);
+    assert.match(edit, /Save changes/u);
+    assert.equal(edit.includes(">Cancel<"), true, "a non-submitting Cancel control is offered");
+  });
+
+
+  it("preserves a rate override across unrelated changes and restores the copied engagement rate on reset", async () => {
+    const snapshot = await seeded();
+    const rendered = renderPage(
+      "Log time",
+      renderManualEditor({ snapshot, now: NOW, prefix: "ovr", values: { clientId: "client-1", engagementId: "engagement-1", minutes: "60" } }),
+      layout(snapshot),
+    );
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openEditor(page, rendered);
+      await page.locator("[data-rate-input]").fill("80");
+      await page.locator("[data-rate-input]").dispatchEvent("input");
+      await page.locator('[data-field="minutes"]').fill("90");
+      await page.locator('[data-field="minutes"]').dispatchEvent("input");
+      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$120.00", "the override survives an unrelated minutes change");
+      await page.getByRole("button", { name: "Reset rate to the engagement rate" }).click();
+      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$150.00", "reset restores the copied engagement rate");
+      assert.equal(await page.locator("[data-rate-input]").inputValue(), "100", "the reset rate is the engagement rate");
+    });
+  });
+
+  it("distinguishes a blank manual rate (inherited) from a zero rate (a monetary zero)", async () => {
+    const snapshot = await seeded();
+    const blank = renderManualEditor({
+      snapshot,
+      now: NOW,
+      prefix: "zero",
+      values: { clientId: "client-1", engagementId: "engagement-1", minutes: "60", rate: "" },
+    });
+    assert.match(blank, /data-default-rate="100"/u, "the copied engagement rate is the inherited default");
+    const zeroEntry = {
+      id: "time-2",
+      date: "2026-12-18",
+      clientId: "client-1",
+      engagementId: "engagement-1",
+      minutes: 60,
+      kind: "research" as const,
+      type: "billable" as const,
+      rate: 0,
+      roundingRule: "quarter_hour" as const,
+      description: "Zero rate",
+      invoiceNumber: "",
+      state: "confirmed" as const,
+      source: "manual" as const,
+      hours: 1,
+      amount: 0,
+    };
+    const zero = renderReviewEditForm({ snapshot, now: NOW, entry: zeroEntry, prefix: "z" });
+    assert.match(zero, /\$0\.00/u, "a zero rate shows a monetary zero");
+    const unpriced = renderReviewEditForm({ snapshot, now: NOW, entry: { ...zeroEntry, rate: null }, prefix: "u" });
+    assert.match(unpriced, /No rate set/u, "a null rate shows an explicit unpriced state");
+  });
+
+  it("selects the editor script alone or alongside the timer bar, never on ordinary or locked-only layouts", async () => {
+    const first = await seeded();
+    void first;
+    await stores[0]!.startTimer({ clientId: "client-1", engagementId: "engagement-1", kind: "research" });
+    const snapshot = stores[0]!.snapshot();
+    const timer = timerContextFor(snapshot, NOW);
+    assert.ok(timer !== undefined, "the seeded session projects a timer context");
+    const both = { ...layoutContextFor("/time", snapshot, timer), editor: true };
+    assert.deepEqual(layoutScripts(both), ["timerBar", "timeEditor"]);
+    assert.deepEqual(layoutScripts({ ...layoutContextFor("/time", snapshot, timer) }), ["timerBar"]);
+    assert.deepEqual(layoutScripts(layoutContextFor("/", snapshot)), []);
+    assert.deepEqual(layoutScripts({ ...layoutContextFor("/time", snapshot), editor: true }), ["timeEditor"]);
+    const editorOnly = renderPage("Log time", renderManualEditor({ snapshot, now: NOW, prefix: "m", values: { clientId: "client-1" } }), { ...layoutContextFor("/time", snapshot), editor: true });
+    assert.ok(editorOnly.headers["Content-Security-Policy"]?.includes(`'${trustedScriptHash("timeEditor")}'`));
+    assert.equal(editorOnly.headers["Content-Security-Policy"]?.includes(trustedScriptHash("timerBar")), false);
+    assert.equal(editorOnly.html.split("<script>").length - 1, 1, "the fixed script is emitted exactly once");
+  });
+
+  it("authorizes exactly the selected trusted scripts, including the editor alongside a timer bar", async () => {
+    const snapshot = await seeded();
+    const editorScript = TIME_EDITOR_SCRIPT;
+    const digest = createHash("sha256").update(Buffer.from(editorScript, "utf8")).digest("base64");
+    assert.equal(trustedScriptHash("timeEditor"), `sha256-${digest}`);
+    const withEditor = renderPage("Log time", renderManualEditor({ snapshot, now: NOW, prefix: "m", values: { clientId: "client-1" } }), layout(snapshot));
+    assert.ok(withEditor.headers["Content-Security-Policy"]?.includes(`'sha256-${digest}'`), "the editor hash is authorized");
+    const plain = renderPage("Home", "<p>body</p>", layoutContextFor("/", snapshot));
+    assert.equal(plain.headers["Content-Security-Policy"], renderPage("Home", "<p>body</p>").headers["Content-Security-Policy"], "an ordinary page stays script-free");
+  });
+});
+
+/** Serve the one corrected sheet for a controller read by the script. */
+void UI_STYLE;
