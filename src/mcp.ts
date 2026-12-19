@@ -69,11 +69,19 @@ export function parseArguments(args: readonly string[]): McpOptions {
   return { port: port ?? DEFAULT_PORT };
 }
 
-/** True when this module is the process's own entry (`node dist/mcp.js`). */
+/**
+ * True when this module is the process's own entry: the literal entry URL
+ * matches directly, or Node's own module resolution resolves a symlinked entry
+ * (a differently named link to the bridge) to this module's URL. A missing
+ * entry argument is never this module's entry, and importing the bridge from
+ * another program never matches, so the importer keeps its own arguments and
+ * stdio.
+ */
 export function isEntryPoint(moduleUrl: string, argv: readonly string[]): boolean {
   const entry = argv[1];
   if (entry === undefined) return false;
-  return pathToFileURL(entry).href === moduleUrl;
+  const entryUrl = pathToFileURL(entry).href;
+  return entryUrl === moduleUrl || import.meta.resolve(entryUrl) === moduleUrl;
 }
 
 /** The fixed loopback operation endpoint for one validated port. */
@@ -327,9 +335,11 @@ function cliEnvironment(args: readonly string[]): McpEnvironment {
   };
 }
 
-// The bridge runs only when this file is the process's entry point, never when
-// it is imported. `isEntryPoint` compares the same URL serialization the web
-// CLI uses, so a symlinked or relative entry still matches.
+// The bridge runs only when this file is the process's own entry point, never
+// when it is imported: that importer keeps its arguments and stdio. The guard
+// matches the entry's literal file URL or the URL Node resolves a symlinked
+// entry to, so `node bridge.js --port 3000` beside `node dist/mcp.js --port
+// 3000` starts the same bridge when `bridge.js` is a symlink to `dist/mcp.js`.
 if (isEntryPoint(import.meta.url, process.argv)) {
   void main(cliEnvironment(process.argv.slice(2)));
 }
