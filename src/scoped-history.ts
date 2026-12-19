@@ -52,6 +52,14 @@ export interface ScopedHistorySettings {
   readonly projectTasks?: boolean;
   /** The client page's named Edit control, built from the record's escaped title. */
   readonly editName?: boolean;
+  /**
+   * An optional presentation of the ordered open entries, when the scope
+   * groups them by category instead of one flat list. A caller that supplies
+   * one owns the active markup; the finished partition, count, preference
+   * check, grouping and revealed history stay here. The callback is called
+   * only when the family has at least one open record.
+   */
+  readonly renderActive?: (open: readonly WorkEntry[]) => string;
 }
 
 /** The three separate pieces a caller places beside its own heading and layout. */
@@ -72,7 +80,8 @@ export interface ScopedHistory {
  * `state === "closed"`. Active rows keep the supplied order, the finished
  * partition is counted before the preference is applied, and history groups are
  * computed only when the remembered choice is on. Each populated list is
- * adapted through `taskEntries` or `itemEntries` and rendered by `workList`, and
+ * adapted through `taskEntries` or `itemEntries` and rendered by `workList` —
+ * or by the caller's optional `renderActive` for a grouped presentation — and
  * an empty active list renders nothing rather than an empty row container.
  */
 export function scopedHistory(input: ScopedHistoryInput): ScopedHistory {
@@ -106,7 +115,11 @@ export function scopedHistory(input: ScopedHistoryInput): ScopedHistory {
   });
   const activeEntries = entriesOf(open);
   const active =
-    activeEntries.length === 0 ? "" : workList(base, activeEntries, rowOptions);
+    activeEntries.length === 0
+      ? ""
+      : input.renderActive === undefined
+        ? workList(base, activeEntries, rowOptions)
+        : input.renderActive(activeEntries);
   let history = "";
   if (enabled && finished.length > 0) {
     const groups: readonly FinishedGroup<ScopedRecord>[] = groupFinished(

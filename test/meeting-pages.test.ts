@@ -1410,13 +1410,13 @@ describe("meeting pages: client overview", () => {
       assert.ok(work !== undefined, "the page renders the Work stack");
       assert.deepEqual(
         overview.jumpTargetTitles("#work"),
-        ["Current tasks", "Open follow-ups", "Open commitments", "Open waiting items"],
-        "the Work group begins with Current tasks and continues with the populated kinds",
+        ["Current tasks", "Work items"],
+        "the Work stack carries only its two cards",
       );
       assert.deepEqual(
         overview.jumpTargetTitles("#meetings"),
-        ["Meetings", "Decisions"],
-        "the meeting group leads with Meetings, with Decisions after it",
+        ["Meetings"],
+        "the Meetings stack carries Meetings alone",
       );
       // Each kind is its own labelled group, found by the key the renderer
       // marks it with, so no group depends on the position of another heading.
@@ -1446,8 +1446,13 @@ describe("meeting pages: client overview", () => {
           .links(workScope)
           .filter((one) => (one.href ?? "").startsWith("/items/") && !(one.href ?? "").endsWith("/edit"))
           .map((one) => one.href),
-        [`/items/${followUp.id}`, `/items/${commitment.id}`, `/items/${waiting.id}`],
-        "only the three open work items are linked inside the Work destination",
+        [
+          `/items/${followUp.id}`,
+          `/items/${commitment.id}`,
+          `/items/${waiting.id}`,
+          `/items/${openDecision.id}`,
+        ],
+        "only the open work items and the open decision are linked inside the Work destination",
       );
       assert.ok(
         !overview.page.links(workScope).some((one) => one.href === `/items/${closedWaiting.id}`),

@@ -301,9 +301,23 @@ export class ClientSection {
     return attrOf(this.element, "data-work-group") || attrOf(this.element, "data-panel");
   }
 
-  /** The panel's own heading. */
+  /**
+   * The panel's own heading: a card's `h2`, or, for a nested work category
+   * inside a card, that category's own `h3` band heading. A nested group is
+   * distinguished by its own marked key and states its own heading, so a
+   * reader never infers the group from the card that contains it.
+   */
   get title(): string {
-    return visibleText(this.page.descendants(this.element).find((element) => element.tag === "h2"));
+    const heading = this.page
+      .descendants(this.element)
+      .find((element) => element.tag === "h2" || element.tag === "h3");
+    return visibleText(heading);
+  }
+
+  /** True when this scope is a nested category group rather than a top-level card. */
+  get nested(): boolean {
+    const tag = attrOf(this.element, "data-work-group");
+    return tag !== "" && !["current-tasks", "work-items"].includes(tag);
   }
 
   /** Every anchor inside this panel alone, in document order. */
