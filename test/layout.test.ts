@@ -825,7 +825,11 @@ describe("layout: every application page is wrapped in the shared shell", () => 
       assert.equal(reply.status, 200);
       const main = mainContentOf(reply.body);
       assert.ok(!main.includes("Other <client>"));
-      assert.ok(!main.includes(escapeHtml(r.other.name)));
+      // The scoped Start timer dialog's placement choices name every client,
+      // so the sibling is read as a dialog option only, never as a record link
+      // or row in the engagement's own content.
+      const outsideDialog = main.replace(/<section[^>]*data-start-timer-dialog[\s\S]*?<\/section>/g, "");
+      assert.ok(!outsideDialog.includes(escapeHtml(r.other.name)));
       const shortcuts = shortcutLinks(reply.body);
       // The sibling client is listed and its own id is never current; every
       // other shortcut and the one current section are exact, so a wrong current

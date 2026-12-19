@@ -10,6 +10,7 @@
 import {
   dataAttr,
   escapeHtml,
+  renderField,
   fieldErrorsFor,
   FormError,
   redirect,
@@ -26,7 +27,7 @@ import {
   type Redirect,
 } from "./html.ts";
 import { isEffectivelyArchived } from "./archive.ts";
-import { ENGAGEMENT_STATUSES, MissingRecordError, ValidationError } from "./model.ts";
+import { ENGAGEMENT_STATUSES, MissingRecordError, ROUNDING_RULES, ValidationError, type RoundingRule } from "./model.ts";
 import { statusBadge } from "./ui-values.ts";
 import { HISTORY_STYLE } from "./history-controls.ts";
 import { scopedHistory, type ScopedHistory } from "./scoped-history.ts";
@@ -38,12 +39,14 @@ import { secondaryAddLink, pencilEditLink, primaryAddLink } from "./html.ts";
 import { initialsOf, localCalendarToday } from "./dashboard.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import { layoutContextFor } from "./layout.ts";
+import { renderStartTimerDialog, startTimerTrigger } from "./time-components.ts";
 import type {
   Client,
   ClientCreate,
   Meeting,
   Engagement,
   EngagementCreate,
+  EngagementEdit,
   Project,
   ProjectCreate,
   Snapshot,
@@ -295,6 +298,16 @@ const CLIENT_FIELDS: readonly FieldSpec[] = [
   { name: "objectives", label: "Objectives", type: "textarea", optional: true },
 ];
 
+/** The readable wording each stored rounding rule is offered under. */
+const ROUNDING_RULE_OPTIONS: readonly { readonly value: string; readonly label: string }[] =
+  ROUNDING_RULES.map((rule) => ({
+    value: rule,
+    label: { none: "None", quarter_hour: "Quarter hour", half_hour: "Half hour", whole_hour: "Whole hour" }[rule],
+  }));
+
+/** The rounding rule an engagement defaults to when none is chosen. */
+const DEFAULT_ROUNDING_RULE: RoundingRule = "quarter_hour";
+
 const ENGAGEMENT_FIELDS: readonly FieldSpec[] = [
   { name: "name", label: "Name", required: true },
   { name: "objectives", label: "Objectives", type: "textarea", optional: true },
@@ -305,6 +318,20 @@ const ENGAGEMENT_FIELDS: readonly FieldSpec[] = [
     options: STATUS_OPTIONS,
     enumOptions: true,
     presentation: { badge: true },
+  },
+  {
+    name: "hourlyRate",
+    label: "Hourly rate ($, optional)",
+    type: "number",
+    decimal: true,
+    optional: true,
+  },
+  {
+    name: "roundingRule",
+    label: "Rounding rule",
+    type: "select",
+    options: ROUNDING_RULE_OPTIONS,
+    value: DEFAULT_ROUNDING_RULE,
   },
 ];
 
@@ -337,7 +364,12 @@ const CLIENT_FORM: RecordFormDefinition = {
   labels: { create: "Create client", save: "Save client" },
 };
 const ENGAGEMENT_FORM: RecordFormDefinition = {
-  groups: [{ legend: "Engagement details", fields: ["name", "objectives", "status"] }],
+  groups: [
+    {
+      legend: "Engagement details",
+      fields: ["name", "objectives", "status", "hourlyRate", "roundingRule"],
+    },
+  ],
   labels: { create: "Create engagement", save: "Save engagement" },
 };
 const PROJECT_FORM: RecordFormDefinition = {
@@ -1314,7 +1346,8 @@ function engagementShowPage(
   const client = findRecord(snapshot.clients, engagement.clientId, "client");
   const clientId = client.id;
   const engagementId = engagement.id;
-  const today = localCalendarToday();
+  const now = new Date();
+  const today = localCalendarToday(now);
   const returnTo = `/engagements/${encodeURIComponent(engagementId)}`;
   const projects = visibleRecords(
     snapshot,
@@ -1331,15 +1364,75 @@ function engagementShowPage(
   const itemHref = createStartHref("work-item", { kind: "engagement", id: engagementId });
   const meetingHref = createStartHref("meeting", { kind: "engagement", id: engagementId });
 
+  const archivedEngagement = isEffectivelyArchived(snapshot, engagement);
+  const encodedEngagement = encodeURIComponent(engagementId);
+  const detailsAction = `/engagements/${encodedEngagement}/edit`;
+  const detailsValues = editFormValues({ ...engagement, id: engagementId });
+  const rateField = ENGAGEMENT_FIELDS.find((field) => field.name === "hourlyRate");
+  const ruleField = ENGAGEMENT_FIELDS.find((field) => field.name === "roundingRule");
+  // The engagement's inline terms form: only the hidden identity and the two
+  // pricing controls, posting through the same edit handler as the full form.
+  const termsForm = [
+    `<form method="post" action="${escapeHtml(detailsAction)}" class="billing" data-form data-engagement-terms novalidate>`,
+    `<input type="hidden" name="id" value="${escapeHtml(engagementId)}">`,
+    `<div class="rate-fields" data-rate-fields>`,
+    rateField === undefined ? "" : renderField(rateField, detailsValues, "terms-"),
+    ruleField === undefined ? "" : renderField(ruleField, detailsValues, "terms-"),
+    `</div>`,
+    `<div class="rate-note" data-rate-note>`,
+    `<p>${escapeHtml("Existing entries keep their rate.")}</p>`,
+    `<button type="submit" class="action-secondary">${escapeHtml("Save changes")}</button>`,
+    `</div>`,
+    `</form>`,
+  ].join("\n");
+
   const objectives = engagement.objectives.trim();
   const detailsSection: PageSection = {
     title: "Details",
     icon: "scope",
-    body:
+    body: [
       objectives === ""
         ? `<p>${escapeHtml("No objectives recorded yet.")}</p>`
         : `<dl><dt>${escapeHtml("Objectives")}</dt><dd>${escapeHtml(engagement.objectives)}</dd></dl>`,
+      termsForm,
+    ].join("\n"),
   };
+
+  // The header's ordered actions: a filled play Start timer then the pencil
+  // Edit engagement disclosure, both scoped to this engagement. An effectively
+  // archived engagement hides the scoped timer, since the shared placement
+  // controls exclude archived records.
+  const timerPrefix = `engagement-${engagementId}`;
+  const editPopoverId = `${timerPrefix}-edit`;
+  const editTrigger =
+    `<button type="button" class="tw-trigger tw-plain record-edit" popovertarget="${escapeHtml(editPopoverId)}" data-edit-engagement` +
+    `${dataAttr("data-edit-href", detailsAction)}${dataAttr("aria-label", "Edit engagement")}>` +
+    `${icon("edit")}<span>${escapeHtml("Edit engagement")}</span></button>`;
+  const headerAction = archivedEngagement
+    ? editTrigger
+    : `${startTimerTrigger(timerPrefix)}${editTrigger}`;
+  const editDialog = [
+    `<section id="${escapeHtml(editPopoverId)}" class="tw-dialog te-dialog" popover="auto" aria-labelledby="${escapeHtml(`${editPopoverId}-title`)}" data-edit-dialog>`,
+    `<div class="te-pane-title"><h2 id="${escapeHtml(`${editPopoverId}-title`)}">${icon("edit")}<span>${escapeHtml("Edit engagement")}</span></h2>`,
+    `<button type="button" class="te-xbtn" popovertarget="${escapeHtml(editPopoverId)}" aria-label="Close">${icon("close")}</button></div>`,
+    `<form method="post" action="${escapeHtml(detailsAction)}" class="tw-form" data-form novalidate>`,
+    `<input type="hidden" name="id" value="${escapeHtml(engagementId)}">`,
+    `<div class="tw-pop-body"><div class="tw-fields">`,
+    ...ENGAGEMENT_FIELDS.filter((field) => field.name !== "hourlyRate" && field.name !== "roundingRule").map(
+      (field) => `<div class="tw-field tw-wide">${renderField(field, detailsValues, "edit-")}</div>`,
+    ),
+    rateField === undefined ? "" : `<div class="tw-field">${renderField(rateField, detailsValues, "edit-")}</div>`,
+    ruleField === undefined ? "" : `<div class="tw-field">${renderField(ruleField, detailsValues, "edit-")}</div>`,
+    `</div><p class="tw-sub">${escapeHtml("Changes to the rate apply only to new entries.")}</p></div>`,
+    `<div class="tw-actions-bar">`,
+    `${richLink(detailsAction, "action-secondary ui-link", "Open the full edit form")}`,
+    `<button type="button" class="action-secondary" popovertarget="${escapeHtml(editPopoverId)}" data-edit-cancel>${escapeHtml("Cancel")}</button>`,
+    `<button type="submit" class="action-primary">${icon("check")}<span>${escapeHtml("Save engagement")}</span></button>`,
+    `</div></form></section>`,
+  ].join("");
+  const timerDialog = archivedEngagement
+    ? ""
+    : renderStartTimerDialog({ snapshot, now, prefix: timerPrefix }, { clientId, engagementId });
 
   const projectRows = projects.map((project) =>
     statusRow(
@@ -1457,8 +1550,13 @@ function engagementShowPage(
     ],
     editHref: `/engagements/${encodeURIComponent(engagementId)}/edit`,
     editLabel: "Edit engagement",
+    headerAction,
+    after: `${timerDialog}${editDialog}`,
     sections: [detailsSection, projectSection, workSection, meetingSectionContent, managementSection],
-    layout: layoutContextFor(`/engagements/${encodeURIComponent(engagementId)}`, snapshot),
+    layout: {
+      ...layoutContextFor(`/engagements/${encodeURIComponent(engagementId)}`, snapshot),
+      ...(archivedEngagement ? {} : { editor: true }),
+    },
     gridClass: " hierarchy-detail engagement-detail",
     spanLast: true,
   });
@@ -1583,6 +1681,11 @@ function editFormValues(record: object): Record<string, string> {
   const values: Record<string, string> = {};
   for (const [key, value] of Object.entries(record)) {
     if (typeof value === "string") values[key] = value;
+    // A stored numeric rate is stringified exactly, zero included; an unset
+    // rate stays blank and every non-rate non-string stays omitted.
+    else if (key === "hourlyRate" && typeof value === "number" && Number.isFinite(value)) {
+      values[key] = String(value);
+    }
   }
   return values;
 }
@@ -1675,6 +1778,57 @@ function suppliedFields(
     if (Object.hasOwn(form, field.name)) values[field.name] = form[field.name];
   }
   return values;
+}
+
+/**
+ * Convert one submitted engagement terms pair into typed inputs. A blank rate
+ * becomes `null` on an edit (clearing it) or is omitted on creation; an omitted
+ * rate keeps the stored one, and an omitted rule is left absent so partial
+ * edits preserve it. Malformed or negative rates and unknown rule tokens raise
+ * a ValidationError naming the control, so the shared correction page
+ * associates each message with its own field.
+ */
+/**
+ * Keep only the named own string properties of a submission, so the typed
+ * engagement input carries the controls it declares and never a raw rate or
+ * rule string the converter has already typed.
+ */
+function pickFields(
+  values: Readonly<Record<string, string>>,
+  names: readonly string[],
+): { readonly [name: string]: string } {
+  const picked: Record<string, string> = {};
+  for (const name of names) {
+    if (Object.hasOwn(values, name)) picked[name] = values[name];
+  }
+  return picked;
+}
+
+function engagementTermsInput(
+  values: Readonly<Record<string, string>>,
+  mode: "create" | "edit",
+): { readonly hourlyRate?: number | null; readonly roundingRule?: RoundingRule } {
+  const input: { hourlyRate?: number | null; roundingRule?: RoundingRule } = {};
+  if (Object.hasOwn(values, "hourlyRate")) {
+    const raw = (values["hourlyRate"] ?? "").trim();
+    if (raw === "") {
+      if (mode === "edit") input.hourlyRate = null;
+    } else {
+      const message = "hourlyRate must be a nonnegative dollar amount with at most two decimal places";
+      if (!/^[0-9]+(\.[0-9]{1,2})?$/.test(raw)) throw new ValidationError(message);
+      const rate = Number(raw);
+      if (!Number.isFinite(rate) || rate < 0) throw new ValidationError(message);
+      input.hourlyRate = rate;
+    }
+  }
+  if (Object.hasOwn(values, "roundingRule")) {
+    const rule = values["roundingRule"] ?? "";
+    if (!(ROUNDING_RULES as readonly string[]).includes(rule)) {
+      throw new ValidationError(`roundingRule must be one of ${ROUNDING_RULES.join(", ")}`);
+    }
+    input.roundingRule = rule as RoundingRule;
+  }
+  return input;
 }
 
 /** The record an edit names and the identity it posts back. */
@@ -1772,8 +1926,16 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
   async function createEngagement(form: Readonly<Record<string, string>>): Promise<HierarchyResult> {
     const client = findRecord(snapshot().clients, text(form, "clientId"), "client");
     const values = suppliedFields(form, ENGAGEMENT_FIELDS);
-    const input = { ...values, clientId: client.id } as unknown as EngagementCreate;
     try {
+      const terms = engagementTermsInput(values, "create");
+      const input: EngagementCreate = {
+        ...pickFields(values, ["name", "objectives", "status"]),
+        ...terms,
+        ...(terms.hourlyRate === undefined || terms.hourlyRate === null
+          ? {}
+          : { hourlyRate: terms.hourlyRate }),
+        clientId: client.id,
+      } as EngagementCreate;
       const engagement = await store.createEngagement(input);
       return redirect(`/engagements/${encodeURIComponent(engagement.id)}`);
     } catch (error) {
@@ -1806,7 +1968,12 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
     const refusal = target.conflict;
     try {
       if (refusal !== null) throw refusal;
-      await store.updateEngagement(engagement.id, values);
+      const terms = engagementTermsInput(values, "edit");
+      const edit: EngagementEdit = {
+        ...pickFields(values, ["name", "objectives", "status"]),
+        ...terms,
+      } as EngagementEdit;
+      await store.updateEngagement(engagement.id, edit);
       return redirect(`/engagements/${encodeURIComponent(engagement.id)}`);
     } catch (error) {
       const failure = formFailure(

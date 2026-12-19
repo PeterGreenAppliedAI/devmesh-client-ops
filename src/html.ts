@@ -549,7 +549,14 @@ export interface FieldSpec {
   readonly name: string;
   readonly label: string;
   /** The control kind: a text, textarea, select, date or native file input. */
-  readonly type?: "text" | "textarea" | "select" | "date" | "file";
+  readonly type?: "text" | "textarea" | "select" | "date" | "file" | "number";
+  /**
+   * True for a numeric rate control: the number input carries `min="0"`,
+   * `step="0.01"` and a decimal keypad. A value a browser would discard is
+   * shown as a text input instead, so a rejected rate stays visible exactly as
+   * submitted and resubmits unchanged.
+   */
+  readonly decimal?: boolean;
   /** Presentation metadata; absent for an ordinary editable value. */
   readonly presentation?: FieldPresentation;
   /** Options for a select control. */
@@ -1245,7 +1252,14 @@ export function renderForm(options: {
    * keeps the `Save` default or the caller's own `submitLabel`.
    */
   readonly presentation?: FormPresentation;
+  /**
+   * An optional prefix for every control's id, so several forms can share
+   * one page without repeating a control id. Absent, ids keep the plain
+   * `field-<name>` shape every existing caller renders.
+   */
+  readonly idPrefix?: string;
 }): string {
+  const idPrefix = options.idPrefix ?? "";
   const values = options.values ?? {};
   const errors = options.errors ?? [];
   const presentation = options.presentation;
@@ -1270,7 +1284,7 @@ export function renderForm(options: {
   if (presentation === undefined) {
     for (const field of options.fields) {
       if (field.hidden) continue;
-      parts.push(renderControl(field, values, errors, shown));
+      parts.push(renderControl(field, values, errors, shown, idPrefix));
     }
   } else {
     // Each control is rendered at its first occurrence only. A name that a
@@ -1286,7 +1300,7 @@ export function renderForm(options: {
         const field = visible.find((candidate) => candidate.name === name);
         if (field === undefined) continue;
         renderedNames.add(name);
-        controls.push(renderControl(field, values, errors, shown));
+        controls.push(renderControl(field, values, errors, shown, idPrefix));
       }
       // A group with no available control is left out entirely, so a legend
       // never heads an empty fieldset.
@@ -1305,7 +1319,7 @@ export function renderForm(options: {
     if (ungrouped.length > 0) {
       parts.push(`<fieldset>`);
       parts.push(`<legend>Other details</legend>`);
-      parts.push(ungrouped.map((field) => renderControl(field, values, errors, shown)).join("\n"));
+      parts.push(ungrouped.map((field) => renderControl(field, values, errors, shown, idPrefix)).join("\n"));
       parts.push(`</fieldset>`);
     }
   }
@@ -1323,6 +1337,22 @@ export function renderForm(options: {
 }
 
 /**
+ * Render one visible field's whole labelled control outside a `<form>` builder:
+ * the shared label-for, the escaped control and its optional error slot, with
+ * an optional id prefix so a page carrying several forms keeps every id
+ * distinct. It is the one renderer every hand-composed form shares with
+ * `renderForm`, so a rate control reads and validates the same everywhere.
+ */
+export function renderField(
+  field: FieldSpec,
+  values: Readonly<Record<string, string>> = {},
+  idPrefix = "",
+): string {
+  const shown = displayMessages([field], true);
+  return renderControl(field, values, [], shown, idPrefix);
+}
+
+/**
  * Render one visible control: its label above the control, the control itself
  * marked invalid and linked to its own message when the form reports a problem
  * for it, and every attributable message immediately below it. A field with
@@ -1334,12 +1364,13 @@ function renderControl(
   values: Readonly<Record<string, string>>,
   errors: readonly FieldError[],
   shown: (message: string, field?: FieldSpec) => string,
+  idPrefix = "",
 ): string {
   const parts: string[] = [];
   const value = values[field.name] ?? field.value ?? "";
   // The id and its error ids are built from the raw field name; each one is
   // escaped exactly once, where it is emitted into an attribute.
-  const id = `field-${field.name}`;
+  const id = `${idPrefix}field-${field.name}`;
   const fieldErrors = errors.filter((candidate) => candidate.field === field.name);
   const errorIds = fieldErrors.map((_, index) => (index === 0 ? `${id}-error` : `${id}-error-${index + 1}`));
   const described = errorIds.map((errorId) => escapeHtml(errorId)).join(" ");
@@ -1393,6 +1424,16 @@ function renderControl(
     if (value !== "") {
       parts.push(`<p>Submitted file: ${escapeHtml(value)}</p>`);
     }
+  } else if (field.type === "number") {
+    // A decimal rate is always a text input with a decimal keypad, so a browser
+    // never sanitises a rejected token to empty: the exact submitted value stays
+    // visible and resubmits for the existing server-side validation to correct,
+    // and an empty submission stays empty as an intentional clear.
+    const decimal = field.decimal === true;
+    const attrs = decimal ? ' inputmode="decimal"' : "";
+    parts.push(
+      `<input type="${decimal ? "text" : "number"}" id="${escapedId}" name="${escapeHtml(field.name)}" value="${escapeHtml(value)}"${attrs}${required}${invalid}>`,
+    );
   } else {
     parts.push(
       `<input type="${inputType(field, value)}" id="${escapedId}" name="${escapeHtml(field.name)}" value="${escapeHtml(value)}"${required}${invalid}>`,
