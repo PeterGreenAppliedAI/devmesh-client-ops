@@ -26,6 +26,7 @@
 import { createHash } from "node:crypto";
 import { FormError, redirect, type FieldSpec, type Page, type Redirect } from "./html.ts";
 import { INVOICE_REVIEW_CHANGED, selectInvoicePreview, type InvoicePreview } from "./invoice-memo.ts";
+import { isEffectivelyArchived } from "./archive.ts";
 import { MissingRecordError, ValidationError } from "./model.ts";
 import type { PathRouteTable, Route, RouteRequest, RouteResult } from "./server.ts";
 import type { Snapshot, Store } from "./store.ts";
@@ -193,6 +194,22 @@ function entryPage(id: string): string {
   return `/time/${id}`;
 }
 
+/**
+ * The committed, effectively visible entry one canonical path id names. An
+ * absent entry and an entry whose own or inherited archive state hides it from
+ * the ledger's lists are equally unreachable, so both raise the store's own
+ * `MissingRecordError` the shell answers with 404. The entry page renderer and
+ * the edit POST share this one visibility check, which the POST applies before
+ * any submitted field is parsed.
+ */
+export function visibleEntryFor(snapshot: Snapshot, id: string): TimeEntryView {
+  const entry = (snapshot.timeEntries ?? []).find((candidate) => candidate.id === id);
+  if (entry === undefined || isEffectivelyArchived(snapshot, entry)) {
+    throw new MissingRecordError(`No time entry with id ${JSON.stringify(id)}`);
+  }
+  return entry;
+}
+
 /** The fixed redirect every ordinary successful time write returns. */
 const TIME_PAGE = "/time";
 
@@ -352,17 +369,11 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
           throw new ValidationError("The submitted time entry does not match the requested entry.");
         }
         return (async (): Promise<RouteResult> => {
-          const entries = store.snapshot().timeEntries ?? [];
-          const current = entries.find((entry) => entry.id === entryId);
-          if (current === undefined) {
-            throw new MissingRecordError(`No time entry with id ${JSON.stringify(entryId)}`);
-          }
+          const current = visibleEntryFor(store.snapshot(), entryId);
           const form = readEntryEditForm(request.form, current);
-          let destination = timePage();
           try {
             if (form.endedAt !== undefined) {
-              const corrected = await store.correctTimerEntryEnd(entryId, form.endedAt, form.edit);
-              destination = redirect(entryPage(corrected.entry.id));
+              await store.correctTimerEntryEnd(entryId, form.endedAt, form.edit);
             } else {
               await store.updateTimeEntry(entryId, form.edit);
             }
@@ -372,7 +383,7 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
             if (corrected !== null) throw corrected;
             throw error;
           }
-          return destination;
+          return timePage();
         })();
       });
     },
@@ -471,7 +482,7 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
             if (corrected !== null) throw corrected;
             throw error;
           }
-          const choice = options.stoppedDraft?.(result.entry, result.over12Hours) ?? "time";
+          const choice = options.stoppedDraft?.(result.entry, result.over12Hours) ?? "entry";
           // The destination is built from the server's own pattern and the
           // committed id the store just returned, never from a submitted value.
           return choice === "entry" ? redirect(entryPage(result.entry.id)) : timePage();

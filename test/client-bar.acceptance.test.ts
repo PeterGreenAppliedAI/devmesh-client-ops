@@ -117,7 +117,7 @@ describe("phone bar: D1 one navy row and one content inset", () => {
         // The Location fragment lives inside the Menu as its first row, so the
         // closed bar above the content carries nothing else.
         assert.equal(shell.locationTitles("menu")[0], "Workspace", `${path}: the Menu holds the Location root`);
-        // New record stays a separate native disclosure with its four links.
+        // New record stays a separate native disclosure with its five links.
         assert.deepEqual(
           shell.newRecord().links.map((link) => [link.label, link.href]),
           [
@@ -125,8 +125,9 @@ describe("phone bar: D1 one navy row and one content inset", () => {
             ["Task", "/new/task"],
             ["Work item", "/new/work-item"],
             ["Meeting", "/new/meeting"],
+            ["Time entry", "/new/time-entry"],
           ],
-          `${path}: the four creation labels and destinations`,
+          `${path}: the five creation labels and destinations`,
         );
       }
       // The client banner is the first block inside main, under the one inset:
@@ -222,10 +223,10 @@ describe("phone bar: D2 the open Menu exposes the linked ancestry", () => {
         assert.equal(opened.menu().disclosure.open, false, `${href}: Menu arrives closed`);
         assert.deepEqual(opened.headings(), [heading], `${href} carries the sole ${heading} title inside main`);
       }
-      // The creation disclosure keeps its four ordinary destinations here too.
+      // The creation disclosure keeps its five ordinary destinations here too.
       assert.deepEqual(
         shell.newRecord().links.map((link) => link.href),
-        ["/clients/new", "/new/task", "/new/work-item", "/new/meeting"],
+        ["/clients/new", "/new/task", "/new/work-item", "/new/meeting", "/new/time-entry"],
         "New record stays openable beside the Menu",
       );
     } finally {

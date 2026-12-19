@@ -68,9 +68,10 @@ export const PRIMARY_LINKS = [
 export type LayoutSection = (typeof PRIMARY_LINKS)[number]["href"];
 
 /**
- * The New… disclosure's four entries: one fixed client destination and the
- * three work families, whose hrefs are built by the chooser module's own
- * `createStartHref` when the menu is rendered. The work hrefs are evaluated at
+ * The New… disclosure's five entries: two fixed destinations (the client
+ * form and the dedicated Log time page) and the three work families, whose
+ * hrefs are built by the chooser module's own `createStartHref` when the menu
+ * is rendered. The work hrefs are evaluated at
  * call time on purpose: this module and `src/create-start-pages.ts` import each
  * other, so a module-initialization-time call could read the helper before that
  * module finished initializing. The fixed client href carries no such call.
@@ -80,6 +81,7 @@ const NEW_ENTRIES = [
   { name: "Task", family: "task" },
   { name: "Work item", family: "work-item" },
   { name: "Meeting", family: "meeting" },
+  { name: "Time entry", href: "/new/time-entry" },
 ] as const;
 
 /** The product name the header bar carries. */
@@ -750,7 +752,7 @@ function clientShortcuts(context: LayoutContext): string {
 }
 
 /**
- * The header's one New… disclosure: four ordinary creation links, no form.
+ * The header's one New… disclosure: five ordinary creation links, no form.
  * The work hrefs are built here, at call time, so `createStartHref` is read
  * only after its module has finished initializing.
  */

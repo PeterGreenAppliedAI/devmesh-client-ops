@@ -18,7 +18,6 @@ import { invoiceDayLabel, invoiceDollars, invoiceHours } from "./invoice-panels.
 import type { Snapshot } from "./store.ts";
 import {
   renderLockedEntry,
-  renderManualEditor,
   renderReviewDialog,
   TIME_ENTRY_SOURCE_LABELS,
   timeTypeLabel,
@@ -346,22 +345,6 @@ function collectEditors(input: TimeLedgerInput, week: TimeWeek): readonly string
   return [...editors.values()];
 }
 
-/** The temporary manual-entry dialog opened from the heading's Log time action. */
-function renderManualDialog(input: TimeLedgerInput): string {
-  const prefix = input.prefix;
-  const dialogId = `${prefix}-manual`;
-  const titleId = `${prefix}-manual-title`;
-  return (
-    `<section id="${escapeHtml(dialogId)}" class="te-dialog tl-manual-dialog" popover="auto" aria-labelledby="${escapeHtml(titleId)}"${dataAttr("data-ledger-manual", prefix)}>` +
-    `<div class="te-pane-title"><h2 id="${escapeHtml(titleId)}">${icon("edit")}<span>Log time</span></h2>` +
-    `<button type="button" class="te-xbtn" popovertarget="${escapeHtml(dialogId)}" aria-label="Close">${icon("close")}</button></div>` +
-    `<div class="te-pop-body">` +
-    renderManualEditor({ snapshot: input.snapshot, now: input.now, prefix: `${prefix}-manual-form` }) +
-    `</div>` +
-    `</section>`
-  );
-}
-
 /**
  * Compose the Time ledger from one weekly snapshot selection: the weekly
  * panel, the Drafts to confirm and Unbilled by client column, the This week by
@@ -372,7 +355,7 @@ export function renderTimeLedger(input: TimeLedgerInput): TimeLedgerResult {
   const today = referenceDayOf(input.now);
   const week = selectTimeWeek(input.snapshot, today);
   const fragments = collectEditors(input, week).join("");
-  const dialogs = renderStartTimerDialog(input) + renderTimeSettingsDialog(input) + renderManualDialog(input);
+  const dialogs = renderStartTimerDialog(input) + renderTimeSettingsDialog(input);
   const body = [
     renderWeeklyPanel(input, "time", week),
     `<div class="tl-layout"${dataAttr("data-ledger", prefix)}${dataAttr("data-ledger-today", today)}>`,
@@ -393,7 +376,7 @@ export function renderTimeLedger(input: TimeLedgerInput): TimeLedgerResult {
       `${h1Html}<div class="tl-actions"${dataAttr("data-ledger-actions", prefix)}>` +
       timeSettingsTrigger(prefix) +
       startTimerTrigger(prefix) +
-      `<button type="button" class="tl-log-time" popovertarget="${escapeHtml(`${prefix}-manual`)}"${dataAttr("data-ledger-log-time", prefix)}>${icon("plus")}<span>Log time</span></button>` +
+      richLink("/new/time-entry", "tl-log-time ui-link", `${icon("plus")}<span>Log time</span>`, dataAttr("data-ledger-log-time", prefix)) +
       `</div></header>`,
   };
 }
