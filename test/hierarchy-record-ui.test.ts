@@ -65,15 +65,41 @@ const browserFixture = browserStyles();
 const WIDTHS = [390, 1366] as const;
 const THEMES: readonly Theme[] = ["light", "dark"];
 
-/** Run one observation at each width and theme against the same live route. */
+/**
+ * Make the browser send these remembered history choices on its next document
+ * request and reload the open page, so the revealed rows are in the live
+ * document exactly as a returning reader meets them.
+ */
+async function rememberHistory(
+  view: BrowserPage,
+  origin: string,
+  choices: readonly (readonly [string, string])[],
+): Promise<void> {
+  await view.context().addCookies(
+    choices.map(([name, value]) => ({ name, value, url: origin })),
+  );
+  await view.reload();
+}
+
+/** Run one observation at each width and theme with no remembered history. */
 async function atEachViewport<T>(
   origin: string,
   path: string,
   run: (view: BrowserPage, width: number, theme: Theme, at: string) => Promise<T>,
 ): Promise<void> {
+  await atEachViewportWith(origin, path, [], run);
+}
+
+async function atEachViewportWith<T>(
+  origin: string,
+  path: string,
+  history: readonly (readonly [string, string])[],
+  run: (view: BrowserPage, width: number, theme: Theme, at: string) => Promise<T>,
+): Promise<void> {
   for (const width of WIDTHS) {
     for (const theme of THEMES) {
       await browserFixture.withPage({ origin, path }, { width, theme }, async (view) => {
+        if (history.length > 0) await rememberHistory(view, origin, history);
         await run(view, width, theme, `${width}/${theme}`);
       });
     }
@@ -1952,7 +1978,11 @@ describe("hierarchy: human counts, dates and status badges", () => {
       const draftEdge = record.rowTitleElement(draft.id);
       const kickoffEdge = record.rowTitleElement(kickoff.id);
       assert.ok(draftEdge !== undefined && kickoffEdge !== undefined, "both the Draft and Kickoff rows draw their titles");
-      await atEachViewport(server.origin, "/projects/project-1", async (view, width, theme, at) => {
+      await atEachViewportWith(
+        server.origin,
+        "/projects/project-1",
+        [["devmesh_show_closed", "1"]],
+        async (view, width, theme, at) => {
         const workPanel = recordPanel(view, "Work");
         const meetingsPanel = recordPanel(view, "Meetings");
         assert.equal(await workPanel.count(), 1, `${at}: the page draws its Work panel once`);
@@ -1972,6 +2002,7 @@ describe("hierarchy: human counts, dates and status badges", () => {
           ["the Work items heading", itemsHeading],
           ["the Draft row", rowTitle(view, draft.id)],
           ["the Access row", rowTitle(view, access.id)],
+          ["the Sign-off row", rowTitle(view, signoff.id)],
         ];
         for (const [name, element] of edges) {
           assert.equal(await element.count(), 1, `${at}: ${name} is drawn once`);
@@ -1981,7 +2012,8 @@ describe("hierarchy: human counts, dates and status badges", () => {
         const kickoffEdges = await accumulatedInlineEdges(rowTitle(view, kickoff.id), meetingsPanel, `${at} Kickoff`);
         const draftEdges = await accumulatedInlineEdges(rowTitle(view, draft.id), workPanel, `${at} Draft`);
         assertEdgesEqual(kickoffEdges, draftEdges, `${at}: Kickoff begins and ends at the Meetings content edge, as Draft does in Work`);
-      });
+        },
+      );
       // D2: the meeting row carries its own dated tile, the linked title, the
       // readable date and its edit control; D3: Finished closes Tasks before the
       // Work items heading, and Access opens Work items after it.
@@ -3473,9 +3505,13 @@ describe("hierarchy: project task deadlines on phones", () => {
               "--info-bg",
               "--info-text",
             ]);
+            // The done task is revealed through the remembered Show done choice
+            // so its deadline and finish line are measured in the same live
+            // document as the active rows.
+            await rememberHistory(view, server.origin, [["devmesh_show_done", "1"]]);
             const calendarStarts: number[] = [];
             let previousBottom = Number.NEGATIVE_INFINITY;
-            for (const row of ACTIVE) {
+            for (const row of EXAMPLE) {
               const measured = await measureRow(view, row.id);
               const where = `${at} ${row.id}`;
               // The row's whole content stands inside the Work panel and the
