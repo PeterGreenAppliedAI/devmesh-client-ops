@@ -937,12 +937,19 @@ describe("workspace integration: linked overview and restart", () => {
       // content. The global shell deliberately lists every active client in its
       // navigation, so the whole document carries the sibling client's name;
       // the isolation assertion is scoped to the main landmark.
-      const overviewMain = mainContentOf(overview.body);
+      // The closed Start timer dialog is a popover carrying the shared
+      // placement options for every visible client, engagement and project;
+      // it is hidden until opened, so the isolation check reads the visible
+      // main content outside that closed dialog.
+      const visibleOverviewMain = mainContentOf(overview.body).replace(
+        /<section[^>]*data-start-timer-dialog[\s\S]*?<\/section>/g,
+        "",
+      );
       for (const marker of ["Other client", "Other engagement", "Other project", "Other task", "Other follow-up", "Other meeting"]) {
-        assert.ok(!overviewMain.includes(marker), marker);
+        assert.ok(!visibleOverviewMain.includes(marker), marker);
       }
-      assert.ok(!overviewMain.includes(`href="/meetings/${ids.otherMeeting}"`));
-      assert.ok(!overviewMain.includes(`href="/items/${ids.otherItem}"`));
+      assert.ok(!visibleOverviewMain.includes(`href="/meetings/${ids.otherMeeting}"`));
+      assert.ok(!visibleOverviewMain.includes(`href="/items/${ids.otherItem}"`));
       // The global client navigation does carry the sibling client, escaped and
       // linked, exactly as the owner's decision requires.
       assert.ok(overview.body.includes(escapeHtml("Other client")));
@@ -1205,7 +1212,14 @@ describe("workspace integration: linked overview and restart", () => {
       assert.match(sectionOf(emptyOverview.body, "Meetings"), /No meetings recorded yet\./);
       assert.ok(!emptyOverview.body.includes("/engagements//"));
       // That client is not part of the first client's overview main content.
-      assert.ok(!mainContentOf(overview.body).includes("Empty client"));
+      // The closed Start timer dialog's shared placement options name every
+      // visible client, so the isolation check reads the visible main content
+      // outside that closed dialog.
+      assert.ok(
+        !mainContentOf(overview.body)
+          .replace(/<section[^>]*data-start-timer-dialog[\s\S]*?<\/section>/g, "")
+          .includes("Empty client"),
+      );
 
       // The state as it stands before the restart, after the accepted writes.
       // The observed pages are persisted record values, not the dashboard's
@@ -1369,7 +1383,10 @@ describe("workspace integration: linked overview and restart", () => {
 
       // The sibling client is still isolated in the main content after restart,
       // while the global navigation still links to it.
-      const restartedOverviewMain = mainContentOf(overview.body);
+      const restartedOverviewMain = mainContentOf(overview.body).replace(
+        /<section[^>]*data-start-timer-dialog[\s\S]*?<\/section>/g,
+        "",
+      );
       for (const marker of ["Other client", "Other meeting"]) {
         assert.ok(!restartedOverviewMain.includes(marker), marker);
       }

@@ -1496,7 +1496,7 @@ export const UI_STYLE = [
   // the existing-entries note and Save changes row; the edit popover reuses the
   // shared dialog frame and its two-column field grid.
   ".record-header>.record-actions,.client-hero>.record-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--space-2);justify-self:end;min-width:0;max-width:100%}",
-  ".record-header>.record-actions .tw-trigger,.client-hero>.record-actions .tw-trigger,.record-header>.record-actions .record-edit{display:inline-flex;align-items:center;gap:var(--space-1);min-height:44px;padding:var(--space-1) var(--space-3);font-size:var(--size-xs);font-weight:var(--weight-semibold);line-height:var(--line-height);border-radius:var(--radius-control);max-width:100%}",
+  ".record-header>.record-actions .tw-trigger,.client-hero>.record-actions .tw-trigger,.record-header>.record-actions .record-edit,.client-hero>.record-actions .record-edit{display:inline-flex;align-items:center;gap:var(--space-1);min-height:44px;padding:var(--space-1) var(--space-3);font-size:var(--size-xs);font-weight:var(--weight-semibold);line-height:var(--line-height);border-radius:var(--radius-control);max-width:100%}",
   ".record-header>.record-actions .tw-trigger,.client-hero>.record-actions .tw-trigger{background:var(--accent);color:var(--on-accent);border:1px solid var(--accent)}",
   ".record-header>.record-actions .tw-trigger:hover,.client-hero>.record-actions .tw-trigger:hover{background:var(--surface-muted);color:var(--accent)}",
   ".record-header>.record-actions .record-edit:hover,.client-hero>.record-actions .record-edit:hover{background:var(--surface-muted)}",

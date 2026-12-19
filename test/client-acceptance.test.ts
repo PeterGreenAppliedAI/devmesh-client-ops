@@ -1195,7 +1195,23 @@ describe("client page: the approved mockup, component for component", () => {
             // name's line, starts at the left edge and keeps a real hit area.
             assert.ok(editBox.top >= Math.max(tileBox.bottom, headingBox.bottom) - LAYOUT_EPSILON,
               `${at}: Edit client drops onto its own row below the identity block`);
-            assert.ok(editBox.left <= Math.min(tileBox.left, headingBox.left) + LAYOUT_EPSILON, `${at}: Edit client starts its row`);
+            // The hero's action group (Start timer then Edit client) drops onto
+            // its own row below the identity block, starting at the left edge
+            // and staying inside the banner with real hit areas on both controls.
+            const groupLoc = view.locator("header[data-client-header] [data-record-actions]");
+            assert.equal(await groupLoc.count(), 1, `${at}: the hero carries its record action group`);
+            const groupBox = await groupLoc.boundingBox();
+            assert.ok(groupBox !== null, `${at}: the action group is laid out`);
+            assert.ok(groupBox!.y >= Math.max(tileBox.bottom, headingBox.bottom) - LAYOUT_EPSILON,
+              `${at}: the action group drops onto its own row below the identity block`);
+            assert.ok(groupBox!.x <= Math.min(tileBox.left, headingBox.left) + LAYOUT_EPSILON,
+              `${at}: the action group starts its row`);
+            assert.ok(groupBox!.x + groupBox!.width <= layout.header.right + LAYOUT_EPSILON,
+              `${at}: the action group stays inside the banner`);
+            const groupActions = await groupLoc.evaluate((element) =>
+              Array.from(element.querySelectorAll("a, button")).map((one) => (one.textContent ?? "").trim()),
+            );
+            assert.deepEqual(groupActions, ["Start timer", "Edit client"], `${at}: Start timer precedes Edit client`);
             assert.ok(editBox.right <= layout.header.right + LAYOUT_EPSILON, `${at}: Edit client stays inside the banner`);
             const editStyle = await restingStyle(view, editLoc, ["min-height", "justify-self"]);
             assert.ok(computedPixel(editStyle["min-height"]!, `${at} Edit client`) >= 24, `${at}: a real target`);
@@ -1273,9 +1289,17 @@ describe("client page: the approved mockup, component for component", () => {
           const headingStyle = await restingStyle(view, headingLoc, ["font-size"]);
           const size = computedPixel(headingStyle["font-size"]!, `${theme} desktop heading`);
           assert.ok(size >= 40 && size <= 42, `${theme}: the desktop client heading is near 41 px (got ${size})`);
+          // The trailing action group (Start timer then Edit client) is the
+          // hero's own trailing control at the desktop width, aligned to the
+          // end of the banner's action track and holding the named Edit anchor.
+          const actionsLoc = view.locator("header[data-client-header] [data-record-actions]");
+          assert.equal(await actionsLoc.count(), 1, `${theme}: the hero carries its trailing action group`);
+          const actionsStyle = await restingStyle(view, actionsLoc, ["justify-self"]);
+          assert.equal(actionsStyle["justify-self"], "end", `${theme}: the trailing action group`);
           const editLoc = view.locator(`header[data-client-header] a[href$="/edit"]`).filter({ hasText: "Edit client" });
-          const editStyle = await restingStyle(view, editLoc, ["justify-self"]);
-          assert.equal(editStyle["justify-self"], "end", `${theme}: the trailing Edit`);
+          assert.equal(await editLoc.count(), 1, `${theme}: the group holds the named Edit client anchor`);
+          const editStyle = await restingStyle(view, editLoc, ["min-height"]);
+          assert.ok(computedPixel(editStyle["min-height"]!, `${theme} Edit client`) >= 44, `${theme}: a real hit area`);
         });
       }
     } finally {
