@@ -788,6 +788,27 @@ export function markRefusal(form: InvoiceMarkForm, message: string): FormError {
   return new FormError(message, form.values, [], form.fields, targetOf("invoice-mark"));
 }
 
+/**
+ * Project one reviewed preview, its literal suffix and the server-generated
+ * digest into the five existing invoice-mark fields: the period and suffix that
+ * rebuild the selection, the full number the review named and the digest of
+ * that exact review. No allowlist, digest material or store guard changes, so a
+ * caller can post these values to the fixed mark target unchanged.
+ */
+export function invoiceMarkFields(
+  preview: InvoicePreview,
+  suffix: string,
+  digest: string,
+): FormValues {
+  return {
+    suffix,
+    from: preview.from,
+    to: preview.to,
+    invoiceNumber: preview.invoiceNumber,
+    digest,
+  };
+}
+
 /** The review stamp the store's own batch guard rebuilds against its draft. */
 export function reviewedSelection(
   preview: InvoicePreview,
