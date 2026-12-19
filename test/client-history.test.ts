@@ -374,7 +374,10 @@ describe("client detail: remembered Show done and Show closed", () => {
 
       const page = await send(server.origin, { path });
       const read = new ClientPage(page.body);
-      // The Work items card holds the open blocker and open decision only.
+      // The open blocker and open decision are drawn in their own cards:
+      // Open blockers beneath Current tasks and Decisions beneath Meetings.
+      // The one Work items card keeps the shared Show closed switch and its
+      // history, so the closed kinds still live in one place.
       const workItems = read.section("work-items");
       assert.ok(workItems !== undefined, "the Work items card is drawn");
       assert.equal(workItems!.title, "Work items");
@@ -382,22 +385,32 @@ describe("client detail: remembered Show done and Show closed", () => {
       assert.equal(showClosed.label, "Show closed 2");
       assert.equal(showClosed.enabled, false);
       assert.equal(showClosed.fields["returnTo"], path);
+      const blockers = read.section("open-blockers");
+      assert.ok(blockers !== undefined, "the Open blockers card is drawn");
+      assert.equal(blockers!.title, "Open blockers");
+      assert.equal(blockers!.row(w.blocker)?.status, "Open");
+      assert.equal(blockers!.row(w.blocker)?.kind, "Blocker");
+      const decisionCard = read.section("decisions");
+      assert.ok(decisionCard !== undefined, "the Decisions card is drawn");
+      assert.equal(decisionCard!.title, "Decisions");
+      assert.equal(decisionCard!.row(w.decision)?.kind, "Decision");
+      assert.equal(decisionCard!.link("Add work item")?.href, `/new/work-item?client=${w.client}`);
+      // The Work items card carries no open band of its own for the two cards,
+      // and no closed row is listed before the switch is enabled.
       assert.deepEqual(
-        read.page
-          .within(workItems!.element, "data-work-group")
-          .map((one) => attrOf(one, "data-work-group")),
-        ["open-blockers", "decisions"],
-        "only the populated open categories render, in the documented order",
+        read.page.within(workItems!.element, "data-work-group").map((one) => attrOf(one, "data-work-group")),
+        [],
+        "the Work items card repeats neither card as a nested band",
       );
-      assert.equal(workItems!.link("Add work item")?.href, `/new/work-item?client=${w.client}`);
-      assert.equal(workItems!.row(w.blocker)?.status, "Open");
-      assert.equal(workItems!.row(w.decision)?.kind, "Decision");
+      assert.equal(workItems!.link("Add work item"), undefined, "the Work items card carries no creation action");
       assert.ok(!workItems!.rows.some((row) => row.id === w.closedQuestion));
       assert.ok(!workItems!.rows.some((row) => row.id === w.closedDecision));
+      assert.ok(!blockers!.rows.some((row) => row.id === w.closedQuestion));
+      assert.ok(!decisionCard!.rows.some((row) => row.id === w.closedDecision));
 
       // The Meetings stack carries its own history, and the Show done choice on
       // Current tasks is still off.
-      assert.deepEqual(read.jumpTargetTitles("#meetings"), ["Meetings"]);
+      assert.deepEqual(read.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"]);
       assert.equal(read.meetingsSection?.row(IDS.meeting)?.title, "Weekly check-in");
       const showDone = readScopedHistorySwitch(read.page, read.section("current-tasks")!.element, "done");
       assert.equal(showDone.enabled, false);
@@ -442,7 +455,7 @@ describe("client detail: remembered Show done and Show closed", () => {
         false,
       );
       // The Meetings panel still owns its own history alone.
-      assert.deepEqual(revealedRead.jumpTargetTitles("#meetings"), ["Meetings"]);
+      assert.deepEqual(revealedRead.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"]);
     } finally {
       await app.close();
       restore();

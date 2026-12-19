@@ -314,10 +314,19 @@ export class ClientSection {
     return visibleText(heading);
   }
 
-  /** True when this scope is a nested category group rather than a top-level card. */
+  /**
+   * True when this scope is a nested category group inside another card rather
+   * than a top-level card: a marked section that sits inside another marked
+   * section is a nested band, while every marked section directly in the page's
+   * flow is a card of its own whatever its key.
+   */
   get nested(): boolean {
-    const tag = attrOf(this.element, "data-work-group");
-    return tag !== "" && !["current-tasks", "work-items"].includes(tag);
+    if (attrOf(this.element, "data-work-group") === "") return false;
+    return this.element.ancestors.some(
+      (ancestor) =>
+        ancestor.tag === "section" &&
+        (attrOf(ancestor, "data-panel") !== "" || attrOf(ancestor, "data-work-group") !== ""),
+    );
   }
 
   /** Every anchor inside this panel alone, in document order. */

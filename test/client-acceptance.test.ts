@@ -635,22 +635,24 @@ describe("client page: the approved mockup, component for component", () => {
         }
       }
 
-      // The card order: Profile beside Engagements, Current tasks and the work
-      // groups on the left, Meetings above Decisions on the right, then Record
+      // The card order the approved mockup draws: Profile beside Engagements,
+      // Current tasks with the Open blockers card beneath it on the left,
+      // Meetings with the Decisions card beneath it on the right, then Record
       // management last.
       assert.deepEqual(
         read.sections.filter((section) => !section.nested).map((section) => section.title),
-        ["Profile", "Engagements", "Current tasks", "Work items", "Meetings", "Record management"],
+        ["Profile", "Engagements", "Current tasks", "Work items", "Meetings", "Decisions", "Record management"],
       );
       const at = (marker: string): number => main.indexOf(`${marker} class=`);
       assert.ok(at('data-panel="profile"') < at('data-panel="engagements"'), "Profile leads the upper pair");
       assert.ok(at('data-work-group="current-tasks"') < at('data-work-group="work-items"'), "Current tasks leads the Work stack");
       assert.ok(at('data-work-group="work-items"') < at('data-panel="meetings"'), "Work items closes the Work stack before Meetings");
-      assert.ok(at('data-panel="meetings"') < at('data-panel="record-management"'), "Meetings closes the right column before Record management");
-      // The jump destinations: the Work stack carries both Work cards, the
-      // Meetings stack carries Meetings alone.
-      assert.deepEqual(read.jumpTargetTitles("#work"), ["Current tasks", "Work items"], "the Work jump lands on both Work cards");
-      assert.deepEqual(read.jumpTargetTitles("#meetings"), ["Meetings"], "the Meetings jump lands on Meetings alone");
+      assert.ok(at('data-panel="meetings"') < at('data-work-group="decisions"'), "Decisions follows Meetings in the right column");
+      assert.ok(at('data-work-group="decisions"') < at('data-panel="record-management"'), "Decisions closes the right column before Record management");
+      // The jump destinations: the Work stack carries Current tasks and the
+      // Work items card, the Meetings stack carries Meetings then Decisions.
+      assert.deepEqual(read.jumpTargetTitles("#work"), ["Current tasks", "Work items"], "the Work jump lands on the Work stack cards");
+      assert.deepEqual(read.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"], "the Meetings jump lands on Meetings then Decisions");
 
       // Each card states its own decorative glyph in its own header. Record
       // management is the page's footer rather than a card: the archive glyph
@@ -846,16 +848,17 @@ describe("client page: the approved mockup, component for component", () => {
       assert.equal(kickoffRow!.datetime, "2026-12-03");
       assert.equal(kickoffRow!.editName, "Edit Kickoff with the leadership team");
 
-      // The Work items card: the header's own Add work item above the populated
-      // open category bands, and the open decisions with their kind, state chip
-      // and named pencil inside the Decisions band.
+      // The Decisions card closes the right column beside Meetings: its own
+      // icon-led heading carries the one Add work item action of the page, and
+      // the open decisions beneath it keep their kind, state chip and pencil.
       const workItems = read.section("work-items");
       assert.ok(workItems !== undefined, "the Work items card is read by its own key");
       assert.equal(workItems!.title, "Work items");
-      assert.equal(workItems!.link("Add work item")?.href, `/new/work-item?client=${w.client.id}`);
+      assert.equal(workItems!.link("Add work item"), undefined, "the Work items card carries no creation action");
       const decisions = read.section("decisions");
-      assert.ok(decisions !== undefined, "the Work items card carries one Decisions band");
+      assert.ok(decisions !== undefined, "the Decisions card is drawn");
       assert.equal(decisions!.title, "Decisions");
+      assert.equal(decisions!.link("Add work item")?.href, `/new/work-item?client=${w.client.id}`);
       const decisionRow = decisions!.row(w.decision.id);
       assert.ok(decisionRow !== undefined);
       assert.equal(decisionRow!.title, "Pricing sheet is out of date");
@@ -2532,13 +2535,14 @@ describe("client page: the four-engagement column flow", () => {
       const longRead = new ClientPage(longPage.body);
       assert.deepEqual(
         longRead.sections.filter((one) => !one.nested).map((one) => one.title),
-        ["Profile", "Engagements", "Current tasks", "Work items", "Meetings", "Record management"],
-        "the long Background state reads Profile, Engagements, Current tasks, Work items, Meetings, management",
+        ["Profile", "Engagements", "Current tasks", "Work items", "Meetings", "Decisions", "Record management"],
+        "the long Background state reads Profile, Engagements, Current tasks, Work items, Meetings, Decisions, management",
       );
-      // The Work items card renders at its zero counts, with its own band for
-      // the open decisions the mockup carries, and the Work stack holds both
-      // Work cards while the Meetings stack holds Meetings alone.
+      // The Work items card renders at its zero counts, the Decisions card sits
+      // beneath Meetings carrying the one Add work item beside the open
+      // decisions the mockup draws, and the Work stack holds its two cards.
       assert.deepEqual(longRead.jumpTargetTitles("#work"), ["Current tasks", "Work items"]);
+      assert.deepEqual(longRead.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"]);
       assert.equal(longRead.section("decisions")?.title, "Decisions");
       assert.deepEqual(
         longRead.profile.map((fact) => [fact.label, fact.value]),
@@ -2553,7 +2557,6 @@ describe("client page: the four-engagement column flow", () => {
       );
       assert.equal(longRead.engagements.length, 1, "the long state shows its one engagement");
       assert.deepEqual(longRead.jumpTargetTitles("#profile"), ["Profile"], "Profile lands on Profile");
-      assert.deepEqual(longRead.jumpTargetTitles("#meetings"), ["Meetings"], "Meetings lands on Meetings alone");
       assert.deepEqual(longRead.tasks.map((one) => one.id), [w.open.id], "the one current task is printed");
 
       // The second state is the short Background with four engagement/project
@@ -2591,12 +2594,12 @@ describe("client page: the four-engagement column flow", () => {
       // The same panel sequence and jump destinations in this state.
       assert.deepEqual(
         read.sections.filter((one) => !one.nested).map((one) => one.title),
-        ["Profile", "Engagements", "Current tasks", "Work items", "Meetings", "Record management"],
+        ["Profile", "Engagements", "Current tasks", "Work items", "Meetings", "Decisions", "Record management"],
         "the four-engagement state keeps the same panel sequence",
       );
       assert.deepEqual(read.jumpTargetTitles("#profile"), ["Profile"], "Profile lands on Profile");
       assert.deepEqual(read.jumpTargetTitles("#work"), ["Current tasks", "Work items"], "Work lands on its two cards");
-      assert.deepEqual(read.jumpTargetTitles("#meetings"), ["Meetings"], "Meetings lands on Meetings alone");
+      assert.deepEqual(read.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"], "Meetings lands on Meetings then Decisions");
 
       // The four stored engagement identities, in stored order.
       assert.deepEqual(
@@ -2651,8 +2654,9 @@ describe("client page: the four-engagement column flow", () => {
       );
 
       // Separate jump destinations: Work leads with Current tasks and its Work
-      // items card follows; Meetings lands on Meetings alone.
-      assert.deepEqual(read.jumpTargetTitles("#meetings"), ["Meetings"], "Meetings lands on Meetings alone");
+      // items card follows; Meetings lands on Meetings and its closing
+      // Decisions card.
+      assert.deepEqual(read.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"], "Meetings lands on Meetings then Decisions");
       assert.deepEqual(read.jumpTargetTitles("#profile"), ["Profile"], "Profile lands on Profile");
 
       // The five populated Profile fields, in stored order.
@@ -2872,34 +2876,34 @@ describe("client page: the blocker panel and both tally scopes", () => {
         [1, "Done"],
       ], "the engagement counts its direct Open task as well");
 
-      // The whole top-level panel sequence: one Work items card follows Current
-      // tasks and the open blocker sits in its own band inside that card.
+      // The whole top-level panel sequence: the populated Open blockers card
+      // follows Current tasks in the left column, and the Decisions card closes
+      // the right column beneath Meetings.
       assert.deepEqual(
         read.sections.filter((one) => !one.nested).map((one) => one.title),
-        ["Profile", "Engagements", "Current tasks", "Work items", "Meetings", "Record management"],
-        "the cards read down the page with the Work items card after Current tasks",
+        ["Profile", "Engagements", "Current tasks", "Open blockers", "Work items", "Meetings", "Decisions", "Record management"],
+        "the cards read down the page with Open blockers after Current tasks",
       );
 
-      // The blocker band: its own icon-led heading carrying the alert glyph
+      // The blockers card: its own icon-led card head carrying the alert glyph
       // decoratively, then the single linked row with its kind, its state and
-      // its pencil, inside the Work items card.
+      // its pencil.
       const blockers = read.section("open-blockers");
-      assert.ok(blockers !== undefined, "the page draws its Open blockers band");
+      assert.ok(blockers !== undefined, "the page draws its Open blockers card");
       assert.equal(blockers!.title, "Open blockers");
       const workItemsCard = read.section("work-items");
       assert.ok(workItemsCard !== undefined, "the Work items card is drawn");
-      assert.ok(
-        blockers!.element.ancestors.includes(workItemsCard!.element),
-        "the blocker band sits inside the Work items card",
-      );
-      const blockerHeading = read.page
+      assert.ok(!blockers!.nested, "Open blockers is a card of its own, never a nested band");
+      const blockerHead = read.page
         .descendants(blockers!.element)
-        .find((element) => element.tag === "h3");
-      assert.ok(blockerHeading !== undefined, "the band states its own heading");
-      assert.ok(blockerHeading!.outer.includes(icon("alert")), "the heading draws the shared alert glyph");
-      const glyph = read.page.descendants(blockerHeading).find((one) => one.tag === "svg");
+        .find((element) => attrOf(element, "class") === "panelhead");
+      assert.ok(blockerHead !== undefined, "the card opens on its own panel header");
+      const blockerIcon = read.page.descendants(blockerHead).find((one) => attrOf(one, "class") === "head-icon");
+      assert.ok(blockerIcon !== undefined, "the card head carries one icon tile");
+      assert.ok(blockerIcon!.outer.includes(icon("alert")), "the head draws the shared alert glyph");
+      const glyph = read.page.descendants(blockerIcon).find((one) => one.tag === "svg");
       assert.equal(attrOf(glyph, "aria-hidden"), "true", "the heading's glyph is decorative");
-      assert.deepEqual(blockers!.rows.map((one) => one.id), [blocker.id], "the band holds the single open blocker");
+      assert.deepEqual(blockers!.rows.map((one) => one.id), [blocker.id], "the card holds the single open blocker");
       const row = blockers!.row(blocker.id);
       assert.ok(row !== undefined, "the blocker row is read by its stored id");
       assert.equal(row!.title, "Await finance approval", "the row links the stored title");
@@ -2907,10 +2911,10 @@ describe("client page: the blocker panel and both tally scopes", () => {
       assert.equal(row!.kind, "Blocker", "the row names its kind");
       assert.equal(row!.status, "Open", "the row badges its open state");
       assert.equal(row!.editHref, `/items/${blocker.id}/edit`, "the row's pencil opens its edit");
-      // Exactly one action offers a work item, and it lives in the Work items
-      // card's own head above its category bands.
-      assert.equal(workItemsCard!.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
-      assert.equal(blockers!.link("Add work item"), undefined, "the blocker band carries no creation action");
+      // Exactly one action offers a work item, and it lives beside the
+      // Decisions heading that closes the right column.
+      assert.equal(blockers!.link("Add work item"), undefined, "the blocker card carries no creation action");
+      assert.equal(read.section("decisions")?.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
       assert.equal(read.sections.at(-1)?.title, "Record management", "Record management closes the page");
 
       // The same page with no open blocker omits the panel entirely, and the
@@ -2919,18 +2923,19 @@ describe("client page: the blocker panel and both tally scopes", () => {
       const closedPage = await send(server.origin, `/clients/${client.id}`);
       assert.equal(closedPage.status, 200);
       const closedRead = new ClientPage(closedPage.body);
-      assert.equal(closedRead.section("open-blockers"), undefined, "an empty blocker band is omitted");
+      assert.equal(closedRead.section("open-blockers"), undefined, "an empty blocker card is omitted");
       assert.deepEqual(closedRead.jumpTargetTitles("#work"), ["Current tasks", "Work items"], "the Work stack keeps its two cards");
       assert.deepEqual(
         closedRead.sections.filter((one) => !one.nested).map((one) => one.title),
-        ["Profile", "Engagements", "Current tasks", "Work items", "Meetings", "Record management"],
-        "the closed blocker leaves no band behind",
+        ["Profile", "Engagements", "Current tasks", "Work items", "Meetings", "Decisions", "Record management"],
+        "the closed blocker leaves no card behind",
       );
       assert.deepEqual(closedRead.section("work-items")?.guidance, ["No open work items."], "the Work items card states its quiet empty sentence");
 
-      // The Decisions band follows the same icon-led pattern as the blocker
-      // band: its own heading carries the shared decision glyph decoratively
-      // inside the Work items card, with the one open decision listed beneath.
+      // The Decisions card follows the same icon-led card pattern as the
+      // blockers card, beneath Meetings: its own head carries the shared
+      // decision glyph decoratively and the one Add work item, with the open
+      // decision listed beneath it.
       const decision = await server.store.createItem({
         clientId: client.id,
         engagementId: engagement.id,
@@ -2941,21 +2946,21 @@ describe("client page: the blocker panel and both tally scopes", () => {
       const decisionsPage = await send(server.origin, `/clients/${client.id}`);
       assert.equal(decisionsPage.status, 200);
       const decisionsRead = new ClientPage(decisionsPage.body);
-      const decisionsBand = decisionsRead.section("decisions");
-      assert.ok(decisionsBand !== undefined, "the Work items card draws its Decisions band when a decision is open");
-      assert.equal(decisionsBand!.title, "Decisions");
-      assert.ok(
-        decisionsBand!.element.ancestors.includes(decisionsRead.section("work-items")!.element),
-        "the Decisions band sits inside the Work items card",
-      );
-      const decisionHeading = decisionsRead.page
-        .descendants(decisionsBand!.element)
-        .find((element) => element.tag === "h3");
-      assert.ok(decisionHeading !== undefined, "the Decisions band states its own heading");
-      assert.ok(decisionHeading!.outer.includes(icon("decision")), "the heading draws the shared decision glyph");
-      const decisionGlyph = decisionsRead.page.descendants(decisionHeading).find((one) => one.tag === "svg");
-      assert.equal(attrOf(decisionGlyph, "aria-hidden"), "true", "the heading's glyph is decorative");
-      assert.deepEqual(decisionsBand!.rows.map((one) => one.id), [decision.id], "the band holds the one open decision");
+      const decisionsCard = decisionsRead.section("decisions");
+      assert.ok(decisionsCard !== undefined, "the page draws its Decisions card");
+      assert.equal(decisionsCard!.title, "Decisions");
+      assert.deepEqual(decisionsRead.jumpTargetTitles("#meetings"), ["Meetings", "Decisions"], "Decisions closes the Meetings destination");
+      assert.equal(decisionsCard!.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+      const decisionHead = decisionsRead.page
+        .descendants(decisionsCard!.element)
+        .find((element) => attrOf(element, "class") === "panelhead");
+      assert.ok(decisionHead !== undefined, "the card opens on its own panel header");
+      const decisionIcon = decisionsRead.page.descendants(decisionHead).find((one) => attrOf(one, "class") === "head-icon");
+      assert.ok(decisionIcon !== undefined, "the card head carries one icon tile");
+      assert.ok(decisionIcon!.outer.includes(icon("decision")), "the head draws the shared decision glyph");
+      const decisionGlyph = decisionsRead.page.descendants(decisionIcon).find((one) => one.tag === "svg");
+      assert.equal(attrOf(decisionGlyph, "aria-hidden"), "true", "the head's glyph is decorative");
+      assert.deepEqual(decisionsCard!.rows.map((one) => one.id), [decision.id], "the card holds the one open decision");
     } finally {
       await server.close();
     }

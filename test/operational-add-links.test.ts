@@ -1356,10 +1356,13 @@ describe("operational: a client detail page's own section creation links", () =>
       assert.equal(meetings.title, "Meetings");
       assert.equal(meetings.link("Add meeting")?.href, `/new/meeting?client=${client.id}`);
 
-      const decisions = page.section("work-items");
-      assert.ok(decisions !== undefined, "the Work items card is marked");
-      assert.equal(decisions.title, "Work items");
+      // The one Add work item rides the Decisions card in the Meetings stack,
+      // beside its own heading, and is never repeated in the Work card.
+      const decisions = page.section("decisions");
+      assert.ok(decisions !== undefined, "the Decisions card is marked");
+      assert.equal(decisions.title, "Decisions");
       assert.equal(decisions.link("Add work item")?.href, `/new/work-item?client=${client.id}`);
+      assert.equal(page.section("work-items")?.link("Add work item"), undefined);
 
       // Each creation link lives in its own panel, not elsewhere on the page.
       assert.equal(meetings.link("Add work item"), undefined);

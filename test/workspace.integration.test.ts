@@ -825,32 +825,32 @@ describe("workspace integration: linked overview and restart", () => {
       const clientPage = new ClientPage(overview.body);
       assert.deepEqual(
         clientPage.jumpTargetTitles("#work"),
-        ["Current tasks", "Work items"],
-        "the Work destination carries only its two cards",
+        ["Current tasks", "Open blockers", "Work items"],
+        "the Work destination carries Current tasks, the Open blockers card and the Work items card",
       );
       assert.deepEqual(
         clientPage.jumpTargetTitles("#meetings"),
-        ["Meetings"],
-        "the Meetings destination carries Meetings alone",
+        ["Meetings", "Decisions"],
+        "the Meetings destination carries Meetings and its closing Decisions card",
       );
       // The nested category headings inside the populated Work items card: the
-      // open kinds in their fixed order, with Decisions last.
+      // open kinds other than the two that have their own cards, in fixed order.
       const workItemsCard = clientPage.section("work-items");
       assert.ok(workItemsCard !== undefined, "the page renders its Work items card");
       assert.deepEqual(
         clientPage.categoriesIn(workItemsCard).map((group) => group.title),
-        ["Open blockers", "Open questions", "Open follow-ups", "Open commitments", "Open waiting items", "Decisions"],
-        "the populated nested categories read inside Work items in order, Decisions last",
+        ["Open questions", "Open follow-ups", "Open commitments", "Open waiting items"],
+        "the populated nested categories read inside the Work items card in order",
       );
       const nextStepGroup = (slug: string): ClientSection => {
         const found = clientPage.section(slug);
         assert.ok(found !== undefined, `the page renders the ${slug} group`);
         return found;
       };
-      // The Decisions band lives inside the Work items card and lists the open
+      // The Decisions card closes the Meetings stack and lists the open
       // decisions; the closed ones stay behind the counted switch.
       const decisionsGroup = clientPage.section("decisions");
-      assert.ok(decisionsGroup !== undefined, "the page renders its Decisions band");
+      assert.ok(decisionsGroup !== undefined, "the page renders its Decisions card");
       assert.ok(
         decisionsGroup!.links.some((one) => one.href === `/items/${ids.items[0]}`),
         "the Decisions band lists the open decision",

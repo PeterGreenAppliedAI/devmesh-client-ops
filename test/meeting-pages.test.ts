@@ -1411,12 +1411,12 @@ describe("meeting pages: client overview", () => {
       assert.deepEqual(
         overview.jumpTargetTitles("#work"),
         ["Current tasks", "Work items"],
-        "the Work stack carries only its two cards",
+        "the Work stack carries its Current tasks and remaining-groups Work items cards",
       );
       assert.deepEqual(
         overview.jumpTargetTitles("#meetings"),
-        ["Meetings"],
-        "the Meetings stack carries Meetings alone",
+        ["Meetings", "Decisions"],
+        "the Meetings stack carries Meetings and its closing Decisions card",
       );
       // Each kind is its own labelled group, found by the key the renderer
       // marks it with, so no group depends on the position of another heading.
@@ -1446,13 +1446,24 @@ describe("meeting pages: client overview", () => {
           .links(workScope)
           .filter((one) => (one.href ?? "").startsWith("/items/") && !(one.href ?? "").endsWith("/edit"))
           .map((one) => one.href),
-        [
-          `/items/${followUp.id}`,
-          `/items/${commitment.id}`,
-          `/items/${waiting.id}`,
-          `/items/${openDecision.id}`,
-        ],
-        "only the open work items and the open decision are linked inside the Work destination",
+        [`/items/${followUp.id}`, `/items/${commitment.id}`, `/items/${waiting.id}`],
+        "only the open grouped work items are linked inside the Work destination",
+      );
+      // The open decision lives in its own Decisions card closing the Meetings
+      // destination, beside the one Add work item; no closed item reaches it.
+      const meetingsScope = overview.jumpTarget("#meetings");
+      assert.ok(meetingsScope !== undefined, "the Meetings jump lands on an element");
+      assert.deepEqual(
+        overview.page
+          .links(meetingsScope)
+          .filter((one) => (one.href ?? "").startsWith("/items/") && !(one.href ?? "").endsWith("/edit"))
+          .map((one) => one.href),
+        [`/items/${openDecision.id}`],
+        "only the open decision is linked inside the Meetings destination",
+      );
+      assert.ok(
+        !overview.page.links(meetingsScope).some((one) => one.href === `/items/${closedWaiting.id}`),
+        "the closed waiting item is linked nowhere in the Meetings destination",
       );
       assert.ok(
         !overview.page.links(workScope).some((one) => one.href === `/items/${closedWaiting.id}`),
