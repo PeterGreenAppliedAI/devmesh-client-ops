@@ -512,7 +512,7 @@ describe("D3 timer transitions", () => {
       startedAt,
       description: "Worked the plan",
     });
-    assert.equal(locationOf(result), "/time");
+    assert.equal(locationOf(result), "/time/time-1", "the stop redirects to the committed entry's own page");
     assert.equal(store.snapshot().runningTimer, null);
     const entry = storedEntry(store, "time-1");
     assert.equal(entry!.source, "timer");
@@ -695,7 +695,7 @@ describe("partial edits and corrected ends", () => {
       endDate: localDay,
       description: "Corrected",
     });
-    assert.equal(locationOf(result), "/time/time-1");
+    assert.equal(locationOf(result), "/time", "a corrected end returns to the Time ledger");
     const corrected = storedEntry(store, "time-1")!;
     assert.equal(corrected.minutes, 30);
     assert.equal(corrected.description, "Corrected");

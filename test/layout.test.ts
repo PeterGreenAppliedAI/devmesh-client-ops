@@ -251,12 +251,13 @@ const PRIMARY_PAIRS = [
   ["Archived", "/archived"],
 ] as const;
 
-/** The header's four New… destinations, in order, New client first. */
+/** The header's five New… destinations, in order, New client first. */
 const NEW_PAIRS = [
   ["Client", "/clients/new"],
   ["Task", "/new/task"],
   ["Work item", "/new/work-item"],
   ["Meeting", "/new/meeting"],
+  ["Time entry", "/new/time-entry"],
 ] as const;
 
 // ---------------------------------------------------------------------------
@@ -629,7 +630,7 @@ describe("layout: every application page is wrapped in the shared shell", () => 
         );
         // Each original navigation fixture carries the eight exact ordered
         // destinations, its own one current section and its exact shortcut set,
-        // and New client is first of the four New… links.
+        // and New client is first of the five New… links.
         const links = navLinks(reply.body);
         assert.deepEqual(
           links.map((link) => [link.label, link.href]),

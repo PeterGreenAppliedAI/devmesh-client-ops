@@ -265,7 +265,7 @@ function allShortcuts(body: string): { href: string; label: string; current: boo
   );
 }
 
-/** The one New… disclosure's four creation links, in order. */
+/** The one New… disclosure's five creation links, in order. */
 /** The visible text of one control: its markup with every decorative SVG removed. */
 function text(inner: string): string {
   return inner.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]*>/g, "").trim();
@@ -294,12 +294,13 @@ const PRIMARY_PAIRS = [
   ["Archived", "/archived"],
 ] as const;
 
-/** The header's four New… destinations, in order, New client first. */
+/** The header's five New… destinations, in order, New client first. */
 const NEW_PAIRS = [
   ["Client", "/clients/new"],
   ["Task", "/new/task"],
   ["Work item", "/new/work-item"],
   ["Meeting", "/new/meeting"],
+  ["Time entry", "/new/time-entry"],
 ] as const;
 
 /** The visible labels a rendered filter select offers, in order. */

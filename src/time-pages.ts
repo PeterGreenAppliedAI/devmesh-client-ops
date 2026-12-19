@@ -23,6 +23,7 @@ import {
   type Redirect,
 } from "./html.ts";
 import { currentInstant, layoutContextFor, layoutContextForFormError } from "./layout.ts";
+import { MissingRecordError } from "./model.ts";
 import {
   defaultInvoicePeriod,
   invoicePanelInput,
@@ -39,7 +40,10 @@ import {
   renderReviewEditForm,
   renderTimerDraftEditor,
   renderManualEditor,
+  type EditorInput,
 } from "./time-entry-form.ts";
+import { visibleEntryFor } from "./time-routes.ts";
+import type { TimeEntryView } from "./time-entries.ts";
 import { TIME_ACTION_TARGETS } from "./time-forms.ts";
 import { timerKindLabel } from "./timer-bar.ts";
 import { DEFAULT_TIMER_KIND, TIMER_KINDS } from "./timer.ts";
@@ -62,11 +66,11 @@ const LEDGER_PREFIX = "time";
 /** The stable instance prefix of the invoice memo page. */
 const MEMO_PREFIX = "inv";
 
-/** The one committed entry id a redirect path names, or null. */
-function entryIdOf(location: string): string | null {
-  const match = /^\/time\/(time-[1-9][0-9]*)$/.exec(location);
-  return match === null ? null : match[1];
-}
+/** The stable instance prefix of the Log time page. */
+const ENTRY_MANUAL_PREFIX = "new-time";
+
+/** The stable instance prefix of one saved entry's page. */
+const ENTRY_PREFIX = "entry";
 
 /** One Time page: the ledger body, its heading actions and the shared shell. */
 export function renderTimePage(context: TimePageContext): Page {
@@ -82,14 +86,38 @@ export function renderTimePage(context: TimePageContext): Page {
   });
 }
 
-/** The Invoice memo heading: the shell's one h1 in the shared flex title bar. */
-function memoHeading(h1Html: string): string {
+/**
+ * One heading in the shared flex title bar: the shell's own single h1, the
+ * optional action markup for its right-hand side and the Back to Time link.
+ * A marker prefix names the page in the heading's own `data-` attributes;
+ * without one the bar carries no page-specific marker.
+ */
+function pageHeading(h1Html: string, actions: string, marker?: string): string {
+  const headingAttrs = marker === undefined ? "" : dataAttr("data-memo-heading", marker);
+  const actionsAttrs = marker === undefined ? "" : dataAttr("data-memo-actions", marker);
+  const backAttrs = marker === undefined ? "" : dataAttr("data-back-to-time", marker);
   return (
-    `<header class="tl-titlebar"${dataAttr("data-memo-heading", MEMO_PREFIX)}>` +
-    `${h1Html}<div class="tl-actions"${dataAttr("data-memo-actions", MEMO_PREFIX)}>` +
-    richLink("/time", "tl-time-link ui-link", `${icon("back")}<span>Back to Time</span>`, dataAttr("data-back-to-time", MEMO_PREFIX)) +
+    `<header class="tl-titlebar"${headingAttrs}>` +
+    `${h1Html}<div class="tl-actions"${actionsAttrs}>` +
+    actions +
+    richLink("/time", "tl-time-link ui-link", `${icon("back")}<span>Back to Time</span>`, backAttrs) +
     `</div></header>`
   );
+}
+
+/** The Invoice memo heading: the shell's one h1 in the shared flex title bar. */
+function memoHeading(h1Html: string): string {
+  return pageHeading(h1Html, "", MEMO_PREFIX);
+}
+
+/** The Log time heading: the shell's h1 and only the Back to Time link. */
+function manualHeading(h1Html: string): string {
+  return pageHeading(h1Html, "");
+}
+
+/** The Review time entry heading: the shell's h1 and only the Back to Time link. */
+function entryHeading(h1Html: string): string {
+  return pageHeading(h1Html, "");
 }
 
 /** The distinct nonempty invoice numbers the snapshot carries, in order. */
@@ -135,11 +163,87 @@ export function stoppedDraftDestination(_entry: unknown, _over12Hours: boolean):
   return "entry";
 }
 
+/**
+ * The Log time page: the prepared manual editor with its placement resolution,
+ * local date, editable fields, inherited pricing, rate override and preview,
+ * posting to `/new/time-entry` with `action=confirm` or `action=draft`.
+ */
+export function renderManualEntryPage(context: TimePageContext): Page {
+  const body = renderManualEditor({
+    snapshot: context.snapshot,
+    now: context.now,
+    prefix: ENTRY_MANUAL_PREFIX,
+  });
+  return renderPage("Log time", body, {
+    ...layoutContextFor("/new/time-entry", context.snapshot),
+    renderHeading: manualHeading,
+    editor: true,
+  });
+}
+
+/**
+ * One saved entry's page: a stopped timer draft or an unlocked edit renders the
+ * prepared review editor, while an entry locked on an invoice renders the
+ * locked panel with only the existing clear-invoice POST. The entry is resolved
+ * from the canonical path id alone and must be effectively visible.
+ */
+export function renderEntryPage(context: TimePageContext): Page {
+  const snapshot = context.snapshot;
+  const id = context.id ?? "";
+  const entry = visibleEntryFor(snapshot, id);
+  if (entry.invoiceNumber !== "") {
+    return renderPage("Entry locked on invoice", lockedEntryPanel(snapshot, context.now, entry, ENTRY_PREFIX), {
+      ...layoutContextFor(`/time/${encodeURIComponent(entry.id)}`, snapshot),
+      renderHeading: entryHeading,
+      editor: true,
+    });
+  }
+  const editorInput: EditorInput = {
+    snapshot,
+    now: context.now,
+    entry,
+    prefix: ENTRY_PREFIX,
+  };
+  const stoppedDraft =
+    entry.source === "timer" && entry.state === "draft" && entry.startedAt !== undefined;
+  const body = stoppedDraft ? renderTimerDraftEditor(editorInput) : renderReviewEditForm(editorInput);
+  return renderPage(stoppedDraft ? "Review time entry" : "Edit time entry", body, {
+    ...layoutContextFor(`/time/${encodeURIComponent(entry.id)}`, snapshot),
+    renderHeading: entryHeading,
+    editor: true,
+  });
+}
+
+/**
+ * The locked-entry page panel: the escaped invoice number and only the
+ * single-entry clear-invoice POST, with no editable control.
+ */
+function lockedEntryPanel(
+  snapshot: Snapshot,
+  now: Date,
+  entry: TimeEntryView,
+  prefix: string,
+  summary = "",
+): string {
+  return (
+    `<section class="te-dialog te-locked te-locked-panel" data-time-error-form="locked"${dataAttr("data-instance", prefix)} aria-labelledby="${escapeHtml(`${prefix}-locked-title`)}">` +
+    `<div class="te-pane-title"><h2 id="${escapeHtml(`${prefix}-locked-title`)}">${icon("alert")}<span>Entry locked on invoice</span></h2></div>` +
+    `<div class="te-pop-body">${summary}` +
+    `<p class="te-hint">This entry is on invoice <strong data-invoice-number>${escapeHtml(entry.invoiceNumber)}</strong> and cannot be edited. Clear the invoice number to reopen it.</p>` +
+    `<form method="post" action="${escapeHtml(`/time/${encodeURIComponent(entry.id)}/clear-invoice`)}" class="te-locked-form" data-form>` +
+    `<input type="hidden" name="id" value="${escapeHtml(entry.id)}">` +
+    `<div class="te-commit te-pop-commit"><button type="submit" class="action-danger">${icon("close")}<span>Clear invoice</span></button></div>` +
+    `</form></div></section>`
+  );
+}
+
 /** The renderer options this composition supplies to the prepared time table. */
 export function timePageOptions(now?: () => Date): TimeRouteOptions {
   return {
     ...(now === undefined ? {} : { now }),
     time: renderTimePage,
+    newEntry: renderManualEntryPage,
+    entry: renderEntryPage,
     invoiceMemo: renderInvoiceMemoPage,
     presentPreview: renderInvoicePreviewPage,
     stoppedDraft: stoppedDraftDestination,
@@ -155,11 +259,11 @@ export function timePageOptions(now?: () => Date): TimeRouteOptions {
  */
 export function composeTimeRoutes(store: Store, now?: () => Date): TimeRouteTable {
   const table = timeRoutes(store, timePageOptions(now));
-  const adapted = (location: string, requestPath: string): Redirect => {
-    if (requestPath.endsWith("/clear-invoice")) return redirect("/time/invoice-memo");
-    const id = entryIdOf(location);
-    return id === null ? redirect(location) : redirect(`/time#${id}`);
-  };
+  // Clearing one entry's invoice number returns to the invoice memo; every
+  // other server-built destination is already the fixed page the guarded
+  // handler chose, so it is passed through unchanged.
+  const adapted = (location: string, requestPath: string): Redirect =>
+    requestPath.endsWith("/clear-invoice") ? redirect("/time/invoice-memo") : redirect(location);
   return {
     match: (path: string): TimeMatch | null => table.match(path),
     route: (matched: TimeMatch, method: "GET" | "POST") => {
@@ -349,30 +453,36 @@ function correctedInvoiceForm(
   return period + unpricedEditors(snapshot, now, from, to, prefix);
 }
 
-/** A corrected entry editor using the committed id the matched path carries. */
+/**
+ * One saved entry's repaired editor, reusing the same page compositions the two
+ * GET pages draw: the locked-entry panel for an entry on an invoice, the
+ * stopped-timer review for a timer draft and the ordinary edit form otherwise.
+ * The authoritative entry comes from the matched canonical path id through the
+ * shared visibility check; only submitted values, field errors and summary are
+ * restored over the saved scope, so a submitted placement never changes it. An
+ * absent or hidden entry returns null and stays unregistered.
+ */
 function correctedEntryForm(
   snapshot: Snapshot,
   now: Date,
   error: FormError,
   id: string,
   prefix: string,
-): string | null {
-  const entry = (snapshot.timeEntries ?? []).find((candidate) => candidate.id === id);
-  if (entry === undefined) return null;
-  const summary = renderFormSummary(error.message, error.fieldErrors, error.fields);
-  if (entry.invoiceNumber !== "") {
-    return (
-      `<section class="te-dialog te-locked" data-time-error-form="locked"${dataAttr("data-instance", prefix)}>` +
-      `<div class="te-pane-title"><h2>${icon("alert")}<span>Entry locked on invoice</span></h2></div>` +
-      `<div class="te-pop-body">${summary}` +
-      `<p class="te-hint">This entry is on invoice <strong data-invoice-number>${escapeHtml(entry.invoiceNumber)}</strong> and cannot be edited. Clear the invoice number to reopen it.</p>` +
-      `<form method="post" action="${escapeHtml(`/time/${encodeURIComponent(entry.id)}/clear-invoice`)}" class="te-locked-form" data-form>` +
-      `<input type="hidden" name="id" value="${escapeHtml(entry.id)}">` +
-      `<div class="te-commit te-pop-commit"><button type="submit" class="action-danger">${icon("close")}<span>Clear invoice</span></button></div>` +
-      `</form></div></section>`
-    );
+): { readonly title: string; readonly body: string } | null {
+  let entry: TimeEntryView;
+  try {
+    entry = visibleEntryFor(snapshot, id);
+  } catch (error) {
+    if (error instanceof MissingRecordError) return null;
+    throw error;
   }
-  const editorInput = {
+  if (entry.invoiceNumber !== "") {
+    return {
+      title: "Entry locked on invoice",
+      body: lockedEntryPanel(snapshot, now, entry, prefix, renderFormSummary(error.message, error.fieldErrors, error.fields)),
+    };
+  }
+  const editorInput: EditorInput = {
     snapshot,
     now,
     entry,
@@ -381,10 +491,12 @@ function correctedEntryForm(
     summary: error.message,
     prefix,
   };
-  if (entry.source === "timer" && entry.state === "draft" && entry.startedAt !== undefined) {
-    return renderTimerDraftEditor(editorInput);
-  }
-  return renderReviewEditForm(editorInput);
+  const stoppedDraft =
+    entry.source === "timer" && entry.state === "draft" && entry.startedAt !== undefined;
+  return {
+    title: stoppedDraft ? "Review time entry" : "Edit time entry",
+    body: stoppedDraft ? renderTimerDraftEditor(editorInput) : renderReviewEditForm(editorInput),
+  };
 }
 
 /**
@@ -407,11 +519,11 @@ export function timeFormErrorPage(
   const layout = layoutContextForFormError(error.fields, requestPath, snapshot);
   const prefix = `time-error-${matched.pattern === "/time/time-N" || matched.pattern === "/time/time-N/clear-invoice" ? matched.id ?? "entry" : matched.pattern.replace(/[^a-z0-9]+/gi, "-")}`;
   if (matched.pattern === "/time/time-N" || matched.pattern === "/time/time-N/clear-invoice") {
-    const body = correctedEntryForm(snapshot, now, error, matched.id ?? "", prefix);
-    if (body === null) return null;
-    return renderPage("Edit time entry", body, {
+    const repaired = correctedEntryForm(snapshot, now, error, matched.id ?? "", prefix);
+    if (repaired === null) return null;
+    return renderPage(repaired.title, repaired.body, {
       ...layout,
-      renderHeading: memoHeadingForTime,
+      renderHeading: entryHeading,
       editor: true,
     });
   }
@@ -424,7 +536,7 @@ export function timeFormErrorPage(
       errors: error.fieldErrors,
       summary: error.message,
     });
-    return renderPage("Log time", body, { ...layout, editor: true });
+    return renderPage("Log time", body, { ...layout, renderHeading: manualHeading, editor: true });
   }
   if (matched.pattern === "/time/timer/start") {
     return renderPage("Start timer", correctedStartForm(snapshot, now, error, prefix), { ...layout, editor: true });
@@ -460,9 +572,4 @@ export function timeFormErrorPage(
     return renderPage("Invoice memo", body, { ...layout, renderHeading: memoHeading });
   }
   return null;
-}
-
-/** The plain Time heading used by an entry correction page. */
-function memoHeadingForTime(h1Html: string): string {
-  return `<header class="tl-titlebar">${h1Html}</header>`;
 }

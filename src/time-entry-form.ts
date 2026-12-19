@@ -470,6 +470,7 @@ export function renderAmountCard(
     readonly engagementName?: string;
   },
   rateDefault = "",
+  commit = "",
 ): string {
   const prefix = input.prefix;
   const ruleLabel = ROUNDING_RULE_LABELS[scope.rule] ?? scope.rule;
@@ -518,6 +519,7 @@ export function renderAmountCard(
     `<span data-preview-multiplier>${escapeHtml(multiplier)}</span>` +
     `<strong data-preview-amount data-state="${unpriced ? "unpriced" : "priced"}">${escapeHtml(amountText)}</strong>` +
     `</div>` +
+    commit +
     `</aside>`
   );
 }
@@ -687,6 +689,12 @@ export function renderManualEditor(input: EditorInput): string {
   const minutes = parsedMinutesText(valueOf(values, "minutes", ""));
   const placement = renderPlacementControls(input, { clientId, engagementId, projectId });
   const editable = renderEditableFields(input, "manual");
+  const commit =
+    `<div class="te-commit">` +
+    `<button type="submit" name="action" value="confirm" class="action-primary">${icon("check")}<span>Confirm entry</span></button>` +
+    `<button type="submit" name="action" value="draft" class="action-secondary"><span>Save draft</span></button>` +
+    `<p class="te-hint">Drafts stay out of invoice totals.</p>` +
+    `</div>`;
   const card = renderAmountCard(
     input,
     "manual",
@@ -698,6 +706,7 @@ export function renderManualEditor(input: EditorInput): string {
       ...(chosenEngagement === undefined ? {} : { engagementName: chosenEngagement.label }),
     },
     defaultRate,
+    commit,
   );
   return (
     `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["new-entry"])}" class="te-editor te-editor-manual" data-form data-time-editor data-mode="manual"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)} novalidate>` +
@@ -710,12 +719,36 @@ export function renderManualEditor(input: EditorInput): string {
     `</section>` +
     card +
     `</div>` +
-    `<div class="te-commit">` +
-    `<button type="submit" name="action" value="confirm" class="action-primary">${icon("check")}<span>Confirm entry</span></button>` +
-    `<button type="submit" name="action" value="draft" class="action-secondary"><span>Save draft</span></button>` +
-    `<p class="te-hint">Drafts stay out of invoice totals.</p>` +
-    `</div>` +
     `</form>`
+  );
+}
+
+/**
+ * The saved placement of one committed entry, shown as disabled selectors so
+ * the approved review displays the stored client, engagement and project while
+ * the entry-edit allowlist keeps placement unchangeable: disabled controls are
+ * never submitted and carry no `name`.
+ */
+function renderSavedPlacement(input: EditorInput, entry: TimeEntryView): string {
+  const options = placementOptions(input.snapshot);
+  const prefix = input.prefix;
+  const client = options.clients.find((candidate) => candidate.id === entry.clientId);
+  const engagement = options.engagements.find((candidate) => candidate.id === entry.engagementId);
+  const project =
+    entry.projectId === undefined
+      ? undefined
+      : options.projects.find((candidate) => candidate.id === entry.projectId);
+  const select = (key: string, field: string, label: string, value: string, cls: string): string =>
+    `<div class="${cls}">` +
+    `<label class="te-label" for="${escapeHtml(controlId(prefix, field))}">${escapeHtml(label)}</label>` +
+    `<div class="te-control"><select id="${escapeHtml(controlId(prefix, field))}" disabled aria-disabled="true" data-saved-placement="${escapeHtml(key)}">` +
+    `<option selected>${escapeHtml(value)}</option></select></div></div>`;
+  return (
+    `<div class="te-placement" data-saved-scope>` +
+    select("client", "clientId", "Client", client?.label ?? entry.clientId, "te-field te-wide") +
+    select("engagement", "engagementId", "Engagement (optional)", engagement?.label ?? entry.engagementId, "te-field te-placement-field") +
+    select("project", "projectId", "Project (optional)", project?.label ?? entry.projectId ?? "Engagement only", "te-field te-placement-field") +
+    `</div>`
   );
 }
 
@@ -743,7 +776,14 @@ export function renderTimerDraftEditor(input: EditorInput): string {
     : parsedRateText(submittedRate);
   const minutes = parsedMinutesText(valueOf(values, "minutes", String(entry.minutes))) ?? entry.minutes;
   const session = renderTimerSessionControls(input, entry);
+  const placement = renderSavedPlacement(input, entry);
   const editable = renderEditableFields(input, "timer");
+  const commit =
+    `<div class="te-commit">` +
+    `<button type="submit" name="state" value="confirmed" class="action-primary">${icon("check")}<span>Confirm entry</span></button>` +
+    `<button type="submit" name="state" value="draft" class="action-secondary"><span>Save draft</span></button>` +
+    `<p class="te-hint">Drafts stay out of invoice totals.</p>` +
+    `</div>`;
   const card = renderAmountCard(
     input,
     "timer",
@@ -754,24 +794,20 @@ export function renderTimerDraftEditor(input: EditorInput): string {
       ...(engagement === undefined ? {} : { engagementId: engagement.id, engagementName: engagement.label }),
     },
     defaultRate,
+    commit,
   );
   return (
     `<form method="post" action="${escapeHtml(entryEditTarget(entry.id))}" class="te-editor te-editor-timer" data-form data-time-editor data-mode="timer"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)} novalidate>` +
     hiddenField("id", entry.id) +
     renderSummary(input) +
-    savedScopeLine(input) +
     `<div class="te-ledger">` +
     `<section class="te-panel">` +
     `<div class="te-pane-title"><h2>${icon("stopwatch")}<span>Timer stopped</span></h2><span class="badge badge-warning" data-state-badge>${escapeHtml(entry.state === "confirmed" ? "Confirmed" : "Draft")}</span></div>` +
     session +
+    placement +
     editable +
     `</section>` +
     card +
-    `</div>` +
-    `<div class="te-commit">` +
-    `<button type="submit" name="state" value="confirmed" class="action-primary">${icon("check")}<span>Confirm entry</span></button>` +
-    `<button type="submit" name="state" value="draft" class="action-secondary"><span>Save draft</span></button>` +
-    `<p class="te-hint">Drafts stay out of invoice totals.</p>` +
     `</div>` +
     `</form>`
   );

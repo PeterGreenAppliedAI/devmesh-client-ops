@@ -292,11 +292,10 @@ describe("time ledger", () => {
       assert.equal(await dialog.locator("[data-invoice-number]").innerText(), "DEMO-12");
       assert.equal(await dialog.getByRole("button", { name: "Clear invoice" }).isVisible(), true);
       await browser.keyboard.press("Escape");
-      await browser.locator("[data-ledger-log-time]").click();
-      const manual = browser.locator("[data-ledger-manual]");
-      assert.equal(await manual.isVisible(), true, "Log time opens the temporary manual dialog");
-      assert.equal(await manual.locator("form.te-editor").getAttribute("action"), "/new/time-entry");
-      assert.equal(await manual.locator("[data-placement-select='client']").isVisible(), true);
+      const logTime = browser.locator("[data-ledger-log-time]");
+      assert.equal(await logTime.getAttribute("href"), "/new/time-entry", "Log time is the dedicated page link");
+      assert.match(await logTime.innerText(), /Log time/u);
+      assert.equal(await browser.locator("[data-ledger-manual]").count(), 0, "the temporary manual dialog is gone");
     });
   });
 
@@ -366,9 +365,10 @@ describe("time ledger", () => {
       await openPage(browser, page);
       assert.equal(await browser.getByRole("heading", { level: 1, name: "Time" }).count(), 1, "the shell supplies one h1");
       const actions = browser.locator("[data-ledger-actions]");
-      assert.equal(await actions.locator("button").count(), 3, "Settings, Start timer and Log time");
-      const texts = await actions.locator("button").allInnerTexts();
-      assert.deepEqual(texts, ["Settings", "Start timer", "Log time"]);
+      assert.equal(await actions.locator("button").count(), 2, "Settings and Start timer stay heading buttons");
+      assert.deepEqual(await actions.locator("button").allInnerTexts(), ["Settings", "Start timer"]);
+      const logTime = actions.locator("[data-ledger-log-time]");
+      assert.equal(await logTime.getAttribute("href"), "/new/time-entry", "Log time is a link to the dedicated page");
       await browser.locator("[data-start-timer-trigger='ledger']").click();
       assert.equal(await browser.locator("#ledger-start").isVisible(), true, "Start timer opens its dialog");
       await browser.keyboard.press("Escape");
