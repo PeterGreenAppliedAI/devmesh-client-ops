@@ -209,9 +209,11 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
     assert.equal(editForm.value("roundingRule"), "half_hour");
 
     // The pre-existing 50-minute entry keeps its hours and amount.
-    const unchanged = store.snapshot().timeEntries.find((candidate) => candidate.id === entry.id)!;
+    const unchanged = (store.snapshot().timeEntries ?? []).find((candidate) => candidate.id === entry.id);
+    assert.ok(unchanged, "the 50-minute entry is still stored");
     assert.equal(unchanged.minutes, 50);
-    const view = store.snapshot().timeEntries.find((candidate) => candidate.id === entry.id)!;
+    const view = (store.snapshot().timeEntries ?? []).find((candidate) => candidate.id === entry.id);
+    assert.ok(view, "the 50-minute entry is still stored");
     assert.equal(view.hours, 0.75);
     assert.equal(view.amount, 75);
   });
