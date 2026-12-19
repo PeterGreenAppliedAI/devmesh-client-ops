@@ -67,14 +67,18 @@ const HIERARCHY_FAMILIES: readonly string[] = Object.freeze(["clients", "engagem
 /** The JavaScript whitespace a URL parser strips from either end of its input. */
 const URL_TRIMS = "\t\n\f\r ";
 
+/** One segment's leading separator padding: spaces and tabs only, before the name. */
+const SEGMENT_PADDING = /^[ \t]+/;
+
 /**
- * Read the value of one exact cookie name from the requested header.
- *
- * Pairs are split on semicolons; each pair is cut at its first `=` and the name
- * is compared without trimming the value. Missing, malformed and conflicting
- * duplicates all leave the choice unclear, so the same value `1` must appear in
- * every occurrence the header holds for that name — an absent name leaves the
- * choice off rather than unclear.
+ * The Show closed policy: the cookie is written only as a plain `1` or `0`, so
+ * every occurrence of the exact name must agree and an identical duplicate is
+ * harmless. Pairs are split on semicolons; each pair is cut at its first `=` and
+ * the name is compared trimmed but case-sensitively, while a bare name names no
+ * value and is skipped. Missing, malformed and conflicting duplicates all leave
+ * the choice unclear, so the same value `1` must appear in every occurrence the
+ * header holds for that name — an absent name leaves the choice off rather than
+ * unclear.
  */
 function cookieChoice(header: string, name: string): "1" | "0" | null {
   let seen = false;
@@ -98,14 +102,43 @@ function cookieChoice(header: string, name: string): "1" | "0" | null {
 }
 
 /**
+ * The Show done policy, deliberately stricter than the Show closed one: `Show
+ * done` reveals finished records, so only one unambiguous literal cookie may
+ * enable it. The header is split on semicolons and each candidate is named by
+ * the text before its first `=`, or by the whole segment for a bare name, then
+ * trimmed for the case-sensitive comparison with `SHOW_DONE_COOKIE`; a bare name
+ * or a near name therefore counts as an occurrence but never enables the choice.
+ * The enabling segment must be exactly `${SHOW_DONE_COOKIE}=1` once its leading
+ * spaces or tabs are removed, with the value preserved verbatim, so padding on
+ * either side of the value, whitespace before `=`, quotes, encoded values, extra
+ * equals signs, empty values, `0` and an absent cookie all leave it false. A
+ * second occurrence — two literal `1`s, conflicting values or a bare duplicate
+ * before or after a valid pair — leaves it false as well.
+ */
+function showDoneChoice(header: string): boolean {
+  let matches = 0;
+  let enabled = false;
+  for (const segment of header.split(";")) {
+    const at = segment.indexOf("=");
+    const name = (at < 0 ? segment : segment.slice(0, at)).trim();
+    if (name !== SHOW_DONE_COOKIE) continue;
+    matches += 1;
+    enabled = segment.replace(SEGMENT_PADDING, "") === `${SHOW_DONE_COOKIE}=1`;
+  }
+  return matches === 1 && enabled;
+}
+
+/**
  * Read both remembered choices from an optional `Cookie` header. The two names
- * are matched independently, so a malformed or conflicting value for one choice
- * leaves the other one readable. Every call keeps its parsing state local.
+ * are matched independently by two distinct policies — the single-literal Show
+ * done helper above and the consistent-duplicate Show closed reader — so a
+ * malformed or conflicting value for one choice leaves the other one readable.
+ * Every call keeps its parsing state local.
  */
 export function readHistoryPreferences(cookie: string | undefined): HistoryPreferences {
   const header = cookie ?? "";
   return {
-    showDone: cookieChoice(header, SHOW_DONE_COOKIE) === "1",
+    showDone: showDoneChoice(header),
     showClosed: cookieChoice(header, SHOW_CLOSED_COOKIE) === "1",
   };
 }

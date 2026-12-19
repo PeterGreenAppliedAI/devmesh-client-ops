@@ -406,10 +406,11 @@ describe("history preference cookies", () => {
       readHistoryPreferences("devmesh_show_done=1; devmesh_show_done=0; devmesh_show_closed=1"),
       { showDone: false, showClosed: true },
     );
-    // Identical duplicates keep the choice; a near name never matches.
+    // A repeated Show done name never enables the choice, even when both
+    // occurrences are literal `1`s; a near name never matches at all.
     assert.deepEqual(
       readHistoryPreferences("devmesh_show_done=1; devmesh_show_done=1; devmesh_show_closed=0"),
-      { showDone: true, showClosed: false },
+      { showDone: false, showClosed: false },
     );
     assert.deepEqual(readHistoryPreferences("devmesh_show_done_extra=1; devmesh_show_closed=1"), {
       showDone: false,
@@ -476,6 +477,46 @@ describe("history preference request shapes", () => {
         const seen = historyOf(captured);
         assert.equal(seen.hasHistory, false, `${path} receives no history property`);
         assert.equal(seen.history, undefined);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("enables Show done only for one literal cookie and leaves a malformed header all-off", async () => {
+    const captured: Captured[] = [];
+    const app = await running({ routes: (store) => captureRoutes(registerRoutes(store), captured) });
+    try {
+      await seed(app.store);
+      const cases: { readonly cookie: string; readonly history: HistoryPreferences }[] = [
+        // D1 positive control: the ordinary browser header enables Show done.
+        {
+          cookie: "devmesh_show_closed=1; devmesh_show_done=1",
+          history: { showDone: true, showClosed: true },
+        },
+        // D1: an appended duplicate literal value disables Show done alone.
+        {
+          cookie: "devmesh_show_closed=1; devmesh_show_done=1; devmesh_show_done=1",
+          history: { showDone: false, showClosed: true },
+        },
+        // D2: a padded value is not the literal `1`.
+        { cookie: "devmesh_show_done= 1", history: { showDone: false, showClosed: false } },
+        // D3: a bare duplicate name counts as a second occurrence.
+        { cookie: "devmesh_show_done=1; devmesh_show_done", history: { showDone: false, showClosed: false } },
+      ];
+      for (const one of cases) {
+        captured.length = 0;
+        const reply = await send(app.origin, {
+          method: "GET",
+          path: "/tasks",
+          headers: { cookie: one.cookie },
+        });
+        assert.equal(reply.status, 200, `${one.cookie} is served`);
+        const seen = historyOf(captured);
+        assert.equal(seen.path, "/tasks");
+        assert.equal(seen.hasHistory, true, `${one.cookie} receives history`);
+        assert.deepEqual(seen.history, one.history, `${one.cookie} reads as ${JSON.stringify(one.history)}`);
+        assert.equal(setCookies(reply).length, 0, `${one.cookie} writes no cookie`);
       }
     } finally {
       await app.close();
