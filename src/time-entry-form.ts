@@ -492,9 +492,7 @@ export function renderAmountCard(
     : unpriced
       ? "No hourly rate"
       : `${hours} h × $${String(scope.rate)}`;
-  const savedPricingHint = mode === "manual"
-    ? "Rate copied from the engagement. Changes here apply only to this entry."
-    : "Rate and rounding are the saved terms for this entry.";
+  const savedPricingHint = "Rate copied from the engagement. Changes here apply only to this entry.";
   const error = controlErrors(prefix, "rate", input.errors ?? []);
   const rate = valueOf(input.values ?? {}, "rate", rateDefault);
   const rateControl =
