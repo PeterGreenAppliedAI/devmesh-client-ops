@@ -31,6 +31,7 @@ import { renderCreateStartPage, type CreateStartFamily } from "./create-start-pa
 import { renderWorkspaceListPage, type WorkspaceListFamily } from "./workspace-list-pages.ts";
 import { renderSearchPage } from "./search-pages.ts";
 import { health } from "./index.ts";
+import { timeFormErrorPage } from "./time-pages.ts";
 import { UI_STYLE } from "./ui-style.ts";
 import { UI_STYLESHEET_PATH } from "./ui-stylesheet.ts";
 import {
@@ -646,6 +647,11 @@ function renderFormErrorWithLayout(
   requestPath: string,
   store: Store,
 ): Page {
+  // A matched Time submission is corrected in place with the Time editors,
+  // placement controls and settings controls. A missing record or an
+  // unrelated request stays on the generic corrected-form path.
+  const timePage = timeFormErrorPage(error, requestPath, store);
+  if (timePage !== null) return timePage;
   const layout: LayoutContext = layoutContextForFormError(
     error.fields,
     requestPath,
