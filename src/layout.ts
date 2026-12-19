@@ -25,11 +25,12 @@
  */
 import { isEffectivelyArchived } from "./archive.ts";
 import { createStartHref } from "./create-start-pages.ts";
-import { escapeHtml, link, uiLink } from "./html.ts";
+import { escapeHtml, layoutScripts, link, trustedScriptTags, uiLink } from "./html.ts";
 import { collisionIds, numberedLabel } from "./record-labels.ts";
 import type { Snapshot } from "./store.ts";
 import { matchTranscriptSourcePath, resolveSourceTarget, sourceHref } from "./transcript-source-pages.ts";
 import { devMeshMark, icon, type IconName } from "./ui-icons.ts";
+import { renderTimerBar, type TimerContext } from "./timer-bar.ts";
 import { UI_STYLESHEET_PATH } from "./ui-stylesheet.ts";
 
 /** One client shortcut: its id and its escaped-by-render name. */
@@ -104,6 +105,13 @@ export interface LayoutContext {
    * text.
    */
   readonly renderHeading?: (h1Html: string) => string;
+  /**
+   * The optional trusted timer context prepared from the snapshot and one
+   * reference instant. Absent for an ordinary page, whose markup stays exactly
+   * as it was and whose response stays script-free; present only when the
+   * caller opts the page into the shared live timer bar.
+   */
+  readonly timer?: TimerContext;
 }
 
 /**
@@ -456,7 +464,11 @@ function ancestryFor(
  * Nothing is invented: a path that names no stored record contributes no
  * ancestry, and a path that names no served shape contributes no section.
  */
-export function layoutContextFor(path: string, snapshot: Snapshot): LayoutContext {
+export function layoutContextFor(
+  path: string,
+  snapshot: Snapshot,
+  timer?: TimerContext,
+): LayoutContext {
   const pathname = path.split("?")[0];
   const segments = pathname.split("/").filter((segment) => segment !== "");
   const ancestry = ancestryFor(pathname, segments, snapshot);
@@ -472,6 +484,7 @@ export function layoutContextFor(path: string, snapshot: Snapshot): LayoutContex
     ancestry,
     ...(section === undefined ? {} : { section }),
     ...(detail ? { qualifyAncestry: true } : {}),
+    ...(timer === undefined ? {} : { timer }),
   };
   return context;
 }
@@ -504,8 +517,10 @@ export function layoutContextForFormError(
   fields: readonly HiddenParentField[],
   path: string,
   snapshot: Snapshot,
+  timer?: TimerContext,
 ): LayoutContext {
-  const base = layoutContextFor(path, snapshot);
+  const base = layoutContextFor(path, snapshot, timer);
+  const timerField = base.timer === undefined ? {} : { timer: base.timer };
   if (base.ancestry.length > 0) return base;
   const hiddenValue = (name: string): string | undefined => {
     const field = fields.find((candidate) => candidate.hidden === true && candidate.name === name);
@@ -535,6 +550,7 @@ export function layoutContextForFormError(
           activeClientId: client.id,
           ancestry: [client, self],
           ...(base.section === undefined ? {} : { section: base.section }),
+          ...timerField,
         };
       }
     }
@@ -795,6 +811,13 @@ export function renderLayoutDocument(
   const heading = `<h1>${escapeHtml(title)}</h1>`;
   const pageHeading =
     context.renderHeading === undefined ? heading : context.renderHeading(heading);
+  // The timer bar is emitted exactly once, between the desktop Location and
+  // New record, outside the phone Menu; an empty context adds no markup at all.
+  const timerBar = context.timer === undefined ? "" : renderTimerBar(context.timer);
+  // The trusted script tags follow the same closed selection as the response's
+  // script-src hashes, so ordinary pages carry none.
+  const scripts = layoutScripts(context);
+  const scriptTags = scripts.length === 0 ? "" : trustedScriptTags(scripts);
   return [
     "<!doctype html>",
     '<html lang="en">',
@@ -816,7 +839,7 @@ export function renderLayoutDocument(
     // arrive closed. The desktop Location is the Menu's own sibling beside it,
     // drawn only at 901 px: the top bar reads its row outside the Menu, and the
     // phone bar stays one row of three controls.
-    `<header class="masthead app-header"><details class="phone-menu" data-shell="phone-menu"><summary aria-label="Menu">${icon("menu")}</summary>${location}${nav}</details>${brand("mobile-brand")}<div class="desktop-location" data-shell="desktop-location">${location}</div>${newMenu()}</header>`,
+    `<header class="masthead app-header"><details class="phone-menu" data-shell="phone-menu"><summary aria-label="Menu">${icon("menu")}</summary>${location}${nav}</details>${brand("mobile-brand")}<div class="desktop-location" data-shell="desktop-location">${location}</div>${timerBar}${newMenu()}</header>`,
     // The rail is one navy surface stretched across the masthead and content
     // rows of the viewport-minimum grid; the brand and both navigation copies
     // live in its own sticky, viewport-bounded, scrollable inner column, so the
@@ -831,6 +854,7 @@ export function renderLayoutDocument(
     "</main>",
     "</div>",
     "</div>",
+    ...(scriptTags === "" ? [] : [scriptTags]),
     "</body>",
     "</html>",
   ].join("\n");

@@ -8,6 +8,10 @@
  * route table built by the server.
  */
 
+import { createHash } from "node:crypto";
+
+import { TIMER_BAR_SCRIPT } from "./timer-bar.ts";
+
 const HTML_ESCAPES: Record<string, string> = {
   "&": "&amp;",
   "<": "&lt;",
@@ -222,6 +226,61 @@ export const PAGE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /**
+ * The closed selection of trusted static scripts a page may opt into by name.
+ * A page never supplies script source or a hash of its own: the selection is
+ * the only source of both the emitted script tags and the script-src hashes
+ * derived from the same exact inline bytes. `timerBar` is the bar's fixed
+ * elapsed-time and idle-prompt script; a later fixed editor script joins this
+ * closed vocabulary without opening a caller-supplied path.
+ */
+export type TrustedScriptName = "timerBar";
+
+/** The exact bytes of one trusted static script, read only through this switch. */
+function trustedScriptSource(name: TrustedScriptName): string {
+  switch (name) {
+    case "timerBar":
+      return TIMER_BAR_SCRIPT;
+    default: {
+      const unknown: never = name;
+      throw new Error(`Unknown trusted script: ${String(unknown)}`);
+    }
+  }
+}
+
+/** The base64 SHA-256 hash of one trusted script's exact inline bytes. */
+export function trustedScriptHash(name: TrustedScriptName): string {
+  const digest = createHash("sha256").update(Buffer.from(trustedScriptSource(name), "utf8")).digest("base64");
+  return `sha256-${digest}`;
+}
+
+/** The emitted script tags of one selection, in the order the selection names. */
+export function trustedScriptTags(names: readonly TrustedScriptName[]): string {
+  return names.map((name) => `<script>${trustedScriptSource(name)}</script>`).join("");
+}
+
+/**
+ * The page headers for one trusted selection: the ordinary `PAGE_HEADERS` when
+ * no script is selected, and otherwise the identical headers with the one
+ * `script-src` directive appended for exactly the selected scripts' hashes.
+ * Every existing CSP directive and every other response header is preserved, so
+ * an ordinary page stays script-free and a timer page authorizes only the
+ * static hash-approved bar script.
+ */
+export function pageHeadersFor(names: readonly TrustedScriptName[] = []): Readonly<Record<string, string>> {
+  if (names.length === 0) return PAGE_HEADERS;
+  const hashes = names.map((name) => `'${trustedScriptHash(name)}'`).join(" ");
+  return Object.freeze({
+    ...PAGE_HEADERS,
+    "Content-Security-Policy": `${PAGE_HEADERS["Content-Security-Policy"]}; script-src ${hashes}`,
+  });
+}
+
+/** The trusted scripts one layout context opts into: only a timer-bearing layout. */
+export function layoutScripts(context: LayoutContext): readonly TrustedScriptName[] {
+  return context.timer === undefined ? [] : ["timerBar"];
+}
+
+/**
  * Render a complete document around a body, escaped title included.
  *
  * With an explicit layout context the document is the shared application
@@ -235,7 +294,7 @@ export function renderPage(title: string, body: string, layout?: LayoutContext):
   if (layout !== undefined) {
     return {
       html: renderLayoutDocument(layout, title, body),
-      headers: PAGE_HEADERS,
+      headers: pageHeadersFor(layoutScripts(layout)),
       title,
       body,
       layout,
