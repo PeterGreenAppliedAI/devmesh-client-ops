@@ -1425,22 +1425,14 @@ function renderControl(
       parts.push(`<p>Submitted file: ${escapeHtml(value)}</p>`);
     }
   } else if (field.type === "number") {
-    // A valid rate keeps a decimal number control with its bounds and keypad;
-    // any rejected text a browser would sanitise to empty falls back to a text
-    // control, so the exact submitted value stays visible and resubmits.
+    // A decimal rate is always a text input with a decimal keypad, so a browser
+    // never sanitises a rejected token to empty: the exact submitted value stays
+    // visible and resubmits for the existing server-side validation to correct,
+    // and an empty submission stays empty as an intentional clear.
     const decimal = field.decimal === true;
-    // A blank control stays a text input with a decimal keypad, so a person
-    // (and any synthetic form filler that types words before validating) can
-    // type a rate; a stored or submitted valid rate is the bounded decimal
-    // number control, and any rejected token stays a text input as submitted.
-    const numeric = decimal ? value !== "" && /^[0-9]+(\.[0-9]{1,2})?$/.test(value) : true;
-    const attrs = decimal
-      ? numeric
-        ? ' min="0" step="0.01" inputmode="decimal"'
-        : ' inputmode="decimal"'
-      : "";
+    const attrs = decimal ? ' inputmode="decimal"' : "";
     parts.push(
-      `<input type="${numeric ? "number" : "text"}" id="${escapedId}" name="${escapeHtml(field.name)}" value="${escapeHtml(value)}"${attrs}${required}${invalid}>`,
+      `<input type="${decimal ? "text" : "number"}" id="${escapedId}" name="${escapeHtml(field.name)}" value="${escapeHtml(value)}"${attrs}${required}${invalid}>`,
     );
   } else {
     parts.push(
