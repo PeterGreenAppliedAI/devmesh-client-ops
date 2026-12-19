@@ -60,7 +60,3 @@ ok 468 - workspace ownership close lifecycle
 # todo 0
 # duration_ms 125560.906593
 run-tests: failed (exit 1, 1694 of 1696 passed)
-EXIT=1
-# todo 0
-# duration_ms 126737.478563
-run-tests: failed (exit 1, 1704 of 1709 passed)
