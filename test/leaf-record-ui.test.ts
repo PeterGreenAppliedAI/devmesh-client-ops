@@ -344,6 +344,13 @@ function rowFor(fragment: string, href: string): string {
   return rows[0];
 }
 
+/** One engagement page with a remembered history choice, so revealed rows are drawn. */
+async function engagementWith(origin: string, path: string, cookie: string): Promise<string> {
+  const reply = await send(origin, { path, cookie });
+  assert.equal(reply.status, 200, `${path} answers with ${cookie}`);
+  return reply.body;
+}
+
 // ---------------------------------------------------------------------------
 // Fixtures: one engagement with a project, tasks, an item and a meeting
 // ---------------------------------------------------------------------------
@@ -663,9 +670,14 @@ describe("leaf record pages: a closed work item and its two vocabularies", () =>
       assert.match(summary, /<span class="badge badge-success" data-tone="success">Closed<\/span>/);
       const edit = anchorLabelled(summary, "Edit work item");
       assert.equal(edit.href, `/items/${seeded.itemId}/edit`);
-      // The engagement history's own row for this item shows the same tones.
-      const engagement = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
-      const row = rowFor(engagement.body, `/items/${seeded.itemId}`);
+      // The engagement history's own row for this closed item shows the same
+      // tones once the remembered Show closed choice reveals it.
+      const engagementBody = await engagementWith(
+        server.origin,
+        `/engagements/${seeded.engagementId}`,
+        "devmesh_show_closed=1",
+      );
+      const row = rowFor(engagementBody, `/items/${seeded.itemId}`);
       assert.match(row, /<span class="badge badge-success" data-tone="success">Closed<\/span>/);
       // The kind is stored vocabulary: plain text beside the title, never a badge.
       assert.ok(row.includes("Follow-up"), "the row words the kind");
@@ -696,8 +708,12 @@ describe("leaf record pages: a closed work item and its two vocabularies", () =>
       assert.equal(factText(page.body, "Kind"), "Waiting");
       assert.doesNotMatch(factOf(page.body, "Kind")!, /<span class="badge/, "the waiting kind is plain text");
       // The item's own row in the engagement history keeps the kind neutral.
-      const engagement = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
-      const row = rowFor(engagement.body, `/items/${item.id}`);
+      const engagementBody = await engagementWith(
+        server.origin,
+        `/engagements/${seeded.engagementId}`,
+        "devmesh_show_closed=1",
+      );
+      const row = rowFor(engagementBody, `/items/${item.id}`);
       // The waiting kind stays plain text; no badge takes the warning tone.
       assert.ok(row.includes("Waiting"), "the row words the kind");
       assert.doesNotMatch(row, /data-tone="warning">Waiting<\/span>/, "the kind never borrows the status tone");
@@ -945,12 +961,23 @@ describe("leaf record pages: scoped history rows", () => {
       const seeded = await seedWorkspace(server.store);
       const engagement = await send(server.origin, { path: `/engagements/${seeded.engagementId}` });
       assert.equal(engagement.status, 200);
-      // The engagement-only task and the closed item are in their own rows.
+      // The engagement-only task is an active row; the closed item is revealed
+      // once the remembered Show closed choice is on.
+      const engagementClosed = await engagementWith(
+        server.origin,
+        `/engagements/${seeded.engagementId}`,
+        "devmesh_show_closed=1",
+      );
+      const engagementDone = await engagementWith(
+        server.origin,
+        `/engagements/${seeded.engagementId}`,
+        "devmesh_show_done=1",
+      );
       for (const record of [
-        { href: `/tasks/${seeded.taskId}`, title: "Write <brief>", edit: `/tasks/${seeded.taskId}/edit` },
-        { href: `/items/${seeded.itemId}`, title: "Chase the brief", edit: `/items/${seeded.itemId}/edit` },
+        { href: `/tasks/${seeded.taskId}`, title: "Write <brief>", edit: `/tasks/${seeded.taskId}/edit`, body: engagement.body },
+        { href: `/items/${seeded.itemId}`, title: "Chase the brief", edit: `/items/${seeded.itemId}/edit`, body: engagementClosed },
       ]) {
-        const row = rowFor(engagement.body, record.href);
+        const row = rowFor(record.body, record.href);
         assert.ok(row.includes(`href="${escapeHtml(record.href)}"`), `${record.href} is the row's detail link`);
         assert.ok(row.includes(escapeHtml(record.title)), `${record.href}'s row carries its title`);
         assert.ok(row.includes(`href="${escapeHtml(record.edit)}"`), `${record.href}'s row carries its edit link`);
@@ -962,7 +989,7 @@ describe("leaf record pages: scoped history rows", () => {
       assert.ok(projectRow.includes(`href="/tasks/${seeded.taskId}/edit"`), "the project task keeps its edit link");
       // The done task belongs to no project, so its own row lives on the
       // engagement page beside the engagement-only work, with its edit link.
-      const doneRow = rowFor(engagement.body, `/tasks/${seeded.doneTaskId}`);
+      const doneRow = rowFor(engagementDone, `/tasks/${seeded.doneTaskId}`);
       assert.ok(doneRow.includes(escapeHtml("Sent the brief")), "the done task's row carries its title");
       assert.ok(doneRow.includes(`href="/tasks/${seeded.doneTaskId}/edit"`), "the done task keeps its edit link");
       assert.match(doneRow, /data-tone="success">Done<\/span>/, "the done task shows its done status");
@@ -1213,7 +1240,9 @@ describe("leaf record pages: structured dates and one reference day per page", (
       assert.equal(urgencyOf(row(created["Today"])), "Due soon", "today is due soon");
       assert.equal(urgencyOf(row(created["Day seven"])), "Due soon", "day +7 is due soon");
       assert.equal(urgencyOf(row(created["Day eight"])), "", "day +8 needs no urgency");
-      assert.equal(urgencyOf(row(seeded.doneTaskId)), "", "a done task needs no urgency");
+      const pageDone = await engagementWith(server.origin, `/engagements/${seeded.engagementId}`, "devmesh_show_done=1");
+      const doneRow = rowFor(pageDone, `/tasks/${seeded.doneTaskId}`);
+      assert.equal(urgencyOf(doneRow), "", "a done task needs no urgency");
       assert.equal(urgencyOf(row(created["Undated"])), "", "an undated task needs no urgency");
       assert.doesNotMatch(row(created["Undated"]), /<time\b/, "an undated task carries no time element");
       // The shaped owner is literal text; only the stored due date is a `time`.

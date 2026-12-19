@@ -2452,17 +2452,25 @@ describe("work pages: lists and rollups", () => {
       assert.match(page.body, new RegExp(`href="/engagements/${h.engagement.id}/tasks/new"`));
       assert.match(page.body, new RegExp(`href="/engagements/${h.engagement.id}/items/new"`));
 
-      // Per-project work section lists the project's records with links.
+      // Per-project work section lists the project's active records with links;
+      // the closed item is counted by the project's Show closed switch and
+      // revealed once the remembered choice is on.
       assert.ok(containsEscaped(page.body, "First project open task"));
-      assert.ok(containsEscaped(page.body, "First project closed item"));
       assert.match(page.body, new RegExp(`href="/tasks/${projectTaskOpen.id}/edit"`));
-      assert.match(page.body, new RegExp(`href="/items/${projectItemClosed.id}"`));
       assert.match(page.body, new RegExp(`href="/items/${projectItemOpen.id}/edit"`));
+      assert.ok(!page.body.includes(`href="/items/${projectItemClosed.id}"`), "the closed item stays behind its switch");
+      const pageClosed = await send(server.origin, {
+        path: `/engagements/${h.engagement.id}`,
+        cookie: "devmesh_show_closed=1",
+      });
+      assert.equal(pageClosed.status, 200);
+      assert.ok(containsEscaped(pageClosed.body, "First project closed item"));
+      assert.match(pageClosed.body, new RegExp(`href="/items/${projectItemClosed.id}"`));
 
       // The counts for the first project's explicit scope, read from that
       // project's own group: one open task, no in-progress or done task, and one
-      // open item (the closed one is listed but is not counted as open).
-      const record = readRecord(page.body);
+      // open item (the closed one is still counted in the complete selection).
+      const record = readRecord(pageClosed.body);
       const projectGroup = record.projectGroup(record.section("Work").element, h.project.id);
       const projectTally = record.tally(projectGroup.element);
       assert.deepEqual(projectTally.pairs.map((pair) => [pair.count, pair.label]), [

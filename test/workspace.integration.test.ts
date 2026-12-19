@@ -62,6 +62,7 @@ interface RequestOptions {
   readonly path?: string;
   readonly origin?: string;
   readonly form?: Record<string, string>;
+  readonly cookie?: string;
 }
 
 /** Send a request over loopback HTTP, with an explicit canonical Host header. */
@@ -77,6 +78,7 @@ function send(base: string, options: RequestOptions = {}): Promise<Reply> {
     headers["content-type"] = "application/x-www-form-urlencoded";
     headers.origin = options.origin ?? base;
   }
+  if (options.cookie !== undefined) headers.cookie = options.cookie;
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       {
@@ -962,18 +964,32 @@ describe("workspace integration: linked overview and restart", () => {
       const betaProjectPage = await send(base, { path: `/projects/${betaProject}` });
       assert.match(sectionOf(betaProjectPage.body, "Meetings"), /No meetings recorded yet\./);
 
-      // Closed and completed work stays reachable through its record lists.
+      // Closed and completed work stays reachable through its record lists:
+      // the engagement's own Work lists only active rows until each family's
+      // remembered history choice is on, so the closed blocker and the closed
+      // decision sit behind Show closed while their open siblings arrive listed.
       const alphaRecord = await send(base, { path: `/engagements/${alpha}` });
       assert.match(alphaRecord.body, new RegExp(`href="/tasks/${ids.tasks[0]}"`));
       assert.match(alphaRecord.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
       assert.match(alphaRecord.body, new RegExp(`href="/tasks/${ids.tasks[1]}"`));
-      assert.match(alphaRecord.body, new RegExp(`href="/items/${ids.items[2]}"`));
-      assert.match(alphaRecord.body, new RegExp(`href="/items/${ids.items[6]}"`));
+      assert.ok(!alphaRecord.body.includes(`href="/items/${ids.items[2]}"`), "the closed blocker stays behind its switch");
+      assert.ok(!alphaRecord.body.includes(`href="/items/${ids.items[6]}"`), "the closed decision stays behind its switch");
+      const alphaWithHistory = await send(base, {
+        path: `/engagements/${alpha}`,
+        cookie: "devmesh_show_closed=1",
+      });
+      assert.match(alphaWithHistory.body, new RegExp(`href="/items/${ids.items[2]}"`));
+      assert.match(alphaWithHistory.body, new RegExp(`href="/items/${ids.items[6]}"`));
       // Alpha's finished and engagement-only work appears in the engagement-only
       // group, its project task and project decision in the project's section.
       assert.ok(!alphaRecord.body.includes(`href="/tasks/${ids.tasks[3]}"`), "beta task is not Alpha's");
       const betaRecord = await send(base, { path: `/engagements/${beta}` });
-      assert.match(betaRecord.body, new RegExp(`href="/tasks/${ids.tasks[3]}"`));
+      assert.ok(!betaRecord.body.includes(`href="/tasks/${ids.tasks[3]}"`), "the done task stays behind its switch");
+      const betaWithHistory = await send(base, {
+        path: `/engagements/${beta}`,
+        cookie: "devmesh_show_done=1",
+      });
+      assert.match(betaWithHistory.body, new RegExp(`href="/tasks/${ids.tasks[3]}"`));
       // Every listed record links somewhere reachable.
       const closedBlocker = await send(base, { path: `/items/${ids.items[2]}` });
       assert.equal(closedBlocker.status, 200);
@@ -1003,8 +1019,15 @@ describe("workspace integration: linked overview and restart", () => {
       // The completed task's page shows its done status with the shared
       // success tone and human wording.
       assert.ok(completedTaskPage.body.includes('<span class="badge badge-success" data-tone="success">Done</span>'));
+      // The just-completed task is finished work now, so the engagement's
+      // active list drops it until Show done reveals it under its history.
       const alphaAfter = await send(base, { path: `/engagements/${alpha}` });
-      assert.match(alphaAfter.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
+      assert.ok(!alphaAfter.body.includes(`href="/tasks/${ids.tasks[2]}"`), "the done task stays behind Show done");
+      const alphaAfterHistory = await send(base, {
+        path: `/engagements/${alpha}`,
+        cookie: "devmesh_show_done=1",
+      });
+      assert.match(alphaAfterHistory.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
 
       // -- The home dashboard, read-only and cross-client. -------------------
       // The dashboard's task sections depend on the server's real calendar
@@ -1226,9 +1249,18 @@ describe("workspace integration: linked overview and restart", () => {
         engagementHistory.rows.some((row) => row.id === ids.meetings[1]),
         "the project's meeting is still in the engagement history",
       );
-      assert.match(engagementPage.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
-      assert.match(engagementPage.body, new RegExp(`href="/items/${ids.items[2]}"`));
-      assert.match(engagementPage.body, new RegExp(`href="/items/${ids.items[6]}"`));
+      // The completed task and the closed blocker are finished work now: both
+      // stay out of the active lists until their own remembered choices reveal
+      // them, under their history periods.
+      assert.ok(!engagementPage.body.includes(`href="/tasks/${ids.tasks[2]}"`), "the done task stays behind Show done");
+      assert.ok(!engagementPage.body.includes(`href="/items/${ids.items[2]}"`), "the closed blocker stays behind its switch");
+      const engagementWithHistory = await send(app.url, {
+        path: `/engagements/${ids.engagements[0]}`,
+        cookie: "devmesh_show_done=1; devmesh_show_closed=1",
+      });
+      assert.match(engagementWithHistory.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
+      assert.match(engagementWithHistory.body, new RegExp(`href="/items/${ids.items[2]}"`));
+      assert.match(engagementWithHistory.body, new RegExp(`href="/items/${ids.items[6]}"`));
       assert.ok(sectionOf(engagementPage.body, "Meetings").includes(escapeHtml(ids.probeTitle)));
       const probeDetail = await send(app.url, { path: `/meetings/${ids.probe}` });
       assert.equal(probeDetail.status, 200);
@@ -1289,9 +1321,15 @@ describe("workspace integration: linked overview and restart", () => {
       assert.match(restartedDecisions, /<span data-fact="kind">Decision<\/span> <span data-fact="state"[^>]*><span class="badge badge-success" data-tone="success">Closed<\/span>/);
       // The completed and closed work is still reachable in the record lists.
       const restartedAlpha = await send(app.url, { path: `/engagements/${ids.engagements[0]}` });
-      assert.match(restartedAlpha.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
-      assert.match(restartedAlpha.body, new RegExp(`href="/items/${ids.items[2]}"`));
-      assert.match(restartedAlpha.body, new RegExp(`href="/items/${ids.items[6]}"`));
+      assert.ok(!restartedAlpha.body.includes(`href="/tasks/${ids.tasks[2]}"`), "the done task stays behind Show done");
+      assert.ok(!restartedAlpha.body.includes(`href="/items/${ids.items[2]}"`), "the closed blocker stays behind its switch");
+      const restartedAlphaHistory = await send(app.url, {
+        path: `/engagements/${ids.engagements[0]}`,
+        cookie: "devmesh_show_done=1; devmesh_show_closed=1",
+      });
+      assert.match(restartedAlphaHistory.body, new RegExp(`href="/tasks/${ids.tasks[2]}"`));
+      assert.match(restartedAlphaHistory.body, new RegExp(`href="/items/${ids.items[2]}"`));
+      assert.match(restartedAlphaHistory.body, new RegExp(`href="/items/${ids.items[6]}"`));
 
       // The sibling client is still isolated in the main content after restart,
       // while the global navigation still links to it.

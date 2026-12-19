@@ -1816,7 +1816,11 @@ describe("client page: the phone tallies and the one task row", () => {
       assert.equal(servedStyles(clientPage.body).local.length, 0, "the served client page adds no local stylesheet");
       const engagementPage = await send(server.origin, engagementPath);
       assert.equal(engagementPage.status, 200);
-      assert.equal(servedStyles(engagementPage.body).local.length, 0, "the served engagement page adds no local stylesheet");
+      // The engagement page adds the same one remembered-history controls block
+      // its Work families now carry, scoped to the shared hooks.
+      const engagementLocal = servedStyles(engagementPage.body).local;
+      assert.equal(engagementLocal.length, 1, "the served engagement page adds one local history-controls block");
+      assert.ok(engagementLocal[0]!.includes("[data-history-switch]"), "the local block is the history controls' sheet");
       // The same task row is drawn by every other surface that shows a work
       // row inside this hierarchy: the engagement's own Tasks group and the
       // project's own Tasks group. The project page is read too, so the check

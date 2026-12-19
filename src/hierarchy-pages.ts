@@ -29,7 +29,7 @@ import { isEffectivelyArchived } from "./archive.ts";
 import { ENGAGEMENT_STATUSES, MissingRecordError, ValidationError } from "./model.ts";
 import { statusBadge } from "./ui-values.ts";
 import { HISTORY_STYLE } from "./history-controls.ts";
-import { scopedHistory } from "./scoped-history.ts";
+import { scopedHistory, type ScopedHistory } from "./scoped-history.ts";
 import type { HistoryPreferences } from "./history-preferences.ts";
 import { collisionIds, numberedLabel } from "./record-labels.ts";
 import { meetingLabels } from "./meeting-labels.ts";
@@ -498,18 +498,82 @@ function projectQualifiedLink(
 }
 
 /**
- * One counted engagement history: a smaller section band whose visible
- * quantity is marked where it is rendered, so a reader separates the count of
- * rows from the history's own title.
+ * One counted engagement work family: a marked section whose toolbar carries the
+ * family's own heading, its visible quantity over the complete eligible
+ * selection, and the remembered preference switch counted from the finished
+ * subset. The active rows lead the section and the revealed history follows.
  */
-function countedHistory(title: string, quantity: number, level: "h3" | "h4", body: string): string {
-  return `<section><${level}>${escapeHtml(title)} <span class="quantity" data-quantity>${quantity}</span></${level}>${body}</section>`;
+function countedHistory(
+  title: string,
+  quantity: number,
+  level: "h3" | "h4",
+  family: "tasks" | "work-items",
+  list: ScopedHistory,
+): string {
+  return [
+    `<section data-work-family="${escapeHtml(family)}">`,
+    `<div class="group-toolbar" data-group-toolbar><${level}>${escapeHtml(title)} <span class="quantity" data-quantity>${quantity}</span></${level}>${list.switch}</div>`,
+    list.active,
+    list.history,
+    `</section>`,
+  ].join("");
+}
+
+/** The shared settings one engagement work scope hands to both its families. */
+interface EngagementWorkScopeSettings {
+  readonly today: string;
+  readonly preferences: HistoryPreferences;
+  readonly returnTo: string;
+  readonly level: "h3" | "h4";
+  readonly taskTitle: string;
+  readonly itemTitle: string;
+  readonly taskScope: string;
+  readonly itemScope: string;
+}
+
+/**
+ * One engagement work scope's tasks then work items, each family assembled by
+ * the shared scoped-history helper from its complete eligible selection. A
+ * family with any eligible record keeps its heading and counted switch, so a
+ * finished-only family stays discoverable; an empty scope answers the one
+ * sentence the caller names.
+ */
+function engagementWorkScope(
+  tasks: readonly Task[],
+  items: readonly WorkItem[],
+  settings: EngagementWorkScopeSettings,
+  empty: string,
+): string {
+  const families: string[] = [];
+  if (tasks.length > 0) {
+    const list = scopedHistory({
+      family: "task",
+      records: tasks,
+      today: settings.today,
+      preferences: settings.preferences,
+      returnTo: settings.returnTo,
+      scope: settings.taskScope,
+    });
+    families.push(countedHistory(settings.taskTitle, tasks.length, settings.level, "tasks", list));
+  }
+  if (items.length > 0) {
+    const list = scopedHistory({
+      family: "work-item",
+      records: items,
+      today: settings.today,
+      preferences: settings.preferences,
+      returnTo: settings.returnTo,
+      scope: settings.itemScope,
+    });
+    families.push(countedHistory(settings.itemTitle, items.length, settings.level, "work-items", list));
+  }
+  return families.length === 0 ? `<p>${escapeHtml(empty)}</p>` : families.join("\n");
 }
 
 /**
  * One engagement project group: its named head, the project's own three
  * controls, its totals immediately beneath the head and then its populated
- * histories or the one empty sentence.
+ * work families or the one empty sentence.
  */
 function engagementProjectGroup(
   project: Project,
@@ -517,6 +581,9 @@ function engagementProjectGroup(
   clientId: string,
   engagementId: string,
   today: string,
+  preferences: HistoryPreferences,
+  returnTo: string,
+  scopeName: string,
 ): string {
   const work = projectWork(store, clientId, engagementId, project.id);
   const headingId = `project-heading-${project.id}`;
@@ -555,19 +622,21 @@ function engagementProjectGroup(
     { engagementId, projectId: project.id },
     "project",
   )}</section>`;
-  const tasks = taskEntries(work.tasks);
-  const items = itemEntries(work.items);
-  const histories: string[] = [];
-  if (tasks.length > 0) {
-    histories.push(countedHistory("Tasks", tasks.length, "h4", workList("/tasks", tasks, { today, clientRow: true })));
-  }
-  if (items.length > 0) {
-    histories.push(countedHistory("Work items", items.length, "h4", workList("/items", items, { today, clientRow: true })));
-  }
-  const body =
-    histories.length === 0
-      ? `<p>${escapeHtml("No tasks or work items recorded yet.")}</p>`
-      : histories.join("\n");
+  const body = engagementWorkScope(
+    work.tasks,
+    work.items,
+    {
+      today,
+      preferences,
+      returnTo,
+      level: "h4",
+      taskTitle: "Tasks",
+      itemTitle: "Work items",
+      taskScope: `Tasks in project ${scopeName}`,
+      itemScope: `Work items in project ${scopeName}`,
+    },
+    "No tasks or work items recorded yet.",
+  );
   return `<section aria-labelledby="${escapeHtml(headingId)}" data-project-scope="${escapeHtml(project.id)}">${head}${totals}${body}</section>`;
 }
 
@@ -668,32 +737,6 @@ function workGroup(group: WorkGroup, today: string): string {
     return panelWith({ title: group.title, icon: "alert", action: "", body }, { marker });
   }
   return sectionPanel({ title: group.title, body }, { marker });
-}
-
-/**
- * One scope's histories alone: the tasks and work items that have rows, each
- * under its own subgroup heading, or the one compact line the caller named
- * when both are empty. Both the engagement page and the project page call it
- * for their own histories, and both keep their creation controls in the panel
- * headers beside the heading instead of above the rows.
- */
-function scopeHistories(
-  taskRows: readonly WorkEntry[],
-  itemRows: readonly WorkEntry[],
-  today: string,
-  headings: { readonly tasks: string; readonly items: string },
-  empty: string,
-): string {
-  const histories: string[] = [];
-  if (taskRows.length > 0) {
-    histories.push(
-      nested(headings.tasks, workList("/tasks", taskRows, { today, clientRow: true, projectTasks: true })),
-    );
-  }
-  if (itemRows.length > 0) {
-    histories.push(nested(headings.items, workList("/items", itemRows, { today, clientRow: true })));
-  }
-  return histories.length === 0 ? `<p>${escapeHtml(empty)}</p>` : histories.join("\n");
 }
 
 /**
@@ -1197,16 +1240,31 @@ function clientShowPage(client: Client, snapshot: Snapshot, store: Store): Page 
  * items, then each visible project's own lists, so a project task is never
  * listed twice.
  */
-function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: Store): Page {
+function engagementShowPage(
+  engagement: Engagement,
+  snapshot: Snapshot,
+  store: Store,
+  preferences: HistoryPreferences = {
+    showDone: false,
+    showClosed: false,
+  },
+): Page {
   const client = findRecord(snapshot.clients, engagement.clientId, "client");
   const clientId = client.id;
   const engagementId = engagement.id;
   const today = localCalendarToday();
+  const returnTo = `/engagements/${encodeURIComponent(engagementId)}`;
   const projects = visibleRecords(
     snapshot,
     snapshot.projects.filter((project) => project.engagementId === engagementId),
   );
   const only = engagementOnlyWork(store, clientId, engagementId);
+  // Repeated project names in one engagement scope cannot be told apart by name
+  // alone, so each colliding visible project qualifies its switch scope with
+  // its stored identifier.
+  const nameCollisions = collisionIds(projects);
+  const scopeNameOf = (project: Project): string =>
+    nameCollisions.has(project.id) ? `${project.name} (${project.id})` : project.name;
   const taskHref = createStartHref("task", { kind: "engagement", id: engagementId });
   const itemHref = createStartHref("work-item", { kind: "engagement", id: engagementId });
   const meetingHref = createStartHref("meeting", { kind: "engagement", id: engagementId });
@@ -1243,38 +1301,39 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
   // populated histories (or the one empty sentence) come last, so a project
   // task is never counted against the engagement twice.
   const projectSections = projects.map((project) =>
-    engagementProjectGroup(project, store, clientId, engagementId, today),
+    engagementProjectGroup(
+      project,
+      store,
+      clientId,
+      engagementId,
+      today,
+      preferences,
+      returnTo,
+      scopeNameOf(project),
+    ),
   );
 
-  // The projectless histories keep the same subordinate treatment beneath the
-  // Work heading, with their own visible quantities.
-  const projectlessTasks = taskEntries(only.tasks);
-  const projectlessItems = itemEntries(only.items);
-  const projectlessHistories: string[] = [];
-  if (projectlessTasks.length > 0) {
-    projectlessHistories.push(
-      countedHistory(
-        "Tasks without a project",
-        projectlessTasks.length,
-        "h3",
-        workList("/tasks", projectlessTasks, { today, clientRow: true }),
-      ),
-    );
-  }
-  if (projectlessItems.length > 0) {
-    projectlessHistories.push(
-      countedHistory(
-        "Work items without a project",
-        projectlessItems.length,
-        "h3",
-        workList("/items", projectlessItems, { today, clientRow: true }),
-      ),
-    );
-  }
+  // The projectless work keeps its own subordinate families beneath the Work
+  // heading, each with its own heading quantity and counted switch.
+  const projectlessWork = engagementWorkScope(
+    only.tasks,
+    only.items,
+    {
+      today,
+      preferences,
+      returnTo,
+      level: "h3",
+      taskTitle: "Tasks without a project",
+      itemTitle: "Work items without a project",
+      taskScope: "Tasks without a project",
+      itemScope: "Work items without a project",
+    },
+    "No tasks or work items without a project.",
+  );
 
   // Work opens on the engagement-wide tally: the projectless tasks and every
   // visible project's tasks counted once each, ahead of the projectless
-  // histories and then the project groups in their existing order.
+  // families and then the project groups in their existing order.
   const workSection: PageSection = {
     title: "Work",
     icon: "tasks",
@@ -1283,10 +1342,9 @@ function engagementShowPage(engagement: Engagement, snapshot: Snapshot, store: S
       secondaryAddLink(itemHref, "Add work item"),
     ),
     body: [
+      `<style>${HISTORY_STYLE}</style>`,
       `<div class="scope-tally" data-tally-block="engagement"><h3 class="tally-heading">${escapeHtml("Task counts")}</h3>${scopeTally(store, clientId, { engagementId }, "engagement")}</div>`,
-      projectlessHistories.length === 0
-        ? `<p>${escapeHtml("No tasks or work items without a project.")}</p>`
-        : projectlessHistories.join("\n"),
+      projectlessWork,
       ...projectSections,
     ].join("\n"),
   };
@@ -1854,6 +1912,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
             findRecord(snapshot().engagements, idFromPath(request.path), "engagement"),
             snapshot(),
             store,
+            request.history ?? { showDone: false, showClosed: false },
           ),
       },
     },

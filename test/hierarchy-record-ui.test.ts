@@ -3057,7 +3057,7 @@ describe("record reader: the populated engagement and project example", () => {
             const headingText = await groupHeading.evaluate((element) => element.textContent ?? "");
             assert.equal(headingText.replace(/\s+/g, " ").trim(), `Project ${s.project.name}`,
               `${width}: the group heading names the project`);
-            const historyHeadings = scopeGroup.locator("section:not([data-tally-block]) > h4");
+            const historyHeadings = scopeGroup.locator('[data-work-family] > [data-group-toolbar] > h4');
             const totalsHeading = scopeGroup.locator("[data-tally-block] > h4").first();
             assert.deepEqual(
               (await historyHeadings.allInnerTexts()).map((text) => text.trim().replace(/\s*\d+\s*$/, "")),

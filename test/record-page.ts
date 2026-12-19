@@ -223,7 +223,7 @@ function ownHeadingIn(element: PageElement): PageElement | undefined {
   for (const child of element.children) {
     if (child.tag === "section") continue;
     candidates.push(child);
-    if (marks(child, "data-group-head") || marks(child, "data-panel-head")) {
+    if (marks(child, "data-group-head") || marks(child, "data-panel-head") || marks(child, "data-group-toolbar")) {
       candidates.push(...child.children);
     }
   }
