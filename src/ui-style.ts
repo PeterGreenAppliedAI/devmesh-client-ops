@@ -227,6 +227,8 @@ const TIME_EDITOR_STYLES = [
 export const INVOICE_PANEL_STYLES = [
   ".inv-layout{display:flex;flex-direction:column;gap:var(--space-4);min-width:0;--font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
   ".inv-period{padding:var(--space-4);min-width:0}",
+  // The composed invoice period form spans its scoped column instead of the generic 32 rem form cap, on the initial and reviewed pages alike.
+  ".inv-layout form[data-form],[data-invoice-page] form[data-form],[data-invoice-review] form[data-form]{max-width:none;width:100%}",
   ".inv-period-fields{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr) auto;align-items:end;gap:var(--space-4);min-width:0}",
   ".inv-field{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}",
   ".inv-label{font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted);min-width:0;overflow-wrap:anywhere}",

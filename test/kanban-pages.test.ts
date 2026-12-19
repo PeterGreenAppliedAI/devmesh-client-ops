@@ -1857,7 +1857,7 @@ describe("board archives", () => {
 // ---------------------------------------------------------------------------
 
 describe("board navigation", () => {
-  it("offers the seven Workspace destinations, Tasks current on a board", async () => {
+  it("offers the eight Workspace destinations, Tasks current on a board", async () => {
     const server = await running();
     try {
       const h = await hierarchy(server.store);
@@ -1869,6 +1869,7 @@ describe("board navigation", () => {
         ["Tasks", "/tasks"],
         ["Work items", "/items"],
         ["Meetings", "/meetings"],
+        ["Time", "/time"],
       ];
       for (const path of ["/", "/clients", `/clients/${h.client.id}/kanban`, `/engagements/${h.engagement.id}`]) {
         const reply = await send(server.origin, { path });
@@ -1880,7 +1881,7 @@ describe("board navigation", () => {
           assert.deepEqual(
             copy.workspace.map((link) => [link.label, link.href]),
             expected,
-            `${path} carries the seven Workspace destinations in the ${copy.name} copy`,
+            `${path} carries the eight Workspace destinations in the ${copy.name} copy`,
           );
           assert.deepEqual(
             copy.archived.map((link) => [link.label, link.href]),

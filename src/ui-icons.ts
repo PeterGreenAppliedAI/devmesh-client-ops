@@ -34,6 +34,7 @@ export type IconName =
   | "pause"
   | "activity"
   | "arrow"
+  | "back"
   | "clock"
   | "folder"
   | "flag"
@@ -77,6 +78,7 @@ const GEOMETRY: Readonly<Record<IconName, string>> = {
   pause: '<circle cx="12" cy="12" r="9"/><path d="M9.5 8.5v7m5-7v7"/>',
   activity: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
+  back: '<path d="M20 12H4m6-6-6 6 6 6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   folder:
     '<path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
