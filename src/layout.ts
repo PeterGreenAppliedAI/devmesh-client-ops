@@ -535,6 +535,7 @@ export function layoutContextForFormError(
         activeClientId: client.id,
         ancestry: [client],
         ...(base.section === undefined ? {} : { section: base.section }),
+        ...timerField,
       };
     }
   }
