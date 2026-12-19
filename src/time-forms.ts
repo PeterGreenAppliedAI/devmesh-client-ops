@@ -352,14 +352,24 @@ export interface SettingsForm {
 }
 
 /**
+ * The controls a corrected settings form is shown with: only the controls the
+ * submission itself carried, so an omitted setting stays omitted on retry
+ * instead of being re-submitted as its saved value.
+ */
+function settingsFieldsFor(values: Record<string, string>): readonly FieldSpec[] {
+  return Object.freeze(SETTINGS_FIELDS.filter((field) => supplied(values, field.name)));
+}
+
+/**
  * Read the settings form: the weekly target (finite decimals of at least 1),
  * the idle prompt interval (a positive safe integer) and the invoice prefix.
  * Only a supplied control is read, so an omitted one keeps its saved value and
- * a refusal keeps every submitted string exactly as it arrived.
+ * a refusal keeps every submitted string exactly as it arrived, reported over
+ * the controls the submission itself carried.
  */
 export function readSettingsForm(form: FormValues): SettingsForm {
   const values = readActionForm("settings", form);
-  const fields = SETTINGS_FIELDS;
+  const fields = settingsFieldsFor(values);
   const edit: TimeSettingsEdit = {};
   const hours = text(values, "weekly_target_hours");
   if (hours !== undefined) {

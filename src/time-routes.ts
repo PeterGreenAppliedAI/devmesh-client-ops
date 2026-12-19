@@ -33,7 +33,6 @@ import type { TimeEntryView } from "./time-entries.ts";
 import {
   INVOICE_MARK_FIELDS,
   NEW_ENTRY_FIELDS,
-  SETTINGS_FIELDS,
   TIMER_START_FIELDS,
   TIMER_STOP_FIELDS,
   markRefusal,
@@ -389,7 +388,7 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
           try {
             await store.updateTimeSettings(form.edit);
           } catch (error) {
-            const corrected = correctable("/time/settings", form.values, SETTINGS_FIELDS, error);
+            const corrected = correctable("/time/settings", form.values, form.fields, error);
             if (corrected !== null) throw corrected;
             throw error;
           }
