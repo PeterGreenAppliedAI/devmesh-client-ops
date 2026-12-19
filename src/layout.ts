@@ -23,6 +23,7 @@
  * from the keyboard with no script (the document's content security policy
  * forbids scripts).
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { isEffectivelyArchived } from "./archive.ts";
 import { createStartHref } from "./create-start-pages.ts";
 import { escapeHtml, layoutScripts, link, trustedScriptTags, uiLink } from "./html.ts";
@@ -30,7 +31,8 @@ import { collisionIds, numberedLabel } from "./record-labels.ts";
 import type { Snapshot } from "./store.ts";
 import { matchTranscriptSourcePath, resolveSourceTarget, sourceHref } from "./transcript-source-pages.ts";
 import { devMeshMark, icon, type IconName } from "./ui-icons.ts";
-import { renderTimerBar, type TimerContext } from "./timer-bar.ts";
+import { renderTimerBar, timerContextFor, type TimerContext } from "./timer-bar.ts";
+import { matchTimePath } from "./time-routes.ts";
 import { UI_STYLESHEET_PATH } from "./ui-stylesheet.ts";
 
 /** One client shortcut: its id and its escaped-by-render name. */
@@ -58,6 +60,7 @@ export const PRIMARY_LINKS = [
   { name: "Tasks", href: "/tasks" },
   { name: "Work items", href: "/items" },
   { name: "Meetings", href: "/meetings" },
+  { name: "Time", href: "/time" },
   { name: "Archived", href: "/archived" },
 ] as const;
 
@@ -131,6 +134,63 @@ export interface LayoutContext {
  */
 interface DetailLayoutContext extends LayoutContext {
   readonly qualifyAncestry?: boolean;
+}
+
+/**
+ * The response-scoped clock the HTTP shell enters around one request handler.
+ * The scope holds one lazy, request-local reference instant derived from the
+ * registered clock: the first read fixes it for the whole response, so the
+ * header timer, the page body and every transcript measurement that renders in
+ * this request agree on the same instant, and a request refused before any
+ * render reads no clock at all. Outside a scope the existing standalone
+ * rendering behaviour is unchanged: `layoutContextFor` derives no timer from
+ * the snapshot on its own.
+ */
+interface TimerScope {
+  readonly instant: () => Date;
+}
+
+const timerScope = new AsyncLocalStorage<TimerScope>();
+
+/**
+ * Run one request handler inside the response-scoped clock. The reference
+ * instant is computed lazily on the first read and shared afterwards; a request
+ * that never renders never reads the clock.
+ */
+export function runWithTimerScope<T>(clock: () => Date, run: () => T): T {
+  let cached: Date | undefined;
+  const scope: TimerScope = {
+    instant: () => {
+      if (cached === undefined) cached = clock();
+      return cached;
+    },
+  };
+  return timerScope.run(scope, run);
+}
+
+/**
+ * The reference instant for one render: the response-scoped instant when this
+ * request runs inside the shell's scope, otherwise the supplied clock. Page
+ * callbacks and the layout both read through this one function, so a page body
+ * and its shell never disagree about the instant.
+ */
+export function currentInstant(clock: () => Date): Date {
+  const scope = timerScope.getStore();
+  return scope === undefined ? clock() : scope.instant();
+}
+
+/**
+ * The timer context the response-scoped clock derives from one snapshot. An
+ * absent scope or an absent running timer yields `undefined`, so a standalone
+ * render keeps exactly the layout it had and a request without a timer reads no
+ * clock at all.
+ */
+function timerContextFromScope(snapshot: Snapshot): TimerContext | undefined {
+  const scope = timerScope.getStore();
+  if (scope === undefined) return undefined;
+  const timer = snapshot.runningTimer;
+  if (timer === undefined || timer === null) return undefined;
+  return timerContextFor(snapshot, scope.instant());
 }
 
 /** The five record detail families whose Location chain can repeat a name. */
@@ -243,6 +303,10 @@ function sectionFor(pathname: string, segments: readonly string[]): LayoutSectio
   if (pathname === "/kanban") return "/tasks";
   const newDestination = NEW_DESTINATIONS[pathname];
   if (newDestination !== undefined) return newDestination;
+  // Every accepted Time destination — the ledger, the invoice memo, the manual
+  // create form and each guarded action path — is classified by the matcher
+  // that serves it, so a malformed `time-N` segment is never marked current.
+  if (matchTimePath(pathname) !== null) return "/time";
 
   // A transcript source view is the reader's own shape under `/meetings`, so
   // it is matched by the reader before the meeting family is classified.
@@ -487,13 +551,18 @@ export function layoutContextFor(
   // paths may qualify a repeated name: an edit form, a board, a creation path
   // or a transcript source view is not a detail route and keeps literal names.
   const detail = detailRoute(segments);
+  // An explicit timer input is respected exactly; otherwise the response-scoped
+  // clock derives the timer context from this call's own snapshot, so explicit
+  // page layouts, corrected forms and transcript measurement all see the same
+  // running timer the shell header shows. Outside the scope nothing changes.
+  const resolvedTimer = timer ?? timerContextFromScope(snapshot);
   const context: DetailLayoutContext = {
     clients: navigationClients(snapshot),
     ...(activeClientId === undefined ? {} : { activeClientId }),
     ancestry,
     ...(section === undefined ? {} : { section }),
     ...(detail ? { qualifyAncestry: true } : {}),
-    ...(timer === undefined ? {} : { timer }),
+    ...(resolvedTimer === undefined ? {} : { timer: resolvedTimer }),
   };
   return context;
 }
@@ -584,9 +653,10 @@ const PRIMARY_ICONS: Readonly<Record<string, IconName>> = {
   "/tasks": "tasks",
   "/items": "items",
   "/meetings": "meeting",
+  "/time": "clock",
 };
 
-/** The seven Workspace destinations: the primary table without Archived. */
+/** The eight Workspace destinations: the primary table without Archived. */
 const WORKSPACE_LINKS = PRIMARY_LINKS.filter((link) => link.href !== "/archived");
 
 /** The one Archived destination, drawn near the foot of the rail. */
@@ -602,7 +672,7 @@ function destination(item: { readonly name: string; readonly href: string }, ico
 }
 
 /**
- * The Workspace list: exactly the seven fixed destinations of the primary
+ * The Workspace list: exactly the eight fixed destinations of the primary
  * table that carry a section, in order, with the one destination the accepted
  * path belongs to marked current. It is shared by the rail and the phone menu,
  * so both presentations carry the same links in the same order.
