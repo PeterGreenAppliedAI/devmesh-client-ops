@@ -182,7 +182,7 @@ describe("operations: stopwatch discovery", () => {
         assert.ok(stopText.includes(word), `stop_timer discovery names ${word}`);
       }
 
-      assert.equal(listed.tools.length, 28, "the catalogue now advertises 28 tools");
+      assert.equal(listed.tools.length, 30, "the catalogue now advertises 30 tools");
     });
   });
 });

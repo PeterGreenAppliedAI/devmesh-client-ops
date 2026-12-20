@@ -1,5 +1,5 @@
 /**
- * One sequential end-to-end session of the complete 28-tool workflow: a real
+ * One sequential end-to-end session of the complete 30-tool workflow: a real
  * stdio MCP child behind the SDK client, driven against one temporary web
  * workspace on an ephemeral loopback port. North / Build / Launch is seeded
  * through the owned store, and every tool call is compared with the committed
@@ -28,6 +28,8 @@ const EXPECTED_TOOLS = [
   "create_work_item",
   "create_meeting",
   "set_task_status",
+  "add_task_note",
+  "list_task_notes",
   "set_work_item_state",
   "attach_transcript",
   "create_time_entry",
@@ -77,8 +79,8 @@ const SCOPE = {
   project: { id: "project-1", name: "Launch" },
 };
 
-describe("MCP integration: the complete 28-tool Claude Desktop workflow", () => {
-  it("discovers all 28 tools, creates, looks up, queries, updates and refuses archival in one session", async () => {
+describe("MCP integration: the complete 30-tool Claude Desktop workflow", () => {
+  it("discovers all 30 tools, creates, looks up, queries, updates and refuses archival in one session", async () => {
     const harness = await startHarness({
       now: () => new Date(2026, 11, 21, 12),
       // The store's own clock stamps the journal and the completion date, so it
@@ -91,10 +93,10 @@ describe("MCP integration: the complete 28-tool Claude Desktop workflow", () => 
       await store.createEngagement({ clientId: "client-1", name: "Build" });
       await store.createProject({ engagementId: "engagement-1", name: "Launch" });
 
-      // Discovery: the sorted names and count are the literal 28-name list.
+      // Discovery: the sorted names and count are the literal 30-name list.
       const listed = await harness.client.listTools();
       const names = listed.tools.map((tool) => tool.name).sort();
-      assert.equal(names.length, 28, "exactly 28 tools are advertised");
+      assert.equal(names.length, 30, "exactly 30 tools are advertised");
       assert.deepEqual(names, [...EXPECTED_TOOLS].sort(), "the advertised names match the literal expected catalogue");
 
       // The two update schemas are closed two-field objects.

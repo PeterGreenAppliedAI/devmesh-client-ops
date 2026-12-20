@@ -25,6 +25,7 @@ import type {
   ItemKind,
   ItemState,
   ProjectStatus,
+  TaskNote,
   TaskPriority,
   TaskStatus,
 } from "./model.ts";
@@ -297,6 +298,24 @@ export async function setTaskStatusOperation(
  * `{ state }` reaches the store, and the supplied state string is passed
  * unchanged for the store's own enum validator to judge.
  */
+/**
+ * Append one dated note to a visible task's committed log. The visibility
+ * check runs first against one snapshot, the validated taskId and the literal
+ * text reach `store.addTaskNote` unchanged exactly once, and the result is
+ * built from the requested id and the note the store committed — the clock
+ * reading, ordering, persistence and journal event stay inside the store.
+ */
+export async function addTaskNoteOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{ readonly taskId: string; readonly note: TaskNote }> {
+  const taskId = optionalString(args, "taskId") ?? "";
+  const text = optionalString(args, "text") ?? "";
+  visibleTask(store.snapshot(), taskId);
+  const note = await store.addTaskNote(taskId, text);
+  return { taskId, note };
+}
+
 export async function setWorkItemStateOperation(
   store: Store,
   args: Record<string, unknown>,

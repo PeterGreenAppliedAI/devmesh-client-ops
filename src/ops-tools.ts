@@ -236,6 +236,43 @@ const OPERATIONS: readonly OpsOperation[] = [
     },
   },
   {
+    name: "add_task_note",
+    description:
+      "Append one dated note to a visible task's log and return { taskId, note } with the committed note's stored text and server-owned timestamp. Supply the exact stored taskId from list_open_tasks, get_engagement, get_project or create_task, and text as plain text: the string is kept literally, so surrounding whitespace and line breaks are stored unchanged, and a blank text is refused with Argument text must not be blank. The timestamp is owned by the server — it is the commit instant in canonical UTC and a caller-supplied at is refused as an unknown argument. The note is prepended to the task's log, so list_task_notes returns newest first; the task's title, status and placement stay as stored, and each addition records one edit activity event. A missing or effectively archived task, including one hidden by an archived client, engagement or project, answers 404 with Unknown task <taskId>. Visible done tasks remain eligible and note editing or deletion is not offered.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: {
+          type: "string",
+          description: "The exact stored task id, as list_open_tasks, get_engagement, get_project or create_task returns it; it must be nonblank.",
+        },
+        text: {
+          type: "string",
+          description:
+            "The note's plain text, stored exactly as supplied with surrounding whitespace and line breaks kept; it must be nonblank.",
+        },
+      },
+      required: ["taskId", "text"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_task_notes",
+    description:
+      "Read one visible task's complete dated log and return { taskId, notes } with each stored note as { text, at } in stored order, newest first, and an empty notes array for a task with no recorded notes. Supply the exact stored taskId from list_open_tasks, get_engagement, get_project or create_task. Each at is the server-owned canonical UTC instant the note was added and no timestamp is accepted as an argument. A missing or effectively archived task, including one hidden by an archived client, engagement or project, answers 404 with Unknown task <taskId>. Visible done tasks remain eligible. Reading takes no queue turn, writes nothing and leaves the workspace bytes, activity journal and tasks untouched.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: {
+          type: "string",
+          description: "The exact stored task id, as list_open_tasks, get_engagement, get_project or create_task returns it; it must be nonblank.",
+        },
+      },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "set_task_status",
     description:
       "Change one visible task's status and return { task } with the committed record, its stored links and its named scope. Supply the exact stored taskId from list_open_tasks, search_records, get_engagement, get_project or create_task, and status: open, in_progress (shown as In progress), waiting or done. Every move between those four values is accepted, including reopening a done task; the task's title, placement, priority, owner, due date and context stay as stored. A missing or effectively archived task answers 404 with Unknown task <taskId>. A request may carry only taskId and status, so no other edit — title, owner, context, parent IDs, archival or clearProject — can ride along. An invalid status answers 400 with Choose a valid status, matching the record form.",
