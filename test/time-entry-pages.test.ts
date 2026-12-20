@@ -715,6 +715,17 @@ describe("manual time-entry corrections", () => {
       ],
     );
     assert.match(alertText(page), /minutes must be a whole number/, "the Minutes error is still shown");
+    const summary = alertText(page);
+    assert.equal(
+      occurrences(summary, "minutes must be a whole number of at least 1."),
+      1,
+      "the summary above the controls states the complete Minutes message once",
+    );
+    assert.equal(
+      occurrences(summary, UNAVAILABLE_PROJECT_REASON),
+      1,
+      "the summary above the controls states the unavailable-project explanation once",
+    );
     assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the ledger stays empty");
 
     const retried = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
@@ -722,31 +733,42 @@ describe("manual time-entry corrections", () => {
       const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
       await form.locator('[data-field="minutes"]').fill("30");
       const serialized = await serializeEditor(browser, "confirm");
+      const drafted = await serializeEditor(browser, "draft");
       const state = await readEditor(browser);
-      return { serialized, state };
+      return { serialized, drafted, state };
     });
     assert.equal(retried.serialized.controls.projectId, "project-1", "the unavailable project survives serialization");
     assert.equal(retried.serialized.controls.minutes, "30");
+    assert.equal(retried.drafted.controls.action, "draft", "Save draft submits the retained project too");
+    assert.equal(retried.drafted.controls.projectId, "project-1", "the unavailable project survives a draft retry");
+    assert.equal(retried.drafted.controls.minutes, "30");
     assert.deepEqual(retried.state.selected, {
       client: "client-1",
       engagement: "engagement-1",
       project: "project-1",
     });
-    const again = await send(base, {
-      method: "POST",
-      path: retried.serialized.action,
-      form: retried.serialized.controls,
-    });
-    assert.equal(again.status, 400, "the unavailable project is refused again");
-    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refused retry writes nothing");
-    const againPage = new Page(again.body);
-    const againScope = editorScope(againPage, "manual");
-    assert.equal(placementChoice(againPage, againScope, "project").value, "project-1");
-    assert.equal(
-      namedControl(againPage, againScope, "projectId").reason,
-      "Website Refresh is unavailable. Choose another project or select Engagement only.",
-      "the unavailable choice stays identified",
-    );
+    for (const attempt of [retried.serialized, retried.drafted]) {
+      const again = await send(base, {
+        method: "POST",
+        path: attempt.action,
+        form: attempt.controls,
+      });
+      assert.equal(again.status, 400, "the unavailable project is refused again through either submitter");
+      assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refused retry writes nothing");
+      const againPage = new Page(again.body);
+      const againScope = editorScope(againPage, "manual");
+      assert.equal(placementChoice(againPage, againScope, "project").value, "project-1");
+      assert.equal(
+        namedControl(againPage, againScope, "projectId").reason,
+        "Website Refresh is unavailable. Choose another project or select Engagement only.",
+        "the unavailable choice stays identified",
+      );
+      assert.equal(
+        occurrences(alertText(againPage), UNAVAILABLE_PROJECT_REASON),
+        1,
+        "the summary repeats the unavailable-project explanation once",
+      );
+    }
   });
 
   it("resolves the unavailable project by choosing Review (D2)", async () => {
@@ -1872,4 +1894,13 @@ function alertText(page: Page): string {
   const alerts = page.elements.filter((element) => attrOf(element, "role") === "alert");
   assert.equal(alerts.length, 1, "the refusal shows one summary alert");
   return visibleText(alerts[0]);
+}
+
+/** The reason and remedy an archived submitted project reports, verbatim. */
+const UNAVAILABLE_PROJECT_REASON =
+  "Website Refresh is unavailable. Choose another project or select Engagement only.";
+
+/** How many separate times one phrase is read in a piece of page text. */
+function occurrences(haystack: string, needle: string): number {
+  return haystack.split(needle).length - 1;
 }
