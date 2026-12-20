@@ -603,6 +603,18 @@ export function readEntryEditForm(
  * and `HH:mm` minute with the stored end's own local components, before any
  * conversion of a changed end to UTC, so an unchanged control keeps the stored
  * instant exactly as it is and permits an ordinary minutes edit.
+ *
+ * A changed local end is resolved before any minutes parsing, because that end
+ * already determines the saved duration: `correctTimerEntryEnd` recomputes the
+ * minutes from the session, so a submitted minutes control is not parsed in
+ * that branch (it is merely kept in `values` for a corrected form). Only when
+ * the end is omitted or unchanged does a supplied nonempty minutes control have
+ * to pass `positiveInteger` and become the edit's minutes.
+ *
+ * A supplied nonempty `state` is validated first; a recognized submit action
+ * (`confirm` or `draft`) then decides the final state, overriding it. Either
+ * recognized action also counts as an edit by itself, and the mapping is
+ * applied before the empty-edit refusal so it works on its own.
  */
 function parseEntryEditForm(
   form: FormValues,
@@ -622,9 +634,25 @@ function parseEntryEditForm(
   } = {};
   const date = text(values, "date");
   if (date !== undefined) edit.date = date;
-  const minutesText = text(values, "minutes");
-  if (minutesText !== undefined && minutesText !== "") {
-    edit.minutes = positiveInteger(minutesText, "minutes", action, values, fields);
+  // The displayed controls are compared with the stored end's own local
+  // calendar day and minute, the precision they are shown with, before a
+  // changed end is converted to a UTC instant. An unchanged control leaves the
+  // stored instant exactly as it is, and an explicit overnight `endDate` still
+  // names the day the session ended.
+  const submittedEnd = readEndControl(values, action, fields, entry.startedAt ?? null);
+  const unchanged =
+    submittedEnd !== undefined &&
+    entry.endedAt !== undefined &&
+    localDayOf(entry.endedAt) === submittedEnd.day &&
+    localTimeOf(entry.endedAt) === submittedEnd.time;
+  const endedAt = submittedEnd === undefined || unchanged ? undefined : submittedEnd.instant;
+  // A changed end determines the duration, so minutes are only read and
+  // validated when no changed end does.
+  if (endedAt === undefined) {
+    const minutesText = text(values, "minutes");
+    if (minutesText !== undefined && minutesText !== "") {
+      edit.minutes = positiveInteger(minutesText, "minutes", action, values, fields);
+    }
   }
   const kindText = text(values, "kind");
   if (kindText !== undefined) {
@@ -642,21 +670,16 @@ function parseEntryEditForm(
   if (stateText !== undefined && stateText !== "") {
     edit.state = enumValue<TimeEntryState>(stateText, TIME_ENTRY_STATES, "state", action, values, fields);
   }
-  const submittedEnd = readEndControl(values, action, fields, entry.startedAt ?? null);
-  // The displayed controls are compared with the stored end's own local
-  // calendar day and minute, the precision they are shown with, before a
-  // changed end is converted to a UTC instant.
-  const unchanged =
-    submittedEnd !== undefined &&
-    entry.endedAt !== undefined &&
-    localDayOf(entry.endedAt) === submittedEnd.day &&
-    localTimeOf(entry.endedAt) === submittedEnd.time;
-  const endedAt = submittedEnd === undefined || unchanged ? undefined : submittedEnd.instant;
+  // The submit action decides the entry's state after any supplied state has
+  // been validated; any other action leaves that validated or omitted state
+  // alone, and either recognized action is an edit by itself.
+  const submitAction = text(values, "action");
+  if (submitAction === "confirm") edit.state = "confirmed";
+  else if (submitAction === "draft") edit.state = "draft";
   if (Object.keys(edit).length === 0 && endedAt === undefined) {
     const message = "Supply at least one change to the entry.";
     throw refusal(action, values, fields, message);
   }
-  if (endedAt !== undefined) delete edit.minutes;
   return {
     edit: edit as TimeEntryEdit,
     ...(endedAt === undefined ? {} : { endedAt }),

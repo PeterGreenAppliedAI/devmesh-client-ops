@@ -130,6 +130,44 @@ function storedEntry(store: Store, id: string) {
   return (store.snapshot().timeEntries ?? []).find((entry) => entry.id === id);
 }
 
+/** The server-local instant of one day in December 2026, as the canonical ISO string. */
+function localInstant(hour: number, minute: number, second = 0): string {
+  return new Date(2026, 11, 18, hour, minute, second).toISOString();
+}
+
+/**
+ * One independent app with the visible stopped-timer draft `time-2`: a
+ * `project-1` `build` timer started at 09:00:00 and stopped at 10:00:45 with
+ * the description `Original`. The clock is left at the stop instant, so every
+ * case reads and writes through real HTTP submissions and the shared store.
+ */
+async function stoppedTimerDraft(): Promise<{ store: Store; base: string; clock: Clock }> {
+  const app = await startApp();
+  app.clock.set(localInstant(9, 0, 0));
+  const started = await send(app.base, {
+    method: "POST",
+    path: "/time/timer/start",
+    form: { projectId: "project-1", kind: "build", startedAt: "" },
+  });
+  assert.equal(started.status, 303, "the timer starts");
+  const startedAt = app.store.snapshot().runningTimer!.startedAt;
+  app.clock.set(localInstant(10, 0, 45));
+  const stopped = await send(app.base, {
+    method: "POST",
+    path: "/time/timer/stop",
+    form: { startedAt, description: "Original" },
+  });
+  assert.equal(stopped.status, 303, "the timer stops into a draft");
+  const draft = storedEntry(app.store, "time-2")!;
+  assert.equal(draft.state, "draft", "the stopped timer is a draft");
+  assert.equal(draft.source, "timer");
+  assert.equal(draft.description, "Original");
+  assert.equal(draft.minutes, 60);
+  assert.equal(draft.startedAt, localInstant(9, 0, 0));
+  assert.equal(draft.endedAt, localInstant(10, 0, 45));
+  return app;
+}
+
 /**
  * Call the matched POST route for one path against the same store and clock the
  * registered server uses, so a parser refusal can be read before HTTP renders it.
@@ -289,6 +327,101 @@ describe("the dedicated Time entry pages", () => {
     assert.match(refused.body, /action="\/time\/time-2"/);
     assert.match(refused.body, /Review time entry/);
     assert.equal(JSON.stringify(store.snapshot()), before, "the refused correction changes nothing");
+  });
+
+  it("confirms a changed timer end submitted with action=confirm and stores the corrected duration (D1)", async () => {
+    const { store, base } = await stoppedTimerDraft();
+    const reply = await send(base, {
+      method: "POST",
+      path: "/time/time-2",
+      form: {
+        id: "time-2",
+        endDate: "2026-12-18",
+        endTime: "09:30",
+        minutes: "60",
+        description: "Revised",
+        action: "confirm",
+      },
+    });
+    assert.equal(reply.status, 303);
+    assert.equal(reply.headers.location, "/time");
+    const saved = storedEntry(store, "time-2")!;
+    assert.equal(saved.state, "confirmed");
+    assert.equal(saved.description, "Revised");
+    assert.equal(saved.endedAt, localInstant(9, 30, 0));
+    assert.equal(saved.minutes, 30);
+  });
+
+  it("keeps a changed timer end a draft submitted with action=draft (D2)", async () => {
+    const { store, base } = await stoppedTimerDraft();
+    const reply = await send(base, {
+      method: "POST",
+      path: "/time/time-2",
+      form: {
+        id: "time-2",
+        endDate: "2026-12-18",
+        endTime: "09:40",
+        minutes: "0",
+        description: "Revised",
+        action: "draft",
+      },
+    });
+    assert.equal(reply.status, 303);
+    assert.equal(reply.headers.location, "/time");
+    const saved = storedEntry(store, "time-2")!;
+    assert.equal(saved.state, "draft");
+    assert.equal(saved.description, "Revised");
+    assert.equal(saved.endedAt, localInstant(9, 40, 0));
+    assert.equal(saved.minutes, 40);
+  });
+
+  it("associates invalid minutes on an unchanged end with Minutes and saves the confirmed correction (D3)", async () => {
+    const { store, base } = await stoppedTimerDraft();
+    const submission = {
+      id: "time-2",
+      endDate: "2026-12-18",
+      endTime: "10:00",
+      minutes: "0",
+      description: "Revised",
+      action: "confirm",
+    };
+    const before = JSON.stringify(storedEntry(store, "time-2"));
+    const refused = await send(base, { method: "POST", path: "/time/time-2", form: submission });
+    assert.equal(refused.status, 400, "a zero minutes control is refused when the end is unchanged");
+
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "timer");
+    assert.equal(attrOf(scope, "action"), "/time/time-2");
+    const association = fieldAssociation(page, scope, "minutes");
+    assert.equal(association.invalid, true, "the Minutes control is marked invalid");
+    assert.equal(
+      association.reason,
+      "minutes must be a whole number of at least 1.",
+      "the accessible description resolves to the visible minutes reason",
+    );
+    const control = (field: string) =>
+      page.descendants(scope).find((element) => attrOf(element, "data-field") === field);
+    assert.equal(attrOf(control("minutes"), "value"), "0", "Minutes retains the submitted 0");
+    assert.equal(attrOf(control("description"), "value"), "Revised", "the submitted description is retained");
+    assert.match(alertText(page), /minutes must be a whole number of at least 1\./);
+    assert.equal(
+      JSON.stringify(storedEntry(store, "time-2")),
+      before,
+      "the stored draft keeps Original, 60 minutes and its 10:00:45 end",
+    );
+
+    const retried = await send(base, {
+      method: "POST",
+      path: "/time/time-2",
+      form: { ...submission, minutes: "45" },
+    });
+    assert.equal(retried.status, 303);
+    assert.equal(retried.headers.location, "/time");
+    const saved = storedEntry(store, "time-2")!;
+    assert.equal(saved.state, "confirmed");
+    assert.equal(saved.description, "Revised");
+    assert.equal(saved.minutes, 45);
+    assert.equal(saved.endedAt, localInstant(10, 0, 45), "the original end seconds are kept");
   });
 
   it("serves the locked-entry panel for an invoiced entry and refuses absent or archived ids", async () => {
@@ -827,7 +960,7 @@ describe("the dedicated Time entry pages", () => {
 });
 
 /** The one corrected editor form the refusal serves, isolated by its data mode. */
-function editorScope(page: Page, mode: "manual" | "review" | "settings"): PageElement {
+function editorScope(page: Page, mode: "manual" | "timer" | "review" | "settings"): PageElement {
   const matches = page
     .withAttr("data-time-editor")
     .filter((element) => element.tag === "form" && attrOf(element, "data-mode") === mode);
