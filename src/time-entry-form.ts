@@ -239,23 +239,45 @@ function renderSummary(input: EditorInput): string {
  * shows what the resolver decided and the fixed client script can keep the
  * inference honest on later changes.
  */
-interface UnavailableProject {
+interface UnavailableChoice {
   readonly id: string;
   readonly name: string;
 }
 
+/** The unavailable submitted choices retained beside the visible ones. */
+interface UnavailableChoices {
+  readonly engagement?: UnavailableChoice;
+  readonly project?: UnavailableChoice;
+}
+
 /** The reason and remedy an unavailable submitted project reports, verbatim. */
-function unavailableProjectMessage(unavailable: UnavailableProject): string {
+function unavailableProjectMessage(unavailable: UnavailableChoice): string {
   return `${unavailable.name} is unavailable. Choose another project or select Engagement only.`;
+}
+
+/** The reason and remedy an unavailable submitted engagement reports, verbatim. */
+function unavailableEngagementMessage(unavailable: UnavailableChoice): string {
+  return `${unavailable.name} is unavailable. Choose another engagement.`;
+}
+
+/**
+ * One retained unavailable choice: a selected, enabled option carrying its
+ * original value, an escaped `data-unavailable` marker and its escaped stored
+ * name. Pricing and parent metadata stay exclusive to the visible options, so
+ * the fixed script never counts the retained choice as a compatible one.
+ */
+function unavailableChoiceOption(unavailable: UnavailableChoice): string {
+  return `<option value="${escapeHtml(unavailable.id)}"${dataAttr("data-unavailable", "true")}${dataAttr("data-name", unavailable.name)} selected>${escapeHtml(unavailable.name)} (unavailable)</option>`;
 }
 
 /**
  * The placement markup shared by the exported renderer and the manual
- * correction: an unavailable submitted project is a selected, enabled option
- * carrying its original value and an escaped `data-unavailable` marker, beside
- * a distinct empty Engagement only option. The reason and remedy reach the
- * summary and the Project association through `input.errors`, which the manual
- * correction prepares once for every renderer it calls.
+ * correction: an unavailable submitted engagement or project is a selected,
+ * enabled option carrying its original value and an escaped
+ * `data-unavailable` marker, beside the ordinary empty choice. The reason and
+ * remedy reach the summary and the matching control association through
+ * `input.errors`, which the manual correction prepares once for every renderer
+ * it calls.
  */
 function renderPlacementMarkup(
   input: EditorInput,
@@ -264,7 +286,7 @@ function renderPlacementMarkup(
     readonly engagementId: string;
     readonly projectId: string;
   },
-  unavailable: UnavailableProject | undefined,
+  unavailable: UnavailableChoices | undefined,
 ): string {
   const options = placementOptions(input.snapshot);
   const errors = input.errors ?? [];
@@ -276,8 +298,11 @@ function renderPlacementMarkup(
         `<option value="${escapeHtml(client.id)}"${dataAttr("data-name", client.label)}${client.id === selection.clientId ? " selected" : ""}>${escapeHtml(client.label)}</option>`,
     ),
   ].join("");
+  const retainedEngagement =
+    unavailable?.engagement === undefined ? "" : unavailableChoiceOption(unavailable.engagement);
   const engagementOptions = [
     `<option value=""${selection.engagementId === "" ? " selected" : ""}>${selection.clientId === "" ? "Choose a client first" : "Client only"}</option>`,
+    retainedEngagement,
     ...options.engagements.map((engagement) => {
       const disabled = selection.clientId !== "" && engagement.clientId !== selection.clientId;
       const rate = engagement.hourlyRate === null ? "" : String(engagement.hourlyRate);
@@ -286,13 +311,11 @@ function renderPlacementMarkup(
       );
     }),
   ].join("");
-  const unavailableOption =
-    unavailable === undefined
-      ? ""
-      : `<option value="${escapeHtml(unavailable.id)}"${dataAttr("data-unavailable", "true")}${dataAttr("data-name", unavailable.name)} selected>${escapeHtml(unavailable.name)} (unavailable)</option>`;
+  const retainedProject =
+    unavailable?.project === undefined ? "" : unavailableChoiceOption(unavailable.project);
   const projectOptions = [
     `<option value=""${selection.projectId === "" ? " selected" : ""}>Engagement only</option>`,
-    unavailableOption,
+    retainedProject,
     ...options.projects.map((project) => {
       const disabled = selection.engagementId !== "" && project.engagementId !== selection.engagementId;
       return (
@@ -642,9 +665,17 @@ export function renderManualEditor(input: EditorInput): string {
   const clientId = resolved?.clientId ?? (suppliedClient === "" ? freshClient : suppliedClient);
   const engagementId = resolved?.engagementId ?? requestedEngagement;
   const projectId = resolved?.projectId ?? requestedProject;
-  // A submitted project absent from the visible placement choices is retained
-  // as a distinct unavailable choice so its id survives serialization until
-  // the person picks a replacement or Engagement only.
+  // A submitted engagement or project absent from the visible placement
+  // choices is retained as a distinct unavailable choice, so its id survives
+  // serialization until the person explicitly chooses a compatible replacement
+  // (or, for a project, Engagement only). The two retentions stay independent.
+  const unavailableEngagement =
+    requestedEngagement !== "" && !options.engagements.some((engagement) => engagement.id === requestedEngagement)
+      ? {
+          id: requestedEngagement,
+          name: input.snapshot.engagements.find((engagement) => engagement.id === requestedEngagement)?.name ?? requestedEngagement,
+        }
+      : undefined;
   const unavailableProject = requestedProject !== "" && !options.projects.some((project) => project.id === requestedProject)
     ? {
         id: requestedProject,
@@ -652,21 +683,21 @@ export function renderManualEditor(input: EditorInput): string {
       }
     : undefined;
   // One prepared error collection supplies both the summary above the editor
-  // and every inline association: an unavailable submitted project appends its
-  // reason and remedy to the original refusal's errors, so a person reading the
-  // summary learns the same required correction the Project control repeats.
-  const prepared: EditorInput = unavailableProject === undefined
+  // and every inline association: each retained unavailable choice appends its
+  // own reason and remedy to the original refusal's errors, so a person reading
+  // the summary learns the same required correction the control repeats.
+  const retainedErrors: FieldError[] = [
+    ...errors,
+    ...(unavailableEngagement === undefined
+      ? []
+      : [{ field: "engagementId", message: unavailableEngagementMessage(unavailableEngagement) }]),
+    ...(unavailableProject === undefined
+      ? []
+      : [{ field: "projectId", message: unavailableProjectMessage(unavailableProject) }]),
+  ];
+  const prepared: EditorInput = retainedErrors.length === errors.length
     ? input
-    : {
-        ...input,
-        errors: [
-          ...errors,
-          {
-            field: "projectId",
-            message: unavailableProjectMessage(unavailableProject),
-          },
-        ],
-      };
+    : { ...input, errors: retainedErrors };
   const chosenEngagement = options.engagements.find((engagement) => engagement.id === engagementId);
   const rule: RoundingRule = chosenEngagement?.roundingRule ?? DEFAULT_ROUNDING_RULE;
   const defaultRate =
@@ -678,7 +709,14 @@ export function renderManualEditor(input: EditorInput): string {
     ? parsedRateText(defaultRate)
     : parsedRateText(submittedRate);
   const minutes = parsedMinutesText(valueOf(values, "minutes", ""));
-  const placement = renderPlacementMarkup(prepared, { clientId, engagementId, projectId }, unavailableProject);
+  const placement = renderPlacementMarkup(
+    prepared,
+    { clientId, engagementId, projectId },
+    {
+      ...(unavailableEngagement === undefined ? {} : { engagement: unavailableEngagement }),
+      ...(unavailableProject === undefined ? {} : { project: unavailableProject }),
+    },
+  );
   const editable = renderEditableFields(prepared, "manual");
   const commit =
     `<div class="te-commit">` +
@@ -693,8 +731,7 @@ export function renderManualEditor(input: EditorInput): string {
       minutes,
       rule,
       rate: effectiveRate,
-      ...(engagementId === "" ? {} : { engagementId }),
-      ...(chosenEngagement === undefined ? {} : { engagementName: chosenEngagement.label }),
+      ...(chosenEngagement === undefined ? {} : { engagementId, engagementName: chosenEngagement.label }),
     },
     defaultRate,
     commit,
