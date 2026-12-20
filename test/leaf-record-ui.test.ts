@@ -541,12 +541,25 @@ describe("leaf record pages: one summary before every detail section", () => {
         );
         // The rendered action emphasis is checked alongside the reader-based
         // lookups: the record's one action is the shared secondary Edit, never
-        // a filled primary slot.
+        // a filled primary slot. Work items and meetings carry no other form, so
+        // the whole page is checked; a task's Notes section posts its own form,
+        // so the task is checked header-first and its Notes form action is
+        // checked separately below.
+        const headerOnly = leaf.path.startsWith("/tasks/");
         assert.equal(
-          (summaryOf(page.body).match(/class="action-primary[^"]*"/g) ?? []).length,
+          ((headerOnly ? summaryOf(page.body) : page.body).match(/class="action-primary[^"]*"/g) ?? []).length,
           0,
-          `${leaf.path} offers no filled action in its header`,
+          `${leaf.path} offers no filled action${headerOnly ? " in its header" : ""}`,
         );
+        if (headerOnly) {
+          // The task's Edit destination is the one checked above; the only
+          // filled action left on the page is its Notes form's own action.
+          assert.equal(
+            (sectionOf(page.body, "Notes").match(/class="action-primary[^"]*"/g) ?? []).length,
+            (page.body.match(/class="action-primary[^"]*"/g) ?? []).length,
+            `${leaf.path} fills only its Notes form action`,
+          );
+        }
         assert.equal((summaryOf(page.body).match(/class="action-secondary[^"]*"/g) ?? []).length, 1, `${leaf.path} has one Edit in its summary`);
         // Every headed section follows the summary.
         assert.deepEqual(record.sectionTitles(), leaf.sections, `${leaf.path} heads its sections after the summary`);
