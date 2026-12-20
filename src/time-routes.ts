@@ -488,7 +488,7 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
           try {
             await store.pauseTimer(expected);
           } catch (error) {
-            const corrected = correctable("/time/timer/pause", {}, TIMER_START_FIELDS, error);
+            const corrected = correctable("/time/timer/pause", { startedAt: expected }, SESSION_FIELDS, error);
             if (corrected !== null) throw corrected;
             throw error;
           }
@@ -504,7 +504,7 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
           try {
             await store.resumeTimer(expected);
           } catch (error) {
-            const corrected = correctable("/time/timer/resume", {}, TIMER_START_FIELDS, error);
+            const corrected = correctable("/time/timer/resume", { startedAt: expected }, SESSION_FIELDS, error);
             if (corrected !== null) throw corrected;
             throw error;
           }

@@ -12,6 +12,8 @@ import { after, describe, it } from "node:test";
 import { registerRoutes } from "../src/index.ts";
 import { startServer, type Routes, type StartedServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
+import { readForm, type FormPage } from "./form-page.ts";
+import { Page, attrOf, visibleText, type PageElement } from "./page-reader.ts";
 
 const roots: string[] = [];
 const opened: Store[] = [];
@@ -259,4 +261,228 @@ describe("registered Time pages", () => {
     assert.match(refused.body, /action="\/time\/timer\/start"/);
     assert.match(refused.body, /name="note" value="Planning"/);
   });
+
+  it("D1: retries a refused pause on the same session and leaves the header on the submitted identity", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    clock.at(9, 0);
+    const started = await send(base, {
+      method: "POST",
+      path: "/time/timer/start",
+      form: { projectId: "project-1", kind: "build", note: "Project preparation", startedAt: "" },
+    });
+    assert.equal(started.status, 303);
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+    assert.equal(startedAt, "2026-12-18T09:00:00.000Z");
+
+    clock.at(9, 10);
+    const paused = await send(base, { method: "POST", path: "/time/timer/pause", form: { startedAt } });
+    assert.equal(paused.status, 303);
+    assert.equal(store.snapshot().runningTimer!.pausedAt, "2026-12-18T09:10:00.000Z");
+
+    // Pausing an already-paused session is refused with the retry form.
+    clock.at(9, 15);
+    const refused = await send(base, { method: "POST", path: "/time/timer/pause", form: { startedAt } });
+    assert.equal(refused.status, 400);
+    const correction = correctionOf(refused.body, "timer-pause");
+    assert.equal(correction.form.alert, "The running timer is already paused");
+    assert.equal(correction.form.method, "post");
+    assert.equal(correction.form.action, "/time/timer/pause");
+    assert.equal(correction.form.submitLabel, "Retry pause");
+    assert.deepEqual(refreshLinkOf(correction.form), { label: "Refresh Time", href: "/time" });
+    assert.deepEqual(
+      correction.form.controls.map((control) => ({ name: control.name, hidden: control.hidden, value: control.value })),
+      [{ name: "startedAt", hidden: true, value: "2026-12-18T09:00:00.000Z" }],
+      "the retry carries exactly the one hidden session identity",
+    );
+    assert.equal(headerSession(refused.body), "2026-12-18T09:00:00.000Z");
+    // The correction is its own form, not the header controls or Start timer dialog.
+    assert.equal(correction.insideDialog, false);
+    assert.equal(correction.insideHeader, false);
+
+    // The same session resumes at 09:20, so the saved retry pauses it at 09:25.
+    clock.at(9, 20);
+    const resumed = await send(base, { method: "POST", path: "/time/timer/resume", form: { startedAt } });
+    assert.equal(resumed.status, 303);
+    clock.at(9, 25);
+    const retried = await send(base, {
+      method: "POST",
+      path: correction.form.action,
+      form: { ...correction.form.values },
+    });
+    assert.equal(retried.status, 303);
+    assert.equal(retried.headers.location, "/time");
+    assert.equal(store.snapshot().runningTimer!.pausedAt, "2026-12-18T09:25:00.000Z");
+  });
+
+  it("D2: retries a refused resume on the same session and records only the closed pause", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    clock.at(9, 0);
+    const started = await send(base, {
+      method: "POST",
+      path: "/time/timer/start",
+      form: { projectId: "project-1", kind: "build", note: "Project preparation", startedAt: "" },
+    });
+    assert.equal(started.status, 303);
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+    assert.equal(startedAt, "2026-12-18T09:00:00.000Z");
+
+    // Resuming an active session is refused with the retry form.
+    clock.at(9, 5);
+    const refused = await send(base, { method: "POST", path: "/time/timer/resume", form: { startedAt } });
+    assert.equal(refused.status, 400);
+    const correction = correctionOf(refused.body, "timer-resume");
+    assert.equal(correction.form.alert, "The running timer is not paused");
+    assert.equal(correction.form.method, "post");
+    assert.equal(correction.form.action, "/time/timer/resume");
+    assert.equal(correction.form.submitLabel, "Retry resume");
+    assert.deepEqual(refreshLinkOf(correction.form), { label: "Refresh Time", href: "/time" });
+    assert.deepEqual(
+      correction.form.controls.map((control) => ({ name: control.name, hidden: control.hidden, value: control.value })),
+      [{ name: "startedAt", hidden: true, value: "2026-12-18T09:00:00.000Z" }],
+      "the retry carries exactly the one hidden session identity",
+    );
+    assert.equal(correction.insideDialog, false);
+    assert.equal(correction.insideHeader, false);
+
+    // The same session pauses at 09:10, so the saved retry resumes it at 09:15.
+    clock.at(9, 10);
+    const paused = await send(base, { method: "POST", path: "/time/timer/pause", form: { startedAt } });
+    assert.equal(paused.status, 303);
+    clock.at(9, 15);
+    const retried = await send(base, {
+      method: "POST",
+      path: correction.form.action,
+      form: { ...correction.form.values },
+    });
+    assert.equal(retried.status, 303);
+    assert.equal(retried.headers.location, "/time");
+    const resumed = store.snapshot().runningTimer!;
+    assert.equal(resumed.pausedAt, undefined);
+    assert.equal(resumed.pausedMs, 300000);
+  });
+
+  it("D3: a stale pause keeps the submitted identity while the header shows the replacement session", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    clock.at(9, 0);
+    const first = await send(base, {
+      method: "POST",
+      path: "/time/timer/start",
+      form: { projectId: "project-1", kind: "build", note: "First", startedAt: "" },
+    });
+    assert.equal(first.status, 303);
+    const previous = store.snapshot().runningTimer!.startedAt;
+    assert.equal(previous, "2026-12-18T09:00:00.000Z");
+
+    clock.at(9, 30);
+    const replaced = await send(base, {
+      method: "POST",
+      path: "/time/timer/start",
+      form: { projectId: "project-1", kind: "build", note: "Replacement", startedAt: previous },
+    });
+    assert.equal(replaced.status, 303);
+    const replacement = store.snapshot().runningTimer!;
+    assert.equal(replacement.startedAt, "2026-12-18T09:30:00.000Z");
+    const pausesBefore = JSON.stringify(replacement.pauses);
+
+    clock.at(9, 35);
+    const refused = await send(base, { method: "POST", path: "/time/timer/pause", form: { startedAt: previous } });
+    assert.equal(refused.status, 400);
+    const correction = correctionOf(refused.body, "timer-pause");
+    assert.equal(correction.form.alert, "The timer changed. Refresh the page and try again.");
+    assert.equal(correction.form.action, "/time/timer/pause");
+    assert.equal(correction.form.submitLabel, "Retry pause");
+    assert.deepEqual(refreshLinkOf(correction.form), { label: "Refresh Time", href: "/time" });
+    assert.deepEqual(
+      correction.form.controls.map((control) => ({ name: control.name, hidden: control.hidden, value: control.value })),
+      [{ name: "startedAt", hidden: true, value: "2026-12-18T09:00:00.000Z" }],
+      "the retry keeps the submitted session identity",
+    );
+    assert.equal(headerSession(refused.body), "2026-12-18T09:30:00.000Z", "the header shows the replacement session");
+
+    // Replaying the saved retry stays refused and changes nothing.
+    clock.at(9, 40);
+    const replayed = await send(base, {
+      method: "POST",
+      path: correction.form.action,
+      form: { ...correction.form.values },
+    });
+    assert.equal(replayed.status, 400);
+    assert.equal(correctionOf(replayed.body, "timer-pause").form.alert, "The timer changed. Refresh the page and try again.");
+    const still = store.snapshot().runningTimer!;
+    assert.equal(still.startedAt, "2026-12-18T09:30:00.000Z");
+    assert.equal(JSON.stringify(still.pauses), pausesBefore);
+  });
+
+  it("keeps the refresh guidance and no retry form for a missing or malformed session identity", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    await store.startTimer({ projectId: "project-1", kind: "build", note: "Project preparation" });
+
+    const submissions: readonly Record<string, string>[] = [{}, { startedAt: "not-a-timestamp" }];
+    for (const form of submissions) {
+      const refused = await send(base, { method: "POST", path: "/time/timer/pause", form });
+      assert.equal(refused.status, 400);
+      const page = new Page(refused.body);
+      assert.equal(
+        page.withAttr("data-time-error-form").length,
+        0,
+        "an unreadable identity manufactures no retry form",
+      );
+      const alerts = page.elements.filter((element) => attrOf(element, "role") === "alert");
+      assert.equal(alerts.length, 1, "the refusal summary is still shown");
+      assert.equal(
+        visibleText(alerts[0]),
+        "The timer session could not be read. Refresh the page.",
+      );
+      assert.equal(store.snapshot().runningTimer!.pausedAt, undefined, "the session stays active");
+    }
+  });
 });
+
+/** One operation's own correction form, isolated by its stable data hook. */
+interface Correction {
+  readonly form: FormPage;
+  readonly insideDialog: boolean;
+  readonly insideHeader: boolean;
+}
+
+function correctionOf(html: string, operation: "timer-pause" | "timer-resume"): Correction {
+  const page = new Page(html);
+  const matches = page
+    .withAttr("data-time-error-form")
+    .filter((element) => attrOf(element, "data-time-error-form") === operation);
+  assert.equal(matches.length, 1, `the refusal serves one ${operation} correction`);
+  const element: PageElement = matches[0]!;
+  const form = readForm(element.outer);
+  return {
+    form,
+    insideDialog: element.ancestors.some((ancestor) => attrOf(ancestor, "data-start-timer-dialog") !== ""),
+    insideHeader: element.ancestors.some((ancestor) => ancestor.tag === "header"),
+  };
+}
+
+/** The one Refresh Time link a correction form offers, as a person reads it. */
+function refreshLinkOf(form: FormPage): { readonly label: string; readonly href: string } {
+  const anchors = form.page.links(form.element);
+  const refresh = anchors.filter((anchor) => visibleText(anchor) === "Refresh Time");
+  assert.equal(refresh.length, 1, "the correction offers one Refresh Time link");
+  return { label: visibleText(refresh[0]), href: refresh[0]!.href ?? "" };
+}
+
+/** The session identity the page's current-session header describes. */
+function headerSession(html: string): string {
+  const page = new Page(html);
+  const bar = page.withAttr("data-timer")[0];
+  assert.ok(bar !== undefined, "the page serves the running timer bar");
+  return attrOf(bar, "data-started-at");
+}

@@ -46,7 +46,7 @@ import { visibleEntryFor } from "./time-routes.ts";
 import type { TimeEntryView } from "./time-entries.ts";
 import { TIME_ACTION_TARGETS } from "./time-forms.ts";
 import { timerKindLabel } from "./timer-bar.ts";
-import { DEFAULT_TIMER_KIND, TIMER_KINDS } from "./timer.ts";
+import { DEFAULT_TIMER_KIND, TIMER_KINDS, requireTimerTimestamp } from "./timer.ts";
 import {
   matchTimePath,
   timeRoutes,
@@ -352,6 +352,63 @@ function correctedStartForm(
   );
 }
 
+/** The two timer transitions a refused session submission can be retried for. */
+type TimerTransition = "timer-pause" | "timer-resume";
+
+/** The primary submit wording of each timer transition's retry form. */
+const TIMER_TRANSITION_LABELS: Readonly<Record<TimerTransition, string>> = Object.freeze({
+  "timer-pause": "Retry pause",
+  "timer-resume": "Retry resume",
+});
+
+/** The decorative glyph each transition's primary submit button draws. */
+const TIMER_TRANSITION_GLYPHS: Readonly<Record<TimerTransition, "pause" | "play">> = Object.freeze({
+  "timer-pause": "pause",
+  "timer-resume": "play",
+});
+
+/**
+ * The canonical session identity a refused pause or resume carried, or null
+ * when the refusal carries none. The submitted text can be preserved verbatim in
+ * the refusal values, so a nonempty string alone never proves the identity is
+ * canonical; a missing or unreadable identity keeps the existing refresh
+ * guidance instead of manufacturing a retry.
+ */
+function retrySessionIdentity(error: FormError): string | null {
+  const raw = error.values.startedAt;
+  if (raw === undefined) return null;
+  try {
+    return requireTimerTimestamp(raw, "startedAt");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The correction a refused pause or resume shows above the Time ledger: the
+ * operation's own fixed target, the refusal summary, the submitted hidden
+ * session identity and a secondary Refresh Time link back to the page's current
+ * session. The form is separate from the header controls and the Start timer
+ * dialog, so a stale retry keeps the identity it was submitted with while the
+ * header keeps describing the committed session. A refusal whose identity is
+ * missing or unreadable falls back to the refusal summary alone.
+ */
+function correctedTimerForm(error: FormError, transition: TimerTransition, prefix: string): string {
+  const identity = retrySessionIdentity(error);
+  const summary = renderFormSummary(error.message, error.fieldErrors, error.fields);
+  if (identity === null) return summary;
+  return (
+    `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS[transition])}" class="tw-form" data-form data-time-error-form="${transition}"${dataAttr("data-instance", prefix)} novalidate>` +
+    summary +
+    `<input type="hidden" name="startedAt" value="${escapeHtml(identity)}">` +
+    `<div class="tw-actions-bar">` +
+    `${richLink("/time", "action-secondary ui-link", "Refresh Time")}` +
+    `<button type="submit" class="action-primary">${icon(TIMER_TRANSITION_GLYPHS[transition])}<span>${escapeHtml(TIMER_TRANSITION_LABELS[transition])}</span></button>` +
+    `</div>` +
+    `</form>`
+  );
+}
+
 /** The corrected Time settings form, with restored values and field errors. */
 function correctedSettingsForm(snapshot: Snapshot, error: FormError, prefix: string): string {
   const values = error.values;
@@ -558,8 +615,10 @@ export function timeFormErrorPage(
   }
   if (matched.pattern === "/time/timer/pause" || matched.pattern === "/time/timer/resume") {
     const ledger = renderTimeLedger({ snapshot, now, prefix: LEDGER_PREFIX });
-    const alert = renderFormSummary(error.message, error.fieldErrors, error.fields);
-    return renderPage("Time", alert + ledger.body, {
+    const transition: TimerTransition =
+      matched.pattern === "/time/timer/pause" ? "timer-pause" : "timer-resume";
+    const correction = correctedTimerForm(error, transition, prefix);
+    return renderPage("Time", correction + ledger.body, {
       ...layoutContextFor("/time", snapshot),
       renderHeading: ledger.renderHeading,
       editor: ledger.editor,
