@@ -47,8 +47,10 @@ import {
   readTimerStartForm,
   readTimerStopForm,
   reviewedSelection,
+  type NewEntryForm,
   type TimeAction,
 } from "./time-forms.ts";
+import { placementOptions } from "./time-placement-options.ts";
 
 /** Where every guarded time write posts, on the server's own fixed paths. */
 export type TimeWriteTarget =
@@ -331,6 +333,42 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
   /** The ordinary time page a successful write redirects to. */
   const timePage = (): Redirect => redirect(TIME_PAGE);
 
+  /**
+   * Enrich one manual-entry refusal with fresh copies of the current snapshot's
+   * visible placement choices: each placement select keeps its own metadata and
+   * its submitted value and gains options of an empty optional choice followed
+   * by the visible stored records as `{ value: id, label }`, in stored order.
+   * Every other field is copied unchanged, the original message, values, field
+   * errors and action are kept, and a refusal carrying no placement control
+   * (an unsupported field included) is returned untouched.
+   */
+  const manualRefusal = (error: FormError): FormError => {
+    const names = new Set(error.fields.map((field) => field.name));
+    if (!names.has("clientId") && !names.has("engagementId") && !names.has("projectId")) {
+      return error;
+    }
+    const options = placementOptions(store.snapshot());
+    const choices: Readonly<Record<string, readonly { readonly value: string; readonly label: string }[]>> = {
+      clientId: [
+        { value: "", label: "Choose a client" },
+        ...options.clients.map((client) => ({ value: client.id, label: client.label })),
+      ],
+      engagementId: [
+        { value: "", label: "Choose an engagement" },
+        ...options.engagements.map((engagement) => ({ value: engagement.id, label: engagement.label })),
+      ],
+      projectId: [
+        { value: "", label: "Choose a project" },
+        ...options.projects.map((project) => ({ value: project.id, label: project.label })),
+      ],
+    };
+    const fields = error.fields.map((field) => {
+      const offered = choices[field.name];
+      return offered === undefined ? { ...field } : { ...field, options: offered };
+    });
+    return new FormError(error.message, error.values, error.fieldErrors, fields, error.action);
+  };
+
   const routes = {
     /** GET /time: the time page, only when page composition supplies a renderer. */
     time: (): Route | undefined => get(options.time),
@@ -339,16 +377,27 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
     newEntry: (method: "GET" | "POST"): Route | undefined => {
       if (method === "GET") return get(options.newEntry);
       return post((request) => {
-        const form = readNewEntryForm(request.form);
+        // Parsing stays separate from store-error classification: an
+        // unsupported control is refused before any request value is restored,
+        // and its empty control list is left untouched.
+        let form: NewEntryForm;
+        try {
+          form = readNewEntryForm(request.form);
+        } catch (error) {
+          if (error instanceof FormError) throw manualRefusal(error);
+          throw error;
+        }
         return (async (): Promise<RouteResult> => {
           try {
             await store.createTimeEntry(form.input);
           } catch (error) {
             if (error instanceof MissingRecordError && namesSubmittedSelector(error, form.values)) {
-              throw placementRefusal("/new/time-entry", form.values, NEW_ENTRY_FIELDS, error);
+              throw manualRefusal(
+                placementRefusal("/new/time-entry", form.values, NEW_ENTRY_FIELDS, error),
+              );
             }
             const corrected = correctable("/new/time-entry", form.values, form.fields, error);
-            if (corrected !== null) throw corrected;
+            if (corrected !== null) throw manualRefusal(corrected);
             throw error;
           }
           return timePage();

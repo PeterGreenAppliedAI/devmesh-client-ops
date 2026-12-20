@@ -88,19 +88,32 @@ interface Clock {
   set(instant: string): void;
 }
 
-/** One store and one registered server over a shared mutable clock. */
-async function startApp(): Promise<{ store: Store; base: string; clock: Clock }> {
+/**
+ * One store and one registered server over a shared mutable clock. The default
+ * fixture seeds North with one engagement and one project; a caller that needs
+ * another hierarchy seeds it before any entry exists, so the ledger stays the
+ * caller's own.
+ */
+async function startApp(
+  options: { readonly seed?: (store: Store) => Promise<void> } = {},
+): Promise<{ store: Store; base: string; clock: Clock }> {
   let current = Date.parse("2026-12-18T09:00:00.000Z");
   const clock: Clock = {
     now: () => new Date(current),
     set: (instant: string) => {
-      current = Date.parse(instant);
+      const at = Date.parse(instant);
+      assert.equal(Number.isFinite(at), true, `${instant} names a real instant`);
+      current = at;
     },
   };
   const store = await openStore(tempDir(), { now: clock.now });
   opened.push(store);
   const server = await startServer({ store, port: 0, routes: registerRoutes(store, { now: clock.now }), now: clock.now });
   servers.push(server);
+  if (options.seed !== undefined) {
+    await options.seed(store);
+    return { store, base: server.origin, clock };
+  }
   await store.createClient({ name: "Northwind Advisory" });
   await store.createEngagement({ clientId: "client-1", name: "Spring Planning Review", hourlyRate: 100, roundingRule: "quarter_hour" });
   await store.createProject({ engagementId: "engagement-1", name: "Website Refresh" });
@@ -412,6 +425,243 @@ describe("the dedicated Time entry pages", () => {
     assert.equal(stored.description, "Workshop");
   });
 
+  it("replays the manual-entry correction form and commits the corrected placement through its own controls (D2)", async () => {
+    const { store, base, clock } = await startApp({
+      seed: async (seeded) => {
+        await seeded.createClient({ name: "North" });
+        await seeded.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 300, roundingRule: "quarter_hour" });
+        await seeded.createProject({ engagementId: "engagement-1", name: "Launch" });
+        await seeded.createProject({ engagementId: "engagement-1", name: "Review" });
+      },
+    });
+    const before = JSON.stringify(store.snapshot());
+
+    // D1's parser refusal, read before the server renders it.
+    let refusal: FormError | undefined;
+    await assert.rejects(
+      () =>
+        postRoute(store, clock, "/new/time-entry", {
+          projectId: "project-1",
+          date: "2026-12-18",
+          minutes: "0",
+          kind: "prep",
+          type: "billable",
+          description: "Planning",
+          rate: "80",
+          action: "confirm",
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        refusal = error;
+        return true;
+      },
+    );
+    assert.equal(refusal!.action, "/new/time-entry");
+    const corrected = readForm(renderFormError(refusal!));
+    assert.equal(corrected.action, "/new/time-entry", "the shared form posts at the manual-entry destination");
+    assert.equal(corrected.value("projectId"), "project-1");
+    assert.deepEqual(
+      corrected.control("projectId")!.choices.map((choice) => [choice.value, choice.label]),
+      [["", "Choose a project"], ["project-1", "Launch"], ["project-2", "Review"]],
+    );
+    assert.deepEqual(
+      corrected.control("clientId")!.choices.map((choice) => [choice.value, choice.label]),
+      [["", "Choose a client"], ["client-1", "North"]],
+    );
+    assert.deepEqual(
+      corrected.control("engagementId")!.choices.map((choice) => [choice.value, choice.label]),
+      [["", "Choose an engagement"], ["engagement-1", "Build"]],
+    );
+    assert.equal(corrected.value("minutes"), "0");
+    assert.equal(corrected.control("action")!.hidden, true);
+    assert.equal(corrected.value("action"), "confirm");
+    assert.equal(JSON.stringify(store.snapshot()), before, "reading the refusal writes nothing");
+
+    // Choosing Review and 30 minutes, then submitting the form's own controls.
+    const reply = await send(base, {
+      method: "POST",
+      path: corrected.action,
+      form: { ...corrected.values, projectId: "project-2", minutes: "30" },
+    });
+    assert.equal(reply.status, 303);
+    assert.equal(reply.headers.location, "/time");
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.equal(entries.length, 1, "exactly one manual entry is committed");
+    const saved = entries[0];
+    assert.equal(saved.id, "time-1");
+    assert.equal(saved.source, "manual");
+    assert.equal(saved.state, "confirmed");
+    assert.equal(saved.clientId, "client-1");
+    assert.equal(saved.engagementId, "engagement-1");
+    assert.equal(saved.projectId, "project-2");
+    assert.equal(saved.date, "2026-12-18");
+    assert.equal(saved.minutes, 30);
+    assert.equal(saved.kind, "prep");
+    assert.equal(saved.type, "billable");
+    assert.equal(saved.description, "Planning");
+    assert.equal(saved.rate, 80);
+  });
+
+  it("initializes the submitted placement chain in the browser and saves the corrected chain (D3)", async () => {
+    const { store, base } = await startApp({
+      seed: async (seeded) => {
+        await seeded.createClient({ name: "North" });
+        await seeded.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 100, roundingRule: "quarter_hour" });
+        await seeded.createClient({ name: "South" });
+        await seeded.createEngagement({ clientId: "client-2", name: "Support", hourlyRate: 100, roundingRule: "quarter_hour" });
+        await seeded.createProject({ engagementId: "engagement-2", name: "Pilot" });
+        await seeded.createProject({ engagementId: "engagement-2", name: "Review" });
+      },
+    });
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        projectId: "project-1",
+        date: "2026-12-18",
+        minutes: "30",
+        kind: "prep",
+        description: "",
+        action: "confirm",
+      },
+    });
+    assert.equal(refused.status, 400, "a confirmed entry needs a description");
+
+    const initialized = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.route(`${base}/**`, async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/new/time-entry") {
+          await route.fulfill({ status: 400, body: refused.body, contentType: "text/html; charset=utf-8" });
+          return;
+        }
+        if (url.pathname === UI_STYLESHEET_PATH) {
+          await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: UI_STYLE });
+          return;
+        }
+        await route.abort();
+      });
+      await page.goto(`${base}/new/time-entry`, { waitUntil: "load" });
+      const form = page.locator("[data-time-editor]").first();
+      const selectedChain = await form.evaluate((root) => {
+        const pick = (name: string) => {
+          const select = root.querySelector(`[data-placement-select="${name}"]`) as HTMLSelectElement | null;
+          if (select === null) return "";
+          const chosen = select.options[select.selectedIndex];
+          return chosen === undefined ? "" : chosen.textContent ?? "";
+        };
+        return [pick("client"), pick("engagement"), pick("project")];
+      });
+      const review = form.locator('[data-placement-select="project"] option', { hasText: "Review" }).first();
+      const reviewSelectable = await review.evaluate(
+        (option: HTMLOptionElement) => !option.disabled && !option.hidden && option.value === "project-2",
+      );
+      await form.locator('[data-field="description"]').fill("Pilot review");
+      const controls = await form.evaluate((node) => {
+        const formElement = node as HTMLFormElement;
+        const submitter = formElement.querySelector('button[value="confirm"]') as HTMLButtonElement;
+        const data = new FormData(formElement, submitter);
+        const fields: Record<string, string> = {};
+        for (const [name, value] of data.entries()) if (typeof value === "string") fields[name] = value;
+        return fields;
+      });
+      return { selectedChain, reviewSelectable, controls };
+    });
+
+    assert.deepEqual(initialized.selectedChain, ["South", "Support", "Pilot"]);
+    assert.equal(initialized.reviewSelectable, true, "Review is selectable for an explicit engagement choice");
+    assert.equal(initialized.controls.projectId, "project-1");
+
+    const saved = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: initialized.controls,
+    });
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.location, "/time");
+    const entry = storedEntry(store, "time-1")!;
+    assert.equal(entry.state, "confirmed");
+    assert.equal(entry.clientId, "client-2");
+    assert.equal(entry.engagementId, "engagement-2");
+    assert.equal(entry.projectId, "project-1");
+    assert.equal(entry.description, "Pilot review");
+  });
+
+  it("restores an engagement-only correction and keeps an explicit rate through initialization", async () => {
+    const { store, base } = await startApp({
+      seed: async (seeded) => {
+        await seeded.createClient({ name: "North" });
+        await seeded.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 300, roundingRule: "quarter_hour" });
+        await seeded.createProject({ engagementId: "engagement-1", name: "Launch" });
+      },
+    });
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        engagementId: "engagement-1",
+        date: "2026-12-18",
+        minutes: "0",
+        kind: "prep",
+        description: "Engagement only",
+        rate: "80",
+        action: "confirm",
+      },
+    });
+    assert.equal(refused.status, 400);
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the parser refusal writes nothing");
+
+    const restored = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.route(`${base}/**`, async (route) => {
+        if (new URL(route.request().url()).pathname === "/new/time-entry") {
+          await route.fulfill({ status: 400, body: refused.body, contentType: "text/html; charset=utf-8" });
+          return;
+        }
+        if (new URL(route.request().url()).pathname === UI_STYLESHEET_PATH) {
+          await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: UI_STYLE });
+          return;
+        }
+        await route.abort();
+      });
+      await page.goto(`${base}/new/time-entry`, { waitUntil: "load" });
+      const form = page.locator("[data-time-editor]").first();
+      const pick = async (name: string) => await form.locator(`[data-placement-select="${name}"]`).inputValue();
+      return {
+        client: await pick("client"),
+        engagement: await pick("engagement"),
+        project: await pick("project"),
+        rate: await form.locator('[data-rate-input]').inputValue(),
+        minutes: await form.locator('[data-field="minutes"]').inputValue(),
+      };
+    });
+
+    assert.equal(restored.client, "client-1", "the engagement alone resolves its stored client");
+    assert.equal(restored.engagement, "engagement-1");
+    assert.equal(restored.project, "", "no project was supplied, so none is invented");
+    assert.equal(restored.rate, "80", "the explicit submitted rate survives initialization");
+    assert.equal(restored.minutes, "0", "the submitted minutes are restored");
+
+    const saved = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        engagementId: "engagement-1",
+        date: "2026-12-18",
+        minutes: "30",
+        kind: "prep",
+        description: "Engagement only",
+        rate: "80",
+        action: "draft",
+      },
+    });
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.location, "/time");
+    const entry = storedEntry(store, "time-1")!;
+    assert.equal(entry.clientId, "client-1");
+    assert.equal(entry.engagementId, "engagement-1");
+    assert.equal(entry.projectId, undefined);
+    assert.equal(entry.rate, 80);
+    assert.equal(entry.state, "draft");
+  });
   it("shows the populated review page with its disabled saved scope in a live browser", async () => {
     const { store, base, clock } = await startApp();
     await send(base, { method: "POST", path: "/time/timer/start", form: { projectId: "project-1", kind: "research", startedAt: "" } });
