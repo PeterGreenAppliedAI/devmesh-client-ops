@@ -244,12 +244,18 @@ interface UnavailableProject {
   readonly name: string;
 }
 
+/** The reason and remedy an unavailable submitted project reports, verbatim. */
+function unavailableProjectMessage(unavailable: UnavailableProject): string {
+  return `${unavailable.name} is unavailable. Choose another project or select Engagement only.`;
+}
+
 /**
  * The placement markup shared by the exported renderer and the manual
  * correction: an unavailable submitted project is a selected, enabled option
  * carrying its original value and an escaped `data-unavailable` marker, beside
- * a distinct empty Engagement only option, with the reason and remedy shown
- * through the existing Project label and error association.
+ * a distinct empty Engagement only option. The reason and remedy reach the
+ * summary and the Project association through `input.errors`, which the manual
+ * correction prepares once for every renderer it calls.
  */
 function renderPlacementMarkup(
   input: EditorInput,
@@ -261,16 +267,7 @@ function renderPlacementMarkup(
   unavailable: UnavailableProject | undefined,
 ): string {
   const options = placementOptions(input.snapshot);
-  const errors =
-    unavailable === undefined
-      ? input.errors ?? []
-      : [
-          ...(input.errors ?? []),
-          {
-            field: "projectId",
-            message: `${unavailable.name} is unavailable. Choose another project or select Engagement only.`,
-          },
-        ];
+  const errors = input.errors ?? [];
   const prefix = input.prefix;
   const clientOptions = [
     `<option value=""${selection.clientId === "" ? " selected" : ""}>Choose a client</option>`,
@@ -654,6 +651,22 @@ export function renderManualEditor(input: EditorInput): string {
         name: input.snapshot.projects.find((project) => project.id === requestedProject)?.name ?? requestedProject,
       }
     : undefined;
+  // One prepared error collection supplies both the summary above the editor
+  // and every inline association: an unavailable submitted project appends its
+  // reason and remedy to the original refusal's errors, so a person reading the
+  // summary learns the same required correction the Project control repeats.
+  const prepared: EditorInput = unavailableProject === undefined
+    ? input
+    : {
+        ...input,
+        errors: [
+          ...errors,
+          {
+            field: "projectId",
+            message: unavailableProjectMessage(unavailableProject),
+          },
+        ],
+      };
   const chosenEngagement = options.engagements.find((engagement) => engagement.id === engagementId);
   const rule: RoundingRule = chosenEngagement?.roundingRule ?? DEFAULT_ROUNDING_RULE;
   const defaultRate =
@@ -665,8 +678,8 @@ export function renderManualEditor(input: EditorInput): string {
     ? parsedRateText(defaultRate)
     : parsedRateText(submittedRate);
   const minutes = parsedMinutesText(valueOf(values, "minutes", ""));
-  const placement = renderPlacementMarkup(input, { clientId, engagementId, projectId }, unavailableProject);
-  const editable = renderEditableFields(input, "manual");
+  const placement = renderPlacementMarkup(prepared, { clientId, engagementId, projectId }, unavailableProject);
+  const editable = renderEditableFields(prepared, "manual");
   const commit =
     `<div class="te-commit">` +
     `<button type="submit" name="action" value="confirm" class="action-primary">${icon("check")}<span>Confirm entry</span></button>` +
@@ -674,7 +687,7 @@ export function renderManualEditor(input: EditorInput): string {
     `<p class="te-hint">Drafts stay out of invoice totals.</p>` +
     `</div>`;
   const card = renderAmountCard(
-    input,
+    prepared,
     "manual",
     {
       minutes,
@@ -688,7 +701,7 @@ export function renderManualEditor(input: EditorInput): string {
   );
   return (
     `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["new-entry"])}" class="te-editor te-editor-manual" data-form data-time-editor data-mode="manual"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)} novalidate>` +
-    renderSummary(input) +
+    renderSummary(prepared) +
     `<div class="te-ledger">` +
     `<section class="te-panel">` +
     `<div class="te-pane-title"><h2>${icon("edit")}<span>Manual entry</span></h2></div>` +
