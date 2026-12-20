@@ -32,6 +32,7 @@ import { renderWorkspaceListPage, type WorkspaceListFamily } from "./workspace-l
 import { renderSearchPage } from "./search-pages.ts";
 import { health } from "./index.ts";
 import { timeFormErrorPage } from "./time-pages.ts";
+import { matchTimePath } from "./time-routes.ts";
 import { UI_STYLE } from "./ui-style.ts";
 import { UI_STYLESHEET_PATH } from "./ui-stylesheet.ts";
 import {
@@ -891,8 +892,12 @@ function readBody(message: IncomingMessage, limit: number, policy?: JsonCollecti
  * decoded as UTF-8 and parsed into fields. The limit, declared-length check,
  * draining listeners and framing errors are the collector's own.
  */
-function readForm(message: IncomingMessage, limit: number): Promise<Record<string, string>> {
-  return readBody(message, limit).then((body) => parseForm(body.toString("utf8")));
+function readForm(
+  message: IncomingMessage,
+  limit: number,
+  clearInvoice = false,
+): Promise<Record<string, string>> {
+  return readBody(message, limit).then((body) => parseForm(body.toString("utf8"), clearInvoice));
 }
 
 /**
@@ -971,7 +976,21 @@ function multipartRefusalResult(outcome: MultipartOutcome & { readonly ok: false
 }
 
 /** Decode a parsed urlencoded body into fields; the last of a repeated key wins. */
-function parseForm(text: string): Record<string, string> {
+function parseForm(text: string, clearInvoice = false): Record<string, string> {
+  if (clearInvoice) {
+    const params = new URLSearchParams(text);
+    // Keep every decoded field name as an own property, including `__proto__`,
+    // so the action reader sees exactly the controls that were submitted.
+    const fields: Record<string, string> = Object.fromEntries(params);
+    // A repeated identity that disagrees with itself is a supplied blank id:
+    // the action reader validates the complete field set before any identity
+    // refusal, and no canonical path id can be blank.
+    const ids = params.getAll("id");
+    if (ids.length > 1 && ids.some((value) => value !== ids[0])) {
+      fields["id"] = "";
+    }
+    return fields;
+  }
   const fields: Record<string, string> = {};
   for (const [key, value] of new URLSearchParams(text)) {
     fields[key] = value;
@@ -1364,7 +1383,15 @@ export async function startServer(options: ServerOptions): Promise<StartedServer
         if (!isFormContentType(singleHeader(req, "content-type"))) {
           throw new Rejection(415);
         }
-        form = await readForm(req, DEFAULT_MAX_BODY_BYTES);
+        // Only the registered clear-invoice submission needs its decoded field
+        // names preserved and its repeated identity conflicts exposed; every
+        // other action keeps the ordinary last-value decoder.
+        const clearInvoiceForm =
+          route !== UNREGISTERED &&
+          route !== undefined &&
+          route.method === method &&
+          matchTimePath(path)?.pattern === "/time/time-N/clear-invoice";
+        form = await readForm(req, DEFAULT_MAX_BODY_BYTES, clearInvoiceForm);
       }
 
       // The body guards above ran whatever the destination, so a refused Host,

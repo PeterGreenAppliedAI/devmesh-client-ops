@@ -1371,5 +1371,76 @@ describe("invoice preview and marking", () => {
       (error: unknown) => error instanceof MissingRecordError,
     );
   });
+
+  it("refuses malformed clear submissions before any store write and awaits one clear on success", async () => {
+    const store = await seeded();
+    await store.updateTimeSettings({ invoice_prefix: "DEMO" });
+    for (const date of ["2026-12-14", "2026-12-15"]) {
+      await store.createTimeEntry({
+        projectId: "project-1",
+        date,
+        minutes: 45,
+        kind: "prep",
+        description: "Plan",
+        state: "confirmed",
+      });
+    }
+    await store.setTimeEntriesInvoice(["time-1", "time-2"], "DEMO-12");
+
+    const calls: string[] = [];
+    const spied = new Proxy(store, {
+      get(target, property, receiver) {
+        if (property === "clearTimeEntryInvoice") {
+          return async (id: string) => {
+            calls.push(id);
+            return target.clearTimeEntryInvoice(id);
+          };
+        }
+        const value = Reflect.get(target, property, receiver) as unknown;
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+
+    const before = store.snapshot();
+    const unsupported = Object.fromEntries([["id", "time-1"], ["unexpected", "1"]]);
+    await assert.rejects(
+      () => post(spied, {}, "/time/time-1/clear-invoice", unsupported),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        assert.equal(error.message, 'The form carried an unsupported field "unexpected".');
+        assert.deepEqual(error.values, {});
+        assert.deepEqual(error.fields, []);
+        assert.equal(error.action, "/time/time-N/clear-invoice");
+        return true;
+      },
+    );
+    const proto = Object.fromEntries([["id", "time-1"], ["__proto__", "1"]]);
+    await assert.rejects(
+      () => post(spied, {}, "/time/time-1/clear-invoice", proto),
+      (error: unknown) => error instanceof FormError &&
+        /unsupported field "__proto__"/.test((error as Error).message) &&
+        Object.keys(error.values).length === 0 &&
+        error.fields.length === 0,
+    );
+    for (const bad of [{ id: "time-2" }, { id: "" }]) {
+      await assert.rejects(
+        () => post(spied, {}, "/time/time-1/clear-invoice", bad),
+        (error: unknown) =>
+          error instanceof ValidationError &&
+          error.message === "The submitted time entry does not match the requested entry.",
+        bad.id,
+      );
+    }
+    assert.deepEqual(calls, []);
+    assert.deepEqual(store.snapshot(), before);
+
+    // An inherited id is not an own submitted control and is ignored.
+    const inherited = Object.create({ id: "time-2" }) as Record<string, string>;
+    const cleared = await post(spied, {}, "/time/time-1/clear-invoice", inherited);
+    assert.equal(locationOf(cleared), "/time/time-1");
+    assert.deepEqual(calls, ["time-1"]);
+    assert.equal(storedEntry(store, "time-1")!.invoiceNumber, "");
+    assert.equal(storedEntry(store, "time-2")!.invoiceNumber, "DEMO-12");
+  });
 });
 

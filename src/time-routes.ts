@@ -38,6 +38,7 @@ import {
   TIMER_STOP_FIELDS,
   markRefusal,
   previewDigestMaterial,
+  readActionForm,
   readEntryEditForm,
   readInvoiceMarkForm,
   readInvoicePreviewForm,
@@ -627,12 +628,19 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
     /** POST /time/time-N/clear-invoice: clear one entry's invoice lock. */
     invoiceClear: (id: string | undefined): Route | undefined => {
       if (id === undefined) return undefined;
-      return post(() =>
-        (async (): Promise<RouteResult> => {
+      return post((request) => {
+        // Validate the complete submitted field set before comparing the
+        // optional supplied identity, so an unsupported control is refused as
+        // such and the path id alone remains the write target.
+        const values = readActionForm("invoice-clear", request.form);
+        if (Object.hasOwn(values, "id") && values.id !== id) {
+          throw new ValidationError("The submitted time entry does not match the requested entry.");
+        }
+        return (async (): Promise<RouteResult> => {
           await store.clearTimeEntryInvoice(id);
           return redirect(entryPage(id));
-        })(),
-      );
+        })();
+      });
     },
   };
 
