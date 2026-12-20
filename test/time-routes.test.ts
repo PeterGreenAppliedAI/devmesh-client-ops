@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { FormError, redirect } from "../src/html.ts";
+import { FormError, redirect, renderFormError } from "../src/html.ts";
 import { MissingRecordError, ValidationError } from "../src/model.ts";
 import { selectInvoicePreview } from "../src/invoice-memo.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -21,6 +21,7 @@ import { matchTimePath, previewDigest, timeRoutes, type TimeRouteOptions } from 
 import { localDayOf, localTimeOf, readEntryEditForm } from "../src/time-forms.ts";
 import type { RouteResult } from "../src/server.ts";
 import type { FieldSpec } from "../src/html.ts";
+import { readForm } from "./form-page.ts";
 
 const roots: string[] = [];
 const opened: Store[] = [];
@@ -559,6 +560,114 @@ describe("D3 timer transitions", () => {
 });
 
 describe("partial edits and corrected ends", () => {
+  it("gives a refused partial edit the visible entry's own destination on the shared correction form", async () => {
+    const store = await seeded();
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: 30,
+      kind: "prep",
+      description: "Original one",
+      state: "draft",
+    });
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: 30,
+      kind: "prep",
+      description: "Original two",
+      state: "draft",
+    });
+    const before = JSON.stringify(store.snapshot());
+    let refusal: FormError | undefined;
+    await assert.rejects(
+      () => post(store, {}, "/time/time-2", { minutes: "0", description: "Kept" }),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        refusal = error;
+        return true;
+      },
+    );
+    // The refused form offers the saved entry it belongs to, never the pattern.
+    assert.equal(refusal!.action, "/time/time-2");
+
+    const corrected = readForm(renderFormError(refusal!));
+    assert.equal(corrected.action, "/time/time-2");
+    assert.deepEqual(
+      corrected.controls.map((control) => control.name).sort(),
+      ["description", "id", "minutes"],
+      "only the supplied controls and the entry's own identity are shown",
+    );
+    assert.equal(corrected.control("id")!.hidden, true);
+    assert.equal(corrected.control("id")!.value, "time-2", "the identity comes from the visible entry");
+    assert.equal(corrected.value("minutes"), "0");
+    assert.equal(corrected.value("description"), "Kept");
+    assert.match(
+      corrected.inlineErrors("minutes").join(" "),
+      /whole number of at least 1/,
+      "the whole-number refusal sits beside Minutes",
+    );
+    assert.equal(JSON.stringify(store.snapshot()), before, "the refused edit changes nothing");
+  });
+
+  it("gives every parsing refusal the entry's own destination and leaves the store untouched", async () => {
+    const store = await seeded();
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: 30,
+      kind: "prep",
+      description: "Original",
+      state: "draft",
+    });
+    const before = JSON.stringify(store.snapshot());
+    const cases: readonly { readonly what: string; readonly fields: Record<string, string> }[] = [
+      { what: "an invalid rate", fields: { rate: "-1" } },
+      { what: "an invalid enum", fields: { kind: "nap" } },
+      { what: "an end date without a time", fields: { endDate: "2026-12-18" } },
+      { what: "a malformed end time", fields: { endTime: "9:30" } },
+      { what: "an unsupported field", fields: { nickname: "Nope" } },
+      { what: "an empty edit", fields: {} },
+    ];
+    for (const { what, fields } of cases) {
+      await assert.rejects(
+        () => post(store, {}, "/time/time-1", fields),
+        (error: unknown) => {
+          assert.ok(error instanceof FormError, what);
+          assert.equal(error.action, "/time/time-1", `${what} carries the concrete destination`);
+          return true;
+        },
+      );
+    }
+    // The allowlist still refuses an unsupported control before reading it.
+    await assert.rejects(
+      () => post(store, {}, "/time/time-1", { nickname: "Nope" }),
+      (error: unknown) =>
+        error instanceof FormError &&
+        /unsupported field "nickname"/.test(error.message) &&
+        Object.keys(error.values).length === 0,
+    );
+    assert.equal(JSON.stringify(store.snapshot()), before, "every refusal changes nothing");
+  });
+
+  it("keeps an omitted rate and distinguishes an explicitly blank rate", async () => {
+    const store = await seeded();
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: 30,
+      kind: "prep",
+      description: "Original",
+      state: "draft",
+    });
+    const omitted = await post(store, {}, "/time/time-1", { minutes: "45" });
+    assert.equal(locationOf(omitted), "/time");
+    assert.equal(storedEntry(store, "time-1")!.rate, 100, "an omitted rate keeps the stored one");
+    const blank = await post(store, {}, "/time/time-1", { rate: "" });
+    assert.equal(locationOf(blank), "/time");
+    assert.equal(storedEntry(store, "time-1")!.rate, null, "an explicitly blank rate clears it");
+  });
+
   it("preserves an omitted field and applies a partial date, minutes and kind edit", async () => {
     const store = await seeded();
     await store.createTimeEntry({
