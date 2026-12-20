@@ -454,10 +454,20 @@ export function renderAmountCard(
   const hours = minutes === null ? null : formatTimeHours(minutes, scope.rule);
   const amount = minutes === null || scope.rate === null ? null : timeAmount(minutes, scope.rule, scope.rate);
   const unpriced = scope.rate === null;
-  const engagement =
+  const separator = `<span aria-hidden="true"> · </span>`;
+  const engagementLink =
     scope.engagementId === undefined
       ? ""
-      : `<span aria-hidden="true"> · </span>${link(`/engagements/${encodeURIComponent(scope.engagementId)}`, scope.engagementName ?? scope.engagementId, "ui-link")}`;
+      : `${separator}${link(`/engagements/${encodeURIComponent(scope.engagementId)}`, scope.engagementName ?? scope.engagementId, "ui-link")}`;
+  // The manual card keeps a dedicated, editor-local slot for the optional
+  // engagement separator and link, so the fixed script can create, update or
+  // remove one anchor inside it from the same compatible option that drives
+  // pricing. An unresolved placement hides the slot without any destination;
+  // the timer card keeps its server-rendered scope line unchanged.
+  const engagement =
+    mode === "timer"
+      ? engagementLink
+      : `<span data-preview-engagement${scope.engagementId === undefined ? " hidden" : ""}>${scope.engagementId === undefined ? separator : engagementLink}</span>`;
   const amountText = minutes === null
     ? "—"
     : unpriced
