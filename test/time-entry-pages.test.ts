@@ -214,6 +214,574 @@ async function openLive(page: BrowserPage, origin: string, path: string): Promis
   await page.goto(`${origin}${path}`, { waitUntil: "load" });
 }
 
+/** Serve one actual `/new/time-entry` response body in the live browser fixture. */
+async function openRendered(page: BrowserPage, origin: string, body: string, status = 400): Promise<void> {
+  await page.route(`${origin}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/new/time-entry") {
+      await route.fulfill({ status, contentType: "text/html; charset=utf-8", body });
+      return;
+    }
+    if (url.pathname === UI_STYLESHEET_PATH) {
+      await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: UI_STYLE });
+      return;
+    }
+    if (url.pathname === "/favicon.ico") {
+      await route.fulfill({ status: 204, body: "" });
+      return;
+    }
+    await route.abort();
+  });
+  await page.goto(`${origin}/new/time-entry`, { waitUntil: "load" });
+}
+
+/** One option as a person sees it in the placement Project selector. */
+interface BrowserProjectOption {
+  readonly value: string;
+  readonly label: string;
+  readonly selectable: boolean;
+}
+
+/** What the open manual editor shows the person after the fixed script ran. */
+interface BrowserEditorState {
+  readonly action: string;
+  readonly selected: Readonly<Record<string, string>>;
+  readonly labels: Readonly<Record<string, string>>;
+  readonly projects: readonly BrowserProjectOption[];
+  readonly fieldErrors: readonly string[];
+  readonly projectReason: string;
+  readonly alert: string;
+  readonly rate: string;
+  readonly minutes: string;
+}
+
+/** Read the open manual editor through the browser's own DOM and accessibility links. */
+async function readEditor(page: BrowserPage): Promise<BrowserEditorState> {
+  const form = page.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+  return await form.evaluate((node) => {
+    const root = node as HTMLFormElement;
+    const selectOf = (key: string) =>
+      root.querySelector(`[data-placement-select="${key}"]`) as HTMLSelectElement | null;
+    const selected: Record<string, string> = {};
+    const labels: Record<string, string> = {};
+    for (const key of ["client", "engagement", "project"]) {
+      const element = selectOf(key);
+      selected[key] = element === null ? "" : element.value;
+      labels[key] = element === null ? "" : (element.selectedOptions[0]?.textContent ?? "").trim();
+    }
+    const project = selectOf("project");
+    const projects =
+      project === null
+        ? []
+        : Array.from(project.options).map((option) => ({
+            value: option.value,
+            label: (option.textContent ?? "").trim(),
+            selectable: !option.disabled && !option.hidden,
+          }));
+    const fieldErrors = Array.from(root.querySelectorAll("[data-field-error]")).map((element) =>
+      (element.textContent ?? "").replace(/\s+/g, " ").trim(),
+    );
+    const projectControl = root.querySelector('[name="projectId"]');
+    const tokens = (projectControl?.getAttribute("aria-describedby") ?? "")
+      .split(/\s+/)
+      .filter((token) => token !== "");
+    const projectReason = tokens
+      .map((token) =>
+        token === "" ? "" : (root.querySelector(`#${CSS.escape(token)}`)?.textContent ?? ""),
+      )
+      .map((text) => text.replace(/\s+/g, " ").trim())
+      .filter((text) => text !== "")
+      .join(" ");
+    const alert = (root.querySelector('[role="alert"]')?.textContent ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const rate = (root.querySelector('[name="rate"]') as HTMLInputElement | null)?.value ?? "";
+    const minutes = (root.querySelector('[data-field="minutes"]') as HTMLInputElement | null)?.value ?? "";
+    return {
+      action: root.getAttribute("action") ?? "",
+      selected,
+      labels,
+      projects,
+      fieldErrors,
+      projectReason,
+      alert,
+      rate,
+      minutes,
+    };
+  });
+}
+
+/** Serialize the open editor exactly as a browser submits it, choosing its action button. */
+async function serializeEditor(
+  page: BrowserPage,
+  action: "confirm" | "draft",
+): Promise<{ readonly action: string; readonly controls: Record<string, string> }> {
+  const form = page.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+  return await form.evaluate((node, chosen) => {
+    const element = node as HTMLFormElement;
+    const submitter = element.querySelector(
+      `button[name="action"][value="${chosen}"]`,
+    ) as HTMLButtonElement | null;
+    const data = new FormData(element, submitter ?? undefined);
+    const controls: Record<string, string> = {};
+    for (const [name, value] of data.entries()) {
+      if (typeof value === "string") controls[name] = value;
+    }
+    return { action: element.getAttribute("action") ?? "", controls };
+  }, action);
+}
+
+/** The rendered option list of one placement select, in the order offered. */
+function placementOptionsOf(
+  page: Page,
+  scope: PageElement,
+  key: string,
+): readonly { readonly value: string; readonly label: string; readonly selectable: boolean }[] {
+  const select = page
+    .descendants(scope)
+    .find((element) => attrOf(element, "data-placement-select") === key);
+  assert.ok(select !== undefined, `the editor shows the ${key} selector`);
+  return page.descendants(select).map((option) => ({
+    value: attrOf(option, "value"),
+    label: visibleText(option),
+    selectable:
+      !option.attrs.some((entry) => entry.name === "disabled") &&
+      !option.attrs.some((entry) => entry.name === "hidden"),
+  }));
+}
+
+/** The value a placement selector submits and the words it shows as chosen. */
+function placementChoice(
+  page: Page,
+  scope: PageElement,
+  key: string,
+): { readonly value: string; readonly label: string } {
+  const select = page
+    .descendants(scope)
+    .find((element) => attrOf(element, "data-placement-select") === key);
+  assert.ok(select !== undefined, `the editor shows the ${key} selector`);
+  const chosen = page
+    .descendants(select)
+    .find((option) => option.attrs.some((entry) => entry.name === "selected"));
+  return {
+    value: attrOf(chosen, "value"),
+    label: visibleText(chosen),
+  };
+}
+
+/** One named control's visible value, arithmetic and accessible reason. */
+function namedControl(
+  page: Page,
+  scope: PageElement,
+  name: string,
+): { readonly value: string; readonly invalid: boolean; readonly reason: string } {
+  const control = page.descendants(scope).find((element) => attrOf(element, "name") === name);
+  assert.ok(control !== undefined, `the editor shows a ${name} control`);
+  const tokens = attrOf(control, "aria-describedby")
+    .split(/\s+/)
+    .filter((token) => token !== "");
+  const reason = tokens
+    .map((token) => visibleText(page.byId(token)))
+    .filter((text) => text !== "")
+    .join(" ");
+  return {
+    value: attrOf(control, "value"),
+    invalid: attrOf(control, "aria-invalid") === "true",
+    reason,
+  };
+}
+
+/**
+ * The example hierarchy of the manual-correction regressions: Northwind
+ * Advisory first with Spring Planning Review, its hourly rate and rounding
+ * rule, then its two projects in stored order, leaving the ledger empty.
+ */
+async function seedCorrectionSite(seeded: Store): Promise<void> {
+  await seeded.createClient({ name: "Northwind Advisory" });
+  await seeded.createEngagement({
+    clientId: "client-1",
+    name: "Spring Planning Review",
+    hourlyRate: 100,
+    roundingRule: "quarter_hour",
+  });
+  await seeded.createProject({ engagementId: "engagement-1", name: "Website Refresh" });
+  await seeded.createProject({ engagementId: "engagement-1", name: "Review" });
+}
+
+describe("manual time-entry corrections", () => {
+  it("keeps a submitted placement and refuses an unchanged empty correction until a client is chosen (D1)", async () => {
+    const { store, base } = await startApp({ seed: seedCorrectionSite });
+    const ledger = () => JSON.stringify(store.snapshot().timeEntries ?? []);
+    assert.equal(ledger(), "[]", "the example ledger starts empty");
+
+    const complete = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        clientId: "client-1",
+        engagementId: "engagement-1",
+        projectId: "project-1",
+        date: "2026-12-18",
+        minutes: "0",
+        kind: "prep",
+        type: "billable",
+        description: "Planning",
+        rate: "80",
+        action: "confirm",
+      },
+    });
+    assert.equal(complete.status, 400, "zero minutes is refused");
+    const completePage = new Page(complete.body);
+    const completeScope = editorScope(completePage, "manual");
+    assert.equal(attrOf(completeScope, "action"), "/new/time-entry");
+    assert.equal(placementChoice(completePage, completeScope, "client").label, "Northwind Advisory");
+    assert.equal(placementChoice(completePage, completeScope, "engagement").label, "Spring Planning Review");
+    assert.equal(placementChoice(completePage, completeScope, "project").label, "Website Refresh");
+    assert.equal(namedControl(completePage, completeScope, "rate").value, "80", "the submitted rate is retained");
+    assert.equal(ledger(), "[]", "the refusal writes nothing");
+
+    const cleared = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openRendered(page, base, complete.body);
+      const form = page.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      const initial = await readEditor(page);
+      await form.locator('[data-placement-select="client"]').selectOption("");
+      await form.locator('[data-field="minutes"]').fill("30");
+      const serialized = await serializeEditor(page, "confirm");
+      return { initial, serialized };
+    });
+    assert.deepEqual(cleared.initial.selected, {
+      client: "client-1",
+      engagement: "engagement-1",
+      project: "project-1",
+    });
+    assert.equal(cleared.initial.rate, "80", "the rate override survives initialization");
+    assert.equal(cleared.serialized.action, "/new/time-entry");
+    assert.equal(cleared.serialized.controls.clientId, "");
+    assert.equal(cleared.serialized.controls.engagementId, "");
+    assert.equal(cleared.serialized.controls.projectId, "");
+    assert.equal(cleared.serialized.controls.minutes, "30");
+
+    const empty = await send(base, {
+      method: "POST",
+      path: cleared.serialized.action,
+      form: cleared.serialized.controls,
+    });
+    assert.equal(empty.status, 400, "an empty placement is refused");
+    assert.match(alertText(new Page(empty.body)), /Choose a client, engagement or project\./);
+    assert.equal(ledger(), "[]", "the refused empty placement writes nothing");
+
+    const retried = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openRendered(page, base, empty.body);
+      const initial = await readEditor(page);
+      const unchanged = await serializeEditor(page, "confirm");
+      const form = page.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-placement-select="client"]').selectOption("client-1");
+      const chosen = await readEditor(page);
+      const selected = await serializeEditor(page, "confirm");
+      return { initial, unchanged, chosen, selected };
+    });
+    assert.deepEqual(retried.initial.selected, { client: "", engagement: "", project: "" });
+    assert.deepEqual(retried.unchanged.controls.clientId, "");
+    assert.deepEqual(retried.unchanged.controls.engagementId, "");
+    assert.deepEqual(retried.unchanged.controls.projectId, "");
+
+    const again = await send(base, {
+      method: "POST",
+      path: retried.unchanged.action,
+      form: retried.unchanged.controls,
+    });
+    assert.equal(again.status, 400, "an unchanged empty retry is refused again");
+    assert.match(alertText(new Page(again.body)), /Choose a client, engagement or project\./);
+    assert.equal(ledger(), "[]", "the refused retry writes nothing");
+
+    assert.equal(retried.chosen.labels.client, "Northwind Advisory");
+    assert.equal(retried.chosen.selected.engagement, "engagement-1", "the sole engagement is inferred");
+    assert.equal(retried.chosen.selected.project, "", "no project is invented");
+    assert.equal(retried.selected.action, "/new/time-entry");
+    const saved = await send(base, {
+      method: "POST",
+      path: retried.selected.action,
+      form: retried.selected.controls,
+    });
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.location, "/time");
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.equal(entries.length, 1, "exactly one entry is committed");
+    const entry = entries[0]!;
+    assert.equal(entry.state, "confirmed");
+    assert.equal(entry.clientId, "client-1");
+    assert.equal(entry.engagementId, "engagement-1");
+    assert.equal(entry.projectId, undefined, "no project was chosen");
+    assert.equal(entry.minutes, 30);
+    assert.equal(entry.kind, "prep");
+    assert.equal(entry.type, "billable");
+    assert.equal(entry.description, "Planning");
+  });
+
+  it("keeps omitted placement selectors empty through initialization and refuses a Save draft retry", async () => {
+    const { store, base } = await startApp({ seed: seedCorrectionSite });
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        date: "2026-12-18",
+        minutes: "30",
+        kind: "prep",
+        type: "billable",
+        description: "Planning",
+        rate: "80",
+        action: "draft",
+      },
+    });
+    assert.equal(refused.status, 400, "a draft still needs a placement");
+    const refusedPage = new Page(refused.body);
+    const scope = editorScope(refusedPage, "manual");
+    assert.equal(placementChoice(refusedPage, scope, "client").value, "");
+    assert.equal(placementChoice(refusedPage, scope, "engagement").value, "");
+    assert.equal(placementChoice(refusedPage, scope, "project").value, "");
+    assert.match(alertText(refusedPage), /Choose a client, engagement or project\./);
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refusal writes nothing");
+
+    const draft = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openRendered(page, base, refused.body);
+      const initial = await readEditor(page);
+      const serialized = await serializeEditor(page, "draft");
+      const unchanged = await serializeEditor(page, "draft");
+      return { initial, serialized, unchanged };
+    });
+    assert.deepEqual(draft.initial.selected, { client: "", engagement: "", project: "" });
+    assert.equal(draft.serialized.controls.action, "draft");
+    assert.equal(draft.serialized.controls.clientId, "");
+    assert.equal(draft.serialized.controls.engagementId, "");
+    assert.equal(draft.serialized.controls.projectId, "");
+    const retried = await send(base, {
+      method: "POST",
+      path: draft.unchanged.action,
+      form: draft.unchanged.controls,
+    });
+    assert.equal(retried.status, 400, "an unchanged draft retry is refused");
+    assert.match(alertText(new Page(retried.body)), /Choose a client, engagement or project\./);
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the ledger stays empty");
+  });
+
+  /** One refused archived-project correction produced through the real POST. */
+  async function archivedCorrection(): Promise<{ readonly store: Store; readonly base: string; readonly body: string }> {
+    const { store, base } = await startApp({ seed: seedCorrectionSite });
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200);
+    const chosen = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openRendered(page, base, fresh.body, 200);
+      const form = page.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-placement-select="project"]').selectOption("project-1");
+      await form.locator('[data-field="minutes"]').fill("0");
+      await form.locator('[data-field="kind"]').selectOption("prep");
+      await form.locator('[data-field="type"]').selectOption("billable");
+      await form.locator('[data-field="description"]').fill("Planning");
+      await form.locator('[data-rate-input]').fill("80");
+      return await serializeEditor(page, "confirm");
+    });
+    assert.equal(chosen.controls.projectId, "project-1");
+    assert.equal(chosen.controls.clientId, "client-1");
+    assert.equal(chosen.controls.engagementId, "engagement-1");
+    await store.setArchived("project", "project-1", true);
+    const refused = await send(base, { method: "POST", path: chosen.action, form: chosen.controls });
+    assert.equal(refused.status, 400, "zero minutes is refused while the project is unavailable");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refusal writes nothing");
+    return { store, base, body: refused.body };
+  }
+
+  it("keeps an unavailable submitted project selected through a refused retry (D2)", async () => {
+    const { store, base, body } = await archivedCorrection();
+    const page = new Page(body);
+    const scope = editorScope(page, "manual");
+    assert.equal(attrOf(scope, "action"), "/new/time-entry");
+    const minutes = page.descendants(scope).find((element) => attrOf(element, "data-field") === "minutes");
+    assert.ok(minutes !== undefined, "the editor shows the Minutes control");
+    const minutesAssociation = fieldAssociation(page, scope, "minutes");
+    assert.equal(minutesAssociation.invalid, true, "Minutes is marked invalid");
+    const project = namedControl(page, scope, "projectId");
+    assert.equal(project.invalid, true, "Project is marked invalid");
+    assert.equal(
+      project.reason,
+      "Website Refresh is unavailable. Choose another project or select Engagement only.",
+      "the reason and remedy are associated with Project",
+    );
+    assert.equal(placementChoice(page, scope, "client").label, "Northwind Advisory");
+    assert.equal(placementChoice(page, scope, "engagement").label, "Spring Planning Review");
+    assert.equal(placementChoice(page, scope, "project").value, "project-1");
+    assert.equal(placementChoice(page, scope, "project").label, "Website Refresh (unavailable)");
+    assert.deepEqual(
+      placementOptionsOf(page, scope, "project").map((option) => [option.value, option.label, option.selectable]),
+      [
+        ["", "Engagement only", true],
+        ["project-1", "Website Refresh (unavailable)", true],
+        ["project-2", "Review", true],
+      ],
+    );
+    assert.match(alertText(page), /minutes must be a whole number/, "the Minutes error is still shown");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the ledger stays empty");
+
+    const retried = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-field="minutes"]').fill("30");
+      const serialized = await serializeEditor(browser, "confirm");
+      const state = await readEditor(browser);
+      return { serialized, state };
+    });
+    assert.equal(retried.serialized.controls.projectId, "project-1", "the unavailable project survives serialization");
+    assert.equal(retried.serialized.controls.minutes, "30");
+    assert.deepEqual(retried.state.selected, {
+      client: "client-1",
+      engagement: "engagement-1",
+      project: "project-1",
+    });
+    const again = await send(base, {
+      method: "POST",
+      path: retried.serialized.action,
+      form: retried.serialized.controls,
+    });
+    assert.equal(again.status, 400, "the unavailable project is refused again");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refused retry writes nothing");
+    const againPage = new Page(again.body);
+    const againScope = editorScope(againPage, "manual");
+    assert.equal(placementChoice(againPage, againScope, "project").value, "project-1");
+    assert.equal(
+      namedControl(againPage, againScope, "projectId").reason,
+      "Website Refresh is unavailable. Choose another project or select Engagement only.",
+      "the unavailable choice stays identified",
+    );
+  });
+
+  it("resolves the unavailable project by choosing Review (D2)", async () => {
+    const { store, base, body } = await archivedCorrection();
+    const chosen = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-field="minutes"]').fill("30");
+      await form.locator('[data-placement-select="project"]').selectOption("project-2");
+      const state = await readEditor(browser);
+      const serialized = await serializeEditor(browser, "confirm");
+      return { state, serialized };
+    });
+    assert.equal(chosen.serialized.controls.projectId, "project-2", "the replacement project is submitted");
+    assert.equal(
+      chosen.state.projects.some((option) => option.value === "project-1"),
+      false,
+      "the rejected project is no longer offered",
+    );
+    assert.equal(chosen.state.projectReason, "", "the obsolete explanation is removed");
+    assert.equal(chosen.state.fieldErrors.includes("Website Refresh is unavailable. Choose another project or select Engagement only."), false);
+    const saved = await send(base, {
+      method: "POST",
+      path: chosen.serialized.action,
+      form: chosen.serialized.controls,
+    });
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.location, "/time");
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.equal(entries.length, 1, "exactly one entry is committed");
+    assert.equal(entries[0]!.state, "confirmed");
+    assert.equal(entries[0]!.clientId, "client-1");
+    assert.equal(entries[0]!.engagementId, "engagement-1");
+    assert.equal(entries[0]!.projectId, "project-2");
+    assert.equal(entries[0]!.minutes, 30);
+    assert.equal(entries[0]!.kind, "prep");
+    assert.equal(entries[0]!.type, "billable");
+    assert.equal(entries[0]!.description, "Planning");
+  });
+
+  it("resolves the unavailable project by choosing Engagement only (D2)", async () => {
+    const { store, base, body } = await archivedCorrection();
+    const chosen = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-field="minutes"]').fill("30");
+      await form.locator('[data-placement-select="project"]').selectOption("");
+      const state = await readEditor(browser);
+      const serialized = await serializeEditor(browser, "confirm");
+      return { state, serialized };
+    });
+    assert.equal(chosen.serialized.controls.projectId, "", "Engagement only submits the empty project value");
+    assert.equal(chosen.serialized.controls.engagementId, "engagement-1");
+    assert.equal(chosen.state.selected.project, "");
+    assert.equal(chosen.state.projectReason, "", "the obsolete explanation is removed");
+    const saved = await send(base, {
+      method: "POST",
+      path: chosen.serialized.action,
+      form: chosen.serialized.controls,
+    });
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.location, "/time");
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.equal(entries.length, 1, "exactly one entry is committed");
+    assert.equal(entries[0]!.state, "confirmed");
+    assert.equal(entries[0]!.clientId, "client-1");
+    assert.equal(entries[0]!.engagementId, "engagement-1");
+    assert.equal(entries[0]!.projectId, undefined, "no project was chosen");
+    assert.equal(entries[0]!.minutes, 30);
+  });
+
+  it("escapes a stored project name and an unknown submitted project id in the correction HTML", async () => {
+    const { store, base } = await startApp({
+      seed: async (seeded) => {
+        await seeded.createClient({ name: "Northwind Advisory" });
+        await seeded.createEngagement({ clientId: "client-1", name: "Spring Planning Review", hourlyRate: 100, roundingRule: "quarter_hour" });
+        await seeded.createProject({ engagementId: "engagement-1", name: `<b>Site & Co</b> "x"` });
+        await seeded.createProject({ engagementId: "engagement-1", name: "Review" });
+      },
+    });
+    await store.setArchived("project", "project-1", true);
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        clientId: "client-1",
+        engagementId: "engagement-1",
+        projectId: "project-1",
+        date: "2026-12-18",
+        minutes: "30",
+        kind: "prep",
+        type: "billable",
+        description: "Planning",
+        action: "confirm",
+      },
+    });
+    assert.equal(refused.status, 400, "the archived project is refused");
+    assert.equal(refused.body.includes("<b>Site"), false, "no raw markup from the stored project name is emitted");
+    assert.match(refused.body, /data-unavailable="true"/, "the archived project is retained as an unavailable choice");
+    assert.ok(
+      refused.body.includes("&lt;b&gt;Site &amp; Co&lt;/b&gt; &quot;x&quot; (unavailable)"),
+      "the stored name is escaped once as text",
+    );
+    assert.match(refused.body, /&lt;b&gt;Site &amp; Co&lt;\/b&gt; &quot;x&quot; is unavailable\./, "the reason names the escaped stored project");
+
+    const unknown = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        clientId: "client-1",
+        engagementId: "engagement-1",
+        projectId: `"><img src=x onerror=alert(1)>`,
+        date: "2026-12-18",
+        minutes: "30",
+        kind: "prep",
+        type: "billable",
+        description: "Planning",
+        action: "confirm",
+      },
+    });
+    assert.equal(unknown.status, 400, "an unknown project is refused");
+    assert.equal(unknown.body.includes("<img src=x"), false, "no raw image tag is emitted");
+    assert.equal(unknown.body.includes("onerror=alert(1)>"), false, "the submitted markup is escaped");
+    assert.match(unknown.body, /data-unavailable="true"/);
+    assert.ok(
+      unknown.body.includes("&lt;img src=x onerror=alert(1)&gt; (unavailable)"),
+      "the submitted id is the escaped fallback label",
+    );
+  });
+});
+
 describe("the dedicated Time entry pages", () => {
   it("renders the Log time page with the shared shell, one heading and the editor script", async () => {
     const { base } = await startApp();
@@ -611,7 +1179,7 @@ describe("the dedicated Time entry pages", () => {
         await route.abort();
       });
       await browser.goto(`${base}/new/time-entry`, { waitUntil: "load" });
-      const form = browser.locator('form[data-time-editor][data-mode="manual"]').first();
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
       await form.locator('[data-field="description"]').fill("North planning");
       const action = await form.getAttribute("action");
       const controls = await form.evaluate((node) => {

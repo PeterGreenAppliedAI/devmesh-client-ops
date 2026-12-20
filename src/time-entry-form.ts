@@ -239,16 +239,38 @@ function renderSummary(input: EditorInput): string {
  * shows what the resolver decided and the fixed client script can keep the
  * inference honest on later changes.
  */
-export function renderPlacementControls(
+interface UnavailableProject {
+  readonly id: string;
+  readonly name: string;
+}
+
+/**
+ * The placement markup shared by the exported renderer and the manual
+ * correction: an unavailable submitted project is a selected, enabled option
+ * carrying its original value and an escaped `data-unavailable` marker, beside
+ * a distinct empty Engagement only option, with the reason and remedy shown
+ * through the existing Project label and error association.
+ */
+function renderPlacementMarkup(
   input: EditorInput,
   selection: {
     readonly clientId: string;
     readonly engagementId: string;
     readonly projectId: string;
   },
+  unavailable: UnavailableProject | undefined,
 ): string {
   const options = placementOptions(input.snapshot);
-  const errors = input.errors ?? [];
+  const errors =
+    unavailable === undefined
+      ? input.errors ?? []
+      : [
+          ...(input.errors ?? []),
+          {
+            field: "projectId",
+            message: `${unavailable.name} is unavailable. Choose another project or select Engagement only.`,
+          },
+        ];
   const prefix = input.prefix;
   const clientOptions = [
     `<option value=""${selection.clientId === "" ? " selected" : ""}>Choose a client</option>`,
@@ -267,8 +289,13 @@ export function renderPlacementControls(
       );
     }),
   ].join("");
+  const unavailableOption =
+    unavailable === undefined
+      ? ""
+      : `<option value="${escapeHtml(unavailable.id)}"${dataAttr("data-unavailable", "true")}${dataAttr("data-name", unavailable.name)} selected>${escapeHtml(unavailable.name)} (unavailable)</option>`;
   const projectOptions = [
     `<option value=""${selection.projectId === "" ? " selected" : ""}>Engagement only</option>`,
+    unavailableOption,
     ...options.projects.map((project) => {
       const disabled = selection.engagementId !== "" && project.engagementId !== selection.engagementId;
       return (
@@ -300,6 +327,17 @@ export function renderPlacementControls(
     `<p class="te-prerequisite" data-placement-prerequisite${prerequisite === "" ? " hidden" : ""}>${escapeHtml(prerequisite)}</p>` +
     `</div>`
   );
+}
+
+export function renderPlacementControls(
+  input: EditorInput,
+  selection: {
+    readonly clientId: string;
+    readonly engagementId: string;
+    readonly projectId: string;
+  },
+): string {
+  return renderPlacementMarkup(input, selection, undefined);
 }
 
 /**
@@ -598,11 +636,22 @@ export function renderManualEditor(input: EditorInput): string {
     requestedEngagement,
     requestedProject,
   );
-  const clientId = suppliedClient === "" && requestedEngagement === "" && requestedProject === ""
-    ? options.clients[0]?.id ?? ""
-    : resolved?.clientId ?? suppliedClient;
+  // A fresh manual editor keeps its first-client default; a correction keeps
+  // the submitted placement as it stands, so empty selectors stay empty and
+  // an unchanged retry is refused instead of defaulting to other work.
+  const freshClient = input.values === undefined ? options.clients[0]?.id ?? "" : "";
+  const clientId = resolved?.clientId ?? (suppliedClient === "" ? freshClient : suppliedClient);
   const engagementId = resolved?.engagementId ?? requestedEngagement;
   const projectId = resolved?.projectId ?? requestedProject;
+  // A submitted project absent from the visible placement choices is retained
+  // as a distinct unavailable choice so its id survives serialization until
+  // the person picks a replacement or Engagement only.
+  const unavailableProject = requestedProject !== "" && !options.projects.some((project) => project.id === requestedProject)
+    ? {
+        id: requestedProject,
+        name: input.snapshot.projects.find((project) => project.id === requestedProject)?.name ?? requestedProject,
+      }
+    : undefined;
   const chosenEngagement = options.engagements.find((engagement) => engagement.id === engagementId);
   const rule: RoundingRule = chosenEngagement?.roundingRule ?? DEFAULT_ROUNDING_RULE;
   const defaultRate =
@@ -614,7 +663,7 @@ export function renderManualEditor(input: EditorInput): string {
     ? parsedRateText(defaultRate)
     : parsedRateText(submittedRate);
   const minutes = parsedMinutesText(valueOf(values, "minutes", ""));
-  const placement = renderPlacementControls(input, { clientId, engagementId, projectId });
+  const placement = renderPlacementMarkup(input, { clientId, engagementId, projectId }, unavailableProject);
   const editable = renderEditableFields(input, "manual");
   const commit =
     `<div class="te-commit">` +
