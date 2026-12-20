@@ -29,6 +29,7 @@ import {
   secondaryLink,
   uiLink,
   type DisplayValue,
+  type FieldError,
   type FieldSpec,
   type FieldPresentation,
   type FormPresentation,
@@ -63,6 +64,7 @@ import type {
   Task,
   TaskCreate,
   TaskEdit,
+  TaskNote,
   WorkItem,
   WorkItemCreate,
   WorkItemEdit,
@@ -101,6 +103,7 @@ export interface WorkRoutes {
   readonly tasksRecord: WorkPathRoute;
   readonly tasksEdit: WorkPathRoute;
   readonly tasksNew: WorkPathRoute;
+  readonly tasksNotes: WorkPathRoute;
   readonly itemsRecord: WorkPathRoute;
   readonly itemsEdit: WorkPathRoute;
   readonly itemsNew: WorkPathRoute;
@@ -110,6 +113,7 @@ export interface WorkRoutes {
 export type WorkPath =
   | "/tasks/:id"
   | "/tasks/:id/edit"
+  | "/tasks/:id/notes"
   | "/engagements/:id/tasks/new"
   | "/projects/:id/tasks/new"
   | "/items/:id"
@@ -137,6 +141,9 @@ export function matchWorkPath(
     }
     if (parts.length === 3 && parts[2] === "edit") {
       return { pattern: `/${family}/:id/edit` as WorkPath, id: parts[1] };
+    }
+    if (family === "tasks" && parts.length === 3 && parts[2] === "notes") {
+      return { pattern: "/tasks/:id/notes", id: parts[1] };
     }
     return null;
   }
@@ -170,6 +177,8 @@ function slotFor(routes: WorkRoutes, pattern: WorkPath): WorkPathRoute {
       return routes.tasksRecord;
     case "/tasks/:id/edit":
       return routes.tasksEdit;
+    case "/tasks/:id/notes":
+      return routes.tasksNotes;
     case "/engagements/:id/tasks/new":
     case "/projects/:id/tasks/new":
       return routes.tasksNew;
@@ -1509,6 +1518,21 @@ interface CreateScope {
   readonly project?: Project;
 }
 
+/** The note composer's one control: a required multi-line plain-text field. */
+const NOTE_FIELDS: readonly FieldSpec[] = Object.freeze([
+  { name: "text", label: "New note", type: "textarea" as const, required: true },
+]);
+
+/** The exact guidance shown for an empty or whitespace-only note. */
+const NOTE_BLANK = "Type a note before adding it. Spaces alone don’t count.";
+
+/** The corrected note form keeps its one filled button's wording. */
+const NOTE_PRESENTATION: FormPresentation = Object.freeze({ submitLabel: "Add note" });
+
+/** The decorative descending-order glyph beside a populated log's heading. */
+const NOTE_ORDER_GLYPH =
+  '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 4v16m-3.5-4L6 20l3.5-4M11 5h10M11 10h7M11 15h4"/></svg>';
+
 /** Build the work routes for a store. */
 export function workRoutes(
   store: Store,
@@ -2100,6 +2124,114 @@ export function workRoutes(
     return facts;
   }
 
+  /**
+   * Append one dated note to a task: the URL task is resolved before the form
+   * is inspected, so a missing or malformed target stays its own 404. Every
+   * submitted control outside the one allowed `text` control is refused as a
+   * summary-only correction that keeps the offered text; a blank text (spaces
+   * and line breaks alone) is a field problem on the note control with the
+   * exact guidance; any other refusal is the store's own and is left to its
+   * existing path. A valid addition goes through the store's validated
+   * `addTaskNote` unchanged and redirects back to the task.
+   */
+  async function submitTaskNote(request: WorkRequest): Promise<WorkPage> {
+    const snap = snapshot();
+    const id = decodeId(idFromPath(request.path), "task");
+    const task = findRecord(snap.tasks, id, "task");
+    const action = `/tasks/${encodeURIComponent(task.id)}/notes`;
+    const detail = `/tasks/${encodeURIComponent(task.id)}`;
+    const refusal = (
+      values: Readonly<Record<string, string>>,
+      errors: readonly FieldError[],
+      message: string,
+    ): FormError =>
+      new FormError(message, values, errors, NOTE_FIELDS, action)
+        .withNotice(archiveNotice(snap, task, { family: "tasks" }))
+        .withPresentation(NOTE_PRESENTATION);
+    const submitted = Object.keys(request.form);
+    const unsupported = submitted.find((name) => name !== "text");
+    const offered = text(request.form, "text");
+    if (unsupported !== undefined) {
+      throw refusal(
+        { text: offered },
+        [],
+        `The form carried an unsupported field ${JSON.stringify(unsupported)}.`,
+      );
+    }
+    if (offered.trim() === "") {
+      throw refusal(
+        { text: offered },
+        [{ field: "text", message: NOTE_BLANK, value: offered, display: NOTE_BLANK }],
+        NOTE_BLANK,
+      );
+    }
+    // The submitted text reaches the store unchanged; a store or clock failure
+    // keeps its own error path rather than becoming a correctable note error.
+    await store.addTaskNote(task.id, offered);
+    return redirect(detail);
+  }
+
+  /** One note's stored instant as the local calendar date and zero-padded time. */
+  function noteTimestamp(note: TaskNote): string {
+    const at = new Date(note.at);
+    // The readable date is the shared one without its leading weekday.
+    const readable = readableDate(localCalendarToday(at));
+    const dateText = readable.split(" ").slice(1).join(" ");
+    const hours = String(at.getHours()).padStart(2, "0");
+    const minutes = String(at.getMinutes()).padStart(2, "0");
+    return (
+      `<time data-task-note-time datetime="${escapeHtml(note.at)}">` +
+      `<strong data-task-note-date>${escapeHtml(dateText)}</strong> ` +
+      `<span data-task-note-clock>${hours}:${minutes}</span></time>`
+    );
+  }
+
+  /** The Notes section's action slot: the count and, when populated, the order. */
+  function notesAction(count: number): string {
+    const order =
+      count === 0
+        ? ""
+        : `<span class="note-order" data-task-note-order>${NOTE_ORDER_GLYPH}Newest first</span>`;
+    return `<span class="note-meta" data-task-note-meta><span class="note-count" data-task-note-count>${count}</span>${order}</span>`;
+  }
+
+  /** The native note composer posting to the task's own notes action. */
+  function noteComposer(task: Task): string {
+    return [
+      `<form method="post" action="/tasks/${escapeHtml(encodeURIComponent(task.id))}/notes" class="note-composer" data-form data-task-note-composer>`,
+      '<label class="visually-hidden" for="task-note-text">New note</label>',
+      '<textarea id="task-note-text" name="text" rows="2" required placeholder="Write a note about this task…" aria-describedby="task-note-error" data-task-note-input></textarea>',
+      `<button class="action-primary" type="submit">${icon("plus")}Add note</button>`,
+      `<span class="note-error" id="task-note-error" role="alert" data-task-note-error>${escapeHtml(NOTE_BLANK)}</span>`,
+      "</form>",
+    ].join("\n");
+  }
+
+  /** The Notes panel: the composer, then the stored log in its stored order. */
+  function notesSection(task: Task): PageSection {
+    const notes = task.notes ?? [];
+    const entries =
+      notes.length === 0
+        ? ""
+        : [
+            '<ol class="note-entries" data-task-note-entries>',
+            ...notes.map(
+              (note) =>
+                `<li data-task-note-entry>${noteTimestamp(note)}<p data-task-note-text>${escapeHtml(note.text)}</p></li>`,
+            ),
+            "</ol>",
+          ].join("\n");
+    const empty =
+      notes.length === 0
+        ? '<p class="note-empty" data-task-note-empty>No notes yet.</p>'
+        : "";
+    return {
+      title: "Notes",
+      action: notesAction(notes.length),
+      body: `<div class="note-body" data-task-note-body>${noteComposer(task)}${empty}${entries}</div>`,
+    };
+  }
+
   function showTask(request: WorkRequest): Page {
     const snap = snapshot();
     const id = decodeId(idFromPath(request.path), "task");
@@ -2119,12 +2251,14 @@ export function workRoutes(
       editHref: `/tasks/${encodeURIComponent(task.id)}/edit`,
       editLabel: "Edit task",
       layout,
+      gridClass: " task-detail",
       sections: [
         // A stored context is prose under its own heading; a blank one is the
         // single quiet sentence, with no empty heading or placeholder pair.
         task.context === ""
           ? { title: "", body: "No context recorded." }
           : { title: "Context", body: showParagraph(task.context), icon: "scope" },
+        notesSection(task),
         {
           title: "Record management",
           icon: "archive",
@@ -2188,6 +2322,14 @@ export function workRoutes(
           // A refused write throws a FormError, which the shell renders as a
           // correctable 400 page with the submitted values kept.
           return await updateTask(request);
+        },
+      },
+    },
+    tasksNotes: {
+      post: {
+        method: "POST",
+        async render(request) {
+          return await submitTaskNote(request);
         },
       },
     },

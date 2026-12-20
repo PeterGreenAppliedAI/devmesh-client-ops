@@ -2756,6 +2756,7 @@ describe("work pages: route matching and rollup helpers", () => {
   it("matches the fixed work paths and refuses anything else", () => {
     assert.deepEqual(matchWorkPath("/tasks/task-1"), { pattern: "/tasks/:id", id: "task-1" });
     assert.deepEqual(matchWorkPath("/tasks/task-1/edit"), { pattern: "/tasks/:id/edit", id: "task-1" });
+    assert.deepEqual(matchWorkPath("/tasks/task-1/notes"), { pattern: "/tasks/:id/notes", id: "task-1" });
     assert.deepEqual(matchWorkPath("/items/item-1"), { pattern: "/items/:id", id: "item-1" });
     assert.deepEqual(matchWorkPath("/items/item-1/edit"), { pattern: "/items/:id/edit", id: "item-1" });
     assert.deepEqual(matchWorkPath("/engagements/engagement-1/tasks/new"), {
@@ -2854,6 +2855,7 @@ describe("work pages: route matching and rollup helpers", () => {
         ["/tasks/:id", "GET"],
         ["/tasks/:id/edit", "GET"],
         ["/tasks/:id/edit", "POST"],
+        ["/tasks/:id/notes", "POST"],
         ["/items/:id", "GET"],
         ["/items/:id/edit", "GET"],
         ["/items/:id/edit", "POST"],
@@ -2871,6 +2873,8 @@ describe("work pages: route matching and rollup helpers", () => {
       }
       // The detail pages do not accept POST.
       assert.equal(routeForWorkPattern(routes, "/tasks/:id", "POST"), undefined);
+      // The notes action is POST-only: a GET has no handler.
+      assert.equal(routeForWorkPattern(routes, "/tasks/:id/notes", "GET"), undefined);
       assert.equal(routeForWorkPattern(routes, "/items/:id", "POST"), undefined);
       // The collection creation routes accept POST; the project-scoped paths
       // share the same creation slot (the app's forms post to the engagement).
