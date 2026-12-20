@@ -1,13 +1,9 @@
 # Task notes
 
-The supplied Tasks page has no records or individual task view. Each mockup keeps the empty list and shows the same labeled example below it. The description stays separate from the dated notes.
+## tasks.html
 
-**A · Note timeline** puts the writing field above one continuous log. The line connects entries, and each date stays with its note when the layout narrows.
+The supplied workspace has no tasks or individual task page. A labeled example below the empty list shows how the log fits beneath a task’s existing description. The workspace totals, list and board controls stay unchanged.
 
-**B · Daily log** groups updates by date. On desktop, the writing field sits beside the history so you can refer to earlier notes while typing. On phones, it moves above the history.
+The note field sits above a single timeline. A filled dot marks the newest update. Each entry has its own date and time, so two notes written on the same day remain easy to distinguish. On phones, the timestamp moves above the note and the Add note button sits below the field.
 
-**C · Note cards** gives the latest update a navy background. Short notes are easy to compare across a row, though longer entries can leave uneven gaps.
-
-**I recommend A.** It keeps the newest update close to the writing field, handles varying note lengths, and preserves the same reading order on phones.
-
-These static examples show empty-field feedback. Saving notes and rejecting whitespace-only submissions belong to implementation.
+A task without notes shows a zero count and “No notes yet.” The field stays available for the first entry. Submitting an empty field shows guidance. The static mockup does not save notes or validate whitespace-only input. The application must reject both empty and whitespace-only notes before saving.

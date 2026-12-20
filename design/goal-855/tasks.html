@@ -12,32 +12,40 @@
 <div class="content" data-content-column="">
 <main id="main"><header class="hero" data-tasks-hero=""><div class="heading"><div class="heading-text"><h1>Tasks</h1></div><p class="count" data-field="summary">0 tasks across 0 clients</p></div><svg class="view-art" data-tasks-illustration="" viewBox="0 0 360 158" fill="none" aria-hidden="true" focusable="false"><g transform="rotate(-10 125 85)" stroke="#a191e2" stroke-width="2"><rect x="40" y="23" width="142" height="105" rx="12" fill="#f7f3ff"></rect><path d="M40 46h142"></path><g fill="#b3a6ec" stroke="none"><circle cx="53" cy="36" r="2.5"></circle><circle cx="62" cy="36" r="2.5"></circle><circle cx="71" cy="36" r="2.5"></circle></g><rect x="53" y="60" width="13" height="13" rx="3" fill="#cfc3ff"></rect><path d="m56 66 2.5 2.5 4.5-5M77 67h54M77 89h65M77 109h44"></path><rect x="53" y="82" width="13" height="13" rx="3"></rect><rect x="53" y="102" width="13" height="13" rx="3"></rect></g><g transform="rotate(9 239 82)" stroke="#7062b8" stroke-width="2"><rect x="155" y="24" width="153" height="111" rx="12" fill="#f8f5ff"></rect><path d="M155 47h153"></path><circle cx="169" cy="36" r="2" fill="#9381d4"></circle><circle cx="178" cy="36" r="2" fill="#9381d4"></circle><circle cx="187" cy="36" r="2" fill="#9381d4"></circle><g stroke="none"><rect x="167" y="58" width="37" height="64" rx="4" fill="#ddd4f8"></rect><rect x="212" y="58" width="37" height="64" rx="4" fill="#e6dff6"></rect><rect x="257" y="58" width="37" height="64" rx="4" fill="#e6dff6"></rect><rect x="170" y="65" width="31" height="19" rx="4" fill="#7960c9"></rect><path d="m180 74 4 4 7-8" stroke="white"></path></g></g></svg></header><div class="toolbar" data-tasks-toolbar=""><fieldset class="views" data-view-switch=""><legend class="visually-hidden">Task view</legend><label class="view-choice" data-view="list"><input type="radio" name="task-view" id="view-list" value="list" aria-controls="task-list" checked=""><span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 6h13M8 12h13M8 18h13M3 6h1m-1 6h1m-1 6h1"></path></svg>List</span></label><label class="view-choice" data-view="board"><input type="radio" name="task-view" id="view-board" value="board" aria-controls="task-board"><span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M9 4v16m6-16v16"></path></svg>Board</span></label></fieldset><span class="toolbar-divider" aria-hidden="true"></span><div class="toolbar-switch" data-history-switch-view="list"><form class="history-switch" action="#" data-history-switch="done" data-history-count="0"><button type="button" class="history-toggle" role="switch" aria-checked="false" aria-label="Show done 0"><span class="history-track" aria-hidden="true"></span><span class="history-switch-label">Show done</span> <span class="history-count" aria-hidden="true">0</span></button><input type="hidden" name="kind" value="done"><input type="hidden" name="value" value="1"><input type="hidden" name="returnTo" value="#"><input type="hidden" name="sort" value="date"></form></div><div class="toolbar-switch" data-history-switch-view="board"><form class="history-switch" action="#" data-history-switch="done" data-history-count="0"><button type="button" class="history-toggle" role="switch" aria-checked="false" aria-label="Show done 0"><span class="history-track" aria-hidden="true"></span><span class="history-switch-label">Show done</span> <span class="history-count" aria-hidden="true">0</span></button><input type="hidden" name="kind" value="done"><input type="hidden" name="value" value="1"><input type="hidden" name="returnTo" value="#"></form></div><div class="toolbar-action" data-collection-action="tasks"><a href="#" class="action-primary primary-add ui-link" data-action="add-task"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"></path></svg><span>Add task</span></a></div></div>
 
-
-
 <div class="panels" data-tasks-panels="">
 <section id="task-list" class="task-panel" aria-label="Task list" data-panel="task-list"><p data-collection-empty="tasks">No tasks in this workspace yet.</p>
-<article class="task-example" aria-labelledby="task-title">
+<article class="task-example" aria-labelledby="task-title example-label">
   <header class="task-summary">
     <span class="task-symbol"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="4"></rect><path d="m7.5 12 3 3 6-7"></path></svg></span>
     <h2 id="task-title">Prepare the quarterly review</h2>
-    <span class="example">Example task</span>
+    <span class="example" id="example-label">Example task</span>
     <p>Summarise renewals and next quarter’s priorities for Monday’s client meeting.</p>
   </header>
   <section class="log" aria-labelledby="log-heading">
     <div class="log-title">
-      <h3 id="log-heading">Notes <span class="total">3</span></h3>
+      <h3 id="log-heading">Notes <span class="total">3</span><span class="total no-entries">0</span></h3>
       <span class="order"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 4v16m-3.5-4L6 20l3.5-4M11 5h10M11 10h7M11 15h4"></path></svg>Newest first</span>
     </div>
     <form class="composer" action="#" aria-label="Add a note">
       <label class="visually-hidden" for="note">New note</label>
       <textarea id="note" aria-describedby="note-error" rows="2" required placeholder="Write a note about this task…"></textarea>
       <button class="action-primary" type="submit"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"></path></svg>Add note</button>
-      <span class="note-error" id="note-error" role="alert">Enter some text before adding a note.</span>
+      <span class="note-error" id="note-error" role="alert">Type a note before adding it. Spaces alone don’t count.</span>
     </form>
-    <ol class="entries" role="list">
-      <li><svg class="contour" viewBox="0 0 240 180" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M30 -20 C190 48, 5 100, 130 200"></path><path d="M45 -20 C202 48, 23 100, 145 200"></path><path d="M60 -20 C214 48, 41 100, 160 200"></path><path d="M75 -20 C226 48, 59 100, 175 200"></path><path d="M90 -20 C238 48, 77 100, 190 200"></path><path d="M105 -20 C250 48, 95 100, 205 200"></path><path d="M120 -20 C262 48, 113 100, 220 200"></path><path d="M135 -20 C274 48, 131 100, 235 200"></path><path d="M150 -20 C286 48, 149 100, 250 200"></path><path d="M165 -20 C298 48, 167 100, 265 200"></path></svg><time datetime="2026-12-20T14:35"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>20 Dec 2026 <span>·</span> 14:35</time><p>Sent the revised slides to the client. They asked to cover renewals first on Monday.</p></li>
-      <li><time datetime="2026-12-20T10:15"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>20 Dec 2026 <span>·</span> 10:15</time><p>Finance confirmed two renewals moved to January. Updated the forecast slide.</p></li>
-      <li><time datetime="2026-12-18T16:40"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>18 Dec 2026 <span>·</span> 16:40</time><p>Drafted the agenda and asked finance for the final renewal figures.</p></li>
+    <p class="empty-log no-entries">No notes yet.</p>
+    <ol class="entries" role="list" aria-labelledby="log-heading">
+      <li>
+        <time datetime="2026-12-20T14:35"><strong>20 Dec 2026</strong> <span>14:35</span></time>
+        <p>Sent the revised slides to the client. They asked to cover renewals first on Monday.</p>
+      </li>
+      <li>
+        <time datetime="2026-12-20T10:15"><strong>20 Dec 2026</strong> <span>10:15</span></time>
+        <p>Finance confirmed two renewals moved to January. Updated the forecast slide.</p>
+      </li>
+      <li>
+        <time datetime="2026-12-18T16:40"><strong>18 Dec 2026</strong> <span>16:40</span></time>
+        <p>Drafted the agenda and asked finance for the final renewal figures.</p>
+      </li>
     </ol>
   </section>
 </article>
