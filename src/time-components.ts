@@ -10,7 +10,7 @@
  * Nothing here opens a store, takes a clock of its own or writes anything, and
  * every instance takes a unique `prefix` so several popovers can coexist.
  */
-import { dataAttr, escapeHtml, richLink, type FieldError } from "./html.ts";
+import { dataAttr, escapeHtml, renderFormSummary, richLink, type FieldError } from "./html.ts";
 import { invoiceHours } from "./invoice-panels.ts";
 import { selectTimeWeek, type TimeWeek } from "./time-queries.ts";
 import { localDayOf, TIME_ACTION_TARGETS } from "./time-forms.ts";
@@ -245,13 +245,38 @@ function dialogField(
   );
 }
 
-/** The replacement warning: the existing session's pause-adjusted whole minutes and kind. */
+/**
+ * The replacement warning: the saved draft's pause-adjusted whole minutes, which
+ * never read as zero because the store keeps a one-minute minimum, and the
+ * lowercase kind of the session being saved.
+ */
 function replacementWarning(input: TimeComponentsInput): string {
   const session = timerContextFor(input.snapshot, input.now);
   if (session === undefined) return "";
-  const minutes = Math.floor(session.elapsedMs / 60000);
+  const minutes = Math.max(1, Math.floor(session.elapsedMs / 60000));
+  const unit = minutes === 1 ? "minute" : "minutes";
   const kind = session.kindLabel.toLowerCase();
-  return `Starting a new timer saves the current ${minutes} minutes of ${kind} as a draft.`;
+  return `Starting a new timer saves the current ${minutes} ${unit} of ${kind} as a draft.`;
+}
+
+/** The three controls that make up one submitted placement group. */
+const TIMER_PLACEMENT_FIELDS = ["clientId", "engagementId", "projectId"] as const;
+
+/**
+ * A submitted placement group, detected by the presence of any placement key so
+ * an explicit empty selection — including a cleared project — is preserved
+ * rather than replaced by the original page placement.
+ */
+function submittedTimerPlacement(
+  values: Readonly<Record<string, string>>,
+): PlacementChoice | undefined {
+  const supplied = TIMER_PLACEMENT_FIELDS.some((name) => Object.hasOwn(values, name));
+  if (!supplied) return undefined;
+  return {
+    clientId: values["clientId"] ?? "",
+    engagementId: values["engagementId"] ?? "",
+    projectId: values["projectId"] ?? "",
+  };
 }
 
 /** The reusable Start timer trigger that opens the dialog by its unique id. */
@@ -311,13 +336,19 @@ export function renderStartTimerDialog(
   const titleId = `${prefix}-start-title`;
   const session = timerContextFor(input.snapshot, input.now);
   const startedAt = session?.startedAt ?? "";
-  const selection = resolvedTimerPlacement(input.snapshot, placement);
+  const selection = resolvedTimerPlacement(
+    input.snapshot,
+    submittedTimerPlacement(values) ?? placement,
+  );
   const kindValue = values["kind"] ?? DEFAULT_TIMER_KIND;
   const kindOptions = TIMER_KINDS.map(
     (kind: TimerKind) =>
       `<option value="${escapeHtml(kind)}"${kind === kindValue ? " selected" : ""}>${escapeHtml(timerKindLabel(kind))}</option>`,
   ).join("");
   const warning = replacementWarning(input);
+  const summary = input.summary === undefined && errors.length === 0
+    ? ""
+    : renderFormSummary(input.summary ?? "", errors, []);
   const placementControls = renderPlacementControls(
     { snapshot: input.snapshot, now: input.now, prefix, errors },
     selection,
@@ -328,6 +359,7 @@ export function renderStartTimerDialog(
     `<button type="button" class="te-xbtn" popovertarget="${escapeHtml(dialogId)}" aria-label="Close">${icon("close")}</button></div>` +
     `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["timer-start"])}" class="tw-form" data-form novalidate>` +
     `<div class="tw-pop-body">` +
+    summary +
     `<div class="tw-placement-hook" data-time-editor data-mode="manual"${dataAttr("data-instance", prefix)}>` +
     placementControls +
     `</div>` +
