@@ -70,13 +70,14 @@ No credentials, real host names, SSH key paths or client records belong in this 
 
 ### Try it and diagnose a stopped web app
 
-After restarting Claude Desktop, ask which tools `client-ops` offers. The bridge advertises the whole closed catalogue of 28 tools from `src/ops-tools.ts`, so later catalogue additions appear the same way without bridge changes:
+After restarting Claude Desktop, ask which tools `client-ops` offers. The bridge advertises the whole closed catalogue of 30 tools from `src/ops-tools.ts`, so later catalogue additions appear the same way without bridge changes:
 
 - **Lookups** — `list_clients` (an empty, closed object input), `get_client`, `get_engagement`, `get_project` and `get_meeting`.
 - **Queries** — `search_records` (one literal, case-insensitive query over the six record groups), `list_open_tasks` and `list_due_tasks` (overdue and the next seven days from the server's local today).
 - **Hierarchy creates** — `create_client`, `create_engagement` and `create_project`.
 - **Work creates** — `create_task`, `create_work_item` and `create_meeting`.
 - **Status updates** — `set_task_status` and `set_work_item_state`.
+- **Task notes** — `add_task_note` (append one dated note to a visible task and return it) and `list_task_notes` (the complete dated log of one visible task, newest first).
 - **Transcript attachment** — `attach_transcript` (one meeting id and plain text, inside an inclusive 10 MiB content allowance; Word and PDF uploads stay on the web import pages).
 - **Time entries** — `create_time_entry` (one assistant-sourced entry under the usual placement rules), `update_time_entry` (a partial edit of one visible unlocked entry) and `list_time_entries` (the shared time query with its hierarchy, date, type, state and unbilled filters and its client and overall totals).
 - **Invoices** — `build_invoice_memo` (the read-only preview text for a literal suffix and an inclusive period), `set_time_entries_invoice` (one atomic full-number stamp over a nonempty array of distinct entry ids, returned in request order) and `clear_time_entry_invoice` (one entry cleared back to an empty invoice number).
@@ -132,6 +133,13 @@ The elapsed minutes, the transition instants and the saved minutes all come from
 ```
 
 Started at 09:00 the first call answers `{"result":{"timer":{"clientId":"client-1","engagementId":"engagement-1","projectId":"project-1","scope":{…},"startedAt":"2026-12-21T09:00:00.000Z","kind":"research","note":"Read the brief","pausedMs":0,"paused":false,"elapsedMinutes":0}}}`; read at 09:12 it reports 12 elapsed minutes, the pause at 09:12 opens a pause interval, and the resume at 09:22 closes it with `pausedMs: 600000` — the 600000 paused milliseconds between those two calls. At 09:25 the `start_timer` for `engagement-2` with `kind` `build` replaces the running session atomically: the replaced research session is stopped and saved as the timer draft `time-1` after 15 active minutes — the 12 minutes worked before the pause plus the 3 worked after it — while the new build session, which names no project, reports `elapsedMinutes: 0` and `pausedMs: 0`. The stop at 10:00 with description `Build layout` and the explicit 09:45 UTC `endedAt` then answers `{"result":{"timeEntry":{"id":"time-2","minutes":20,"hours":0.25,"amount":25,"endedAt":"2026-12-21T09:45:00.000Z","over12Hours":false,…}}}`: the build session worked 20 minutes from 09:25 to 09:45, which nearest-quarter-hour rounding bills as 15 billed minutes — 0.25 hours at $100 per hour, $25; the next `get_running_timer` answers `{"result":{"timer":null}}`.
+
+The two task-note operations expose the task's stored dated log, the same log the web task page shows, and take only their required nonblank strings:
+
+- `add_task_note({taskId, text})` appends one note to a visible task and returns `{ taskId, note }`, for example `{"taskId":"task-1","note":{"text":"Sent","at":"2026-12-20T14:35:00.000Z"}}`. The `text` is plain text kept literally — surrounding whitespace, line breaks and path-like strings are stored exactly as supplied — and a blank text answers 400 with `Argument text must not be blank.`. The `at` timestamp is server-owned: it is the commit instant in canonical UTC, and a caller-supplied `at` is refused with `Unknown argument: at.`. The note is prepended to the log, every addition records one edit activity event, and the task's title, status, placement and other fields stay as stored.
+- `list_task_notes({taskId})` reads one visible task's complete log and returns `{ taskId, notes }` whose `notes` is the stored newest-first list of `{ text, at }` objects, example `{"taskId":"task-1","notes":[{"text":"Sent","at":"2026-12-20T14:35:00.000Z"},{"text":"Drafted","at":"2026-12-20T10:15:00.000Z"}]}`. A task with no recorded notes answers `{"taskId":"task-2","notes":[]}`. The read takes no queue turn and leaves the workspace bytes and activity journal unchanged.
+
+Supply the exact stored `taskId` from `list_open_tasks`, `get_engagement`, `get_project` or `create_task`. A missing or effectively archived task — archived directly or through an archived client, engagement or project — answers 404 (MCP `isError: true`) with `Unknown task <taskId>.`, and visible done tasks remain eligible for both operations. Note editing and deletion are not offered.
 
 There is no tool for deleting, archiving, unarchiving, generic editing, raw HTTP, documents or further hierarchy edits such as renaming or moving a record; the web app's own forms remain the place for those.
 

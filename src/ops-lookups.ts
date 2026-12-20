@@ -31,6 +31,7 @@ import {
   type OpsTaskDetail,
   type OpsWorkItemDetail,
 } from "./ops-records.ts";
+import type { TaskNote } from "./model.ts";
 import { selectWorkspaceRecords } from "./workspace-lists.ts";
 import type { Snapshot } from "./store.ts";
 
@@ -171,6 +172,12 @@ export function lookupProject(snapshot: Snapshot, projectId: string): OpsLookup<
   };
 }
 
+/** What `list_task_notes` returns: one visible task's ordered { text, at } log. */
+export interface OpsTaskNotesResult {
+  readonly taskId: string;
+  readonly notes: readonly TaskNote[];
+}
+
 /**
  * Look one meeting up. A meeting carries no archival flag of its own, so the
  * shared archive test hides it through an archived client, engagement or
@@ -180,4 +187,21 @@ export function lookupMeeting(snapshot: Snapshot, meetingId: string): OpsLookup<
   const meeting = snapshot.meetings.find((item) => item.id === meetingId);
   if (meeting === undefined || isEffectivelyArchived(snapshot, meeting)) return OPS_MISSING;
   return { meeting: meetingDetail(snapshot, meeting) };
+}
+
+/**
+ * Read one visible task's dated log. The task is found by its exact stored id
+ * and the shared archive test hides a directly archived task and one under an
+ * archived ancestor alike; a visible done task stays eligible. The committed
+ * log is copied into fresh `{ text, at }` objects in its stored newest-first
+ * order, and an omitted log answers an empty array.
+ */
+export function lookupTaskNotes(
+  snapshot: Snapshot,
+  taskId: string,
+): OpsLookup<OpsTaskNotesResult> {
+  const task = snapshot.tasks.find((item) => item.id === taskId);
+  if (task === undefined || isEffectivelyArchived(snapshot, task)) return OPS_MISSING;
+  const notes = (task.notes ?? []).map((note) => ({ text: note.text, at: note.at }));
+  return { taskId, notes };
 }

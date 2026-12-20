@@ -23,6 +23,7 @@ import {
   lookupEngagement,
   lookupMeeting,
   lookupProject,
+  lookupTaskNotes,
 } from "./ops-lookups.ts";
 import { listDueTasks, listOpenTasks, searchRecords, type OpenTaskQuery, type TaskQueryFilters } from "./ops-queries.ts";
 import { localCalendarToday } from "./dashboard.ts";
@@ -36,6 +37,7 @@ import {
   setTaskStatusOperation,
   setWorkItemStateOperation,
   attachTranscriptOperation,
+  addTaskNoteOperation,
 } from "./ops-writes.ts";
 import {
   buildInvoiceMemoOperation,
@@ -377,18 +379,20 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * minutes from the one instant `clock()` returns; every other read operation
  * reads no time.
  *
- * The eleven synchronous reads answer a plain reply the caller reads directly:
- * the five lookups, the search, the two task lists, `list_time_entries`,
+ * The twelve synchronous reads answer a plain reply the caller reads directly:
+ * the five lookups, `list_task_notes`, the search, the two task lists,
+ * `list_time_entries`,
  * `build_invoice_memo`, whose own `ValidationError` (an impossible or reversed
  * date range, a missing invoice prefix or an unpriced entry) is mapped inline
  * to a readable `400`, and `get_running_timer`, whose store read receives the
  * one instant `clock()` returned for its elapsed calculation.
  *
- * The seventeen asynchronous writes are the one exception to the synchronous
+ * The eighteen asynchronous writes are the one exception to the synchronous
  * read shape: the three work creates and `create_time_entry` resolve placement
  * from one `store.snapshot()`, the three hierarchy creates check their single
  * direct parent against one snapshot without any placement inference, the two
- * status operations check the exact visible id against one snapshot,
+ * status operations and `add_task_note` check the exact visible id against one
+ * snapshot,
  * `update_time_entry` hands its edit straight to the store's own locked
  * partial update, `set_time_entries_invoice` and `clear_time_entry_invoice`
  * hand their validated ids and invoice number straight to the store's own
@@ -456,6 +460,14 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
       case "list_due_tasks": {
         const today = localCalendarToday(clock());
         const result = listDueTasks(store.snapshot(), today, taskFilterArguments(args));
+        return reply(200, { result });
+      }
+      case "add_task_note":
+        return pendingWriteReply(addTaskNoteOperation(store, args));
+      case "list_task_notes": {
+        const taskId = stringArgument(args, "taskId");
+        const result = lookupTaskNotes(store.snapshot(), taskId);
+        if (result === OPS_MISSING) return errorReply(404, unknownRecord("task", taskId));
         return reply(200, { result });
       }
       case "create_client":
