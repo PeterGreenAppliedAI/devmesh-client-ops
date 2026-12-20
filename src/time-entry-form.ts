@@ -526,6 +526,8 @@ export function renderTimerSessionControls(input: EditorInput, entry: TimeEntryV
   const reference = input.now.toISOString();
   const startedAt = entry.startedAt ?? reference;
   const savedEnd = entry.endedAt ?? reference;
+  const startInstant = new Date(startedAt);
+  const startOffsetMs = startInstant.getSeconds() * 1000 + startInstant.getMilliseconds();
   const startDay = localDayOf(startedAt);
   const startTime = localTimeOf(startedAt);
   const savedEndDay = localDayOf(savedEnd);
@@ -547,7 +549,7 @@ export function renderTimerSessionControls(input: EditorInput, entry: TimeEntryV
   const note =
     `<p class="te-hint" data-correction-note hidden>Correcting the end time recalculates the minutes from an uninterrupted session; pauses still apply when the entry is saved.</p>`;
   return (
-    `<div class="te-session" data-timer-session${dataAttr("data-start-date", startDay)}${dataAttr("data-stored-end-date", savedEndDay)}${dataAttr("data-stored-end-time", savedEndTime)}${dataAttr("data-limit-date", limitDay)}${dataAttr("data-limit-time", limitTime)}>` +
+    `<div class="te-session" data-timer-session${dataAttr("data-start-offset-ms", String(startOffsetMs))}${dataAttr("data-start-date", startDay)}${dataAttr("data-stored-end-date", savedEndDay)}${dataAttr("data-stored-end-time", savedEndTime)}${dataAttr("data-limit-date", limitDay)}${dataAttr("data-limit-time", limitTime)}>` +
     `<div class="te-fields te-session-fields">` +
     labelled(prefix, "startTime", "Start time", startControl, errors) +
     labelled(prefix, "endTime", "End time", timeControl, errors) +
