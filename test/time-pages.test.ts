@@ -12,8 +12,8 @@ import { after, describe, it } from "node:test";
 import { registerRoutes } from "../src/index.ts";
 import { startServer, type Routes, type StartedServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { readForm, type FormPage } from "./form-page.ts";
-import { Page, attrOf, visibleText, type PageElement } from "./page-reader.ts";
+import { FormPage, readForm } from "./form-page.ts";
+import { Page, attrOf, exactText, visibleText, type PageElement } from "./page-reader.ts";
 
 const roots: string[] = [];
 const opened: Store[] = [];
@@ -181,11 +181,16 @@ describe("registered Time pages", () => {
       form: { suffix: "12", from: "2026-12-14", to: "2026-12-18" },
     });
     assert.equal(preview.status, 200);
-    assert.match(preview.body, /data-invoice-review/);
-    assert.match(preview.body, /Project preparation/);
-    assert.match(preview.body, /data-invoice-amount>\$\d/);
-    assert.match(preview.body, /data-invoice-summary>0\.5 hours · 1 entry · 1 client</);
-    assert.match(preview.body, /DEMO-12/);
+    const previewPage = new Page(preview.body);
+    assert.equal(previewPage.withAttr("data-invoice-review").length, 1, "the preview is the reviewed page");
+    assert.match(exactText(previewPage.withAttr("data-invoice-memo-text")[0]), /Project preparation/);
+    assert.match(exactText(previewPage.withAttr("data-invoice-memo-text")[0]), /DEMO-12/);
+    assert.equal(visibleText(previewPage.withAttr("data-invoice-amount")[0]), "$50");
+    assert.equal(
+      visibleText(previewPage.withAttr("data-invoice-summary")[0]),
+      "0.5 hours · 1 entry · 1 client",
+    );
+    assert.equal(visibleText(previewPage.withAttr("data-invoice-prefix")[0]), "DEMO-");
   });
 
   it("renders the memo heading with a Back to Time link and the full-width period form", async () => {
@@ -194,13 +199,30 @@ describe("registered Time pages", () => {
     await seed(store);
     const memo = await send(base, { path: "/time/invoice-memo" });
     assert.equal(memo.status, 200);
-    assert.match(memo.body, /data-memo-heading="inv"/);
-    const back = /<a [^>]*href="\/time"[^>]*data-back-to-time="inv"[^>]*>/.exec(memo.body);
-    assert.ok(back !== null, "the heading carries a Back to Time link");
-    assert.match(back![0], /class="[^"]*tl-time-link/);
-    assert.match(memo.body, /<header class="tl-titlebar"/);
-    assert.match(memo.body, /<h1>Invoice memo<\/h1>/);
-    assert.match(memo.body, /data-invoice-period/);
+    const memoPage = new Page(memo.body);
+    const heading = memoPage.withAttr("data-memo-heading")[0];
+    assert.match(visibleText(heading), /Invoice memo/, "the page heading names the memo screen");
+    assert.equal(
+      memoPage.withAttr("data-back-to-time").length,
+      1,
+      "the heading carries a Back to Time link",
+    );
+    const backLink = memoPage.withAttr("data-back-to-time")[0];
+    assert.equal(backLink.href, "/time", "Back to Time returns to the ledger");
+    assert.equal(visibleText(backLink), "Back to Time");
+    const period = new FormPage(memoPage, memoPage.withAttr("data-invoice-period")[0]);
+    assert.equal(period.action, "/time/invoice-memo/preview");
+    assert.equal(period.method, "post");
+    assert.equal(period.submitLabel, "Update preview");
+    assert.equal(period.control("suffix")?.required, true);
+    assert.equal(period.control("suffix")?.label, "Invoice suffix");
+    assert.equal(period.value("suffix"), "");
+    assert.equal(period.control("from")?.label, "From");
+    assert.equal(period.control("from")?.required, true);
+    assert.equal(period.value("from"), "2026-12-14");
+    assert.equal(period.control("to")?.label, "To");
+    assert.equal(period.value("to"), "2026-12-18");
+    assert.equal(visibleText(memoPage.withAttr("data-invoice-prefix")[0]), "DEMO-");
   });
 
   it("corrects a Time settings refusal in place with the submitted values", async () => {
@@ -294,11 +316,34 @@ describe("registered Time pages", () => {
       form: { suffix: "", from: "2026-12-14", to: "2026-12-18" },
     });
     assert.equal(refused.status, 400);
-    assert.match(refused.body, /data-invoice-period/);
-    assert.match(refused.body, /data-unpriced-editors/);
-    assert.match(refused.body, /data-unpriced-editor="time-1"/);
-    assert.match(refused.body, /data-time-editor/);
-    assert.match(refused.body, /action="\/time\/time-1"/);
+    const page = new Page(refused.body);
+    const period = new FormPage(page, page.withAttr("data-invoice-period")[0]);
+    assert.equal(period.action, "/time/invoice-memo/preview", "the period form keeps its preview target");
+    assert.equal(period.value("suffix"), "", "the submitted blank suffix is restored blank");
+    assert.equal(period.control("suffix")?.required, true);
+    assert.equal(period.value("from"), "2026-12-14");
+    assert.equal(period.value("to"), "2026-12-18");
+    const alert = page.having("role", "alert");
+    assert.equal(alert.length, 1, "the refusal shows one summary alert");
+    assert.match(visibleText(alert[0]), /nonblank/i, "the refusal names the empty suffix");
+
+    // The unpriced entry links to its own compact editor, whose rate is editable
+    // and whose form posts to that entry's own target.
+    const unpriced = page.withAttr("data-unpriced-editor");
+    assert.equal(unpriced.length, 1, "the refusal names the unpriced entry's compact editor");
+    assert.equal(visibleText(unpriced[0]), "Unpriced work time-1");
+    const editors = page.withAttr("data-unpriced-editors");
+    assert.equal(editors.length, 1, "the refusal carries the compact rate editors");
+    const entryEditors = page
+      .descendants(editors[0])
+      .filter((element) => element.tag === "form")
+      .map((element) => new FormPage(new Page(element.outer), new Page(element.outer).elements[0]));
+    const entryEditor = entryEditors.filter((form) => form.action === "/time/time-1");
+    assert.equal(entryEditor.length, 1, "the unpriced entry's editor posts to its own target");
+    const rate = entryEditor[0].control("rate");
+    assert.ok(rate !== undefined, "the compact editor offers its rate control");
+    assert.equal(rate!.required, false, "the rate stays editable");
+    assert.equal(rate!.value, "");
   });
 
   it("returns a corrected Start timer form with populated placement controls", async () => {
