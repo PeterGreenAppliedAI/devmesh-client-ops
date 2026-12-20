@@ -532,6 +532,83 @@ async function seedRetainerSite(seeded: Store): Promise<void> {
   });
 }
 
+/**
+ * The example hierarchy of the second-client placement regressions: North with
+ * Build ($100, quarter hour), then South with Advisory ($120, quarter hour) and
+ * Support ($200, half hour), then Pilot under Support, leaving the ledger empty.
+ */
+async function seedSecondClientSite(seeded: Store): Promise<void> {
+  await seeded.createClient({ name: "North" });
+  await seeded.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 100, roundingRule: "quarter_hour" });
+  await seeded.createClient({ name: "South" });
+  await seeded.createEngagement({ clientId: "client-2", name: "Advisory", hourlyRate: 120, roundingRule: "quarter_hour" });
+  await seeded.createEngagement({ clientId: "client-2", name: "Support", hourlyRate: 200, roundingRule: "half_hour" });
+  await seeded.createProject({ engagementId: "engagement-3", name: "Pilot" });
+}
+
+/** One refused manual correction carrying the shared fields and one placement field. */
+function secondClientCorrection(placement: Record<string, string>): Record<string, string> {
+  return {
+    ...placement,
+    date: "2026-12-18",
+    minutes: "0",
+    kind: "prep",
+    type: "billable",
+    description: "Planning",
+    action: "confirm",
+  };
+}
+
+/** The one Entry amount card the refusal serves. */
+function amountCardScope(page: Page): PageElement {
+  const matches = page.elements.filter((element) => attrOf(element, "aria-label") === "Entry amount");
+  assert.equal(matches.length, 1, "the editor serves one Entry amount card");
+  return matches[0]!;
+}
+
+/** The anchors the server rendered inside the Entry amount card, in order. */
+function amountCardLinks(page: Page, scope: PageElement): readonly PageElement[] {
+  return page.descendants(scope).filter((element) => element.tag === "a");
+}
+
+/** What the open Entry amount card shows after the fixed script ran. */
+interface BrowserAmountState {
+  readonly minutes: string;
+  readonly hours: string;
+  readonly rule: string;
+  readonly rate: string;
+  readonly multiplier: string;
+  readonly amount: string;
+  readonly state: string;
+  readonly links: readonly { readonly name: string; readonly href: string; readonly visible: boolean }[];
+}
+
+/** Read the open Entry amount card through its data hooks, rate control and links. */
+async function readAmountCard(page: BrowserPage): Promise<BrowserAmountState> {
+  const card = page.locator('aside[aria-label="Entry amount"]').first();
+  return await card.evaluate((node) => {
+    const root = node as HTMLElement;
+    const text = (selector: string) =>
+      (root.querySelector(selector)?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const rateInput = root.querySelector("[data-rate-input]") as HTMLInputElement | null;
+    const links = Array.from(root.querySelectorAll("a")).map((anchor) => ({
+      name: (anchor.textContent ?? "").trim(),
+      href: anchor.getAttribute("href") ?? "",
+      visible: !anchor.hidden && anchor.getClientRects().length > 0,
+    }));
+    return {
+      minutes: text("[data-preview-minutes]"),
+      hours: text("[data-preview-hours]"),
+      rule: text("[data-preview-rule]"),
+      rate: rateInput === null ? "" : rateInput.value,
+      multiplier: text("[data-preview-multiplier]"),
+      amount: text("[data-preview-amount]"),
+      state: root.querySelector("[data-preview-amount]")?.getAttribute("data-state") ?? "",
+      links,
+    };
+  });
+}
+
 /** The reason and remedy an archived submitted engagement reports, verbatim. */
 const UNAVAILABLE_ENGAGEMENT_REASON =
   "Spring Planning Review is unavailable. Choose another engagement.";
@@ -1256,6 +1333,215 @@ describe("manual time-entry corrections", () => {
       unknown.body.includes("&lt;img src=x onerror=alert(1)&gt; (unavailable)"),
       "the submitted id is the escaped fallback label",
     );
+  });
+  it("keeps an engagement-only second-client correction through initialization and stores it (D1)", async () => {
+    const { store, base } = await startApp({ seed: seedSecondClientSite });
+    const ledger = () => store.snapshot().timeEntries ?? [];
+    assert.equal(ledger().length, 0, "the second-client ledger starts empty");
+
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: secondClientCorrection({ engagementId: "engagement-3" }),
+    });
+    assert.equal(refused.status, 400, "zero minutes is refused");
+    assert.match(alertText(new Page(refused.body)), /minutes must be a whole number of at least 1\./);
+    assert.equal(ledger().length, 0, "the refusal writes nothing");
+
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "manual");
+    assert.equal(placementChoice(page, scope, "client").value, "client-2");
+    assert.equal(placementChoice(page, scope, "client").label, "South");
+    assert.equal(placementChoice(page, scope, "engagement").value, "engagement-3");
+    assert.equal(placementChoice(page, scope, "engagement").label, "Support");
+    assert.equal(placementChoice(page, scope, "project").value, "");
+    assert.equal(placementChoice(page, scope, "project").label, "Engagement only");
+
+    const corrected = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, refused.body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      const initial = await readEditor(browser);
+      await form.locator('[data-field="minutes"]').fill("40");
+      const serialized = await serializeEditor(browser, "confirm");
+      const state = await readEditor(browser);
+      return { initial, serialized, state };
+    });
+    assert.deepEqual(corrected.initial.selected, {
+      client: "client-2",
+      engagement: "engagement-3",
+      project: "",
+    }, "the supplied engagement resolves its stored client and leaves the omitted project empty");
+    assert.equal(corrected.initial.labels.client, "South");
+    assert.equal(corrected.initial.labels.engagement, "Support");
+    assert.equal(corrected.initial.labels.project, "Engagement only");
+    assert.deepEqual(corrected.state.selected, corrected.initial.selected, "initialization keeps the supplied placement");
+    assert.equal(corrected.serialized.action, "/new/time-entry");
+    assert.equal(corrected.serialized.controls.action, "confirm");
+    assert.equal(corrected.serialized.controls.clientId, "client-2");
+    assert.equal(corrected.serialized.controls.engagementId, "engagement-3");
+    assert.equal(corrected.serialized.controls.projectId, "");
+    assert.equal(corrected.serialized.controls.minutes, "40");
+
+    const saved = await send(base, {
+      method: "POST",
+      path: corrected.serialized.action,
+      form: corrected.serialized.controls,
+    });
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.location, "/time");
+    const entries = ledger();
+    assert.equal(entries.length, 1, "exactly one entry is committed");
+    const entry = entries[0]!;
+    assert.equal(entry.state, "confirmed");
+    assert.equal(entry.clientId, "client-2");
+    assert.equal(entry.engagementId, "engagement-3");
+    assert.equal(entry.projectId, undefined, "no project was supplied or invented");
+    assert.equal(entry.minutes, 40);
+    assert.equal(entry.kind, "prep");
+    assert.equal(entry.type, "billable");
+    assert.equal(entry.description, "Planning");
+  });
+
+  it("keeps a project-only second-client correction through initialization and stores it (D2)", async () => {
+    const { store, base } = await startApp({ seed: seedSecondClientSite });
+    const ledger = () => store.snapshot().timeEntries ?? [];
+    assert.equal(ledger().length, 0, "the second-client ledger starts empty");
+
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: secondClientCorrection({ projectId: "project-1" }),
+    });
+    assert.equal(refused.status, 400, "zero minutes is refused");
+    assert.match(alertText(new Page(refused.body)), /minutes must be a whole number of at least 1\./);
+    assert.equal(ledger().length, 0, "the refusal writes nothing");
+
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "manual");
+    assert.equal(placementChoice(page, scope, "client").value, "client-2");
+    assert.equal(placementChoice(page, scope, "client").label, "South");
+    assert.equal(placementChoice(page, scope, "engagement").value, "engagement-3");
+    assert.equal(placementChoice(page, scope, "engagement").label, "Support");
+    assert.equal(placementChoice(page, scope, "project").value, "project-1");
+    assert.equal(placementChoice(page, scope, "project").label, "Pilot");
+
+    const corrected = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, refused.body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      const initial = await readEditor(browser);
+      await form.locator('[data-field="minutes"]').fill("40");
+      const serialized = await serializeEditor(browser, "confirm");
+      const state = await readEditor(browser);
+      return { initial, serialized, state };
+    });
+    assert.deepEqual(corrected.initial.selected, {
+      client: "client-2",
+      engagement: "engagement-3",
+      project: "project-1",
+    }, "the supplied project resolves its stored engagement and client");
+    assert.equal(corrected.initial.labels.client, "South");
+    assert.equal(corrected.initial.labels.engagement, "Support");
+    assert.equal(corrected.initial.labels.project, "Pilot");
+    assert.deepEqual(corrected.state.selected, corrected.initial.selected, "initialization keeps the supplied placement");
+    assert.equal(corrected.serialized.action, "/new/time-entry");
+    assert.equal(corrected.serialized.controls.action, "confirm");
+    assert.equal(corrected.serialized.controls.clientId, "client-2");
+    assert.equal(corrected.serialized.controls.engagementId, "engagement-3");
+    assert.equal(corrected.serialized.controls.projectId, "project-1");
+    assert.equal(corrected.serialized.controls.minutes, "40");
+
+    const saved = await send(base, {
+      method: "POST",
+      path: corrected.serialized.action,
+      form: corrected.serialized.controls,
+    });
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.location, "/time");
+    const entries = ledger();
+    assert.equal(entries.length, 1, "exactly one entry is committed");
+    const entry = entries[0]!;
+    assert.equal(entry.state, "confirmed");
+    assert.equal(entry.clientId, "client-2");
+    assert.equal(entry.engagementId, "engagement-3");
+    assert.equal(entry.projectId, "project-1");
+    assert.equal(entry.minutes, 40);
+    assert.equal(entry.kind, "prep");
+    assert.equal(entry.type, "billable");
+    assert.equal(entry.description, "Planning");
+  });
+
+  it("links the chosen engagement from Entry amount once an initially unresolved placement is priced (D3)", async () => {
+    const { store, base } = await startApp({ seed: seedSecondClientSite });
+    const ledger = () => store.snapshot().timeEntries ?? [];
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: secondClientCorrection({ clientId: "client-2" }),
+    });
+    assert.equal(refused.status, 400, "zero minutes is refused");
+    assert.match(alertText(new Page(refused.body)), /minutes must be a whole number of at least 1\./);
+    assert.equal(ledger().length, 0, "the refusal writes nothing");
+
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "manual");
+    assert.equal(placementChoice(page, scope, "client").value, "client-2");
+    assert.equal(placementChoice(page, scope, "client").label, "South");
+    assert.equal(placementChoice(page, scope, "engagement").value, "");
+    assert.equal(placementChoice(page, scope, "engagement").label, "Client only");
+    assert.equal(placementChoice(page, scope, "project").value, "");
+    assert.equal(placementChoice(page, scope, "project").label, "Engagement only");
+    const prerequisite = page
+      .descendants(scope)
+      .find((element) => element.attrs.some((entry) => entry.name === "data-placement-prerequisite"));
+    assert.ok(prerequisite !== undefined, "the editor shows its placement prerequisite");
+    assert.equal(
+      prerequisite!.attrs.some((entry) => entry.name === "hidden"),
+      false,
+      "the prerequisite is visible while two engagements exist",
+    );
+    assert.equal(visibleText(prerequisite!), "Choose an engagement for South.");
+    assert.deepEqual(amountCardLinks(page, amountCardScope(page)), [], "no engagement link is offered while unresolved");
+
+    const probed = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, refused.body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      const card = browser.locator('aside[aria-label="Entry amount"]').first();
+      const initial = await readEditor(browser);
+      const initialAmount = await readAmountCard(browser);
+      const initialLinks = await card.getByRole("link").count();
+      const prerequisite = form.locator("[data-placement-prerequisite]").first();
+      const prerequisiteVisible = await prerequisite.isVisible();
+      const prerequisiteText = (await prerequisite.innerText()).trim();
+      await form.locator('[data-field="minutes"]').fill("40");
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-3");
+      const chosen = await readEditor(browser);
+      const amount = await readAmountCard(browser);
+      const supportLinks = await card.getByRole("link", { name: "Support" }).count();
+      return { initial, initialAmount, initialLinks, prerequisiteVisible, prerequisiteText, chosen, amount, supportLinks };
+    });
+    assert.deepEqual(probed.initial.selected, { client: "client-2", engagement: "", project: "" });
+    assert.equal(probed.initial.labels.client, "South");
+    assert.equal(probed.initial.labels.engagement, "Client only");
+    assert.equal(probed.initial.labels.project, "Engagement only");
+    assert.equal(probed.initialLinks, 0, "no accessible engagement link exists before an engagement is chosen");
+    assert.deepEqual(probed.initialAmount.links, [], "the Entry amount card carries no engagement anchor while unresolved");
+    assert.equal(probed.prerequisiteVisible, true, "initialization keeps the prerequisite visible");
+    assert.equal(probed.prerequisiteText, "Choose an engagement for South.");
+    assert.equal(probed.chosen.selected.engagement, "engagement-3");
+    assert.equal(probed.amount.rate, "200", "the chosen engagement supplies the hourly rate");
+    assert.equal(probed.amount.rule, "Nearest half hour");
+    assert.equal(probed.amount.minutes, "40 min");
+    assert.equal(probed.amount.hours, "0.5 h");
+    assert.equal(probed.amount.amount, "$100.00");
+    assert.equal(probed.amount.state, "priced");
+    assert.equal(probed.amount.multiplier, "0.5 h × $200");
+    assert.deepEqual(
+      probed.amount.links,
+      [{ name: "Support", href: "/engagements/engagement-3", visible: true }],
+      "exactly one visible engagement link names the chosen engagement",
+    );
+    assert.equal(probed.supportLinks, 1, "one accessible link is named Support");
+    assert.equal(ledger().length, 0, "no probe writes an entry");
   });
 });
 
