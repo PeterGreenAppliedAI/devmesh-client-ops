@@ -3,7 +3,7 @@
  * stale-mark refusal form, the mark confirmation and the single-entry clear.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import { after, describe, it } from "node:test";
 import { registerRoutes } from "../src/index.ts";
 import { startServer, type StartedServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
+import { Page, visibleText } from "./page-reader.ts";
 
 const roots: string[] = [];
 const opened: Store[] = [];
@@ -35,11 +36,15 @@ interface Reply {
 
 function send(
   base: string,
-  options: { method?: string; path?: string; form?: Record<string, string> } = {},
+  options: { method?: string; path?: string; form?: Record<string, string> | URLSearchParams } = {},
 ): Promise<Reply> {
   const url = new URL(base);
   const method = options.method ?? "GET";
-  const body = options.form === undefined ? "" : new URLSearchParams(options.form).toString();
+  const body = options.form === undefined
+    ? ""
+    : options.form instanceof URLSearchParams
+      ? options.form.toString()
+      : new URLSearchParams(options.form).toString();
   const headers: Record<string, string | number> = { host: url.host, "content-length": Buffer.byteLength(body) };
   if (method === "POST") {
     headers["content-type"] = "application/x-www-form-urlencoded";
@@ -62,8 +67,9 @@ function send(
 
 const NOW = new Date(Date.UTC(2026, 11, 18, 12, 0));
 
-async function startApp(): Promise<{ store: Store; base: string }> {
-  const store = await openStore(tempDir(), { now: () => NOW });
+async function startApp(): Promise<{ store: Store; base: string; dir: string }> {
+  const dir = tempDir();
+  const store = await openStore(dir, { now: () => NOW });
   opened.push(store);
   const server = await startServer({ store, port: 0, routes: registerRoutes(store, { now: () => NOW }), now: () => NOW });
   servers.push(server);
@@ -74,7 +80,39 @@ async function startApp(): Promise<{ store: Store; base: string }> {
   await store.updateTimeSettings({ invoice_prefix: "DEMO" });
   await store.createTimeEntry({ engagementId: "engagement-1", date: "2026-12-14", minutes: 45, kind: "prep", description: "North planning", state: "confirmed" });
   await store.createTimeEntry({ engagementId: "engagement-2", date: "2026-12-15", minutes: 60, kind: "build", description: "South build", state: "confirmed" });
-  return { store, base: server.origin };
+  return { store, base: server.origin, dir };
+}
+
+/** One fresh application whose two confirmed entries are both locked on DEMO-12. */
+async function startLockedApp(): Promise<{ store: Store; base: string; dir: string }> {
+  const started = await startApp();
+  await started.store.setTimeEntriesInvoice(["time-1", "time-2"], "DEMO-12");
+  return started;
+}
+
+/** A URL-encoded form retaining repeated controls and literal field names. */
+function formParams(...entries: readonly (readonly [string, string])[]): URLSearchParams {
+  const params = new URLSearchParams();
+  for (const [name, value] of entries) params.append(name, value);
+  return params;
+}
+
+/** The stored workspace document text of one application directory. */
+function workspaceBytes(dir: string): string {
+  return readFileSync(join(dir, "workspace.json"), "utf8");
+}
+
+/** The stored time-entry records persisted in the workspace document. */
+function storedTimeEntries(dir: string): readonly Record<string, unknown>[] {
+  const document = JSON.parse(workspaceBytes(dir)) as { timeEntries?: readonly Record<string, unknown>[] };
+  return document.timeEntries ?? [];
+}
+
+/** The visible words of the page's form alert. */
+function alertText(html: string): string {
+  const alerts = new Page(html).having("role", "alert");
+  assert.equal(alerts.length, 1, "the refusal page shows one alert");
+  return visibleText(alerts[0]);
 }
 
 /** Read one hidden control's value from a form's markup. */
@@ -167,5 +205,130 @@ describe("registered invoice memo pages", () => {
     assert.equal(stale.status, 400);
     assert.match(stale.body, /data-invoice-period/);
     assert.match(stale.body, /action="\/time\/invoice-memo\/preview"/);
+  });
+});
+
+describe("registered clear-invoice submissions", () => {
+  it("D1: refuses an unsupported field and leaves both locked entries unchanged", async () => {
+    const { store, base, dir } = await startLockedApp();
+    const snapshotBefore = store.snapshot();
+    const bytesBefore = workspaceBytes(dir);
+    const reply = await send(base, {
+      method: "POST",
+      path: "/time/time-1/clear-invoice",
+      form: formParams(["id", "time-2"], ["unexpected", "1"]),
+    });
+    assert.equal(reply.status, 400);
+    assert.match(alertText(reply.body), /The form carried an unsupported field "unexpected"\./);
+    assert.deepEqual(store.snapshot(), snapshotBefore);
+    assert.equal(workspaceBytes(dir), bytesBefore);
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.deepEqual(entries.map((entry) => entry.invoiceNumber), ["DEMO-12", "DEMO-12"]);
+  });
+
+  it("D2: refuses a conflicting supplied identity without clearing either entry", async () => {
+    const { store, base, dir } = await startLockedApp();
+    const snapshotBefore = store.snapshot();
+    const bytesBefore = workspaceBytes(dir);
+    const reply = await send(base, {
+      method: "POST",
+      path: "/time/time-1/clear-invoice",
+      form: { id: "time-2" },
+    });
+    assert.equal(reply.status, 400);
+    assert.equal(reply.body, "Invalid input: The submitted time entry does not match the requested entry.\n");
+    assert.deepEqual(store.snapshot(), snapshotBefore);
+    assert.equal(workspaceBytes(dir), bytesBefore);
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.deepEqual(entries.map((entry) => entry.invoiceNumber), ["DEMO-12", "DEMO-12"]);
+  });
+
+  it("D3: clears only the requested entry's invoice number and returns to the memo page", async () => {
+    const { store, base, dir } = await startLockedApp();
+    const storedBefore = storedTimeEntries(dir);
+    const reply = await send(base, {
+      method: "POST",
+      path: "/time/time-2/clear-invoice",
+      form: { id: "time-2" },
+    });
+    assert.equal(reply.status, 303);
+    assert.equal(reply.headers.location, "/time/invoice-memo");
+    const storedAfter = storedTimeEntries(dir);
+    assert.deepEqual(storedAfter[0], storedBefore[0]);
+    assert.deepEqual(storedAfter[1], { ...storedBefore[1], invoiceNumber: "" });
+    assert.deepEqual(storedAfter.map((entry) => entry.invoiceNumber), ["DEMO-12", ""]);
+    const projected = store.snapshot().timeEntries ?? [];
+    assert.deepEqual(projected.map((entry) => entry.invoiceNumber), ["DEMO-12", ""]);
+  });
+
+  it("keeps both locked entries whenever the clear submission is refused", async () => {
+    const { store, base, dir } = await startLockedApp();
+    const snapshotBefore = store.snapshot();
+    const bytesBefore = workspaceBytes(dir);
+
+    const unsupportedOnly = await send(base, {
+      method: "POST",
+      path: "/time/time-1/clear-invoice",
+      form: { id: "time-1", unexpected: "1" },
+    });
+    assert.equal(unsupportedOnly.status, 400);
+    assert.match(alertText(unsupportedOnly.body), /The form carried an unsupported field "unexpected"\./);
+
+    const blank = await send(base, {
+      method: "POST",
+      path: "/time/time-1/clear-invoice",
+      form: { id: "" },
+    });
+    assert.equal(blank.status, 400);
+    assert.equal(blank.body, "Invalid input: The submitted time entry does not match the requested entry.\n");
+
+    for (const mismatched of ["TIME-1", "time- 1", " time-1", "time-1 "]) {
+      const reply = await send(base, {
+        method: "POST",
+        path: "/time/time-1/clear-invoice",
+        form: { id: mismatched },
+      });
+      assert.equal(reply.status, 400, mismatched);
+      assert.equal(reply.body, "Invalid input: The submitted time entry does not match the requested entry.\n");
+    }
+
+    const conflictingRepeat = await send(base, {
+      method: "POST",
+      path: "/time/time-1/clear-invoice",
+      form: formParams(["id", "time-2"], ["id", "time-1"]),
+    });
+    assert.equal(conflictingRepeat.status, 400);
+    assert.equal(conflictingRepeat.body, "Invalid input: The submitted time entry does not match the requested entry.\n");
+
+    const conflictingWithUnsupported = await send(base, {
+      method: "POST",
+      path: "/time/time-1/clear-invoice",
+      form: formParams(["id", "time-2"], ["id", "time-1"], ["unexpected", "1"]),
+    });
+    assert.equal(conflictingWithUnsupported.status, 400);
+    assert.match(alertText(conflictingWithUnsupported.body), /The form carried an unsupported field "unexpected"\./);
+
+    const protoControl = await send(base, {
+      method: "POST",
+      path: "/time/time-1/clear-invoice",
+      form: formParams(["id", "time-1"], ["__proto__", "1"]),
+    });
+    assert.equal(protoControl.status, 400);
+    assert.match(alertText(protoControl.body), /The form carried an unsupported field "__proto__"\./);
+
+    assert.deepEqual(store.snapshot(), snapshotBefore);
+    assert.equal(workspaceBytes(dir), bytesBefore);
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.deepEqual(entries.map((entry) => entry.invoiceNumber), ["DEMO-12", "DEMO-12"]);
+
+    const identicalRepeat = await send(base, {
+      method: "POST",
+      path: "/time/time-1/clear-invoice",
+      form: formParams(["id", "time-1"], ["id", "time-1"]),
+    });
+    assert.equal(identicalRepeat.status, 303);
+    assert.equal(identicalRepeat.headers.location, "/time/invoice-memo");
+    const cleared = store.snapshot().timeEntries ?? [];
+    assert.deepEqual(cleared.map((entry) => entry.invoiceNumber), ["", "DEMO-12"]);
   });
 });
