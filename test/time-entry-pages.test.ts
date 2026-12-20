@@ -18,6 +18,7 @@ import { UI_STYLE } from "../src/ui-style.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 import { withDetachedPage, type BrowserPage } from "./browser-styles.ts";
 import { readForm } from "./form-page.ts";
+import { Page, attrOf, visibleText, type PageElement } from "./page-reader.ts";
 
 const roots: string[] = [];
 const opened: Store[] = [];
@@ -425,6 +426,149 @@ describe("the dedicated Time entry pages", () => {
     assert.equal(stored.description, "Workshop");
   });
 
+  it("D1: reports a store validation refusal on the description and saves the corrected entry", async () => {
+    const { store, base } = await startApp();
+    const before = (store.snapshot().timeEntries ?? []).length;
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        projectId: "project-1",
+        date: "2026-12-18",
+        minutes: "30",
+        kind: "prep",
+        description: "",
+        action: "confirm",
+      },
+    });
+    assert.equal(refused.status, 400, "a confirmed entry needs a description");
+
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "manual");
+    assert.equal(attrOf(scope, "action"), "/new/time-entry");
+    const association = fieldAssociation(page, scope, "description");
+    assert.equal(association.invalid, true, "the Invoice description control is marked invalid");
+    assert.equal(
+      association.reason,
+      "time entry.description must be nonblank on a confirmed entry",
+      "the accessible description resolves to the visible nonblank reason",
+    );
+    const minutes = page
+      .descendants(scope)
+      .find((element) => attrOf(element, "data-field") === "minutes");
+    assert.equal(attrOf(minutes, "value"), "30", "Minutes stays 30");
+    assert.match(
+      alertText(page),
+      /nonblank on a confirmed entry/,
+      "the alert explains the nonblank reason",
+    );
+    assert.equal((store.snapshot().timeEntries ?? []).length, before, "the refusal writes nothing");
+
+    const corrected = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await browser.route(`${base}/**`, async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/new/time-entry") {
+          await route.fulfill({ status: 400, body: refused.body, contentType: "text/html; charset=utf-8" });
+          return;
+        }
+        if (url.pathname === UI_STYLESHEET_PATH) {
+          await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: UI_STYLE });
+          return;
+        }
+        await route.abort();
+      });
+      await browser.goto(`${base}/new/time-entry`, { waitUntil: "load" });
+      const form = browser.locator('form[data-time-editor][data-mode="manual"]').first();
+      await form.locator('[data-field="description"]').fill("North planning");
+      const action = await form.getAttribute("action");
+      const controls = await form.evaluate((node) => {
+        const formElement = node as HTMLFormElement;
+        const submitter = formElement.querySelector('button[name="action"][value="confirm"]') as HTMLButtonElement;
+        const data = new FormData(formElement, submitter);
+        const fields: Record<string, string> = {};
+        for (const [name, value] of data.entries()) if (typeof value === "string") fields[name] = value;
+        return fields;
+      });
+      return { action, controls };
+    });
+
+    assert.equal(corrected.action, "/new/time-entry");
+    const saved = await send(base, { method: "POST", path: corrected.action, form: corrected.controls });
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.location, "/time");
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.equal(entries.length, before + 1, "the corrected submission commits one entry");
+    const entry = entries[entries.length - 1]!;
+    assert.equal(entry.state, "confirmed");
+    assert.equal(entry.minutes, 30);
+    assert.equal(entry.description, "North planning");
+  });
+
+  it("D2: associates a store refusal on an edited date, preserves the supplied description and saves the corrected date", async () => {
+    const { store, base } = await startApp();
+    await store.updateTimeEntry("time-1", { date: "2026-12-18" });
+    const before = JSON.stringify(storedEntry(store, "time-1"));
+    const refused = await send(base, {
+      method: "POST",
+      path: "/time/time-1",
+      form: { date: "2026-02-30", description: "Keep this" },
+    });
+    assert.equal(refused.status, 400, "a real calendar date is required");
+
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "review");
+    assert.equal(attrOf(scope, "action"), "/time/time-1");
+    const association = fieldAssociation(page, scope, "date");
+    assert.equal(association.invalid, true, "the Date control is marked invalid");
+    assert.equal(
+      association.reason,
+      "time entry edit.date must be a real calendar date",
+      "the accessible description resolves to the visible real-calendar-date reason",
+    );
+    const description = page
+      .descendants(scope)
+      .find((element) => attrOf(element, "data-field") === "description");
+    assert.equal(attrOf(description, "value"), "Keep this", "the supplied description is retained");
+    assert.match(alertText(page), /real calendar date/);
+    assert.equal(JSON.stringify(storedEntry(store, "time-1")), before, "the stored entry is unchanged");
+
+    const corrected = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await browser.route(`${base}/**`, async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/time/time-1") {
+          await route.fulfill({ status: 400, body: refused.body, contentType: "text/html; charset=utf-8" });
+          return;
+        }
+        if (url.pathname === UI_STYLESHEET_PATH) {
+          await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: UI_STYLE });
+          return;
+        }
+        await route.abort();
+      });
+      await browser.goto(`${base}/time/time-1`, { waitUntil: "load" });
+      const form = browser.locator('form[data-time-editor][data-mode="review"]').first();
+      await form.locator('[data-field="date"]').fill("2026-12-19");
+      const action = await form.getAttribute("action");
+      const controls = await form.evaluate((node) => {
+        const formElement = node as HTMLFormElement;
+        const submitter = formElement.querySelector('button[type="submit"]') as HTMLButtonElement;
+        const data = new FormData(formElement, submitter);
+        const fields: Record<string, string> = {};
+        for (const [name, value] of data.entries()) if (typeof value === "string") fields[name] = value;
+        return fields;
+      });
+      return { action, controls };
+    });
+
+    assert.equal(corrected.action, "/time/time-1");
+    const saved = await send(base, { method: "POST", path: corrected.action, form: corrected.controls });
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.location, "/time");
+    const stored = storedEntry(store, "time-1")!;
+    assert.equal(stored.date, "2026-12-19");
+    assert.equal(stored.description, "Keep this");
+  });
+
   it("replays the manual-entry correction form and commits the corrected placement through its own controls (D2)", async () => {
     const { store, base, clock } = await startApp({
       seed: async (seeded) => {
@@ -681,3 +825,46 @@ describe("the dedicated Time entry pages", () => {
     });
   });
 });
+
+/** The one corrected editor form the refusal serves, isolated by its data mode. */
+function editorScope(page: Page, mode: "manual" | "review" | "settings"): PageElement {
+  const matches = page
+    .withAttr("data-time-editor")
+    .filter((element) => element.tag === "form" && attrOf(element, "data-mode") === mode);
+  assert.equal(matches.length, 1, `the refusal serves one ${mode} editor`);
+  return matches[0]!;
+}
+
+/**
+ * One control's invalid mark and the visible reason its accessible description
+ * names, read by following `aria-describedby` to the singular field-error hook.
+ */
+function fieldAssociation(
+  page: Page,
+  scope: PageElement,
+  field: string,
+): { readonly invalid: boolean; readonly reason: string } {
+  const control = page.descendants(scope).find((element) => attrOf(element, "data-field") === field);
+  assert.ok(control !== undefined, `the editor shows a ${field} control`);
+  const tokens = attrOf(control, "aria-describedby").split(/\s+/).filter((token) => token !== "");
+  assert.ok(tokens.length > 0, `${field} carries an accessible description`);
+  const targets = tokens.map((token) => page.byId(token));
+  assert.ok(
+    targets.every((target) => target !== undefined),
+    `every ${field} description token resolves to a rendered element`,
+  );
+  for (const target of targets) {
+    assert.equal(attrOf(target, "data-field-error"), field, `the description names the ${field} reason`);
+  }
+  return {
+    invalid: attrOf(control, "aria-invalid") === "true",
+    reason: targets.map((target) => visibleText(target)).join(" "),
+  };
+}
+
+/** The one alert the refusal shows, as a person reads it. */
+function alertText(page: Page): string {
+  const alerts = page.elements.filter((element) => attrOf(element, "role") === "alert");
+  assert.equal(alerts.length, 1, "the refusal shows one summary alert");
+  return visibleText(alerts[0]);
+}

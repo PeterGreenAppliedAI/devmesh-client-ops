@@ -418,19 +418,17 @@ function correctedSettingsForm(snapshot: Snapshot, error: FormError, prefix: str
   const invoicePrefix = values.invoice_prefix ?? snapshot.settings?.invoice_prefix ?? "";
   const control = (name: string, label: string, input: string): string =>
     correctedField(prefix, name, label, input, errors, false);
+  const invoicePrefixControl =
+    `<p class="tw-example" data-invoice-example>Example invoice number — ` +
+    `<input id="${escapeHtml(`${prefix}-invoice_prefix`)}" class="tw-prefix" type="text" name="invoice_prefix" value="${escapeHtml(invoicePrefix)}" data-field="invoice_prefix" autocomplete="off" spellcheck="false">` +
+    `<span data-invoice-example-suffix>-12</span></p>`;
   return (
     `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS.settings)}" class="tw-form" data-form data-time-editor data-mode="settings"${dataAttr("data-instance", prefix)} novalidate>` +
     renderFormSummary(error.message, errors, error.fields) +
     `<div class="tw-pop-body"><div class="tw-fields">` +
     control("weekly_target_hours", "Weekly target (hours)", `<input id="${escapeHtml(`${prefix}-weekly_target_hours`)}" type="number" name="weekly_target_hours" value="${escapeHtml(target)}" min="1" step="any" inputmode="decimal" data-field="weekly_target_hours">`) +
     control("idle_prompt_minutes", "Idle prompt (minutes)", `<input id="${escapeHtml(`${prefix}-idle_prompt_minutes`)}" type="number" name="idle_prompt_minutes" value="${escapeHtml(idle)}" min="1" step="1" inputmode="numeric" data-field="idle_prompt_minutes">`) +
-    `<div class="tw-field tw-wide"><label class="tw-label" for="${escapeHtml(`${prefix}-invoice_prefix`)}">Invoice prefix</label>` +
-    `<p class="tw-example" data-invoice-example>Example invoice number — ` +
-    `<input id="${escapeHtml(`${prefix}-invoice_prefix`)}" class="tw-prefix" type="text" name="invoice_prefix" value="${escapeHtml(invoicePrefix)}" data-field="invoice_prefix" autocomplete="off" spellcheck="false">` +
-    `<span data-invoice-example-suffix>-12</span></p>` +
-    (errors.some((entry) => entry.field === "invoice_prefix")
-      ? `<p class="tw-field-error" id="${escapeHtml(`${prefix}-invoice_prefix-error`)}" data-field-error="invoice_prefix">${escapeHtml(errors.filter((entry) => entry.field === "invoice_prefix").map((entry) => entry.display ?? entry.message).join(" "))}</p>`
-      : "") +
+    correctedField(prefix, "invoice_prefix", "Invoice prefix", invoicePrefixControl, errors) +
     `</div></div>` +
     `<div class="tw-actions-bar">` +
     `${richLink("/time", "action-secondary ui-link", "Cancel")}` +

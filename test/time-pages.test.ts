@@ -220,6 +220,61 @@ describe("registered Time pages", () => {
     assert.match(refused.body, /action="\/time\/settings"/);
   });
 
+  it("D3: associates a store refusal on the invoice prefix and retains the fetched values", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+    const before = JSON.stringify(store.snapshot().settings);
+    const submitted = {
+      weekly_target_hours: "30",
+      idle_prompt_minutes: "45",
+      invoice_prefix: "AC\nME",
+    };
+    const refused = await send(base, { method: "POST", path: "/time/settings", form: submitted });
+    assert.equal(refused.status, 400, "an invoice prefix must be single-line text");
+
+    const page = new Page(refused.body);
+    const matches = page
+      .withAttr("data-time-editor")
+      .filter((element) => element.tag === "form" && attrOf(element, "data-mode") === "settings");
+    assert.equal(matches.length, 1, "the refusal serves one settings editor");
+    const scope = matches[0]!;
+    assert.equal(attrOf(scope, "action"), "/time/settings");
+
+    const control = (field: string): PageElement => {
+      const found = page.descendants(scope).find((element) => attrOf(element, "data-field") === field);
+      assert.ok(found !== undefined, `the settings editor shows a ${field} control`);
+      return found!;
+    };
+    const prefix = control("invoice_prefix");
+    assert.equal(attrOf(prefix, "aria-invalid"), "true", "the Invoice prefix control is marked invalid");
+    const tokens = attrOf(prefix, "aria-describedby").split(/\s+/).filter((token) => token !== "");
+    assert.ok(tokens.length > 0, "the Invoice prefix control carries an accessible description");
+    const targets = tokens.map((token) => page.byId(token));
+    assert.ok(targets.every((target) => target !== undefined), "every description token resolves to a rendered element");
+    for (const target of targets) {
+      assert.equal(attrOf(target, "data-field-error"), "invoice_prefix");
+    }
+    assert.match(
+      targets.map((target) => visibleText(target)).join(" "),
+      /invoice_prefix must be single-line text/,
+      "the accessible description resolves to the visible single-line reason",
+    );
+    assert.equal(attrOf(prefix, "value"), submitted.invoice_prefix, "the submitted string is retained");
+    assert.equal(attrOf(control("weekly_target_hours"), "value"), "30", "the weekly target retains 30");
+    assert.equal(attrOf(control("idle_prompt_minutes"), "value"), "45", "the idle prompt retains 45");
+    assert.match(
+      visibleText(page.first(scope, "data-invoice-example-suffix")),
+      /-12/,
+      "the example suffix survives the correction",
+    );
+    const alerts = page.elements.filter((element) => attrOf(element, "role") === "alert");
+    assert.equal(alerts.length, 1, "the refusal shows one summary alert");
+    assert.match(visibleText(alerts[0]), /single-line text/);
+    assert.equal(JSON.stringify(store.snapshot().settings), before, "the refused save changes nothing");
+    assert.equal(store.snapshot().settings!.invoice_prefix, "DEMO", "the stored prefix remains DEMO");
+  });
+
   it("restores the invoice period form and compact rate editors on a refused preview", async () => {
     const clock = controlledClock();
     const { store, base } = await startApp(clock);

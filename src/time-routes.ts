@@ -24,7 +24,7 @@
  * writes stay available whether or not page composition has registered a page.
  */
 import { createHash } from "node:crypto";
-import { FormError, redirect, type FieldSpec, type Page, type Redirect } from "./html.ts";
+import { fieldErrorsFor, FormError, redirect, type FieldSpec, type Page, type Redirect } from "./html.ts";
 import { INVOICE_REVIEW_CHANGED, selectInvoicePreview, type InvoicePreview } from "./invoice-memo.ts";
 import { isEffectivelyArchived } from "./archive.ts";
 import { MissingRecordError, ValidationError } from "./model.ts";
@@ -232,7 +232,13 @@ function correctable(
 ): FormError | null {
   if (error instanceof FormError) return error;
   if (error instanceof ValidationError) {
-    return new FormError(error.message, values, [], fields, target);
+    return new FormError(
+      error.message,
+      values,
+      fieldErrorsFor(error.message, values, fields),
+      fields,
+      target,
+    );
   }
   return null;
 }
