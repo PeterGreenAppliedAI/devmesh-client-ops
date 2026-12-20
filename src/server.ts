@@ -376,6 +376,24 @@ export interface Routes {
 }
 
 /**
+ * The private symbol a route table carries its raw rendering clock under. The
+ * exported `Routes` signature stays unchanged: only this module reads the
+ * property, through the internal subtype below, so a custom route table keeps
+ * working without knowing the key exists.
+ */
+const ROUTE_CLOCK = Symbol("routeClock");
+
+/**
+ * The internal table subtype carrying the raw rendering clock provider the
+ * table was registered with. `appRoutes` writes it as an enumerable computed
+ * property when a provider was supplied, so the ordinary object spread in
+ * `registerRoutes` copies it through with no new public API.
+ */
+interface ClockedRoutes extends Routes {
+  readonly [ROUTE_CLOCK]?: () => Date;
+}
+
+/**
  * One registered JSON operation endpoint: a POST-only route that validates and
  * runs the operation named by its bytes and answers with a JSON reply. It gets
  * no form, no file and no query, so no other destination can reach it and it
@@ -394,8 +412,10 @@ export interface ServerOptions {
   /**
    * The injected reference clock for the request-scoped timer projection, so
    * the header's running timer, an explicit page layout and every transcript
-   * measurement in one response agree on the same instant. Absent, the wall
-   * clock is read lazily once per response.
+   * measurement in one response agree on the same instant. The clock is
+   * resolved in this order: this explicit server clock, then the raw provider
+   * the registered route table carries, then a fresh wall-clock reading. It is
+   * read lazily once per response.
    */
   readonly now?: () => Date;
 }
@@ -977,7 +997,11 @@ function rejectionMessage(status: number): string {
 
 export async function startServer(options: ServerOptions): Promise<StartedServer> {
   const { routes } = options;
-  const clock = options.now ?? ((): Date => new Date());
+  // The request clock: an explicit server clock wins, then the raw provider the
+  // registered table carries, then a fresh wall-clock reading. The provider is
+  // passed to the response scope unchanged.
+  const tableClock = (routes as ClockedRoutes)[ROUTE_CLOCK];
+  const clock = options.now ?? tableClock ?? ((): Date => new Date());
   let canonical = "";
   let allowed: ReadonlyArray<{ origin: string; authority: string }> = [];
 
@@ -1684,6 +1708,10 @@ export function appRoutes(
   options: { readonly now?: () => Date } = {},
 ): Routes {
   const clock = options.now ?? (() => new Date());
+  // The raw injected provider travels with the table on the private symbol, so
+  // `startServer` can adopt it as the request clock; without a supplied
+  // provider the property stays absent and the server falls back to wall time.
+  const clockProperty = options.now === undefined ? {} : { [ROUTE_CLOCK]: options.now };
   const home: Route = {
     method: "GET",
     render() {
@@ -1787,7 +1815,7 @@ export function appRoutes(
     },
   };
 
-  return {
+  const table: ClockedRoutes = {
     home: { get: home },
     health: { get: healthRoute },
     due: { get: due },
@@ -1803,5 +1831,7 @@ export function appRoutes(
       "/new/work-item": { get: createStart("work-item") },
       "/new/meeting": { get: createStart("meeting") },
     },
+    ...clockProperty,
   };
+  return table;
 }

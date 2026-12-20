@@ -1422,7 +1422,7 @@ function engagementShowPage(
   const client = findRecord(snapshot.clients, engagement.clientId, "client");
   const clientId = client.id;
   const engagementId = engagement.id;
-  const now = new Date();
+  const now = currentInstant(() => new Date());
   const today = localCalendarToday(now);
   const returnTo = `/engagements/${encodeURIComponent(engagementId)}`;
   const projects = visibleRecords(
