@@ -716,6 +716,111 @@ describe("D3 timer transitions", () => {
     assert.equal(entry!.minutes, 100);
   });
 
+  it("D1: an already-paused session keeps the submitted identity when the pause is refused", async () => {
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const store = await seeded(clock);
+    const options = { now: clock.now };
+    await post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" });
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+    assert.equal(startedAt, "2026-12-18T09:00:00.000Z");
+
+    clock.set("2026-12-18T09:10:00.000Z");
+    await post(store, options, "/time/timer/pause", { startedAt });
+
+    clock.set("2026-12-18T09:15:00.000Z");
+    await assert.rejects(
+      () => post(store, options, "/time/timer/pause", { startedAt }),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        assert.equal((error as Error).message, "The running timer is already paused");
+        assert.equal(error.action, "/time/timer/pause");
+        assert.deepEqual(error.values, { startedAt: "2026-12-18T09:00:00.000Z" });
+        assert.deepEqual(error.fields.map((field: FieldSpec) => field.name), ["startedAt"]);
+        assert.equal(error.fields[0]!.hidden, true);
+        return true;
+      },
+    );
+    assert.equal(store.snapshot().runningTimer!.pausedAt, "2026-12-18T09:10:00.000Z");
+
+    // The saved retry succeeds once the same session resumes at 09:20.
+    clock.set("2026-12-18T09:20:00.000Z");
+    await post(store, options, "/time/timer/resume", { startedAt });
+    clock.set("2026-12-18T09:25:00.000Z");
+    const retried = await post(store, options, "/time/timer/pause", { startedAt });
+    assert.equal(locationOf(retried), "/time");
+    assert.equal(store.snapshot().runningTimer!.pausedAt, "2026-12-18T09:25:00.000Z");
+  });
+
+  it("D2: an active session keeps the submitted identity when the resume is refused", async () => {
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const store = await seeded(clock);
+    const options = { now: clock.now };
+    await post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" });
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+
+    clock.set("2026-12-18T09:05:00.000Z");
+    await assert.rejects(
+      () => post(store, options, "/time/timer/resume", { startedAt }),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        assert.equal((error as Error).message, "The running timer is not paused");
+        assert.equal(error.action, "/time/timer/resume");
+        assert.deepEqual(error.values, { startedAt: "2026-12-18T09:00:00.000Z" });
+        assert.deepEqual(error.fields.map((field: FieldSpec) => field.name), ["startedAt"]);
+        assert.equal(error.fields[0]!.hidden, true);
+        return true;
+      },
+    );
+    assert.equal(store.snapshot().runningTimer!.pausedAt, undefined);
+
+    // The saved retry succeeds once the same session pauses at 09:10.
+    clock.set("2026-12-18T09:10:00.000Z");
+    await post(store, options, "/time/timer/pause", { startedAt });
+    clock.set("2026-12-18T09:15:00.000Z");
+    const retried = await post(store, options, "/time/timer/resume", { startedAt });
+    assert.equal(locationOf(retried), "/time");
+    const resumed = store.snapshot().runningTimer!;
+    assert.equal(resumed.pausedAt, undefined);
+    assert.equal(resumed.pausedMs, 300000);
+  });
+
+  it("D3: a replaced session keeps the submitted identity when the pause is refused", async () => {
+    const clock = mutableClock("2026-12-18T09:00:00.000Z");
+    const store = await seeded(clock);
+    const options = { now: clock.now };
+    await post(store, options, "/time/timer/start", { projectId: "project-1", startedAt: "" });
+    const previous = store.snapshot().runningTimer!.startedAt;
+    assert.equal(previous, "2026-12-18T09:00:00.000Z");
+
+    clock.set("2026-12-18T09:30:00.000Z");
+    await post(store, options, "/time/timer/start", {
+      projectId: "project-1",
+      kind: "prep",
+      note: "Replacement",
+      startedAt: previous,
+    });
+    const replacement = store.snapshot().runningTimer!;
+    assert.equal(replacement.startedAt, "2026-12-18T09:30:00.000Z");
+    const history = JSON.stringify(replacement.pauses);
+
+    clock.set("2026-12-18T09:35:00.000Z");
+    await assert.rejects(
+      () => post(store, options, "/time/timer/pause", { startedAt: previous }),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        assert.equal((error as Error).message, "The timer changed. Refresh the page and try again.");
+        assert.equal(error.action, "/time/timer/pause");
+        assert.deepEqual(error.values, { startedAt: "2026-12-18T09:00:00.000Z" });
+        assert.deepEqual(error.fields.map((field: FieldSpec) => field.name), ["startedAt"]);
+        assert.equal(error.fields[0]!.hidden, true);
+        return true;
+      },
+    );
+    const still = store.snapshot().runningTimer!;
+    assert.equal(still.startedAt, "2026-12-18T09:30:00.000Z");
+    assert.equal(JSON.stringify(still.pauses), history);
+  });
+
   it("D3: the stop destination follows the injected stopped-draft choice", async () => {
     const clock = mutableClock("2026-12-18T09:00:00.000Z");
     const store = await seeded(clock);
