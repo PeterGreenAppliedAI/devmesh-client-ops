@@ -99,6 +99,7 @@ function instrumentedStore(inner: Store, calls: Calls): Store {
     updateProject: (id, edit) => count(() => inner.updateProject(id, edit)),
     createTask: (input) => count(() => inner.createTask(input)),
     updateTask: (id, edit) => count(() => inner.updateTask(id, edit)),
+    addTaskNote: (id, text) => count(() => inner.addTaskNote(id, text)),
     createItem: (input) => count(() => inner.createItem(input)),
     updateItem: (id, edit) => count(() => inner.updateItem(id, edit)),
     createMeeting: (input) => count(() => inner.createMeeting(input)),

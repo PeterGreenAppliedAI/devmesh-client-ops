@@ -7,6 +7,7 @@ export type {
   ItemState,
   Meeting,
   Task,
+  TaskNote,
   TaskPriority,
   TaskStatus,
   WorkItem,
