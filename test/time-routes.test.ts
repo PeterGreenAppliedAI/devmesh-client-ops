@@ -18,7 +18,7 @@ import { MissingRecordError, ValidationError } from "../src/model.ts";
 import { selectInvoicePreview } from "../src/invoice-memo.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { matchTimePath, previewDigest, timeRoutes, type TimeRouteOptions } from "../src/time-routes.ts";
-import { localDayOf, localTimeOf, readEntryEditForm } from "../src/time-forms.ts";
+import { NEW_ENTRY_FIELDS, localDayOf, localTimeOf, readEntryEditForm } from "../src/time-forms.ts";
 import type { RouteResult } from "../src/server.ts";
 import type { FieldSpec } from "../src/html.ts";
 import { readForm } from "./form-page.ts";
@@ -238,6 +238,201 @@ describe("D1 manual entry creation", () => {
     assert.equal(entry!.description, "Prepare agenda");
     assert.equal(entry!.projectId, "project-1");
   });
+
+describe("manual-entry correction choices", () => {
+  /** North owning Build with Launch and Review, listed before South. */
+  async function hier(): Promise<Store> {
+    const store = await openStore(tempDir());
+    opened.push(store);
+    await store.createClient({ name: "North" });
+    await store.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 300, roundingRule: "quarter_hour" });
+    await store.createProject({ engagementId: "engagement-1", name: "Launch" });
+    await store.createProject({ engagementId: "engagement-1", name: "Review" });
+    await store.createClient({ name: "South" });
+    await store.createEngagement({ clientId: "client-2", name: "Support", hourlyRate: 200, roundingRule: "half_hour" });
+    await store.createProject({ engagementId: "engagement-2", name: "Pilot" });
+    await store.createProject({ engagementId: "engagement-2", name: "Review" });
+    return store;
+  }
+
+  /** The FormError a refused POST /new/time-entry throws. */
+  async function refusal(store: Store, fields: Record<string, string>): Promise<FormError> {
+    let error: FormError | undefined;
+    await assert.rejects(
+      () => post(store, {}, "/new/time-entry", fields),
+      (thrown: unknown) => {
+        assert.ok(thrown instanceof FormError);
+        error = thrown;
+        return true;
+      },
+    );
+    return error!;
+  }
+
+  it("D1: offers the visible placement choices on a parser refusal and keeps the hidden action", async () => {
+    const store = await hier();
+    const before = JSON.stringify(store.snapshot());
+    const error = await refusal(store, {
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "0",
+      kind: "prep",
+      type: "billable",
+      description: "Planning",
+      rate: "80",
+      action: "confirm",
+    });
+    assert.equal(error.action, "/new/time-entry");
+    const form = readForm(renderFormError(error));
+    assert.equal(form.action, "/new/time-entry", "the shared form posts at the manual-entry destination");
+
+    const project = form.control("projectId")!;
+    assert.equal(project.value, "project-1");
+    assert.deepEqual(
+      project.choices.map((choice) => [choice.value, choice.label, choice.selected]),
+      [
+        ["", "Choose a project", false],
+        ["project-1", "Launch", true],
+        ["project-2", "Review (Project #2)", false],
+        ["project-3", "Pilot", false],
+        ["project-4", "Review (Project #4)", false],
+      ],
+    );
+    assert.deepEqual(
+      form.control("clientId")!.choices.map((choice) => [choice.value, choice.label]),
+      [["", "Choose a client"], ["client-1", "North"], ["client-2", "South"]],
+    );
+    assert.deepEqual(
+      form.control("engagementId")!.choices.map((choice) => [choice.value, choice.label]),
+      [["", "Choose an engagement"], ["engagement-1", "Build"], ["engagement-2", "Support"]],
+    );
+    assert.equal(form.value("minutes"), "0");
+    assert.equal(form.value("kind"), "prep");
+    assert.equal(form.value("type"), "billable");
+    assert.equal(form.value("description"), "Planning");
+    assert.equal(form.value("rate"), "80");
+    assert.equal(form.control("action")!.hidden, true);
+    assert.equal(form.value("action"), "confirm");
+    const minutes = form.control("minutes")!;
+    assert.equal(minutes.invalid, true);
+    assert.match(minutes.inlineErrors.join(" "), /whole number of at least 1/);
+    assert.equal(JSON.stringify(store.snapshot()), before, "the parser refusal changes nothing");
+  });
+
+  it("offers the same choices on a store validation and a missing selector refusal", async () => {
+    const store = await hier();
+    const base = {
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      description: "",
+      action: "confirm",
+    };
+    const validation = readForm(renderFormError(await refusal(store, base)));
+    assert.equal(validation.action, "/new/time-entry");
+    assert.deepEqual(
+      validation.control("projectId")!.choices.map((choice) => [choice.value, choice.label]),
+      [
+        ["", "Choose a project"],
+        ["project-1", "Launch"],
+        ["project-2", "Review (Project #2)"],
+        ["project-3", "Pilot"],
+        ["project-4", "Review (Project #4)"],
+      ],
+    );
+    assert.equal(validation.value("projectId"), "project-1");
+    assert.equal(validation.value("action"), "confirm");
+    assert.equal(validation.control("action")!.hidden, true);
+
+    const missing = readForm(renderFormError(await refusal(store, { ...base, projectId: "project-99" })));
+    const project = missing.control("projectId")!;
+    assert.equal(project.value, "project-99", "an unavailable id stays the submitted value");
+    assert.equal(
+      project.choices.some((choice) => choice.value === "project-99" && !choice.selected),
+      false,
+      "an unavailable id is not offered as an ordinary choice",
+    );
+    assert.ok(
+      project.choices.some(
+        (choice) => choice.value === "project-99" && choice.selected && choice.label.includes("not a valid choice"),
+      ),
+      "the generic renderer marks the unavailable submitted id",
+    );
+    assert.deepEqual(
+      project.choices.filter((choice) => choice.value !== "project-99").map((choice) => choice.value),
+      ["", "project-1", "project-2", "project-3", "project-4"],
+    );
+  });
+
+  it("marks an archived selector unavailable, escapes labels and leaves the shared fields unchanged", async () => {
+    const store = await hier();
+    await store.createClient({ name: "R&D <Ops>" });
+    await store.createEngagement({ clientId: "client-3", name: "August", hourlyRate: 100, roundingRule: "quarter_hour" });
+    const hidden = await store.createProject({ engagementId: "engagement-3", name: "Hidden Pilot" });
+    await store.setArchived("project", hidden.id, true);
+
+    const base = {
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      description: "",
+      action: "confirm",
+    };
+    const own = await refusal(store, base);
+    const archived = readForm(renderFormError(await refusal(store, { ...base, projectId: hidden.id })));
+    const project = archived.control("projectId")!;
+    assert.equal(project.value, hidden.id);
+    assert.equal(
+      project.choices.some((choice) => choice.value === hidden.id && !choice.selected),
+      false,
+      "an archived project is neither offered nor named as an ordinary choice",
+    );
+    assert.equal(
+      project.choices.some((choice) => choice.label.includes("Hidden Pilot")),
+      false,
+      "no hidden record name is disclosed",
+    );
+    assert.equal(
+      archived.control("clientId")!.choices.some((choice) => choice.label === "R&D <Ops>"),
+      true,
+      "a visible label is shown decoded",
+    );
+    assert.equal(archived.outer.includes("R&amp;D &lt;Ops&gt;"), true, "the raw markup escapes the stored label");
+    assert.equal(archived.outer.includes("R&D <Ops>"), false);
+
+    // The shared literal field definitions keep their own metadata across refusals.
+    const literal = JSON.stringify(NEW_ENTRY_FIELDS);
+    await refusal(store, { ...base, projectId: "project-99" });
+    assert.equal(own.fields.find((field) => field.name === "projectId")!.options!.length, 5);
+    assert.equal(
+      JSON.stringify(NEW_ENTRY_FIELDS),
+      literal,
+      "successive refusals leave NEW_ENTRY_FIELDS unchanged",
+    );
+    assert.equal(NEW_ENTRY_FIELDS.find((field) => field.name === "projectId")!.options, undefined);
+    assert.equal(Object.isFrozen(NEW_ENTRY_FIELDS), true);
+    assert.equal(NEW_ENTRY_FIELDS.length, 10);
+    assert.deepEqual(Object.keys(NEW_ENTRY_FIELDS[0]), ["name", "label", "type", "optional"]);
+  });
+
+  it("leaves an unsupported field refusal untouched and restores no request data", async () => {
+    const store = await hier();
+    let error: FormError | undefined;
+    await assert.rejects(
+      () => post(store, {}, "/new/time-entry", { nickname: "Nope" }),
+      (thrown: unknown) => {
+        assert.ok(thrown instanceof FormError);
+        error = thrown;
+        return true;
+      },
+    );
+    assert.match(error!.message, /unsupported field "nickname"/);
+    assert.deepEqual(error!.values, {}, "no request value is restored for an unsupported control");
+    assert.deepEqual(error!.fields, [], "the refusal with empty controls is untouched");
+  });
+});
 
   it("D1: selects draft for the draft action, inherits pricing and refuses bad numbers", async () => {
     const store = await seeded();
