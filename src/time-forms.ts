@@ -569,6 +569,33 @@ function editFieldsFor(values: Record<string, string>, entry: TimeEntryView): re
 }
 
 /**
+ * Read the partial edit of one visible entry, giving every parsing refusal the
+ * concrete destination of the visible entry the edit corrects. The parser keeps
+ * its own values, field specifications and messages; only the destination it
+ * reports is rebuilt here, because the pattern target `/time/time-N` is not a
+ * route the matcher accepts and never came from submitted text.
+ */
+export function readEntryEditForm(
+  form: FormValues,
+  entry: TimeEntryView,
+): EntryEditForm {
+  try {
+    return parseEntryEditForm(form, entry);
+  } catch (error) {
+    if (error instanceof FormError) {
+      throw new FormError(
+        error.message,
+        error.values,
+        error.fieldErrors,
+        error.fields,
+        `/time/${encodeURIComponent(entry.id)}`,
+      );
+    }
+    throw error;
+  }
+}
+
+/**
  * Read the partial edit of one visible entry. Only supplied editable fields
  * are built, so an omitted control keeps its stored value; a blank edit rate is
  * an explicit null and an omitted one is left out, exactly as the store
@@ -577,7 +604,7 @@ function editFieldsFor(values: Record<string, string>, entry: TimeEntryView): re
  * conversion of a changed end to UTC, so an unchanged control keeps the stored
  * instant exactly as it is and permits an ordinary minutes edit.
  */
-export function readEntryEditForm(
+function parseEntryEditForm(
   form: FormValues,
   entry: TimeEntryView,
 ): EntryEditForm {

@@ -9,12 +9,15 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { FormError, renderFormError } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer, type StartedServer } from "../src/server.ts";
+import { timeRoutes } from "../src/time-routes.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 import { withDetachedPage, type BrowserPage } from "./browser-styles.ts";
+import { readForm } from "./form-page.ts";
 
 const roots: string[] = [];
 const opened: Store[] = [];
@@ -106,6 +109,35 @@ async function startApp(): Promise<{ store: Store; base: string; clock: Clock }>
     minutes: 30, kind: "prep", type: "billable", description: "North planning", state: "confirmed",
   });
   return { store, base: server.origin, clock };
+}
+
+/** One stored entry read through the store snapshot, if it is there. */
+function storedEntry(store: Store, id: string) {
+  return (store.snapshot().timeEntries ?? []).find((entry) => entry.id === id);
+}
+
+/**
+ * Call the matched POST route for one path against the same store and clock the
+ * registered server uses, so a parser refusal can be read before HTTP renders it.
+ */
+async function postRoute(
+  store: Store,
+  clock: Clock,
+  path: string,
+  fields: Record<string, string>,
+): Promise<unknown> {
+  const table = timeRoutes(store, { now: clock.now });
+  const matched = table.match(path);
+  assert.notEqual(matched, null, `expected ${path} to match`);
+  const route = table.route(matched!, "POST");
+  assert.notEqual(route, undefined, `expected a POST route on ${path}`);
+  return route!.render({
+    method: "POST",
+    path,
+    origin: "http://127.0.0.1:3000",
+    form: fields,
+    file: null,
+  });
 }
 
 /** Serve one rendered application response in the live browser fixture. */
@@ -295,6 +327,89 @@ describe("the dedicated Time entry pages", () => {
     assert.equal(edited.status, 303);
     assert.equal(edited.headers.location, "/time");
     assert.equal((store.snapshot().timeEntries ?? []).find((entry) => entry.id === "time-1")!.minutes, 45);
+  });
+
+  it("replays the shared correction form of a refused partial edit at its own destination", async () => {
+    const { store, base, clock } = await startApp();
+    await store.createTimeEntry({
+      clientId: "client-1", engagementId: "engagement-1", projectId: "project-1", date: "2026-12-18",
+      minutes: 30, kind: "prep", type: "billable", description: "Draft two", state: "draft",
+    });
+    const timeOneBefore = JSON.stringify(storedEntry(store, "time-1"));
+    // The route's own refusal, read before the server renders it.
+    let refusal: FormError | undefined;
+    await assert.rejects(
+      () => postRoute(store, clock, "/time/time-2", { minutes: "0", description: "Kept" }),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        refusal = error;
+        return true;
+      },
+    );
+    assert.equal(refusal!.action, "/time/time-2");
+    const corrected = readForm(renderFormError(refusal!));
+    assert.equal(corrected.action, "/time/time-2", "the shared form posts at the entry it corrects");
+
+    const reply = await send(base, {
+      method: "POST",
+      path: corrected.action,
+      form: { ...corrected.values, minutes: "45" },
+    });
+    assert.equal(reply.status, 303);
+    assert.equal(reply.headers.location, "/time");
+    const saved = storedEntry(store, "time-2")!;
+    assert.equal(saved.minutes, 45);
+    assert.equal(saved.state, "draft");
+    assert.equal(saved.date, "2026-12-18");
+    assert.equal(saved.description, "Kept");
+    assert.equal(JSON.stringify(storedEntry(store, "time-1")), timeOneBefore, "the other entry is untouched");
+  });
+
+  it("refuses an invalid rate in the saved-entry editor and saves the corrected rate", async () => {
+    const { store, base } = await startApp();
+    const refused = await send(base, {
+      method: "POST",
+      path: "/time/time-1",
+      form: { id: "time-1", rate: "-1", description: "Workshop" },
+    });
+    assert.equal(refused.status, 400);
+
+    const edited = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.setContent(refused.body);
+      const scope = page.locator('form[data-time-editor][data-mode="review"]');
+      const form = scope.first();
+      const rate = form.locator('[data-field="rate"]');
+      const refusal = await form.locator('[data-field-error="rate"]').innerText();
+      const action = await form.getAttribute("action");
+      const rateShown = await rate.inputValue();
+      const description = await form.locator('[data-field="description"]').inputValue();
+      const save = form.getByRole("button", { name: "Save changes" });
+      const saveVisible = await save.isVisible();
+      await rate.fill("80");
+      const controls = await form.evaluate((node) => {
+        const formElement = node as HTMLFormElement;
+        const submitter = formElement.querySelector('button[type="submit"]') as HTMLButtonElement;
+        const data = new FormData(formElement, submitter);
+        const fields: Record<string, string> = {};
+        for (const [name, value] of data.entries()) if (typeof value === "string") fields[name] = value;
+        return fields;
+      });
+      return { refusal, action, rateShown, description, saveVisible, controls };
+    });
+
+    assert.match(edited.refusal, /rate must be a nonnegative dollar amount/);
+    assert.equal(edited.rateShown, "-1");
+    assert.equal(edited.description, "Workshop", "the submitted description is retained");
+    assert.equal(edited.action, "/time/time-1");
+    assert.equal(edited.saveVisible, true);
+    assert.equal(edited.controls.rate, "80");
+
+    const saved = await send(base, { method: "POST", path: edited.action, form: edited.controls });
+    assert.equal(saved.status, 303);
+    assert.equal(saved.headers.location, "/time");
+    const stored = storedEntry(store, "time-1")!;
+    assert.equal(stored.rate, 80);
+    assert.equal(stored.description, "Workshop");
   });
 
   it("shows the populated review page with its disabled saved scope in a live browser", async () => {
