@@ -239,8 +239,12 @@ function lockedEntryPanel(
 
 /** The renderer options this composition supplies to the prepared time table. */
 export function timePageOptions(now?: () => Date): TimeRouteOptions {
+  // The prepared time table reads one lazy instant per render: inside a
+  // response scope the first read fixes the shared instant, and outside one
+  // the supplied provider (or the wall clock) answers every read.
+  const clock = now ?? ((): Date => new Date());
   return {
-    ...(now === undefined ? {} : { now }),
+    now: () => currentInstant(clock),
     time: renderTimePage,
     newEntry: renderManualEntryPage,
     entry: renderEntryPage,
