@@ -561,14 +561,16 @@ export function parseTask(value: unknown, what = "task"): Task {
   const dueDate = optionalDate(record.dueDate, `${what}.dueDate`);
   if (dueDate !== undefined) task.dueDate = dueDate;
   withArchived(task, optionalArchived(record.archived, `${what}.archived`));
-  const finishedOn = optionalFinishedOn(record.finishedOn, `${what}.finishedOn`, task.status === "done");
-  if (finishedOn !== undefined) task.finishedOn = finishedOn;
   // A task that never carried a note log keeps the absent key, so parsing and
   // saving a legacy record never invents an empty log; a present log of any
   // other shape, including an explicit undefined or null, is refused whole.
+  // The log is attached before `finishedOn` so a completed task keeps the same
+  // property order as the record it was parsed from.
   if (Object.hasOwn(record, "notes")) {
     task.notes = parseTaskNotes(record.notes, `${what}.notes`);
   }
+  const finishedOn = optionalFinishedOn(record.finishedOn, `${what}.finishedOn`, task.status === "done");
+  if (finishedOn !== undefined) task.finishedOn = finishedOn;
   return task;
 }
 
