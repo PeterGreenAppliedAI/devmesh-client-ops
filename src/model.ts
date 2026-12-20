@@ -405,6 +405,20 @@ export interface Task {
    * owns the field; an undated legacy done record is valid without it.
    */
   finishedOn?: string;
+  /**
+   * The task's optional dated log, newest first. An absent key means no notes
+   * have been recorded, and the omission is preserved when the record is
+   * parsed or saved again.
+   */
+  notes?: readonly TaskNote[];
+}
+
+/** One dated note in a task's append-only log. */
+export interface TaskNote {
+  /** The note's text exactly as stored; it is never trimmed. */
+  text: string;
+  /** The canonical 24-character UTC instant the note was added. */
+  at: string;
 }
 
 export interface WorkItem {
@@ -505,6 +519,7 @@ const TASK_KEYS = [
   "context",
   "archived",
   "finishedOn",
+  "notes",
 ] as const;
 const ITEM_KEYS = [
   "id",
@@ -548,7 +563,71 @@ export function parseTask(value: unknown, what = "task"): Task {
   withArchived(task, optionalArchived(record.archived, `${what}.archived`));
   const finishedOn = optionalFinishedOn(record.finishedOn, `${what}.finishedOn`, task.status === "done");
   if (finishedOn !== undefined) task.finishedOn = finishedOn;
+  // A task that never carried a note log keeps the absent key, so parsing and
+  // saving a legacy record never invents an empty log; a present log of any
+  // other shape, including an explicit undefined or null, is refused whole.
+  if (Object.hasOwn(record, "notes")) {
+    task.notes = parseTaskNotes(record.notes, `${what}.notes`);
+  }
   return task;
+}
+
+/**
+ * Accept a task note log: an array of objects with exactly `text` and `at`.
+ * The text must be a nonblank string kept exactly as supplied, and the instant
+ * must be a canonical 24-character UTC spelling that round-trips through the
+ * date's own ISO text. The returned log is a fresh array of fresh notes, sorted
+ * newest first by the canonical instant, with equal instants kept in input
+ * order; the caller's array and objects are never touched.
+ */
+function parseTaskNotes(value: unknown, what: string): readonly TaskNote[] {
+  if (!Array.isArray(value)) {
+    throw new ValidationError(`${what} must be an array`);
+  }
+  const notes = value.map((entry, index) => requireTaskNote(entry, `${what}[${index}]`));
+  return notes.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+}
+
+/** Validate one stored note and return a fresh detached copy. */
+function requireTaskNote(value: unknown, what: string): TaskNote {
+  const record = requireObject(value, what);
+  requireExactKeys(record, TASK_NOTE_KEYS, what);
+  const text = requireText(record.text, `${what}.text`);
+  if (text.trim() === "") {
+    throw new ValidationError(`${what}.text must be nonblank`);
+  }
+  return { text, at: requireCanonicalInstant(record.at, `${what}.at`) };
+}
+
+/** The exact key list and instant spelling a stored task note carries. */
+const TASK_NOTE_KEYS = ["text", "at"] as const;
+const CANONICAL_UTC_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/**
+ * Require a canonical 24-character UTC instant: the fixed-width spelling with
+ * exactly three fractional digits, a finite parsed value and an identical
+ * `toISOString()` round trip, so an impossible calendar day or a missing digit
+ * is refused rather than normalised.
+ */
+function requireCanonicalInstant(value: unknown, what: string): string {
+  const text = requireText(value, what);
+  if (!CANONICAL_UTC_INSTANT.test(text)) {
+    throw new ValidationError(`${what} must be a canonical UTC instant`);
+  }
+  const instant = Date.parse(text);
+  if (!Number.isFinite(instant)) {
+    throw new ValidationError(`${what} must be a real UTC instant`);
+  }
+  let rebuilt: string;
+  try {
+    rebuilt = new Date(instant).toISOString();
+  } catch {
+    throw new ValidationError(`${what} must be a real UTC instant`);
+  }
+  if (rebuilt !== text) {
+    throw new ValidationError(`${what} must be a canonical UTC instant`);
+  }
+  return text;
 }
 
 export function parseWorkItem(value: unknown, what = "work item"): WorkItem {

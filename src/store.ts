@@ -42,6 +42,7 @@ import {
   type ProjectStatus,
   type RoundingRule,
   type Task,
+  type TaskNote,
   type TaskPriority,
   type TaskStatus,
   type WorkItem,
@@ -149,6 +150,7 @@ export type {
   Project,
   ProjectStatus,
   Task,
+  TaskNote,
   TaskPriority,
   TaskStatus,
   WorkItem,
@@ -1328,6 +1330,23 @@ function parseState(text: string): State {
             );
           }
         }
+        // Task note logs belong to schema 7 alone: a raw pre-7 task naming the
+        // field — an empty array included — is refused rather than trimmed or
+        // read as an unrecorded log.
+        if (
+          key === "tasks" &&
+          !latest &&
+          typeof value === "object" &&
+          value !== null &&
+          !Array.isArray(value)
+        ) {
+          const raw = value as Record<string, unknown>;
+          if (Object.hasOwn(raw, "notes")) {
+            throw new ValidationError(
+              `Stored schema version ${version} cannot contain task notes`,
+            );
+          }
+        }
         parsed = collection.parse(value, `${key}[${index}]`);
         // Only schema 4 may carry archival flags; older documents are read
         // strictly, so a flag on a version 1 or 3 record is refused rather
@@ -2184,6 +2203,14 @@ export interface Store {
   updateProject(id: string, edit: ProjectEdit): Promise<Project>;
   createTask(input: TaskCreate): Promise<Task>;
   updateTask(id: string, edit: TaskEdit): Promise<Task>;
+  /**
+   * Append one dated note to a task's log inside the serialized queue, stamped
+   * from the one validated clock reading that stamps its edit event, validate
+   * the rebuilt task and return the added note detached from its stored log.
+   * A blank text is refused and leaves the workspace, counters and journal
+   * unchanged.
+   */
+  addTaskNote(id: string, text: string): Promise<TaskNote>;
   createItem(input: WorkItemCreate): Promise<WorkItem>;
   updateItem(id: string, edit: WorkItemEdit): Promise<WorkItem>;
   createMeeting(input: MeetingCreate): Promise<Meeting>;
@@ -2965,6 +2992,34 @@ class StoreImpl implements Store {
           updated,
         );
       }),
+    );
+  }
+
+  addTaskNote(id: string, text: string): Promise<TaskNote> {
+    return this.enqueue(() =>
+      this.commit(
+        (draft: State, at: string) => {
+          const current = findRecord(draft.tasks, id, "task");
+          // The note is built from the caller's own text, kept exactly as
+          // supplied and validated by `parseTask` beside the rest of the
+          // rebuilt record; a blank text is refused before anything is kept.
+          const note: TaskNote = { text, at };
+          const updated = parseTask({
+            ...current,
+            notes: [note, ...(current.notes ?? [])],
+          });
+          draft.tasks = draft.tasks.map((t) => (t.id === id ? updated : t));
+          // An addition always records one edit event, even when the rebuilt
+          // record matches the record it replaces.
+          return {
+            value: (updated.notes ?? []).find(
+              (n) => n.text === note.text && n.at === note.at,
+            ) ?? note,
+            event: { action: "edit", targetKind: "task", targetId: current.id },
+          };
+        },
+        { usesClock: true },
+      ),
     );
   }
 
