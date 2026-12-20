@@ -272,6 +272,7 @@ export function registerRoutes(
 const WORK_PATTERNS: readonly WorkPath[] = Object.freeze([
   "/tasks/:id",
   "/tasks/:id/edit",
+  "/tasks/:id/notes",
   "/items/:id",
   "/items/:id/edit",
   "/engagements/:id/tasks/new",

@@ -464,7 +464,7 @@ describe("leaf record pages: one summary before every detail section", () => {
           editLabel: "Edit task",
           editHref: `/tasks/${seeded.taskId}/edit`,
           glyph: "pause",
-          sections: ["Context", "Record management"],
+          sections: ["Context", "Notes", "Record management"],
           ancestry: [
             { label: "Northwind", href: `/clients/${seeded.clientId}` },
             { label: "Retainer", href: `/engagements/${seeded.engagementId}` },
@@ -542,7 +542,11 @@ describe("leaf record pages: one summary before every detail section", () => {
         // The rendered action emphasis is checked alongside the reader-based
         // lookups: the record's one action is the shared secondary Edit, never
         // a filled primary slot.
-        assert.equal((page.body.match(/class="action-primary[^"]*"/g) ?? []).length, 0, `${leaf.path} offers no filled action`);
+        assert.equal(
+          (summaryOf(page.body).match(/class="action-primary[^"]*"/g) ?? []).length,
+          0,
+          `${leaf.path} offers no filled action in its header`,
+        );
         assert.equal((summaryOf(page.body).match(/class="action-secondary[^"]*"/g) ?? []).length, 1, `${leaf.path} has one Edit in its summary`);
         // Every headed section follows the summary.
         assert.deepEqual(record.sectionTitles(), leaf.sections, `${leaf.path} heads its sections after the summary`);
@@ -1397,10 +1401,17 @@ describe("leaf record pages: the record summary and detail grid at both widths",
       assert.equal(page.status, 200);
       assert.match(page.body, /<div class="detail-grid[^"]*\bdetail-single\b[^"]*"/, "the lone panel spans the detail area");
       assert.equal(page.body.split('class="detail-grid').length - 1, 1, "one detail grid per page");
-      // A populated task has two headed panels, so it keeps the two tracks.
+      // A populated task stacks its ordered sections at full width, each with its
+      // usable composer and controls, and is never a lone-panel detail.
       const task = await send(server.origin, { path: `/tasks/${seeded.taskId}` });
-      assert.match(task.body, /<div class="detail-grid[^"]*">/, "two panels share the grid");
-      assert.ok(!mainBody(task.body).includes("detail-single"), "two panels are not a lone panel");
+      const taskRecord = readRecord(task.body);
+      assert.deepEqual(taskRecord.sectionTitles(), ["Context", "Notes", "Record management"]);
+      const notes = taskRecord.section("Notes");
+      assert.ok(notes.text.includes("No notes yet."), "the empty log states its quiet sentence");
+      const composer = taskRecord.page.within(notes.element, "data-form")[0];
+      assert.ok(composer !== undefined, "the notes panel carries its composer form");
+      assert.equal(attrOf(composer, "action"), `/tasks/${seeded.taskId}/notes`);
+      assert.equal(attrOf(composer, "method").toLowerCase(), "post");
     } finally {
       await server.close();
     }
@@ -1639,8 +1650,13 @@ describe("record reader: the leaf pages read through test/record-page.ts", () =>
       );
       assert.equal(record.fact("Due date").datetime, "2026-12-02", "the displayed date carries its machine value");
       assert.deepEqual(record.edit(), { label: "Edit task", href: "/tasks/task-1/edit" });
-      assert.deepEqual(record.sectionTitles(), ["Record management"], "the quiet context line is no panel");
+      assert.deepEqual(record.sectionTitles(), ["Notes", "Record management"], "the quiet context line is no panel");
       assert.deepEqual(record.empties(), ["No context recorded."], "the blank context is one quiet sentence");
+      const quiet = record.page.having("data-record", "empty")[0];
+      assert.ok(
+        quiet !== undefined && record.order(quiet) < record.order(record.section("Notes").element),
+        "the quiet context sentence precedes the Notes panel",
+      );
       const management = record.management();
       assert.equal(management.noticePresent, false, "an active task shows no notice");
       assert.equal(management.archive?.action, "/tasks/task-1/archive", "the archive control targets its own record");
@@ -2148,11 +2164,16 @@ describe("task summary: the linked client, engagement and project facts", () => 
       const record = readRecord(page.body);
       // The summary's three new facts sit above the detail panels and never
       // displace the record's own sections or its one Edit action.
-      assert.deepEqual(record.sectionTitles(), ["Context", "Record management"]);
+      assert.deepEqual(record.sectionTitles(), ["Context", "Notes", "Record management"]);
       assert.equal(record.edit().label, "Edit task");
       assert.ok(
         record.order(record.factsScope()) < record.order(record.section("Context").element),
         "the summary precedes the detail panels",
+      );
+      assert.ok(
+        record.order(record.section("Notes").element) <
+          record.order(record.section("Record management").element),
+        "Notes sits before Record management",
       );
     } finally {
       await server.close();

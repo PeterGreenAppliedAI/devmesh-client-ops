@@ -325,6 +325,7 @@ function sectionFor(pathname: string, segments: readonly string[]): LayoutSectio
     // The movement endpoint, a task record and its edit form; nothing else.
     if (depth === 2 && namedRecord) return "/tasks";
     if (depth === 3 && namedRecord && third === "edit") return "/tasks";
+    if (depth === 3 && namedRecord && third === "notes") return "/tasks";
     if (depth === 3 && namedRecord && third === "move") return "/tasks";
     return undefined;
   }
