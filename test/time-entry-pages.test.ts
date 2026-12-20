@@ -169,6 +169,102 @@ async function stoppedTimerDraft(): Promise<{ store: Store; base: string; clock:
 }
 
 /**
+ * One independent app with the correction site and a stopped-timer draft
+ * `time-1` started at local 09:00:ss and stopped at local 10:00:45 with the
+ * description `Original`. The clock is left at the stop instant.
+ */
+async function stoppedTimerWithStart(
+  startSecond: number,
+): Promise<{ store: Store; base: string; clock: Clock }> {
+  const app = await startApp({ seed: seedCorrectionSite });
+  app.clock.set(localInstant(9, 0, startSecond));
+  const started = await send(app.base, {
+    method: "POST",
+    path: "/time/timer/start",
+    form: { projectId: "project-1", kind: "build", startedAt: "" },
+  });
+  assert.equal(started.status, 303, "the timer starts");
+  const startedAt = app.store.snapshot().runningTimer!.startedAt;
+  app.clock.set(localInstant(10, 0, 45));
+  const stopped = await send(app.base, {
+    method: "POST",
+    path: "/time/timer/stop",
+    form: { startedAt, description: "Original" },
+  });
+  assert.equal(stopped.status, 303, "the timer stops into a draft");
+  const draft = storedEntry(app.store, "time-1")!;
+  assert.equal(draft.state, "draft", "the stopped timer is a draft");
+  assert.equal(draft.source, "timer");
+  assert.equal(draft.description, "Original");
+  assert.equal(draft.rate, 100, "the copied hourly rate comes from the engagement");
+  assert.equal(draft.roundingRule, "quarter_hour", "the copied rounding rule comes from the engagement");
+  assert.equal(draft.startedAt, localInstant(9, 0, startSecond));
+  assert.equal(draft.endedAt, localInstant(10, 0, 45));
+  assert.equal(draft.minutes, 60);
+  return app;
+}
+
+/** What the open timer editor shows the person after the fixed script ran. */
+interface BrowserTimerState {
+  readonly minutes: string;
+  readonly minutesDisabled: boolean;
+  readonly previewMinutes: string;
+  readonly previewHours: string;
+  readonly previewAmount: string;
+  readonly noteHidden: boolean;
+  readonly warningHidden: boolean;
+  readonly endTime: string;
+  readonly endDate: string;
+  readonly startOffset: string;
+}
+
+/** Read the open timer editor through its data hooks and the browser's own state. */
+async function readTimer(page: BrowserPage): Promise<BrowserTimerState> {
+  const form = page.locator('form[data-time-editor][data-mode="timer"]').first();
+  return await form.evaluate((node) => {
+    const root = node as HTMLFormElement;
+    const text = (selector: string) =>
+      (root.querySelector(selector)?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const minutes = root.querySelector('[data-field="minutes"]') as HTMLInputElement | null;
+    const note = root.querySelector("[data-correction-note]") as HTMLElement | null;
+    const warning = root.querySelector("[data-timer-warning]") as HTMLElement | null;
+    const session = root.querySelector("[data-timer-session]");
+    return {
+      minutes: minutes === null ? "" : minutes.value,
+      minutesDisabled: minutes === null ? false : minutes.disabled,
+      previewMinutes: text("[data-preview-minutes]"),
+      previewHours: text("[data-preview-hours]"),
+      previewAmount: text("[data-preview-amount]"),
+      noteHidden: note === null ? true : note.hidden,
+      warningHidden: warning === null ? true : warning.hidden,
+      endTime: (root.querySelector("[data-end-time]") as HTMLInputElement | null)?.value ?? "",
+      endDate: (root.querySelector("[data-end-date]") as HTMLInputElement | null)?.value ?? "",
+      startOffset: session?.getAttribute("data-start-offset-ms") ?? "",
+    };
+  });
+}
+
+/** Serialize the open timer editor as a browser submits it, choosing its confirmation button. */
+async function serializeTimer(
+  page: BrowserPage,
+  state: "confirmed" | "draft",
+): Promise<{ readonly action: string; readonly controls: Record<string, string> }> {
+  const form = page.locator('form[data-time-editor][data-mode="timer"]').first();
+  return await form.evaluate((node, chosen) => {
+    const element = node as HTMLFormElement;
+    const submitter = element.querySelector(
+      `button[name="state"][value="${chosen}"]`,
+    ) as HTMLButtonElement | null;
+    const data = new FormData(element, submitter ?? undefined);
+    const controls: Record<string, string> = {};
+    for (const [name, value] of data.entries()) {
+      if (typeof value === "string") controls[name] = value;
+    }
+    return { action: element.getAttribute("action") ?? "", controls };
+  }, state);
+}
+
+/**
  * Call the matched POST route for one path against the same store and clock the
  * registered server uses, so a parser refusal can be read before HTTP renders it.
  */
@@ -990,6 +1086,214 @@ describe("the dedicated Time entry pages", () => {
     assert.equal(saved.description, "Revised");
     assert.equal(saved.minutes, 45);
     assert.equal(saved.endedAt, localInstant(10, 0, 45), "the original end seconds are kept");
+  });
+
+  it("D1: previews the precise start seconds of a changed end and confirms the serialized form", async () => {
+    const { store, base } = await stoppedTimerWithStart(30);
+    const edited = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time/time-1");
+      const form = page.locator('form[data-time-editor][data-mode="timer"]').first();
+      const initial = await readTimer(page);
+      await form.locator('[data-field="description"]').fill("Revised");
+      await form.locator("[data-end-time]").fill("09:23");
+      const changed = await readTimer(page);
+      const serialized = await serializeTimer(page, "confirmed");
+      return { initial, changed, serialized };
+    });
+    assert.equal(edited.initial.startOffset, "30000", "the saved start's sub-minute offset is exposed");
+    assert.equal(edited.initial.previewMinutes, "60 min");
+    assert.equal(edited.initial.previewHours, "1 h");
+    assert.equal(edited.initial.previewAmount, "$100.00");
+    assert.equal(edited.changed.endTime, "09:23");
+    assert.equal(edited.changed.minutesDisabled, true, "derived Minutes is excluded while the end differs");
+    assert.equal(edited.changed.minutes, "22", "the 30-second start offset shortens the derived duration");
+    assert.equal(edited.changed.previewMinutes, "22 min");
+    assert.equal(edited.changed.previewHours, "0.25 h");
+    assert.equal(edited.changed.previewAmount, "$25.00");
+    assert.equal(edited.changed.noteHidden, false, "the correction note explains the derived minutes");
+    assert.equal(edited.serialized.action, "/time/time-1");
+    assert.equal(edited.serialized.controls.state, "confirmed");
+    assert.equal(edited.serialized.controls.minutes, undefined, "disabled Minutes is not submitted");
+    assert.equal(edited.serialized.controls.description, "Revised");
+    assert.equal(edited.serialized.controls.endTime, "09:23");
+    assert.equal(edited.serialized.controls.endDate, "2026-12-18");
+
+    const reply = await send(base, {
+      method: "POST",
+      path: edited.serialized.action,
+      form: edited.serialized.controls,
+    });
+    assert.equal(reply.status, 303);
+    assert.equal(reply.headers.location, "/time");
+    const saved = storedEntry(store, "time-1")!;
+    assert.equal(saved.state, "confirmed");
+    assert.equal(saved.description, "Revised");
+    assert.equal(saved.endedAt, localInstant(9, 23, 0));
+    assert.equal(saved.minutes, 22);
+    assert.equal(saved.hours, 0.25);
+    assert.equal(saved.amount, 25);
+  });
+
+  it("D1: confirms the exact action=confirm payload of the precise start fixture", async () => {
+    const { store, base } = await stoppedTimerWithStart(30);
+    const reply = await send(base, {
+      method: "POST",
+      path: "/time/time-1",
+      form: {
+        id: "time-1",
+        endDate: "2026-12-18",
+        endTime: "09:23",
+        minutes: "0",
+        description: "Revised",
+        action: "confirm",
+      },
+    });
+    assert.equal(reply.status, 303, "a valid changed end supersedes the submitted Minutes");
+    assert.equal(reply.headers.location, "/time");
+    const saved = storedEntry(store, "time-1")!;
+    assert.equal(saved.state, "confirmed");
+    assert.equal(saved.description, "Revised");
+    assert.equal(saved.endedAt, localInstant(9, 23, 0));
+    assert.equal(saved.minutes, 22);
+    assert.equal(saved.hours, 0.25);
+    assert.equal(saved.amount, 25);
+  });
+
+  it("D2: restores the pending Minutes when the saved end returns and confirms it", async () => {
+    const { store, base } = await stoppedTimerWithStart(0);
+    const seen = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time/time-1");
+      const form = page.locator('form[data-time-editor][data-mode="timer"]').first();
+      const initial = await readTimer(page);
+      await form.locator('[data-field="minutes"]').fill("45");
+      const pending = await readTimer(page);
+      await form.locator("[data-end-time]").fill("09:30");
+      const derived = await readTimer(page);
+      await form.locator("[data-end-time]").fill("10:00");
+      const restored = await readTimer(page);
+      const serialized = await serializeTimer(page, "confirmed");
+      return { initial, pending, derived, restored, serialized };
+    });
+    assert.equal(seen.initial.minutes, "60");
+    assert.equal(seen.initial.minutesDisabled, false, "an unchanged end keeps Minutes editable");
+    assert.equal(seen.pending.minutes, "45");
+    assert.equal(seen.pending.previewMinutes, "45 min");
+    assert.equal(seen.pending.previewHours, "0.75 h");
+    assert.equal(seen.pending.previewAmount, "$75.00");
+    assert.equal(seen.derived.endTime, "09:30");
+    assert.equal(seen.derived.minutesDisabled, true, "a changed end shows a disabled derived value");
+    assert.equal(seen.derived.minutes, "30");
+    assert.equal(seen.derived.previewMinutes, "30 min");
+    assert.equal(seen.derived.noteHidden, false);
+    assert.equal(seen.restored.endTime, "10:00");
+    assert.equal(seen.restored.minutes, "45", "the latest pending Minutes is restored, not the initial value");
+    assert.equal(seen.restored.minutesDisabled, false);
+    assert.equal(seen.restored.noteHidden, true, "the correction note hides when the saved end returns");
+    assert.equal(seen.restored.previewMinutes, "45 min");
+    assert.equal(seen.restored.previewHours, "0.75 h");
+    assert.equal(seen.restored.previewAmount, "$75.00");
+    assert.equal(seen.serialized.action, "/time/time-1");
+    assert.equal(seen.serialized.controls.state, "confirmed");
+    assert.equal(seen.serialized.controls.minutes, "45");
+    assert.equal(seen.serialized.controls.endTime, "10:00");
+
+    const reply = await send(base, {
+      method: "POST",
+      path: seen.serialized.action,
+      form: seen.serialized.controls,
+    });
+    assert.equal(reply.status, 303);
+    assert.equal(reply.headers.location, "/time");
+    const saved = storedEntry(store, "time-1")!;
+    assert.equal(saved.state, "confirmed");
+    assert.equal(saved.minutes, 45);
+    assert.equal(saved.endedAt, localInstant(10, 0, 45), "the original end seconds are kept");
+  });
+
+  it("D3: keeps zero pending Minutes through an end change and refuses it on an unchanged end", async () => {
+    const { store, base } = await stoppedTimerWithStart(0);
+    const before = JSON.stringify(storedEntry(store, "time-1"));
+    const seen = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openLive(page, base, "/time/time-1");
+      const form = page.locator('form[data-time-editor][data-mode="timer"]').first();
+      await form.locator('[data-field="minutes"]').fill("0");
+      const zero = await readTimer(page);
+      await form.locator("[data-end-time]").fill("09:30");
+      const derived = await readTimer(page);
+      await form.locator("[data-end-time]").fill("10:00");
+      const restored = await readTimer(page);
+      const serialized = await serializeTimer(page, "confirmed");
+      return { zero, derived, restored, serialized };
+    });
+    assert.equal(seen.zero.minutes, "0", "the literal zero is kept");
+    assert.equal(seen.zero.previewMinutes, "—", "zero minutes is unavailable in the calculation display");
+    assert.equal(seen.zero.previewHours, "—");
+    assert.equal(seen.zero.previewAmount, "—");
+    assert.equal(seen.derived.minutes, "30");
+    assert.equal(seen.derived.minutesDisabled, true);
+    assert.equal(seen.restored.minutes, "0", "zero is restored without a numeric fallback");
+    assert.equal(seen.restored.minutesDisabled, false);
+    assert.equal(seen.restored.noteHidden, true);
+    assert.equal(seen.restored.previewMinutes, "—");
+    assert.equal(seen.restored.previewHours, "—");
+    assert.equal(seen.restored.previewAmount, "—");
+    assert.equal(seen.serialized.controls.minutes, "0");
+    assert.equal(seen.serialized.controls.endTime, "10:00");
+
+    const refused = await send(base, {
+      method: "POST",
+      path: seen.serialized.action,
+      form: seen.serialized.controls,
+    });
+    assert.equal(refused.status, 400, "zero minutes is refused when the end is unchanged");
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "timer");
+    assert.equal(attrOf(scope, "action"), "/time/time-1");
+    const association = fieldAssociation(page, scope, "minutes");
+    assert.equal(association.invalid, true, "the Minutes control is marked invalid");
+    assert.equal(
+      association.reason,
+      "minutes must be a whole number of at least 1.",
+      "the accessible description resolves to the visible minutes reason",
+    );
+    const control = (field: string) =>
+      page.descendants(scope).find((element) => attrOf(element, "data-field") === field);
+    assert.equal(attrOf(control("minutes"), "value"), "0", "the submitted zero is retained");
+    assert.equal(attrOf(control("description"), "value"), "Original");
+    assert.match(alertText(page), /minutes must be a whole number of at least 1\./);
+    assert.equal(JSON.stringify(storedEntry(store, "time-1")), before, "the stored draft is unchanged");
+
+    const retried = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await browser.route(`${base}/**`, async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/time/time-1") {
+          await route.fulfill({ status: 400, body: refused.body, contentType: "text/html; charset=utf-8" });
+          return;
+        }
+        if (url.pathname === UI_STYLESHEET_PATH) {
+          await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: UI_STYLE });
+          return;
+        }
+        await route.abort();
+      });
+      await browser.goto(`${base}/time/time-1`, { waitUntil: "load" });
+      const state = await readTimer(browser);
+      const serialized = await serializeTimer(browser, "confirmed");
+      return { state, serialized };
+    });
+    assert.equal(retried.state.minutes, "0", "the refused pending Minutes is initialized");
+    assert.equal(retried.state.minutesDisabled, false);
+    assert.equal(retried.state.previewMinutes, "—");
+    assert.equal(retried.state.previewHours, "—");
+    assert.equal(retried.state.previewAmount, "—");
+    assert.equal(retried.serialized.controls.minutes, "0");
+    const again = await send(base, {
+      method: "POST",
+      path: retried.serialized.action,
+      form: retried.serialized.controls,
+    });
+    assert.equal(again.status, 400, "the refused zero is refused again");
+    assert.equal(JSON.stringify(storedEntry(store, "time-1")), before, "the ledger stays unchanged");
   });
 
   it("serves the locked-entry panel for an invoiced entry and refuses absent or archived ids", async () => {
