@@ -114,6 +114,20 @@ export function invoiceDollars(value: number): string {
   return `$${whole.toString()}.${remainder.toString().padStart(2, "0")}`;
 }
 
+/**
+ * The grouped display form of the invoice total headline: the exact-cent
+ * dollars from `invoiceDollars` with the whole-dollar digits grouped in threes
+ * from the right, following the ledger's own grouping convention. The memo
+ * keeps its ungrouped `invoiceDollars` text.
+ */
+function invoiceHeadlineDollars(value: number): string {
+  const text = invoiceDollars(value);
+  const point = text.indexOf(".");
+  const whole = point === -1 ? text.slice(1) : text.slice(1, point);
+  const fraction = point === -1 ? "" : text.slice(point);
+  return `$${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${fraction}`;
+}
+
 /** Format aggregate hours rounded to two decimals, as the memo's totals do. */
 export function invoiceHours(hours: number): string {
   const rounded = Math.round(hours * 100) / 100;
@@ -259,7 +273,7 @@ export function renderInvoiceTotalCard(
   const prefix = input.prefix;
   const count = preview.totals.count;
   const clients = preview.byClient.length;
-  const amount = preview.totals.amount === null ? "" : invoiceDollars(preview.totals.amount);
+  const amount = preview.totals.amount === null ? "" : invoiceHeadlineDollars(preview.totals.amount);
   const summary = `${invoiceHours(preview.totals.hours)} hours · ${count} ${count === 1 ? "entry" : "entries"} · ${clients} ${clients === 1 ? "client" : "clients"}`;
   const empty = preview.entries.length === 0;
   const trigger = empty

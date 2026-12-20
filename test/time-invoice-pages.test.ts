@@ -11,7 +11,10 @@ import { after, describe, it } from "node:test";
 import { registerRoutes } from "../src/index.ts";
 import { startServer, type StartedServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { Page, visibleText } from "./page-reader.ts";
+import { buildInvoiceMemo } from "../src/invoice-memo.ts";
+import { Page, exactText, visibleText } from "./page-reader.ts";
+import { FormPage, readForm } from "./form-page.ts";
+import { LAYOUT_EPSILON, browserStyles, renderedBox, type BrowserPage, type Theme } from "./browser-styles.ts";
 
 const roots: string[] = [];
 const opened: Store[] = [];
@@ -115,31 +118,229 @@ function alertText(html: string): string {
   return visibleText(alerts[0]);
 }
 
-/** Read one hidden control's value from a form's markup. */
-function hiddenValue(html: string, name: string): string {
-  const match = new RegExp(`name="${name}" value="([^"]*)"`).exec(html);
-  return match === null ? "" : match[1];
+/** The one form inside a marked scope of a page, read through the shared reader. */
+function scopedForm(html: string, marker: string): FormPage {
+  const page = new Page(html);
+  const scopes = page.withAttr(marker);
+  assert.equal(scopes.length, 1, `the page carries one ${marker} scope`);
+  const scope = scopes[0];
+  if (scope.tag === "form") return new FormPage(page, scope);
+  const forms = page.descendants(scope).filter((element) => element.tag === "form");
+  assert.equal(forms.length, 1, `the ${marker} scope carries one form`);
+  return new FormPage(page, forms[0]);
+}
+
+/** The five-entry example workspace: two clients at $100/hour, 16.5 hours and $1,650. */
+async function startExampleApp(): Promise<{ store: Store; base: string; dir: string }> {
+  const dir = tempDir();
+  const store = await openStore(dir, { now: () => NOW });
+  opened.push(store);
+  const server = await startServer({ store, port: 0, routes: registerRoutes(store, { now: () => NOW }), now: () => NOW });
+  servers.push(server);
+  await store.createClient({ name: "Northwind Advisory" });
+  await store.createClient({ name: "Harbor Lane Studio" });
+  await store.createEngagement({ clientId: "client-1", name: "Advisory", hourlyRate: 100, roundingRule: "quarter_hour" });
+  await store.createEngagement({ clientId: "client-2", name: "Studio", hourlyRate: 100, roundingRule: "quarter_hour" });
+  await store.updateTimeSettings({ invoice_prefix: "DEMO" });
+  const entries: readonly (readonly [string, string, number, string])[] = [
+    ["engagement-1", "2026-12-14", 240, "Quarterly planning"],
+    ["engagement-2", "2026-12-15", 240, "Website research"],
+    ["engagement-1", "2026-12-16", 180, "Workshop preparation"],
+    ["engagement-2", "2026-12-17", 240, "Homepage build"],
+    ["engagement-1", "2026-12-18", 90, "Year-end review"],
+  ];
+  for (const [engagementId, date, minutes, description] of entries) {
+    await store.createTimeEntry({ engagementId, date, minutes, kind: "build", description, state: "confirmed" });
+  }
+  return { store, base: server.origin, dir };
+}
+
+
+/** The measure of one rendered control box, with its usable content width. */
+interface MeasuredControl {
+  readonly box: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number; readonly width: number; readonly height: number };
+  readonly usableWidth: number;
+}
+
+/** One control measured inside the rendered period form. */
+async function measureField(view: BrowserPage, field: string): Promise<MeasuredControl> {
+  const locator = view.locator(`[data-invoice-period] [data-field="${field}"]`);
+  assert.equal(await locator.count(), 1, `the ${field} control is rendered once`);
+  const box = await renderedBox(locator, `${field} control`);
+  const inset = await locator.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return (
+      parseFloat(style.borderLeftWidth) +
+      parseFloat(style.borderRightWidth) +
+      parseFloat(style.paddingLeft) +
+      parseFloat(style.paddingRight)
+    );
+  });
+  return { box, usableWidth: box.width - inset };
+}
+
+/** The rendered period form's own outer box. */
+async function measurePeriod(view: BrowserPage): Promise<MeasuredControl> {
+  const box = await renderedBox(view.locator("[data-invoice-period]").first(), "period form");
+  return { box, usableWidth: box.width };
+}
+
+/** The one rendered submit action of the period form. */
+async function measureSubmit(view: BrowserPage): Promise<MeasuredControl> {
+  const box = await renderedBox(view.locator('[data-invoice-period] button[type="submit"]'), "Update preview button");
+  return { box, usableWidth: box.width };
+}
+
+/**
+ * Assert the rendered period form's layout contract at one width and theme:
+ * every control inside the form and viewport, no horizontal scrolling, room for
+ * the value and the native picker, and the width's own arrangement.
+ */
+async function assertPeriodLayout(
+  view: BrowserPage,
+  width: number,
+  at: string,
+  options: { readonly aligned?: boolean } = {},
+): Promise<void> {
+  const number = await measureField(view, "suffix");
+  const from = await measureField(view, "from");
+  const to = await measureField(view, "to");
+  const submit = await measureSubmit(view);
+  const form = await measurePeriod(view);
+  const prefixBox = await renderedBox(view.locator("[data-invoice-prefix]").first(), "invoice prefix");
+  const viewportWidth = await view.evaluate(() => document.documentElement.clientWidth);
+  const scrollWidth = await view.evaluate(() => document.documentElement.scrollWidth);
+  assert.ok(scrollWidth <= viewportWidth + LAYOUT_EPSILON, `${at}: the page does not scroll horizontally (${scrollWidth} vs ${viewportWidth})`);
+
+  for (const [name, control] of [["suffix", number], ["from", from], ["to", to], ["submit", submit]] as const) {
+    assert.ok(control.box.left >= form.box.left - LAYOUT_EPSILON, `${at}: ${name} starts inside the period form`);
+    assert.ok(control.box.right <= form.box.right + LAYOUT_EPSILON, `${at}: ${name} ends inside the period form`);
+    assert.ok(control.box.left >= -LAYOUT_EPSILON, `${at}: ${name} starts inside the viewport`);
+    assert.ok(
+      control.box.right <= viewportWidth + LAYOUT_EPSILON,
+      `${at}: ${name} ends inside the viewport (${control.box.right} vs ${viewportWidth})`,
+    );
+  }
+
+  assert.ok(number.usableWidth >= 40, `${at}: the suffix keeps usable room for its digits (${number.usableWidth})`);
+  for (const [name, control] of [["from", from], ["to", to]] as const) {
+    assert.ok(
+      control.usableWidth >= 110,
+      `${at}: the ${name} date keeps room for its value and picker (${control.usableWidth})`,
+    );
+  }
+  assert.ok(submit.box.height >= 44 - LAYOUT_EPSILON, `${at}: the action keeps its full touch height`);
+
+  if (width <= 760) {
+    // Phone: the number group first, then both dates in one equal-width row,
+    // then the action spanning the combined date row width.
+    assert.ok(number.box.bottom <= from.box.top + LAYOUT_EPSILON, `${at}: the number group sits above the dates`);
+    assert.ok(Math.abs(from.box.top - to.box.top) <= LAYOUT_EPSILON, `${at}: From and To share one row`);
+    assert.ok(from.box.right <= to.box.left + LAYOUT_EPSILON, `${at}: From sits left of To with no overlap`);
+    assert.ok(Math.abs(from.box.width - to.box.width) <= LAYOUT_EPSILON, `${at}: both dates share one width`);
+    assert.ok(submit.box.top >= Math.max(from.box.bottom, to.box.bottom) - LAYOUT_EPSILON, `${at}: the action follows the dates`);
+    const pairLeft = Math.min(from.box.left, to.box.left);
+    const pairRight = Math.max(from.box.right, to.box.right);
+    assert.ok(
+      prefixBox.left <= pairLeft + LAYOUT_EPSILON,
+      `${at}: the number group starts at the pair's left edge (${prefixBox.left} vs ${pairLeft})`,
+    );
+    assert.ok(submit.box.left <= pairLeft + LAYOUT_EPSILON, `${at}: the action starts at the pair's left edge`);
+    assert.ok(submit.box.right >= pairRight - LAYOUT_EPSILON, `${at}: the action reaches the pair's right edge`);
+  } else {
+    // Desktop: one row of bottom-aligned controls, unobstructed.
+    assert.ok(Math.abs(from.box.bottom - to.box.bottom) <= LAYOUT_EPSILON, `${at}: both dates share a bottom edge`);
+    if (options.aligned !== false) {
+      assert.ok(Math.abs(number.box.bottom - from.box.bottom) <= LAYOUT_EPSILON, `${at}: the number group bottom-aligns with the dates`);
+      assert.ok(Math.abs(submit.box.bottom - from.box.bottom) <= LAYOUT_EPSILON, `${at}: the action bottom-aligns with the dates`);
+    }
+    assert.ok(from.box.right <= to.box.left + LAYOUT_EPSILON, `${at}: From sits left of To with no overlap`);
+    assert.ok(to.box.right <= submit.box.left + LAYOUT_EPSILON, `${at}: the dates stay left of the action`);
+  }
+
+  const prefix = (await view.locator("[data-invoice-prefix]").first().innerText()).trim();
+  assert.equal(prefix, "DEMO-", `${at}: the complete prefix is shown`);
+  for (const field of ["suffix", "from", "to"]) {
+    const locator = view.locator(`[data-invoice-period] [data-field="${field}"]`);
+    assert.equal(await locator.isEditable(), true, `${at}: the ${field} control stays editable`);
+  }
 }
 
 describe("registered invoice memo pages", () => {
   it("renders a populated reviewed preview with ordered memo, subtotals and mark confirmation", async () => {
-    const { store, base } = await startApp();
+    const { store, base, dir } = await startExampleApp();
+    const snapshotBefore = store.snapshot();
+    const bytesBefore = workspaceBytes(dir);
     const preview = await send(base, {
       method: "POST",
       path: "/time/invoice-memo/preview",
       form: { suffix: "12", from: "2026-12-14", to: "2026-12-18" },
     });
     assert.equal(preview.status, 200);
-    assert.match(preview.body, /data-invoice-review/);
-    assert.match(preview.body, /DEMO-12/);
-    assert.match(preview.body, /North planning/);
-    assert.match(preview.body, /South build/);
-    assert.ok(preview.body.indexOf("North planning") < preview.body.indexOf("South build"), "entries keep their order");
-    assert.match(preview.body, /data-invoice-subtotals/);
-    assert.match(preview.body, /data-invoice-mark-trigger/);
-    assert.match(preview.body, /data-invoice-confirm/);
-    assert.match(preview.body, /1\.75 hours · 2 entries · 2 clients/);
-    assert.match(preview.body, /data-confirm-number>DEMO-12</);
+    const page = new Page(preview.body);
+    assert.equal(page.withAttr("data-invoice-review").length, 1, "the response is the reviewed page");
+
+    // The restored period form carries the submitted suffix and dates.
+    const period = scopedForm(preview.body, "data-invoice-period");
+    assert.equal(period.action, "/time/invoice-memo/preview");
+    assert.equal(period.method, "post");
+    assert.equal(period.submitLabel, "Update preview");
+    assert.equal(period.value("suffix"), "12");
+    assert.equal(period.value("from"), "2026-12-14");
+    assert.equal(period.value("to"), "2026-12-18");
+    assert.equal(visibleText(page.withAttr("data-invoice-prefix")[0]), "DEMO-");
+
+    // The selectable memo is the shared builder's text, byte for byte, in date
+    // order with its ungrouped dollars and the client subtotals closing it.
+    const memo = exactText(page.withAttr("data-invoice-memo-text")[0]);
+    assert.equal(
+      memo,
+      buildInvoiceMemo(snapshotBefore, { invoiceNumber: "12", from: "2026-12-14", to: "2026-12-18" }),
+    );
+    const descriptions = [
+      "Quarterly planning",
+      "Website research",
+      "Workshop preparation",
+      "Homepage build",
+      "Year-end review",
+    ];
+    const positions = descriptions.map((description) => memo.indexOf(description));
+    assert.ok(positions.every((position) => position >= 0), "every dated description is in the memo");
+    assert.deepEqual([...positions].sort((a, b) => a - b), positions, "the memo lists the entries in date order");
+    assert.match(memo, /Total: 16\.5 hrs \$1650$/);
+
+    // The headline, summary, ordered client subtotals and status.
+    assert.equal(visibleText(page.withAttr("data-invoice-amount")[0]), "$1,650");
+    assert.equal(
+      visibleText(page.withAttr("data-invoice-summary")[0]),
+      "16.5 hours · 5 entries · 2 clients",
+    );
+    assert.equal(visibleText(page.withAttr("data-invoice-status")[0]), "Unbilled");
+    assert.deepEqual(
+      page.withAttr("data-client-name").map((element) => visibleText(element)),
+      ["Northwind Advisory", "Harbor Lane Studio"],
+    );
+    assert.deepEqual(
+      page.withAttr("data-client-amount").map((element) => visibleText(element)),
+      ["$850", "$800"],
+    );
+
+    // The mark action opens its confirmation, which posts the five known values.
+    assert.equal(visibleText(page.withAttr("data-invoice-mark-trigger")[0]), "Mark entries invoiced");
+    assert.equal(visibleText(page.withAttr("data-confirm-number")[0]), "DEMO-12");
+    assert.equal(visibleText(page.withAttr("data-confirm-amount")[0]), "$1650");
+    const confirm = scopedForm(preview.body, "data-invoice-confirm");
+    assert.equal(confirm.action, "/time/invoice-memo/mark");
+    assert.deepEqual(Object.keys(confirm.values).sort(), ["digest", "from", "invoiceNumber", "suffix", "to"]);
+    assert.equal(confirm.values["invoiceNumber"], "DEMO-12");
+    assert.equal(confirm.values["suffix"], "12");
+    assert.equal(confirm.values["from"], "2026-12-14");
+    assert.equal(confirm.values["to"], "2026-12-18");
+    assert.notEqual(confirm.values["digest"], "");
+
+    // Previewing writes nothing.
+    assert.deepEqual(store.snapshot(), snapshotBefore);
+    assert.equal(workspaceBytes(dir), bytesBefore);
   });
 
   it("refuses a stale mark on the restored period form and marks a fresh review", async () => {
@@ -149,7 +350,7 @@ describe("registered invoice memo pages", () => {
       path: "/time/invoice-memo/preview",
       form: { suffix: "12", from: "2026-12-14", to: "2026-12-18" },
     });
-    const digest = hiddenValue(preview.body, "digest");
+    const digest = scopedForm(preview.body, "data-invoice-confirm").values["digest"] ?? "";
     assert.notEqual(digest, "");
 
     // A changed selection makes the reviewed digest stale: the refusal restores the period form.
@@ -160,10 +361,18 @@ describe("registered invoice memo pages", () => {
       form: { suffix: "12", from: "2026-12-14", to: "2026-12-18", invoiceNumber: "DEMO-12", digest },
     });
     assert.equal(stale.status, 400);
-    assert.match(stale.body, /data-invoice-period/);
-    assert.match(stale.body, /Update the preview/);
-    assert.match(stale.body, /name="suffix"[^>]*value="12"/);
-    assert.match(stale.body, /name="from"[^>]*value="2026-12-14"/);
+    const restored = scopedForm(stale.body, "data-invoice-period");
+    assert.equal(restored.action, "/time/invoice-memo/preview", "a stale mark returns to the preview target");
+    assert.equal(restored.submitLabel, "Update preview");
+    assert.match(restored.alert, /Update the preview/, "the refusal asks for a fresh preview");
+    assert.equal(restored.value("suffix"), "12");
+    assert.equal(restored.value("from"), "2026-12-14");
+    assert.equal(restored.value("to"), "2026-12-18");
+    assert.equal(
+      readForm(new Page(stale.body)).action,
+      "/time/invoice-memo/preview",
+      "the stale mark's own target is not offered again",
+    );
 
     // A fresh review marks the whole batch and redirects back to the memo page.
     const fresh = await send(base, {
@@ -171,11 +380,10 @@ describe("registered invoice memo pages", () => {
       path: "/time/invoice-memo/preview",
       form: { suffix: "12", from: "2026-12-14", to: "2026-12-18" },
     });
-    const freshDigest = hiddenValue(fresh.body, "digest");
     const marked = await send(base, {
       method: "POST",
       path: "/time/invoice-memo/mark",
-      form: { suffix: "12", from: "2026-12-14", to: "2026-12-18", invoiceNumber: "DEMO-12", digest: freshDigest },
+      form: { ...scopedForm(fresh.body, "data-invoice-confirm").values },
     });
     assert.equal(marked.status, 303);
     assert.equal(marked.headers.location, "/time/invoice-memo");
@@ -183,9 +391,16 @@ describe("registered invoice memo pages", () => {
     // The memo page now shows the locked invoice group and its clear control.
     const memo = await send(base, { path: "/time/invoice-memo" });
     assert.equal(memo.status, 200);
-    assert.match(memo.body, /data-locked-result/);
-    assert.match(memo.body, /data-locked-number>DEMO-12</);
-    assert.match(memo.body, /action="\/time\/time-1\/clear-invoice"/);
+    const memoPage = new Page(memo.body);
+    assert.equal(memoPage.withAttr("data-locked-result").length, 1, "the memo page shows the locked result");
+    assert.equal(visibleText(memoPage.withAttr("data-locked-number")[0]), "DEMO-12");
+    const lockForms = memoPage
+      .withAttr("data-form")
+      .filter((element) => element.tag === "form")
+      .map((element) => new FormPage(memoPage, element));
+    const clear = lockForms.filter((form) => form.action === "/time/time-1/clear-invoice");
+    assert.equal(clear.length, 1, "the locked entry offers its own clear target");
+    assert.equal(clear[0].values["id"], "time-1");
 
     // Clearing one entry returns to the memo page and frees it for editing.
     const cleared = await send(base, { method: "POST", path: "/time/time-1/clear-invoice", form: { id: "time-1" } });
@@ -203,8 +418,12 @@ describe("registered invoice memo pages", () => {
       form: { suffix: "", from: "2026-12-14", to: "2026-12-18", invoiceNumber: "DEMO-", digest: "x" },
     });
     assert.equal(stale.status, 400);
-    assert.match(stale.body, /data-invoice-period/);
-    assert.match(stale.body, /action="\/time\/invoice-memo\/preview"/);
+    const period = scopedForm(stale.body, "data-invoice-period");
+    assert.equal(period.action, "/time/invoice-memo/preview");
+    assert.equal(period.value("suffix"), "", "an empty suffix comes back blank and editable");
+    assert.equal(period.control("suffix")?.required, true, "the suffix is still required");
+    assert.equal(period.value("from"), "2026-12-14");
+    assert.equal(period.value("to"), "2026-12-18");
   });
 });
 
@@ -330,5 +549,57 @@ describe("registered clear-invoice submissions", () => {
     assert.equal(identicalRepeat.headers.location, "/time/invoice-memo");
     const cleared = store.snapshot().timeEntries ?? [];
     assert.deepEqual(cleared.map((entry) => entry.invoiceNumber), ["", "DEMO-12"]);
+  });
+});
+
+describe("rendered invoice period layout", () => {
+  const browserFixture = browserStyles();
+  const THEMES: readonly Theme[] = ["light", "dark"];
+  const WIDTHS: readonly number[] = [1366, 390];
+
+  it("fits the period controls and pairs the phone dates in both themes", async () => {
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const { base } = await startExampleApp();
+        const at = `${width}px ${theme}`;
+        await browserFixture.withPage({ origin: base, path: "/time/invoice-memo" }, { width, theme }, async (view) => {
+          // The opening form: the whole period is visible and enterable.
+          await assertPeriodLayout(view, width, `${at} opening`);
+          assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "");
+
+          // Fill the literal suffix and the native dates, then submit through the real button.
+          await view.locator('[data-invoice-period] [data-field="suffix"]').fill("12");
+          await view.locator('[data-invoice-period] [data-field="from"]').fill("2026-12-14");
+          await view.locator('[data-invoice-period] [data-field="to"]').fill("2026-12-18");
+          await Promise.all([
+            view.waitForSelector("[data-invoice-review]"),
+            view.locator('[data-invoice-period] button[type="submit"]').click(),
+          ]);
+
+          // The reviewed response repeats the arrangement with the submitted values.
+          await assertPeriodLayout(view, width, `${at} reviewed`);
+          assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "12");
+          assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
+          assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-18");
+          const headline = view.locator("[data-invoice-amount]");
+          assert.equal((await headline.innerText()).trim(), "$1,650", `${at}: the reviewed headline is grouped`);
+          const headlineBox = await renderedBox(headline, "invoice headline");
+          const viewportWidth = await view.evaluate(() => document.documentElement.clientWidth);
+          assert.ok(headlineBox.right <= viewportWidth + LAYOUT_EPSILON, `${at}: the headline stays inside the page width`);
+
+          // A refused submission restores the form with the same arrangement.
+          await view.locator('[data-invoice-period] [data-field="suffix"]').fill("");
+          await Promise.all([
+            view.waitForSelector('[role="alert"]'),
+            view.locator('[data-invoice-period] button[type="submit"]').click(),
+          ]);
+          await assertPeriodLayout(view, width, `${at} restored`, { aligned: false });
+          assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "");
+          assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
+          assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-18");
+          assert.match(await view.locator('[role="alert"]').innerText(), /nonblank/i);
+        });
+      }
+    }
   });
 });

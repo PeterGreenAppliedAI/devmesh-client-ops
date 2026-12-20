@@ -95,6 +95,28 @@ async function seeded(prefix = "DEMO"): Promise<Store> {
   return store;
 }
 
+/** The five-entry example workspace: two clients at $100/hour, 16.5 hours and $1,650. */
+async function seededExample(): Promise<Store> {
+  const store = await openStore(tempDir(), { now: () => NOW });
+  opened.push(store);
+  await store.createClient({ name: "Northwind Advisory" });
+  await store.createClient({ name: "Harbor Lane Studio" });
+  await store.createEngagement({ clientId: "client-1", name: "Advisory", hourlyRate: 100, roundingRule: "quarter_hour" });
+  await store.createEngagement({ clientId: "client-2", name: "Studio", hourlyRate: 100, roundingRule: "quarter_hour" });
+  await store.updateTimeSettings({ invoice_prefix: "DEMO" });
+  const entries: readonly (readonly [string, string, number, string])[] = [
+    ["engagement-1", "2026-12-14", 240, "Quarterly planning"],
+    ["engagement-2", "2026-12-15", 240, "Website research"],
+    ["engagement-1", "2026-12-16", 180, "Workshop preparation"],
+    ["engagement-2", "2026-12-17", 240, "Homepage build"],
+    ["engagement-1", "2026-12-18", 90, "Year-end review"],
+  ];
+  for (const [engagementId, date, minutes, description] of entries) {
+    await store.createTimeEntry({ engagementId, date, minutes, kind: "build", description, state: "confirmed" });
+  }
+  return store;
+}
+
 /** One panel input reading the store's current snapshot at the injected clock. */
 function inputOf(store: Store, overrides: Partial<InvoicePanelInput> = {}): InvoicePanelInput {
   return { snapshot: store.snapshot(), now: NOW, prefix: "inv", ...overrides };
@@ -246,6 +268,42 @@ describe("D1 memo preview and total card", () => {
       page.withAttr("data-client-amount").map((element) => visibleText(element)),
       ["$75", "$80"],
     );
+  });
+
+  it("groups the headline dollars while the memo keeps its ungrouped total", async () => {
+    const store = await seededExample();
+    const preview = previewOf(store);
+    const page = new Page(
+      renderInvoiceMemoPanel(inputOf(store), preview) +
+        renderInvoiceTotalCard(inputOf(store), preview, previewDigest(preview, "12")),
+    );
+    assert.equal(visibleText(page.withAttr("data-invoice-amount")[0]), "$1,650");
+    assert.equal(
+      visibleText(page.withAttr("data-invoice-summary")[0]),
+      "16.5 hours · 5 entries · 2 clients",
+    );
+    const memo = exactText(page.withAttr("data-invoice-memo-text")[0]);
+    assert.equal(memo, buildInvoiceMemo(store.snapshot(), { invoiceNumber: "12", from: START, to: END }));
+    assert.match(memo, /Total: 16\.5 hrs \$1650$/);
+    assert.deepEqual(
+      page.withAttr("data-client-amount").map((element) => visibleText(element)),
+      ["$850", "$800"],
+    );
+  });
+
+  it("groups a fractional four-or-more-digit headline and keeps its cents", async () => {
+    const store = await openStore(tempDir(), { now: () => NOW });
+    opened.push(store);
+    await store.createClient({ name: "Fractional" });
+    await store.createEngagement({ clientId: "client-1", name: "Retainer", hourlyRate: 246.91, roundingRule: "quarter_hour" });
+    await store.updateTimeSettings({ invoice_prefix: "DEMO" });
+    for (const date of ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18"]) {
+      await store.createTimeEntry({ engagementId: "engagement-1", date, minutes: 600, kind: "build", description: `Work ${date}`, state: "confirmed" });
+    }
+    const preview = previewOf(store);
+    const page = new Page(renderInvoiceTotalCard(inputOf(store), preview, previewDigest(preview, "12")));
+    assert.equal(visibleText(page.withAttr("data-invoice-amount")[0]), "$12,345.50");
+    assert.equal(invoiceDollars(12345.5), "$12345.50", "the exported memo formatter stays ungrouped");
   });
 
   it("formats aggregate hours and dollars as the memo conventions do", () => {
