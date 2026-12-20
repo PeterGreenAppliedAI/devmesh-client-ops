@@ -319,6 +319,46 @@ describe("manual-entry correction choices", () => {
     assert.equal(JSON.stringify(store.snapshot()), before, "the parser refusal changes nothing");
   });
 
+  it("D1: associates a store validation refusal with the submitted field and keeps the placement choices", async () => {
+    const store = await seeded();
+    const before = JSON.stringify(store.snapshot());
+    const error = await refusal(store, {
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      description: "",
+      action: "confirm",
+    });
+    assert.equal(error.message, "time entry.description must be nonblank on a confirmed entry");
+    assert.equal(error.action, "/new/time-entry");
+    assert.deepEqual(error.values, {
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      description: "",
+      action: "confirm",
+    });
+    assert.deepEqual(error.fieldErrors, [
+      {
+        field: "description",
+        message: "time entry.description must be nonblank on a confirmed entry",
+        value: "",
+      },
+    ]);
+    // The manual placement choices stay installed and the literal definitions stay intact.
+    assert.deepEqual(
+      error.fields.find((field) => field.name === "projectId")!.options!.map((choice) => [choice.value, choice.label]),
+      [["", "Choose a project"], ["project-1", "Workshop"]],
+    );
+    assert.deepEqual(
+      error.fields.map((field) => field.name),
+      ["clientId", "engagementId", "projectId", "date", "minutes", "kind", "description", "type", "rate", "action"],
+    );
+    assert.equal(JSON.stringify(store.snapshot()), before, "reading the refusal writes nothing");
+  });
+
   it("offers the same choices on a store validation and a missing selector refusal", async () => {
     const store = await hier();
     const base = {
@@ -604,6 +644,40 @@ describe("D2 time settings", () => {
     assert.equal(store.snapshot().settings!.idle_prompt_minutes, 45);
   });
 
+  it("D3: associates a store refusal on the invoice prefix with its submitted string", async () => {
+    const store = await seeded();
+    await post(store, {}, "/time/settings", { invoice_prefix: "DEMO" });
+    const before = JSON.stringify(store.snapshot());
+    const submitted = {
+      weekly_target_hours: "30",
+      idle_prompt_minutes: "45",
+      invoice_prefix: "AC\nME",
+    };
+    await assert.rejects(
+      () => post(store, {}, "/time/settings", submitted),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        assert.equal(error.message, "invoice_prefix must be single-line text");
+        assert.equal(error.action, "/time/settings");
+        assert.deepEqual(error.values, submitted);
+        assert.deepEqual(error.fieldErrors, [
+          {
+            field: "invoice_prefix",
+            message: "invoice_prefix must be single-line text",
+            value: "AC\nME",
+          },
+        ]);
+        assert.deepEqual(
+          error.fields.map((field: FieldSpec) => field.name),
+          ["weekly_target_hours", "idle_prompt_minutes", "invoice_prefix"],
+        );
+        return true;
+      },
+    );
+    assert.equal(JSON.stringify(store.snapshot()), before, "the refused settings save changes nothing");
+    assert.equal(store.snapshot().settings!.invoice_prefix, "DEMO", "the stored prefix stays DEMO");
+  });
+
   it("D2: refuses a fractional idle interval and a below-target weekly hours value", async () => {
     const store = await seeded();
     for (const idle of ["4.5", "45.0", "-1", "abc"]) {
@@ -737,6 +811,7 @@ describe("D3 timer transitions", () => {
         assert.deepEqual(error.values, { startedAt: "2026-12-18T09:00:00.000Z" });
         assert.deepEqual(error.fields.map((field: FieldSpec) => field.name), ["startedAt"]);
         assert.equal(error.fields[0]!.hidden, true);
+        assert.deepEqual(error.fieldErrors, [], "a summary-only session refusal carries no field association");
         return true;
       },
     );
@@ -986,6 +1061,45 @@ describe("partial edits and corrected ends", () => {
     assert.equal(entry.date, "2026-12-18");
     assert.equal(entry.description, "Original");
     assert.equal(entry.rate, 100);
+  });
+
+  it("D2: associates a store refusal on an edited entry date with the submitted date", async () => {
+    const store = await seeded();
+    await store.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: 30,
+      kind: "prep",
+      description: "Original",
+      state: "confirmed",
+    });
+    const before = JSON.stringify(store.snapshot());
+    const submitted = { date: "2026-02-30", description: "Keep this" };
+    await assert.rejects(
+      () => post(store, {}, "/time/time-1", submitted),
+      (error: unknown) => {
+        assert.ok(error instanceof FormError);
+        assert.equal(error.message, "time entry edit.date must be a real calendar date");
+        assert.equal(error.action, "/time/time-1");
+        assert.deepEqual(error.values, submitted);
+        assert.deepEqual(error.fieldErrors, [
+          {
+            field: "date",
+            message: "time entry edit.date must be a real calendar date",
+            value: "2026-02-30",
+          },
+        ]);
+        assert.deepEqual(
+          error.fields.map((field: FieldSpec) => field.name).sort(),
+          ["date", "description", "id"],
+          "only the supplied controls and the entry's own identity are shown",
+        );
+        assert.equal(error.fields.find((field: FieldSpec) => field.name === "id")!.value, "time-1");
+        return true;
+      },
+    );
+    assert.equal(JSON.stringify(store.snapshot()), before, "the refused edit leaves the stored entry unchanged");
+    assert.equal(storedEntry(store, "time-1")!.date, "2026-12-18");
   });
 
   it("keeps supplied values and identity, and omits unsupplied fields, on a refused partial edit", async () => {
