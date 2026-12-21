@@ -695,6 +695,22 @@ export interface EntryEditForm {
  * hidden identity, which carries the authoritative id the matched path named
  * and never anything the form supplied.
  */
+/**
+ * The entry detail and end controls that mark a submission as an editor form
+ * rather than a sparse state command: one of these beside a state names the
+ * complete editor the person was shown.
+ */
+const EDITOR_SUBMISSION_CONTROLS = Object.freeze([
+  "id",
+  "date",
+  "kind",
+  "type",
+  "description",
+  "rate",
+  "endDate",
+  "endTime",
+] as const);
+
 function editFieldsFor(values: Record<string, string>, entry: TimeEntryView): readonly FieldSpec[] {
   return Object.freeze(
     ENTRY_EDIT_FIELDS.filter(
@@ -743,13 +759,19 @@ export function readEntryEditForm(
  * already determines the saved duration: `correctTimerEntryEnd` recomputes the
  * minutes from the session, so a submitted minutes control is not parsed in
  * that branch (it is merely kept in `values` for a corrected form). Only when
- * the end is omitted or unchanged does a supplied nonempty minutes control have
- * to pass `positiveInteger` and become the edit's minutes.
+ * the end is omitted or unchanged does a supplied minutes control have to pass
+ * `positiveInteger` and become the edit's minutes: a nonempty value always, and
+ * an explicitly blank value when a saved draft is being confirmed through an
+ * editor submission (one carrying an entry detail or end control beside its
+ * state command), because an unavailable duration cannot confirm the stored
+ * one. An omitted minutes control and a sparse state command keep their
+ * partial-edit semantics, and Save draft never validates a blank minutes.
  *
  * A supplied nonempty `state` is validated first; a recognized submit action
  * (`confirm` or `draft`) then decides the final state, overriding it. Either
  * recognized action also counts as an edit by itself, and the mapping is
- * applied before the empty-edit refusal so it works on its own.
+ * applied before the minutes decision and the empty-edit refusal so both use
+ * the effective confirmation without duplicating the action precedence.
  */
 function parseEntryEditForm(
   form: FormValues,
@@ -781,14 +803,6 @@ function parseEntryEditForm(
     localDayOf(entry.endedAt) === submittedEnd.day &&
     localTimeOf(entry.endedAt) === submittedEnd.time;
   const endedAt = submittedEnd === undefined || unchanged ? undefined : submittedEnd.instant;
-  // A changed end determines the duration, so minutes are only read and
-  // validated when no changed end does.
-  if (endedAt === undefined) {
-    const minutesText = text(values, "minutes");
-    if (minutesText !== undefined && minutesText !== "") {
-      edit.minutes = positiveInteger(minutesText, "minutes", action, values, fields);
-    }
-  }
   const kindText = text(values, "kind");
   if (kindText !== undefined) {
     edit.kind = enumValue<TimeEntryKind>(kindText, TIME_ENTRY_KINDS, "kind", action, values, fields);
@@ -811,6 +825,22 @@ function parseEntryEditForm(
   const submitAction = text(values, "action");
   if (submitAction === "confirm") edit.state = "confirmed";
   else if (submitAction === "draft") edit.state = "draft";
+  // A changed end determines the duration, so minutes are only read and
+  // validated when no changed end does. With an omitted or unchanged end, a
+  // supplied nonempty Minutes control must pass `positiveInteger`, and so must
+  // an explicitly blank one when the saved draft is being confirmed through an
+  // editor submission: the preview shows no duration to confirm. The missing
+  // Minutes control and a sparse state command keep their partial-edit
+  // semantics.
+  if (endedAt === undefined) {
+    const minutesText = text(values, "minutes");
+    const editorSubmission = EDITOR_SUBMISSION_CONTROLS.some((name) => supplied(values, name));
+    const confirmingDraft =
+      entry.state === "draft" && edit.state === "confirmed" && editorSubmission;
+    if (minutesText !== undefined && (minutesText !== "" || confirmingDraft)) {
+      edit.minutes = positiveInteger(minutesText, "minutes", action, values, fields);
+    }
+  }
   if (Object.keys(edit).length === 0 && endedAt === undefined) {
     const message = "Supply at least one change to the entry.";
     throw refusal(action, values, fields, message);
