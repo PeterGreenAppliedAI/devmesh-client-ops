@@ -387,9 +387,27 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
         // Parsing stays separate from store-error classification: an
         // unsupported control is refused before any request value is restored,
         // and its empty control list is left untouched.
+        // The shared correction decision reads the current stored hierarchy:
+        // the route owns the one snapshot and passes the pure adapter a narrow
+        // read-only projection of the visible engagements with their billing
+        // terms and the visible projects with their stored ownership.
         let form: NewEntryForm;
         try {
-          form = readNewEntryForm(request.form);
+          const snapshot = store.snapshot();
+          const facts = placementOptions(snapshot);
+          form = readNewEntryForm(request.form, {
+            engagements: facts.engagements.map((engagement) => ({
+              id: engagement.id,
+              clientId: engagement.clientId,
+              hourlyRate: engagement.hourlyRate,
+              roundingRule: engagement.roundingRule,
+            })),
+            projects: facts.projects.map((project) => ({
+              id: project.id,
+              engagementId: project.engagementId,
+              clientId: project.clientId,
+            })),
+          });
         } catch (error) {
           if (error instanceof FormError) throw manualRefusal(error);
           throw error;

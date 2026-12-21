@@ -24,6 +24,7 @@ import {
   type FieldSpec,
 } from "./html.ts";
 import type { InvoicePreview, InvoiceStampReview } from "./invoice-memo.ts";
+import type { RoundingRule } from "./model.ts";
 import { requireTimerTimestamp } from "./timer.ts";
 import {
   TIME_ENTRY_KINDS,
@@ -83,6 +84,8 @@ export const TIME_ACTION_FIELDS: Readonly<Record<TimeAction, readonly string[]>>
     "rate",
     "action",
     "pendingEngagementId",
+    "correctionEngagementId",
+    "correctionInheritedRate",
   ]),
   "timer-start": Object.freeze([
     "clientId",
@@ -414,6 +417,32 @@ function readPlacement(values: Record<string, string>): {
   return placement;
 }
 
+/** One visible engagement's identity and current billing terms. */
+export interface NewEntryEngagementFacts {
+  readonly id: string;
+  readonly clientId: string;
+  readonly hourlyRate: number | null;
+  readonly roundingRule: RoundingRule;
+}
+
+/** One visible project's stored owner facts. */
+export interface NewEntryProjectFacts {
+  readonly id: string;
+  readonly engagementId: string;
+  readonly clientId: string;
+}
+
+/**
+ * The narrow read-only placement facts the manual correction decision reads:
+ * the currently visible engagement ids with their billing terms and the
+ * currently visible projects with their stored ownership. The route reads one
+ * snapshot and supplies this projection, so the adapter stays pure.
+ */
+export interface NewEntryPlacementFacts {
+  readonly engagements: readonly NewEntryEngagementFacts[];
+  readonly projects: readonly NewEntryProjectFacts[];
+}
+
 /** One read manual-entry submission. */
 export interface NewEntryForm {
   readonly input: TimeEntryCreate;
@@ -421,13 +450,32 @@ export interface NewEntryForm {
   readonly fields: readonly FieldSpec[];
 }
 
+/** A complete valid dollar rate string: whole digits and at most two decimals. */
+function validRateText(raw: string): boolean {
+  return /^[0-9]+(\.[0-9]{1,2})?$/.test(raw);
+}
+
 /**
  * Read the manual-entry creation form. Placement selectors and the optional
  * type and rate are copied only when supplied and nonempty; the rate inherits
  * the engagement's pricing when blank, and the two submit actions select the
  * entry's state, with `confirm` selecting confirmed and anything else draft.
+ *
+ * A correction carries the identity of the engagement its editor was rendered
+ * for and, only when the rendered rate was a copy of that engagement's price,
+ * `correctionInheritedRate`. An empty or omitted engagement cannot resolve still
+ * unresolved correction context: a previous engagement that has become
+ * unavailable with a placement remaining, or a still-conflicting visible
+ * project, restores the previous engagement for redisplay and is refused before
+ * the store input is built. An explicitly selected replacement engagement omits
+ * the rate when it is blank or still the previous inherited amount by value,
+ * so the store copies the replacement's current terms; a distinct valid override
+ * is kept.
  */
-export function readNewEntryForm(form: FormValues): NewEntryForm {
+export function readNewEntryForm(
+  form: FormValues,
+  placement: NewEntryPlacementFacts = { engagements: [], projects: [] },
+): NewEntryForm {
   const action = "new-entry";
   const values = readActionForm(action, form);
   const fields = NEW_ENTRY_FIELDS;
@@ -444,36 +492,99 @@ export function readNewEntryForm(form: FormValues): NewEntryForm {
   // placement or billing terms of its own.
   const pendingEngagementId = text(values, "pendingEngagementId") ?? "";
   const submittedEngagementId = text(values, "engagementId") ?? "";
+  const submittedClientId = text(values, "clientId") ?? "";
+  const submittedProjectId = text(values, "projectId") ?? "";
+  const correctionEngagementId = text(values, "correctionEngagementId") ?? "";
+  const correctionInheritedRate = text(values, "correctionInheritedRate") ?? "";
   const correctionValues =
     pendingEngagementId !== "" && submittedEngagementId === ""
       ? { ...values, engagementId: pendingEngagementId }
       : values;
-  const date = text(correctionValues, "date") ?? "";
-  const minutesText = text(correctionValues, "minutes") ?? "";
-  const kindText = text(correctionValues, "kind") ?? "";
-  const description = text(correctionValues, "description") ?? "";
-  const minutes = positiveInteger(minutesText, "minutes", action, correctionValues, fields);
-  const kind = enumValue<TimeEntryKind>(kindText, TIME_ENTRY_KINDS, "kind", action, correctionValues, fields);
-  const typeText = text(correctionValues, "type");
+  // Replacement pricing is prepared before any field validation can throw, so
+  // a refused replacement is shown with the replacement's own default copied
+  // amount and a regenerated correction context rather than the old copied
+  // amount, which a later retry could otherwise read as an override. A nonempty
+  // submitted engagement differing from the rendered correction engagement is an
+  // explicit replacement; a blank rate or a complete valid rate numerically
+  // equal to the previous inherited amount leaves the store to inherit the
+  // replacement's current rate. Distinct overrides, zero included, are kept.
+  const replacement =
+    submittedEngagementId !== "" && submittedEngagementId !== correctionEngagementId
+      ? placement.engagements.find((engagement) => engagement.id === submittedEngagementId)
+      : undefined;
+  const replacementDefault =
+    replacement === undefined || replacement.hourlyRate === null ? "" : String(replacement.hourlyRate);
+  const submittedRateText = text(correctionValues, "rate") ?? "";
+  const unchangedInherited =
+    submittedRateText !== "" &&
+    correctionInheritedRate !== "" &&
+    validRateText(submittedRateText) &&
+    validRateText(correctionInheritedRate) &&
+    Number(submittedRateText) === Number(correctionInheritedRate);
+  const inheritsReplacement = replacement !== undefined && (submittedRateText === "" || unchangedInherited);
+  const effectiveValues: FormValues = inheritsReplacement
+    ? {
+        ...correctionValues,
+        rate: replacementDefault,
+        correctionEngagementId: submittedEngagementId,
+        correctionInheritedRate: replacementDefault,
+      }
+    : correctionValues;
+  const date = text(effectiveValues, "date") ?? "";
+  const minutesText = text(effectiveValues, "minutes") ?? "";
+  const kindText = text(effectiveValues, "kind") ?? "";
+  const description = text(effectiveValues, "description") ?? "";
+  const minutes = positiveInteger(minutesText, "minutes", action, effectiveValues, fields);
+  const kind = enumValue<TimeEntryKind>(kindText, TIME_ENTRY_KINDS, "kind", action, effectiveValues, fields);
+  const typeText = text(effectiveValues, "type");
   const type = typeText === undefined || typeText === ""
     ? undefined
-    : enumValue<TimeEntryType>(typeText, TIME_ENTRY_TYPES, "type", action, correctionValues, fields);
-  const rateText = text(correctionValues, "rate");
-  const rate = rateText === undefined || rateText === "" ? undefined : rateValue(rateText, action, correctionValues, fields);
+    : enumValue<TimeEntryType>(typeText, TIME_ENTRY_TYPES, "type", action, effectiveValues, fields);
+  const rateText = text(effectiveValues, "rate");
+  const rate = inheritsReplacement
+    ? undefined
+    : rateText === undefined || rateText === ""
+      ? undefined
+      : rateValue(rateText, action, effectiveValues, fields);
   // An unresolved correction with an empty or omitted engagement is refused
   // before the store input is built, even when a project could supply an
   // engagement, so no unresolved placement is inferred and saved.
   if (pendingEngagementId !== "" && submittedEngagementId === "") {
     throw refusal(
       action,
-      correctionValues,
+      effectiveValues,
       fields,
       "Choose another engagement before saving this entry.",
     );
   }
+  // The same unresolved decision covers a correction whose rendered engagement
+  // has become unavailable while a placement remains, and a still-conflicting
+  // visible project, which an empty engagement cannot resolve through its stored
+  // owner. The previous engagement is restored for the refused editor; a fully
+  // cleared placement keeps its ordinary empty-placement refusal.
+  if (correctionEngagementId !== "" && submittedEngagementId === "") {
+    const previousVisible = placement.engagements.some(
+      (engagement) => engagement.id === correctionEngagementId,
+    );
+    const placementRemains = submittedClientId !== "" || submittedProjectId !== "";
+    const selectedProject =
+      submittedProjectId === ""
+        ? undefined
+        : placement.projects.find((project) => project.id === submittedProjectId);
+    const projectConflict =
+      selectedProject !== undefined && selectedProject.engagementId !== correctionEngagementId;
+    if ((!previousVisible && placementRemains) || projectConflict) {
+      throw refusal(
+        action,
+        { ...effectiveValues, engagementId: correctionEngagementId },
+        fields,
+        "Choose another engagement before saving this entry.",
+      );
+    }
+  }
   const state: TimeEntryState = submit === "confirm" ? "confirmed" : "draft";
   const input: TimeEntryCreate = {
-    ...readPlacement(correctionValues),
+    ...readPlacement(effectiveValues),
     date,
     minutes,
     kind,
@@ -483,7 +594,7 @@ export function readNewEntryForm(form: FormValues): NewEntryForm {
   };
   if (type !== undefined) (input as { type?: TimeEntryType }).type = type;
   if (rate !== undefined) (input as { rate?: number | null }).rate = rate;
-  return { input, values: correctionValues, fields };
+  return { input, values: effectiveValues, fields };
 }
 
 /** One read timer start submission: its input and its session expectation. */

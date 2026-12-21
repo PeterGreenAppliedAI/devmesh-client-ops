@@ -784,6 +784,39 @@ export function renderManualEditor(input: EditorInput): string {
     ? parsedRateText(defaultRate)
     : parsedRateText(submittedRate);
   const minutes = parsedMinutesText(valueOf(values, "minutes", ""));
+  // The correction context: a correction carries the identity of the
+  // engagement its editor was rendered for, including a resolved parent or a
+  // conflicting selection, and carries the copied amount only when the person's
+  // rate still represents that engagement's stored hourly rate. The comparison
+  // is numeric and falls back to the stored billing terms and the retained
+  // correction amount once the engagement has become unavailable, so an old
+  // copied amount is never mistaken for an explicit override.
+  const renderedEngagementId = input.values === undefined ? "" : engagementId;
+  const renderedEngagementRecord =
+    renderedEngagementId === ""
+      ? undefined
+      : options.engagements.find((engagement) => engagement.id === renderedEngagementId) ??
+        input.snapshot.engagements.find((engagement) => engagement.id === renderedEngagementId);
+  const storedHourlyRate =
+    renderedEngagementRecord === undefined ? null : renderedEngagementRecord.hourlyRate ?? null;
+  const displayedRate =
+    submittedRate === undefined || submittedRate === ""
+      ? parsedRateText(defaultRate)
+      : parsedRateText(submittedRate);
+  const retainedInherited = values["correctionInheritedRate"] ?? "";
+  let inheritedRate = "";
+  if (renderedEngagementId !== "" && displayedRate !== null) {
+    if (storedHourlyRate !== null && displayedRate === storedHourlyRate) {
+      inheritedRate = String(storedHourlyRate);
+    } else if (retainedInherited !== "" && parsedRateText(retainedInherited) === displayedRate) {
+      inheritedRate = retainedInherited;
+    }
+  }
+  const correctionFields =
+    renderedEngagementId === ""
+      ? ""
+      : hiddenField("correctionEngagementId", renderedEngagementId) +
+        (inheritedRate === "" ? "" : hiddenField("correctionInheritedRate", inheritedRate));
   const placement = renderPlacementMarkup(
     prepared,
     { clientId, engagementId, projectId },
@@ -815,6 +848,7 @@ export function renderManualEditor(input: EditorInput): string {
   return (
     `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["new-entry"])}" class="te-editor te-editor-manual" data-form data-time-editor data-mode="manual"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)} novalidate>` +
     (unavailableEngagement === undefined ? "" : hiddenField("pendingEngagementId", unavailableEngagement.id)) +
+    correctionFields +
     renderSummary(prepared) +
     `<div class="te-ledger">` +
     `<section class="te-panel">` +

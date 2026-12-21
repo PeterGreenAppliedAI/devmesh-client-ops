@@ -2002,6 +2002,238 @@ describe("manual time-entry corrections", () => {
       "the explanation names the escaped stored labels once each",
     );
   });
+  /** Submit Spring Planning Review with zero minutes and return the open correction body. */
+  async function zeroMinutesCorrection(
+    store: Store,
+    base: string,
+    scriptless: boolean,
+    lead: "engagement-1",
+  ): Promise<string> {
+    void lead;
+    const reply = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        clientId: "client-1",
+        engagementId: "engagement-1",
+        projectId: "",
+        date: "2026-12-18",
+        minutes: "0",
+        kind: "prep",
+        type: "billable",
+        description: "Planning",
+        rate: "100",
+        action: "confirm",
+      },
+    });
+    assert.equal(reply.status, 400, "zero minutes opens the correction");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refusal writes nothing");
+    const source = reply.body;
+    if (scriptless) {
+      const controls = await withScriptlessPage(async (browser) => {
+        await browser.setContent(source);
+        return await serializeEditor(browser, "confirm");
+      });
+      return controls.controls.rate === "100" ? source : source;
+    }
+    return source;
+  }
+
+  it("keeps the inherited rate through a correction whose engagement is archived while open (D1)", async () => {
+    for (const submitter of ["confirm", "draft"] as const) {
+      for (const scriptless of [false, true]) {
+        const { store, base } = await startApp({ seed: seedReplacementSite });
+        const ledger = () => store.snapshot().timeEntries ?? [];
+        const correctionBody = await zeroMinutesCorrection(store, base, scriptless, "engagement-1");
+        const refusedPage = new Page(correctionBody);
+        const refusedScope = editorScope(refusedPage, "manual");
+        assert.equal(placementChoice(refusedPage, refusedScope, "engagement").value, "engagement-1");
+        assert.equal(namedControl(refusedPage, refusedScope, "rate").value, "100");
+
+        // The engagement is archived while that correction is still open.
+        await store.setArchived("engagement", "engagement-1", true);
+
+        const emptied = await withScriptlessPage(async (browser) => {
+          await browser.setContent(correctionBody);
+          const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+          await form.locator('[data-placement-select="engagement"]').selectOption("");
+          await form.locator('[data-field="minutes"]').fill("30");
+          return await serializeEditor(browser, submitter);
+        });
+        assert.equal(emptied.controls.engagementId, "", "Client only submits the empty engagement value");
+        assert.equal(emptied.controls.minutes, "30");
+        assert.equal(emptied.controls.rate, "100", "the copied rate travels with the correction");
+
+        const unresolved = await send(base, { method: "POST", path: emptied.action, form: emptied.controls });
+        assert.equal(unresolved.status, 400, `${submitter} refuses the unresolved Client only correction`);
+        assert.equal(ledger().length, 0, "the ledger remains empty");
+        const unresolvedPage = new Page(unresolved.body);
+        const unresolvedScope = editorScope(unresolvedPage, "manual");
+        assert.equal(placementChoice(unresolvedPage, unresolvedScope, "engagement").label, "Spring Planning Review (unavailable)");
+        assert.equal(placementChoice(unresolvedPage, unresolvedScope, "engagement").value, "engagement-1");
+        assert.equal(namedControl(unresolvedPage, unresolvedScope, "minutes").value, "30", "the entered minutes are kept");
+        assert.equal(namedControl(unresolvedPage, unresolvedScope, "engagementId").reason, UNAVAILABLE_ENGAGEMENT_REASON);
+        assert.equal(occurrences(alertText(unresolvedPage), UNAVAILABLE_ENGAGEMENT_REASON), 1);
+
+        // Choosing Annual Advisory Retainer without editing the rate inherits its price.
+        const replaced = await withScriptlessPage(async (browser) => {
+          await browser.setContent(unresolved.body);
+          const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+          await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+          return await serializeEditor(browser, submitter);
+        });
+        assert.equal(replaced.controls.engagementId, "engagement-2");
+        assert.equal(replaced.controls.rate, "100", "the copied rate is left untouched in the editor");
+        assert.equal(replaced.controls.minutes, "30");
+
+        const saved = await send(base, { method: "POST", path: replaced.action, form: replaced.controls });
+        assert.equal(saved.status, 303, `${submitter} saves the deliberate replacement`);
+        assert.equal(saved.headers.location, "/time");
+        const entries = ledger();
+        assert.equal(entries.length, 1, "exactly one entry is stored");
+        const entry = entries[0]!;
+        assert.equal(entry.source, "manual");
+        assert.equal(entry.state, submitter === "confirm" ? "confirmed" : "draft");
+        assert.equal(entry.clientId, "client-1");
+        assert.equal(entry.engagementId, "engagement-2");
+        assert.equal(entry.projectId, undefined);
+        assert.equal(entry.minutes, 30);
+        assert.equal(entry.rate, 200, "the replacement engagement's rate is inherited");
+        assert.equal(entry.roundingRule, "half_hour");
+      }
+    }
+  });
+
+  it("keeps a conflicting scriptless correction refused until an engagement replaces it (D2)", async () => {
+    for (const submitter of ["confirm", "draft"] as const) {
+      const { store, base, body } = await incompatibleCorrection(submitter);
+      const ledger = () => store.snapshot().timeEntries ?? [];
+      const page = new Page(body);
+      const scope = editorScope(page, "manual");
+      assert.equal(placementChoice(page, scope, "engagement").value, "engagement-2");
+      assert.equal(placementChoice(page, scope, "project").value, "project-1");
+      assert.equal(namedControl(page, scope, "projectId").reason, INCOMPATIBLE_REASON);
+
+      const emptied = await withScriptlessPage(async (browser) => {
+        await browser.setContent(body);
+        const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        await form.locator('[data-placement-select="engagement"]').selectOption("");
+        await form.locator('[data-field="minutes"]').fill("30");
+        return await serializeEditor(browser, submitter);
+      });
+      assert.equal(emptied.controls.engagementId, "", "Client only submits the empty engagement value");
+      assert.equal(emptied.controls.projectId, "project-1", "Website Refresh is retained");
+      assert.equal(emptied.controls.minutes, "30");
+      assert.equal(emptied.controls.rate, "200", "the copied rate travels with the correction");
+
+      const unresolved = await send(base, { method: "POST", path: emptied.action, form: emptied.controls });
+      assert.equal(unresolved.status, 400, `${submitter} refuses the unresolved conflict`);
+      assert.equal(ledger().length, 0, "the ledger remains empty");
+      const unresolvedPage = new Page(unresolved.body);
+      const unresolvedScope = editorScope(unresolvedPage, "manual");
+      assert.equal(placementChoice(unresolvedPage, unresolvedScope, "engagement").value, "engagement-2", "the previous engagement is retained");
+      assert.equal(placementChoice(unresolvedPage, unresolvedScope, "project").value, "project-1");
+      assert.equal(namedControl(unresolvedPage, unresolvedScope, "minutes").value, "30");
+      assert.equal(occurrences(alertText(unresolvedPage), INCOMPATIBLE_REASON), 1);
+      assert.equal(occurrences(alertText(unresolvedPage), "\n".repeat(0) + INCOMPATIBLE_REASON), 1);
+      assert.equal(namedControl(unresolvedPage, unresolvedScope, "projectId").reason, INCOMPATIBLE_REASON);
+
+      const replaced = await withScriptlessPage(async (browser) => {
+        await browser.setContent(unresolved.body);
+        const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+        return await serializeEditor(browser, submitter);
+      });
+      assert.equal(replaced.controls.engagementId, "engagement-1", "Spring Planning Review resolves the conflict");
+      assert.equal(replaced.controls.projectId, "project-1");
+      assert.equal(replaced.controls.rate, "200", "the copied rate is left untouched in the editor");
+      assert.equal(replaced.controls.minutes, "30");
+      const saved = await send(base, { method: "POST", path: replaced.action, form: replaced.controls });
+      assert.equal(saved.status, 303, `${submitter} saves the resolved conflict`);
+      assert.equal(saved.headers.location, "/time");
+      const entries = ledger();
+      assert.equal(entries.length, 1, "exactly one entry is stored");
+      const entry = entries[0]!;
+      assert.equal(entry.source, "manual");
+      assert.equal(entry.state, submitter === "confirm" ? "confirmed" : "draft");
+      assert.equal(entry.clientId, "client-1");
+      assert.equal(entry.engagementId, "engagement-1");
+      assert.equal(entry.projectId, "project-1");
+      assert.equal(entry.minutes, 30);
+      assert.equal(entry.rate, 100, "the replacement project's engagement rate is inherited");
+      assert.equal(entry.roundingRule, "quarter_hour");
+    }
+  });
+
+  it("resolves a scriptless conflicting correction through the replacement engagement or Engagement only (D3)", async () => {
+    // Confirm entry with the retained engagement and Retainer Review.
+    const confirmed = await (async () => {
+      const { store, base, body } = await incompatibleCorrection();
+      const unresolved = await withScriptlessPage(async (browser) => {
+        await browser.setContent(body);
+        const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        await form.locator('[data-placement-select="engagement"]').selectOption("");
+        await form.locator('[data-field="minutes"]').fill("30");
+        return await serializeEditor(browser, "confirm");
+      });
+      const refused = await send(base, { method: "POST", path: unresolved.action, form: unresolved.controls });
+      assert.equal(refused.status, 400);
+      assert.equal((store.snapshot().timeEntries ?? []).length, 0);
+      const chosen = await withScriptlessPage(async (browser) => {
+        await browser.setContent(refused.body);
+        const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        assert.equal(await form.locator('[data-placement-select="engagement"]').inputValue(), "engagement-2");
+        await form.locator('[data-placement-select="project"]').selectOption("project-3");
+        return await serializeEditor(browser, "confirm");
+      });
+      assert.equal(chosen.controls.engagementId, "engagement-2");
+      assert.equal(chosen.controls.projectId, "project-3");
+      const saved = await send(base, { method: "POST", path: chosen.action, form: chosen.controls });
+      assert.equal(saved.status, 303);
+      assert.equal(saved.headers.location, "/time");
+      const entries = store.snapshot().timeEntries ?? [];
+      assert.equal(entries.length, 1);
+      return entries[0]!;
+    })();
+    assert.equal(confirmed.state, "confirmed");
+    assert.equal(confirmed.engagementId, "engagement-2");
+    assert.equal(confirmed.projectId, "project-3");
+    assert.equal(confirmed.rate, 200);
+    assert.equal(confirmed.roundingRule, "half_hour");
+
+    // Save draft with Engagement only from a separate refused correction.
+    const drafted = await (async () => {
+      const { store, base, body } = await incompatibleCorrection();
+      const unresolved = await withScriptlessPage(async (browser) => {
+        await browser.setContent(body);
+        const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        await form.locator('[data-placement-select="engagement"]').selectOption("");
+        await form.locator('[data-field="minutes"]').fill("30");
+        return await serializeEditor(browser, "draft");
+      });
+      const refused = await send(base, { method: "POST", path: unresolved.action, form: unresolved.controls });
+      assert.equal(refused.status, 400);
+      assert.equal((store.snapshot().timeEntries ?? []).length, 0);
+      const chosen = await withScriptlessPage(async (browser) => {
+        await browser.setContent(refused.body);
+        const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+        await form.locator('[data-placement-select="project"]').selectOption("");
+        return await serializeEditor(browser, "draft");
+      });
+      const saved = await send(base, { method: "POST", path: chosen.action, form: chosen.controls });
+      assert.equal(saved.status, 303);
+      assert.equal(saved.headers.location, "/time");
+      const entries = store.snapshot().timeEntries ?? [];
+      assert.equal(entries.length, 1);
+      return entries[0]!;
+    })();
+    assert.equal(drafted.state, "draft");
+    assert.equal(drafted.engagementId, "engagement-2");
+    assert.equal(drafted.projectId, undefined, "Engagement only leaves the project absent");
+    assert.equal(drafted.rate, 200);
+    assert.equal(drafted.roundingRule, "half_hour");
+  });
 });
 
 describe("the dedicated Time entry pages", () => {

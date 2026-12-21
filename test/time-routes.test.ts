@@ -564,6 +564,197 @@ describe("manual-entry correction choices", () => {
     assert.equal(JSON.stringify(store.snapshot()), before, "no other action accepts the correction context");
   });
 
+  it("admits the correction context on the manual action alone and keeps it out of the store", async () => {
+    const store = await hier();
+    const before = JSON.stringify(store.snapshot());
+    let startError: FormError | undefined;
+    await assert.rejects(
+      () => post(store, {}, "/time/timer/start", { correctionEngagementId: "engagement-1", projectId: "project-1" }),
+      (thrown: unknown) => {
+        assert.ok(thrown instanceof FormError);
+        startError = thrown;
+        return true;
+      },
+    );
+    assert.match(startError!.message, /unsupported field "correctionEngagementId"/);
+    let startInherited: FormError | undefined;
+    await assert.rejects(
+      () => post(store, {}, "/time/timer/start", { correctionInheritedRate: "100", projectId: "project-1" }),
+      (thrown: unknown) => {
+        assert.ok(thrown instanceof FormError);
+        startInherited = thrown;
+        return true;
+      },
+    );
+    assert.match(startInherited!.message, /unsupported field "correctionInheritedRate"/);
+    assert.equal(JSON.stringify(store.snapshot()), before, "no other action accepts the correction context");
+
+    const result = await post(store, {}, "/new/time-entry", {
+      clientId: "client-1",
+      engagementId: "engagement-1",
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      type: "billable",
+      description: "Planning",
+      rate: "100",
+      correctionEngagementId: "engagement-1",
+      correctionInheritedRate: "100",
+      action: "confirm",
+    });
+    assert.equal(locationOf(result), "/time");
+    const entry = storedEntry(store, "time-1")!;
+    assert.equal(entry.engagementId, "engagement-1");
+    assert.equal(entry.projectId, "project-1");
+    assert.equal(entry.rate, 100, "an equal explicit rate stays the entry's own amount");
+    assert.equal("correctionEngagementId" in (entry as unknown as Record<string, unknown>), false);
+    assert.equal("correctionInheritedRate" in (entry as unknown as Record<string, unknown>), false);
+  });
+
+  it("refuses an empty engagement that still carries unresolved correction context", async () => {
+    const store = await hier();
+    const before = JSON.stringify(store.snapshot());
+    // A visible previous engagement with a conflicting visible project.
+    const conflicting = await refusal(store, {
+      clientId: "client-1",
+      engagementId: "",
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      type: "billable",
+      description: "Planning",
+      rate: "200",
+      correctionEngagementId: "engagement-2",
+      correctionInheritedRate: "200",
+      action: "confirm",
+    });
+    assert.equal(conflicting.message, "Choose another engagement before saving this entry.");
+    assert.equal(conflicting.values.engagementId, "engagement-2", "the previous engagement is restored for redisplay");
+    assert.equal(conflicting.values.projectId, "project-1", "the independently submitted project is kept");
+    assert.equal(JSON.stringify(store.snapshot()), before, "the unresolved refusal writes nothing");
+
+    // An unavailable previous engagement with a placement remaining.
+    await store.setArchived("engagement", "engagement-1", true);
+    const archived = JSON.stringify(store.snapshot());
+    const unavailable = await refusal(store, {
+      clientId: "client-2",
+      engagementId: "",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      description: "Planning",
+      correctionEngagementId: "engagement-1",
+      correctionInheritedRate: "300",
+      action: "draft",
+    });
+    assert.equal(unavailable.message, "Choose another engagement before saving this entry.");
+    assert.equal(unavailable.values.engagementId, "engagement-1");
+    assert.equal(unavailable.values.clientId, "client-2", "the submitted client is preserved");
+    assert.equal(JSON.stringify(store.snapshot()), archived);
+
+    // A fully cleared ordinary placement keeps its own empty-placement refusal.
+    const cleared = await assert.rejects(
+      () => post(store, {}, "/new/time-entry", {
+        date: "2026-12-18",
+        minutes: "30",
+        kind: "prep",
+        description: "Planning",
+        correctionEngagementId: "engagement-2",
+        action: "confirm",
+      }),
+      (thrown: unknown) => thrown instanceof FormError,
+    );
+    void cleared;
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0);
+  });
+
+  it("omits rate for an explicit replacement when blank or equal by value and keeps distinct overrides", async () => {
+    const store = await hier();
+    const base = {
+      clientId: "client-2",
+      engagementId: "engagement-2",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      type: "billable",
+      description: "Planning",
+      correctionEngagementId: "engagement-1",
+      action: "confirm",
+    };
+    // Blank copied amount inherits the replacement's current rate.
+    const blank = await post(store, {}, "/new/time-entry", {
+      ...base,
+      rate: "",
+      correctionInheritedRate: "300",
+    });
+    assert.equal(locationOf(blank), "/time");
+    assert.equal(storedEntry(store, "time-1")!.rate, 200, "a blank rate inherits the replacement's rate");
+    assert.equal(storedEntry(store, "time-1")!.roundingRule, "half_hour");
+
+    // Numerically equal decimal spellings count as the inherited amount.
+    const decimal = await post(store, {}, "/new/time-entry", {
+      ...base,
+      rate: "300.00",
+      correctionInheritedRate: "300",
+    });
+    assert.equal(locationOf(decimal), "/time");
+    assert.equal(storedEntry(store, "time-2")!.rate, 200, "an equivalent decimal copied amount is inherited");
+
+    // Distinct overrides, including zero and 150, stay explicit.
+    const zero = await post(store, {}, "/new/time-entry", { ...base, rate: "0", correctionInheritedRate: "300" });
+    assert.equal(locationOf(zero), "/time");
+    assert.equal(storedEntry(store, "time-3")!.rate, 0, "a zero override is preserved");
+    const override = await post(store, {}, "/new/time-entry", {
+      ...base,
+      rate: "150",
+      correctionInheritedRate: "300",
+    });
+    assert.equal(locationOf(override), "/time");
+    assert.equal(storedEntry(store, "time-4")!.rate, 150, "a distinct override is preserved");
+
+    // An invalid rate keeps the existing readable refusal.
+    await assert.rejects(
+      () => post(store, {}, "/new/time-entry", { ...base, rate: "1.234", correctionInheritedRate: "300" }),
+      (thrown: unknown) =>
+        thrown instanceof FormError && thrown.message === "rate must be a nonnegative dollar amount with at most two decimal places.",
+    );
+    assert.equal((store.snapshot().timeEntries ?? []).length, 4);
+  });
+
+  it("regenerates the replacement's copied rate context through a repeated validation failure", async () => {
+    const store = await hier();
+    const first = await refusal(store, {
+      clientId: "client-2",
+      engagementId: "engagement-2",
+      date: "2026-12-18",
+      minutes: "0",
+      kind: "prep",
+      type: "billable",
+      description: "Planning",
+      rate: "300",
+      correctionEngagementId: "engagement-1",
+      correctionInheritedRate: "300",
+      action: "confirm",
+    });
+    assert.equal(first.message, "minutes must be a whole number of at least 1.");
+    assert.equal(first.values.rate, "200", "the refused editor shows the replacement's copied amount");
+    assert.equal(first.values.correctionEngagementId, "engagement-2", "the context follows the replacement");
+    assert.equal(first.values.correctionInheritedRate, "200", "the copied amount is regenerated");
+
+    const saved = await post(store, {}, "/new/time-entry", {
+      ...first.values,
+      minutes: "30",
+      action: "confirm",
+    });
+    assert.equal(locationOf(saved), "/time");
+    const entry = storedEntry(store, "time-1")!;
+    assert.equal(entry.engagementId, "engagement-2");
+    assert.equal(entry.rate, 200);
+    assert.equal(entry.roundingRule, "half_hour");
+  });
+
   it("saves an explicit replacement engagement with an explicit rate override and no copied context", async () => {
     const store = await hier();
     const result = await post(store, {}, "/new/time-entry", {
