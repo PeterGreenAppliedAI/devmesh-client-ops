@@ -70,24 +70,36 @@ function mutableClock(at: string): MutableClock {
 }
 
 async function seededTimer(
-  options: { readonly pauseAt?: string; readonly clientName?: string } = {},
-): Promise<{ readonly store: Store; readonly snapshot: Snapshot }> {
-  const clock = mutableClock(START);
+  options: { readonly pauseAt?: string; readonly clientName?: string; readonly start?: string } = {},
+): Promise<{ readonly store: Store; readonly snapshot: Snapshot; readonly clock: MutableClock }> {
+  const start = options.start ?? START;
+  const clock = mutableClock(start);
   const store = await openStore(tempDir(), { now: clock.now });
   stores.push(store);
   await store.createClient({ name: options.clientName ?? "North" });
   await store.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 100 });
-  clock.set(START);
+  clock.set(start);
   await store.startTimer({ clientId: "client-1", engagementId: "engagement-1", kind: "research" });
   if (options.pauseAt !== undefined) {
     clock.set(options.pauseAt);
     await store.pauseTimer();
   }
-  return { store, snapshot: store.snapshot() };
+  return { store, snapshot: store.snapshot(), clock };
 }
 
 function timerLayout(snapshot: Snapshot, reference: string, timer?: TimerContext): LayoutContext {
   return layoutContextFor("/", snapshot, timer ?? timerContextFor(snapshot, new Date(reference)));
+}
+
+/**
+ * The timer context one response builds with an explicit server zone and offset,
+ * so a fixture can hold the zone fixed while the offset changes across a
+ * daylight-saving transition.
+ */
+function zonedTimer(snapshot: Snapshot, reference: string, offsetMinutes: number): TimerContext {
+  const timer = timerContextFor(snapshot, new Date(reference));
+  assert.ok(timer !== undefined, "the seeded session has a timer context");
+  return { ...timer, serverTimeZone: "America/New_York", serverOffsetMinutes: offsetMinutes };
 }
 
 interface PostedForm {
@@ -95,7 +107,15 @@ interface PostedForm {
   readonly fields: Readonly<Record<string, string>>;
 }
 
-/** Serve one rendered document under the timer origin with its own headers and sheet. */
+/**
+ * Serve one rendered document under the timer origin with its own headers and
+ * sheet, pausing the controlled clock exactly at `at` so the page reads the
+ * literal instants of an example. Storage is seeded once per browser tab so a
+ * later navigation cannot overwrite the interaction a Resume POST recorded;
+ * an untrusted click's submission is cancelled in the fixture only; and when a
+ * resumed document is supplied it answers `/` after the Resume POST has been
+ * captured. Returns the origin so a test can navigate again by itself.
+ */
 async function openRendered(
   page: BrowserPage,
   rendered: ReturnType<typeof renderPage>,
@@ -103,14 +123,35 @@ async function openRendered(
     readonly at: string;
     readonly posts: PostedForm[];
     readonly storage?: Readonly<Record<string, unknown>>;
+    readonly resumed?: ReturnType<typeof renderPage>;
   },
-): Promise<void> {
+): Promise<string> {
   const origin = "http://timer.test";
   await page.clock.install({ time: new Date(options.at) });
-  await page.clock.pauseAt(new Date(new Date(options.at).getTime() + 500));
+  await page.clock.pauseAt(new Date(options.at));
+  await page.addInitScript(() => {
+    window.addEventListener(
+      "click",
+      (event) => {
+        if (event.isTrusted === false) document.documentElement.dataset.timerSyntheticClick = "1";
+      },
+      true,
+    );
+    document.addEventListener(
+      "submit",
+      (event) => {
+        if (document.documentElement.dataset.timerSyntheticClick !== "1") return;
+        delete document.documentElement.dataset.timerSyntheticClick;
+        event.preventDefault();
+      },
+      true,
+    );
+  });
   if (options.storage !== undefined) {
     await page.addInitScript((entries: Readonly<Record<string, unknown>>) => {
       try {
+        if (window.sessionStorage.getItem("timerFixtureSeeded") === "1") return;
+        window.sessionStorage.setItem("timerFixtureSeeded", "1");
         for (const [key, value] of Object.entries(entries)) {
           window.localStorage.setItem(key, JSON.stringify(value));
         }
@@ -135,7 +176,8 @@ async function openRendered(
       return;
     }
     if (url.pathname === "/") {
-      await route.fulfill({ status: 200, headers: { ...rendered.headers }, body: rendered.html });
+      const document = options.resumed !== undefined && options.posts.length > 0 ? options.resumed : rendered;
+      await route.fulfill({ status: 200, headers: { ...document.headers }, body: document.html });
       return;
     }
     if (url.pathname === UI_STYLESHEET_PATH) {
@@ -156,10 +198,53 @@ async function openRendered(
     await route.abort();
   });
   await page.goto(`${origin}/`, { waitUntil: "load" });
+  return origin;
+}
+
+
+/** Wait in real time until the fixture's generic submitted response has rendered. */
+async function waitForSubmitted(page: BrowserPage): Promise<void> {
+  for (let attempt = 0; attempt < 400; attempt += 1) {
+    const body = await page
+      .evaluate(() => document.body?.textContent ?? "")
+      .catch(() => "");
+    if (body === "submitted") return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail("the captured form POST rendered its submitted response");
+}
+
+/** Reach the Resume control with real Tab presses, so Enter activates it natively. */
+async function tabToResume(page: BrowserPage): Promise<void> {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    await page.keyboard.press("Tab");
+    const label = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? "");
+    if (label === "Resume timer") return;
+  }
+  assert.fail("the Resume control is reachable from the keyboard");
 }
 
 function timerRegion(page: BrowserPage) {
   return page.getByRole("region", { name: "Running timer" });
+}
+
+/** Read the shared interaction instant one page has stored for a session. */
+async function storedInteraction(page: BrowserPage, startedAt: string): Promise<number | null> {
+  return await page.evaluate((key) => {
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return null;
+    try {
+      const parsed = JSON.parse(raw) as { at?: unknown };
+      return typeof parsed.at === "number" ? parsed.at : null;
+    } catch {
+      return null;
+    }
+  }, `devmesh.timer.idle.${startedAt}`);
+}
+
+/** True when the idle dialog is closed, read by its accessible heading. */
+async function idlePromptCount(page: BrowserPage): Promise<number> {
+  return await page.getByRole("heading", { name: "Still on this?" }).count();
 }
 
 function clockText(page: BrowserPage): Promise<string> {
@@ -271,6 +356,159 @@ describe("timer bar: D1 rendered shell states", () => {
   });
 });
 
+describe("timer bar: D1 trusted Resume activation across the New York daylight-saving transition", () => {
+  const D1_START = "2026-03-08T06:30:00.000Z";
+  const D1_PAUSE = "2026-03-08T06:40:00.000Z";
+  const D1_RENDER = "2026-03-08T06:45:00.000Z";
+  const D1_RESUME = "2026-03-08T13:20:00.000Z";
+  const D1_RESUMED_RENDER = "2026-03-08T13:21:00.000Z";
+  const D1_CLEAR_UNTIL = "2026-03-08T14:49:59.000Z";
+  const D1_PROMPT_AT = "2026-03-08T14:50:00.000Z";
+  const D1_KEY = `devmesh.timer.idle.${D1_START}`;
+
+  /**
+   * One fixture run: the paused March session, the synthetic and unrelated
+   * inputs that must leave the interaction alone, a trusted activation of the
+   * named sort, the captured Resume POST and the resumed document with its own
+   * rendered headers and HTML in the same browser context.
+   */
+  async function d1ResumeRun(activation: "pointer" | "keyboard"): Promise<void> {
+    const seeded = await seededTimer({ start: D1_START, pauseAt: D1_PAUSE });
+    const pausedSnapshot = seeded.snapshot;
+    const pausedDocument = renderPage(
+      "Home",
+      "<p>body</p>",
+      timerLayout(pausedSnapshot, D1_RENDER, zonedTimer(pausedSnapshot, D1_RENDER, -300)),
+    );
+    seeded.clock.set(D1_RESUME);
+    await seeded.store.resumeTimer();
+    seeded.clock.set(D1_RESUMED_RENDER);
+    const resumedSnapshot = seeded.store.snapshot();
+    const resumedDocument = renderPage(
+      "Home",
+      "<p>body</p>",
+      timerLayout(resumedSnapshot, D1_RESUMED_RENDER, zonedTimer(resumedSnapshot, D1_RESUMED_RENDER, -240)),
+    );
+
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      const posts: PostedForm[] = [];
+      const origin = await openRendered(page, pausedDocument, {
+        at: D1_RENDER,
+        posts,
+        storage: { [D1_KEY]: { at: Date.parse(D1_PAUSE) } },
+        resumed: resumedDocument,
+      });
+      // The paused bar at 06:45Z: frozen at the paused duration, no prompt, and
+      // the seeded 06:40Z interaction in place.
+      assert.equal(await clockText(page), "00:10:00", "the paused March clock shows the frozen 10 minutes");
+      assert.equal(await idlePromptCount(page), 0, "a paused session opens no idle prompt");
+      assert.equal(await storedInteraction(page, D1_START), Date.parse(D1_PAUSE), "the older interaction is seeded from the pause instant");
+
+      // Advance to the activation instant: still frozen, still no prompt.
+      await page.clock.fastForward(Date.parse(D1_RESUME) - Date.parse(D1_RENDER));
+      assert.equal(
+        new Date(await page.evaluate(() => Date.now())).toISOString(),
+        D1_RESUME,
+        "the paused page's controlled clock reads 13:20Z",
+      );
+      assert.equal(await clockText(page), "00:10:00", "the paused clock stays frozen at 13:20Z");
+      assert.equal(await idlePromptCount(page), 0, "the paused page opens no idle prompt at 13:20Z");
+
+      // Unrelated trusted input while paused advances nothing.
+      await page.keyboard.press("Shift");
+      await timerRegion(page).getByText("North", { exact: true }).click();
+      assert.equal(
+        await storedInteraction(page, D1_START),
+        Date.parse(D1_PAUSE),
+        "unrelated trusted input while paused leaves the interaction unchanged",
+      );
+
+      // A synthetic Resume click advances nothing and posts nothing: the fixture
+      // cancels only that synthetic submission, so the page stays in place.
+      await page
+        .getByRole("button", { name: "Resume timer" })
+        .evaluate((element) => {
+          element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        });
+      await page.waitForTimeout(150);
+      assert.equal(posts.length, 0, "a synthetic Resume click posts nothing");
+      assert.equal(
+        await storedInteraction(page, D1_START),
+        Date.parse(D1_PAUSE),
+        "a synthetic Resume click leaves the interaction unchanged",
+      );
+
+      // A real person activates Resume at 13:20Z: 09:20 server-local.
+      if (activation === "pointer") {
+        await page.getByRole("button", { name: "Resume timer" }).click();
+      } else {
+        await tabToResume(page);
+        await page.keyboard.press("Enter");
+      }
+      await waitForSubmitted(page);
+      assert.equal(posts.length, 1, "the Resume form posts once");
+      assert.equal(posts[0].path, TIME_ACTION_TARGETS["timer-resume"], "Resume posts to the guarded resume target");
+      assert.deepEqual(
+        posts[0].fields,
+        { startedAt: D1_START },
+        "Resume posts the canonical session identity",
+      );
+      assert.equal(
+        await storedInteraction(page, D1_START),
+        Date.parse(D1_RESUME),
+        "the shared interaction value becomes the trusted activation instant",
+      );
+
+      // The resumed document is served at 13:21Z in the same browser context.
+      await page.clock.fastForward(Date.parse(D1_RESUMED_RENDER) - Date.parse(D1_RESUME));
+      await page.goto(`${origin}/`, { waitUntil: "load" });
+      assert.equal(
+        new Date(await page.evaluate(() => Date.now())).toISOString(),
+        D1_RESUMED_RENDER,
+        "the resumed document loads at 13:21Z",
+      );
+      assert.equal(await clockText(page), "00:11:00", "the resumed clock continues from the paused duration");
+      assert.equal(await idlePromptCount(page), 0, "the resumed page opens no prompt at 13:21Z");
+
+      // Clear of the prompt through 14:49:59Z.
+      await page.clock.fastForward(Date.parse(D1_CLEAR_UNTIL) - Date.parse(D1_RESUMED_RENDER));
+      assert.equal(
+        new Date(await page.evaluate(() => Date.now())).toISOString(),
+        D1_CLEAR_UNTIL,
+        "the resumed page reaches 14:49:59Z",
+      );
+      assert.equal(await idlePromptCount(page), 0, "the resumed page stays clear of the prompt through 14:49:59Z");
+
+      // At 14:50Z: 90 idle minutes and the captured 09:20 server-local end.
+      await page.clock.fastForward(Date.parse(D1_PROMPT_AT) - Date.parse(D1_CLEAR_UNTIL));
+      assert.equal(
+        await page.getByRole("heading", { name: "Still on this?" }).isVisible(),
+        true,
+        "the resumed page opens the idle dialog at 14:50Z",
+      );
+      assert.equal(await page.locator("[data-timer-idle-who]").innerText(), "North · Research", "the dialog names the client and kind");
+      assert.equal(await page.locator("[data-timer-idle-minutes]").innerText(), "90", "the dialog reports 90 idle minutes");
+      await page.getByRole("button", { name: "Stop at the time I went idle" }).click();
+      await waitForSubmitted(page);
+      assert.equal(posts.length, 2, "the idle stop form submits once");
+      assert.equal(posts[1].path, TIME_ACTION_TARGETS["timer-stop"], "the idle stop posts to the guarded stop target");
+      assert.deepEqual(
+        posts[1].fields,
+        { startedAt: D1_START, endDate: "2026-03-08", endTime: "09:20" },
+        "the idle stop posts the captured 09:20 America/New_York minute of the trusted interaction",
+      );
+    });
+  }
+
+  it("records a trusted pointer Resume activation at 13:20Z and recovers the 09:20 server-local idle minute", async () => {
+    await d1ResumeRun("pointer");
+  });
+
+  it("records a trusted keyboard Resume activation at 13:20Z and recovers the 09:20 server-local idle minute", async () => {
+    await d1ResumeRun("keyboard");
+  });
+});
+
 describe("timer bar: D2 idle prompt and idle stop", () => {
   it("displays Still on this? at 10:50 after 90 idle minutes and submits the 09:20 end", async () => {
     const { snapshot } = await seededTimer();
@@ -307,6 +545,79 @@ describe("timer bar: D2 idle prompt and idle stop", () => {
           endTime: localTimeOf(IDLE_BASELINE),
         },
         "the idle stop submits the captured interaction end for the current session",
+      );
+    });
+  });
+
+  it("keeps the 03:20 named-zone idle end across the New York offset change on a still-open UTC page", async () => {
+    const marchStart = "2026-03-08T06:30:00.000Z";
+    const renderedAt = "2026-03-08T06:40:00.000Z";
+    const interactionAt = "2026-03-08T07:20:00.000Z";
+    const promptAt = "2026-03-08T08:50:00.000Z";
+    const { snapshot } = await seededTimer({ start: marchStart });
+    const rendered = renderPage(
+      "Home",
+      "<p>body</p>",
+      timerLayout(snapshot, renderedAt, zonedTimer(snapshot, renderedAt, -300)),
+    );
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
+      const posts: PostedForm[] = [];
+      await openRendered(page, rendered, { at: renderedAt, posts });
+      assert.equal(
+        await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
+        "UTC",
+        "the browser runs in UTC, not in the server zone",
+      );
+      assert.equal(await page.evaluate(() => new Date().getTimezoneOffset()), 0, "the browser's own offset is zero");
+      assert.equal(
+        await page.locator("[data-timer]").getAttribute("data-server-offset"),
+        "-300",
+        "the render-time server offset is the pre-transition -300 minutes",
+      );
+      assert.equal(
+        await page.locator("[data-timer]").getAttribute("data-server-time-zone"),
+        "America/New_York",
+        "the bar names the server's own time zone",
+      );
+      assert.equal(await idlePromptCount(page), 0, "the active page opens no prompt at 06:40Z");
+
+      // A trusted key interaction at 07:20Z, after the 02:00 local transition.
+      await page.clock.fastForward(Date.parse(interactionAt) - Date.parse(renderedAt));
+      assert.equal(
+        new Date(await page.evaluate(() => Date.now())).toISOString(),
+        interactionAt,
+        "the open page reaches 07:20Z",
+      );
+      await page.keyboard.press("Shift");
+      assert.equal(
+        await storedInteraction(page, marchStart),
+        Date.parse(interactionAt),
+        "the trusted key interaction records 07:20Z as the interaction instant",
+      );
+
+      // 90 minutes later: 08:50Z is 03:20 in the named server zone.
+      await page.clock.fastForward(Date.parse(promptAt) - Date.parse(interactionAt));
+      assert.equal(
+        await page.getByRole("heading", { name: "Still on this?" }).isVisible(),
+        true,
+        "the still-open page opens the idle dialog at 08:50Z",
+      );
+      assert.equal(await page.locator("[data-timer-idle-minutes]").innerText(), "90", "the dialog reports 90 idle minutes");
+      assert.equal(
+        await page.locator("[data-timer]").getAttribute("data-server-offset"),
+        "-300",
+        "the render-time offset is unchanged, so the posted minute cannot come from it",
+      );
+      await page.getByRole("button", { name: "Stop at the time I went idle" }).click();
+      await waitForSubmitted(page);
+      assert.equal(posts.length, 1, "the idle stop form submits once");
+      assert.equal(posts[0].path, TIME_ACTION_TARGETS["timer-stop"], "the idle stop posts to the guarded stop target");
+      assert.deepEqual(
+        posts[0].fields,
+        { startedAt: marchStart, endDate: "2026-03-08", endTime: "03:20" },
+        "the idle stop posts the 03:20 America/New_York minute of the 07:20Z interaction, not the -300 fallback's 02:20",
       );
     });
   });

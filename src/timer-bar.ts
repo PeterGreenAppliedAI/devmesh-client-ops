@@ -233,6 +233,19 @@ export function renderTimerBar(context: TimerContext): string {
  * storage key scoped to `startedAt`, initialized from the latest valid stored
  * interaction or the session start and falling back to memory when storage is
  * unavailable. Ticks perform no storage or network write.
+ *
+ * Two decisions are recorded here. First, a trusted Resume activation is the
+ * latest in-app interaction: while the bar is paused its own submit button
+ * records the activation instant once, updates the in-memory baseline and
+ * writes the shared `startedAt`-scoped entry before the native form navigation
+ * leaves the page, so the resumed document reads that instant as its idle
+ * baseline. Pointer and keyboard activation both arrive as the button's trusted
+ * click, while synthetic activations and unrelated activity while paused
+ * advance nothing. Second, the idle-stop date and minute describe that captured
+ * interaction in the server's own named time zone through the offset
+ * `Intl.DateTimeFormat` applies at that instant, never the offset that applied
+ * when the page was rendered and never the browser's local zone; the render-time
+ * offset remains only the fallback when named-zone formatting is unavailable.
  */
 const TIMER_BAR_SCRIPT_LINES = [
   "(function(){",
@@ -259,6 +272,8 @@ const TIMER_BAR_SCRIPT_LINES = [
   "var idleMinutesText=dialog===null?null:dialog.querySelector('[data-timer-idle-minutes]');",
   "var idleStopForm=dialog===null?null:dialog.querySelector('form[data-timer-action=\"stop-idle\"]');",
   "var pauseForm=section.querySelector('form[data-timer-action=\"pause\"]');",
+  "var resumeForm=section.querySelector('form[data-timer-action=\"resume\"]');",
+  "var resumeButton=resumeForm===null?null:resumeForm.querySelector('button[type=\"submit\"]');",
   "var storageKey='devmesh.timer.idle.'+startedAt;",
   "var baseline=startedMs;",
   "var captured=startedMs;",
@@ -356,6 +371,15 @@ const TIMER_BAR_SCRIPT_LINES = [
   "function onActivity(event){",
   "  if(event&&event.isTrusted===false){return;}",
   "  record();",
+  "}",
+  "function onResumeClick(event){",
+  "  if(event&&event.isTrusted===false){return;}",
+  "  var now=Date.now();",
+  "  baseline=now;",
+  "  persist(now);",
+  "}",
+  "if(paused&&resumeButton!==null){",
+  "  resumeButton.addEventListener('click',onResumeClick);",
   "}",
   "function closePrompt(){",
   "  if(dialog!==null&&dialogOpen()){",
