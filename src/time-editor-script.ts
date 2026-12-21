@@ -305,6 +305,7 @@ const TIME_EDITOR_SCRIPT_LINES = [
   "      var inherit=rt===''||(state.copiedRate!==''&&centsOf(rt)!==null&&centsOf(state.copiedRate)!==null&&centsOf(rt)===centsOf(state.copiedRate));",
   "      if(inherit){rateInput.value=state.defaultRate;}",
   "      state.copiedRate=inherit?state.defaultRate:'';",
+  "      if(inheritedInput===null&&state.correctionId!==''&&state.copiedRate!==''){inheritedInput=document.createElement('input');inheritedInput.type='hidden';inheritedInput.name='correctionInheritedRate';root.appendChild(inheritedInput);}",
   "      if(inheritedInput!==null){inheritedInput.value=state.copiedRate;}",
   "    }",
   "  }",
