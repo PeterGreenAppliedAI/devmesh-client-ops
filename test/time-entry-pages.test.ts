@@ -1799,6 +1799,209 @@ describe("manual time-entry corrections", () => {
       assert.equal(entry.roundingRule, "half_hour");
     }
   });
+
+  /** The incompatible visible pair Annual Advisory Retainer and Website Refresh, refused with zero minutes. */
+  const INCOMPATIBLE_REASON =
+    "Website Refresh belongs to Spring Planning Review, not Annual Advisory Retainer. Choose another project or select Engagement only.";
+
+  async function incompatibleCorrection(
+    submitter: "confirm" | "draft" = "confirm",
+  ): Promise<{ readonly store: Store; readonly base: string; readonly body: string }> {
+    const { store, base } = await startApp({ seed: seedReplacementSite });
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200);
+    const chosen = await withScriptlessPage(async (browser) => {
+      await browser.setContent(fresh.body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+      await form.locator('[data-placement-select="project"]').selectOption("project-1");
+      await form.locator('[data-field="date"]').fill("2026-12-18");
+      await form.locator('[data-field="minutes"]').fill("0");
+      await form.locator('[data-field="kind"]').selectOption("prep");
+      await form.locator('[data-field="type"]').selectOption("billable");
+      await form.locator('[data-field="description"]').fill("Planning");
+      await form.locator('[data-rate-input]').fill("200");
+      return await serializeEditor(browser, submitter);
+    });
+    assert.equal(chosen.controls.engagementId, "engagement-2");
+    assert.equal(chosen.controls.projectId, "project-1");
+    const refused = await send(base, { method: "POST", path: chosen.action, form: chosen.controls });
+    assert.equal(refused.status, 400, "zero minutes is refused even when both records are visible");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refusal writes nothing");
+    return { store, base, body: refused.body };
+  }
+
+  it("retains a visible project that belongs to another engagement and refuses a minutes-only retry (D1)", async () => {
+    const { store, base, body } = await incompatibleCorrection();
+    const page = new Page(body);
+    const scope = editorScope(page, "manual");
+    assert.equal(attrOf(scope, "action"), "/new/time-entry");
+    assert.equal(placementChoice(page, scope, "engagement").value, "engagement-2");
+    assert.equal(placementChoice(page, scope, "engagement").label, "Annual Advisory Retainer");
+    assert.equal(placementChoice(page, scope, "project").value, "project-1");
+    assert.equal(placementChoice(page, scope, "project").label, "Website Refresh");
+    assert.deepEqual(
+      placementOptionsOf(page, scope, "project").map((option) => [option.value, option.label, option.selectable]),
+      [
+        ["", "Engagement only", true],
+        ["project-1", "Website Refresh", true],
+        ["project-2", "Review", false],
+        ["project-3", "Retainer Review", true],
+      ],
+      "the conflicting project stays selectable beside the compatible replacement",
+    );
+    const project = namedControl(page, scope, "projectId");
+    assert.equal(project.invalid, true, "Project is marked invalid");
+    assert.equal(project.reason, INCOMPATIBLE_REASON, "the explanation is associated with Project");
+    const minutes = fieldAssociation(page, scope, "minutes");
+    assert.equal(minutes.invalid, true, "Minutes is marked invalid");
+    assert.equal(minutes.reason, "minutes must be a whole number of at least 1.");
+    const summary = alertText(page);
+    assert.equal(occurrences(summary, "minutes must be a whole number of at least 1."), 1);
+    assert.equal(occurrences(summary, INCOMPATIBLE_REASON), 1);
+    assert.equal(namedControl(page, scope, "rate").value, "200", "the submitted rate is kept");
+    assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the ledger stays empty");
+
+    for (const submitter of ["confirm", "draft"] as const) {
+      const retried = await withScriptlessPage(async (browser) => {
+        await browser.setContent(body);
+        const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        await form.locator('[data-field="minutes"]').fill("30");
+        return await serializeEditor(browser, submitter);
+      });
+      assert.equal(retried.controls.engagementId, "engagement-2", `${submitter} keeps the submitted engagement`);
+      assert.equal(retried.controls.projectId, "project-1", `${submitter} keeps the conflicting project`);
+      assert.equal(retried.controls.minutes, "30");
+      assert.equal(retried.controls.rate, "200");
+      assert.equal(retried.controls.action, submitter);
+      const again = await send(base, { method: "POST", path: retried.action, form: retried.controls });
+      assert.equal(again.status, 400, `${submitter} refuses the minutes-only correction`);
+      const againPage = new Page(again.body);
+      const againScope = editorScope(againPage, "manual");
+      assert.equal(placementChoice(againPage, againScope, "project").value, "project-1");
+      assert.equal(namedControl(againPage, againScope, "projectId").reason, INCOMPATIBLE_REASON);
+      assert.equal(occurrences(alertText(againPage), INCOMPATIBLE_REASON), 1);
+      assert.equal((store.snapshot().timeEntries ?? []).length, 0, `${submitter} writes nothing`);
+    }
+  });
+
+  it("saves the deliberate correction of an incompatible project through either save action (D2)", async () => {
+    for (const submitter of ["confirm", "draft"] as const) {
+      for (const resolution of ["project-3", ""] as const) {
+        const { store, base, body } = await incompatibleCorrection(submitter);
+        const chosen = await withScriptlessPage(async (browser) => {
+          await browser.setContent(body);
+          const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+          await form.locator('[data-field="minutes"]').fill("30");
+          await form.locator('[data-placement-select="project"]').selectOption(resolution);
+          return await serializeEditor(browser, submitter);
+        });
+        assert.equal(chosen.controls.engagementId, "engagement-2");
+        assert.equal(chosen.controls.projectId, resolution, `${submitter} submits the chosen project`);
+        assert.equal(chosen.controls.minutes, "30");
+        assert.equal(chosen.controls.rate, "200");
+        const saved = await send(base, { method: "POST", path: chosen.action, form: chosen.controls });
+        assert.equal(saved.status, 303, `${submitter} saves ${resolution === "" ? "Engagement only" : resolution}`);
+        assert.equal(saved.headers.location, "/time");
+        const entries = store.snapshot().timeEntries ?? [];
+        assert.equal(entries.length, 1, "exactly one entry is committed");
+        const entry = entries[0]!;
+        assert.equal(entry.source, "manual");
+        assert.equal(entry.state, submitter === "confirm" ? "confirmed" : "draft");
+        assert.equal(entry.clientId, "client-1");
+        assert.equal(entry.engagementId, "engagement-2");
+        assert.equal(entry.projectId, resolution === "" ? undefined : resolution);
+        assert.equal(entry.date, "2026-12-18");
+        assert.equal(entry.minutes, 30);
+        assert.equal(entry.kind, "prep");
+        assert.equal(entry.type, "billable");
+        assert.equal(entry.description, "Planning");
+        assert.equal(entry.rate, 200);
+        assert.equal(entry.roundingRule, "half_hour");
+      }
+    }
+  });
+
+  it("keeps the conflicting project through the fixed script and clears it on a deliberate choice", async () => {
+    const { store, base, body } = await incompatibleCorrection();
+    const probed = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      const initial = await readEditor(browser);
+      await form.locator('[data-field="minutes"]').fill("30");
+      const edited = await readEditor(browser);
+      const serialized = await serializeEditor(browser, "confirm");
+      await form.locator('[data-placement-select="project"]').selectOption("project-3");
+      const replaced = await readEditor(browser);
+      const chosenSerialized = await serializeEditor(browser, "confirm");
+      return { initial, edited, serialized, replaced, chosenSerialized };
+    });
+    assert.deepEqual(probed.initial.selected, {
+      client: "client-1",
+      engagement: "engagement-2",
+      project: "project-1",
+    }, "initialization keeps the incompatible pair as submitted");
+    assert.equal(probed.initial.projectReason, INCOMPATIBLE_REASON);
+    assert.equal(probed.initial.rate, "200");
+    assert.equal(probed.initial.rule, "Nearest half hour");
+    assert.equal(
+      probed.initial.projects.some((option) => option.value === "project-1" && option.selectable),
+      true,
+      "the conflicting project stays selectable",
+    );
+    assert.deepEqual(probed.edited.selected, probed.initial.selected, "a minutes edit keeps both selections");
+    assert.equal(probed.serialized.controls.projectId, "project-1");
+    assert.equal(probed.serialized.controls.engagementId, "engagement-2");
+    assert.equal(probed.serialized.controls.minutes, "30");
+    assert.equal(probed.replaced.selected.project, "project-3");
+    assert.equal(probed.replaced.projectReason, "", "the obsolete explanation is removed");
+    assert.equal(probed.replaced.fieldErrors.includes(INCOMPATIBLE_REASON), false);
+    assert.equal(
+      probed.replaced.projects.some((option) => option.value === "project-1" && option.selectable),
+      false,
+      "the rejected project is no longer offered as a choice",
+    );
+    assert.equal(probed.chosenSerialized.controls.projectId, "project-3");
+    const saved = await send(base, { method: "POST", path: probed.chosenSerialized.action, form: probed.chosenSerialized.controls });
+    assert.equal(saved.status, 303);
+    const entry = (store.snapshot().timeEntries ?? [])[0]!;
+    assert.equal(entry.clientId, "client-1");
+    assert.equal(entry.engagementId, "engagement-2");
+    assert.equal(entry.projectId, "project-3");
+  });
+
+  it("escapes stored labels in the incompatible-project explanation", async () => {
+    const { base } = await startApp({
+      seed: async (seeded) => {
+        await seeded.createClient({ name: "Northwind Advisory" });
+        await seeded.createEngagement({ clientId: "client-1", name: `<b>Spring</b> & Co`, hourlyRate: 100, roundingRule: "quarter_hour" });
+        await seeded.createEngagement({ clientId: "client-1", name: "Retainer \"x\"", hourlyRate: 200, roundingRule: "half_hour" });
+        await seeded.createProject({ engagementId: "engagement-1", name: `<i>Site</i> & Co` });
+      },
+    });
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        clientId: "client-1",
+        engagementId: "engagement-2",
+        projectId: "project-1",
+        date: "2026-12-18",
+        minutes: "30",
+        kind: "prep",
+        type: "billable",
+        description: "Planning",
+        action: "confirm",
+      },
+    });
+    assert.equal(refused.status, 400, "the mismatched visible pair is refused");
+    assert.equal(refused.body.includes("<i>Site"), false, "no raw markup from the stored project name is emitted");
+    assert.equal(refused.body.includes("<b>Spring"), false, "no raw markup from the stored engagement name is emitted");
+    assert.ok(
+      refused.body.includes("&lt;i&gt;Site&lt;/i&gt; &amp; Co belongs to &lt;b&gt;Spring&lt;/b&gt; &amp; Co"),
+      "the explanation names the escaped stored labels once each",
+    );
+  });
 });
 
 describe("the dedicated Time entry pages", () => {

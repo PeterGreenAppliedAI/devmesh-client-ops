@@ -244,10 +244,26 @@ interface UnavailableChoice {
   readonly name: string;
 }
 
+/** A visible submitted project whose stored engagement is not the submitted one. */
+interface PlacementConflict {
+  readonly projectId: string;
+  readonly message: string;
+}
+
 /** The unavailable submitted choices retained beside the visible ones. */
 interface UnavailableChoices {
   readonly engagement?: UnavailableChoice;
   readonly project?: UnavailableChoice;
+  readonly conflict?: PlacementConflict;
+}
+
+/** The reason and remedy an incompatible visible project reports, verbatim. */
+function incompatibleProjectMessage(
+  project: { readonly label: string },
+  owner: { readonly label: string },
+  engagement: { readonly label: string },
+): string {
+  return `${project.label} belongs to ${owner.label}, not ${engagement.label}. Choose another project or select Engagement only.`;
 }
 
 /** The reason and remedy an unavailable submitted project reports, verbatim. */
@@ -274,10 +290,13 @@ function unavailableChoiceOption(unavailable: UnavailableChoice): string {
  * The placement markup shared by the exported renderer and the manual
  * correction: an unavailable submitted engagement or project is a selected,
  * enabled option carrying its original value and an escaped
- * `data-unavailable` marker, beside the ordinary empty choice. The reason and
- * remedy reach the summary and the matching control association through
- * `input.errors`, which the manual correction prepares once for every renderer
- * it calls.
+ * `data-unavailable` marker, beside the ordinary empty choice. A submitted
+ * project that is visible but belongs to another engagement keeps its ordinary
+ * option and gains an escaped `data-conflict` explanation, and stays enabled
+ * and visible despite the engagement filter so the browser still submits it
+ * until the person corrects the placement. The reason and remedy reach the
+ * summary and the matching control association through `input.errors`, which
+ * the manual correction prepares once for every renderer it calls.
  */
 function renderPlacementMarkup(
   input: EditorInput,
@@ -291,6 +310,7 @@ function renderPlacementMarkup(
   const options = placementOptions(input.snapshot);
   const errors = input.errors ?? [];
   const prefix = input.prefix;
+  const conflict = unavailable?.conflict;
   const clientOptions = [
     `<option value=""${selection.clientId === "" ? " selected" : ""}>Choose a client</option>`,
     ...options.clients.map(
@@ -320,13 +340,19 @@ function renderPlacementMarkup(
       // A manual correction whose engagement is unavailable offers the visible
       // projects of the submitted client as immediate replacements, so the
       // replacement project needs no separate failed submission. Every other
-      // placement, including the timer renderer, keeps the engagement filter.
+      // placement, including the timer renderer, keeps the engagement filter,
+      // except the one conflicting project the person submitted, which stays
+      // enabled and visible with its explanation until they correct it.
+      const conflicted = conflict !== undefined && conflict.projectId === project.id;
       const disabled =
-        unavailable?.engagement !== undefined
-          ? selection.clientId !== "" && project.clientId !== selection.clientId
-          : selection.engagementId !== "" && project.engagementId !== selection.engagementId;
+        conflicted
+          ? false
+          : unavailable?.engagement !== undefined
+            ? selection.clientId !== "" && project.clientId !== selection.clientId
+            : selection.engagementId !== "" && project.engagementId !== selection.engagementId;
+      const conflictAttr = conflicted ? dataAttr("data-conflict", conflict.message) : "";
       return (
-        `<option value="${escapeHtml(project.id)}"${dataAttr("data-engagement", project.engagementId)}${dataAttr("data-client", project.clientId)}${dataAttr("data-name", project.label)}${project.id === selection.projectId ? " selected" : ""}${disabled ? " disabled hidden" : ""}>${escapeHtml(project.label)}</option>`
+        `<option value="${escapeHtml(project.id)}"${dataAttr("data-engagement", project.engagementId)}${dataAttr("data-client", project.clientId)}${dataAttr("data-name", project.label)}${conflictAttr}${project.id === selection.projectId ? " selected" : ""}${disabled ? " disabled hidden" : ""}>${escapeHtml(project.label)}</option>`
       );
     }),
   ].join("");
@@ -699,10 +725,39 @@ export function renderManualEditor(input: EditorInput): string {
         name: input.snapshot.projects.find((project) => project.id === requestedProject)?.name ?? requestedProject,
       }
     : undefined;
+  // A submitted engagement and project that are both visible but belong to
+  // different chains stay exactly as submitted and gain one specific Project
+  // explanation. The conflict is independent of the two unavailable
+  // retentions above: a submitted record that is not visible is handled by its
+  // own retained choice alone.
+  const submittedEngagementOption = requestedEngagement === ""
+    ? undefined
+    : options.engagements.find((engagement) => engagement.id === requestedEngagement);
+  const submittedProjectOption = requestedProject === ""
+    ? undefined
+    : options.projects.find((project) => project.id === requestedProject);
+  const owningEngagement = submittedProjectOption === undefined
+    ? undefined
+    : options.engagements.find((engagement) => engagement.id === submittedProjectOption.engagementId);
+  const placementConflict =
+    submittedEngagementOption !== undefined &&
+    submittedProjectOption !== undefined &&
+    owningEngagement !== undefined &&
+    submittedProjectOption.engagementId !== submittedEngagementOption.id
+      ? {
+          projectId: submittedProjectOption.id,
+          message: incompatibleProjectMessage(
+            submittedProjectOption,
+            owningEngagement,
+            submittedEngagementOption,
+          ),
+        }
+      : undefined;
   // One prepared error collection supplies both the summary above the editor
-  // and every inline association: each retained unavailable choice appends its
-  // own reason and remedy to the original refusal's errors, so a person reading
-  // the summary learns the same required correction the control repeats.
+  // and every inline association: each retained unavailable choice and the
+  // placed conflict append their own reason and remedy to the original
+  // refusal's errors, so a person reading the summary learns the same required
+  // correction the control repeats.
   const retainedErrors: FieldError[] = [
     ...errors,
     ...(unavailableEngagement === undefined
@@ -711,6 +766,9 @@ export function renderManualEditor(input: EditorInput): string {
     ...(unavailableProject === undefined
       ? []
       : [{ field: "projectId", message: unavailableProjectMessage(unavailableProject) }]),
+    ...(placementConflict === undefined
+      ? []
+      : [{ field: "projectId", message: placementConflict.message }]),
   ];
   const prepared: EditorInput = retainedErrors.length === errors.length
     ? input
@@ -732,6 +790,7 @@ export function renderManualEditor(input: EditorInput): string {
     {
       ...(unavailableEngagement === undefined ? {} : { engagement: unavailableEngagement }),
       ...(unavailableProject === undefined ? {} : { project: unavailableProject }),
+      ...(placementConflict === undefined ? {} : { conflict: placementConflict }),
     },
   );
   const editable = renderEditableFields(prepared, "manual");
