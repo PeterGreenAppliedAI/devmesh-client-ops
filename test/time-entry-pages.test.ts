@@ -574,6 +574,22 @@ async function seedReplacementSite(seeded: Store): Promise<void> {
 }
 
 /**
+ * The replacement hierarchy extended with Harbor Lane Studio (client-2) and its
+ * sole Brand Audit engagement (engagement-3, $150, quarter hour), so a changed
+ * client never relies on the previous client's engagement.
+ */
+async function seedHarborLaneSite(seeded: Store): Promise<void> {
+  await seedReplacementSite(seeded);
+  await seeded.createClient({ name: "Harbor Lane Studio" });
+  await seeded.createEngagement({
+    clientId: "client-2",
+    name: "Brand Audit",
+    hourlyRate: 150,
+    roundingRule: "quarter_hour",
+  });
+}
+
+/**
  * Run one callback against a fresh browser page with JavaScript disabled, so
  * every control, option and submitter is the browser's own successful-control
  * behavior rather than the page script's.
@@ -2582,6 +2598,115 @@ describe("manual time-entry corrections", () => {
       assert.equal(entry.amount, 100, "30 minutes at $200 with half-hour rounding is $100.00");
     }
   });
+
+  it("keeps the rate history and requires an explicit Brand Audit replacement after a client change (D2)", async () => {
+    for (const submitter of ["confirm", "draft"] as const) {
+      const { store, base, body } = await harborCorrection();
+      const ledger = () => store.snapshot().timeEntries ?? [];
+      const changed = await withScriptlessPage(async (browser) => {
+        await browser.setContent(body);
+        const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        await form.locator('[data-placement-select="project"]').selectOption("");
+        await form.locator('[data-placement-select="client"]').selectOption("client-2");
+        await form.locator('[data-placement-select="engagement"]').selectOption("");
+        await form.locator('[data-field="minutes"]').fill("30");
+        return await serializeEditor(browser, submitter);
+      });
+      assert.equal(changed.controls.clientId, "client-2");
+      assert.equal(changed.controls.engagementId, "");
+      assert.equal(changed.controls.rate, "200", "the copied $200 travels with the correction");
+      const refused = await send(base, { method: "POST", path: changed.action, form: changed.controls });
+      assert.equal(refused.status, 400, `${submitter} refuses the changed-client Client only retry`);
+      assert.equal(ledger().length, 0, "the refusal writes nothing");
+      const page = new Page(refused.body);
+      const scope = editorScope(page, "manual");
+      assert.equal(alertText(page).includes("Choose another engagement before saving this entry."), true);
+      assert.equal(placementChoice(page, scope, "client").label, "Harbor Lane Studio");
+      assert.equal(placementChoice(page, scope, "engagement").value, "");
+      assert.equal(placementChoice(page, scope, "project").value, "");
+      assert.equal(namedControl(page, scope, "minutes").value, "30");
+      assert.equal(namedControl(page, scope, "rate").value, "200");
+      assert.equal(
+        placementOptionsOf(page, scope, "engagement").some((option) => option.value === "engagement-3" && option.label === "Brand Audit" && option.selectable),
+        true,
+        "Brand Audit is offered as a selectable replacement",
+      );
+      const replaced = await withScriptlessPage(async (browser) => {
+        await browser.setContent(refused.body);
+        const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        await form.locator('[data-placement-select="engagement"]').selectOption("engagement-3");
+        return await serializeEditor(browser, submitter);
+      });
+      assert.equal(replaced.controls.engagementId, "engagement-3");
+      const saved = await send(base, { method: "POST", path: replaced.action, form: replaced.controls });
+      assert.equal(saved.status, 303, `${submitter} saves the explicit Brand Audit replacement`);
+      assert.equal(saved.headers.location, "/time");
+      const entries = ledger();
+      assert.equal(entries.length, 1, `${submitter} stores exactly one entry`);
+      const entry = entries[0]!;
+      assert.equal(entry.clientId, "client-2");
+      assert.equal(entry.engagementId, "engagement-3");
+      assert.equal(entry.projectId, undefined);
+      assert.equal(entry.minutes, 30);
+      assert.equal(entry.rate, 150, "Brand Audit's current rate is inherited");
+      assert.equal(entry.roundingRule, "quarter_hour");
+      assert.equal(entry.amount, 75, "30 minutes at $150 with quarter-hour rounding is $75.00");
+      assert.equal(entry.state, submitter === "confirm" ? "confirmed" : "draft");
+    }
+  });
+
+  it("requires an explicit engagement in the script across a client change and preserves overrides (D3)", async () => {
+    for (const submitter of ["confirm", "draft"] as const) {
+      const { store, base, body } = await harborCorrection();
+      const ledger = () => store.snapshot().timeEntries ?? [];
+      const probed = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+        await openRendered(browser, base, body);
+        const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        await form.locator('[data-field="minutes"]').fill("30");
+        await form.locator('[data-placement-select="project"]').selectOption("");
+        await form.locator('[data-placement-select="client"]').selectOption("client-2");
+        const unresolved = await readEditor(browser);
+        const unresolvedControls = await serializeEditor(browser, submitter);
+        await form.locator('[data-placement-select="engagement"]').selectOption("engagement-3");
+        const chosenAmount = await readAmountCard(browser);
+        const chosenControls = await serializeEditor(browser, submitter);
+        await form.locator('[data-rate-input]').fill("80");
+        await form.locator('[data-placement-select="client"]').selectOption("client-1");
+        const changed = await readEditor(browser);
+        await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+        const spring = await readEditor(browser);
+        const springControls = await serializeEditor(browser, submitter);
+        return { unresolved, unresolvedControls, chosenAmount, chosenControls, changed, spring, springControls };
+      });
+      assert.equal(probed.unresolved.selected.engagement, "", "Engagement remains Client only after the client change");
+      assert.equal(probed.unresolved.rate, "200", "the copied rate is kept while unresolved");
+      assert.equal(probed.unresolvedControls.controls.engagementId, "");
+      const refused = await send(base, { method: "POST", path: probed.unresolvedControls.action, form: probed.unresolvedControls.controls });
+      assert.equal(refused.status, 400, `${submitter} refuses the unresolved changed client`);
+      assert.equal(ledger().length, 0, "the refusal writes nothing");
+      assert.equal(probed.chosenAmount.amount, "$75.00");
+      assert.equal(probed.chosenAmount.rate, "150");
+      assert.equal(probed.changed.rate, "80", "the explicit override survives the client change");
+      assert.equal(probed.spring.rate, "80", "the override survives choosing Spring");
+      assert.equal(probed.spring.selected.engagement, "engagement-1");
+      assert.equal(probed.springControls.controls.engagementId, "engagement-1");
+      assert.equal(probed.springControls.controls.rate, "80");
+      assert.equal(probed.springControls.controls.date, "2026-12-18");
+      const saved = await send(base, { method: "POST", path: probed.springControls.action, form: probed.springControls.controls });
+      assert.equal(saved.status, 303, `${submitter} saves the overridden Spring entry`);
+      assert.equal(saved.headers.location, "/time");
+      const entries = ledger();
+      assert.equal(entries.length, 1, `${submitter} stores exactly one entry`);
+      const entry = entries[0]!;
+      assert.equal(entry.clientId, "client-1");
+      assert.equal(entry.engagementId, "engagement-1");
+      assert.equal(entry.projectId, undefined);
+      assert.equal(entry.minutes, 30);
+      assert.equal(entry.rate, 80, "the explicit override is kept");
+      assert.equal(entry.roundingRule, "quarter_hour");
+      assert.equal(entry.amount, 40, "30 minutes at $80 with quarter-hour rounding is $40.00");
+    }
+  });
 });
 
 describe("the dedicated Time entry pages", () => {
@@ -3699,6 +3824,48 @@ describe("the dedicated Time entry pages", () => {
     });
   });
 });
+
+
+/**
+ * The conflicting Annual Advisory Retainer / Website Refresh correction on the
+ * Harbor Lane fixture: Annual, Website Refresh, zero Minutes and $200 refused.
+ */
+async function harborCorrection(): Promise<{
+  readonly store: Store;
+  readonly base: string;
+  readonly body: string;
+}> {
+  const { store, base, body } = await incompatibleCorrectionWith(seedHarborLaneSite);
+  return { store, base, body };
+}
+
+async function incompatibleCorrectionWith(
+  seed: (seeded: Store) => Promise<void>,
+): Promise<{ readonly store: Store; readonly base: string; readonly body: string }> {
+  const { store, base } = await startApp({ seed });
+  const fresh = await send(base, { path: "/new/time-entry" });
+  assert.equal(fresh.status, 200);
+  const chosen = await withScriptlessPage(async (browser) => {
+    await browser.setContent(fresh.body);
+    const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+    await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+    await form.locator('[data-placement-select="project"]').selectOption("project-1");
+    await form.locator('[data-field="date"]').fill("2026-12-18");
+    await form.locator('[data-field="minutes"]').fill("0");
+    await form.locator('[data-field="kind"]').selectOption("prep");
+    await form.locator('[data-field="type"]').selectOption("billable");
+    await form.locator('[data-field="description"]').fill("Planning");
+    await form.locator('[data-rate-input]').fill("200");
+    return await serializeEditor(browser, "confirm");
+  });
+  assert.equal(chosen.controls.engagementId, "engagement-2");
+  assert.equal(chosen.controls.projectId, "project-1");
+  assert.equal(chosen.controls.rate, "200");
+  const refused = await send(base, { method: "POST", path: chosen.action, form: chosen.controls });
+  assert.equal(refused.status, 400, "the conflicting Annual/Website Refresh correction is refused");
+  assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refusal writes nothing");
+  return { store, base, body: refused.body };
+}
 
 /** The one corrected editor form the refusal serves, isolated by its data mode. */
 function editorScope(page: Page, mode: "manual" | "timer" | "review" | "settings"): PageElement {

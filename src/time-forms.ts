@@ -474,7 +474,13 @@ interface PreparedNewEntry {
  * nonempty `pendingEngagementId` has precedence, otherwise a nonempty
  * `correctionEngagementId` is restored when it is absent from the visible
  * engagements while a client or project remains, or when the submitted visible
- * project belongs to another engagement. The independently submitted client,
+ * project belongs to another engagement. A nonempty submitted client differing
+ * from the previous visible engagement's client with an empty or omitted
+ * engagement is refused as unresolved with the empty engagement kept, so the
+ * old client's engagement cannot repopulate the new client's selector; the
+ * submitted client and project and the intact billing history travel with the
+ * refusal, evaluated before the previous engagement is restored. The
+ * independently submitted client,
  * project, rate and correction metadata are preserved in every case, and an
  * ordinary fully cleared placement is left to the store's resolver. A nonempty
  * submitted engagement differing from the rendered correction engagement is an
@@ -494,6 +500,10 @@ function prepareNewEntry(
   const submittedProjectId = text(values, "projectId") ?? "";
   const correctionEngagementId = text(values, "correctionEngagementId") ?? "";
   const correctionInheritedRate = text(values, "correctionInheritedRate") ?? "";
+  const previousVisible =
+    correctionEngagementId === ""
+      ? undefined
+      : placement.engagements.find((engagement) => engagement.id === correctionEngagementId);
   const replacement =
     submittedEngagementId !== "" && submittedEngagementId !== correctionEngagementId
       ? placement.engagements.find((engagement) => engagement.id === submittedEngagementId)
@@ -529,9 +539,6 @@ function prepareNewEntry(
   if (correctionEngagementId === "") {
     return { values: prepared, unresolvedEngagement: false, inheritsReplacement };
   }
-  const previousVisible = placement.engagements.some(
-    (engagement) => engagement.id === correctionEngagementId,
-  );
   const placementRemains = submittedClientId !== "" || submittedProjectId !== "";
   const selectedProject =
     submittedProjectId === ""
@@ -539,7 +546,24 @@ function prepareNewEntry(
       : placement.projects.find((project) => project.id === submittedProjectId);
   const projectConflict =
     selectedProject !== undefined && selectedProject.engagementId !== correctionEngagementId;
-  const unresolved = (!previousVisible && placementRemains) || projectConflict;
+  // The previous visible engagement's own client is read from the visible
+  // facts, independently of the submitted selectors. A changed client with an
+  // empty or omitted engagement must choose a replacement explicitly, so the
+  // old client's engagement is never restored into the new client's selector.
+  // A conflicting project keeps its own explanation and restoration.
+  if (
+    !projectConflict &&
+    previousVisible !== undefined &&
+    submittedClientId !== "" &&
+    previousVisible.clientId !== submittedClientId
+  ) {
+    return {
+      values: { ...prepared, engagementId: "" },
+      unresolvedEngagement: true,
+      inheritsReplacement,
+    };
+  }
+  const unresolved = (previousVisible === undefined && placementRemains) || projectConflict;
   if (!unresolved) {
     return { values: prepared, unresolvedEngagement: false, inheritsReplacement };
   }

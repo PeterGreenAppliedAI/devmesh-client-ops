@@ -695,12 +695,27 @@ export function renderManualEditor(input: EditorInput): string {
   const suppliedClient = submitted.clientId ?? "";
   const requestedEngagement = submitted.engagementId ?? "";
   const requestedProject = submitted.projectId ?? "";
-  const resolved = resolvePlacementOrNull(
-    input.snapshot,
-    suppliedClient,
-    requestedEngagement,
-    requestedProject,
-  );
+  // A changed client with an empty engagement needs an explicit replacement:
+  // the previous visible engagement belongs to another client, so neither a
+  // sole match nor a project may supply the new client's engagement.
+  const previousCorrectionId = values["correctionEngagementId"] ?? "";
+  const previousCorrectionOption = previousCorrectionId === ""
+    ? undefined
+    : options.engagements.find((engagement) => engagement.id === previousCorrectionId);
+  const explicitReplacementRequired =
+    input.values !== undefined &&
+    suppliedClient !== "" &&
+    requestedEngagement === "" &&
+    previousCorrectionOption !== undefined &&
+    previousCorrectionOption.clientId !== suppliedClient;
+  const resolved = explicitReplacementRequired
+    ? null
+    : resolvePlacementOrNull(
+        input.snapshot,
+        suppliedClient,
+        requestedEngagement,
+        requestedProject,
+      );
   // A fresh manual editor keeps its first-client default; a correction keeps
   // the submitted placement as it stands, so empty selectors stay empty and
   // an unchanged retry is refused instead of defaulting to other work.
@@ -792,6 +807,7 @@ export function renderManualEditor(input: EditorInput): string {
   // correction amount once the engagement has become unavailable, so an old
   // copied amount is never mistaken for an explicit override.
   const renderedEngagementId = input.values === undefined ? "" : engagementId;
+  const correctionIdentity = renderedEngagementId === "" ? previousCorrectionId : renderedEngagementId;
   const renderedEngagementRecord =
     renderedEngagementId === ""
       ? undefined
@@ -811,11 +827,13 @@ export function renderManualEditor(input: EditorInput): string {
     } else if (retainedInherited !== "" && parsedRateText(retainedInherited) === displayedRate) {
       inheritedRate = retainedInherited;
     }
+  } else if (renderedEngagementId === "" && retainedInherited !== "") {
+    inheritedRate = retainedInherited;
   }
   const correctionFields =
-    renderedEngagementId === ""
+    correctionIdentity === ""
       ? ""
-      : hiddenField("correctionEngagementId", renderedEngagementId) +
+      : hiddenField("correctionEngagementId", correctionIdentity) +
         (inheritedRate === "" ? "" : hiddenField("correctionInheritedRate", inheritedRate));
   const placement = renderPlacementMarkup(
     prepared,
