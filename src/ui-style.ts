@@ -253,8 +253,8 @@ export const INVOICE_PANEL_STYLES = [
   ".inv-prerequisite>span{flex:1 1 12ch;min-width:0;overflow-wrap:anywhere}",
   ".inv-prerequisite>a{flex:0 0 auto;display:inline-flex;align-items:center;gap:var(--space-2);min-height:44px;padding:var(--space-2) var(--space-4);font-weight:var(--weight-semibold)}",
   ".inv-guidance{margin:var(--space-0);padding:var(--space-4);color:var(--muted);font-size:var(--size-sm);line-height:var(--line-height);overflow-wrap:anywhere}",
-  ".inv-disabled,.inv-mark-trigger:disabled{opacity:.55;cursor:not-allowed}",
-  ".inv-period button[type=submit]:disabled{border-color:var(--divider);background:var(--surface-muted);color:var(--muted)}",
+  // A disabled action reads as inactive through the theme's own quiet pair rather than any transparency effect.
+  ".inv-disabled,.inv-mark-trigger:disabled,.inv-period button[type=submit]:disabled{cursor:not-allowed;background:var(--surface-muted);border-color:var(--divider);color:var(--muted)}",
   // At the narrowest widths the prerequisite's settings action takes the row beneath its explanation, so neither is squeezed.
   "@media (max-width:420px){.inv-prerequisite>a{flex:1 1 100%;justify-content:center}}",
   ".inv-ledger{display:grid;grid-template-columns:minmax(0,2fr) minmax(315px,1fr);gap:var(--space-6);align-items:start;min-width:0}",
