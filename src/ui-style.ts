@@ -261,12 +261,13 @@ const MANUAL_RATE_STYLES = [
   // The two amount rows are mutually exclusive: the shared rule only lays a row out,
   // so each row's own display wins. The neutral readout stands in for the scriptless
   // server total, and the calculated row takes the card's full width once the editor
-  // is live.
+  // is live. The live flag lands on the editor form, so the live selectors reach the
+  // card's rows through that form (or through the card itself when it is the root).
   ".te-estimate-manual .te-amount>div{align-items:center;justify-content:space-between;gap:var(--space-3);min-width:0;width:100%}",
   ".te-estimate-manual .te-amount>div.te-amount-neutral{display:flex}",
   ".te-estimate-manual .te-amount>div.te-amount-live{display:none}",
-  ".te-estimate-manual[data-live=true] .te-amount>div.te-amount-live{display:flex}",
-  ".te-estimate-manual[data-live=true] .te-amount>div.te-amount-neutral{display:none}",
+  ".te-editor-manual[data-live=true] .te-estimate-manual .te-amount>div.te-amount-live,.te-estimate-manual[data-live=true] .te-amount>div.te-amount-live{display:flex}",
+  ".te-editor-manual[data-live=true] .te-estimate-manual .te-amount>div.te-amount-neutral,.te-estimate-manual[data-live=true] .te-amount>div.te-amount-neutral{display:none}",
   ".te-estimate-manual .te-amount-neutral strong{color:var(--muted)}",
 ];
 
