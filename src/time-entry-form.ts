@@ -157,7 +157,7 @@ function controlErrors(
   const text = matched.map((error) => escapeHtml(error.display ?? error.message)).join(" ");
   return {
     attrs: `${dataAttr("aria-invalid", "true")} aria-describedby="${escapeHtml(id)}"`,
-    message: `<p class="te-field-error" id="${escapeHtml(id)}" data-field-error="${escapeHtml(name)}">${text}</p>`,
+    message: `<p class="te-field-error" id="${escapeHtml(id)}" data-field-error="${escapeHtml(name)}" data-error-for="${escapeHtml(controlId(prefix, name))}">${text}</p>`,
     id,
   };
 }
