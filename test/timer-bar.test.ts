@@ -1,7 +1,8 @@
 /**
- * The shared live timer bar: its two D1 projections, the D2 idle prompt and its
- * native idle-stop POST, and the D3 Keep going recovery followed by the prompt's
- * return and an ordinary Stop now POST.
+ * The shared live timer bar: its two D1 projections, the Chromium screen-lock
+ * pause and its guard, the D2 idle prompt and its native idle-stop POST, and the
+ * D3 Keep going recovery followed by the prompt's return, an ordinary Stop now
+ * POST and the receiving same-origin tab's reconciled dialog.
  *
  * The browser cases render the real shared shell through `renderPage`, serve it
  * with that page's own headers and the shared stylesheet, install a controlled
@@ -110,11 +111,15 @@ interface PostedForm {
 /**
  * Serve one rendered document under the timer origin with its own headers and
  * sheet, pausing the controlled clock exactly at `at` so the page reads the
- * literal instants of an example. Storage is seeded once per browser tab so a
- * later navigation cannot overwrite the interaction a Resume POST recorded;
- * an untrusted click's submission is cancelled in the fixture only; and when a
- * resumed document is supplied it answers `/` after the Resume POST has been
- * captured. Returns the origin so a test can navigate again by itself.
+ * literal instants of an example. The document, stylesheet and POST routes live
+ * on the browser context so a second tab of the same origin shares them; the
+ * controlled clock is the context's too. Storage is seeded once per browser tab
+ * so a later navigation cannot overwrite the interaction a Resume POST
+ * recorded; an untrusted click's submission is cancelled in the fixture only;
+ * a captured pause POST answers 204 when `pauseStatus` asks for it so the
+ * document survives a lock pause; and when a resumed document is supplied it
+ * answers `/` after the Resume POST has been captured. Returns the origin so a
+ * test can navigate again by itself.
  */
 async function openRendered(
   page: BrowserPage,
@@ -124,6 +129,7 @@ async function openRendered(
     readonly posts: PostedForm[];
     readonly storage?: Readonly<Record<string, unknown>>;
     readonly resumed?: ReturnType<typeof renderPage>;
+    readonly pauseStatus?: number;
   },
 ): Promise<string> {
   const origin = "http://timer.test";
@@ -160,7 +166,7 @@ async function openRendered(
       }
     }, options.storage);
   }
-  await page.route(`${origin}/**`, async (route) => {
+  await page.context().route(`${origin}/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     if (request.method() === "POST") {
@@ -168,6 +174,10 @@ async function openRendered(
         path: url.pathname,
         fields: Object.fromEntries(new URLSearchParams(request.postData() ?? "")),
       });
+      if (options.pauseStatus === 204 && url.pathname === TIME_ACTION_TARGETS["timer-pause"]) {
+        await route.fulfill({ status: 204, body: "" });
+        return;
+      }
       await route.fulfill({
         status: 200,
         headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -249,6 +259,27 @@ async function idlePromptCount(page: BrowserPage): Promise<number> {
 
 function clockText(page: BrowserPage): Promise<string> {
   return timerRegion(page).locator("[data-timer-clock]").innerText();
+}
+
+/** Wait in real time until the receiving tab has recorded one storage event. */
+async function waitForStorageKey(page: BrowserPage, key: string): Promise<void> {
+  for (let attempt = 0; attempt < 400; attempt += 1) {
+    const seen = await page.evaluate(
+      () => (window as unknown as { __storageKeys?: string[] }).__storageKeys ?? [],
+    );
+    if (seen.includes(key)) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`the receiving tab recorded a storage event for ${key}`);
+}
+
+/** Wait in real time until a tab shows the requested number of idle headings. */
+async function waitForPromptCount(page: BrowserPage, expected: number): Promise<void> {
+  for (let attempt = 0; attempt < 400; attempt += 1) {
+    if ((await idlePromptCount(page)) === expected) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`the idle dialog count reached ${expected}`);
 }
 
 function expectedScriptHash(): string {
@@ -353,6 +384,151 @@ describe("timer bar: D1 rendered shell states", () => {
       );
       assert.equal(posts.length, 0, "no form posts while paused");
     });
+  });
+});
+
+describe("timer bar: D1 Chromium screen lock pauses once per locked period", () => {
+  /**
+   * Install the idle-detection fixtures Chromium's own API exposes: a granted
+   * (or refused) permission query and an EventTarget-based detector whose
+   * `screenState` and `userState` a test drives, recording the threshold it was
+   * started with and the one started instance. No permission is ever requested.
+   */
+  async function installIdleDetector(
+    page: BrowserPage,
+    permission: "granted" | "denied" | "rejected",
+  ): Promise<void> {
+    await page.addInitScript((answer: string) => {
+      const state: {
+        threshold: number | null;
+        instance: EventTarget | null;
+        requested: string[];
+      } = { threshold: null, instance: null, requested: [] };
+      (window as unknown as { __idleDetector: typeof state }).__idleDetector = state;
+      const permissions = {
+        state: answer === "denied" ? "denied" : "granted",
+        query(request: { name?: string }) {
+          state.requested.push(String(request.name));
+          if (answer === "rejected") return Promise.reject(new Error("idle detection unavailable"));
+          return Promise.resolve({ state: this.state, onchange: null, addEventListener() {}, removeEventListener() {} });
+        },
+      };
+      Object.defineProperty(navigator, "permissions", { configurable: true, get: () => permissions });
+      class FakeIdleDetector extends EventTarget {
+        screenState = "unlocked";
+        screenLockState = "unlocked";
+        userState = "active";
+        start(options?: { threshold?: number }) {
+          state.threshold = options?.threshold ?? null;
+          state.instance = this;
+          return Promise.resolve();
+        }
+      }
+      Object.defineProperty(window, "IdleDetector", { configurable: true, writable: true, value: FakeIdleDetector });
+    }, permission);
+  }
+
+  interface IdleFixture {
+    threshold: number | null;
+    instance: EventTarget | null;
+    requested: string[];
+  }
+
+  async function idleFixture(page: BrowserPage): Promise<IdleFixture> {
+    return await page.evaluate(() => {
+      const state = (window as unknown as { __idleDetector: IdleFixture }).__idleDetector;
+      return { threshold: state.threshold, instance: state.instance, requested: state.requested };
+    });
+  }
+
+  /** Set the detector's own states and dispatch one change event on it. */
+  async function notifyDetector(page: BrowserPage, screenState: string, userState: string): Promise<void> {
+    await page.evaluate(
+      ([screen, user]) => {
+        const detector = (window as unknown as { __idleDetector: { instance: EventTarget & { screenState: string; userState: string } } }).__idleDetector.instance;
+        if (detector === null) throw new Error("the timer script started no IdleDetector instance");
+        detector.screenState = String(screen);
+        detector.userState = String(user);
+        detector.dispatchEvent(new Event("change"));
+      },
+      [screenState, userState],
+    );
+  }
+
+  async function pausePosts(page: BrowserPage, posts: PostedForm[], count: number): Promise<PostedForm[]> {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const pause = posts.filter((post) => post.path === TIME_ACTION_TARGETS["timer-pause"]);
+      if (pause.length >= count) return pause;
+      await page.waitForTimeout(10);
+    }
+    return posts.filter((post) => post.path === TIME_ACTION_TARGETS["timer-pause"]);
+  }
+
+  it("ignores user inactivity, pauses once on a screen lock, rearms on unlock and leaves manual Pause available", async () => {
+    const { snapshot } = await seededTimer();
+    const rendered = renderPage("Home", "<p>body</p>", timerLayout(snapshot, REFERENCE));
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await installIdleDetector(page, "granted");
+      const posts: PostedForm[] = [];
+      await openRendered(page, rendered, { at: REFERENCE, posts, pauseStatus: 204 });
+      let fixture = await idleFixture(page);
+      assert.equal(fixture.threshold, 90 * 60000, "the detector starts with the configured 90-minute threshold");
+      assert.deepEqual(fixture.requested, ["idle-detection"], "only the existing granted-permission query reads the permission");
+      assert.equal(posts.length, 0, "no pause is posted before any screen-lock signal");
+      assert.equal(await idlePromptCount(page), 0, "a running timer with an unlocked screen opens no prompt");
+
+      // User inactivity alone leaves the timer running.
+      await notifyDetector(page, "unlocked", "idle");
+      await page.waitForTimeout(50);
+      assert.deepEqual(posts, [], "user inactivity submits no pause");
+
+      // The first locked notification submits the existing native pause form once.
+      await notifyDetector(page, "locked", "idle");
+      const first = await pausePosts(page, posts, 1);
+      assert.equal(first.length, 1, "a screen lock submits the pause form once");
+      assert.equal(first[0].path, TIME_ACTION_TARGETS["timer-pause"], "the lock pause posts to the guarded pause target");
+      assert.deepEqual(first[0].fields, { startedAt: START }, "the lock pause carries only the canonical session identity");
+
+      // A duplicate locked notification in the same lock period submits nothing more.
+      await notifyDetector(page, "locked", "idle");
+      await page.waitForTimeout(80);
+      assert.equal(posts.length, 1, "a repeated locked notification submits no second pause");
+
+      // Unlocking rearms the guard; the next lock pauses again.
+      await notifyDetector(page, "unlocked", "active");
+      await notifyDetector(page, "locked", "idle");
+      const rearmed = await pausePosts(page, posts, 2);
+      assert.equal(rearmed.length, 2, "an unlocked screen rearms the lock pause guard");
+      assert.deepEqual(rearmed[1].fields, { startedAt: START }, "the rearmed lock pause carries only the session identity");
+      assert.equal(rearmed[1].path, TIME_ACTION_TARGETS["timer-pause"], "the rearmed lock pause posts to the guarded pause target");
+
+      // A person can still pause by hand after the detector ran.
+      await timerRegion(page).getByRole("button", { name: "Pause timer" }).click();
+      const manual = await pausePosts(page, posts, 3);
+      assert.equal(manual.length, 3, "the manual Pause control stays available");
+      assert.deepEqual(manual[2].fields, { startedAt: START }, "the manual Pause control carries the session identity");
+    });
+  });
+
+  it("submits nothing when idle detection is denied or rejects, and keeps manual Pause available", async () => {
+    for (const permission of ["denied", "rejected"] as const) {
+      const { snapshot } = await seededTimer();
+      const rendered = renderPage("Home", "<p>body</p>", timerLayout(snapshot, REFERENCE));
+      await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+        await installIdleDetector(page, permission);
+        const posts: PostedForm[] = [];
+        await openRendered(page, rendered, { at: REFERENCE, posts, pauseStatus: 204 });
+        const fixture = await idleFixture(page);
+        assert.equal(fixture.threshold, null, `${permission}: no detector starts without granted permission`);
+        assert.equal(fixture.instance, null, `${permission}: no detector instance is created`);
+        assert.deepEqual(fixture.requested, ["idle-detection"], `${permission}: the existing query runs once`);
+        assert.equal(await timerRegion(page).getByRole("button", { name: "Pause timer" }).isVisible(), true, `${permission}: manual Pause is still offered`);
+        await timerRegion(page).getByRole("button", { name: "Pause timer" }).click();
+        const manual = await pausePosts(page, posts, 1);
+        assert.equal(manual.length, 1, `${permission}: manual Pause still posts once`);
+        assert.deepEqual(manual[0].fields, { startedAt: START }, `${permission}: manual Pause carries the session identity`);
+      });
+    }
   });
 });
 
@@ -653,6 +829,100 @@ describe("timer bar: D3 Keep going and the returning prompt", () => {
         { startedAt: START },
         "Stop now is an ordinary stop carrying only the canonical session identity",
       );
+    });
+  });
+});
+
+describe("timer bar: D3 Keep going reaches the other same-origin tab", () => {
+  it("closes the open dialog in the receiving tab, keeps both timers running and returns after 90 shared idle minutes", async () => {
+    const { snapshot } = await seededTimer();
+    const rendered = renderPage("Home", "<p>body</p>", timerLayout(snapshot, REFERENCE));
+    await withDetachedPage({ width: 1366, theme: "light" }, async (tabA) => {
+      const posts: PostedForm[] = [];
+      const origin = await openRendered(tabA, rendered, {
+        at: "2026-12-21T10:50:00.000Z",
+        posts,
+        storage: { [IDLE_KEY]: { at: Date.parse(IDLE_BASELINE) } },
+      });
+      // The second tab shares the first tab's origin, storage and controlled
+      // clock without being seeded again or installing the fixture's own hooks.
+      const tabB = await tabA.context().newPage();
+      await tabB.goto(`${origin}/`, { waitUntil: "load" });
+      const promptA = tabA.getByRole("heading", { name: "Still on this?" });
+      const promptB = tabB.getByRole("heading", { name: "Still on this?" });
+      assert.equal(await promptA.isVisible(), true, "tab A opens the idle dialog at 10:50Z");
+      assert.equal(await promptB.isVisible(), true, "tab B opens the idle dialog at 10:50Z");
+      assert.equal(await tabA.locator("[data-timer-idle-minutes]").innerText(), "90", "tab A reports 90 idle minutes");
+      assert.equal(await tabB.locator("[data-timer-idle-minutes]").innerText(), "90", "tab B reports 90 idle minutes");
+      await tabB.evaluate(() => {
+        const seen: string[] = [];
+        (window as unknown as { __storageKeys: string[] }).__storageKeys = seen;
+        window.addEventListener("storage", (event) => {
+          if (event.key !== null) seen.push(event.key);
+        });
+      });
+
+      // Another session's newer interaction reaches tab B's storage listener but
+      // must leave the open dialogs alone.
+      const otherKey = "devmesh.timer.idle.2026-12-21T08:00:00.000Z";
+      await tabA.evaluate(
+        ([key, at]) => {
+          window.localStorage.setItem(String(key), JSON.stringify({ at: Number(at) }));
+        },
+        [otherKey, Date.parse("2026-12-21T10:50:00.000Z")],
+      );
+      await waitForStorageKey(tabB, otherKey);
+      assert.equal(await promptB.isVisible(), true, "an unrelated session key leaves tab B's dialog open");
+      assert.equal(await promptA.isVisible(), true, "an unrelated session key leaves tab A's dialog open");
+
+      // Keep going in tab A shares its instant and closes both dialogs.
+      await tabA.getByRole("button", { name: "Keep going" }).click();
+      await waitForPromptCount(tabB, 0);
+      assert.equal(await promptA.count(), 0, "Keep going closes tab A's dialog");
+      assert.equal(await promptB.count(), 0, "the shared interaction closes tab B's dialog");
+      assert.equal(
+        await storedInteraction(tabA, START),
+        Date.parse("2026-12-21T10:50:00.000Z"),
+        "Keep going records the 10:50Z interaction for the session",
+      );
+      assert.equal(
+        await storedInteraction(tabB, START),
+        Date.parse("2026-12-21T10:50:00.000Z"),
+        "both tabs share the same stored interaction",
+      );
+      assert.equal(await clockText(tabA), "01:50:00", "tab A's timer continues after Keep going");
+      assert.equal(await clockText(tabB), "01:50:00", "tab B's timer continues after Keep going");
+      assert.deepEqual(posts, [], "Keep going and the storage event post no form from either tab");
+
+      // 89 minutes 59 seconds later both tabs stay clear of the prompt.
+      await tabA.clock.fastForward(Date.parse("2026-12-21T12:19:59.000Z") - Date.parse("2026-12-21T10:50:00.000Z"));
+      for (const [name, tab] of [["tab A", tabA], ["tab B", tabB]] as const) {
+        assert.equal(
+          new Date(await tab.evaluate(() => Date.now())).toISOString(),
+          "2026-12-21T12:19:59.000Z",
+          `${name} reads 12:19:59Z`,
+        );
+        assert.equal(await idlePromptCount(tab), 0, `${name} stays clear of the prompt at 12:19:59Z`);
+        assert.equal(await clockText(tab), "03:19:59", `${name} keeps the timer running at 12:19:59Z`);
+      }
+
+      // One shared second later the prompt returns with 90 idle minutes.
+      await tabA.clock.runFor(1000);
+      for (const [name, tab] of [["tab A", tabA], ["tab B", tabB]] as const) {
+        assert.equal(
+          new Date(await tab.evaluate(() => Date.now())).toISOString(),
+          "2026-12-21T12:20:00.000Z",
+          `${name} reads 12:20:00Z`,
+        );
+        assert.equal(
+          await tab.getByRole("heading", { name: "Still on this?" }).isVisible(),
+          true,
+          `${name} shows the prompt again at 12:20Z`,
+        );
+        assert.equal(await tab.locator("[data-timer-idle-minutes]").innerText(), "90", `${name} reports 90 idle minutes again`);
+        assert.equal(await clockText(tab), "03:20:00", `${name} keeps the timer running at 12:20Z`);
+      }
+      assert.deepEqual(posts, [], "no form submits through either tab");
     });
   });
 });

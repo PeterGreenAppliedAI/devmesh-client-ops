@@ -241,7 +241,14 @@ export function renderTimerBar(context: TimerContext): string {
  * leaves the page, so the resumed document reads that instant as its idle
  * baseline. Pointer and keyboard activation both arrive as the button's trusted
  * click, while synthetic activations and unrelated activity while paused
- * advance nothing. Second, the idle-stop date and minute describe that captured
+ * advance nothing. That shared entry also reconciles another tab: a storage event
+ * for this session whose value is a finite numeric instant newer than the local
+ * baseline advances the baseline, closes an outstanding dialog whenever the
+ * session is back inside its idle interval, and refreshes without writing.
+ * Third, Chromium's screen lock is read from the detector's own `screenState`,
+ * so a transition to `locked` submits the active pause form once per locked
+ * period and `unlocked` rearms that guard, while `userState` alone leaves the
+ * timer running. Fourth, the idle-stop date and minute describe that captured
  * interaction in the server's own named time zone through the offset
  * `Intl.DateTimeFormat` applies at that instant, never the offset that applied
  * when the page was rendered and never the browser's local zone; the render-time
@@ -403,8 +410,12 @@ const TIMER_BAR_SCRIPT_LINES = [
   "  if(event.key!==storageKey||typeof event.newValue!=='string'){return;}",
   "  try{",
   "    var parsed=JSON.parse(event.newValue);",
-  "    var at=parsed!==null&&typeof parsed==='object'?Number(parsed.at):NaN;",
-  "    if(isFinite(at)&&at>baseline){baseline=at;refresh();}",
+  "    var at=parsed!==null&&typeof parsed==='object'?parsed.at:NaN;",
+  "    if(typeof at==='number'&&isFinite(at)&&at>baseline){",
+  "      baseline=at;",
+  "      if(dialogOpen()&&!isOverdue(Date.now())){closePrompt();}",
+  "      refresh();",
+  "    }",
   "  }catch(error){}",
   "});",
   "window.addEventListener('pageshow',refresh);",
@@ -416,11 +427,13 @@ const TIMER_BAR_SCRIPT_LINES = [
   "      if(!status||status.state!=='granted'){return;}",
   "      var detector=new window.IdleDetector();",
   "      detector.addEventListener('change',function(){",
-  "        var locked=detector.screenLockState==='locked';",
-  "        if(locked&&!lockAttempted){",
-  "          lockAttempted=true;",
-  "          if(pauseForm!==null&&typeof pauseForm.submit==='function'){pauseForm.submit();}",
-  "        }else if(!locked){",
+  "        var screenState=detector.screenState;",
+  "        if(screenState==='locked'){",
+  "          if(!lockAttempted){",
+  "            lockAttempted=true;",
+  "            if(pauseForm!==null&&typeof pauseForm.submit==='function'){pauseForm.submit();}",
+  "          }",
+  "        }else if(screenState==='unlocked'){",
   "          lockAttempted=false;",
   "        }",
   "      });",
