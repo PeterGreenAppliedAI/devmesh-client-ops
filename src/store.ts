@@ -3153,7 +3153,11 @@ class StoreImpl implements Store {
    * resolved and validated: allocate the next id, copy the engagement's
    * current billing terms, validate the complete record and append it. An
    * explicit rate override (including zero, and an explicit null that leaves
-   * it unset) wins; an omitted rate inherits the engagement's current rate.
+   * it unset) wins on the single stored `rate` field. A manual entry created
+   * with an omitted rate stores no `rate` at all and keeps the engagement's
+   * current rate or null in the separate historical `inheritedRate` basis,
+   * while an assistant or timer entry keeps the single `rate` field for its
+   * omitted-rate fallback.
    */
   private appendResolvedTimeEntry(
     draft: State,
@@ -3161,7 +3165,12 @@ class StoreImpl implements Store {
     fields: TimeEntryCreateFields,
   ): TimeEntry {
     const engagement = findRecord(draft.engagements, placement.engagementId, "engagement");
-    const rate = fields.rate === undefined ? (engagement.hourlyRate ?? null) : fields.rate;
+    const billing =
+      fields.rate !== undefined
+        ? { rate: fields.rate }
+        : fields.source === "manual"
+          ? { inheritedRate: engagement.hourlyRate ?? null }
+          : { rate: engagement.hourlyRate ?? null };
     const roundingRule = engagement.roundingRule ?? "quarter_hour";
     const entry = parseTimeEntry({
       id: this.nextId(draft, "timeEntries"),
@@ -3172,7 +3181,7 @@ class StoreImpl implements Store {
       minutes: fields.minutes,
       kind: fields.kind,
       type: fields.type,
-      rate,
+      ...billing,
       roundingRule,
       description: fields.description,
       invoiceNumber: "",
@@ -3360,7 +3369,30 @@ class StoreImpl implements Store {
           throw new ValidationError("An invoiced time entry cannot be edited");
         }
         const changes: TimeEntryEditFields = validateTimeEntryEdit(edit);
-        const updated = parseTimeEntry({ ...current, ...changes });
+        // The inheritance command is separated from the ordinary edits before
+        // anything is merged, because it rewrites the stored billing shape
+        // rather than a single field.
+        const { inheritRate: _inheritRate, ...ordinary } = changes;
+        let updated: TimeEntry;
+        if (changes.inheritRate === true) {
+          if (current.source !== "manual") {
+            throw new ValidationError("Only a manual time entry can inherit the engagement rate");
+          }
+          const engagement = findRecord(draft.engagements, current.engagementId, "engagement");
+          const { rate: _rate, ...retained } = current;
+          updated = parseTimeEntry({
+            ...retained,
+            ...ordinary,
+            inheritedRate: engagement.hourlyRate ?? null,
+          });
+        } else if (changes.rate !== undefined) {
+          // An explicit rate, zero and null included, replaces any inherited
+          // billing basis instead of sitting beside it.
+          const { inheritedRate: _inheritedRate, ...retained } = current;
+          updated = parseTimeEntry({ ...retained, ...ordinary, rate: changes.rate });
+        } else {
+          updated = parseTimeEntry({ ...current, ...ordinary });
+        }
         requireWorkParents(draft, updated.clientId, updated.engagementId, updated.projectId);
         draft.timeEntries = draft.timeEntries.map((entry) =>
           entry.id === id ? updated : entry,

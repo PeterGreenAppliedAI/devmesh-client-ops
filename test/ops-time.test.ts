@@ -692,3 +692,123 @@ describe("operations: time entries D3 — ambiguous client and retry in a fresh 
     });
   });
 });
+
+describe("operations: the inherited rate distinction stays private to the store", () => {
+  it("keeps rateInherited out of the update, list and invoice responses while the effective price stays", async () => {
+    await withHarness(async (started) => {
+      await seedPriced(started.store);
+      // Seed one manual entry whose engagement had terms at create time and
+      // that stores no explicit rate, so the projection carries the private
+      // rateInherited marker that the shared spread would expose.
+      await started.store.createTimeEntry({
+        engagementId: "engagement-1",
+        date: "2026-12-18",
+        minutes: 30,
+        kind: "prep",
+        description: "Inherited manual work",
+        state: "confirmed",
+      });
+      const stored = started.store.snapshot().timeEntries?.[0];
+      assert.equal(stored?.rateInherited, true, "the store projection marks an inherited manual entry");
+
+      const updated = obj(
+        (
+          await callJson(started, "update_time_entry", {
+            timeEntryId: "time-1",
+            description: "Renamed inherited work",
+          })
+        )["timeEntry"],
+      );
+      assert.equal(updated["rate"], 100, "the effective historical rate survives the update");
+      assert.equal(updated["amount"], 50);
+      assert.equal("rateInherited" in updated, false, "the internal marker never reaches the reply");
+      assert.equal("inheritedRate" in updated, false, "the stored basis is not echoed");
+      assert.deepEqual(updated["scope"], {
+        client: { id: "client-1", name: "North" },
+        engagement: { id: "engagement-1", name: "Build" },
+        project: null,
+      });
+
+      const listed = await callJson(started, "list_time_entries", { engagementId: "engagement-1" });
+      const entries = listed["entries"];
+      assert.ok(Array.isArray(entries));
+      const row = obj((entries as unknown[])[0]);
+      assert.equal(row["rate"], 100);
+      assert.equal(row["amount"], 50);
+      assert.equal("rateInherited" in row, false, "the list projection never exposes the marker");
+      assert.equal("inheritedRate" in row, false);
+
+      const stamped = await started.store.setTimeEntriesInvoice(["time-1"], "DEMO-1");
+      assert.equal(stamped[0]?.rate, 100);
+      assert.equal(stamped[0]?.rateInherited, true, "the store keeps the distinction for its own views");
+      const cleared = obj(
+        (
+          await callJson(started, "clear_time_entry_invoice", { timeEntryId: "time-1" })
+        )["timeEntry"],
+      );
+      assert.equal(cleared["invoiceNumber"], "");
+      assert.equal(cleared["rate"], 100);
+      assert.equal("rateInherited" in cleared, false, "clearing the invoice exposes no internal field");
+
+      const set = await callJson(started, "set_time_entries_invoice", {
+        timeEntryIds: ["time-1"],
+        invoiceNumber: "DEMO-2",
+      });
+      const stampedRows = set["timeEntries"];
+      assert.ok(Array.isArray(stampedRows));
+      const invoiceRow = obj((stampedRows as unknown[])[0]);
+      assert.equal(invoiceRow["invoiceNumber"], "DEMO-2");
+      assert.equal(invoiceRow["rate"], 100);
+      assert.equal("rateInherited" in invoiceRow, false, "the invoice batch never exposes the marker");
+    });
+  });
+
+  it("refuses the internal vocabulary in public arguments and keeps the closed schema", async () => {
+    await withHarness(async (started) => {
+      await seedPriced(started.store);
+      const before = JSON.stringify(started.store.snapshot());
+      const documentBefore = committed(started);
+      for (const key of ["inheritRate", "inheritedRate", "rateInherited"]) {
+        for (const value of [true, 100, null]) {
+          const created = await postJson(started.origin, {
+            operation: "create_time_entry",
+            arguments: {
+              engagementId: "engagement-1",
+              date: "2026-12-18",
+              minutes: 30,
+              kind: "prep",
+              description: "Work",
+              [key]: value,
+            },
+          });
+          assert.equal(created.status, 400, `create_time_entry refuses ${key}`);
+          assert.deepEqual(JSON.parse(created.body), { error: `Unknown argument: ${key}.` });
+        }
+      }
+      const created = obj(
+        (
+          await callJson(started, "create_time_entry", {
+            engagementId: "engagement-1",
+            date: "2026-12-18",
+            minutes: 30,
+            kind: "prep",
+            description: "Work",
+          })
+        )["timeEntry"],
+      );
+      assert.equal(created["id"], "time-1");
+      const seeded = JSON.stringify(started.store.snapshot());
+      for (const key of ["inheritRate", "inheritedRate", "rateInherited"]) {
+        const reply = await postJson(started.origin, {
+          operation: "update_time_entry",
+          arguments: { timeEntryId: "time-1", [key]: true },
+        });
+        assert.equal(reply.status, 400, `update_time_entry refuses ${key}`);
+        assert.deepEqual(JSON.parse(reply.body), { error: `Unknown argument: ${key}.` });
+      }
+      assert.equal(JSON.stringify(started.store.snapshot()), seeded, "every refusal leaves the snapshot unchanged");
+      assert.notEqual(seeded, before, "the seeded manual entry did commit");
+      assert.notEqual(committed(started), documentBefore);
+    });
+  });
+});
