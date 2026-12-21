@@ -4,7 +4,7 @@
  * real temporary store and one shared mutable clock.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -642,6 +642,8 @@ interface BrowserAmountState {
   readonly multiplier: string;
   readonly amount: string;
   readonly state: string;
+  readonly source: string;
+  readonly sourceVisible: boolean;
   readonly links: readonly { readonly name: string; readonly href: string; readonly visible: boolean }[];
 }
 
@@ -653,6 +655,8 @@ async function readAmountCard(page: BrowserPage): Promise<BrowserAmountState> {
     const text = (selector: string) =>
       (root.querySelector(selector)?.textContent ?? "").replace(/\s+/g, " ").trim();
     const rateInput = root.querySelector("[data-rate-input]") as HTMLInputElement | null;
+    const sourceNode = root.querySelector("[data-rate-source]");
+    const source = sourceNode === null ? "" : (sourceNode as HTMLElement).innerText.replace(/\s+/g, " ").trim();
     const links = Array.from(root.querySelectorAll("a")).map((anchor) => ({
       name: (anchor.textContent ?? "").trim(),
       href: anchor.getAttribute("href") ?? "",
@@ -666,6 +670,8 @@ async function readAmountCard(page: BrowserPage): Promise<BrowserAmountState> {
       multiplier: text("[data-preview-multiplier]"),
       amount: text("[data-preview-amount]"),
       state: root.querySelector("[data-preview-amount]")?.getAttribute("data-state") ?? "",
+      source,
+      sourceVisible: sourceNode !== null && sourceNode.getClientRects().length > 0,
       links,
     };
   });
@@ -694,7 +700,7 @@ async function archivedEngagementCorrection(): Promise<{
     await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
     const scoped = await readEditor(page);
     assert.equal(scoped.selected.client, "client-1", "choosing an engagement selects its stored client");
-    assert.equal(scoped.rate, "100", "the chosen engagement supplies the copied hourly rate");
+    assert.equal(scoped.rate, "", "the manual rate box stays empty when an engagement is chosen");
     await form.locator('[data-placement-select="project"]').selectOption("");
     assert.equal(await form.locator('[data-placement-select="project"]').inputValue(), "");
     await form.locator('[data-field="minutes"]').fill("0");
@@ -706,7 +712,7 @@ async function archivedEngagementCorrection(): Promise<{
   assert.equal(chosen.controls.clientId, "client-1");
   assert.equal(chosen.controls.engagementId, "engagement-1");
   assert.equal(chosen.controls.projectId, "", "Project stays at Engagement only");
-  assert.equal(chosen.controls.rate, "100");
+  assert.equal(chosen.controls.rate, "", "the manual entry submits no own rate when the box is left empty");
   await store.setArchived("engagement", "engagement-1", true);
   const refused = await send(base, { method: "POST", path: chosen.action, form: chosen.controls });
   assert.equal(refused.status, 400, "zero minutes is refused while the engagement is unavailable");
@@ -732,6 +738,167 @@ function correctedAttempt(
     return { state, serialized };
   });
 }
+
+
+/** The pricing fixture D1 names: Northwind, Annual at 200 with quarter hour and Spring at 100 with none. */
+async function seedPricingSite(store: Store): Promise<void> {
+  await store.createClient({ name: "Northwind" });
+  await store.createEngagement({ clientId: "client-1", name: "Annual", hourlyRate: 200, roundingRule: "quarter_hour" });
+  await store.createEngagement({ clientId: "client-1", name: "Spring", hourlyRate: 100, roundingRule: "none" });
+}
+
+/** D1: an empty or typed rate keeps its literal text through refusals and saves the right price. */
+describe("manual rate separation", () => {
+  it("D1: inherits or overrides the engagement price through both submit actions and both refusals", async () => {
+    for (const run of [{ rate: "", charged: 50, saved: undefined }, { rate: "80", charged: 40, saved: 80 }] as const) {
+      for (const submitter of ["confirm", "draft"] as const) {
+        const { store, base } = await startApp({ seed: seedPricingSite });
+        const ledger = () => store.snapshot().timeEntries ?? [];
+        assert.equal(ledger().length, 0, "the ledger starts empty");
+        const baseFields: Record<string, string> = {
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          date: "2026-12-18",
+          minutes: "30",
+          kind: "research",
+          type: "billable",
+          description: "Planning",
+          action: submitter,
+        };
+        if (run.rate !== "") baseFields.rate = run.rate;
+        const empty = await send(base, { method: "POST", path: "/new/time-entry", form: { ...baseFields, minutes: "0" } });
+        assert.equal(empty.status, 400, "zero minutes is refused");
+        const zeroPage = new Page(empty.body);
+        const zeroScope = editorScope(zeroPage, "manual");
+        assert.equal(namedControl(zeroPage, zeroScope, "minutes").reason, "minutes must be a whole number of at least 1.");
+        assert.equal(namedControl(zeroPage, zeroScope, "rate").value, run.rate, "the submitted rate text is preserved");
+        assert.equal(placementChoice(zeroPage, zeroScope, "engagement").value, "engagement-1", "the submitted placement is preserved");
+        assert.equal(placementChoice(zeroPage, zeroScope, "project").value, "", "the project choice is preserved");
+        assert.equal(namedControl(zeroPage, zeroScope, "description").value, "Planning", "the remaining fields are preserved");
+        assert.equal(ledger().length, 0, "the refusal writes nothing");
+
+        const spring = { ...baseFields, engagementId: "engagement-2", minutes: "30", date: "" };
+        const noDate = await send(base, { method: "POST", path: "/new/time-entry", form: spring });
+        assert.equal(noDate.status, 400, "a missing date is refused");
+        const datePage = new Page(noDate.body);
+        const dateScope = editorScope(datePage, "manual");
+        assert.equal(namedControl(datePage, dateScope, "date").reason, "time entry.date must be a YYYY-MM-DD date");
+        assert.equal(namedControl(datePage, dateScope, "rate").value, run.rate, "the rate text survives the date refusal");
+        assert.equal(placementChoice(datePage, dateScope, "engagement").value, "engagement-2", "the Spring placement is kept");
+        assert.equal(namedControl(datePage, dateScope, "minutes").value, "30", "the minutes are kept");
+        assert.equal(ledger().length, 0, "the refusal writes nothing");
+
+        const saved = await send(base, { method: "POST", path: "/new/time-entry", form: { ...spring, date: "2026-12-18" } });
+        assert.equal(saved.status, 303, `${submitter} saves the restored date`);
+        assert.equal(saved.headers.location, "/time");
+        const entries = ledger();
+        assert.equal(entries.length, 1, "exactly one entry is saved");
+        const entry = entries[0]!;
+        assert.equal(entry.engagementId, "engagement-2");
+        assert.equal(entry.state, submitter === "confirm" ? "confirmed" : "draft");
+        assert.equal(entry.amount, run.charged, "the charge follows the inherited or overridden rate");
+        assert.equal(entry.rate, run.charged === 50 ? 100 : 80, "the projected effective rate is the engagement price or the literal override");
+        assert.equal("rateInherited" in (entry as unknown as Record<string, unknown>), run.rate === "", "only a blank submission is projected as inherited");
+      }
+    }
+  });
+
+  it("D1: a 30-minute Annual save through each action stores the inherited record and projects its price", async () => {
+    for (const submitter of ["confirm", "draft"] as const) {
+      const { store, base, directory } = await startApp({ seed: seedPricingSite });
+      const saved = await send(base, {
+        method: "POST",
+        path: "/new/time-entry",
+        form: {
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          date: "2026-12-18",
+          minutes: "30",
+          kind: "research",
+          type: "billable",
+          description: "Planning",
+          action: submitter,
+        },
+      });
+      assert.equal(saved.status, 303, `${submitter} saves the entry`);
+      assert.equal(saved.headers.location, "/time");
+      const projected = (store.snapshot().timeEntries ?? [])[0]!;
+      assert.equal(projected.rate, 200, "the projected effective rate is the engagement price");
+      assert.equal(projected.rateInherited, true, "the projection marks the rate inherited");
+      assert.equal(projected.amount, 100, "30 minutes at $200 with quarter-hour rounding is $100.00");
+      assert.equal(projected.roundingRule, "quarter_hour");
+      assert.equal(projected.state, submitter === "confirm" ? "confirmed" : "draft");
+      const durable = JSON.parse(readFileSync(join(directory, "workspace.json"), "utf8")) as {
+        timeEntries: Record<string, unknown>[];
+      };
+      const record = durable.timeEntries[0]!;
+      assert.equal("rate" in record, false, "the durable record carries no own rate");
+      assert.equal(record.inheritedRate, 200, "the durable record stores the inherited price");
+    }
+  });
+
+  it("D1: an explicit equal price, zero and an unpriced engagement behave apart", async () => {
+    const { store, base } = await startApp({
+      seed: async (seeded) => {
+        await seedPricingSite(seeded);
+        await seeded.createEngagement({ clientId: "client-1", name: "Learning", roundingRule: "quarter_hour" });
+      },
+    });
+    const form = (fields: Record<string, string>) => ({
+      clientId: "client-1",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "research",
+      type: "billable",
+      description: "Planning",
+      action: "confirm",
+      ...fields,
+    });
+    const equal = await send(base, { method: "POST", path: "/new/time-entry", form: form({ engagementId: "engagement-1", rate: "200" }) });
+    assert.equal(equal.status, 303);
+    const entries = () => store.snapshot().timeEntries ?? [];
+    const first = entries()[0]!;
+    assert.equal(first.rate, 200);
+    assert.equal("rateInherited" in (first as unknown as Record<string, unknown>), false, "an explicit equal price is not inherited");
+    const zero = await send(base, { method: "POST", path: "/new/time-entry", form: form({ engagementId: "engagement-1", rate: "0" }) });
+    assert.equal(zero.status, 303);
+    assert.equal(entries()[1]!.rate, 0, "a zero override charges nothing");
+    assert.equal(entries()[1]!.amount, 0);
+    const unpriced = await send(base, { method: "POST", path: "/new/time-entry", form: form({ engagementId: "engagement-3" }) });
+    assert.equal(unpriced.status, 303);
+    assert.equal(entries()[2]!.rate, null, "an unpriced engagement projects no rate");
+    assert.equal(entries()[2]!.amount, null, "an unpriced entry charges no amount");
+  });
+
+  it("D2: a live placement change with an empty box inherits Spring, and a typed rate stays typed", async () => {
+    const { base } = await startApp({ seed: seedPricingSite });
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200);
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, fresh.body, 200);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      await form.locator('[data-field="minutes"]').fill("30");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "the box stays empty");
+      assert.ok((await form.locator("[data-rate-source]").innerText()).includes("Inherits $200.00 from Annual"));
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "changing engagement leaves the box empty");
+      assert.ok((await form.locator("[data-rate-source]").innerText()).includes("Inherits $100.00 from Spring"), "the source names the new engagement");
+      assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$50.00", "the preview follows the new inherited price");
+      await form.locator("[data-rate-input]").fill("80");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "80", "the typed rate stays in the box");
+      assert.ok((await form.locator("[data-rate-source]").innerText()).includes("If blank, this entry inherits $200.00 from Annual"), "the guidance identifies Annual's reference price");
+      assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$40.00", "the override prices the entry across the change");
+      await form.locator("[data-placement-select=\"engagement\"]").selectOption("engagement-2");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "80", "the typed rate is still kept");
+      assert.ok((await form.locator("[data-rate-source]").innerText()).includes("If blank, this entry inherits $100.00 from Spring"), "the guidance identifies Spring's reference price");
+      assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$40.00", "the override still prices the entry");
+      assert.equal(await browser.locator("[data-preview-multiplier]").first().innerText(), "0.50 h × $80");
+    });
+  });
+});
 
 describe("manual time-entry corrections", () => {
   it("keeps a submitted placement and refuses an unchanged empty correction until a client is chosen (D1)", async () => {
@@ -1174,7 +1341,7 @@ describe("manual time-entry corrections", () => {
     assert.equal(initialized.labels.engagement, "Spring Planning Review (unavailable)");
     assert.equal(initialized.engagementReason, UNAVAILABLE_ENGAGEMENT_REASON);
     assert.equal(initialized.pendingEngagementId, "engagement-1", "the correction context names the retained engagement");
-    assert.equal(initialized.rate, "100", "the submitted rate is preserved while the engagement is unresolved");
+    assert.equal(initialized.rate, "", "the submitted empty rate stays empty while the engagement is unresolved");
     assert.equal(
       initialized.engagements.some((option) => option.value === "engagement-2" && option.selectable),
       true,
@@ -1187,7 +1354,7 @@ describe("manual time-entry corrections", () => {
       assert.equal(attempt.serialized.controls.action, submitter);
       assert.equal(attempt.serialized.controls.engagementId, "engagement-1", `${submitter} retains the unavailable engagement id`);
       assert.equal(attempt.serialized.controls.minutes, "30");
-      assert.equal(attempt.serialized.controls.rate, "100", `${submitter} preserves the submitted rate`);
+      assert.equal(attempt.serialized.controls.rate, "", `${submitter} keeps the empty rate control empty`);
       assert.equal(attempt.serialized.controls.pendingEngagementId, "engagement-1", `${submitter} carries the correction context`);
       assert.deepEqual(attempt.state.selected, { client: "client-1", engagement: "engagement-1", project: "" });
       const again = await send(base, { method: "POST", path: attempt.serialized.action, form: attempt.serialized.controls });
@@ -1233,7 +1400,7 @@ describe("manual time-entry corrections", () => {
         false,
         "an explicit replacement no longer submits the correction context",
       );
-      assert.equal(chosen.state.rate, "200", "the replacement's hourly rate is copied");
+      assert.equal(chosen.state.rate, "", "the replacement's price is shown as the source, not copied into the box");
       assert.equal(chosen.state.rule, "Nearest half hour", "the replacement's rounding rule drives the preview");
       const saved = await send(base, { method: "POST", path: chosen.serialized.action, form: chosen.serialized.controls });
       assert.equal(saved.status, 303, `${submitter} saves the deliberate replacement`);
@@ -1270,15 +1437,15 @@ describe("manual time-entry corrections", () => {
       return { copied, copiedState, edited };
     });
     assert.equal(probe.copied.controls.engagementId, "engagement-2");
-    assert.equal(probe.copiedState.rate, "200", "the script copies the replacement's hourly rate");
-    assert.equal(probe.copied.controls.correctionInheritedRate, "200", "the inherited marker follows the copied rate");
+    assert.equal(probe.copiedState.rate, "", "the empty box stays empty after the replacement");
+    assert.equal("correctionInheritedRate" in probe.copied.controls, false, "no copied-rate marker is submitted");
     assert.equal(probe.edited.controls.rate, "100", "the explicit edit is submitted");
     const saved = await send(base, { method: "POST", path: probe.edited.action, form: probe.edited.controls });
     assert.equal(saved.status, 303, "the explicit override is saved");
     const entries = store.snapshot().timeEntries ?? [];
     assert.equal(entries.length, 1);
     assert.equal(entries[0]!.engagementId, "engagement-2");
-    assert.equal(entries[0]!.rate, 100, "the explicit edit to the previously copied price is kept as an override");
+    assert.equal(entries[0]!.rate, 100, "the explicit edit to a previously displayed price is kept as a literal override");
   });
 
   it("keeps the archived engagement pending through an empty Client only selection and a rate override", async () => {
@@ -1355,7 +1522,7 @@ describe("manual time-entry corrections", () => {
     });
     assert.equal(replaced.pending.selected.engagement, "engagement-2");
     assert.equal(replaced.pending.engagementReason, "", "the engagement explanation is cleared on replacement");
-    assert.equal(replaced.pending.rate, "200");
+    assert.equal(replaced.pending.rate, "");
     assert.equal(
       replaced.kept.controls.projectId,
       "project-1",
@@ -1380,7 +1547,7 @@ describe("manual time-entry corrections", () => {
     const entry = (store.snapshot().timeEntries ?? [])[0]!;
     assert.equal(entry.engagementId, "engagement-2");
     assert.equal(entry.projectId, undefined);
-    assert.equal(entry.rate, 200);
+    assert.equal(entry.rate, 200, "an empty box inherits the replacement engagement's price");
   });
 
   it("escapes a stored engagement name and an unknown submitted engagement id in the correction HTML", async () => {
@@ -1583,7 +1750,7 @@ describe("manual time-entry corrections", () => {
     assert.equal(entry.description, "Planning");
   });
 
-  it("links the chosen engagement from Entry amount once an initially unresolved placement is priced (D3)", async () => {
+  it("names the chosen engagement in the Entry amount source once an initially unresolved placement is priced (D3)", async () => {
     const { store, base } = await startApp({ seed: seedSecondClientSite });
     const ledger = () => store.snapshot().timeEntries ?? [];
     const refused = await send(base, {
@@ -1636,24 +1803,24 @@ describe("manual time-entry corrections", () => {
     assert.equal(probed.initial.labels.client, "South");
     assert.equal(probed.initial.labels.engagement, "Client only");
     assert.equal(probed.initial.labels.project, "Engagement only");
-    assert.equal(probed.initialLinks, 0, "no accessible engagement link exists before an engagement is chosen");
+    assert.equal(probed.initialLinks, 0, "the Entry amount card carries no engagement link at all");
     assert.deepEqual(probed.initialAmount.links, [], "the Entry amount card carries no engagement anchor while unresolved");
+    assert.ok(probed.initialAmount.source.includes("No engagement rate"), "an unresolved placement names no engagement rate");
+    assert.equal(probed.initialAmount.sourceVisible, true, "the source text is visible to the person");
     assert.equal(probed.prerequisiteVisible, true, "initialization keeps the prerequisite visible");
     assert.equal(probed.prerequisiteText, "Choose an engagement for South.");
     assert.equal(probed.chosen.selected.engagement, "engagement-3");
-    assert.equal(probed.amount.rate, "200", "the chosen engagement supplies the hourly rate");
+    assert.equal(probed.amount.rate, "", "the chosen engagement never fills the manual rate box");
     assert.equal(probed.amount.rule, "Nearest half hour");
     assert.equal(probed.amount.minutes, "40 min");
     assert.equal(probed.amount.hours, "0.5 h");
     assert.equal(probed.amount.amount, "$100.00");
     assert.equal(probed.amount.state, "priced");
     assert.equal(probed.amount.multiplier, "0.5 h × $200");
-    assert.deepEqual(
-      probed.amount.links,
-      [{ name: "Support", href: "/engagements/engagement-3", visible: true }],
-      "exactly one visible engagement link names the chosen engagement",
-    );
-    assert.equal(probed.supportLinks, 1, "one accessible link is named Support");
+    assert.deepEqual(probed.amount.links, [], "the manual card replaces the engagement link with plain source text");
+    assert.equal(probed.supportLinks, 0, "no accessible link is named Support on the manual card");
+    assert.ok(probed.amount.source.includes("Inherits $200.00 from Support"), "the source text shows the two-decimal price and engagement label");
+    assert.equal(probed.amount.sourceVisible, true, "the source text is visible");
     assert.equal(ledger().length, 0, "no probe writes an entry");
   });
   it("refuses a scriptless Client only correction and saves an explicit replacement (D1)", async () => {
@@ -1672,14 +1839,13 @@ describe("manual time-entry corrections", () => {
         await form.locator('[data-field="kind"]').selectOption("prep");
         await form.locator('[data-field="type"]').selectOption("billable");
         await form.locator('[data-field="description"]').fill("Planning");
-        await form.locator('[data-rate-input]').fill("100");
         return await serializeEditor(browser, "confirm");
       });
       assert.equal(chosen.action, "/new/time-entry");
       assert.equal(chosen.controls.clientId, "client-1");
       assert.equal(chosen.controls.engagementId, "engagement-1");
       assert.equal(chosen.controls.projectId, "", "Project stays at Engagement only");
-      assert.equal(chosen.controls.rate, "100");
+      assert.equal(chosen.controls.rate, "", "an empty box submits no own rate");
       assert.equal("pendingEngagementId" in chosen.controls, false, "a fresh form carries no correction context");
 
       await store.setArchived("engagement", "engagement-1", true);
@@ -1692,7 +1858,7 @@ describe("manual time-entry corrections", () => {
       assert.equal(placementChoice(refusedPage, refusedScope, "engagement").label, "Spring Planning Review (unavailable)");
       assert.equal(namedControl(refusedPage, refusedScope, "engagementId").reason, UNAVAILABLE_ENGAGEMENT_REASON);
       assert.equal(occurrences(alertText(refusedPage), UNAVAILABLE_ENGAGEMENT_REASON), 1);
-      assert.equal(namedControl(refusedPage, refusedScope, "rate").value, "100");
+      assert.equal(namedControl(refusedPage, refusedScope, "rate").value, "", "the empty rate control stays empty");
 
       // A scriptless browser chooses Client only and enters 30 minutes.
       const emptyChoice = await withScriptlessPage(async (browser) => {
@@ -1705,7 +1871,7 @@ describe("manual time-entry corrections", () => {
       assert.equal(emptyChoice.controls.engagementId, "", "Client only submits the empty engagement value");
       assert.equal(emptyChoice.controls.pendingEngagementId, "engagement-1", "the correction context names the retained engagement");
       assert.equal(emptyChoice.controls.minutes, "30");
-      assert.equal(emptyChoice.controls.rate, "100");
+      assert.equal(emptyChoice.controls.rate, "", "the empty rate travels with the correction");
 
       const unresolved = await send(base, { method: "POST", path: emptyChoice.action, form: emptyChoice.controls });
       assert.equal(unresolved.status, 400, `${submitter} refuses an unresolved Client only correction`);
@@ -1715,7 +1881,7 @@ describe("manual time-entry corrections", () => {
       assert.equal(placementChoice(unresolvedPage, unresolvedScope, "client").label, "Northwind Advisory");
       assert.equal(placementChoice(unresolvedPage, unresolvedScope, "engagement").label, "Spring Planning Review (unavailable)");
       assert.equal(placementChoice(unresolvedPage, unresolvedScope, "engagement").value, "engagement-1");
-      assert.equal(namedControl(unresolvedPage, unresolvedScope, "rate").value, "100", "the submitted rate is preserved");
+      assert.equal(namedControl(unresolvedPage, unresolvedScope, "rate").value, "", "the empty rate is preserved");
       assert.equal(namedControl(unresolvedPage, unresolvedScope, "minutes").value, "30", "the entered minutes are preserved");
       assert.equal(namedControl(unresolvedPage, unresolvedScope, "engagementId").reason, UNAVAILABLE_ENGAGEMENT_REASON);
       assert.equal(occurrences(alertText(unresolvedPage), UNAVAILABLE_ENGAGEMENT_REASON), 1,
@@ -1770,7 +1936,6 @@ describe("manual time-entry corrections", () => {
         await form.locator('[data-field="kind"]').selectOption("prep");
         await form.locator('[data-field="type"]').selectOption("billable");
         await form.locator('[data-field="description"]').fill("Planning");
-        await form.locator('[data-rate-input]').fill("100");
         return await serializeEditor(browser, "confirm");
       });
       assert.equal(chosen.controls.engagementId, "engagement-1");
@@ -1871,7 +2036,6 @@ describe("manual time-entry corrections", () => {
       await form.locator('[data-field="kind"]').selectOption("prep");
       await form.locator('[data-field="type"]').selectOption("billable");
       await form.locator('[data-field="description"]').fill("Planning");
-      await form.locator('[data-rate-input]').fill("200");
       return await serializeEditor(browser, submitter);
     });
     assert.equal(chosen.controls.engagementId, "engagement-2");
@@ -1910,7 +2074,7 @@ describe("manual time-entry corrections", () => {
     const summary = alertText(page);
     assert.equal(occurrences(summary, "minutes must be a whole number of at least 1."), 1);
     assert.equal(occurrences(summary, INCOMPATIBLE_REASON), 1);
-    assert.equal(namedControl(page, scope, "rate").value, "200", "the submitted rate is kept");
+    assert.equal(namedControl(page, scope, "rate").value, "", "the empty rate control is kept");
     assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the ledger stays empty");
 
     for (const submitter of ["confirm", "draft"] as const) {
@@ -1923,7 +2087,7 @@ describe("manual time-entry corrections", () => {
       assert.equal(retried.controls.engagementId, "engagement-2", `${submitter} keeps the submitted engagement`);
       assert.equal(retried.controls.projectId, "project-1", `${submitter} keeps the conflicting project`);
       assert.equal(retried.controls.minutes, "30");
-      assert.equal(retried.controls.rate, "200");
+      assert.equal(retried.controls.rate, "", "the empty rate control travels with the retry");
       assert.equal(retried.controls.action, submitter);
       const again = await send(base, { method: "POST", path: retried.action, form: retried.controls });
       assert.equal(again.status, 400, `${submitter} refuses the minutes-only correction`);
@@ -1950,7 +2114,7 @@ describe("manual time-entry corrections", () => {
         assert.equal(chosen.controls.engagementId, "engagement-2");
         assert.equal(chosen.controls.projectId, resolution, `${submitter} submits the chosen project`);
         assert.equal(chosen.controls.minutes, "30");
-        assert.equal(chosen.controls.rate, "200");
+        assert.equal(chosen.controls.rate, "", "the empty box submits no own rate");
         const saved = await send(base, { method: "POST", path: chosen.action, form: chosen.controls });
         assert.equal(saved.status, 303, `${submitter} saves ${resolution === "" ? "Engagement only" : resolution}`);
         assert.equal(saved.headers.location, "/time");
@@ -1993,7 +2157,7 @@ describe("manual time-entry corrections", () => {
       project: "project-1",
     }, "initialization keeps the incompatible pair as submitted");
     assert.equal(probed.initial.projectReason, INCOMPATIBLE_REASON);
-    assert.equal(probed.initial.rate, "200");
+    assert.equal(probed.initial.rate, "");
     assert.equal(probed.initial.rule, "Nearest half hour");
     assert.equal(
       probed.initial.projects.some((option) => option.value === "project-1" && option.selectable),
@@ -2073,7 +2237,7 @@ describe("manual time-entry corrections", () => {
         kind: "prep",
         type: "billable",
         description: "Planning",
-        rate: "100",
+        rate: "",
         action: "confirm",
       },
     });
@@ -2085,7 +2249,7 @@ describe("manual time-entry corrections", () => {
         await browser.setContent(source);
         return await serializeEditor(browser, "confirm");
       });
-      return controls.controls.rate === "100" ? source : source;
+      return controls.controls.rate === "" ? source : source;
     }
     return source;
   }
@@ -2099,7 +2263,7 @@ describe("manual time-entry corrections", () => {
         const refusedPage = new Page(correctionBody);
         const refusedScope = editorScope(refusedPage, "manual");
         assert.equal(placementChoice(refusedPage, refusedScope, "engagement").value, "engagement-1");
-        assert.equal(namedControl(refusedPage, refusedScope, "rate").value, "100");
+        assert.equal(namedControl(refusedPage, refusedScope, "rate").value, "", "the empty rate control stays empty");
 
         // The engagement is archived while that correction is still open.
         await store.setArchived("engagement", "engagement-1", true);
@@ -2113,7 +2277,7 @@ describe("manual time-entry corrections", () => {
         });
         assert.equal(emptied.controls.engagementId, "", "Client only submits the empty engagement value");
         assert.equal(emptied.controls.minutes, "30");
-        assert.equal(emptied.controls.rate, "100", "the copied rate travels with the correction");
+        assert.equal(emptied.controls.rate, "", "the empty rate control travels with the correction");
 
         const unresolved = await send(base, { method: "POST", path: emptied.action, form: emptied.controls });
         assert.equal(unresolved.status, 400, `${submitter} refuses the unresolved Client only correction`);
@@ -2134,7 +2298,7 @@ describe("manual time-entry corrections", () => {
           return await serializeEditor(browser, submitter);
         });
         assert.equal(replaced.controls.engagementId, "engagement-2");
-        assert.equal(replaced.controls.rate, "100", "the copied rate is left untouched in the editor");
+        assert.equal(replaced.controls.rate, "", "the empty rate control is left untouched in the editor");
         assert.equal(replaced.controls.minutes, "30");
 
         const saved = await send(base, { method: "POST", path: replaced.action, form: replaced.controls });
@@ -2175,7 +2339,7 @@ describe("manual time-entry corrections", () => {
       assert.equal(emptied.controls.engagementId, "", "Client only submits the empty engagement value");
       assert.equal(emptied.controls.projectId, "project-1", "Website Refresh is retained");
       assert.equal(emptied.controls.minutes, "30");
-      assert.equal(emptied.controls.rate, "200", "the copied rate travels with the correction");
+      assert.equal(emptied.controls.rate, "", "the empty rate control travels with the correction");
 
       const unresolved = await send(base, { method: "POST", path: emptied.action, form: emptied.controls });
       assert.equal(unresolved.status, 400, `${submitter} refuses the unresolved conflict`);
@@ -2197,7 +2361,7 @@ describe("manual time-entry corrections", () => {
       });
       assert.equal(replaced.controls.engagementId, "engagement-1", "Spring Planning Review resolves the conflict");
       assert.equal(replaced.controls.projectId, "project-1");
-      assert.equal(replaced.controls.rate, "200", "the copied rate is left untouched in the editor");
+      assert.equal(replaced.controls.rate, "", "the empty rate control is left untouched in the editor");
       assert.equal(replaced.controls.minutes, "30");
       const saved = await send(base, { method: "POST", path: replaced.action, form: replaced.controls });
       assert.equal(saved.status, 303, `${submitter} saves the resolved conflict`);
@@ -2321,7 +2485,7 @@ describe("manual time-entry corrections", () => {
         ],
         "the unavailable choice stays selectable beside the replacement",
       );
-      assert.equal(namedControl(page, scope, "rate").value, "100", "the inherited rate is retained");
+      assert.equal(namedControl(page, scope, "rate").value, "", "the empty rate control stays empty");
       const minutes = fieldAssociation(page, scope, "minutes");
       assert.equal(minutes.invalid, true, "Minutes is marked invalid");
       assert.equal(minutes.reason, "minutes must be a whole number of at least 1.");
@@ -2342,10 +2506,10 @@ describe("manual time-entry corrections", () => {
       });
       assert.deepEqual(probed.initial.selected, { client: "client-1", engagement: "engagement-1", project: "" });
       assert.equal(probed.initial.labels.engagement, "Spring Planning Review (unavailable)");
-      assert.equal(probed.initial.rate, "100");
+      assert.equal(probed.initial.rate, "");
       assert.equal(probed.initial.pendingEngagementId, "engagement-1");
       assert.deepEqual(probed.edited.selected, probed.initial.selected, "a Minutes edit keeps the unresolved engagement");
-      assert.equal(probed.edited.rate, "100", "a Minutes edit keeps the inherited rate");
+      assert.equal(probed.edited.rate, "", "a Minutes edit keeps the empty rate box");
       assert.equal(probed.serialized.controls.engagementId, "engagement-1");
       assert.equal(probed.serialized.controls.pendingEngagementId, "engagement-1");
       assert.equal(probed.serialized.controls.minutes, "30");
@@ -2360,7 +2524,7 @@ describe("manual time-entry corrections", () => {
       assert.equal(second.controls.engagementId, "", "Client only submits the empty engagement value again");
       assert.equal(second.controls.pendingEngagementId, "engagement-1", "the correction context names the retained engagement");
       assert.equal(second.controls.minutes, "30");
-      assert.equal(second.controls.rate, "100", "the copied rate is left untouched");
+      assert.equal(second.controls.rate, "", "the empty rate control is left untouched");
       const stillRefused = await send(base, { method: "POST", path: second.action, form: second.controls });
       assert.equal(stillRefused.status, 400, `${submitter} refuses the unresolved Client only retry`);
       assert.equal(ledger().length, 0, "the refused retry writes nothing");
@@ -2368,7 +2532,7 @@ describe("manual time-entry corrections", () => {
       const againScope = editorScope(againPage, "manual");
       assert.equal(placementChoice(againPage, againScope, "engagement").value, "engagement-1");
       assert.equal(placementChoice(againPage, againScope, "engagement").label, "Spring Planning Review (unavailable)");
-      assert.equal(namedControl(againPage, againScope, "rate").value, "100", "the inherited rate is still retained");
+      assert.equal(namedControl(againPage, againScope, "rate").value, "", "the empty rate control stays empty");
       assert.equal(namedControl(againPage, againScope, "minutes").value, "30", "the entered minutes are preserved");
       assert.equal(namedControl(againPage, againScope, "engagementId").reason, UNAVAILABLE_ENGAGEMENT_REASON);
       assert.equal(occurrences(alertText(againPage), UNAVAILABLE_ENGAGEMENT_REASON), 1);
@@ -2380,7 +2544,7 @@ describe("manual time-entry corrections", () => {
         return await serializeEditor(browser, submitter);
       });
       assert.equal(replaced.controls.engagementId, "engagement-2", "the explicit replacement is submitted");
-      assert.equal(replaced.controls.rate, "100", "the copied rate is left untouched");
+      assert.equal(replaced.controls.rate, "", "the empty rate control is left untouched");
       assert.equal(replaced.controls.minutes, "30");
       const saved = await send(base, { method: "POST", path: replaced.action, form: replaced.controls });
       assert.equal(saved.status, 303, `${submitter} saves the deliberate replacement`);
@@ -2419,7 +2583,7 @@ describe("manual time-entry corrections", () => {
       });
       assert.equal(first.controls.engagementId, "", "Client only submits the empty engagement value");
       assert.equal(first.controls.projectId, "project-1", "Website Refresh is retained");
-      assert.equal(first.controls.rate, "200", "the copied rate travels with the correction");
+      assert.equal(first.controls.rate, "", "the empty rate control travels with the correction");
       const refused = await send(base, { method: "POST", path: first.action, form: first.controls });
       assert.equal(refused.status, 400, `${submitter} refuses the zero-minutes Client only retry`);
       assert.equal(ledger().length, 0, "the refusal writes nothing");
@@ -2429,7 +2593,7 @@ describe("manual time-entry corrections", () => {
       assert.equal(placementChoice(page, scope, "engagement").value, "engagement-2", "Annual is still selected");
       assert.equal(placementChoice(page, scope, "project").value, "project-1", "Website Refresh is still selected");
       assert.equal(placementChoice(page, scope, "project").label, "Website Refresh");
-      assert.equal(namedControl(page, scope, "rate").value, "200", "the copied rate is retained");
+      assert.equal(namedControl(page, scope, "rate").value, "", "the empty rate control stays empty");
       const minutes = fieldAssociation(page, scope, "minutes");
       assert.equal(minutes.invalid, true, "Minutes is marked invalid");
       assert.equal(minutes.reason, "minutes must be a whole number of at least 1.");
@@ -2449,9 +2613,9 @@ describe("manual time-entry corrections", () => {
       });
       assert.deepEqual(probed.initial.selected, { client: "client-1", engagement: "engagement-2", project: "project-1" });
       assert.equal(probed.initial.projectReason, INCOMPATIBLE_REASON);
-      assert.equal(probed.initial.rate, "200");
+      assert.equal(probed.initial.rate, "");
       assert.deepEqual(probed.edited.selected, probed.initial.selected, "a Minutes edit keeps the conflicting pair");
-      assert.equal(probed.edited.rate, "200");
+      assert.equal(probed.edited.rate, "");
       assert.equal(probed.serialized.controls.engagementId, "engagement-2");
       assert.equal(probed.serialized.controls.projectId, "project-1");
       assert.equal(probed.serialized.controls.minutes, "30");
@@ -2465,7 +2629,7 @@ describe("manual time-entry corrections", () => {
       });
       assert.equal(second.controls.engagementId, "");
       assert.equal(second.controls.projectId, "project-1");
-      assert.equal(second.controls.rate, "200", "the copied rate is left untouched");
+      assert.equal(second.controls.rate, "", "the empty rate control is left untouched");
       const stillRefused = await send(base, { method: "POST", path: second.action, form: second.controls });
       assert.equal(stillRefused.status, 400, `${submitter} refuses the unresolved conflict`);
       assert.equal(ledger().length, 0, "the refused retry writes nothing");
@@ -2473,7 +2637,7 @@ describe("manual time-entry corrections", () => {
       const againScope = editorScope(againPage, "manual");
       assert.equal(placementChoice(againPage, againScope, "engagement").value, "engagement-2", "the previous engagement is restored");
       assert.equal(placementChoice(againPage, againScope, "project").value, "project-1", "the conflicting project survives");
-      assert.equal(namedControl(againPage, againScope, "rate").value, "200");
+      assert.equal(namedControl(againPage, againScope, "rate").value, "");
       assert.equal(namedControl(againPage, againScope, "projectId").reason, INCOMPATIBLE_REASON);
       assert.equal(occurrences(alertText(againPage), INCOMPATIBLE_REASON), 1);
 
@@ -2485,7 +2649,7 @@ describe("manual time-entry corrections", () => {
       });
       assert.equal(replaced.controls.engagementId, "engagement-1", "Spring resolves the conflict");
       assert.equal(replaced.controls.projectId, "project-1");
-      assert.equal(replaced.controls.rate, "200", "the copied rate is left untouched");
+      assert.equal(replaced.controls.rate, "", "the empty rate control is left untouched");
       const saved = await send(base, { method: "POST", path: replaced.action, form: replaced.controls });
       assert.equal(saved.status, 303, `${submitter} saves the resolved conflict`);
       assert.equal(saved.headers.location, "/time");
@@ -2549,7 +2713,7 @@ describe("manual time-entry corrections", () => {
         ],
         "both visible replacements are offered beside the unavailable choice",
       );
-      assert.equal(namedControl(page, scope, "rate").value, "100", "the inherited rate is retained");
+      assert.equal(namedControl(page, scope, "rate").value, "", "the empty rate control stays empty");
 
       const replaced = await withScriptlessPage(async (browser) => {
         await browser.setContent(refused.body);
@@ -2559,7 +2723,7 @@ describe("manual time-entry corrections", () => {
         return await serializeEditor(browser, submitter);
       });
       assert.equal(replaced.controls.engagementId, "engagement-2");
-      assert.equal(replaced.controls.rate, "100", "the copied rate is left untouched");
+      assert.equal(replaced.controls.rate, "", "the empty rate control is left untouched");
       assert.equal(replaced.controls.minutes, "30");
       const saved = await send(base, { method: "POST", path: replaced.action, form: replaced.controls });
       assert.equal(saved.status, 303, `${submitter} saves the replacement`);

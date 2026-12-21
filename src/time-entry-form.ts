@@ -306,16 +306,18 @@ function renderPlacementMarkup(
     readonly projectId: string;
   },
   unavailable: UnavailableChoices | undefined,
+  marks = false,
 ): string {
   const options = placementOptions(input.snapshot);
   const errors = input.errors ?? [];
   const prefix = input.prefix;
   const conflict = unavailable?.conflict;
+  const clientIndex = new Map(options.clients.map((client, index) => [client.id, index]));
   const clientOptions = [
     `<option value=""${selection.clientId === "" ? " selected" : ""}>Choose a client</option>`,
     ...options.clients.map(
       (client) =>
-        `<option value="${escapeHtml(client.id)}"${dataAttr("data-name", client.label)}${client.id === selection.clientId ? " selected" : ""}>${escapeHtml(client.label)}</option>`,
+        `<option value="${escapeHtml(client.id)}"${dataAttr("data-name", client.label)}${marks ? ` class="te-opt-c${clientIndex.get(client.id)}${client.id === selection.clientId ? ` te-sel-c${clientIndex.get(client.id)}` : ""}"` : ""}${client.id === selection.clientId ? " selected" : ""}>${escapeHtml(client.label)}</option>`,
     ),
   ].join("");
   const retainedEngagement =
@@ -323,11 +325,12 @@ function renderPlacementMarkup(
   const engagementOptions = [
     `<option value=""${selection.engagementId === "" ? " selected" : ""}>${selection.clientId === "" ? "Choose a client first" : "Client only"}</option>`,
     retainedEngagement,
-    ...options.engagements.map((engagement) => {
+    ...options.engagements.map((engagement, index) => {
       const disabled = selection.clientId !== "" && engagement.clientId !== selection.clientId;
       const rate = engagement.hourlyRate === null ? "" : String(engagement.hourlyRate);
+      const marksAttr = marks ? ` class="te-opt-e${index}${engagement.id === selection.engagementId ? ` te-sel-e${index}` : ""}"` : "";
       return (
-        `<option value="${escapeHtml(engagement.id)}"${dataAttr("data-client", engagement.clientId)}${dataAttr("data-name", engagement.label)}${dataAttr("data-rate", rate)}${dataAttr("data-rule", engagement.roundingRule)}${engagement.id === selection.engagementId ? " selected" : ""}${disabled ? " disabled hidden" : ""}>${escapeHtml(engagement.label)}</option>`
+        `<option value="${escapeHtml(engagement.id)}"${marksAttr}${dataAttr("data-client", engagement.clientId)}${dataAttr("data-name", engagement.label)}${dataAttr("data-rate", rate)}${dataAttr("data-rule", engagement.roundingRule)}${engagement.id === selection.engagementId ? " selected" : ""}${disabled ? " disabled hidden" : ""}>${escapeHtml(engagement.label)}</option>`
       );
     }),
   ].join("");
@@ -462,11 +465,12 @@ function renderRateField(input: EditorInput, rateDefault: string): string {
 }
 
 /**
- * The amount card: actual worked minutes, calculated hours, the readable
- * rounding rule, the engagement link, the rate multiplication, the hourly-rate
- * control and the dollar amount. Every calculated output is unnamed, so nothing
- * derived is submitted. A zero rate shows a monetary zero; an unset rate shows
- * a visibly distinct unpriced state rather than a stale amount.
+ * The timer amount card: actual worked minutes, calculated hours, the readable
+ * rounding rule, the engagement link, the rate multiplication, the saved
+ * hourly-rate control with its reset, and the dollar amount. Every calculated
+ * output is unnamed, so nothing derived is submitted. A zero rate shows a
+ * monetary zero; an unset rate shows a visibly distinct unpriced state rather
+ * than a stale amount.
  */
 export function renderAmountCard(
   input: EditorInput,
@@ -488,19 +492,10 @@ export function renderAmountCard(
   const amount = minutes === null || scope.rate === null ? null : timeAmount(minutes, scope.rule, scope.rate);
   const unpriced = scope.rate === null;
   const separator = `<span aria-hidden="true"> · </span>`;
-  const engagementLink =
+  const engagement =
     scope.engagementId === undefined
       ? ""
       : `${separator}${link(`/engagements/${encodeURIComponent(scope.engagementId)}`, scope.engagementName ?? scope.engagementId, "ui-link")}`;
-  // The manual card keeps a dedicated, editor-local slot for the optional
-  // engagement separator and link, so the fixed script can create, update or
-  // remove one anchor inside it from the same compatible option that drives
-  // pricing. An unresolved placement hides the slot without any destination;
-  // the timer card keeps its server-rendered scope line unchanged.
-  const engagement =
-    mode === "timer"
-      ? engagementLink
-      : `<span data-preview-engagement${scope.engagementId === undefined ? " hidden" : ""}>${scope.engagementId === undefined ? separator : engagementLink}</span>`;
   const amountText = minutes === null
     ? "—"
     : unpriced
@@ -526,7 +521,7 @@ export function renderAmountCard(
     `<div><span>Rounded</span><b data-preview-hours>${escapeHtml(hours === null ? "—" : `${hours} h`)}</b></div>` +
     `</div>` +
     `<p class="te-hint"><span data-preview-rule>${escapeHtml(ruleLabel)}</span>${engagement}</p>` +
-    `<label class="te-label" for="${escapeHtml(controlId(prefix, "rate"))}">Hourly rate ($)${mode === "manual" ? ` <span class="te-optional">(optional)</span>` : ""}</label>` +
+    `<label class="te-label" for="${escapeHtml(controlId(prefix, "rate"))}">Hourly rate ($)</label>` +
     `<div class="te-control">${rateControl}` +
     `<button type="button" class="te-reset" data-rate-reset aria-label="${escapeHtml(mode === "manual" ? "Reset rate to the engagement rate" : "Reset rate to the saved rate")}">Reset</button></div>` +
     `${error.message}` +
@@ -537,6 +532,164 @@ export function renderAmountCard(
     `<strong data-preview-amount data-state="${unpriced ? "unpriced" : "priced"}">${escapeHtml(amountText)}</strong>` +
     `</div>` +
     commit +
+    `</aside>`
+  );
+}
+
+/** The decorative chain glyph the manual rate-source inset carries locally. */
+const RATE_SOURCE_ICON =
+  `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 15l6-6m-7.5 3-2 2a4 4 0 0 0 5.7 5.7l3.3-3.3a4 4 0 0 0 0-5.7M16.5 12l2-2a4 4 0 0 0-5.7-5.7L9.5 7.6a4 4 0 0 0 0 5.7"/></svg>`;
+
+/** Escape one rate price as two decimal dollars, or the empty marker. */
+function priceLabel(rate: number): string {
+  return `$${rate.toFixed(2)}`;
+}
+
+/**
+ * The manual amount card: the actual minutes, the readable rounding rule, the
+ * full-width optional hourly-rate control whose initial value is the submitted
+ * own rate string or empty, the plain-text source inset showing where the
+ * fallback price comes from, and the amount row. The compatible engagement is
+ * derived from the visible options and the selected client, so a missing,
+ * incompatible or unpriced engagement reads `No engagement rate`. Every
+ * calculated output is unnamed. The source inset is selection-aware without
+ * JavaScript through the generated selection rules, and the static fallback
+ * labels are rendered from the same visible choices the placement markup uses.
+ */
+export function renderManualAmountCard(
+  input: EditorInput,
+  selection: {
+    readonly clientId: string;
+    readonly engagementId: string;
+    readonly compatibleEngagementId: string;
+    readonly options: ReturnType<typeof placementOptions>;
+  },
+  state: {
+    readonly rule: RoundingRule;
+    readonly minutes: number | null;
+    readonly rateText: string;
+    readonly rateValue: number | null;
+    readonly commit: string;
+  },
+): string {
+  const prefix = input.prefix;
+  const errors = input.errors ?? [];
+  const options = selection.options;
+  const clientIndex = new Map(options.clients.map((client, index) => [client.id, index]));
+  const compatibleIndex = options.engagements.findIndex(
+    (engagement) => engagement.id === selection.compatibleEngagementId && engagement.clientId === selection.clientId,
+  );
+  const compatible = compatibleIndex === -1 ? undefined : options.engagements[compatibleIndex];
+  const ruleLabel = ROUNDING_RULE_LABELS[state.rule] ?? state.rule;
+  const minutes = state.minutes;
+  const hours = minutes === null ? null : formatTimeHours(minutes, state.rule);
+  const unpriced = state.rateValue === null;
+  const amount = minutes === null || state.rateValue === null
+    ? null
+    : timeAmount(minutes, state.rule, state.rateValue);
+  const amountText = minutes === null
+    ? "—"
+    : unpriced
+      ? "No rate set"
+      : `$${(amount ?? 0).toFixed(2)}`;
+  const multiplier = minutes === null || hours === null
+    ? "—"
+    : unpriced
+      ? "No hourly rate"
+      : `${hours} h × $${String(state.rateValue)}`;
+  const inputId = escapeHtml(controlId(prefix, "rate"));
+  const sourceId = escapeHtml(controlId(prefix, "rate-source"));
+  const helpId = escapeHtml(controlId(prefix, "rate-help"));
+  const errorId = controlId(prefix, "rate-error");
+  const matchedErrors = errors.filter((error) => error.field === "rate");
+  const describedBy = matchedErrors.length === 0
+    ? `${sourceId} ${helpId}`
+    : `${sourceId} ${helpId} ${escapeHtml(errorId)}`;
+  const errorMessage = matchedErrors.length === 0
+    ? ""
+    : `<p class="te-field-error" id="${escapeHtml(errorId)}" data-field-error="rate">${matchedErrors.map((error) => escapeHtml(error.display ?? error.message)).join(" ")}</p>`;
+  const invalidAttr = matchedErrors.length === 0
+    ? ""
+    : `${dataAttr("aria-invalid", "true")}`;
+  const control =
+    `<input id="${inputId}" type="text" name="rate" value="${escapeHtml(state.rateText)}" inputmode="decimal" placeholder=" " autocomplete="off" data-field="rate" data-rate-input aria-describedby="${describedBy}"${invalidAttr}>`;
+  const sourceSpans = options.engagements
+    .map((engagement, index) => {
+      if (engagement.hourlyRate === null) return "";
+      return (
+        `<span class="te-ref te-ref-e${index}" data-rate-ref="${escapeHtml(engagement.id)}">` +
+        `<span class="te-reference">If blank, this entry inherits</span>` +
+        `<span class="te-inherit">Inherits</span> ` +
+        `<b>${escapeHtml(priceLabel(engagement.hourlyRate))}</b> from ${escapeHtml(engagement.label)}</span>`
+      );
+    })
+    .join("");
+  const generated: string[] = [];
+  for (const [index, engagement] of options.engagements.entries()) {
+    if (engagement.hourlyRate === null) continue;
+    const owner = clientIndex.get(engagement.clientId);
+    if (owner === undefined) continue;
+    const matched = `.te-editor-manual:not([data-live="true"]):has(.te-opt-c${owner}:checked):has(.te-opt-e${index}:checked)`;
+    generated.push(`${matched} .te-ref-e${index}{display:inline}`);
+    generated.push(`${matched} .te-norate{display:none}`);
+  }
+  // A scriptless total stays trustworthy only while the rate box is empty and
+  // the placement still matches what the server priced; anything else shows
+  // the neutral readout until a recalculation happens.
+  const guards = options.engagements.map((_, index) => `:not(:has(.te-opt-e${index}:checked))`).join("");
+  const keepBase = `.te-editor-manual:not([data-live="true"]):has([data-rate-input]:placeholder-shown)`;
+  let keep = "";
+  if (compatible !== undefined && compatible.hourlyRate !== null) {
+    const owner = clientIndex.get(compatible.clientId);
+    keep = `${keepBase}:has(.te-sel-c${owner}:checked):has(.te-sel-e${compatibleIndex}:checked)`;
+  } else if (selection.clientId !== "" && clientIndex.has(selection.clientId)) {
+    keep = `${keepBase}:has(.te-sel-c${clientIndex.get(selection.clientId)}:checked)${guards}`;
+  } else {
+    const clientGuards = options.clients.map((_, index) => `:not(:has(.te-opt-c${index}:checked))`).join("");
+    keep = `${keepBase}${clientGuards}${guards}`;
+  }
+  generated.push(`${keep} .te-amount-live{display:flex}`);
+  generated.push(`${keep} .te-amount-neutral{display:none}`);
+  const style = `<style>${generated.join("")}</style>`;
+  return (
+    `<aside class="te-estimate panel te-estimate-manual" aria-label="Entry amount">` +
+    `<div class="te-pane-title"><h2>${icon("memo")}<span>Entry amount</span></h2></div>` +
+    `<div class="te-calc">` +
+    `<div class="te-conversion">` +
+    `<div><span>Actual time</span><b data-preview-minutes>${escapeHtml(minutes === null ? "—" : `${minutes} min`)}</b></div>` +
+    icon("arrow") +
+    `<div><span>Rounded</span><b data-preview-hours>${escapeHtml(hours === null ? "—" : `${hours} h`)}</b></div>` +
+    `</div>` +
+    `<p class="te-hint"><span data-preview-rule>${escapeHtml(ruleLabel)}</span></p>` +
+    `<div class="te-rate-block">` +
+    `<label class="te-label" for="${inputId}">Hourly rate ($) <span class="te-optional">(optional)</span></label>` +
+    `<div class="te-control">${control}</div>` +
+    `${errorMessage}` +
+    `<div class="te-rate-source" data-rate-source-inset>` +
+    `${RATE_SOURCE_ICON}` +
+    `<p class="te-source" id="${sourceId}" data-rate-source aria-live="polite">` +
+    `${sourceSpans}` +
+    `<span class="te-norate te-ref">No engagement rate</span>` +
+    `<span class="te-live-source" data-rate-live></span>` +
+    `</p>` +
+    `</div>` +
+    `<p class="te-hint te-rate-help" id="${helpId}" data-rate-help>` +
+    `<span class="te-inherit">Leave blank to use the engagement rate. A rate you enter applies only to this entry.</span>` +
+    `<span class="te-reference">Your rate stays with this entry when you change engagements. Clear the field to use the engagement rate.</span>` +
+    `</p>` +
+    `</div>` +
+    `</div>` +
+    `<div class="te-amount">` +
+    `<div class="te-amount-live" data-preview-row>` +
+    `<span data-preview-multiplier>${escapeHtml(multiplier)}</span>` +
+    `<strong data-preview-amount data-state="${unpriced ? "unpriced" : "priced"}">${escapeHtml(amountText)}</strong>` +
+    `</div>` +
+    `<div class="te-amount-neutral">` +
+    `<span>Check entry details</span><strong data-state="unpriced">—</strong>` +
+    `</div>` +
+    `</div>` +
+    state.commit +
+    style +
     `</aside>`
   );
 }
@@ -773,50 +926,32 @@ export function renderManualEditor(input: EditorInput): string {
   const prepared: EditorInput = retainedErrors.length === errors.length
     ? input
     : { ...input, errors: retainedErrors };
-  const chosenEngagement = options.engagements.find((engagement) => engagement.id === engagementId);
-  const rule: RoundingRule = chosenEngagement?.roundingRule ?? DEFAULT_ROUNDING_RULE;
-  const defaultRate =
-    chosenEngagement === undefined || chosenEngagement.hourlyRate === null
-      ? ""
-      : String(chosenEngagement.hourlyRate);
-  const submittedRate = values["rate"];
-  const effectiveRate = submittedRate === undefined || submittedRate === ""
-    ? parsedRateText(defaultRate)
-    : parsedRateText(submittedRate);
+  // The compatible engagement is the visible engagement the submitted or
+  // inferred selection names when it belongs to the visible client; only while
+  // no engagement is selected at all does the client's sole visible engagement
+  // stand in, so an unresolved explicit selection never borrows another
+  // engagement's rate or rounding rule. A mismatched, missing or unpriced
+  // engagement yields no fallback price at all.
+  const selectedEngagement = options.engagements.find(
+    (engagement) => engagement.id === engagementId && engagement.clientId === clientId,
+  );
+  const clientEngagements = options.engagements.filter((engagement) => engagement.clientId === clientId);
+  const compatible =
+    selectedEngagement ??
+    (engagementId === "" && clientId !== "" && clientEngagements.length === 1
+      ? clientEngagements[0]
+      : undefined);
+  const rule: RoundingRule = compatible?.roundingRule ?? DEFAULT_ROUNDING_RULE;
+  const fallbackRate =
+    compatible === undefined || compatible.hourlyRate === null ? null : compatible.hourlyRate;
+  const defaultRate = fallbackRate === null ? "" : String(fallbackRate);
+  const submittedRateText = values["rate"] ?? "";
+  const overrideRate = submittedRateText === "" ? null : parsedRateText(submittedRateText);
+  const effectiveRate = submittedRateText === "" ? fallbackRate : overrideRate;
   const minutes = parsedMinutesText(valueOf(values, "minutes", ""));
-  // The correction context: a correction carries the identity of the
-  // engagement its editor was rendered for, including a resolved parent or a
-  // conflicting selection, and carries the copied amount only when the person's
-  // rate still represents that engagement's stored hourly rate. The comparison
-  // is numeric and falls back to the stored billing terms and the retained
-  // correction amount once the engagement has become unavailable, so an old
-  // copied amount is never mistaken for an explicit override.
   const renderedEngagementId = input.values === undefined ? "" : engagementId;
-  const renderedEngagementRecord =
-    renderedEngagementId === ""
-      ? undefined
-      : options.engagements.find((engagement) => engagement.id === renderedEngagementId) ??
-        input.snapshot.engagements.find((engagement) => engagement.id === renderedEngagementId);
-  const storedHourlyRate =
-    renderedEngagementRecord === undefined ? null : renderedEngagementRecord.hourlyRate ?? null;
-  const displayedRate =
-    submittedRate === undefined || submittedRate === ""
-      ? parsedRateText(defaultRate)
-      : parsedRateText(submittedRate);
-  const retainedInherited = values["correctionInheritedRate"] ?? "";
-  let inheritedRate = "";
-  if (renderedEngagementId !== "" && displayedRate !== null) {
-    if (storedHourlyRate !== null && displayedRate === storedHourlyRate) {
-      inheritedRate = String(storedHourlyRate);
-    } else if (retainedInherited !== "" && parsedRateText(retainedInherited) === displayedRate) {
-      inheritedRate = retainedInherited;
-    }
-  }
   const correctionFields =
-    renderedEngagementId === ""
-      ? ""
-      : hiddenField("correctionEngagementId", renderedEngagementId) +
-        (inheritedRate === "" ? "" : hiddenField("correctionInheritedRate", inheritedRate));
+    renderedEngagementId === "" ? "" : hiddenField("correctionEngagementId", renderedEngagementId);
   const placement = renderPlacementMarkup(
     prepared,
     { clientId, engagementId, projectId },
@@ -825,6 +960,7 @@ export function renderManualEditor(input: EditorInput): string {
       ...(unavailableProject === undefined ? {} : { project: unavailableProject }),
       ...(placementConflict === undefined ? {} : { conflict: placementConflict }),
     },
+    true,
   );
   const editable = renderEditableFields(prepared, "manual");
   const commit =
@@ -833,17 +969,21 @@ export function renderManualEditor(input: EditorInput): string {
     `<button type="submit" name="action" value="draft" class="action-secondary"><span>Save draft</span></button>` +
     `<p class="te-hint">Drafts stay out of invoice totals.</p>` +
     `</div>`;
-  const card = renderAmountCard(
+  const card = renderManualAmountCard(
     prepared,
-    "manual",
     {
-      minutes,
-      rule,
-      rate: effectiveRate,
-      ...(chosenEngagement === undefined ? {} : { engagementId, engagementName: chosenEngagement.label }),
+      clientId,
+      engagementId,
+      compatibleEngagementId: compatible?.id ?? "",
+      options,
     },
-    defaultRate,
-    commit,
+    {
+      rule,
+      minutes,
+      rateText: submittedRateText,
+      rateValue: effectiveRate,
+      commit,
+    },
   );
   return (
     `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["new-entry"])}" class="te-editor te-editor-manual" data-form data-time-editor data-mode="manual"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)} novalidate>` +

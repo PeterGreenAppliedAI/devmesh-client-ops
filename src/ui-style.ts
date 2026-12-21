@@ -229,6 +229,48 @@ const TIME_EDITOR_STYLES = [
   "@media (max-width:760px){.te-ledger{grid-template-columns:minmax(0,1fr)}.te-placement,.te-fields,.te-session-fields{grid-template-columns:minmax(0,1fr)}.te-commit{flex-direction:column;align-items:stretch}}",
 ];
 
+/**
+ * The manual amount card's own additions: the full-width optional rate control,
+ * the source inset's chain glyph and wrapping source label, the selection-aware
+ * visibility of the static reference labels and the neutral readout that a
+ * scriptless edit shows until recalculated. Every colour is a theme token and
+ * every rule is scoped to the manual editor.
+ */
+const MANUAL_RATE_STYLES = [
+  ".te-estimate-manual .te-calc{display:flex;flex-direction:column;min-width:0}",
+  ".te-rate-block{display:flex;flex-direction:column;gap:var(--space-1);margin-top:var(--space-4);min-width:0}",
+  ".te-rate-block .te-control{flex-wrap:nowrap}",
+  ".te-rate-block input{min-height:44px;width:100%;min-width:0;flex:1 1 auto;padding:var(--space-2) var(--space-3);font:inherit;font-size:var(--size-base);background:var(--surface);border:1px solid var(--control-border);border-radius:var(--radius-control);color:var(--text)}",
+  ".te-rate-block input[aria-invalid=true]{border-color:var(--danger-text)}",
+  ".te-rate-source{display:flex;align-items:flex-start;gap:var(--space-2);margin-top:var(--space-3);padding:var(--space-3);border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);min-width:0}",
+  ".te-rate-source .ico{width:16px;height:16px;flex:0 0 auto;margin-top:var(--space-1)}",
+  ".te-source{margin:var(--space-0);font-size:var(--size-sm);line-height:var(--line-height);min-width:0;overflow-wrap:anywhere}",
+  ".te-source b{font-variant-numeric:tabular-nums;color:var(--text);font-weight:var(--weight-bold)}",
+  ".te-ref,.te-reference,.te-live-source,.te-ref .te-reference{display:none}",
+  ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-ref .te-reference{display:inline}",
+  ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-ref .te-inherit{display:none}",
+  ".te-norate,.te-inherit{display:inline}",
+  ".te-editor-manual[data-live=true] .te-rate-source .te-ref,.te-editor-manual[data-live=true] .te-rate-source .te-ref .te-reference,.te-editor-manual[data-live=true] .te-rate-source .te-norate{display:none}",
+  ".te-editor-manual[data-live=true] .te-live-source{display:inline}",
+  ".te-rate-help{margin-top:var(--space-2)}",
+  ".te-rate-help .te-inherit{display:inline}",
+  ".te-rate-help .te-reference{display:none}",
+  ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-rate-help .te-inherit{display:none}",
+  ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-rate-help .te-reference{display:inline}",
+  ".te-editor-manual[data-live=true] .te-rate-help .te-inherit,.te-editor-manual[data-live=true] .te-rate-help .te-reference{display:none}",
+  // The two amount rows are mutually exclusive: the shared rule only lays a row out,
+  // so each row's own display wins. The neutral readout stands in for the scriptless
+  // server total, and the calculated row takes the card's full width once the editor
+  // is live. The live flag lands on the editor form, so the live selectors reach the
+  // card's rows through that form (or through the card itself when it is the root).
+  ".te-estimate-manual .te-amount>div{align-items:center;justify-content:space-between;gap:var(--space-3);min-width:0;width:100%}",
+  ".te-estimate-manual .te-amount>div.te-amount-neutral{display:flex}",
+  ".te-estimate-manual .te-amount>div.te-amount-live{display:none}",
+  ".te-editor-manual[data-live=true] .te-estimate-manual .te-amount>div.te-amount-live,.te-estimate-manual[data-live=true] .te-amount>div.te-amount-live{display:flex}",
+  ".te-editor-manual[data-live=true] .te-estimate-manual .te-amount>div.te-amount-neutral,.te-estimate-manual[data-live=true] .te-amount>div.te-amount-neutral{display:none}",
+  ".te-estimate-manual .te-amount-neutral strong{color:var(--muted)}",
+];
+
 export const INVOICE_PANEL_STYLES = [
   ".inv-layout{display:flex;flex-direction:column;gap:var(--space-4);min-width:0;--font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}",
   ".inv-period{padding:var(--space-4);min-width:0}",
@@ -1561,6 +1603,7 @@ export const UI_STYLE = [
   ...TRANSCRIPT_STYLES,
   ...TIMER_STYLES,
   ...TIME_EDITOR_STYLES,
+  ...MANUAL_RATE_STYLES,
   ...INVOICE_PANEL_STYLES,
   ...TIME_COMPONENT_STYLES,
   // Home's weekly summary sits full width between the three attention tiles
