@@ -90,16 +90,22 @@ interface Clock {
 }
 
 /**
- * One store and one registered server over a shared mutable clock. The default
- * fixture seeds North with one engagement and one project; a caller that needs
- * another hierarchy seeds it before any entry exists, so the ledger stays the
- * caller's own.
+ * The one app a fixture starts: its store, registered server, shared clock and
+ * the temporary directory the store was opened in, so a caller can close both
+ * and reopen the same workspace without seeding it again.
  */
-async function startApp(
-  options: { readonly seed?: (store: Store) => Promise<void> } = {},
-): Promise<{ store: Store; base: string; clock: Clock }> {
-  let current = Date.parse("2026-12-18T09:00:00.000Z");
-  const clock: Clock = {
+interface App {
+  readonly store: Store;
+  readonly base: string;
+  readonly clock: Clock;
+  readonly directory: string;
+  readonly server: StartedServer;
+}
+
+/** A mutable clock over one shared instant, defaulting to the fixture start. */
+function sharedClock(start = "2026-12-18T09:00:00.000Z"): Clock {
+  let current = Date.parse(start);
+  return {
     now: () => new Date(current),
     set: (instant: string) => {
       const at = Date.parse(instant);
@@ -107,13 +113,33 @@ async function startApp(
       current = at;
     },
   };
-  const store = await openStore(tempDir(), { now: clock.now });
+}
+
+/**
+ * One store and one registered server over a shared mutable clock. The default
+ * fixture seeds North with one engagement and one project; a caller that needs
+ * another hierarchy seeds it before any entry exists, so the ledger stays the
+ * caller's own. Reopening an existing directory reuses its own clock and keeps
+ * whatever the directory already holds, seeding nothing.
+ */
+async function startApp(
+  options: {
+    readonly seed?: (store: Store) => Promise<void>;
+    readonly directory?: string;
+    readonly clock?: Clock;
+  } = {},
+): Promise<App> {
+  const clock = options.clock ?? sharedClock();
+  const directory = options.directory ?? tempDir();
+  const store = await openStore(directory, { now: clock.now });
   opened.push(store);
   const server = await startServer({ store, port: 0, routes: registerRoutes(store, { now: clock.now }), now: clock.now });
   servers.push(server);
+  const app = { store, base: server.origin, clock, directory, server };
+  if (options.directory !== undefined) return app;
   if (options.seed !== undefined) {
     await options.seed(store);
-    return { store, base: server.origin, clock };
+    return app;
   }
   await store.createClient({ name: "Northwind Advisory" });
   await store.createEngagement({ clientId: "client-1", name: "Spring Planning Review", hourlyRate: 100, roundingRule: "quarter_hour" });
@@ -122,7 +148,7 @@ async function startApp(
     clientId: "client-1", engagementId: "engagement-1", projectId: "project-1", date: "2026-12-14",
     minutes: 30, kind: "prep", type: "billable", description: "North planning", state: "confirmed",
   });
-  return { store, base: server.origin, clock };
+  return app;
 }
 
 /** One stored entry read through the store snapshot, if it is there. */
@@ -175,7 +201,7 @@ async function stoppedTimerDraft(): Promise<{ store: Store; base: string; clock:
  */
 async function stoppedTimerWithStart(
   startSecond: number,
-): Promise<{ store: Store; base: string; clock: Clock }> {
+): Promise<App> {
   const app = await startApp({ seed: seedCorrectionSite });
   app.clock.set(localInstant(9, 0, startSecond));
   const started = await send(app.base, {
@@ -2677,6 +2703,169 @@ describe("the dedicated Time entry pages", () => {
     });
     assert.equal(again.status, 400, "the refused zero is refused again");
     assert.equal(JSON.stringify(storedEntry(store, "time-1")), before, "the ledger stays unchanged");
+  });
+
+  it("D1: refuses a blank Minutes confirmation and D2 confirms the correction on the reopened store", async () => {
+    const app = await stoppedTimerWithStart(0);
+    const original = storedEntry(app.store, "time-1")!;
+    const before = JSON.stringify(original);
+    const seen = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openLive(browser, app.base, "/time/time-1");
+      const form = browser.locator('form[data-time-editor][data-mode="timer"]').first();
+      await form.locator('[data-field="minutes"]').fill("");
+      const blank = await readTimer(browser);
+      await form.locator("[data-end-time]").fill("09:30");
+      const derived = await readTimer(browser);
+      await form.locator("[data-end-time]").fill("10:00");
+      const restored = await readTimer(browser);
+      const serialized = await serializeTimer(browser, "confirmed");
+      return { blank, derived, restored, serialized };
+    });
+    assert.equal(seen.blank.minutes, "", "the cleared Minutes is kept blank");
+    assert.equal(seen.blank.minutesDisabled, false, "an unchanged end keeps the cleared Minutes editable");
+    assert.equal(seen.blank.previewMinutes, "—", "a blank Minutes has no calculable duration");
+    assert.equal(seen.blank.previewHours, "—");
+    assert.equal(seen.blank.previewAmount, "—");
+    assert.equal(seen.derived.minutes, "30");
+    assert.equal(seen.derived.minutesDisabled, true);
+    assert.equal(seen.restored.minutes, "", "the blank Minutes returns when the saved end returns");
+    assert.equal(seen.restored.minutesDisabled, false);
+    assert.equal(seen.restored.endTime, "10:00");
+    assert.equal(seen.restored.previewMinutes, "—");
+    assert.equal(seen.restored.previewHours, "—");
+    assert.equal(seen.restored.previewAmount, "—");
+    assert.equal(seen.serialized.action, "/time/time-1");
+    assert.equal(seen.serialized.controls.state, "confirmed");
+    assert.equal(seen.serialized.controls.minutes, "", "the complete editor submits the blank Minutes");
+    assert.equal(seen.serialized.controls.endTime, "10:00");
+
+    const refused = await send(app.base, {
+      method: "POST",
+      path: seen.serialized.action,
+      form: seen.serialized.controls,
+    });
+    assert.equal(refused.status, 400, "a blank Minutes cannot confirm the draft");
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "timer");
+    assert.equal(attrOf(scope, "action"), "/time/time-1", "the refusal keeps the concrete destination");
+    const association = fieldAssociation(page, scope, "minutes");
+    assert.equal(association.invalid, true, "the blank Minutes control is marked invalid");
+    assert.equal(
+      association.reason,
+      "minutes must be a whole number of at least 1.",
+      "the accessible description resolves to the visible minutes reason",
+    );
+    const control = (field: string) =>
+      page.descendants(scope).find((element) => attrOf(element, "data-field") === field);
+    const endTime = page
+      .descendants(scope)
+      .find((element) => attrOf(element, "name") === "endTime");
+    assert.equal(attrOf(control("minutes"), "value"), "", "the blank Minutes field is retained");
+    assert.equal(attrOf(control("description"), "value"), "Original", "the saved description is retained");
+    assert.equal(attrOf(endTime, "value"), "10:00", "the saved 10:00 end is retained");
+    assert.match(alertText(page), /minutes must be a whole number of at least 1\./);
+
+    await app.server.close();
+    await app.store.close();
+    const reopened = await startApp({ directory: app.directory, clock: app.clock });
+    assert.equal(
+      JSON.stringify(storedEntry(reopened.store, "time-1")),
+      before,
+      "the reopened store keeps Original, 60 minutes, 1 hour, $100 and its original timestamps as a draft",
+    );
+    const survived = storedEntry(reopened.store, "time-1")!;
+    assert.equal(survived.state, "draft");
+    assert.equal(survived.minutes, 60);
+    assert.equal(survived.hours, 1);
+    assert.equal(survived.amount, 100);
+
+    const retried = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await browser.route(`${reopened.base}/**`, async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/time/time-1") {
+          await route.fulfill({ status: 400, body: refused.body, contentType: "text/html; charset=utf-8" });
+          return;
+        }
+        if (url.pathname === UI_STYLESHEET_PATH) {
+          await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: UI_STYLE });
+          return;
+        }
+        if (url.pathname === "/favicon.ico") {
+          await route.fulfill({ status: 204, body: "" });
+          return;
+        }
+        await route.abort();
+      });
+      await browser.goto(`${reopened.base}/time/time-1`, { waitUntil: "load" });
+      const initialized = await readTimer(browser);
+      const form = browser.locator('form[data-time-editor][data-mode="timer"]').first();
+      await form.locator('[data-field="minutes"]').fill("45");
+      const corrected = await readTimer(browser);
+      const serialized = await serializeTimer(browser, "confirmed");
+      return { initialized, corrected, serialized };
+    });
+    assert.equal(retried.initialized.minutes, "", "the refused blank Minutes is initialized");
+    assert.equal(retried.initialized.minutesDisabled, false);
+    assert.equal(retried.initialized.endTime, "10:00");
+    assert.equal(retried.initialized.previewMinutes, "—");
+    assert.equal(retried.initialized.previewHours, "—");
+    assert.equal(retried.initialized.previewAmount, "—");
+    assert.equal(retried.corrected.minutes, "45");
+    assert.equal(retried.corrected.previewMinutes, "45 min");
+    assert.equal(retried.corrected.previewHours, "0.75 h");
+    assert.equal(retried.corrected.previewAmount, "$75.00");
+    assert.equal(retried.serialized.controls.minutes, "45");
+    const confirmed = await send(reopened.base, {
+      method: "POST",
+      path: retried.serialized.action,
+      form: retried.serialized.controls,
+    });
+    assert.equal(confirmed.status, 303);
+    assert.equal(confirmed.headers.location, "/time");
+    const saved = storedEntry(reopened.store, "time-1")!;
+    assert.equal(saved.id, original.id);
+    assert.equal(saved.state, "confirmed");
+    assert.equal(saved.minutes, 45);
+    assert.equal(saved.hours, 0.75);
+    assert.equal(saved.amount, 75);
+    assert.equal(saved.endedAt, localInstant(10, 0, 45), "the original end instant and its seconds are kept");
+  });
+
+  it("D3: confirms a changed end with an explicit blank Minutes and omits the disabled control", async () => {
+    const { store, base } = await stoppedTimerWithStart(0);
+    const seen = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openLive(browser, base, "/time/time-1");
+      const form = browser.locator('form[data-time-editor][data-mode="timer"]').first();
+      await form.locator('[data-field="minutes"]').fill("");
+      await form.locator("[data-end-time]").fill("09:30");
+      const derived = await readTimer(browser);
+      const serialized = await serializeTimer(browser, "confirmed");
+      return { derived, serialized };
+    });
+    assert.equal(seen.derived.endTime, "09:30");
+    assert.equal(seen.derived.minutesDisabled, true, "a changed end shows a disabled derived Minutes");
+    assert.equal(seen.derived.minutes, "30");
+    assert.equal(seen.derived.previewMinutes, "30 min");
+    assert.equal(seen.derived.previewHours, "0.5 h");
+    assert.equal(seen.derived.previewAmount, "$50.00");
+    assert.equal(
+      "minutes" in seen.serialized.controls,
+      false,
+      "the disabled derived Minutes is not submitted",
+    );
+    const reply = await send(base, {
+      method: "POST",
+      path: seen.serialized.action,
+      form: { ...seen.serialized.controls, minutes: "" },
+    });
+    assert.equal(reply.status, 303, "a changed end supersedes the explicit blank Minutes");
+    assert.equal(reply.headers.location, "/time");
+    const saved = storedEntry(store, "time-1")!;
+    assert.equal(saved.state, "confirmed");
+    assert.equal(saved.endedAt, localInstant(9, 30, 0));
+    assert.equal(saved.minutes, 30);
+    assert.equal(saved.hours, 0.5);
+    assert.equal(saved.amount, 50);
   });
 
   it("serves the locked-entry panel for an invoiced entry and refuses absent or archived ids", async () => {
