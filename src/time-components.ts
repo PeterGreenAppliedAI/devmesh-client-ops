@@ -307,11 +307,17 @@ export function renderTimerStart(
   };
 }
 
-/** The reusable Time settings trigger that opens the dialog by its unique id. */
+/**
+ * The reusable Time settings trigger that opens the dialog by its unique id.
+ * The canonical Time ledger instance also carries the unique `settings`
+ * fragment identity that `/time#settings` targets; every other instance keeps
+ * only its own prefix-scoped identity.
+ */
 export function timeSettingsTrigger(prefix: string, label = "Settings"): string {
   const dialogId = `${prefix}-settings`;
+  const fragmentId = prefix === "time" ? ' id="settings"' : "";
   return (
-    `<button type="button" class="tw-trigger tw-plain" popovertarget="${escapeHtml(dialogId)}"${dataAttr("data-time-settings-trigger", prefix)}>` +
+    `<button type="button" class="tw-trigger tw-plain"${fragmentId} popovertarget="${escapeHtml(dialogId)}"${dataAttr("data-time-settings-trigger", prefix)}>` +
     `${icon("scope")}<span>${escapeHtml(label)}</span></button>`
   );
 }
