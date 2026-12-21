@@ -488,7 +488,11 @@ interface PreparedNewEntry {
  * refreshed from the replacement's terms when the submitted rate is blank or a
  * complete valid amount numerically equal to the previous inherited amount, so
  * the store inherits the replacement's current pricing, while a distinct
- * override, zero included, and an invalid rate string are kept as submitted.
+ * override, zero included, and an invalid rate string are kept as submitted. A
+ * scripted replacement whose hidden identity and copied amount already describe
+ * the selected visible engagement is recognized as an unchanged numeric
+ * inherited marker, so it likewise omits `rate` and refreshes the inherited
+ * context from the visible terms.
  */
 function prepareNewEntry(
   values: Record<string, string>,
@@ -504,12 +508,16 @@ function prepareNewEntry(
     correctionEngagementId === ""
       ? undefined
       : placement.engagements.find((engagement) => engagement.id === correctionEngagementId);
-  const replacement =
-    submittedEngagementId !== "" && submittedEngagementId !== correctionEngagementId
-      ? placement.engagements.find((engagement) => engagement.id === submittedEngagementId)
-      : undefined;
+  const selectedEngagement =
+    submittedEngagementId === ""
+      ? undefined
+      : placement.engagements.find((engagement) => engagement.id === submittedEngagementId);
+  const explicitReplacement =
+    selectedEngagement !== undefined && submittedEngagementId !== correctionEngagementId;
   const replacementDefault =
-    replacement === undefined || replacement.hourlyRate === null ? "" : String(replacement.hourlyRate);
+    selectedEngagement === undefined || selectedEngagement.hourlyRate === null
+      ? ""
+      : String(selectedEngagement.hourlyRate);
   const submittedRateText = text(values, "rate") ?? "";
   const unchangedInherited =
     submittedRateText !== "" &&
@@ -517,7 +525,19 @@ function prepareNewEntry(
     validRateText(submittedRateText) &&
     validRateText(correctionInheritedRate) &&
     Number(submittedRateText) === Number(correctionInheritedRate);
-  const inheritsReplacement = replacement !== undefined && (submittedRateText === "" || unchangedInherited);
+  // A scripted replacement synchronizes the hidden correction identity and its
+  // copied amount with the newly chosen visible engagement, so an unchanged
+  // numeric marker that still matches the selected visible terms is the same
+  // inherited amount as an explicit replacement's copied rate.
+  const synchronizedInherited =
+    selectedEngagement !== undefined &&
+    !explicitReplacement &&
+    unchangedInherited &&
+    validRateText(replacementDefault) &&
+    Number(submittedRateText) === Number(replacementDefault);
+  const inheritsReplacement =
+    (explicitReplacement && (submittedRateText === "" || unchangedInherited)) ||
+    synchronizedInherited;
   const prepared: FormValues = inheritsReplacement
     ? {
         ...values,

@@ -18,7 +18,7 @@ import { MissingRecordError, ValidationError } from "../src/model.ts";
 import { selectInvoicePreview } from "../src/invoice-memo.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { matchTimePath, previewDigest, timeRoutes, type TimeRouteOptions } from "../src/time-routes.ts";
-import { NEW_ENTRY_FIELDS, localDayOf, localTimeOf, readEntryEditForm } from "../src/time-forms.ts";
+import { NEW_ENTRY_FIELDS, localDayOf, localTimeOf, readEntryEditForm, readNewEntryForm } from "../src/time-forms.ts";
 import type { RouteResult } from "../src/server.ts";
 import type { FieldSpec } from "../src/html.ts";
 import { readForm } from "./form-page.ts";
@@ -721,6 +721,57 @@ describe("manual-entry correction choices", () => {
         thrown instanceof FormError && thrown.message === "rate must be a nonnegative dollar amount with at most two decimal places.",
     );
     assert.equal((store.snapshot().timeEntries ?? []).length, 4);
+  });
+
+  it("recognizes a scripted replacement's unchanged numeric inherited marker as omission", () => {
+    const placement = {
+      engagements: [
+        { id: "engagement-1", clientId: "client-1", hourlyRate: 300, roundingRule: "quarter_hour" as const },
+        { id: "engagement-2", clientId: "client-2", hourlyRate: 200, roundingRule: "half_hour" as const },
+      ],
+      projects: [],
+    };
+    const base = {
+      clientId: "client-2",
+      engagementId: "engagement-2",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      description: "Planning",
+      correctionEngagementId: "engagement-2",
+      action: "confirm",
+    };
+    // The script synchronized the hidden identity to the chosen engagement and
+    // kept the rate it copied from those visible terms: the store inherits.
+    const inherited = readNewEntryForm({ ...base, rate: "200", correctionInheritedRate: "200" }, placement);
+    assert.equal(inherited.input.rate, undefined, "the unchanged numeric marker omits rate");
+    assert.equal(inherited.values.rate, "200");
+    assert.equal(inherited.values.correctionEngagementId, "engagement-2");
+    assert.equal(inherited.values.correctionInheritedRate, "200");
+    const decimal = readNewEntryForm({ ...base, rate: "200.00", correctionInheritedRate: "200" }, placement);
+    assert.equal(decimal.input.rate, undefined, "an equivalent decimal marker omits rate too");
+    const blank = readNewEntryForm({ ...base, rate: "", correctionInheritedRate: "200" }, placement);
+    assert.equal(blank.input.rate, undefined, "a blank rate still inherits");
+    // Distinct overrides, zero included, stay explicit even after synchronization.
+    assert.equal(readNewEntryForm({ ...base, rate: "0", correctionInheritedRate: "200" }, placement).input.rate, 0);
+    assert.equal(readNewEntryForm({ ...base, rate: "150", correctionInheritedRate: "200" }, placement).input.rate, 150);
+    assert.throws(
+      () => readNewEntryForm({ ...base, rate: "1.234", correctionInheritedRate: "200" }, placement),
+      (thrown: unknown) =>
+        thrown instanceof FormError && thrown.message === "rate must be a nonnegative dollar amount with at most two decimal places.",
+    );
+    // Refresh after a field failure keeps the synchronized identity and marker.
+    const refused = (() => {
+      try {
+        readNewEntryForm({ ...base, minutes: "0", rate: "150", correctionInheritedRate: "200" }, placement);
+      } catch (thrown) {
+        return thrown instanceof FormError ? thrown : undefined;
+      }
+      return undefined;
+    })();
+    assert.equal(refused?.values.correctionEngagementId, "engagement-2");
+    assert.equal(refused?.values.rate, "150", "the override is kept after the field failure");
+    assert.equal(refused?.values.correctionInheritedRate, "200", "the copied history stays the visible terms");
   });
 
   it("regenerates the replacement's copied rate context through a repeated validation failure", async () => {
