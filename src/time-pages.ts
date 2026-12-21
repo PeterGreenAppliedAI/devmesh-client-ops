@@ -444,21 +444,35 @@ function correctedSettingsForm(snapshot: Snapshot, error: FormError, prefix: str
   );
 }
 
-/** The compact rate editors for the unpriced entries a refused preview named. */
+/**
+ * One corrected invoice composition: its body and whether that body carries a
+ * compact rate editor the shared `timeEditor` script must drive on the page.
+ */
+interface InvoiceCorrection {
+  readonly body: string;
+  readonly editor: boolean;
+}
+
+/**
+ * The compact rate editors for the unpriced entries a refused preview named.
+ * The editor requirement is derived from the same single selection, so a
+ * refusal with no unpriced entry stays script-free and one with editors opts
+ * into the trusted script.
+ */
 function unpricedEditors(
   snapshot: Snapshot,
   now: Date,
   from: string,
   to: string,
   prefix: string,
-): string {
+): InvoiceCorrection {
   let entries: ReturnType<typeof selectUnpricedInvoiceEntries> = [];
   try {
     entries = selectUnpricedInvoiceEntries(snapshot, from, to);
   } catch {
     entries = [];
   }
-  if (entries.length === 0) return "";
+  if (entries.length === 0) return { body: "", editor: false };
   const links = entries
     .map((entry) => {
       const description = entry.description === "" ? entry.id : entry.description;
@@ -486,23 +500,30 @@ function unpricedEditors(
       }),
     )
     .join("");
-  return (
-    `<section class="inv-unpriced panel" data-unpriced-editors${dataAttr("data-instance", prefix)}>` +
-    `<p class="inv-callout">${icon("alert")}<span>Time entries without a rate cannot be invoiced. Open the compact rate editor for each one, then update the preview again.</span></p>` +
-    `<ul class="inv-unpriced-list">${links}</ul>` +
-    editors +
-    `</section>`
-  );
+  return {
+    body:
+      `<section class="inv-unpriced panel" data-unpriced-editors${dataAttr("data-instance", prefix)}>` +
+      `<p class="inv-callout">${icon("alert")}<span>Time entries without a rate cannot be invoiced. Open the compact rate editor for each one, then update the preview again.</span></p>` +
+      `<ul class="inv-unpriced-list">${links}</ul>` +
+      editors +
+      `</section>`,
+    editor: true,
+  };
 }
 
-/** The corrected period form a refused preview or stale mark returns to. */
+/**
+ * The corrected period form a refused preview or stale mark returns to, plus
+ * the editor requirement of the rendered composition. A refused mark stays the
+ * period form alone and needs no editor; a refused preview tells the page
+ * whether the unpriced-entry selection supplied compact editors.
+ */
 function correctedInvoiceForm(
   snapshot: Snapshot,
   now: Date,
   error: FormError,
   matched: TimeMatch,
   prefix: string,
-): string {
+): InvoiceCorrection {
   const input: InvoicePanelInput = {
     snapshot,
     now,
@@ -512,12 +533,13 @@ function correctedInvoiceForm(
     summary: error.message,
   };
   const period = renderInvoicePeriodForm(input);
-  if (matched.pattern !== "/time/invoice-memo/preview") return period;
+  if (matched.pattern !== "/time/invoice-memo/preview") return { body: period, editor: false };
   const review = renderInvoiceReviewArea(input, refusedReviewState(invoicePrefixOf(snapshot) !== ""));
   const defaults = defaultInvoicePeriod(snapshot, now);
   const from = error.values.from ?? defaults.from;
   const to = error.values.to ?? defaults.to;
-  return period + review + unpricedEditors(snapshot, now, from, to, prefix);
+  const unpriced = unpricedEditors(snapshot, now, from, to, prefix);
+  return { body: period + review + unpriced.body, editor: unpriced.editor };
 }
 
 /**
@@ -634,11 +656,16 @@ export function timeFormErrorPage(
     return renderPage("Time settings", correctedSettingsForm(snapshot, error, prefix), { ...layout, editor: true });
   }
   if (matched.pattern === "/time/invoice-memo/preview" || matched.pattern === "/time/invoice-memo/mark") {
+    const correction = correctedInvoiceForm(snapshot, now, error, matched, prefix);
     const body =
       `<div class="inv-layout" data-invoice-error${dataAttr("data-instance", prefix)}>` +
-      correctedInvoiceForm(snapshot, now, error, matched, prefix) +
+      correction.body +
       `</div>`;
-    return renderPage("Invoice memo", body, { ...layout, renderHeading: memoHeading });
+    return renderPage("Invoice memo", body, {
+      ...layout,
+      renderHeading: memoHeading,
+      editor: correction.editor,
+    });
   }
   return null;
 }
