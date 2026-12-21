@@ -1,66 +1,62 @@
 import assert from 'node:assert/strict';
 
 type Fields = Record<string, string>;
-type Facts = {
-  engagements: { id: string, clientId: string, hourlyRate: number, roundingRule: 'quarter_hour' | 'half_hour' }[],
-  projects: { id: string, clientId: string, engagementId: string }[]
-};
-type Result = { input: { engagementId?: string, projectId?: string, minutes: number, state?: string, rate?: number | null } };
+type Facts = { engagements: { id: string, clientId: string }[] };
+type Result = { input: { clientId?: string, engagementId?: string, projectId?: string, rate?: number | null, minutes: number, state?: string }, values: Readonly<Fields> };
 
 export function contract(impl: { readNewEntryForm(form: Fields, facts: Facts): Result }): void {
-  function run(mode: number, n: number, price: number, action: string, raw: string, override?: number) {
-    // `override === undefined` submits a genuinely empty rate so the store
-    // inherits the engagement's price; any supplied override is a literal
-    // numeric amount kept exactly as entered.
-    const clientId = 'client-' + n;
+  const engagementMessage = 'Choose an engagement for this client.';
+  function run(n: number, action: string, raw: string, project: boolean, sole: boolean): void {
+    const north = 'client-' + n;
+    const harbor = 'client-' + (n + 1);
     const spring = 'engagement-' + n;
     const annual = 'engagement-' + (n + 1);
-    const conflict = mode === 1;
-    const prior = conflict ? annual : spring;
-    const replacement = conflict ? spring : annual;
-    const projectId = conflict ? 'project-' + n : '';
-    const facts: Facts = {
-      engagements: [{ id: annual, clientId, hourlyRate: price * 2, roundingRule: 'half_hour' }],
-      projects: []
-    };
-    if (conflict) {
-      facts.engagements.push({ id: spring, clientId, hourlyRate: price, roundingRule: 'quarter_hour' });
-      facts.projects.push({ id: projectId, clientId, engagementId: spring });
-    }
-    if (mode === 2) facts.engagements.push({ id: 'engagement-' + (n + 2), clientId, hourlyRate: 75, roundingRule: 'quarter_hour' });
-    const rate = override === undefined ? '' : String(override);
-    const form: Fields = { clientId, projectId, action, date: '2026-12-18', minutes: raw, kind: 'prep', type: 'billable', description: 'Planning', rate, correctionEngagementId: prior };
-    if (n % 2) form.engagementId = '';
-    const read = (fields: Fields) => impl.readNewEntryForm(fields, facts);
-    function refused(fields: Fields, message: string) {
-      assert.throws(() => read(fields), (e: unknown) => {
-        const error = e as { name: string, message: string, action: string, values: Fields };
+    const brand = 'engagement-' + (n + 2);
+    const facts: Facts = { engagements: [{ id: annual, clientId: north }, { id: brand, clientId: harbor }] };
+    if (!sole) facts.engagements.push({ id: spring, clientId: north });
+    const fields: Fields = { clientId: north, engagementId: annual, projectId: project ? 'project-' + n : '', date: '2026-12-21', minutes: '30', kind: 'research', type: 'billable', description: 'Planning', rate: raw, action };
+    function refused(form: Fields, message: string): void {
+      const before = { ...form };
+      assert.throws(() => impl.readNewEntryForm(form, facts), (e: unknown) => {
+        const error = e as { name: string, action: string, message: string, values: Fields };
         assert.equal(error.name, 'FormError');
         assert.equal(error.action, '/new/time-entry');
         assert.equal(error.message, message);
-        assert.equal(error.values.engagementId, prior);
-        for (const key of ['clientId', 'projectId', 'minutes', 'description', 'rate']) assert.equal(error.values[key], fields[key]);
+        assert.deepEqual(error.values, before);
         return true;
       });
+      assert.deepEqual(form, before);
     }
-    refused(form, 'minutes must be a whole number of at least 1.');
-    const retry = { ...form, minutes: '30' };
-    refused(retry, 'Choose another engagement before saving this entry.');
-    const { input } = read({ ...retry, engagementId: replacement });
-    assert.equal(input.engagementId, replacement);
-    assert.equal(input.projectId, projectId || undefined);
-    assert.equal(input.minutes, 30);
-    assert.equal(input.state, action === 'confirm' ? 'confirmed' : 'draft');
-    if (override === undefined) assert.equal('rate' in input, false);
-    else assert.equal(input.rate, override);
+    refused({ ...fields, engagementId: '' }, engagementMessage);
+    const omitted = { ...fields };
+    delete omitted.engagementId;
+    refused(omitted, engagementMessage);
+    refused({ ...fields, clientId: harbor }, engagementMessage);
+    if (sole) refused({ ...fields, engagementId: spring }, engagementMessage);
+    refused({ ...fields, minutes: '0' }, 'minutes must be a whole number of at least 1.');
+    const corrected = { ...fields, clientId: harbor, engagementId: brand, projectId: '' };
+    const before = { ...corrected };
+    const result = impl.readNewEntryForm(corrected, facts);
+    assert.deepEqual(corrected, before);
+    assert.deepEqual(result.values, before);
+    assert.equal(result.input.clientId, harbor);
+    assert.equal(result.input.engagementId, brand);
+    assert.equal(result.input.projectId, undefined);
+    assert.equal(result.input.minutes, 30);
+    assert.equal(result.input.state, action === 'confirm' ? 'confirmed' : 'draft');
+    if (raw === '') assert.equal('rate' in result.input, false);
+    else assert.equal(result.input.rate, Number(raw));
   }
   for (const action of ['confirm', 'draft']) {
-    for (const mode of [0, 1, 2]) run(mode, 1, 100, action, '0');
+    run(1, action, '', true, false);
+    run(1, action, '80', false, true);
+    run(1, action, '0', true, true);
+    run(1, action, '200.00', false, false);
   }
-  let seed = 962;
+  let seed = 976;
   const next = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0);
-  for (let i = 0; i < 48; i++) {
-    run(i % 3, 2 + next() % 500, 50 + next() % 200, i % 2 ? 'confirm' : 'draft',
-      ['', '0', '2.5', '-5'][next() % 4]!, [undefined, 0, 31, undefined][Math.floor(i / 3) % 4]);
+  for (let i = 0; i < 32; i++) {
+    const rates = ['', '0', '80', '150.00', String(1 + next() % 350) + '.25'];
+    run(10 + next() % 500, i % 2 ? 'confirm' : 'draft', rates[i % rates.length]!, (i & 2) !== 0, (i & 4) !== 0);
   }
 }

@@ -109,20 +109,6 @@ interface ResolvedPlacement {
   readonly projectId?: string;
 }
 
-/** The supplied nonempty placement selectors of one submitted form. */
-function submittedPlacement(values: SavedValues): {
-  readonly clientId?: string;
-  readonly engagementId?: string;
-  readonly projectId?: string;
-} {
-  const placement: { clientId?: string; engagementId?: string; projectId?: string } = {};
-  for (const name of ["clientId", "engagementId", "projectId"] as const) {
-    const value = values[name];
-    if (value !== undefined && value !== "") placement[name] = value;
-  }
-  return placement;
-}
-
 /**
  * Resolve one initial placement, preferring a valid selection and allowing
  * the sole-visible-engagement inference when the selector names a client
@@ -287,16 +273,14 @@ function unavailableChoiceOption(unavailable: UnavailableChoice): string {
 }
 
 /**
- * The placement markup shared by the exported renderer and the manual
- * correction: an unavailable submitted engagement or project is a selected,
- * enabled option carrying its original value and an escaped
- * `data-unavailable` marker, beside the ordinary empty choice. A submitted
- * project that is visible but belongs to another engagement keeps its ordinary
- * option and gains an escaped `data-conflict` explanation, and stays enabled
- * and visible despite the engagement filter so the browser still submits it
- * until the person corrects the placement. The reason and remedy reach the
- * summary and the matching control association through `input.errors`, which
- * the manual correction prepares once for every renderer it calls.
+ * The placement markup shared by the exported timer renderer and the manual
+ * editor. On the timer path a submitted project that belongs to another
+ * engagement keeps its ordinary option with an escaped `data-conflict`
+ * explanation and stays enabled until the person corrects the placement. The
+ * distinct manual path marks Client and Engagement required, keeps Project
+ * optional, offers every visible replacement enabled in stored order for
+ * scriptless independent changes, and keeps an escaped unavailable project and
+ * a visible conflicting project selected and enabled.
  */
 function renderPlacementMarkup(
   input: EditorInput,
@@ -307,10 +291,53 @@ function renderPlacementMarkup(
   },
   unavailable: UnavailableChoices | undefined,
   marks = false,
+  manual = false,
 ): string {
   const options = placementOptions(input.snapshot);
   const errors = input.errors ?? [];
   const prefix = input.prefix;
+  if (manual) {
+    const conflict = unavailable?.conflict;
+    const clientIndex = new Map(options.clients.map((client, index) => [client.id, index]));
+    const clientOptions = [
+      `<option value=""${selection.clientId === "" ? " selected" : ""}>Choose a client</option>`,
+      ...options.clients.map(
+        (client) =>
+          `<option value="${escapeHtml(client.id)}"${dataAttr("data-name", client.label)} class="te-opt-c${clientIndex.get(client.id)}${client.id === selection.clientId ? ` te-sel-c${clientIndex.get(client.id)}` : ""}"${client.id === selection.clientId ? " selected" : ""}>${escapeHtml(client.label)}</option>`,
+      ),
+    ].join("");
+    const engagementOptions = [
+      `<option value=""${selection.engagementId === "" ? " selected" : ""}>Choose an engagement</option>`,
+      ...options.engagements.map((engagement, index) => {
+        const rate = engagement.hourlyRate === null ? "" : String(engagement.hourlyRate);
+        return `<option value="${escapeHtml(engagement.id)}" class="te-opt-e${index}${engagement.id === selection.engagementId ? ` te-sel-e${index}` : ""}"${dataAttr("data-client", engagement.clientId)}${dataAttr("data-name", engagement.label)}${dataAttr("data-rate", rate)}${dataAttr("data-rule", engagement.roundingRule)}${engagement.id === selection.engagementId ? " selected" : ""}>${escapeHtml(engagement.label)}</option>`;
+      }),
+    ].join("");
+    const retainedProject =
+      unavailable?.project === undefined ? "" : unavailableChoiceOption(unavailable.project);
+    const projectOptions = [
+      `<option value=""${selection.projectId === "" ? " selected" : ""}>Engagement only</option>`,
+      retainedProject,
+      ...options.projects.map((project) => {
+        const conflicted = conflict !== undefined && conflict.projectId === project.id;
+        const conflictAttr = conflicted ? dataAttr("data-conflict", conflict.message) : "";
+        return `<option value="${escapeHtml(project.id)}"${dataAttr("data-engagement", project.engagementId)}${dataAttr("data-client", project.clientId)}${dataAttr("data-name", project.label)}${conflictAttr}${project.id === selection.projectId ? " selected" : ""}>${escapeHtml(project.label)}</option>`;
+      }),
+    ].join("");
+    const clientControl =
+      `<select id="${escapeHtml(controlId(prefix, "clientId"))}" name="clientId" data-placement-select="client" required>${clientOptions}</select>`;
+    const engagementControl =
+      `<select id="${escapeHtml(controlId(prefix, "engagementId"))}" name="engagementId" data-placement-select="engagement" required>${engagementOptions}</select>`;
+    const projectControl =
+      `<select id="${escapeHtml(controlId(prefix, "projectId"))}" name="projectId" data-placement-select="project">${projectOptions}</select>`;
+    return (
+      `<div class="te-placement">` +
+      labelled(prefix, "clientId", "Client", clientControl, errors, "te-field te-wide") +
+      labelled(prefix, "engagementId", "Engagement", engagementControl, errors, "te-field te-placement-field") +
+      labelled(prefix, "projectId", "Project", projectControl, errors, "te-field te-placement-field", true) +
+      `</div>`
+    );
+  }
   const conflict = unavailable?.conflict;
   const clientIndex = new Map(options.clients.map((client, index) => [client.id, index]));
   const clientOptions = [
@@ -340,19 +367,11 @@ function renderPlacementMarkup(
     `<option value=""${selection.projectId === "" ? " selected" : ""}>Engagement only</option>`,
     retainedProject,
     ...options.projects.map((project) => {
-      // A manual correction whose engagement is unavailable offers the visible
-      // projects of the submitted client as immediate replacements, so the
-      // replacement project needs no separate failed submission. Every other
-      // placement, including the timer renderer, keeps the engagement filter,
-      // except the one conflicting project the person submitted, which stays
-      // enabled and visible with its explanation until they correct it.
       const conflicted = conflict !== undefined && conflict.projectId === project.id;
       const disabled =
         conflicted
           ? false
-          : unavailable?.engagement !== undefined
-            ? selection.clientId !== "" && project.clientId !== selection.clientId
-            : selection.engagementId !== "" && project.engagementId !== selection.engagementId;
+          : selection.engagementId !== "" && project.engagementId !== selection.engagementId;
       const conflictAttr = conflicted ? dataAttr("data-conflict", conflict.message) : "";
       return (
         `<option value="${escapeHtml(project.id)}"${dataAttr("data-engagement", project.engagementId)}${dataAttr("data-client", project.clientId)}${dataAttr("data-name", project.label)}${conflictAttr}${project.id === selection.projectId ? " selected" : ""}${disabled ? " disabled hidden" : ""}>${escapeHtml(project.label)}</option>`
@@ -841,125 +860,94 @@ export function renderManualEditor(input: EditorInput): string {
   const errors = input.errors ?? [];
   const values = input.values ?? {};
   const options = placementOptions(input.snapshot);
-  const submitted = submittedPlacement(values);
-  // A submitted placement is resolved together first, so a project or an
-  // engagement alone supplies its stored parents and the editor's initial
-  // client default is never applied to an unresolved submitted chain.
-  const suppliedClient = submitted.clientId ?? "";
-  const requestedEngagement = submitted.engagementId ?? "";
-  const requestedProject = submitted.projectId ?? "";
-  const resolved = resolvePlacementOrNull(
-    input.snapshot,
-    suppliedClient,
-    requestedEngagement,
-    requestedProject,
-  );
-  // A fresh manual editor keeps its first-client default; a correction keeps
-  // the submitted placement as it stands, so empty selectors stay empty and
-  // an unchanged retry is refused instead of defaulting to other work.
-  const freshClient = input.values === undefined ? options.clients[0]?.id ?? "" : "";
-  const clientId = resolved?.clientId ?? (suppliedClient === "" ? freshClient : suppliedClient);
-  const engagementId = resolved?.engagementId ?? requestedEngagement;
-  const projectId = resolved?.projectId ?? requestedProject;
-  // A submitted engagement or project absent from the visible placement
-  // choices is retained as a distinct unavailable choice, so its id survives
-  // serialization until the person explicitly chooses a compatible replacement
-  // (or, for a project, Engagement only). The two retentions stay independent.
-  const unavailableEngagement =
-    requestedEngagement !== "" && !options.engagements.some((engagement) => engagement.id === requestedEngagement)
-      ? {
-          id: requestedEngagement,
-          name: input.snapshot.engagements.find((engagement) => engagement.id === requestedEngagement)?.name ?? requestedEngagement,
-        }
+  const fresh = input.values === undefined;
+  const suppliedClient = values["clientId"] ?? "";
+  const requestedEngagement = values["engagementId"] ?? "";
+  const requestedProject = values["projectId"] ?? "";
+  // Only a fresh editor defaults its client to the first visible one. Every
+  // correction keeps the submitted selectors exactly as submitted.
+  const clientId = fresh ? options.clients[0]?.id ?? "" : suppliedClient;
+  // The explicitly compatible engagement is a visible engagement whose stored
+  // client is the selected client; a missing client, a foreign or an
+  // unavailable engagement is displayed as the empty choice and supplies no
+  // pricing or rounding rule.
+  const engagementOption = requestedEngagement === ""
+    ? undefined
+    : options.engagements.find((engagement) => engagement.id === requestedEngagement);
+  // A visible submitted engagement stays selected while its client is still
+  // missing, so the person can supply that client explicitly; an unavailable
+  // or cross-client engagement is displayed as the empty choice. Pricing and
+  // rounding come only from the explicitly compatible engagement.
+  const shownEngagement =
+    engagementOption !== undefined && (clientId === "" || engagementOption.clientId === clientId)
+      ? engagementOption
       : undefined;
-  const unavailableProject = requestedProject !== "" && !options.projects.some((project) => project.id === requestedProject)
+  const compatible =
+    clientId !== "" && engagementOption !== undefined && engagementOption.clientId === clientId
+      ? engagementOption
+      : undefined;
+  const engagementId = shownEngagement === undefined ? "" : shownEngagement.id;
+  const projectOption = requestedProject === ""
+    ? undefined
+    : options.projects.find((project) => project.id === requestedProject);
+  const unavailableProject = requestedProject !== "" && projectOption === undefined
     ? {
         id: requestedProject,
         name: input.snapshot.projects.find((project) => project.id === requestedProject)?.name ?? requestedProject,
       }
     : undefined;
-  // A submitted engagement and project that are both visible but belong to
-  // different chains stay exactly as submitted and gain one specific Project
-  // explanation. The conflict is independent of the two unavailable
-  // retentions above: a submitted record that is not visible is handled by its
-  // own retained choice alone.
-  const submittedEngagementOption = requestedEngagement === ""
+  const owningEngagement = projectOption === undefined
     ? undefined
-    : options.engagements.find((engagement) => engagement.id === requestedEngagement);
-  const submittedProjectOption = requestedProject === ""
-    ? undefined
-    : options.projects.find((project) => project.id === requestedProject);
-  const owningEngagement = submittedProjectOption === undefined
-    ? undefined
-    : options.engagements.find((engagement) => engagement.id === submittedProjectOption.engagementId);
+    : options.engagements.find((engagement) => engagement.id === projectOption.engagementId);
   const placementConflict =
-    submittedEngagementOption !== undefined &&
-    submittedProjectOption !== undefined &&
+    compatible !== undefined &&
+    projectOption !== undefined &&
     owningEngagement !== undefined &&
-    submittedProjectOption.engagementId !== submittedEngagementOption.id
+    projectOption.engagementId !== compatible.id
       ? {
-          projectId: submittedProjectOption.id,
-          message: incompatibleProjectMessage(
-            submittedProjectOption,
-            owningEngagement,
-            submittedEngagementOption,
-          ),
+          projectId: projectOption.id,
+          message: incompatibleProjectMessage(projectOption, owningEngagement, compatible),
         }
       : undefined;
-  // One prepared error collection supplies both the summary above the editor
-  // and every inline association: each retained unavailable choice and the
-  // placed conflict append their own reason and remedy to the original
-  // refusal's errors, so a person reading the summary learns the same required
-  // correction the control repeats.
-  const retainedErrors: FieldError[] = [
-    ...errors,
-    ...(unavailableEngagement === undefined
-      ? []
-      : [{ field: "engagementId", message: unavailableEngagementMessage(unavailableEngagement) }]),
-    ...(unavailableProject === undefined
-      ? []
-      : [{ field: "projectId", message: unavailableProjectMessage(unavailableProject) }]),
-    ...(placementConflict === undefined
-      ? []
-      : [{ field: "projectId", message: placementConflict.message }]),
-  ];
-  const prepared: EditorInput = retainedErrors.length === errors.length
-    ? input
-    : { ...input, errors: retainedErrors };
-  // The compatible engagement is the visible engagement the submitted or
-  // inferred selection names when it belongs to the visible client; only while
-  // no engagement is selected at all does the client's sole visible engagement
-  // stand in, so an unresolved explicit selection never borrows another
-  // engagement's rate or rounding rule. A mismatched, missing or unpriced
-  // engagement yields no fallback price at all.
-  const selectedEngagement = options.engagements.find(
-    (engagement) => engagement.id === engagementId && engagement.clientId === clientId,
-  );
-  const clientEngagements = options.engagements.filter((engagement) => engagement.clientId === clientId);
-  const compatible =
-    selectedEngagement ??
-    (engagementId === "" && clientId !== "" && clientEngagements.length === 1
-      ? clientEngagements[0]
-      : undefined);
+  const derived: FieldError[] = [];
+  if (!fresh) {
+    if (clientId === "") {
+      if (requestedEngagement !== "" || requestedProject !== "") {
+        derived.push({ field: "clientId", message: "Choose a client." });
+      }
+    } else if (engagementId === "") {
+      derived.push({ field: "engagementId", message: "Choose an engagement for this client." });
+    }
+    if (unavailableProject !== undefined) {
+      derived.push({ field: "projectId", message: unavailableProjectMessage(unavailableProject) });
+    }
+    if (placementConflict !== undefined) {
+      derived.push({ field: "projectId", message: placementConflict.message });
+    }
+  }
+  const mergedErrors: FieldError[] = [...errors];
+  for (const candidate of derived) {
+    if (!mergedErrors.some((error) => error.field === candidate.field && error.message === candidate.message)) {
+      mergedErrors.push(candidate);
+    }
+  }
+  const prepared: EditorInput =
+    mergedErrors.length === errors.length ? input : { ...input, errors: mergedErrors };
   const rule: RoundingRule = compatible?.roundingRule ?? DEFAULT_ROUNDING_RULE;
-  const fallbackRate =
-    compatible === undefined || compatible.hourlyRate === null ? null : compatible.hourlyRate;
+  const fallbackRate = compatible === undefined || compatible.hourlyRate === null ? null : compatible.hourlyRate;
   const defaultRate = fallbackRate === null ? "" : String(fallbackRate);
   const submittedRateText = values["rate"] ?? "";
   const overrideRate = submittedRateText === "" ? null : parsedRateText(submittedRateText);
   const effectiveRate = submittedRateText === "" ? fallbackRate : overrideRate;
   const minutes = parsedMinutesText(valueOf(values, "minutes", ""));
-  const renderedEngagementId = input.values === undefined ? "" : engagementId;
-  const correctionFields =
-    renderedEngagementId === "" ? "" : hiddenField("correctionEngagementId", renderedEngagementId);
   const placement = renderPlacementMarkup(
     prepared,
-    { clientId, engagementId, projectId },
+    { clientId, engagementId, projectId: requestedProject },
     {
-      ...(unavailableEngagement === undefined ? {} : { engagement: unavailableEngagement }),
       ...(unavailableProject === undefined ? {} : { project: unavailableProject }),
       ...(placementConflict === undefined ? {} : { conflict: placementConflict }),
     },
+    true,
     true,
   );
   const editable = renderEditableFields(prepared, "manual");
@@ -987,8 +975,6 @@ export function renderManualEditor(input: EditorInput): string {
   );
   return (
     `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["new-entry"])}" class="te-editor te-editor-manual" data-form data-time-editor data-mode="manual"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)} novalidate>` +
-    (unavailableEngagement === undefined ? "" : hiddenField("pendingEngagementId", unavailableEngagement.id)) +
-    correctionFields +
     renderSummary(prepared) +
     `<div class="te-ledger">` +
     `<section class="te-panel">` +

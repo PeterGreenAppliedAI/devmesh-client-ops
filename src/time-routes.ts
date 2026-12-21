@@ -303,6 +303,26 @@ function safeSessionStart(form: RouteRequest["form"]): string | null {
 }
 
 /**
+ * The actionable Engagement correction for a submitted engagement that
+ * disappeared while the write was queued: the fresh visible options are read
+ * from the current snapshot, and an engagement that is no longer visible for
+ * the submitted client is reported through the Engagement control.
+ */
+function disappearedEngagementMessage(
+  store: Store,
+  values: Readonly<Record<string, string>>,
+): string | null {
+  const engagementId = values["engagementId"] ?? "";
+  if (engagementId === "") return null;
+  const clientId = values["clientId"] ?? "";
+  const options = placementOptions(store.snapshot());
+  const visible = options.engagements.some(
+    (engagement) => engagement.id === engagementId && engagement.clientId === clientId,
+  );
+  return visible ? null : "Choose an engagement for this client.";
+}
+
+/**
  * Build the guarded time route table over the owned store. Lookup reads nothing
  * and writes nothing: a matched value is produced by `matchTimePath` alone and
  * the lookup only selects the fixed handler. An absent renderer leaves its page
@@ -387,10 +407,10 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
         // Parsing stays separate from store-error classification: an
         // unsupported control is refused before any request value is restored,
         // and its empty control list is left untouched.
-        // The shared correction decision reads the current stored hierarchy:
-        // the route owns the one snapshot and passes the pure adapter a narrow
-        // read-only projection of the visible engagements with their billing
-        // terms and the visible projects with their stored ownership.
+        // The route owns the one snapshot and passes the pure adapter a narrow
+        // read-only projection of the visible engagements with their owning
+        // clients; every parent, pricing and project decision stays in the
+        // store's queued validation.
         let form: NewEntryForm;
         try {
           const snapshot = store.snapshot();
@@ -399,13 +419,6 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
             engagements: facts.engagements.map((engagement) => ({
               id: engagement.id,
               clientId: engagement.clientId,
-              hourlyRate: engagement.hourlyRate,
-              roundingRule: engagement.roundingRule,
-            })),
-            projects: facts.projects.map((project) => ({
-              id: project.id,
-              engagementId: project.engagementId,
-              clientId: project.clientId,
             })),
           });
         } catch (error) {
@@ -417,6 +430,18 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
             await store.createTimeEntry(form.input);
           } catch (error) {
             if (error instanceof MissingRecordError && namesSubmittedSelector(error, form.values)) {
+              const engagementMessage = disappearedEngagementMessage(store, form.values);
+              if (engagementMessage !== null) {
+                throw manualRefusal(
+                  new FormError(
+                    engagementMessage,
+                    form.values,
+                    [{ field: "engagementId", message: engagementMessage }],
+                    NEW_ENTRY_FIELDS,
+                    "/new/time-entry",
+                  ),
+                );
+              }
               throw manualRefusal(
                 placementRefusal("/new/time-entry", form.values, NEW_ENTRY_FIELDS, error),
               );

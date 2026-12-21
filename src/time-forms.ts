@@ -83,8 +83,6 @@ export const TIME_ACTION_FIELDS: Readonly<Record<TimeAction, readonly string[]>>
     "type",
     "rate",
     "action",
-    "pendingEngagementId",
-    "correctionEngagementId",
   ]),
   "timer-start": Object.freeze([
     "clientId",
@@ -416,30 +414,19 @@ function readPlacement(values: Record<string, string>): {
   return placement;
 }
 
-/** One visible engagement's identity and current billing terms. */
+/** One visible engagement's identity and owning client, for placement validation. */
 export interface NewEntryEngagementFacts {
   readonly id: string;
-  readonly clientId: string;
-  readonly hourlyRate: number | null;
-  readonly roundingRule: RoundingRule;
-}
-
-/** One visible project's stored owner facts. */
-export interface NewEntryProjectFacts {
-  readonly id: string;
-  readonly engagementId: string;
   readonly clientId: string;
 }
 
 /**
- * The narrow read-only placement facts the manual correction decision reads:
- * the currently visible engagement ids with their billing terms and the
- * currently visible projects with their stored ownership. The route reads one
+ * The narrow read-only placement facts manual validation reads: the ids and
+ * owning client ids of the currently visible engagements. The route reads one
  * snapshot and supplies this projection, so the adapter stays pure.
  */
 export interface NewEntryPlacementFacts {
   readonly engagements: readonly NewEntryEngagementFacts[];
-  readonly projects: readonly NewEntryProjectFacts[];
 }
 
 /** One read manual-entry submission. */
@@ -447,70 +434,6 @@ export interface NewEntryForm {
   readonly input: TimeEntryCreate;
   readonly values: FormValues;
   readonly fields: readonly FieldSpec[];
-}
-
-/** What one manual-entry correction prepares before any field is validated. */
-interface PreparedNewEntry {
-  /** The values a refusal shows again: restored context and refreshed pricing. */
-  readonly values: FormValues;
-  /** True when an empty engagement still had unresolved correction context. */
-  readonly unresolvedEngagement: boolean;
-}
-
-/**
- * Prepare one manual-entry submission's placement correction decision before
- * any field validation can throw, reading every allowed own property through
- * `text` and never inventing placement or billing terms of its own.
- *
- * An empty or omitted submitted engagement keeps its context for redisplay: a
- * nonempty `pendingEngagementId` has precedence, otherwise a nonempty
- * `correctionEngagementId` is restored when it is absent from the visible
- * engagements while a client or project remains, or when the submitted visible
- * project belongs to another engagement. The independently submitted client,
- * project, rate and correction metadata are preserved in every case: the rate
- * is never assigned, cleared or regenerated here, and an ordinary fully cleared
- * placement is left to the store's resolver.
- */
-function prepareNewEntry(
-  values: Record<string, string>,
-  placement: NewEntryPlacementFacts,
-): PreparedNewEntry {
-  const pendingEngagementId = text(values, "pendingEngagementId") ?? "";
-  const submittedEngagementId = text(values, "engagementId") ?? "";
-  const submittedClientId = text(values, "clientId") ?? "";
-  const submittedProjectId = text(values, "projectId") ?? "";
-  const correctionEngagementId = text(values, "correctionEngagementId") ?? "";
-  const prepared: FormValues = values;
-  if (submittedEngagementId !== "") {
-    return { values: prepared, unresolvedEngagement: false };
-  }
-  if (pendingEngagementId !== "") {
-    return {
-      values: { ...prepared, engagementId: pendingEngagementId },
-      unresolvedEngagement: true,
-    };
-  }
-  if (correctionEngagementId === "") {
-    return { values: prepared, unresolvedEngagement: false };
-  }
-  const previousVisible = placement.engagements.some(
-    (engagement) => engagement.id === correctionEngagementId,
-  );
-  const placementRemains = submittedClientId !== "" || submittedProjectId !== "";
-  const selectedProject =
-    submittedProjectId === ""
-      ? undefined
-      : placement.projects.find((project) => project.id === submittedProjectId);
-  const projectConflict =
-    selectedProject !== undefined && selectedProject.engagementId !== correctionEngagementId;
-  const unresolved = (!previousVisible && placementRemains) || projectConflict;
-  if (!unresolved) {
-    return { values: prepared, unresolvedEngagement: false };
-  }
-  return {
-    values: { ...prepared, engagementId: correctionEngagementId },
-    unresolvedEngagement: true,
-  };
 }
 
 /**
@@ -523,20 +446,20 @@ function prepareNewEntry(
  * equal to an engagement's price. The two submit actions select the entry's
  * state, with `confirm` selecting confirmed and anything else draft.
  *
- * A correction carries the identity of the engagement its editor was rendered
- * for as `correctionEngagementId`. That placement context is prepared before
- * any field is validated: an empty or omitted engagement restores the pending
- * or previous engagement for redisplay when its correction is still
- * unresolved. Field refusals keep those prepared values and the existing
- * messages and order, a valid submission whose empty engagement is still
- * unresolved is refused with `Choose another engagement before saving this
- * entry.` before the store input is built, and an ordinary fully cleared
- * placement keeps the store's own empty-placement refusal. The correction
- * fields never influence the rate.
+ * The submitted placement is the only placement under consideration: it is
+ * validated against the currently visible engagement facts after action,
+ * Minutes, Kind, Type and Rate keep their original order and messages. A
+ * fully cleared placement is refused with `Choose a client, engagement or
+ * project.`, a missing engagement while a client or project remains with
+ * `Choose an engagement for this client.` associated with Engagement, a missing
+ * client with a selected engagement with `Choose a client.` associated with
+ * Client, and an unavailable or foreign engagement with the Engagement message.
+ * A project never supplies a missing parent; the store's own queued validation
+ * keeps project ownership, effective visibility and parent consistency.
  */
 export function readNewEntryForm(
   form: FormValues,
-  placement: NewEntryPlacementFacts = { engagements: [], projects: [] },
+  placement: NewEntryPlacementFacts = { engagements: [] },
 ): NewEntryForm {
   const action = "new-entry";
   const values = readActionForm(action, form);
@@ -546,40 +469,44 @@ export function readNewEntryForm(
     const message = "action must name draft or confirm.";
     throw refusal(action, values, fields, message);
   }
-  // The correction decision is made once, before Minutes, Kind, Type or Rate
-  // can refuse, so every refusal keeps the restored engagement and the
-  // independently submitted strings, including the exact rate text.
-  const prepared = prepareNewEntry(values, placement);
-  const effectiveValues = prepared.values;
-  const date = text(effectiveValues, "date") ?? "";
-  const minutesText = text(effectiveValues, "minutes") ?? "";
-  const kindText = text(effectiveValues, "kind") ?? "";
-  const description = text(effectiveValues, "description") ?? "";
-  const minutes = positiveInteger(minutesText, "minutes", action, effectiveValues, fields);
-  const kind = enumValue<TimeEntryKind>(kindText, TIME_ENTRY_KINDS, "kind", action, effectiveValues, fields);
-  const typeText = text(effectiveValues, "type");
+  const date = text(values, "date") ?? "";
+  const minutesText = text(values, "minutes") ?? "";
+  const kindText = text(values, "kind") ?? "";
+  const description = text(values, "description") ?? "";
+  const minutes = positiveInteger(minutesText, "minutes", action, values, fields);
+  const kind = enumValue<TimeEntryKind>(kindText, TIME_ENTRY_KINDS, "kind", action, values, fields);
+  const typeText = text(values, "type");
   const type = typeText === undefined || typeText === ""
     ? undefined
-    : enumValue<TimeEntryType>(typeText, TIME_ENTRY_TYPES, "type", action, effectiveValues, fields);
-  const rateText = text(effectiveValues, "rate");
+    : enumValue<TimeEntryType>(typeText, TIME_ENTRY_TYPES, "type", action, values, fields);
+  const rateText = text(values, "rate");
   const rate = rateText === undefined || rateText === "" || rateText === null
     ? undefined
-    : rateValue(rateText, action, effectiveValues, fields);
-  // A restored engagement is for redisplay only and never counts as a
-  // submitted replacement: once the fields are valid, an unresolved empty or
-  // omitted engagement is refused before the store input is built, even when a
-  // project could supply an engagement, so nothing is silently inferred.
-  if (prepared.unresolvedEngagement) {
-    throw refusal(
-      action,
-      effectiveValues,
-      fields,
-      "Choose another engagement before saving this entry.",
-    );
+    : rateValue(rateText, action, values, fields);
+  const clientId = text(values, "clientId") ?? "";
+  const engagementId = text(values, "engagementId") ?? "";
+  const projectId = text(values, "projectId") ?? "";
+  if (clientId === "" && engagementId === "" && projectId === "") {
+    throw refusal(action, values, fields, "Choose a client, engagement or project.");
+  }
+  if (engagementId === "") {
+    const message = "Choose an engagement for this client.";
+    throw refusal(action, values, fields, message, [{ field: "engagementId", message }]);
+  }
+  if (clientId === "") {
+    const message = "Choose a client.";
+    throw refusal(action, values, fields, message, [{ field: "clientId", message }]);
+  }
+  const engagement = placement.engagements.find((candidate) => candidate.id === engagementId);
+  if (engagement === undefined || engagement.clientId !== clientId) {
+    const message = "Choose an engagement for this client.";
+    throw refusal(action, values, fields, message, [{ field: "engagementId", message }]);
   }
   const state: TimeEntryState = submit === "confirm" ? "confirmed" : "draft";
   const input: TimeEntryCreate = {
-    ...readPlacement(effectiveValues),
+    clientId,
+    engagementId,
+    ...(projectId === "" ? {} : { projectId }),
     date,
     minutes,
     kind,
@@ -589,7 +516,7 @@ export function readNewEntryForm(
   };
   if (type !== undefined) (input as { type?: TimeEntryType }).type = type;
   if (rate !== undefined) (input as { rate?: number | null }).rate = rate;
-  return { input, values: effectiveValues, fields };
+  return { input, values, fields };
 }
 
 /** One read timer start submission: its input and its session expectation. */

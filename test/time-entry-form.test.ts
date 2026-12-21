@@ -34,8 +34,51 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withDetachedPage, type BrowserPage } from "./browser-styles.ts";
+import { Page, attrOf, visibleText, type PageElement } from "./page-reader.ts";
 
 const NOW = new Date("2026-12-18T10:00:00.000Z");
+
+/** The one manual editor scope of a rendered fragment. */
+function editorScopeOf(page: Page): PageElement {
+  const matches = page.elements.filter(
+    (element) => element.attrs.some((entry) => entry.name === "data-time-editor") && attrOf(element, "data-mode") === "manual",
+  );
+  assert.equal(matches.length, 1, "the fragment carries one manual editor");
+  return matches[0]!;
+}
+
+/** The visible label text of one placement field. */
+function placementName(page: Page, scope: PageElement, label: string): string {
+  const wrapper = page.descendants(scope).find((element) => attrOf(element, "name") !== "" && element.attrs.some((entry) => entry.name === "name"));
+  void wrapper;
+  const names = page.descendants(scope).filter((element) => element.tag === "label").map((element) => visibleText(element));
+  const matched = names.find((name) => name === label || name.startsWith(label));
+  return matched ?? "";
+}
+
+/** The option list of one placement select, in offered order. */
+function optionValues(page: Page, scope: PageElement, key: string): readonly string[] {
+  const select = page.descendants(scope).find((element) => attrOf(element, "data-placement-select") === key);
+  assert.ok(select !== undefined, `the editor shows the ${key} selector`);
+  return page.descendants(select).map((option) => attrOf(option, "value"));
+}
+
+/** The selected value of one placement select. */
+function choiceOf(page: Page, scope: PageElement, key: string): { readonly value: string; readonly label: string } {
+  const select = page.descendants(scope).find((element) => attrOf(element, "data-placement-select") === key);
+  assert.ok(select !== undefined, `the editor shows the ${key} selector`);
+  const chosen = page.descendants(select).find((option) => option.attrs.some((entry) => entry.name === "selected"));
+  return { value: attrOf(chosen, "value"), label: visibleText(chosen) };
+}
+
+/** The one inline error text shown for a named control, or the empty string. */
+function namedError(page: Page, scope: PageElement, name: string): string {
+  const messages = page
+    .descendants(scope)
+    .filter((element) => attrOf(element, "data-field-error") === name)
+    .map((element) => visibleText(element));
+  return messages.join(" ");
+}
 const roots: string[] = [];
 const stores: Store[] = [];
 after(async () => {
@@ -212,31 +255,65 @@ describe("time-entry editor fragments", () => {
     });
   });
 
-  it("infers the sole visible engagement, requires a choice when a client has several, and leaves out archived chains", async () => {
+  it("requires an explicit engagement choice, keeps Project optional and offers archived choices nowhere", async () => {
     const snapshot = await seeded();
-    const clientOne = renderManualEditor({
-      snapshot,
-      now: NOW,
-      prefix: "solo",
-      values: { clientId: "client-1", minutes: "60" },
-    });
-    assert.match(clientOne, /value="engagement-1"[^>]* selected/u, "the sole engagement of a one-engagement client is inferred");
+    const fresh = renderManualEditor({ snapshot, now: NOW, prefix: "solo", values: { clientId: "client-1", minutes: "60" } });
+    const freshPage = new Page(fresh);
+    const freshScope = editorScopeOf(freshPage);
+    assert.equal(placementName(freshPage, freshScope, "Engagement"), "Engagement");
+    assert.equal(placementName(freshPage, freshScope, "Project"), "Project (optional)");
+    assert.equal(choiceOf(freshPage, freshScope, "engagement").value, "", "the sole visible engagement is never inferred");
+    assert.equal(choiceOf(freshPage, freshScope, "project").value, "");
+    assert.deepEqual(
+      optionValues(freshPage, freshScope, "engagement"),
+      ["", "engagement-1", "engagement-2"],
+      "one, several and archived engagements are offered as visible choices alone",
+    );
+    assert.equal(
+      freshPage.descendants(freshScope).find((element) => attrOf(element, "name") === "engagementId")!.attrs.some((entry) => entry.name === "required"),
+      true,
+      "Engagement is marked required",
+    );
+    assert.equal(
+      freshPage.descendants(freshScope).find((element) => attrOf(element, "name") === "projectId")!.attrs.some((entry) => entry.name === "required"),
+      false,
+      "Project stays optional",
+    );
+    const withChoice = renderManualEditor({ snapshot, now: NOW, prefix: "chosen", values: { clientId: "client-1", engagementId: "engagement-1", minutes: "60" } });
+    const chosenPage = new Page(withChoice);
+    const chosenScope = editorScopeOf(chosenPage);
+    assert.equal(choiceOf(chosenPage, chosenScope, "engagement").value, "engagement-1", "an explicit visible engagement stays selected");
+    assert.equal(choiceOf(chosenPage, chosenScope, "project").value, "", "no project is invented");
+
     await stores[0]!.setArchived("engagement", "engagement-1", true);
     const archived = stores[0]!.snapshot();
     const afterArchive = renderManualEditor({
       snapshot: archived,
       now: NOW,
       prefix: "arc",
-      values: { clientId: "client-1", minutes: "60" },
+      values: { clientId: "client-1", engagementId: "engagement-1", minutes: "60" },
     });
-    assert.match(afterArchive, /Add an engagement for Northwind Advisory before logging this time\./u, "an archived chain is left out and a missing prerequisite is explained");
-    // A client with several engagements requires an explicit engagement choice.
+    const archivedPage = new Page(afterArchive);
+    const archivedScope = editorScopeOf(archivedPage);
+    assert.equal(choiceOf(archivedPage, archivedScope, "engagement").value, "", "an archived engagement is displayed as the empty choice");
+    assert.equal(optionValues(archivedPage, archivedScope, "engagement").includes("engagement-1"), false, "an archived engagement is not offered");
+    assert.equal(
+      namedError(archivedPage, archivedScope, "engagementId"),
+      "Choose an engagement for this client.",
+      "the archived engagement is explained on Engagement",
+    );
     await stores[0]!.setArchived("engagement", "engagement-1", false);
-    await stores[0]!.createEngagement({ clientId: "client-1", name: "Annual Advisory Retainer", hourlyRate: 120 });
+    await stores[0]!.createEngagement({ clientId: "client-1", name: "Annual Advisory Retainer", hourlyRate: 120, roundingRule: "half_hour" });
     const several = stores[0]!.snapshot();
     const needsChoice = renderManualEditor({ snapshot: several, now: NOW, prefix: "many", values: { clientId: "client-1", minutes: "60" } });
-    assert.match(needsChoice, /Choose an engagement for Northwind Advisory\./u, "several visible engagements require a choice");
-    void snapshot;
+    const manyPage = new Page(needsChoice);
+    const manyScope = editorScopeOf(manyPage);
+    assert.deepEqual(optionValues(manyPage, manyScope, "engagement"), ["", "engagement-1", "engagement-2", "engagement-3"], "several visible engagements are all offered");
+    assert.equal(choiceOf(manyPage, manyScope, "engagement").value, "", "several visible engagements require an explicit choice");
+    assert.equal(attrOf(manyScope, "data-rule"), "quarter_hour", "no engagement means no inherited rounding rule");
+    assert.equal(attrOf(manyScope, "data-default-rate"), "", "no engagement means no inherited rate");
+    assert.match(needsChoice, /Inherits [^<]*|No engagement rate/u);
+    assert.equal(needsChoice.includes("Inherits $"), false, "an unselected engagement prices nothing");
   });
 
   it("keeps every submitted and stored value escaped in the raw HTML", () => {
