@@ -14,7 +14,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { buildInvoiceMemo } from "../src/invoice-memo.ts";
 import { Page, exactText, visibleText } from "./page-reader.ts";
 import { FormPage, readForm } from "./form-page.ts";
-import { LAYOUT_EPSILON, browserStyles, renderedBox, type BrowserPage, type Theme } from "./browser-styles.ts";
+import { LAYOUT_EPSILON, browserStyles, launchChromium, renderedBox, type BrowserPage, type Theme } from "./browser-styles.ts";
 
 const roots: string[] = [];
 const opened: Store[] = [];
@@ -536,6 +536,170 @@ describe("registered invoice memo pages", () => {
     assert.equal(period.control("suffix")?.required, true, "the suffix is still required");
     assert.equal(period.value("from"), "2026-12-14");
     assert.equal(period.value("to"), "2026-12-18");
+  });
+});
+
+describe("invoice settings navigation", () => {
+  /**
+   * Run one callback on a fresh browser context with the requested JavaScript
+   * setting, closing the context and the browser that actually launched.
+   */
+  async function withNavigationBrowser<T>(
+    javaScriptEnabled: boolean,
+    callback: (page: BrowserPage) => Promise<T>,
+  ): Promise<T> {
+    const browser = await launchChromium();
+    const context = await browser.newContext({
+      javaScriptEnabled,
+      viewport: { width: 1366, height: 900 },
+    });
+    try {
+      const page = await context.newPage();
+      return await callback(page);
+    } finally {
+      await context.close();
+      await browser.close();
+    }
+  }
+
+  /** The visible words of a dialog's Invoice prefix control, wherever it sits. */
+  function settingsDialog(page: BrowserPage): ReturnType<BrowserPage["locator"]> {
+    return page.locator('[data-settings-dialog="time"]');
+  }
+
+  it("D1: follows Time settings with JavaScript enabled, focuses Invoice prefix, saves DEMO and shows DEMO-", async () => {
+    const { store, base } = await startAt(NOW);
+    await store.updateTimeSettings({ invoice_prefix: "" });
+
+    await withNavigationBrowser(true, async (page) => {
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      const settingsLink = page.getByRole("link", { name: "Time settings" });
+      assert.equal(await settingsLink.count(), 1, "the missing-prefix memo offers one Time settings link");
+      assert.equal(await settingsLink.getAttribute("href"), "/time#settings");
+      await Promise.all([
+        page.waitForURL((url) => url.pathname === "/time" && url.hash === "#settings"),
+        settingsLink.click(),
+      ]);
+
+      assert.equal(await page.locator(":target").count(), 1, "exactly one element is the fragment target");
+      const target = page.locator(":target");
+      assert.equal(await target.getAttribute("id"), "settings");
+      assert.equal(await target.getAttribute("data-time-settings-trigger"), "time");
+      assert.equal(await target.isVisible(), true, "the visible Settings button is the fragment target");
+
+      const dialog = settingsDialog(page);
+      assert.equal(await dialog.isVisible(), true, "the associated Settings popover opens on navigation");
+      const prefix = dialog.locator('[data-field="invoice_prefix"]');
+      assert.equal(await prefix.evaluate((element) => element === document.activeElement), true, "Invoice prefix receives focus");
+
+      // Cancelling closes the dialog, and an unrelated fragment leaves it closed.
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      assert.equal(await dialog.isVisible(), false, "Cancel closes the Settings dialog");
+      await page.evaluate(() => {
+        window.location.hash = "#unbilled";
+      });
+      assert.equal(await dialog.isVisible(), false, "an unrelated fragment leaves Settings closed");
+      await page.evaluate(() => {
+        window.location.hash = "#settings";
+      });
+      await dialog.waitFor({ state: "visible" });
+      assert.equal(await dialog.isVisible(), true, "returning to #settings reopens the dialog");
+      assert.equal(await prefix.evaluate((element) => element === document.activeElement), true, "Invoice prefix is focused again");
+
+      // Ordinary visits and unrelated fragments leave Settings closed.
+      await page.goto(new URL("/time", base).href, { waitUntil: "load" });
+      assert.equal(await settingsDialog(page).isVisible(), false, "an ordinary /time visit keeps Settings closed");
+      await page.goto(new URL("/time#unbilled", base).href, { waitUntil: "load" });
+      assert.equal(await settingsDialog(page).isVisible(), false, "an unrelated fragment keeps Settings closed");
+
+      // From the invoice memo again, save the prefix and return to the ledger.
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      await Promise.all([
+        page.waitForURL((url) => url.pathname === "/time" && url.hash === "#settings"),
+        page.getByRole("link", { name: "Time settings" }).click(),
+      ]);
+      const reopened = settingsDialog(page);
+      assert.equal(await reopened.isVisible(), true);
+      await reopened.locator('[data-field="invoice_prefix"]').fill("DEMO");
+      const [saveResponse] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/settings", base).href && response.request().method() === "POST"),
+        reopened.getByRole("button", { name: "Save settings" }).click(),
+      ]);
+      assert.equal(saveResponse.status(), 303, "Save settings redirects");
+      assert.equal(saveResponse.headers()["location"], "/time", "the redirect returns to the Time ledger");
+      await page.waitForURL((url) => url.pathname === "/time" && url.hash === "");
+
+      await Promise.all([
+        page.waitForURL((url) => url.pathname === "/time/invoice-memo"),
+        page.locator("[data-invoice-memo]").first().click(),
+      ]);
+      const prefixText = (await page.locator("[data-invoice-prefix]").first().innerText()).trim();
+      assert.equal(prefixText, "DEMO-", "the invoice form shows the saved prefix");
+      const suffix = page.locator('[data-invoice-period] [data-field="suffix"]');
+      assert.equal(await suffix.isEditable(), true, "the suffix stays editable beside the prefix");
+    });
+    assert.equal(store.snapshot().settings?.invoice_prefix, "DEMO");
+  });
+
+  it("D2: follows Time settings natively with JavaScript disabled and corrects a zero idle interval", async () => {
+    const { store, base } = await startAt(NOW);
+    await store.updateTimeSettings({ invoice_prefix: "" });
+
+    await withNavigationBrowser(false, async (page) => {
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      await Promise.all([
+        page.waitForURL((url) => url.pathname === "/time" && url.hash === "#settings"),
+        page.getByRole("link", { name: "Time settings" }).click(),
+      ]);
+
+      const targets = page.locator(":target");
+      assert.equal(await targets.count(), 1, "the Settings button is the unique fragment target");
+      assert.equal(await targets.getAttribute("id"), "settings");
+      assert.equal(await targets.isVisible(), true, "the Settings button is visible at the fragment");
+      const dialog = settingsDialog(page);
+      assert.equal(await dialog.isVisible(), false, "the Settings popover starts closed");
+
+      await page.locator('button#settings[data-time-settings-trigger="time"]').click();
+      assert.equal(await dialog.isVisible(), true, "the native Settings button opens the form");
+      await dialog.locator('[data-field="invoice_prefix"]').fill("OPS");
+      await dialog.locator('[data-field="weekly_target_hours"]').fill("25");
+      await dialog.locator('[data-field="idle_prompt_minutes"]').fill("0");
+
+      const [refused] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/settings", base).href && response.request().method() === "POST"),
+        dialog.getByRole("button", { name: "Save settings" }).click(),
+      ]);
+      assert.equal(refused.status(), 400, "a zero idle interval is refused for correction");
+      await page.waitForSelector('[role="alert"]');
+      assert.match(await page.locator('[role="alert"]').innerText(), /at least 1/u, "the idle error explains the minimum of 1");
+      const correction = page.locator('form[data-time-editor][data-mode="settings"]');
+      assert.equal(await correction.count(), 1, "the standalone correction form is shown");
+      assert.equal(await correction.locator('[data-field="invoice_prefix"]').inputValue(), "OPS");
+      assert.equal(await correction.locator('[data-field="weekly_target_hours"]').inputValue(), "25");
+      assert.equal(await correction.locator('[data-field="idle_prompt_minutes"]').inputValue(), "0");
+      assert.equal(await correction.locator('[data-field="invoice_prefix"]').isEditable(), true);
+
+      await correction.locator('[data-field="idle_prompt_minutes"]').fill("45");
+      const [saved] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/settings", base).href && response.request().method() === "POST"),
+        correction.getByRole("button", { name: "Save settings" }).click(),
+      ]);
+      assert.equal(saved.status(), 303, "the corrected settings save");
+      assert.equal(saved.headers()["location"], "/time");
+      await page.waitForURL((url) => url.pathname === "/time" && url.hash === "");
+
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      assert.equal((await page.locator("[data-invoice-prefix]").first().innerText()).trim(), "OPS-");
+      assert.equal(await page.locator('[data-invoice-period] [data-field="suffix"]').isEditable(), true);
+    });
+    assert.deepEqual(store.snapshot().settings, {
+      weekly_target_hours: 25,
+      idle_prompt_minutes: 45,
+      invoice_prefix: "OPS",
+    });
   });
 });
 
