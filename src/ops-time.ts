@@ -48,12 +48,17 @@ function timeEntryRecord(store: Store, entry: TimeEntryView): TimeEntryRecord {
   return timeEntryRecordIn(store.snapshot(), entry);
 }
 
-/** The same projection against one supplied committed snapshot. */
+/**
+ * The same projection against one supplied committed snapshot. The inherited
+ * rate distinction is internal to the ledger and its editors, so the public
+ * record omits it before the named scope is added.
+ */
 function timeEntryRecordIn(
   snapshot: ReturnType<Store["snapshot"]>,
   entry: TimeEntryView,
 ): TimeEntryRecord {
-  return { ...entry, scope: linkedScope(snapshot, entry) };
+  const { rateInherited: _rateInherited, ...visible } = entry;
+  return { ...visible, scope: linkedScope(snapshot, entry) };
 }
 
 /**

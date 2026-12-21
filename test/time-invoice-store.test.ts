@@ -148,6 +148,22 @@ describe("invoice stamping and clearing", () => {
         stamped.map((entry) => entry.invoiceNumber),
         ["DEMO-12", "DEMO-12"],
       );
+      // Both entries are manual and inherited their $100 basis, so the reopened
+      // projection marks them while the durable file keeps only the separate field.
+      assert.equal(stamped[0].rate, 100);
+      assert.equal(stamped[0].rateInherited, true);
+      assert.equal(stamped[0].amount, 75, "45 minutes at $100 stays $75");
+      assert.equal(stamped[1].rate, 100);
+      assert.equal(stamped[1].rateInherited, true);
+      assert.equal(stamped[1].amount, 50, "30 minutes at $100 stays $50");
+      const raw = JSON.parse(readFileSync(storePath(dir), "utf8")) as {
+        timeEntries: Record<string, unknown>[];
+      };
+      for (const entry of raw.timeEntries) {
+        assert.equal("rate" in entry, false, "an inherited manual entry stores no rate");
+        assert.equal(entry.inheritedRate, 100);
+        assert.equal("rateInherited" in entry, false, "the view distinction is never stored");
+      }
       await assert.rejects(
         reopened.updateTimeEntry("time-1", { description: "Changed" }),
         (error: unknown) => {
@@ -156,24 +172,55 @@ describe("invoice stamping and clearing", () => {
           return true;
         },
       );
-      const cleared = await reopened.clearTimeEntryInvoice("time-1");
+      // Repricing the engagement never rewrites the stamped historical charge.
+      await reopened.updateEngagement("engagement-1", { hourlyRate: 300 });
+    } finally {
+      await reopened.close();
+    }
+    const repriced = await openStore(dir);
+    try {
+      const before = repriced.snapshot().timeEntries ?? [];
+      assert.equal(before[0].rate, 100, "the stamped entry keeps its historical rate");
+      assert.equal(before[0].amount, 75, "the stamped entry keeps its historical charge");
+      assert.equal(before[0].rateInherited, true);
+      assert.equal(before[1].amount, 50);
+      const cleared = await repriced.clearTimeEntryInvoice("time-1");
       assert.equal(cleared.invoiceNumber, "");
       assert.equal(cleared.id, "time-1");
-      const edited = await reopened.updateTimeEntry("time-1", { description: "Changed" });
+      assert.equal(cleared.rate, 100, "clearing the invoice never reprices the entry");
+      assert.equal(cleared.amount, 75);
+      assert.equal(cleared.rateInherited, true, "the inherited distinction survives the clear");
+      const rawAfterClear = JSON.parse(readFileSync(storePath(dir), "utf8")) as {
+        timeEntries: Record<string, unknown>[];
+      };
+      assert.equal("rate" in rawAfterClear.timeEntries[0], false);
+      assert.equal(rawAfterClear.timeEntries[0].inheritedRate, 100);
+      assert.equal(rawAfterClear.timeEntries[0].invoiceNumber, "");
+      const edited = await repriced.updateTimeEntry("time-1", { description: "Changed" });
       assert.equal(edited.description, "Changed");
       assert.equal(edited.invoiceNumber, "");
+      assert.equal(edited.rate, 100, "an unrelated edit preserves the inherited basis");
+      assert.equal(edited.amount, 75);
+      assert.equal(edited.rateInherited, true);
       await assert.rejects(
-        reopened.updateTimeEntry("time-2", { description: "Changed" }),
+        repriced.updateTimeEntry("time-2", { description: "Changed" }),
         ValidationError,
       );
-      const after = reopened.snapshot().timeEntries ?? [];
+      const after = repriced.snapshot().timeEntries ?? [];
       assert.deepEqual(
         after.map((entry) => entry.invoiceNumber),
         ["", "DEMO-12"],
       );
       assert.equal(after[1].description, "Review");
+      assert.equal(after[1].amount, 50);
+      const rawFinal = JSON.parse(readFileSync(storePath(dir), "utf8")) as {
+        timeEntries: Record<string, unknown>[];
+      };
+      assert.equal("rate" in rawFinal.timeEntries[0], false);
+      assert.equal(rawFinal.timeEntries[0].inheritedRate, 100);
+      assert.equal("rateInherited" in rawFinal.timeEntries[0], false);
     } finally {
-      await reopened.close();
+      await repriced.close();
     }
   });
 

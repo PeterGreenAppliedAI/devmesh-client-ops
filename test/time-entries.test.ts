@@ -86,6 +86,20 @@ function storedEntry(overrides: Record<string, unknown> = {}): Record<string, un
   };
 }
 
+/** The raw stored time entry at `index`, read back from `workspace.json`. */
+function savedEntry(dir: string, index = 0): Record<string, unknown> {
+  const doc = JSON.parse(readFileSync(storePath(dir), "utf8")) as {
+    timeEntries: Record<string, unknown>[];
+  };
+  return doc.timeEntries[index]!;
+}
+
+/** One stored manual record carrying the inherited basis instead of a rate. */
+function inheritedStoredEntry(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const { rate: _rate, ...rest } = storedEntry(overrides);
+  return { ...rest, inheritedRate: 100, ...overrides };
+}
+
 describe("the durable time ledger", () => {
   it("D1: creates time-1 from project-1 alone with resolved IDs, 0.75 hours and $75", async () => {
     const store = await seeded();
@@ -332,6 +346,218 @@ describe("the durable time ledger", () => {
     }
   });
 
+  it("D1: an omitted manual rate stores inheritedRate and keeps its historical charge across repricing", async () => {
+    for (const state of ["confirmed", "draft"] as const) {
+      const dir = tempDir();
+      const opened = await openStore(dir);
+      try {
+        await opened.createClient({ name: "Aster" });
+        await opened.createEngagement({
+          clientId: "client-1",
+          name: "Annual Advisory Retainer",
+          hourlyRate: 200,
+          roundingRule: "quarter_hour",
+        });
+        const created = await opened.createTimeEntry({
+          engagementId: "engagement-1",
+          date: "2026-12-18",
+          minutes: 30,
+          kind: "meeting",
+          description: "Quarterly review",
+          state,
+        });
+        assert.equal(created.id, "time-1");
+        assert.equal(created.state, state);
+        assert.equal(created.rate, 200);
+        assert.equal(created.rateInherited, true);
+        assert.equal(created.hours, 0.5);
+        assert.equal(created.amount, 100);
+        assert.equal(created.roundingRule, "quarter_hour");
+        const raw = savedEntry(dir);
+        assert.equal("rate" in raw, false, `${state} stores no explicit rate`);
+        assert.equal(raw.inheritedRate, 200);
+        assert.equal(raw.roundingRule, "quarter_hour");
+        assert.equal("rateInherited" in raw, false, "the view distinction is never stored");
+        assert.equal("hours" in raw, false);
+        assert.equal("amount" in raw, false);
+      } finally {
+        await opened.close();
+      }
+      const reopened = await openStore(dir);
+      try {
+        const view = (reopened.snapshot().timeEntries ?? [])[0];
+        assert.equal(view.state, state);
+        assert.equal(view.rate, 200);
+        assert.equal(view.rateInherited, true);
+        assert.equal(view.hours, 0.5);
+        assert.equal(view.amount, 100);
+        await reopened.updateEngagement("engagement-1", { hourlyRate: 240 });
+      } finally {
+        await reopened.close();
+      }
+      const repriced = await openStore(dir);
+      try {
+        const view = (repriced.snapshot().timeEntries ?? [])[0];
+        assert.equal(view.rate, 200, "repricing the engagement leaves the historical rate alone");
+        assert.equal(view.amount, 100, "the saved charge stays at $100");
+        assert.equal(view.rateInherited, true);
+        assert.equal(savedEntry(dir).inheritedRate, 200);
+        const edited = await repriced.updateTimeEntry("time-1", { minutes: 60 });
+        assert.equal(edited.rate, 200, "an unrelated partial edit keeps the inherited basis");
+        assert.equal(edited.rateInherited, true);
+        assert.equal(edited.amount, 200);
+        assert.equal(savedEntry(dir).inheritedRate, 200);
+        assert.equal("rate" in savedEntry(dir), false);
+      } finally {
+        await repriced.close();
+      }
+    }
+  });
+
+  it("D2: an explicit override stores rate and the inheritance command restores the engagement basis", async () => {
+    const dir = tempDir();
+    const opened = await openStore(dir);
+    try {
+      await opened.createClient({ name: "Aster" });
+      await opened.createEngagement({
+        clientId: "client-1",
+        name: "Spring Planning Review",
+        hourlyRate: 100,
+        roundingRule: "quarter_hour",
+      });
+      const created = await opened.createTimeEntry({
+        engagementId: "engagement-1",
+        date: "2026-12-18",
+        minutes: 30,
+        kind: "prep",
+        description: "Plan the review",
+        rate: 80,
+      });
+      assert.equal(created.rate, 80);
+      assert.equal(created.amount, 40);
+      assert.equal("rateInherited" in created, false, "an explicit override is not inherited");
+      assert.equal(savedEntry(dir).rate, 80);
+      assert.equal("inheritedRate" in savedEntry(dir), false);
+    } finally {
+      await opened.close();
+    }
+    const reopened = await openStore(dir);
+    try {
+      assert.equal((reopened.snapshot().timeEntries ?? [])[0].rate, 80);
+      const edited = await reopened.updateTimeEntry("time-1", { rate: 100 });
+      assert.equal(edited.rate, 100);
+      assert.equal("rateInherited" in edited, false, "an equal-price override stays explicit");
+      assert.equal(savedEntry(dir).rate, 100);
+      assert.equal("inheritedRate" in savedEntry(dir), false);
+    } finally {
+      await reopened.close();
+    }
+    const inherited = await openStore(dir);
+    try {
+      const view = (inherited.snapshot().timeEntries ?? [])[0];
+      assert.equal(view.rate, 100);
+      assert.equal(view.amount, 50);
+      assert.equal(view.rateInherited, undefined);
+      await inherited.updateEngagement("engagement-1", { hourlyRate: 120, roundingRule: "whole_hour" });
+      const command = await inherited.updateTimeEntry("time-1", { inheritRate: true });
+      assert.equal(command.rateInherited, true);
+      assert.equal(command.rate, 120, "the command takes the engagement's current rate");
+      assert.equal(command.roundingRule, "quarter_hour", "the stored rounding rule is kept");
+      assert.equal(command.amount, 60);
+      assert.equal("rate" in savedEntry(dir), false, "the explicit rate property is removed");
+      assert.equal(savedEntry(dir).inheritedRate, 120);
+      assert.equal(savedEntry(dir).roundingRule, "quarter_hour");
+    } finally {
+      await inherited.close();
+    }
+    const reinstated = await openStore(dir);
+    try {
+      const inherited = (reinstated.snapshot().timeEntries ?? [])[0];
+      assert.equal(inherited.rate, 120, "the inherited basis survives reopening");
+      assert.equal(inherited.rateInherited, true);
+      assert.equal(inherited.amount, 60);
+      assert.equal(inherited.roundingRule, "quarter_hour");
+      // An explicit removal of an override gone back to the engagement's own
+      // price, and one restoring the original $80 override, both keep the shape.
+      const unpriced = await reinstated.createTimeEntry({
+        engagementId: "engagement-1",
+        date: "2026-12-19",
+        minutes: 30,
+        kind: "meeting",
+        description: "Inherited then overridden",
+      });
+      assert.equal(unpriced.rate, 120);
+      assert.equal(unpriced.rateInherited, true);
+      const overridden = await reinstated.updateTimeEntry("time-2", { rate: 120 });
+      assert.equal(overridden.rateInherited, undefined, "an explicit value replaces the inherited basis");
+      assert.equal(overridden.rate, 120);
+      assert.equal(savedEntry(dir, 1).rate, 120);
+      assert.equal("inheritedRate" in savedEntry(dir, 1), false);
+      await reinstated.updateEngagement("engagement-1", { hourlyRate: 90 });
+      const back = await reinstated.updateTimeEntry("time-2", { inheritRate: true });
+      assert.equal(back.rate, 90, "inheriting again takes the engagement's then-current rate");
+      assert.equal(back.rateInherited, true);
+      assert.equal("rate" in savedEntry(dir, 1), false);
+      assert.equal(savedEntry(dir, 1).inheritedRate, 90);
+    } finally {
+      await reinstated.close();
+    }
+  });
+
+  it("D3: an inherited entry under an unset rate stays unpriced and an explicit zero stores rate 0", async () => {
+    const dir = tempDir();
+    const opened = await openStore(dir);
+    try {
+      await opened.createClient({ name: "Aster" });
+      await opened.createEngagement({ clientId: "client-1", name: "Unpriced Retainer" });
+      await opened.createProject({ engagementId: "engagement-1", name: "Workshop" });
+      const created = await opened.createTimeEntry({
+        projectId: "project-1",
+        date: "2026-12-18",
+        minutes: 30,
+        kind: "prep",
+        description: "Unpriced work",
+      });
+      assert.equal(created.rate, null);
+      assert.equal(created.rateInherited, true);
+      assert.equal(created.amount, null);
+      assert.equal("rate" in savedEntry(dir), false);
+      assert.equal(savedEntry(dir).inheritedRate, null);
+    } finally {
+      await opened.close();
+    }
+    const reopened = await openStore(dir);
+    try {
+      const view = (reopened.snapshot().timeEntries ?? [])[0];
+      assert.equal(view.rate, null);
+      assert.equal(view.rateInherited, true);
+      assert.equal(view.amount, null);
+      assert.equal(view.hours, 0.5);
+      const zero = await reopened.updateTimeEntry("time-1", { rate: 0 });
+      assert.equal(zero.rate, 0);
+      assert.equal(zero.amount, 0);
+      assert.equal("rateInherited" in zero, false);
+      assert.equal(savedEntry(dir).rate, 0);
+      assert.equal("inheritedRate" in savedEntry(dir), false);
+    } finally {
+      await reopened.close();
+    }
+    const final = await openStore(dir);
+    try {
+      const view = (final.snapshot().timeEntries ?? [])[0];
+      assert.equal(view.rate, 0);
+      assert.equal(view.amount, 0);
+      assert.equal(view.rateInherited, undefined);
+      const cleared = await final.updateTimeEntry("time-1", { rate: null });
+      assert.equal(cleared.rate, null);
+      assert.equal(cleared.amount, null);
+      assert.equal(savedEntry(dir).rate, null);
+      assert.equal("inheritedRate" in savedEntry(dir), false);
+    } finally {
+      await final.close();
+    }
+  });
+
   it("keeps timer provenance on the trusted path only", async () => {
     const dir = tempDir();
     const doc = documentWith(
@@ -364,6 +590,144 @@ describe("the durable time ledger", () => {
       const badDir = tempDir();
       writeFileSync(storePath(badDir), JSON.stringify(documentWith(bad)), "utf8");
       await assert.rejects(openStore(badDir), PersistenceError);
+    }
+  });
+
+  it("reads legacy rate-only records including nulls and refuses conflicting or inherited shapes", async () => {
+    for (const rate of [100, null]) {
+      const dir = tempDir();
+      const doc = JSON.stringify(documentWith(storedEntry({ rate })));
+      writeFileSync(storePath(dir), doc, "utf8");
+      const store = await openStore(dir);
+      try {
+        const view = (store.snapshot().timeEntries ?? [])[0];
+        assert.equal(view.rate, rate, "a legacy rate-only record keeps its own meaning");
+        assert.equal(view.rateInherited, undefined);
+        assert.equal(view.amount, rate === null ? null : 75);
+        assert.equal(readFileSync(storePath(dir), "utf8"), doc, "opening rewrites nothing");
+      } finally {
+        await store.close();
+      }
+    }
+    const inheritedDir = tempDir();
+    const inheritedDoc = JSON.stringify(
+      documentWith(inheritedStoredEntry({ inheritedRate: null })),
+    );
+    writeFileSync(storePath(inheritedDir), inheritedDoc, "utf8");
+    const inherited = await openStore(inheritedDir);
+    try {
+      const view = (inherited.snapshot().timeEntries ?? [])[0];
+      assert.equal(view.rate, null);
+      assert.equal(view.rateInherited, true);
+      assert.equal(view.amount, null);
+      assert.equal(readFileSync(storePath(inheritedDir), "utf8"), inheritedDoc, "opening rewrites nothing");
+    } finally {
+      await inherited.close();
+    }
+    const { rate: _dropped, ...noBilling } = storedEntry();
+    for (const entry of [
+      storedEntry({ inheritedRate: 100 }),
+      inheritedStoredEntry({ inheritedRate: -1 }),
+      inheritedStoredEntry({ inheritedRate: 1.234 }),
+      inheritedStoredEntry({ inheritedRate: "100" }),
+      inheritedStoredEntry({ inheritedRate: true }),
+      inheritedStoredEntry({ source: "assistant" }),
+      inheritedStoredEntry({
+        source: "timer",
+        startedAt: "2026-12-18T12:00:00.000Z",
+        endedAt: "2026-12-18T12:45:00.000Z",
+      }),
+      noBilling,
+    ]) {
+      const dir = tempDir();
+      writeFileSync(storePath(dir), JSON.stringify(documentWith(entry)), "utf8");
+      await assert.rejects(openStore(dir), PersistenceError, JSON.stringify(entry));
+    }
+  });
+
+  it("refuses invalid inheritance commands, conflicts and non-manual inheritance without writing", async () => {
+    const store = await seeded();
+    try {
+      await store.createTimeEntry({
+        projectId: "project-1",
+        date: "2026-12-18",
+        minutes: 30,
+        kind: "prep",
+        description: "Manual",
+      });
+      await store.createTimeEntry({
+        projectId: "project-1",
+        date: "2026-12-18",
+        minutes: 30,
+        kind: "prep",
+        description: "Assistant",
+        source: "assistant",
+      });
+      assert.equal("rateInherited" in (await store.updateTimeEntry("time-1", { inheritRate: true })), true);
+      const before = JSON.stringify(store.snapshot());
+      for (const bad of [
+        { inheritRate: false },
+        { inheritRate: "true" },
+        { inheritRate: 1 },
+        { inheritRate: null },
+        { inheritRate: true, rate: 0 },
+        { inheritRate: true, rate: null },
+        { inheritRate: true, rate: 80 },
+      ]) {
+        await assert.rejects(store.updateTimeEntry("time-1", bad as never), ValidationError);
+      }
+      await assert.rejects(
+        store.updateTimeEntry("time-2", { inheritRate: true }),
+        (error: unknown) =>
+          error instanceof ValidationError && /manual/.test((error as Error).message),
+      );
+      assert.equal(JSON.stringify(store.snapshot()), before, "every refusal leaves the snapshot unchanged");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("guards timer-end corrections against the inheritance command and the invoice lock", async () => {
+    const dir = tempDir();
+    const doc = documentWith(
+      storedEntry({
+        state: "draft",
+        source: "timer",
+        startedAt: "2026-12-18T12:00:00.000Z",
+        endedAt: "2026-12-18T12:45:00.000Z",
+      }),
+    );
+    writeFileSync(storePath(dir), JSON.stringify(doc), "utf8");
+    const store = await openStore(dir);
+    try {
+      const before = JSON.stringify(store.snapshot());
+      await assert.rejects(
+        store.correctTimerEntryEnd("time-1", "2026-12-18T12:30:00.000Z", {
+          inheritRate: true,
+        } as never),
+        ValidationError,
+      );
+      await assert.rejects(
+        store.updateTimeEntry("time-1", { inheritRate: true }),
+        ValidationError,
+      );
+      assert.equal(JSON.stringify(store.snapshot()), before);
+    } finally {
+      await store.close();
+    }
+    const lockedDir = tempDir();
+    writeFileSync(
+      storePath(lockedDir),
+      JSON.stringify(documentWith(inheritedStoredEntry({ invoiceNumber: "INV-1" }))),
+      "utf8",
+    );
+    const locked = await openStore(lockedDir);
+    try {
+      await assert.rejects(locked.updateTimeEntry("time-1", { inheritRate: true }), ValidationError);
+      assert.equal(savedEntry(lockedDir).inheritedRate, 100);
+      assert.equal("rate" in savedEntry(lockedDir), false);
+    } finally {
+      await locked.close();
     }
   });
 
@@ -496,23 +860,44 @@ describe("the durable time ledger", () => {
         kind: "prep",
         description: "Workshop preparation",
       });
+      const override = await store.createTimeEntry({
+        projectId: "project-1",
+        date: "2026-12-19",
+        minutes: 30,
+        kind: "prep",
+        description: "Override work",
+        rate: 80,
+      });
       const a = store.snapshot().timeEntries ?? [];
       const b = store.snapshot().timeEntries ?? [];
       assert.notEqual(a, b);
       assert.notEqual(a[0], b[0]);
+      assert.equal(a[0].rate, 100);
+      assert.equal(a[0].rateInherited, true);
       assert.equal(a[0].hours, timeHours(50, "quarter_hour"));
       assert.equal(a[0].amount, timeAmount(50, "quarter_hour", 100));
+      assert.equal(a[1].rate, 80);
+      assert.equal(a[1].rateInherited, undefined);
+      assert.equal(a[1].amount, timeAmount(30, "quarter_hour", 80));
       assert.equal("hours" in created, true);
+      assert.equal(override.rate, 80);
       const saved = JSON.parse(readFileSync(storePath(dir), "utf8")) as {
         timeEntries: Record<string, unknown>[];
         nextIds: Record<string, number>;
       };
-      assert.equal("hours" in saved.timeEntries[0], false);
-      assert.equal("amount" in saved.timeEntries[0], false);
+      for (const entry of saved.timeEntries) {
+        assert.equal("hours" in entry, false);
+        assert.equal("amount" in entry, false);
+        assert.equal("rateInherited" in entry, false, "the view distinction is never persisted");
+      }
       assert.equal(saved.timeEntries[0].minutes, 50);
-      assert.equal(saved.timeEntries[0].rate, 100);
+      assert.equal("rate" in saved.timeEntries[0], false, "an inherited manual entry stores no rate");
+      assert.equal(saved.timeEntries[0].inheritedRate, 100);
       assert.equal(saved.timeEntries[0].roundingRule, "quarter_hour");
-      assert.equal(saved.nextIds.timeEntries, 2);
+      assert.equal(saved.timeEntries[1].rate, 80, "an explicit override stores rate");
+      assert.equal("inheritedRate" in saved.timeEntries[1], false);
+      assert.equal(saved.timeEntries[1].roundingRule, "quarter_hour");
+      assert.equal(saved.nextIds.timeEntries, 3);
     } finally {
       await store.close();
     }

@@ -72,10 +72,18 @@ export interface TimeEntry {
   kind: TimeEntryKind;
   type: TimeEntryType;
   /**
-   * The hourly rate in dollars copied from the engagement or overridden at
-   * creation; null means no rate is set.
+   * The explicit hourly rate in dollars supplied at creation or by a later
+   * edit; null means no rate is set. It is absent on a manual entry that
+   * inherited its billing basis, which `inheritedRate` carries instead.
    */
-  rate: number | null;
+  rate?: number | null;
+  /**
+   * The historical billing basis a manual entry inherited from its engagement
+   * when it carried no explicit override: the engagement's current dollar rate
+   * or null when unset. A manual entry carries exactly one of `rate` and
+   * `inheritedRate`; no other source carries this field.
+   */
+  inheritedRate?: number | null;
   /** The rounding rule copied from the engagement at creation time. */
   roundingRule: RoundingRule;
   /** The trimmed single-line description. */
@@ -102,10 +110,17 @@ export interface TimeEntry {
 
 /**
  * The projected view of a time entry: the stored fields plus derived values.
- * The private timer pause evidence and the original saved end stay in the
- * stored record and never reach a projection, so they are absent here.
+ * The private timer pause evidence, the original saved end and the stored
+ * inherited billing basis stay in the stored record and never reach a
+ * projection, so they are absent here; `rate` is the effective historical
+ * rate selected from whichever billing field the record carries.
  */
-export interface TimeEntryView extends Omit<TimeEntry, "pauseHistory" | "originalEndedAt"> {
+export interface TimeEntryView
+  extends Omit<TimeEntry, "pauseHistory" | "originalEndedAt" | "inheritedRate"> {
+  /** The effective historical hourly rate, or null when no rate is set. */
+  rate: number | null;
+  /** Present only on a manual entry whose rate was inherited, never stored. */
+  readonly rateInherited?: true;
   /** Billed hours: the worked minutes rounded by the entry's rounding rule. */
   readonly hours: number;
   /** The dollar amount earned, or null when no rate is set. */
@@ -157,6 +172,12 @@ export interface TimeEntryEdit {
   description?: string;
   /** Omitted preserves the stored rate; an explicit null leaves it unset. */
   rate?: number | null;
+  /**
+   * The internal inheritance command: true drops any stored explicit rate and
+   * takes the engagement's current rate as the historical billing basis. It is
+   * refused beside a supplied `rate` and on a non-manual entry.
+   */
+  inheritRate?: true;
   state?: TimeEntryState;
 }
 
@@ -188,6 +209,7 @@ export interface TimeEntryEditFields {
   readonly type?: TimeEntryType;
   readonly description?: string;
   readonly rate?: number | null;
+  readonly inheritRate?: true;
   readonly state?: TimeEntryState;
 }
 
@@ -211,7 +233,16 @@ const TRUSTED_CREATE_KEYS = [
   "pauseHistory",
   "originalEndedAt",
 ] as const;
-const EDIT_KEYS = ["date", "minutes", "kind", "type", "description", "rate", "state"] as const;
+const EDIT_KEYS = [
+  "date",
+  "minutes",
+  "kind",
+  "type",
+  "description",
+  "rate",
+  "inheritRate",
+  "state",
+] as const;
 const TIME_ENTRY_KEYS = [
   "id",
   "date",
@@ -222,6 +253,7 @@ const TIME_ENTRY_KEYS = [
   "kind",
   "type",
   "rate",
+  "inheritedRate",
   "roundingRule",
   "description",
   "invoiceNumber",
@@ -390,7 +422,25 @@ export function parseTimeEntry(value: unknown, what = "time entry"): TimeEntry {
   const minutes = requireMinutes(record.minutes, `${what}.minutes`);
   const kind = requireEnum(record.kind, TIME_ENTRY_KINDS, `${what}.kind`);
   const type = requireEnum(record.type, TIME_ENTRY_TYPES, `${what}.type`);
-  const rate = record.rate === null ? null : requireRate(record.rate, `${what}.rate`);
+  // A stored record carries exactly one billing field: an explicit rate or the
+  // inherited historical basis a manual entry was created without an override
+  // on. Both or neither are refused, and the inherited basis belongs to manual
+  // entries alone.
+  const hasRate = Object.prototype.hasOwnProperty.call(record, "rate");
+  const hasInherited = Object.prototype.hasOwnProperty.call(record, "inheritedRate");
+  if (hasRate === hasInherited) {
+    throw new ValidationError(`${what} must carry exactly one of rate and inheritedRate`);
+  }
+  const rate = hasRate
+    ? record.rate === null
+      ? null
+      : requireRate(record.rate, `${what}.rate`)
+    : undefined;
+  const inheritedRate = hasInherited
+    ? record.inheritedRate === null
+      ? null
+      : requireRate(record.inheritedRate, `${what}.inheritedRate`)
+    : undefined;
   const roundingRule = requireRoundingRule(record.roundingRule);
   const state = requireEnum(record.state, TIME_ENTRY_STATES, `${what}.state`);
   const description = requireDescription(
@@ -404,6 +454,9 @@ export function parseTimeEntry(value: unknown, what = "time entry"): TimeEntry {
   }
   const invoiceNumber = record.invoiceNumber;
   const source = requireEnum(record.source, TIME_ENTRY_SOURCES, `${what}.source`);
+  if (hasInherited && source !== "manual") {
+    throw new ValidationError(`${what} cannot carry inheritedRate on a ${source} entry`);
+  }
   const startedAt =
     record.startedAt === undefined
       ? undefined
@@ -441,7 +494,8 @@ export function parseTimeEntry(value: unknown, what = "time entry"): TimeEntry {
     minutes,
     kind,
     type,
-    rate,
+    ...(hasRate ? { rate: rate as number | null } : {}),
+    ...(hasInherited ? { inheritedRate: inheritedRate as number | null } : {}),
     roundingRule,
     description,
     invoiceNumber,
@@ -623,9 +677,11 @@ export function validateTimeEntryCreate(
 
 /**
  * Validate a partial unlocked edit. Only date, minutes, kind, type,
- * description, rate and state are accepted; every other field — identity,
- * placement, source, invoice number, copied pricing rule and calculated
- * values — is refused. An empty edit is refused too.
+ * description, rate, the internal inheritRate command and state are accepted;
+ * every other field — identity, placement, source, invoice number, copied
+ * pricing rule and calculated values — is refused. The command is literal
+ * true and is mutually exclusive with a supplied rate. An empty edit is
+ * refused too.
  */
 export function validateTimeEntryEdit(value: unknown): TimeEntryEditFields {
   const what = "time entry edit";
@@ -638,6 +694,7 @@ export function validateTimeEntryEdit(value: unknown): TimeEntryEditFields {
     type?: TimeEntryType;
     description?: string;
     rate?: number | null;
+    inheritRate?: true;
     state?: TimeEntryState;
   } = {};
   let supplied = false;
@@ -670,6 +727,16 @@ export function validateTimeEntryEdit(value: unknown): TimeEntryEditFields {
     changes.rate = record.rate === null ? null : requireRate(record.rate, `${what}.rate`);
     supplied = true;
   }
+  if (record.inheritRate !== undefined) {
+    if (record.inheritRate !== true) {
+      throw new ValidationError(`${what}.inheritRate must be true when supplied`);
+    }
+    changes.inheritRate = true;
+    supplied = true;
+  }
+  if (changes.inheritRate === true && changes.rate !== undefined) {
+    throw new ValidationError(`${what} cannot supply both rate and inheritRate`);
+  }
   if (record.state !== undefined) {
     changes.state = requireEnum(record.state, TIME_ENTRY_STATES, `${what}.state`);
     supplied = true;
@@ -686,12 +753,24 @@ export function validateTimeEntryEdit(value: unknown): TimeEntryEditFields {
  * arithmetic so mutation results and frozen snapshots always agree.
  */
 export function projectTimeEntry(entry: TimeEntry): TimeEntryView {
-  // The private timer pause evidence and the original saved end stay in the
-  // stored record alone: neither leaves the store through a projection.
-  const { pauseHistory: _pauses, originalEndedAt: _original, ...visible } = entry;
+  // The private timer pause evidence, the original saved end and the stored
+  // inherited billing basis stay in the stored record alone: none leaves the
+  // store through a projection. The effective historical rate is selected by
+  // which billing field the record carries, so an omitted manual rate prices
+  // exactly like an explicit one and the distinction stays private.
+  const {
+    pauseHistory: _pauses,
+    originalEndedAt: _original,
+    inheritedRate: _inherited,
+    ...visible
+  } = entry;
+  const inherited = entry.rate === undefined && entry.inheritedRate !== undefined;
+  const rate = entry.rate === undefined ? (entry.inheritedRate ?? null) : entry.rate;
   return {
     ...visible,
+    rate,
+    ...(inherited ? { rateInherited: true as const } : {}),
     hours: timeHours(entry.minutes, entry.roundingRule),
-    amount: timeAmount(entry.minutes, entry.roundingRule, entry.rate),
+    amount: timeAmount(entry.minutes, entry.roundingRule, rate),
   };
 }
