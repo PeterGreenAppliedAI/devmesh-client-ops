@@ -472,6 +472,123 @@ describe("manual-entry correction choices", () => {
     assert.deepEqual(error!.values, {}, "no request value is restored for an unsupported control");
     assert.deepEqual(error!.fields, [], "the refusal with empty controls is untouched");
   });
+
+  it("refuses an unresolved pending engagement before placement inference, even with a valid project", async () => {
+    const store = await hier();
+    const before = JSON.stringify(store.snapshot());
+    const error = await refusal(store, {
+      pendingEngagementId: "engagement-1",
+      clientId: "client-1",
+      projectId: "project-2",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      type: "billable",
+      description: "Planning",
+      rate: "80",
+      action: "confirm",
+    });
+    assert.equal(error.action, "/new/time-entry");
+    assert.equal(error.message, "Choose another engagement before saving this entry.");
+    assert.equal(error.values.engagementId, "engagement-1", "the pending engagement id is restored as correction context");
+    assert.equal(error.values.projectId, "project-2", "the independently submitted project is preserved");
+    assert.equal(error.values.rate, "80", "the submitted rate is preserved");
+    assert.deepEqual(error.fieldErrors, [], "no field error is invented by the parser refusal");
+    assert.deepEqual(
+      error.fields.map((field) => field.name),
+      NEW_ENTRY_FIELDS.map((field) => field.name),
+      "the refusal carries the shared manual-entry controls in order",
+    );
+    assert.equal(JSON.stringify(store.snapshot()), before, "the unresolved refusal writes nothing");
+
+    const omitted = await refusal(store, {
+      pendingEngagementId: "engagement-1",
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      description: "Planning",
+      action: "draft",
+    });
+    assert.equal(omitted.message, "Choose another engagement before saving this entry.");
+    assert.equal(omitted.values.engagementId, "engagement-1");
+    assert.equal(JSON.stringify(store.snapshot()), before, "an omitted engagement writes nothing either");
+  });
+
+  it("keeps the original parsing error when a pending engagement accompanies invalid minutes", async () => {
+    const store = await hier();
+    const before = JSON.stringify(store.snapshot());
+    const error = await refusal(store, {
+      pendingEngagementId: "engagement-1",
+      clientId: "client-1",
+      date: "2026-12-18",
+      minutes: "0",
+      kind: "prep",
+      type: "billable",
+      description: "Planning",
+      rate: "100",
+      action: "confirm",
+    });
+    assert.equal(error.message, "minutes must be a whole number of at least 1.");
+    assert.equal(error.values.engagementId, "engagement-1");
+    assert.equal(error.values.minutes, "0");
+    assert.deepEqual(
+      error.fieldErrors.map((entry) => [entry.field, entry.message]),
+      [["minutes", "minutes must be a whole number of at least 1."]],
+    );
+    assert.equal(JSON.stringify(store.snapshot()), before);
+  });
+
+  it("refuses the correction-only control on every other action", async () => {
+    const store = await hier();
+    const before = JSON.stringify(store.snapshot());
+    const startError = await (async () => {
+      let error: FormError | undefined;
+      await assert.rejects(
+        () => post(store, {}, "/time/timer/start", { pendingEngagementId: "engagement-1", projectId: "project-1" }),
+        (thrown: unknown) => {
+          assert.ok(thrown instanceof FormError);
+          error = thrown;
+          return true;
+        },
+      );
+      return error!;
+    })();
+    assert.match(startError.message, /unsupported field "pendingEngagementId"/);
+    assert.deepEqual(startError.values, {});
+    await assert.rejects(
+      () => post(store, {}, "/new/time-entry", { pendingEngagementId: "engagement-1", projectId: "project-1" }),
+      (thrown: unknown) => thrown instanceof FormError,
+      "the same control is accepted on the manual-entry action alone",
+    );
+    assert.equal(JSON.stringify(store.snapshot()), before, "no other action accepts the correction context");
+  });
+
+  it("saves an explicit replacement engagement with an explicit rate override and no copied context", async () => {
+    const store = await hier();
+    const result = await post(store, {}, "/new/time-entry", {
+      pendingEngagementId: "engagement-1",
+      clientId: "client-2",
+      engagementId: "engagement-2",
+      projectId: "project-3",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "prep",
+      type: "billable",
+      description: "Planning",
+      rate: "150",
+      action: "draft",
+    });
+    assert.equal(locationOf(result), "/time");
+    const entry = storedEntry(store, "time-1");
+    assert.ok(entry !== undefined);
+    assert.equal(entry!.state, "draft");
+    assert.equal(entry!.clientId, "client-2");
+    assert.equal(entry!.engagementId, "engagement-2");
+    assert.equal(entry!.projectId, "project-3");
+    assert.equal(entry!.rate, 150, "the explicitly supplied valid rate stays an entry override");
+    assert.equal("pendingEngagementId" in (entry as unknown as Record<string, unknown>), false);
+  });
 });
 
   it("D1: selects draft for the draft action, inherits pricing and refuses bad numbers", async () => {
