@@ -246,7 +246,8 @@ export const INVOICE_PANEL_STYLES = [
   ".inv-period button[type=submit]{display:inline-flex;align-items:center;gap:var(--space-2);margin-top:var(--space-0);min-height:44px;padding:var(--space-2) var(--space-4);border:1px solid var(--accent);border-radius:var(--radius-control);background:var(--accent);color:var(--on-accent);font:inherit;font-weight:var(--weight-semibold);cursor:pointer}",
   ".inv-period button[type=submit] .ico{width:16px;height:16px}",
   // At phone width the number group spans the date pair above the full-width submit action, so the two dated controls sit side by side in one row.
-  "@media (max-width:760px){.inv-period-fields{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-2);row-gap:var(--space-3)}.inv-period-fields .inv-number,.inv-period-fields button[type=submit]{grid-column:1 / -1}.inv-period-fields button[type=submit]{justify-content:center}}",
+  // The paired-date layout serves the phone and the narrow desktop after the rail appears: Chromium measured 81.5 px usable dates at 901 px in the four-column grid and 110 px from 995 px up, so the interval ends at 1000 px where the four-column grid is readable again.
+  "@media (max-width:760px),(min-width:901px) and (max-width:1000px){.inv-period-fields{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-2);row-gap:var(--space-3)}.inv-period-fields .inv-number,.inv-period-fields button[type=submit]{grid-column:1 / -1}.inv-period-fields button[type=submit]{justify-content:center}}",
   ".inv-prerequisite{margin:var(--space-0);color:var(--muted);font-size:var(--size-sm);overflow-wrap:anywhere}",
   ".inv-ledger{display:grid;grid-template-columns:minmax(0,2fr) minmax(315px,1fr);gap:var(--space-6);align-items:start;min-width:0}",
   ".inv-panel,.inv-estimate,.inv-locked{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);min-width:0;padding:var(--space-0)}",

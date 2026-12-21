@@ -222,6 +222,20 @@ async function assertPeriodLayout(
     );
   }
 
+  // The configured prefix sits inside the form and viewport, beside and clear of the suffix.
+  assert.ok(prefixBox.left >= form.box.left - LAYOUT_EPSILON, `${at}: the prefix starts inside the period form`);
+  assert.ok(prefixBox.right <= form.box.right + LAYOUT_EPSILON, `${at}: the prefix ends inside the period form`);
+  assert.ok(prefixBox.left >= -LAYOUT_EPSILON, `${at}: the prefix starts inside the viewport`);
+  assert.ok(prefixBox.right <= viewportWidth + LAYOUT_EPSILON, `${at}: the prefix ends inside the viewport`);
+  assert.ok(
+    prefixBox.right <= number.box.left + LAYOUT_EPSILON,
+    `${at}: the prefix stays left of and clear of the suffix (${prefixBox.right} vs ${number.box.left})`,
+  );
+  assert.ok(
+    Math.abs(prefixBox.top - number.box.top) <= number.box.height && prefixBox.bottom >= number.box.top,
+    `${at}: the prefix stays beside the suffix on the same row`,
+  );
+
   assert.ok(number.usableWidth >= 40, `${at}: the suffix keeps usable room for its digits (${number.usableWidth})`);
   for (const [name, control] of [["from", from], ["to", to]] as const) {
     assert.ok(
@@ -231,9 +245,30 @@ async function assertPeriodLayout(
   }
   assert.ok(submit.box.height >= 44 - LAYOUT_EPSILON, `${at}: the action keeps its full touch height`);
 
-  if (width <= 760) {
-    // Phone: the number group first, then both dates in one equal-width row,
-    // then the action spanning the combined date row width.
+  // Suffix, dates and action never overlap, whichever axis the width reflows along.
+  const apart = (one: MeasuredControl, other: MeasuredControl, what: string): void => {
+    const separated =
+      one.box.right <= other.box.left + LAYOUT_EPSILON ||
+      other.box.right <= one.box.left + LAYOUT_EPSILON ||
+      one.box.bottom <= other.box.top + LAYOUT_EPSILON ||
+      other.box.bottom <= one.box.top + LAYOUT_EPSILON;
+    assert.ok(separated, `${at}: ${what} occupy non-overlapping boxes`);
+  };
+  apart(number, from, "the suffix and From");
+  apart(number, to, "the suffix and To");
+  apart(number, submit, "the suffix and the action");
+  apart(from, to, "From and To");
+  apart(from, submit, "From and the action");
+  apart(to, submit, "To and the action");
+
+  // The width's own arrangement: the paired layout puts the number group above
+  // a shared From/To row with the action spanning the pair; otherwise one row.
+  // Geometry only picks the arrangement up to 901 px, so the desktop width still
+  // exercises the one-row branch and the phone width the paired branch.
+  const paired = width <= 760 || (width <= 901 && number.box.bottom <= from.box.top + LAYOUT_EPSILON);
+  if (paired) {
+    // The number group first, then both dates in one equal-width row, then the
+    // action spanning the combined date row width.
     assert.ok(number.box.bottom <= from.box.top + LAYOUT_EPSILON, `${at}: the number group sits above the dates`);
     assert.ok(Math.abs(from.box.top - to.box.top) <= LAYOUT_EPSILON, `${at}: From and To share one row`);
     assert.ok(from.box.right <= to.box.left + LAYOUT_EPSILON, `${at}: From sits left of To with no overlap`);
@@ -248,7 +283,7 @@ async function assertPeriodLayout(
     assert.ok(submit.box.left <= pairLeft + LAYOUT_EPSILON, `${at}: the action starts at the pair's left edge`);
     assert.ok(submit.box.right >= pairRight - LAYOUT_EPSILON, `${at}: the action reaches the pair's right edge`);
   } else {
-    // Desktop: one row of bottom-aligned controls, unobstructed.
+    // One row of bottom-aligned controls, unobstructed.
     assert.ok(Math.abs(from.box.bottom - to.box.bottom) <= LAYOUT_EPSILON, `${at}: both dates share a bottom edge`);
     if (options.aligned !== false) {
       assert.ok(Math.abs(number.box.bottom - from.box.bottom) <= LAYOUT_EPSILON, `${at}: the number group bottom-aligns with the dates`);
@@ -555,49 +590,77 @@ describe("registered clear-invoice submissions", () => {
 describe("rendered invoice period layout", () => {
   const browserFixture = browserStyles();
   const THEMES: readonly Theme[] = ["light", "dark"];
-  const WIDTHS: readonly number[] = [1366, 390];
+  const PHONE_WIDTH = 390;
+  const DESKTOP_WIDTH = 1366;
+  const NARROW_DESKTOP_WIDTH = 901;
+
+  /**
+   * Drive the whole invoice period flow at the page's current width: the opening
+   * form, the reviewed response and the refused restore.
+   */
+  async function exerciseInvoicePage(view: BrowserPage, width: number, at: string): Promise<void> {
+    // The opening form: the whole period is visible and enterable.
+    await assertPeriodLayout(view, width, `${at} opening`);
+    assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "");
+
+    // Fill the literal suffix and the native dates, then submit through the real button.
+    await view.locator('[data-invoice-period] [data-field="suffix"]').fill("12");
+    await view.locator('[data-invoice-period] [data-field="from"]').fill("2026-12-14");
+    await view.locator('[data-invoice-period] [data-field="to"]').fill("2026-12-18");
+    await Promise.all([
+      view.waitForSelector("[data-invoice-review]"),
+      view.locator('[data-invoice-period] button[type="submit"]').click(),
+    ]);
+
+    // The reviewed response repeats the arrangement with the submitted values.
+    await assertPeriodLayout(view, width, `${at} reviewed`);
+    assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "12");
+    assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
+    assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-18");
+
+    // The visible total card carries the grouped headline inside the page width.
+    const card = view.locator("[data-invoice-review] [data-invoice-total]");
+    assert.equal(await card.isVisible(), true, `${at}: the invoice total card is visible`);
+    const headline = view.locator("[data-invoice-review] [data-invoice-total] [data-invoice-amount]");
+    assert.equal(await headline.count(), 1, `${at}: the total card shows one headline`);
+    assert.equal(await headline.isVisible(), true, `${at}: the headline is visible`);
+    assert.equal((await headline.innerText()).trim(), "$1,650", `${at}: the reviewed headline is grouped`);
+    const headlineBox = await renderedBox(headline, "invoice headline");
+    const viewportWidth = await view.evaluate(() => document.documentElement.clientWidth);
+    assert.ok(headlineBox.right <= viewportWidth + LAYOUT_EPSILON, `${at}: the headline stays inside the page width`);
+
+    // A refused submission restores the form with the same arrangement.
+    await view.locator('[data-invoice-period] [data-field="suffix"]').fill("");
+    await Promise.all([
+      view.waitForSelector('[role="alert"]'),
+      view.locator('[data-invoice-period] button[type="submit"]').click(),
+    ]);
+    await assertPeriodLayout(view, width, `${at} restored`, { aligned: false });
+    assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "");
+    assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
+    assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-18");
+    assert.match(await view.locator('[role="alert"]').innerText(), /nonblank/i);
+  }
 
   it("fits the period controls and pairs the phone dates in both themes", async () => {
     for (const theme of THEMES) {
-      for (const width of WIDTHS) {
+      // Desktop: measure the same page at 1366 px, then narrow the live page to 901 px.
+      {
         const { base } = await startExampleApp();
-        const at = `${width}px ${theme}`;
-        await browserFixture.withPage({ origin: base, path: "/time/invoice-memo" }, { width, theme }, async (view) => {
-          // The opening form: the whole period is visible and enterable.
-          await assertPeriodLayout(view, width, `${at} opening`);
-          assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "");
+        await browserFixture.withPage({ origin: base, path: "/time/invoice-memo" }, { width: DESKTOP_WIDTH, theme }, async (view, observations) => {
+          await exerciseInvoicePage(view, DESKTOP_WIDTH, `${DESKTOP_WIDTH}px ${theme}`);
 
-          // Fill the literal suffix and the native dates, then submit through the real button.
-          await view.locator('[data-invoice-period] [data-field="suffix"]').fill("12");
-          await view.locator('[data-invoice-period] [data-field="from"]').fill("2026-12-14");
-          await view.locator('[data-invoice-period] [data-field="to"]').fill("2026-12-18");
-          await Promise.all([
-            view.waitForSelector("[data-invoice-review]"),
-            view.locator('[data-invoice-period] button[type="submit"]').click(),
-          ]);
+          await view.setViewportSize({ width: NARROW_DESKTOP_WIDTH, height: observations.viewport.height });
+          await view.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+          await exerciseInvoicePage(view, NARROW_DESKTOP_WIDTH, `${NARROW_DESKTOP_WIDTH}px ${theme}`);
+        });
+      }
 
-          // The reviewed response repeats the arrangement with the submitted values.
-          await assertPeriodLayout(view, width, `${at} reviewed`);
-          assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "12");
-          assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
-          assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-18");
-          const headline = view.locator("[data-invoice-amount]");
-          assert.equal((await headline.innerText()).trim(), "$1,650", `${at}: the reviewed headline is grouped`);
-          const headlineBox = await renderedBox(headline, "invoice headline");
-          const viewportWidth = await view.evaluate(() => document.documentElement.clientWidth);
-          assert.ok(headlineBox.right <= viewportWidth + LAYOUT_EPSILON, `${at}: the headline stays inside the page width`);
-
-          // A refused submission restores the form with the same arrangement.
-          await view.locator('[data-invoice-period] [data-field="suffix"]').fill("");
-          await Promise.all([
-            view.waitForSelector('[role="alert"]'),
-            view.locator('[data-invoice-period] button[type="submit"]').click(),
-          ]);
-          await assertPeriodLayout(view, width, `${at} restored`, { aligned: false });
-          assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "");
-          assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
-          assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-18");
-          assert.match(await view.locator('[role="alert"]').innerText(), /nonblank/i);
+      // Phone: the paired-date arrangement at 390 px.
+      {
+        const { base } = await startExampleApp();
+        await browserFixture.withPage({ origin: base, path: "/time/invoice-memo" }, { width: PHONE_WIDTH, theme }, async (view) => {
+          await exerciseInvoicePage(view, PHONE_WIDTH, `${PHONE_WIDTH}px ${theme}`);
         });
       }
     }
