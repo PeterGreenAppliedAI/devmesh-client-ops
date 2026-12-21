@@ -764,6 +764,7 @@ describe("invoice settings navigation", () => {
         page.getByRole("link", { name: "Time settings" }).click(),
       ]);
       const reopened = settingsDialog(page);
+      await reopened.waitFor({ state: "visible" });
       assert.equal(await reopened.isVisible(), true);
       await reopened.locator('[data-field="invoice_prefix"]').fill("DEMO");
       const [saveResponse] = await Promise.all([
