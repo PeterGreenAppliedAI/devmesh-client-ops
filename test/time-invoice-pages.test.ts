@@ -12,7 +12,7 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer, type StartedServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { buildInvoiceMemo } from "../src/invoice-memo.ts";
-import { Page, exactText, visibleText } from "./page-reader.ts";
+import { Page, attrOf, exactText, visibleText } from "./page-reader.ts";
 import { FormPage, readForm } from "./form-page.ts";
 import { LAYOUT_EPSILON, browserStyles, launchChromium, renderedBox, type BrowserPage, type Theme } from "./browser-styles.ts";
 
@@ -377,6 +377,106 @@ describe("registered invoice memo pages", () => {
     const stored = storedTimeEntries(dir);
     assert.equal(stored.length, 3, "all three entries are stored");
     assert.deepEqual(stored.map((entry) => entry["invoiceNumber"]), ["", "", ""], "previewing keeps every invoice number empty");
+  });
+
+  it("D1: shows the prefix prerequisite at a cleared prefix and refuses a dates-only POST", async () => {
+    const { store, base, dir } = await startAt(new Date(2026, 11, 19, 12));
+    await store.updateTimeSettings({ invoice_prefix: "" });
+    await store.createTimeEntry({ engagementId: "engagement-1", date: "2026-12-14", minutes: 60, kind: "build", description: "Monday build", state: "confirmed" });
+    const before = store.snapshot();
+    const bytes = workspaceBytes(dir);
+
+    const opening = await send(base, { path: "/time/invoice-memo" });
+    assert.equal(opening.status, 200);
+    const page = new Page(opening.body);
+    const form = scopedForm(opening.body, "data-invoice-period");
+    assert.equal(form.value("from"), "2026-12-14");
+    assert.equal(form.value("to"), "2026-12-19");
+    assert.equal(form.control("from")?.label, "From");
+    assert.equal(form.control("to")?.label, "To");
+    assert.equal(form.control("suffix"), undefined, "no suffix field is offered without a prefix");
+    assert.equal(form.controlLabeled("Invoice suffix"), undefined, "no suffix label is offered without a prefix");
+    assert.equal(page.withAttr("data-invoice-prefix").length, 0);
+    const prerequisite = page.withAttr("data-invoice-prefix-missing");
+    assert.equal(prerequisite.length, 1, "one prefix prerequisite is shown");
+    const settings = page.links(prerequisite[0]).filter((anchor) => anchor.href === "/time#settings");
+    assert.equal(settings.length, 1, "the prerequisite offers one Time settings action");
+    assert.equal(visibleText(settings[0]), "Time settings");
+    const submit = page
+      .descendants(form.element)
+      .filter((element) => element.tag === "button" && attrOf(element, "type") === "submit");
+    assert.equal(submit.length, 1, "Update preview is the form's sole submit");
+    assert.equal(submit[0].attrs.some((entry) => entry.name === "disabled"), true, "the submit is natively disabled");
+    assert.equal(form.submitLabel, "Update preview");
+    assert.equal(page.having("role", "alert").length, 0);
+    // Both unreviewed cards: memo with Unbilled and setup guidance, total with explanation and disabled action.
+    const memoCard = page.withAttr("data-invoice-memo");
+    const totalCard = page.withAttr("data-invoice-total");
+    assert.equal(memoCard.length, 1);
+    assert.equal(totalCard.length, 1);
+    assert.equal(visibleText(page.withAttr("data-invoice-status")[0]), "Unbilled");
+    assert.match(visibleText(memoCard[0]), /Memo preview/);
+    assert.match(visibleText(page.withAttr("data-invoice-memo-guidance")[0]), /memo text appears here once a preview has been built/);
+    assert.match(visibleText(totalCard[0]), /Invoice total/);
+    assert.match(visibleText(page.withAttr("data-invoice-total-guidance")[0]), /preview/);
+    const disabled = page.within(totalCard[0], "disabled");
+    assert.equal(disabled.length, 1);
+    assert.equal(visibleText(disabled[0]), "Mark entries invoiced");
+    assert.equal(page.withAttr("data-invoice-memo-text").length, 0, "no memo lines appear before a review");
+    assert.equal(page.withAttr("data-invoice-amount").length, 0, "no calculated amount appears before a review");
+    assert.equal(page.withAttr("data-invoice-confirm").length, 0, "no confirmation form appears before a review");
+    assert.equal(page.withAttr("data-invoice-mark-trigger").length, 0);
+
+    // A direct POST carrying only the two dates is refused with the same setup.
+    const refused = await send(base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { from: "2026-12-14", to: "2026-12-19" },
+    });
+    assert.equal(refused.status, 400);
+    const refusedPage = new Page(refused.body);
+    const refusedForm = scopedForm(refused.body, "data-invoice-period");
+    assert.equal(refusedForm.value("from"), "2026-12-14", "the submitted dates are retained");
+    assert.equal(refusedForm.value("to"), "2026-12-19");
+    assert.equal(refusedPage.withAttr("data-invoice-prefix-missing").length, 1, "the instruction appears once");
+    assert.equal(refusedPage.withAttr("data-invoice-prefix").length, 0);
+    assert.equal(refusedPage.withAttr("data-invoice-memo-text").length, 0);
+    assert.equal(refusedPage.withAttr("data-invoice-amount").length, 0);
+    const alerts = refusedPage.having("role", "alert");
+    for (const alert of alerts) {
+      assert.equal(/suffix/i.test(visibleText(alert)), false, "no suffix validation is presented without a suffix field");
+    }
+    assert.equal(refusedPage.having("role", "alert").length, 0, "no empty alert or duplicate setup sentence is shown");
+    assert.deepEqual(store.snapshot(), before, "the refusal writes nothing");
+    assert.equal(workspaceBytes(dir), bytes, "the workspace bytes are unchanged");
+  });
+
+  it("D2: explains the suffix step on the configured opening page without derived output", async () => {
+    const { base } = await startExampleApp();
+    const opening = await send(base, { path: "/time/invoice-memo" });
+    assert.equal(opening.status, 200);
+    const page = new Page(opening.body);
+    const form = scopedForm(opening.body, "data-invoice-period");
+    assert.equal(visibleText(page.withAttr("data-invoice-prefix")[0]), "DEMO-");
+    assert.equal(form.control("suffix")?.required, true);
+    assert.equal(form.value("suffix"), "");
+    assert.equal(form.value("from"), "2026-12-14");
+    assert.equal(form.value("to"), "2026-12-18");
+    const submit = page
+      .descendants(form.element)
+      .filter((element) => element.tag === "button" && attrOf(element, "type") === "submit")[0];
+    assert.equal(submit.attrs.some((entry) => entry.name === "disabled"), false, "the configured submit stays enabled");
+    assert.equal(visibleText(page.withAttr("data-invoice-status")[0]), "Unbilled");
+    const memoGuidance = visibleText(page.withAttr("data-invoice-memo-guidance")[0]);
+    assert.match(memoGuidance, /suffix/);
+    assert.match(memoGuidance, /preview/);
+    assert.match(visibleText(page.withAttr("data-invoice-total-guidance")[0]), /follows a successful preview/);
+    const disabled = page.within(page.withAttr("data-invoice-total")[0], "disabled");
+    assert.equal(disabled.length, 1);
+    assert.equal(visibleText(disabled[0]), "Mark entries invoiced");
+    assert.equal(page.withAttr("data-invoice-memo-text").length, 0, "no memo lines are generated on opening");
+    assert.equal(page.withAttr("data-invoice-amount").length, 0, "no calculated amount is generated on opening");
+    assert.equal(page.withAttr("data-invoice-confirm").length, 0, "no confirmation form is generated on opening");
   });
 
   it("renders a populated reviewed preview with ordered memo, subtotals and mark confirmation", async () => {

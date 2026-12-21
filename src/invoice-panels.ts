@@ -99,10 +99,10 @@ function labelled(
 }
 
 /** The validation summary above the controls, shown only when there is one. */
-function renderSummary(input: InvoicePanelInput): string {
-  const errors = input.errors ?? [];
-  if (input.summary === undefined && errors.length === 0) return "";
-  return renderFormSummary(input.summary ?? "", errors, []);
+function renderSummary(summary: string | undefined, errors: readonly FieldError[]): string {
+  const text = summary ?? "";
+  if (text === "" && errors.length === 0) return "";
+  return renderFormSummary(text, errors, []);
 }
 
 /** Format one dollar value from its exact cents, as the memo does. */
@@ -185,40 +185,85 @@ export function invoiceClearTarget(id: string): string {
  * literal suffix and the inclusive period. The suffix defaults to empty only on
  * first open, a submitted string (including a blank) is restored exactly, and
  * the escaped configured prefix and its hyphen stand beside the suffix input.
- * An unset prefix shows a Time settings link instead of a broken numbering.
+ * An unset prefix replaces the whole suffix field, label and error with one
+ * prerequisite whose Time settings link is the primary action, and leaves the
+ * form's only submit button natively disabled so implicit Enter submission is
+ * blocked without any script.
  */
 export function renderInvoicePeriodForm(input: InvoicePanelInput): string {
   const prefix = input.prefix;
-  const errors = input.errors ?? [];
+  const configured = invoicePrefixOf(input.snapshot);
+  const hasPrefix = configured !== "";
+  const errors = hasPrefix ? input.errors ?? [] : setupErrors(input);
+  const summary = hasPrefix ? input.summary : setupSummary(input);
   const values = input.values ?? {};
   const defaults = defaultInvoicePeriod(input.snapshot, input.now);
   const suffix = valueOf(values, "suffix", "");
   const from = valueOf(values, "from", defaults.from);
   const to = valueOf(values, "to", defaults.to);
-  const configured = invoicePrefixOf(input.snapshot);
-  const numberGroup =
-    configured === ""
-      ? `<p class="inv-prerequisite" data-invoice-prefix-missing>No invoice prefix is set for this workspace. ${richLink("/time#settings", "ui-link", "Time settings", dataAttr("data-time-settings", ""))}</p>`
-      : `<span class="inv-prefix" data-invoice-prefix>${escapeHtml(configured)}-</span>`;
-  const suffixError = controlErrors(prefix, "suffix", errors);
+  const suffixError = hasPrefix ? controlErrors(prefix, "suffix", errors) : { attrs: "", message: "" };
   const suffixControl =
     `<input id="${escapeHtml(controlId(prefix, "suffix"))}" type="text" name="suffix" value="${escapeHtml(suffix)}" required data-field="suffix"${suffixError.attrs}>`;
   const fromControl =
     `<input id="${escapeHtml(controlId(prefix, "from"))}" type="date" name="from" value="${escapeHtml(from)}" required data-field="from">`;
   const toControl =
     `<input id="${escapeHtml(controlId(prefix, "to"))}" type="date" name="to" value="${escapeHtml(to)}" required data-field="to">`;
+  const settingsLink = richLink(
+    "/time#settings",
+    "action-primary inv-settings ui-link",
+    "<span>Time settings</span>",
+    dataAttr("data-time-settings", ""),
+  );
+  const numberField = hasPrefix
+    ? `<div class="inv-field inv-number"><label class="inv-label" for="${escapeHtml(controlId(prefix, "suffix"))}">Invoice suffix</label>` +
+      `<div class="inv-control"><span class="inv-number-group"><span class="inv-prefix" data-invoice-prefix>${escapeHtml(configured)}-</span>${suffixControl}</span></div>${suffixError.message}</div>`
+    : `<div class="inv-field inv-number"><p class="inv-prerequisite" data-invoice-prefix-missing>${icon("alert")}<span>Set an invoice prefix in Time settings before numbering and previewing invoices.</span>${settingsLink}</p></div>`;
+  const submit = hasPrefix
+    ? `<button type="submit" class="action-primary">${icon("memo")}<span>Update preview</span></button>`
+    : `<button type="submit" class="action-primary inv-disabled" disabled>${icon("memo")}<span>Update preview</span></button>`;
   return (
     `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["invoice-preview"])}" class="inv-period panel" data-form data-invoice-period${dataAttr("data-instance", prefix)} novalidate>` +
-    renderSummary(input) +
+    renderSummary(summary, errors) +
     `<div class="inv-period-fields">` +
-    `<div class="inv-field inv-number"><label class="inv-label" for="${escapeHtml(controlId(prefix, "suffix"))}">Invoice suffix</label>` +
-    `<div class="inv-control"><span class="inv-number-group">${numberGroup}${configured === "" ? "" : suffixControl}</span></div>${suffixError.message}</div>` +
+    numberField +
     labelled(prefix, "from", "From", fromControl, errors) +
     labelled(prefix, "to", "To", toControl, errors) +
-    `<button type="submit" class="action-primary"><span>${icon("memo")}</span><span>Update preview</span></button>` +
+    submit +
     `</div>` +
     `</form>`
   );
+}
+
+/** True when a refusal sentence names the absent workspace invoice prefix. */
+function namesMissingPrefix(message: string): boolean {
+  return (
+    /invoice_prefix/i.test(message) ||
+    /no invoice prefix/i.test(message) ||
+    /\bprefix\b[^.]*\b(?:not set|missing|unset|required)\b/i.test(message)
+  );
+}
+
+/**
+ * The presented corrections of a prefix-less refresh: the suffix refusal and
+ * the missing-prefix summary sentence go, because the prerequisite states the
+ * setup once, while every unrelated date error and stale-review reason stays.
+ */
+function setupErrors(input: InvoicePanelInput): readonly FieldError[] {
+  return (input.errors ?? []).filter(
+    (error) => error.field !== "suffix" && !namesSetupReason(error.message),
+  );
+}
+
+/** The presented summary of a prefix-less refresh, absent when it was only the setup reason. */
+function setupSummary(input: InvoicePanelInput): string | undefined {
+  const original = input.summary;
+  if (original === undefined || namesSetupReason(original)) return undefined;
+  return original;
+}
+
+/** True when a refusal sentence is the suffix or missing-prefix reason setup already states. */
+function namesSetupReason(message: string): boolean {
+  return namesMissingPrefix(message) || /\binvoice suffix\b/i.test(message);
 }
 
 /** The ordered client subtotals of one preview, each named and priced. */
@@ -242,40 +287,96 @@ function renderSubtotals(byClient: readonly TimeClientTotal[]): string {
   );
 }
 
+/** What a review card shows: a genuine reviewed preview or the guidance of an unreviewed page. */
+export type ReviewState =
+  | { readonly kind: "reviewed"; readonly preview: InvoicePreview; readonly digest: string }
+  | { readonly kind: "unreviewed"; readonly memoGuidance: string; readonly totalGuidance: string };
+
 /**
- * The memo preview panel: the exact shared memo text escaped once inside a
- * selectable monospaced pre, the Unbilled badge, the untouched count beside it
- * and the explanatory note. The supplied preview is consumed directly, so the
- * text compared against `buildInvoiceMemo` is the text the person reads.
+ * The unreviewed guidance of a prefix-less workspace. The period form above
+ * carries the single instruction to set the prefix, so each card only says what
+ * becomes available once a preview has been built.
  */
-export function renderInvoiceMemoPanel(
-  input: InvoicePanelInput,
-  preview: InvoicePreview,
-): string {
-  const count = preview.entries.length;
+export function setupReviewState(): ReviewState {
+  return {
+    kind: "unreviewed",
+    memoGuidance: "The memo text appears here once a preview has been built.",
+    totalGuidance: "The total follows a successful preview, showing the hours, the amount and the client subtotals.",
+  };
+}
+
+/** The unreviewed guidance of a configured opening page: the suffix and period are entered next. */
+export function openingReviewState(): ReviewState {
+  return {
+    kind: "unreviewed",
+    memoGuidance: "Enter the invoice suffix and update the preview to build the memo.",
+    totalGuidance: "The total follows a successful preview. Update the preview to see the hours, amount and client subtotals.",
+  };
+}
+
+/**
+ * The unreviewed guidance of a refused selection: the period form above states
+ * the reason, so the cards say only what is still missing. A refused preview
+ * whose committed prefix is unset keeps the setup instruction.
+ */
+export function refusedReviewState(prefixConfigured: boolean): ReviewState {
+  return prefixConfigured
+    ? {
+        kind: "unreviewed",
+        memoGuidance: "Correct the period above and update the preview to build the memo.",
+        totalGuidance: "The total follows a successful preview. Correct the period above and update the preview.",
+      }
+    : setupReviewState();
+}
+
+/**
+ * The memo preview shell: the shared heading, the Unbilled badge and the scope
+ * note stand on every state, while the selectable memo, the untouched count and
+ * the explanation appear only for a genuine reviewed preview.
+ */
+function memoShell(input: InvoicePanelInput, state: ReviewState): string {
+  const title =
+    `<div class="inv-pane-title"><h2>${icon("paper")}<span>Memo preview</span></h2><span class="badge badge-info" data-invoice-status>Unbilled</span></div>` +
+    `<p class="inv-scope">Only confirmed, unbilled billable time is included.</p>`;
+  if (state.kind === "unreviewed") {
+    return (
+      `<section class="inv-panel panel" data-invoice-memo${dataAttr("data-instance", input.prefix)} data-invoice-unreviewed>` +
+      title +
+      `<p class="inv-guidance" data-invoice-memo-guidance>${escapeHtml(state.memoGuidance)}</p>` +
+      `</section>`
+    );
+  }
+  const count = state.preview.entries.length;
   const untouched = count === 1 ? "1 entry" : `${count} entries`;
   return (
     `<section class="inv-panel panel" data-invoice-memo${dataAttr("data-instance", input.prefix)}>` +
-    `<div class="inv-pane-title"><h2>${icon("paper")}<span>Memo preview</span></h2><span class="badge badge-info" data-invoice-status>Unbilled</span></div>` +
-    `<p class="inv-scope">Only confirmed, unbilled billable time is included.</p>` +
-    `<pre class="inv-memo" data-invoice-memo-text>${escapeHtml(preview.memo)}</pre>` +
+    title +
+    `<pre class="inv-memo" data-invoice-memo-text>${escapeHtml(state.preview.memo)}</pre>` +
     `<p class="inv-help">${icon("check")}<span>Previewing this memo leaves all ${escapeHtml(untouched)} unbilled.</span></p>` +
     `</section>`
   );
 }
 
 /**
- * The invoice total card: the aggregate dollars, the aggregate hours, the entry
- * count and the client count, the ordered client subtotals, and the mark
- * trigger beside its explanation. The mark trigger lives outside the preview
- * form and is omitted for an empty selection, as is its assignment form.
+ * The invoice total shell: the aggregate dollars, the aggregate hours, the
+ * entry count and the client count, the ordered client subtotals and the mark
+ * trigger beside its explanation, with its confirmation form. An unreviewed
+ * card explains what is still needed and offers a disabled `Mark entries
+ * invoiced` control with no popover target and no calculated output.
  */
-export function renderInvoiceTotalCard(
-  input: InvoicePanelInput,
-  preview: InvoicePreview,
-  digest: string,
-): string {
+function totalShell(input: InvoicePanelInput, state: ReviewState): string {
   const prefix = input.prefix;
+  const title = `<div class="inv-pane-title"><h2>${icon("memo")}<span>Invoice total</span></h2></div>`;
+  if (state.kind === "unreviewed") {
+    return (
+      `<aside class="inv-estimate panel" data-invoice-total${dataAttr("data-instance", prefix)} data-invoice-unreviewed>` +
+      title +
+      `<p class="inv-guidance" data-invoice-total-guidance>${escapeHtml(state.totalGuidance)}</p>` +
+      `<div class="inv-commit"><button type="button" class="action-primary inv-mark-trigger inv-disabled" disabled>${icon("lock")}<span>Mark entries invoiced</span></button></div>` +
+      `</aside>`
+    );
+  }
+  const preview = state.preview;
   const count = preview.totals.count;
   const clients = preview.byClient.length;
   const amount = preview.totals.amount === null ? "" : invoiceHeadlineDollars(preview.totals.amount);
@@ -287,14 +388,36 @@ export function renderInvoiceTotalCard(
       `<p class="inv-sub">Assigning ${escapeHtml(preview.invoiceNumber)} locks these entries until you clear their invoice number.</p>`;
   return (
     `<aside class="inv-estimate panel" data-invoice-total${dataAttr("data-instance", prefix)}>` +
-    `<div class="inv-pane-title"><h2>${icon("memo")}<span>Invoice total</span></h2></div>` +
+    title +
     `<div class="inv-sum"><strong data-invoice-amount>${escapeHtml(amount)}</strong>` +
     `<p class="inv-sub" data-invoice-summary>${escapeHtml(summary)}</p></div>` +
     renderSubtotals(preview.byClient) +
     `<div class="inv-commit">${trigger}</div>` +
     `</aside>` +
-    (empty ? "" : renderInvoiceMarkConfirm(input, preview, digest))
+    (empty ? "" : renderInvoiceMarkConfirm(input, preview, state.digest))
   );
+}
+
+/** The memo preview of one reviewed preview supplied directly. */
+export function renderInvoiceMemoPanel(
+  input: InvoicePanelInput,
+  preview: InvoicePreview,
+): string {
+  return memoShell(input, { kind: "reviewed", preview, digest: "" });
+}
+
+/** The invoice total card of one reviewed preview supplied directly. */
+export function renderInvoiceTotalCard(
+  input: InvoicePanelInput,
+  preview: InvoicePreview,
+  digest: string,
+): string {
+  return totalShell(input, { kind: "reviewed", preview, digest });
+}
+
+/** The shared review area: the memo shell beside the total shell in one ledger. */
+export function renderInvoiceReviewArea(input: InvoicePanelInput, state: ReviewState): string {
+  return `<div class="inv-ledger">` + memoShell(input, state) + totalShell(input, state) + `</div>`;
 }
 
 /**
@@ -495,12 +618,9 @@ export function renderInvoicePreviewFromContext(
     },
   };
   return (
-    `<div class="inv-layout" data-invoice-review>` +
+    `<div class="inv-layout" data-invoice-review${dataAttr("data-instance", prefix)}>` +
     renderInvoicePeriodForm(restored) +
-    `<div class="inv-ledger">` +
-    renderInvoiceMemoPanel(input, preview) +
-    renderInvoiceTotalCard(input, preview, digest) +
-    `</div>` +
+    renderInvoiceReviewArea(input, { kind: "reviewed", preview, digest }) +
     `</div>`
   );
 }

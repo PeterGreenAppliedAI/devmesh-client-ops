@@ -22,8 +22,11 @@ import {
   renderInvoiceMarkConfirm,
   renderInvoiceMemoPanel,
   renderInvoicePeriodForm,
+  openingReviewState,
   renderInvoicePreviewFromContext,
+  renderInvoiceReviewArea,
   renderInvoiceTotalCard,
+  setupReviewState,
   renderLockedInvoiceResult,
   renderUnpricedNotice,
   selectLockedInvoice,
@@ -34,7 +37,7 @@ import { openStore, type Store } from "../src/store.ts";
 import { invoiceMarkFields, readInvoiceMarkForm } from "../src/time-forms.ts";
 import { previewDigest, timeRoutes } from "../src/time-routes.ts";
 import type { RouteResult } from "../src/server.ts";
-import { exactText, Page, visibleText } from "./page-reader.ts";
+import { attrOf, exactText, Page, visibleText } from "./page-reader.ts";
 import { FormPage } from "./form-page.ts";
 
 const NOW = new Date(2026, 11, 16, 9, 0, 0);
@@ -202,12 +205,132 @@ describe("invoice period form", () => {
 
   it("links to Time settings when the prefix is unset and sends no suffix control", async () => {
     const store = await seeded("");
-    const page = new Page(renderInvoicePeriodForm(inputOf(store)));
-    const settings = page.withAttr("data-time-settings")[0];
-    assert.equal(settings?.href, "/time#settings");
-    assert.equal(visibleText(settings), "Time settings");
+    const html = renderInvoicePeriodForm(inputOf(store));
+    const page = new Page(html);
+    const form = new FormPage(page, page.withAttr("data-invoice-period")[0]);
+    // One prerequisite sentence naming the missing prefix and one settings action.
+    const prerequisite = page.withAttr("data-invoice-prefix-missing")[0];
+    assert.notEqual(prerequisite, undefined, "the unset prefix shows its prerequisite");
+    assert.match(visibleText(prerequisite), /invoice prefix/i);
+    assert.match(visibleText(prerequisite), /Time settings/);
+    const settingsLinks = page.links(form.element).filter((anchor) => anchor.href === "/time#settings");
+    assert.equal(settingsLinks.length, 1, "the form offers exactly one Time settings action");
+    assert.equal(visibleText(settingsLinks[0]), "Time settings");
+    assert.equal(attrOf(settingsLinks[0], "data-time-settings"), "", "the action is marked as the settings link");
+    assert.ok((attrOf(settingsLinks[0], "class") ?? "").includes("action-primary"), "the settings link is the primary action");
+    // No suffix field, no suffix label, and no prefix chip.
+    assert.equal(form.control("suffix"), undefined, "no suffix control is rendered");
+    assert.equal(form.controlLabeled("Invoice suffix"), undefined, "no  suffix label is rendered");
     assert.equal(page.withAttr("data-invoice-prefix").length, 0);
-    assert.equal(page.within(page.withAttr("data-invoice-period")[0], "name").length >= 0, true);
+    assert.equal(page.withAttr("data-field").filter((element) => attrOf(element, "data-field") === "suffix").length, 0);
+    assert.equal(page.withAttr("data-field-errors").length, 0, "no suffix correction is shown beside the setup");
+    // The two labelled dates keep their restored values.
+    assert.equal(form.control("from")?.label, "From");
+    assert.equal(form.control("to")?.label, "To");
+    assert.equal(form.value("from"), "2026-12-14");
+    assert.equal(form.value("to"), "2026-12-16");
+    // The sole submit button is natively disabled so implicit Enter cannot post.
+    const submits = page
+      .descendants(form.element)
+      .filter((element) => element.tag === "button" && attrOf(element, "type") === "submit");
+    assert.equal(submits.length, 1, "the form has one submit button");
+    assert.equal(submits[0].attrs.some((entry) => entry.name === "disabled"), true, "the submit button is natively disabled");
+    assert.equal(form.submitLabel, "Update preview");
+  });
+
+  it("keeps the configured submit and suffix enabled beside the shown prefix", async () => {
+    const store = await seeded("DEMO");
+    const html = renderInvoicePeriodForm(inputOf(store));
+    const page = new Page(html);
+    const form = new FormPage(page, page.withAttr("data-invoice-period")[0]);
+    assert.equal(visibleText(page.withAttr("data-invoice-prefix")[0]), "DEMO-");
+    assert.equal(form.control("suffix")?.required, true);
+    assert.equal(form.control("suffix")?.label, "Invoice suffix");
+    const submit = page
+      .descendants(form.element)
+      .filter((element) => element.tag === "button" && attrOf(element, "type") === "submit")[0];
+    assert.equal(submit.attrs.some((entry) => entry.name === "disabled"), false, "the configured submit stays enabled");
+  });
+
+  it("normalizes missing-prefix corrections and keeps unrelated reasons", async () => {
+    const store = await seeded("");
+    const page = new Page(
+      renderInvoicePeriodForm(
+        inputOf(store, {
+          values: { suffix: "12", from: "2026-12-20", to: "2026-12-14" },
+          summary: "invoice_prefix must be nonblank",
+          errors: [
+            { field: "to", message: "to must not be before from" },
+            { field: "suffix", message: "invoice_prefix must be nonblank" },
+          ],
+        }),
+      ),
+    );
+    const alerts = page.having("role", "alert");
+    assert.equal(alerts.length, 1, "the unrelated reason keeps one summary alert");
+    const alert = visibleText(alerts[0]);
+    assert.match(alert, /to must not be before from/, "the independent date reason survives");
+    assert.equal(/prefix/i.test(alert), false, "the missing-prefix reason is folded into the prerequisite");
+    assert.equal(/suffix/i.test(alert), false, "the suffix error is removed with its field");
+    const corrections = page.withAttr("data-field-errors").map((element) => attrOf(element, "data-field-errors"));
+    assert.deepEqual(corrections, ["to"], "only the unrelated date correction survives");
+    assert.equal(corrections.includes("suffix"), false, "no suffix correction survives");
+    assert.equal(page.withAttr("data-invoice-prefix-missing").length, 1, "the setup instruction appears once");
+    const form = new FormPage(page, page.withAttr("data-invoice-period")[0]);
+    assert.equal(form.value("from"), "2026-12-20", "the submitted date is retained");
+    assert.equal(form.value("to"), "2026-12-14");
+    assert.equal(form.control("to")?.invalid, true, "the date error stays associated with its control");
+  });
+
+  it("drops an empty alert when the only correction was the missing prefix", async () => {
+    const store = await seeded("");
+    const page = new Page(
+      renderInvoicePeriodForm(
+        inputOf(store, {
+          values: { suffix: "12", from: START, to: END },
+          summary: "invoice_prefix must be nonblank",
+          errors: [{ field: "suffix", message: "invoice_prefix must be nonblank" }],
+        }),
+      ),
+    );
+    assert.equal(page.having("role", "alert").length, 0, "no empty alert is rendered");
+    assert.equal(page.withAttr("data-invoice-prefix-missing").length, 1, "the prerequisite stands once");
+  });
+
+  it("renders the unreviewed cards with guidance and disabled controls", async () => {
+    const store = await seeded("");
+    const html = renderInvoiceReviewArea(inputOf(store), setupReviewState());
+    const page = new Page(html);
+    assert.equal(page.withAttr("data-invoice-status")[0] && visibleText(page.withAttr("data-invoice-status")[0]), "Unbilled");
+    assert.match(visibleText(page.withAttr("data-invoice-memo")[0]), /Memo preview/);
+    assert.match(visibleText(page.withAttr("data-invoice-memo")[0]), /Only confirmed, unbilled billable time is included/);
+    assert.match(visibleText(page.withAttr("data-invoice-memo-guidance")[0]), /memo text appears here once a preview has been built/);
+    assert.match(visibleText(page.withAttr("data-invoice-total")[0]), /Invoice total/);
+    assert.match(visibleText(page.withAttr("data-invoice-total-guidance")[0]), /follows a successful preview/);
+    assert.equal(page.withAttr("data-invoice-memo-text").length, 0, "no memo lines are rendered");
+    assert.equal(page.withAttr("data-invoice-amount").length, 0, "no calculated amount is rendered");
+    assert.equal(page.withAttr("data-invoice-confirm").length, 0, "no confirmation form is rendered");
+    assert.equal(page.withAttr("data-invoice-mark-trigger").length, 0);
+    const buttons = page.withAttr("data-invoice-total").flatMap((card) => page.within(card, "disabled"));
+    assert.equal(buttons.length, 1, "the unreviewed total offers one disabled control");
+    const control = buttons[0];
+    assert.equal(control.tag, "button");
+    assert.equal(attrOf(control, "type"), "button", "the disabled control is a plain type=button");
+    assert.equal(visibleText(control), "Mark entries invoiced");
+    assert.equal(page.withAttr("data-invoice-total").flatMap((card) => page.within(card, "popovertarget")).length, 0,
+      "the unreviewed control targets no popover");
+  });
+
+  it("explains the suffix step on a configured opening page", async () => {
+    const store = await seeded("DEMO");
+    const page = new Page(renderInvoiceReviewArea(inputOf(store), openingReviewState()));
+    assert.match(visibleText(page.withAttr("data-invoice-memo-guidance")[0]), /suffix/);
+    assert.match(visibleText(page.withAttr("data-invoice-memo-guidance")[0]), /update the preview/);
+    assert.match(visibleText(page.withAttr("data-invoice-total-guidance")[0]), /follows a successful preview/);
+    assert.equal(page.withAttr("data-invoice-memo-text").length, 0);
+    assert.equal(page.withAttr("data-invoice-amount").length, 0);
+    assert.equal(page.withAttr("data-invoice-mark-trigger").length, 0);
+    assert.equal(page.withAttr("data-invoice-confirm").length, 0);
   });
 
   it("escapes a hostile prefix and suffix rather than emitting markup", async () => {
