@@ -9,6 +9,9 @@ type Result = { input: { engagementId?: string, projectId?: string, minutes: num
 
 export function contract(impl: { readNewEntryForm(form: Fields, facts: Facts): Result }): void {
   function run(mode: number, n: number, price: number, action: string, raw: string, override?: number) {
+    // `override === undefined` submits a genuinely empty rate so the store
+    // inherits the engagement's price; any supplied override is a literal
+    // numeric amount kept exactly as entered.
     const clientId = 'client-' + n;
     const spring = 'engagement-' + n;
     const annual = 'engagement-' + (n + 1);
@@ -16,7 +19,6 @@ export function contract(impl: { readNewEntryForm(form: Fields, facts: Facts): R
     const prior = conflict ? annual : spring;
     const replacement = conflict ? spring : annual;
     const projectId = conflict ? 'project-' + n : '';
-    const inherited = conflict ? price * 2 : price;
     const facts: Facts = {
       engagements: [{ id: annual, clientId, hourlyRate: price * 2, roundingRule: 'half_hour' }],
       projects: []
@@ -26,8 +28,8 @@ export function contract(impl: { readNewEntryForm(form: Fields, facts: Facts): R
       facts.projects.push({ id: projectId, clientId, engagementId: spring });
     }
     if (mode === 2) facts.engagements.push({ id: 'engagement-' + (n + 2), clientId, hourlyRate: 75, roundingRule: 'quarter_hour' });
-    const rate = override === undefined ? String(inherited) : String(override);
-    const form: Fields = { clientId, projectId, action, date: '2026-12-18', minutes: raw, kind: 'prep', type: 'billable', description: 'Planning', rate, correctionEngagementId: prior, correctionInheritedRate: String(inherited) };
+    const rate = override === undefined ? '' : String(override);
+    const form: Fields = { clientId, projectId, action, date: '2026-12-18', minutes: raw, kind: 'prep', type: 'billable', description: 'Planning', rate, correctionEngagementId: prior };
     if (n % 2) form.engagementId = '';
     const read = (fields: Fields) => impl.readNewEntryForm(fields, facts);
     function refused(fields: Fields, message: string) {

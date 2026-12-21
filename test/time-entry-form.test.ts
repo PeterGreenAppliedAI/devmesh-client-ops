@@ -305,7 +305,7 @@ describe("time-entry editor fragments", () => {
   });
 
 
-  it("preserves a rate override across unrelated changes and restores the copied engagement rate on reset", async () => {
+  it("keeps a typed override across unrelated changes, shows inheritance guidance and resumes inheritance when cleared", async () => {
     const snapshot = await seeded();
     const rendered = renderPage(
       "Log time",
@@ -314,14 +314,45 @@ describe("time-entry editor fragments", () => {
     );
     await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
       await openEditor(page, rendered);
+      assert.equal(await page.locator("[data-rate-input]").inputValue(), "", "the manual rate box starts empty");
+      assert.ok((await page.locator("[data-rate-source]").innerText()).includes("Inherits $100.00 from Spring Planning Review"), "the empty box names the inherited price and engagement");
       await page.locator("[data-rate-input]").fill("80");
       await page.locator("[data-rate-input]").dispatchEvent("input");
       await page.locator('[data-field="minutes"]').fill("90");
       await page.locator('[data-field="minutes"]').dispatchEvent("input");
       assert.equal(await page.locator("[data-preview-amount]").innerText(), "$120.00", "the override survives an unrelated minutes change");
-      await page.getByRole("button", { name: "Reset rate to the engagement rate" }).click();
-      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$150.00", "reset restores the copied engagement rate");
-      assert.equal(await page.locator("[data-rate-input]").inputValue(), "100", "the reset rate is the engagement rate");
+      assert.ok((await page.locator("[data-rate-source]").innerText()).includes("If blank, this entry inherits $100.00 from Spring Planning Review"), "the guidance identifies the override's reference price");
+      assert.equal(await page.getByRole("button", { name: /Reset rate/u }).count(), 0, "the copied-rate reset control is gone");
+      await page.locator("[data-rate-input]").fill("");
+      await page.locator("[data-rate-input]").dispatchEvent("input");
+      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$150.00", "clearing the box resumes inheritance for the 90 minutes");
+    });
+  });
+
+  it("moves the inheritance source with the engagement while keeping a typed override", async () => {
+    const snapshot = await seeded();
+    const annual = await stores[0]!.createEngagement({ clientId: "client-1", name: "Annual Advisory Retainer", hourlyRate: 200, roundingRule: "half_hour" });
+    const several = stores[0]!.snapshot();
+    const rendered = renderPage(
+      "Log time",
+      renderManualEditor({ snapshot: several, now: NOW, prefix: "swap", values: { clientId: "client-1", engagementId: annual.id, minutes: "30" } }),
+      layout(several),
+    );
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openEditor(page, rendered);
+      assert.equal(await page.locator("[data-rate-input]").inputValue(), "", "the rate box stays empty");
+      assert.ok((await page.locator("[data-rate-source]").innerText()).includes("Inherits $200.00 from Annual Advisory Retainer"));
+      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$100.00", "half an hour at the inherited price");
+      await page.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      assert.equal(await page.locator("[data-rate-input]").inputValue(), "", "an empty box stays empty across a placement change");
+      assert.ok((await page.locator("[data-rate-source]").innerText()).includes("Inherits $100.00 from Spring Planning Review"), "the source names the newly compatible engagement");
+      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$50.00", "the preview follows the new inherited price");
+      await page.locator("[data-rate-input]").fill("80");
+      await page.locator("[data-rate-input]").dispatchEvent("input");
+      await page.locator('[data-placement-select="engagement"]').selectOption(annual.id);
+      assert.equal(await page.locator("[data-rate-input]").inputValue(), "80", "a typed override stays in the box across the placement change");
+      assert.ok((await page.locator("[data-rate-source]").innerText()).includes("If blank, this entry inherits $200.00 from Annual Advisory Retainer"), "the guidance identifies the new engagement's reference price");
+      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$40.00", "the override still prices the entry");
     });
   });
 
@@ -333,7 +364,8 @@ describe("time-entry editor fragments", () => {
       prefix: "zero",
       values: { clientId: "client-1", engagementId: "engagement-1", minutes: "60", rate: "" },
     });
-    assert.match(blank, /data-default-rate="100"/u, "the copied engagement rate is the inherited default");
+    assert.ok((blank.match(/data-rate-source[^>]*>([\s\S]*?)<\/p>/u)?.[1] ?? "").includes("Inherits"), "a blank manual rate names the engagement price it inherits");
+    assert.equal(blank.includes('name="rate" value=""'), true, "the manual rate box starts empty");
     const zeroEntry = {
       id: "time-2",
       date: "2026-12-18",

@@ -85,7 +85,6 @@ export const TIME_ACTION_FIELDS: Readonly<Record<TimeAction, readonly string[]>>
     "action",
     "pendingEngagementId",
     "correctionEngagementId",
-    "correctionInheritedRate",
   ]),
   "timer-start": Object.freeze([
     "clientId",
@@ -450,39 +449,27 @@ export interface NewEntryForm {
   readonly fields: readonly FieldSpec[];
 }
 
-/** A complete valid dollar rate string: whole digits and at most two decimals. */
-function validRateText(raw: string): boolean {
-  return /^[0-9]+(\.[0-9]{1,2})?$/.test(raw);
-}
-
 /** What one manual-entry correction prepares before any field is validated. */
 interface PreparedNewEntry {
   /** The values a refusal shows again: restored context and refreshed pricing. */
   readonly values: FormValues;
   /** True when an empty engagement still had unresolved correction context. */
   readonly unresolvedEngagement: boolean;
-  /** True when the rate is the replacement's copied amount rather than an override. */
-  readonly inheritsReplacement: boolean;
 }
 
 /**
- * Prepare one manual-entry submission's correction decision before any field
- * validation can throw, reading every allowed own property through `text` and
- * never inventing placement or billing terms of its own.
+ * Prepare one manual-entry submission's placement correction decision before
+ * any field validation can throw, reading every allowed own property through
+ * `text` and never inventing placement or billing terms of its own.
  *
  * An empty or omitted submitted engagement keeps its context for redisplay: a
  * nonempty `pendingEngagementId` has precedence, otherwise a nonempty
  * `correctionEngagementId` is restored when it is absent from the visible
  * engagements while a client or project remains, or when the submitted visible
  * project belongs to another engagement. The independently submitted client,
- * project, rate and correction metadata are preserved in every case, and an
- * ordinary fully cleared placement is left to the store's resolver. A nonempty
- * submitted engagement differing from the rendered correction engagement is an
- * explicit visible replacement: its displayed rate and correction context are
- * refreshed from the replacement's terms when the submitted rate is blank or a
- * complete valid amount numerically equal to the previous inherited amount, so
- * the store inherits the replacement's current pricing, while a distinct
- * override, zero included, and an invalid rate string are kept as submitted.
+ * project, rate and correction metadata are preserved in every case: the rate
+ * is never assigned, cleared or regenerated here, and an ordinary fully cleared
+ * placement is left to the store's resolver.
  */
 function prepareNewEntry(
   values: Record<string, string>,
@@ -493,41 +480,18 @@ function prepareNewEntry(
   const submittedClientId = text(values, "clientId") ?? "";
   const submittedProjectId = text(values, "projectId") ?? "";
   const correctionEngagementId = text(values, "correctionEngagementId") ?? "";
-  const correctionInheritedRate = text(values, "correctionInheritedRate") ?? "";
-  const replacement =
-    submittedEngagementId !== "" && submittedEngagementId !== correctionEngagementId
-      ? placement.engagements.find((engagement) => engagement.id === submittedEngagementId)
-      : undefined;
-  const replacementDefault =
-    replacement === undefined || replacement.hourlyRate === null ? "" : String(replacement.hourlyRate);
-  const submittedRateText = text(values, "rate") ?? "";
-  const unchangedInherited =
-    submittedRateText !== "" &&
-    correctionInheritedRate !== "" &&
-    validRateText(submittedRateText) &&
-    validRateText(correctionInheritedRate) &&
-    Number(submittedRateText) === Number(correctionInheritedRate);
-  const inheritsReplacement = replacement !== undefined && (submittedRateText === "" || unchangedInherited);
-  const prepared: FormValues = inheritsReplacement
-    ? {
-        ...values,
-        rate: replacementDefault,
-        correctionEngagementId: submittedEngagementId,
-        correctionInheritedRate: replacementDefault,
-      }
-    : values;
+  const prepared: FormValues = values;
   if (submittedEngagementId !== "") {
-    return { values: prepared, unresolvedEngagement: false, inheritsReplacement };
+    return { values: prepared, unresolvedEngagement: false };
   }
   if (pendingEngagementId !== "") {
     return {
       values: { ...prepared, engagementId: pendingEngagementId },
       unresolvedEngagement: true,
-      inheritsReplacement,
     };
   }
   if (correctionEngagementId === "") {
-    return { values: prepared, unresolvedEngagement: false, inheritsReplacement };
+    return { values: prepared, unresolvedEngagement: false };
   }
   const previousVisible = placement.engagements.some(
     (engagement) => engagement.id === correctionEngagementId,
@@ -541,35 +505,34 @@ function prepareNewEntry(
     selectedProject !== undefined && selectedProject.engagementId !== correctionEngagementId;
   const unresolved = (!previousVisible && placementRemains) || projectConflict;
   if (!unresolved) {
-    return { values: prepared, unresolvedEngagement: false, inheritsReplacement };
+    return { values: prepared, unresolvedEngagement: false };
   }
   return {
     values: { ...prepared, engagementId: correctionEngagementId },
     unresolvedEngagement: true,
-    inheritsReplacement,
   };
 }
 
 /**
  * Read the manual-entry creation form. Placement selectors and the optional
- * type and rate are copied only when supplied and nonempty; the rate inherits
- * the engagement's pricing when blank, and the two submit actions select the
- * entry's state, with `confirm` selecting confirmed and anything else draft.
+ * type are copied only when supplied and nonempty; the submitted own `rate`
+ * string is kept exactly as entered, and omitted or empty means the creation
+ * input carries no `rate` at all, so the store inherits the engagement's
+ * current pricing. A complete valid nonnegative decimal with at most two
+ * fractional digits is an explicit numeric override, including zero and a value
+ * equal to an engagement's price. The two submit actions select the entry's
+ * state, with `confirm` selecting confirmed and anything else draft.
  *
  * A correction carries the identity of the engagement its editor was rendered
- * for and, only when the rendered rate was a copy of that engagement's price,
- * `correctionInheritedRate`. That context is prepared before any field is
- * validated: an empty or omitted engagement restores the pending or previous
- * engagement for redisplay when its correction is still unresolved, and an
- * explicit visible replacement refreshes the displayed rate and its inherited
- * context from the replacement's terms. Field refusals keep those prepared
- * values and the existing messages and order, a valid submission whose empty
- * engagement is still unresolved is refused with `Choose another engagement
- * before saving this entry.` before the store input is built, and an ordinary
- * fully cleared placement keeps the store's own empty-placement refusal. An
- * explicit replacement omits `rate` when it is blank or still the previous
- * inherited amount by value, so the store copies the replacement's current
- * terms; a distinct valid override is kept.
+ * for as `correctionEngagementId`. That placement context is prepared before
+ * any field is validated: an empty or omitted engagement restores the pending
+ * or previous engagement for redisplay when its correction is still
+ * unresolved. Field refusals keep those prepared values and the existing
+ * messages and order, a valid submission whose empty engagement is still
+ * unresolved is refused with `Choose another engagement before saving this
+ * entry.` before the store input is built, and an ordinary fully cleared
+ * placement keeps the store's own empty-placement refusal. The correction
+ * fields never influence the rate.
  */
 export function readNewEntryForm(
   form: FormValues,
@@ -584,11 +547,10 @@ export function readNewEntryForm(
     throw refusal(action, values, fields, message);
   }
   // The correction decision is made once, before Minutes, Kind, Type or Rate
-  // can refuse, so every refusal keeps the restored engagement, the refreshed
-  // replacement pricing and the independently submitted strings.
+  // can refuse, so every refusal keeps the restored engagement and the
+  // independently submitted strings, including the exact rate text.
   const prepared = prepareNewEntry(values, placement);
   const effectiveValues = prepared.values;
-  const inheritsReplacement = prepared.inheritsReplacement;
   const date = text(effectiveValues, "date") ?? "";
   const minutesText = text(effectiveValues, "minutes") ?? "";
   const kindText = text(effectiveValues, "kind") ?? "";
@@ -600,11 +562,9 @@ export function readNewEntryForm(
     ? undefined
     : enumValue<TimeEntryType>(typeText, TIME_ENTRY_TYPES, "type", action, effectiveValues, fields);
   const rateText = text(effectiveValues, "rate");
-  const rate = inheritsReplacement
+  const rate = rateText === undefined || rateText === "" || rateText === null
     ? undefined
-    : rateText === undefined || rateText === ""
-      ? undefined
-      : rateValue(rateText, action, effectiveValues, fields);
+    : rateValue(rateText, action, effectiveValues, fields);
   // A restored engagement is for redisplay only and never counts as a
   // submitted replacement: once the fields are valid, an unresolved empty or
   // omitted engagement is refused before the store input is built, even when a
