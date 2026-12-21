@@ -639,28 +639,73 @@ describe("registered invoice memo pages", () => {
   });
 });
 
-describe("invoice settings navigation", () => {
-  /**
-   * Run one callback on a fresh browser context with the requested JavaScript
-   * setting, closing the context and the browser that actually launched.
-   */
-  async function withNavigationBrowser<T>(
-    javaScriptEnabled: boolean,
-    callback: (page: BrowserPage) => Promise<T>,
-  ): Promise<T> {
-    const browser = await launchChromium();
-    const context = await browser.newContext({
-      javaScriptEnabled,
-      viewport: { width: 1366, height: 900 },
-    });
-    try {
-      const page = await context.newPage();
-      return await callback(page);
-    } finally {
-      await context.close();
-      await browser.close();
-    }
+/**
+ * Run one callback on a fresh browser context with the requested JavaScript
+ * setting, closing the context and the browser that actually launched.
+ */
+async function withNavigationBrowser<T>(
+  javaScriptEnabled: boolean,
+  callback: (page: BrowserPage) => Promise<T>,
+): Promise<T> {
+  const browser = await launchChromium();
+  const context = await browser.newContext({
+    javaScriptEnabled,
+    viewport: { width: 1366, height: 900 },
+  });
+  try {
+    const page = await context.newPage();
+    return await callback(page);
+  } finally {
+    await context.close();
+    await browser.close();
   }
+}
+
+/**
+ * One fresh application holding the two confirmed, billable, unpriced hours the
+ * refused-preview editor checks price: time-1 on December 14 and optionally
+ * time-2 on December 19, both on engagement-1 at the explicit unset rate so
+ * neither inherits the engagement's $100 rate.
+ */
+async function startUnpricedApp(options: { readonly second?: boolean } = {}): Promise<{
+  store: Store;
+  base: string;
+  dir: string;
+}> {
+  const started = await startAt(new Date(Date.UTC(2026, 11, 19, 12, 0)));
+  await started.store.createTimeEntry({
+    engagementId: "engagement-1",
+    date: "2026-12-14",
+    minutes: 60,
+    kind: "build",
+    type: "billable",
+    description: "Unpriced work",
+    state: "confirmed",
+    rate: null,
+  });
+  if (options.second === true) {
+    await started.store.createTimeEntry({
+      engagementId: "engagement-1",
+      date: "2026-12-19",
+      minutes: 60,
+      kind: "build",
+      type: "billable",
+      description: "Unpriced Saturday",
+      state: "confirmed",
+      rate: null,
+    });
+  }
+  return started;
+}
+
+/** One stored entry read from the owned store's snapshot, failing when absent. */
+function storedEntry(store: Store, id: string): { rate: number | null; state: string; invoiceNumber: string } {
+  const entry = (store.snapshot().timeEntries ?? []).find((candidate) => candidate.id === id);
+  assert.ok(entry !== undefined, `${id} is stored`);
+  return { rate: entry!.rate, state: entry!.state, invoiceNumber: entry!.invoiceNumber };
+}
+
+describe("invoice settings navigation", () => {
 
   /** The visible words of a dialog's Invoice prefix control, wherever it sits. */
   function settingsDialog(page: BrowserPage): ReturnType<BrowserPage["locator"]> {
@@ -719,6 +764,7 @@ describe("invoice settings navigation", () => {
         page.getByRole("link", { name: "Time settings" }).click(),
       ]);
       const reopened = settingsDialog(page);
+      await reopened.waitFor({ state: "visible" });
       assert.equal(await reopened.isVisible(), true);
       await reopened.locator('[data-field="invoice_prefix"]').fill("DEMO");
       const [saveResponse] = await Promise.all([
@@ -1005,5 +1051,241 @@ describe("rendered invoice period layout", () => {
         });
       }
     }
+  });
+});
+
+describe("refused preview compact rate editors", () => {
+  /** The one compact editor section an unpriced selection renders. */
+  function editorSection(page: BrowserPage): ReturnType<BrowserPage["locator"]> {
+    return page.locator("[data-unpriced-editors]");
+  }
+
+  /** One entry's fragment editor, scoped to the fragment section that holds it. */
+  function fragmentEditor(page: BrowserPage, id: string): ReturnType<BrowserPage["locator"]> {
+    return page.locator(`[data-fragment="${id}"]`);
+  }
+
+  it("D1: prices the unpriced entry from the refusal, resets and retries the same review", async () => {
+    const { store, base } = await startUnpricedApp();
+
+    await withNavigationBrowser(true, async (page) => {
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      const period = page.locator("[data-invoice-period]");
+      await period.locator('[data-field="suffix"]').fill("12");
+      await period.locator('[data-field="from"]').fill("2026-12-14");
+      await period.locator('[data-field="to"]').fill("2026-12-18");
+      const [refused] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/invoice-memo/preview", base).href && response.request().method() === "POST"),
+        period.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(refused.status(), 400, "an unpriced selection refuses the preview for correction");
+
+      // The refused page restores the number and dates beside the explanation,
+      // both unreviewed cards and one link to the unpriced entry's editor.
+      assert.equal(await period.locator('[data-field="suffix"]').inputValue(), "12");
+      assert.equal(await period.locator('[data-field="from"]').inputValue(), "2026-12-14");
+      assert.equal(await period.locator('[data-field="to"]').inputValue(), "2026-12-18");
+      assert.match(await page.locator('[role="alert"]').innerText(), /Time entries without a rate cannot be invoiced: time-1/u);
+      assert.equal(await page.locator("[data-invoice-unreviewed]").count(), 2, "both cards stay unreviewed");
+      assert.equal(await page.locator("[data-invoice-mark-trigger]").count(), 0, "marking stays unavailable");
+      const link = editorSection(page).locator('[data-unpriced-editor="time-1"]');
+      assert.equal(await link.count(), 1, "the refusal links the unpriced entry once");
+      assert.equal((await link.innerText()).replace(/\s+/gu, " ").trim(), "Unpriced work time-1");
+
+      // Following the link targets the entry's own fragment editor.
+      await link.click();
+      assert.equal(new URL(page.url()).hash, "#time-1", "the link targets the entry's own fragment");
+      const editor = fragmentEditor(page, "time-1");
+      assert.equal(await editor.isVisible(), true, "the fragment editor opens on its own section");
+      const rate = editor.locator('input[name="rate"]');
+      assert.equal(await rate.inputValue(), "", "an unset rate starts blank");
+      assert.equal((await editor.locator("[data-preview-amount]").innerText()).trim(), "No rate set");
+
+      // The live calculation follows the typed rate before any save.
+      await rate.fill("100");
+      assert.equal((await editor.locator("[data-preview-hours]").innerText()).trim(), "1 h");
+      assert.equal((await editor.locator("[data-preview-amount]").innerText()).trim(), "$100.00");
+
+      // Reset empties the typed rate and restores the unpriced readout.
+      await editor.locator("[data-rate-reset]").click();
+      assert.equal(await rate.inputValue(), "", "Reset empties the rate");
+      assert.equal((await editor.locator("[data-preview-amount]").innerText()).trim(), "No rate set");
+
+      // Entering the rate again and saving returns to Time with the entry still unbilled.
+      await rate.fill("100");
+      const [saved] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/time-1", base).href && response.request().method() === "POST"),
+        editor.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(saved.status(), 303, "saving the compact editor redirects");
+      assert.equal(saved.headers()["location"], "/time");
+      await page.waitForURL((url) => url.pathname === "/time");
+      assert.deepEqual(storedEntry(store, "time-1"), { rate: 100, state: "confirmed", invoiceNumber: "" });
+
+      // Retrying the same review now builds the memo and offers the one-entry confirmation.
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      const retryPeriod = page.locator("[data-invoice-period]");
+      await retryPeriod.locator('[data-field="suffix"]').fill("12");
+      await retryPeriod.locator('[data-field="from"]').fill("2026-12-14");
+      await retryPeriod.locator('[data-field="to"]').fill("2026-12-18");
+      const [reviewed] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/invoice-memo/preview", base).href && response.request().method() === "POST"),
+        retryPeriod.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(reviewed.status(), 200, "the priced selection previews");
+      await page.waitForSelector("[data-invoice-memo-text]");
+      const memo = (await page.locator("[data-invoice-memo-text]").innerText()).trim();
+      assert.match(memo, /^Invoice DEMO-12, period 12\/14 to 12\/18$/mu);
+      assert.match(memo, /^Total: 1 hrs \$100$/mu);
+      assert.equal(await page.locator("[data-invoice-mark-trigger]").count(), 1, "marking is available again");
+      assert.equal((await page.locator("[data-invoice-confirm]").innerText()).includes("Mark 1 entry invoiced?"), true);
+    });
+    assert.deepEqual(storedEntry(store, "time-1"), { rate: 100, state: "confirmed", invoiceNumber: "" });
+  });
+
+  it("D2: keeps the blank-suffix editor live, refuses zero minutes and repairs the rate", async () => {
+    const { store, base } = await startUnpricedApp();
+
+    await withNavigationBrowser(true, async (page) => {
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      const period = page.locator("[data-invoice-period]");
+      await period.locator('[data-field="from"]').fill("2026-12-14");
+      await period.locator('[data-field="to"]').fill("2026-12-18");
+      await period.locator('[data-field="suffix"]').fill("");
+      const [refused] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/invoice-memo/preview", base).href && response.request().method() === "POST"),
+        period.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(refused.status(), 400);
+      assert.match(await page.locator('[role="alert"]').innerText(), /nonblank/u, "the refusal names the required suffix");
+      const editor = fragmentEditor(page, "time-1");
+      assert.equal(await editor.count(), 1, "the suffix refusal still offers the compact editor");
+      await editorSection(page).locator('[data-unpriced-editor="time-1"]').click();
+      assert.equal(new URL(page.url()).hash, "#time-1", "the fragment opens the compact editor");
+      await editor.locator('input[name="rate"]').fill("80");
+      assert.equal((await editor.locator("[data-preview-amount]").innerText()).trim(), "$80.00");
+
+      // Saving a zero duration is refused, keeps the typed rate and stores nothing.
+      await editor.locator('input[name="minutes"]').fill("0");
+      const [bad] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/time-1", base).href && response.request().method() === "POST"),
+        editor.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(bad.status(), 400, "zero minutes is refused");
+      await page.waitForSelector('[role="alert"]');
+      assert.match(await page.locator('[role="alert"]').innerText(), /at least 1/u);
+      assert.equal(await page.locator('[data-unpriced-editors]').count(), 0, "the correction is the entry's own editor");
+      const correction = page.locator('form[data-time-editor][data-mode="review"]');
+      assert.equal(await correction.count(), 1, "the standalone review correction form is shown");
+      assert.equal(await correction.locator('input[name="rate"]').inputValue(), "80", "the refused rate stays in the correction");
+      assert.deepEqual(storedEntry(store, "time-1"), { rate: null, state: "confirmed", invoiceNumber: "" });
+
+      // Correcting the duration stores the confirmed, priced entry.
+      await correction.locator('input[name="minutes"]').fill("60");
+      const [saved] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/time-1", base).href && response.request().method() === "POST"),
+        correction.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(saved.status(), 303);
+      await page.waitForURL((url) => url.pathname === "/time");
+      assert.deepEqual(storedEntry(store, "time-1"), { rate: 80, state: "confirmed", invoiceNumber: "" });
+
+      // Reviewing the same dates with the literal leading-zero suffix succeeds.
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      const retry = page.locator("[data-invoice-period]");
+      await retry.locator('[data-field="suffix"]').fill("012");
+      await retry.locator('[data-field="from"]').fill("2026-12-14");
+      await retry.locator('[data-field="to"]').fill("2026-12-18");
+      const [reviewed] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/invoice-memo/preview", base).href && response.request().method() === "POST"),
+        retry.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(reviewed.status(), 200);
+      await page.waitForSelector("[data-invoice-memo-text]");
+      const memo = (await page.locator("[data-invoice-memo-text]").innerText()).trim();
+      assert.match(memo, /^Invoice DEMO-012, period 12\/14 to 12\/18$/mu);
+      assert.match(memo, /^Total: 1 hrs \$80$/mu);
+    });
+    assert.deepEqual(storedEntry(store, "time-1"), { rate: 80, state: "confirmed", invoiceNumber: "" });
+  });
+
+  it("D3: keeps the correction usable with JavaScript disabled and marks the one repriced entry", async () => {
+    const { store, base } = await startUnpricedApp({ second: true });
+
+    await withNavigationBrowser(false, async (page) => {
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      const period = page.locator("[data-invoice-period]");
+      await period.locator('[data-field="suffix"]').fill("12");
+      await period.locator('[data-field="from"]').fill("2026-12-14");
+      await period.locator('[data-field="to"]').fill("2026-12-19");
+      await Promise.all([
+        page.waitForSelector('[role="alert"]'),
+        period.locator('button[type="submit"]').click(),
+      ]);
+      const initialLinks = editorSection(page).locator("[data-unpriced-editor]");
+      assert.equal(await initialLinks.count(), 2, "the initial refusal links both unpriced entries");
+      assert.equal(await initialLinks.nth(0).getAttribute("href"), "#time-1");
+      assert.equal(await initialLinks.nth(1).getAttribute("href"), "#time-2");
+
+      // Narrow the period: only the December 19 entry keeps an editor.
+      const narrowed = page.locator("[data-invoice-period]");
+      await narrowed.locator('[data-field="from"]').fill("2026-12-15");
+      await narrowed.locator('[data-field="from"]').fill("2026-12-19");
+      await Promise.all([
+        page.waitForSelector("[data-unpriced-editors]"),
+        narrowed.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(await page.locator('[data-unpriced-editor="time-1"]').count(), 0, "December 14 leaves the selection");
+      assert.equal(await fragmentEditor(page, "time-1").count(), 0, "no editor for the left-out entry");
+      assert.equal(await page.locator('[data-unpriced-editor="time-2"]').count(), 1);
+
+      // The native editor prices the entry and saves through its own form.
+      const editor = fragmentEditor(page, "time-2");
+      assert.equal(await editor.count(), 1, "the December 19 entry keeps its editor");
+      await page.locator('[data-unpriced-editor="time-2"]').click();
+      assert.equal(new URL(page.url()).hash, "#time-2", "the fragment opens the compact editor");
+      const rate = editor.locator('input[name="rate"]');
+      assert.equal(await rate.inputValue(), "");
+      await rate.fill("120");
+      await Promise.all([
+        page.waitForURL((url) => url.pathname === "/time"),
+        editor.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(new URL(page.url()).pathname, "/time", "the native save returns to Time");
+      assert.deepEqual(storedEntry(store, "time-2"), { rate: 120, state: "confirmed", invoiceNumber: "" });
+      assert.deepEqual(storedEntry(store, "time-1"), { rate: null, state: "confirmed", invoiceNumber: "" });
+
+      // Review December 19 alone, open the mark confirmation and confirm it.
+      await page.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      const day = page.locator("[data-invoice-period]");
+      await day.locator('[data-field="suffix"]').fill("12");
+      await day.locator('[data-field="from"]').fill("2026-12-19");
+      await day.locator('[data-field="to"]').fill("2026-12-19");
+      await Promise.all([
+        page.waitForSelector("[data-invoice-memo-text]"),
+        day.locator('button[type="submit"]').click(),
+      ]);
+      const memo = (await page.locator("[data-invoice-memo-text]").innerText()).trim();
+      assert.match(memo, /^Invoice DEMO-12, period 12\/19 to 12\/19$/mu);
+      assert.match(memo, /^Total: 1 hrs \$120$/mu);
+      await page.locator("[data-invoice-mark-trigger]").click();
+      const confirm = page.locator("[data-invoice-confirm] form");
+      const [marked] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url() === new URL("/time/invoice-memo/mark", base).href && response.request().method() === "POST"),
+        confirm.locator('button[type="submit"]').click(),
+      ]);
+      assert.equal(marked.status(), 303, "confirming the mark redirects");
+      await page.waitForURL((url) => url.pathname === "/time/invoice-memo");
+    });
+    assert.deepEqual(storedEntry(store, "time-2"), { rate: 120, state: "confirmed", invoiceNumber: "DEMO-12" });
+    assert.deepEqual(storedEntry(store, "time-1"), { rate: null, state: "confirmed", invoiceNumber: "" });
   });
 });
