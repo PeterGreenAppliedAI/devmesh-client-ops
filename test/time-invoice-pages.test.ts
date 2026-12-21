@@ -416,7 +416,7 @@ describe("registered invoice memo pages", () => {
     assert.equal(totalCard.length, 1);
     assert.equal(visibleText(page.withAttr("data-invoice-status")[0]), "Unbilled");
     assert.match(visibleText(memoCard[0]), /Memo preview/);
-    assert.match(visibleText(page.withAttr("data-invoice-memo-guidance")[0]), /Time settings/);
+    assert.match(visibleText(page.withAttr("data-invoice-memo-guidance")[0]), /memo text appears here once a preview has been built/);
     assert.match(visibleText(totalCard[0]), /Invoice total/);
     assert.match(visibleText(page.withAttr("data-invoice-total-guidance")[0]), /preview/);
     const disabled = page.within(totalCard[0], "disabled");

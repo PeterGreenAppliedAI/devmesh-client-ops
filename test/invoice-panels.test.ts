@@ -304,7 +304,7 @@ describe("invoice period form", () => {
     assert.equal(page.withAttr("data-invoice-status")[0] && visibleText(page.withAttr("data-invoice-status")[0]), "Unbilled");
     assert.match(visibleText(page.withAttr("data-invoice-memo")[0]), /Memo preview/);
     assert.match(visibleText(page.withAttr("data-invoice-memo")[0]), /Only confirmed, unbilled billable time is included/);
-    assert.match(visibleText(page.withAttr("data-invoice-memo-guidance")[0]), /Time settings/);
+    assert.match(visibleText(page.withAttr("data-invoice-memo-guidance")[0]), /memo text appears here once a preview has been built/);
     assert.match(visibleText(page.withAttr("data-invoice-total")[0]), /Invoice total/);
     assert.match(visibleText(page.withAttr("data-invoice-total-guidance")[0]), /follows a successful preview/);
     assert.equal(page.withAttr("data-invoice-memo-text").length, 0, "no memo lines are rendered");

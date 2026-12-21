@@ -292,12 +292,16 @@ export type ReviewState =
   | { readonly kind: "reviewed"; readonly preview: InvoicePreview; readonly digest: string }
   | { readonly kind: "unreviewed"; readonly memoGuidance: string; readonly totalGuidance: string };
 
-/** The unreviewed guidance of a prefix-less workspace: numbering must be set up first. */
+/**
+ * The unreviewed guidance of a prefix-less workspace. The period form above
+ * carries the single instruction to set the prefix, so each card only says what
+ * becomes available once a preview has been built.
+ */
 export function setupReviewState(): ReviewState {
   return {
     kind: "unreviewed",
-    memoGuidance: "Set an invoice prefix in Time settings, then update the preview to build the memo.",
-    totalGuidance: "The total follows a successful preview. Set an invoice prefix in Time settings, then update the preview.",
+    memoGuidance: "The memo text appears here once a preview has been built.",
+    totalGuidance: "The total follows a successful preview, showing the hours, the amount and the client subtotals.",
   };
 }
 
