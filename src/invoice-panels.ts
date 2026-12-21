@@ -155,14 +155,19 @@ export function invoicePrefixOf(snapshot: Snapshot): string {
   return snapshot.settings?.invoice_prefix ?? "";
 }
 
-/** The default period: this week's Monday through its Friday. */
+/**
+ * The default period: Monday of the current server-local week through the
+ * reference day inclusive, so a midweek review stops today and a Saturday or
+ * Sunday review still includes the work done since Friday. The supplied
+ * instant is never mutated.
+ */
 export function defaultInvoicePeriod(snapshot: Snapshot, now: Date): {
   readonly from: string;
   readonly to: string;
 } {
   const today = localDayOf(now.toISOString());
   const week = selectTimeWeek(snapshot, today);
-  return { from: week.days[0].date, to: week.days[4].date };
+  return { from: week.days[0].date, to: today };
 }
 
 /** The path of one entry's editor, built from the committed id alone. */
