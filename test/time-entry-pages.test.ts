@@ -1230,6 +1230,31 @@ describe("manual time-entry corrections", () => {
     }
   });
 
+  it("compares a later explicit edit with the replacement engagement's copied rate (scripted)", async () => {
+    const { store, base, body } = await archivedEngagementCorrection();
+    const probe = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-field="minutes"]').fill("30");
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+      const copied = await serializeEditor(browser, "confirm");
+      const copiedState = await readEditor(browser);
+      await form.locator('[data-rate-input]').fill("100");
+      const edited = await serializeEditor(browser, "confirm");
+      return { copied, copiedState, edited };
+    });
+    assert.equal(probe.copied.controls.engagementId, "engagement-2");
+    assert.equal(probe.copiedState.rate, "200", "the script copies the replacement's hourly rate");
+    assert.equal(probe.copied.controls.correctionInheritedRate, "200", "the inherited marker follows the copied rate");
+    assert.equal(probe.edited.controls.rate, "100", "the explicit edit is submitted");
+    const saved = await send(base, { method: "POST", path: probe.edited.action, form: probe.edited.controls });
+    assert.equal(saved.status, 303, "the explicit override is saved");
+    const entries = store.snapshot().timeEntries ?? [];
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]!.engagementId, "engagement-2");
+    assert.equal(entries[0]!.rate, 100, "the explicit edit to the previously copied price is kept as an override");
+  });
+
   it("keeps the archived engagement pending through an empty Client only selection and a rate override", async () => {
     const { store, base, body } = await archivedEngagementCorrection();
     const probed = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
