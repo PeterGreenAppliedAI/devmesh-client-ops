@@ -170,13 +170,13 @@ describe("invoice period form", () => {
     assert.equal(form.method, "post");
     assert.equal(form.value("suffix"), "");
     assert.equal(form.value("from"), START);
-    assert.equal(form.value("to"), END);
+    assert.equal(form.value("to"), "2026-12-16");
     assert.equal(visibleText(page.withAttr("data-invoice-prefix")[0]), "DEMO-");
     assert.equal(submitButton(page, "Update preview") !== undefined, true);
     assert.equal(form.controlLabeled("Invoice suffix")?.name, "suffix");
     assert.equal(form.controlLabeled("From")?.name, "from");
     assert.equal(form.controlLabeled("To")?.name, "to");
-    assert.equal(defaultInvoicePeriod(store.snapshot(), NOW).from, START);
+    assert.deepEqual(defaultInvoicePeriod(store.snapshot(), NOW), { from: START, to: "2026-12-16" });
   });
 
   it("restores submitted strings including blanks and associates a correction", async () => {

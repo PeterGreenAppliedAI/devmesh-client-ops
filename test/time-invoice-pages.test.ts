@@ -70,20 +70,32 @@ function send(
 
 const NOW = new Date(Date.UTC(2026, 11, 18, 12, 0));
 
-async function startApp(): Promise<{ store: Store; base: string; dir: string }> {
+/**
+ * One fresh application with its synthetic workspace seeded at the supplied
+ * reference instant: two clients, one engagement each and the DEMO prefix, and
+ * no time entries. Both the store and the route table read the same clock.
+ */
+async function startAt(reference: Date): Promise<{ store: Store; base: string; dir: string }> {
   const dir = tempDir();
-  const store = await openStore(dir, { now: () => NOW });
+  const now = () => reference;
+  const store = await openStore(dir, { now });
   opened.push(store);
-  const server = await startServer({ store, port: 0, routes: registerRoutes(store, { now: () => NOW }), now: () => NOW });
+  const server = await startServer({ store, port: 0, routes: registerRoutes(store, { now }), now });
   servers.push(server);
   await store.createClient({ name: "North" });
   await store.createClient({ name: "South" });
   await store.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 100, roundingRule: "quarter_hour" });
   await store.createEngagement({ clientId: "client-2", name: "Support", hourlyRate: 100, roundingRule: "quarter_hour" });
   await store.updateTimeSettings({ invoice_prefix: "DEMO" });
+  return { store, base: server.origin, dir };
+}
+
+async function startApp(): Promise<{ store: Store; base: string; dir: string }> {
+  const started = await startAt(NOW);
+  const { store } = started;
   await store.createTimeEntry({ engagementId: "engagement-1", date: "2026-12-14", minutes: 45, kind: "prep", description: "North planning", state: "confirmed" });
   await store.createTimeEntry({ engagementId: "engagement-2", date: "2026-12-15", minutes: 60, kind: "build", description: "South build", state: "confirmed" });
-  return { store, base: server.origin, dir };
+  return started;
 }
 
 /** One fresh application whose two confirmed entries are both locked on DEMO-12. */
@@ -302,6 +314,71 @@ async function assertPeriodLayout(
 }
 
 describe("registered invoice memo pages", () => {
+  it("defaults to the local Monday through today on a Wednesday morning", async () => {
+    const { base } = await startAt(new Date(2026, 11, 16, 9));
+    const reply = await send(base, { path: "/time/invoice-memo" });
+    assert.equal(reply.status, 200);
+    const period = scopedForm(reply.body, "data-invoice-period");
+    assert.equal(period.value("from"), "2026-12-14");
+    assert.equal(period.value("to"), "2026-12-16");
+    assert.equal(period.value("suffix"), "");
+  });
+
+  it("defaults a Saturday review through Saturday and previews its billable work", async () => {
+    const { store, base, dir } = await startAt(new Date(2026, 11, 19, 12));
+    const entries: readonly (readonly [string, number])[] = [
+      ["2026-12-14", 60],
+      ["2026-12-19", 60],
+      ["2026-12-20", 60],
+    ];
+    const descriptions = ["Monday build", "Saturday build", "Sunday build"];
+    for (let index = 0; index < entries.length; index += 1) {
+      const [date, minutes] = entries[index];
+      await store.createTimeEntry({
+        engagementId: "engagement-1",
+        date,
+        minutes,
+        kind: "build",
+        type: "billable",
+        description: descriptions[index],
+        state: "confirmed",
+      });
+    }
+
+    const opening = await send(base, { path: "/time/invoice-memo" });
+    assert.equal(opening.status, 200);
+    const form = scopedForm(opening.body, "data-invoice-period");
+    assert.equal(form.value("from"), "2026-12-14");
+    assert.equal(form.value("to"), "2026-12-19");
+
+    const preview = await send(base, {
+      method: "POST",
+      path: form.action,
+      form: { ...form.values, suffix: "12" },
+    });
+    assert.equal(preview.status, 200);
+    const previewPage = new Page(preview.body);
+    assert.equal(previewPage.withAttr("data-invoice-review").length, 1, "the response is the reviewed page");
+    const memo = exactText(previewPage.withAttr("data-invoice-memo-text")[0]);
+    assert.equal(
+      memo,
+      [
+        "Invoice DEMO-12, period 12/14 to 12/19",
+        "12/14 North: Monday build, 1 hrs $100 $100",
+        "12/19 North: Saturday build, 1 hrs $100 $100",
+        "North: 2 hrs $200",
+        "Total: 2 hrs $200",
+      ].join("\n"),
+    );
+    assert.ok(!memo.includes("Sunday build"), "the December 20 entry stays outside the default period");
+    const monday = memo.indexOf("Monday build");
+    const saturday = memo.indexOf("Saturday build");
+    assert.ok(monday >= 0 && saturday > monday, "the entries appear in date order");
+    const stored = storedTimeEntries(dir);
+    assert.equal(stored.length, 3, "all three entries are stored");
+    assert.deepEqual(stored.map((entry) => entry["invoiceNumber"]), ["", "", ""], "previewing keeps every invoice number empty");
+  });
+
   it("renders a populated reviewed preview with ordered memo, subtotals and mark confirmation", async () => {
     const { store, base, dir } = await startExampleApp();
     const snapshotBefore = store.snapshot();
