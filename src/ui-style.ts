@@ -258,9 +258,15 @@ const MANUAL_RATE_STYLES = [
   ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-rate-help .te-inherit{display:none}",
   ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-rate-help .te-reference{display:inline}",
   ".te-editor-manual[data-live=true] .te-rate-help .te-inherit,.te-editor-manual[data-live=true] .te-rate-help .te-reference{display:none}",
-  ".te-estimate-manual .te-amount>div{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);min-width:0}",
-  ".te-estimate-manual .te-amount-live{display:flex}",
-  ".te-estimate-manual .te-amount-neutral{display:none}",
+  // The two amount rows are mutually exclusive: the shared rule only lays a row out,
+  // so each row's own display wins. The neutral readout stands in for the scriptless
+  // server total, and the calculated row takes the card's full width once the editor
+  // is live.
+  ".te-estimate-manual .te-amount>div{align-items:center;justify-content:space-between;gap:var(--space-3);min-width:0;width:100%}",
+  ".te-estimate-manual .te-amount>div.te-amount-neutral{display:flex}",
+  ".te-estimate-manual .te-amount>div.te-amount-live{display:none}",
+  ".te-estimate-manual[data-live=true] .te-amount>div.te-amount-live{display:flex}",
+  ".te-estimate-manual[data-live=true] .te-amount>div.te-amount-neutral{display:none}",
   ".te-estimate-manual .te-amount-neutral strong{color:var(--muted)}",
 ];
 

@@ -629,7 +629,7 @@ export function renderManualAmountCard(
     if (engagement.hourlyRate === null) continue;
     const owner = clientIndex.get(engagement.clientId);
     if (owner === undefined) continue;
-    const matched = `.te-editor-manual:has(.te-opt-c${owner}:checked):has(.te-opt-e${index}:checked)`;
+    const matched = `.te-editor-manual:not([data-live="true"]):has(.te-opt-c${owner}:checked):has(.te-opt-e${index}:checked)`;
     generated.push(`${matched} .te-ref-e${index}{display:inline}`);
     generated.push(`${matched} .te-norate{display:none}`);
   }
@@ -927,15 +927,20 @@ export function renderManualEditor(input: EditorInput): string {
     ? input
     : { ...input, errors: retainedErrors };
   // The compatible engagement is the visible engagement the submitted or
-  // inferred selection names when it belongs to the visible client, otherwise
-  // the client's sole visible engagement; a mismatched, missing or unpriced
+  // inferred selection names when it belongs to the visible client; only while
+  // no engagement is selected at all does the client's sole visible engagement
+  // stand in, so an unresolved explicit selection never borrows another
+  // engagement's rate or rounding rule. A mismatched, missing or unpriced
   // engagement yields no fallback price at all.
   const selectedEngagement = options.engagements.find(
     (engagement) => engagement.id === engagementId && engagement.clientId === clientId,
   );
   const clientEngagements = options.engagements.filter((engagement) => engagement.clientId === clientId);
   const compatible =
-    selectedEngagement ?? (clientId !== "" && clientEngagements.length === 1 ? clientEngagements[0] : undefined);
+    selectedEngagement ??
+    (engagementId === "" && clientId !== "" && clientEngagements.length === 1
+      ? clientEngagements[0]
+      : undefined);
   const rule: RoundingRule = compatible?.roundingRule ?? DEFAULT_ROUNDING_RULE;
   const fallbackRate =
     compatible === undefined || compatible.hourlyRate === null ? null : compatible.hourlyRate;
