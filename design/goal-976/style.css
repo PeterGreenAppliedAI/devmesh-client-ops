@@ -215,7 +215,7 @@ main { max-width: 1440px; margin: auto }
 .tl-time-link { font-size: 13px; font-weight: bold; gap: 4px; text-decoration: none; min-height: 36px }
 .tl-time-link:hover { text-decoration: underline }
 .tl-time-link .ico { width: 15px; height: 15px }
-.te-editor, .te-panel, .te-estimate, .placement-panel {
+.te-editor, .te-panel, .te-estimate {
   border-radius: 12px;
   border: 1px solid var(--line);
   background: var(--paper);
@@ -285,9 +285,6 @@ input:focus, select:focus { border-color: var(--primary) }
 .te-conversion b { display: block; font-size: 20px }
 .te-conversion + p { margin-top: 8px }
 .te-amount {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   padding: 14px 16px;
   color: var(--secondary);
   font-size: 14px;
@@ -297,19 +294,69 @@ input:focus, select:focus { border-color: var(--primary) }
 .te-amount .total { color: var(--ink); font-size: 20px; font-variant-numeric: tabular-nums }
 .te-commit { padding: 32px 16px 16px }
 .te-commit .te-hint { margin-top: 12px }
-button { display: flex; align-items: center; justify-content: center; font-weight: 700 }
+button { display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 700 }
 .action-primary { background: var(--action); color: #fff; border-color: var(--action) }
 .action-primary:hover { background: #364ab8 }
 .action-secondary { margin-top: 28px }
 .source { font-size: 14px; line-height: 21px }
-.source > span { display: none }
-.source .no-rate { display: inline }
-.te-editor:has(.north:checked):has(.annual:checked) .source .annual,
-.te-editor:has(.north:checked):has(.spring:checked) .source .spring,
-.te-editor:has(.harbor:checked):has(.audit:checked) .source .audit,
-.te-editor:has(.north:checked):has(.ops:checked) .source .ops { display: inline }
-.te-editor:has(.north:checked):has(:is(.annual,.spring,.ops):checked) .source .no-rate,
-.te-editor:has(.harbor:checked):has(.audit:checked) .source .no-rate { display: none }
+.te-editor:has(.north:checked):has(.annual:checked) { --annual: inline; --annual-row: flex; --missing: none; --engagement-border: var(--edge); --valid-placement: flex }
+.te-editor:has(.north:checked):has(.spring:checked) { --spring: inline; --spring-row: flex; --missing: none; --engagement-border: var(--edge); --valid-placement: flex }
+.te-editor:has(.harbor:checked):has(.audit:checked) { --audit: inline; --audit-row: flex; --missing: none; --engagement-border: var(--edge); --valid-placement: flex }
+.te-editor:has(.north:checked):has(.ops:checked) { --ops: inline; --ops-row: flex; --missing: none; --engagement-border: var(--edge); --valid-placement: flex }
+.te-estimate .annual { display: var(--annual, none) }
+.te-estimate .spring { display: var(--spring, none) }
+.te-estimate .audit { display: var(--audit, none) }
+.te-estimate .ops { display: var(--ops, none) }
+.te-estimate .no-rate { display: var(--missing, inline) }
+.te-amount .annual { display: var(--amount-visibility, var(--annual-row, none)) }
+.te-amount .spring { display: var(--amount-visibility, var(--spring-row, none)) }
+.te-amount .audit { display: var(--amount-visibility, var(--audit-row, none)) }
+.te-amount .ops { display: var(--amount-visibility, var(--ops-row, none)) }
+.te-amount .no-rate { display: var(--amount-visibility, var(--missing, flex)) }
+.te-amount > div { align-items: center; justify-content: space-between }
+.te-estimate .reference { display: none }
+.te-estimate:has(#new-time-rate:not(:placeholder-shown)) .inherit { display: none }
+.te-estimate:has(#new-time-rate:not(:placeholder-shown)) .rate-block .reference { display: inline }
+.te-estimate:has(#new-time-rate:not(:placeholder-shown)) .te-amount {
+  --annual-row: none;
+  --spring-row: none;
+  --audit-row: none;
+  --ops-row: none;
+  --override-row: var(--valid-placement, none);
+}
+.te-editor:has(.te-field input:invalid, #new-time-rate:invalid) {
+  --amount-visibility: none;
+  --check-details: flex;
+}
+.te-amount .reference { display: var(--amount-visibility, var(--override-row, none)) }
+.te-amount .incomplete { display: var(--check-details, none) }
+.feedback p {
+  display: none;
+  padding: 8px 12px;
+  margin-top: 8px;
+  border: 1px solid var(--warn-line);
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: bold;
+  color: var(--alert);
+  background: var(--warn-bg);
+}
+:is(.te-field,.rate-block):has(:invalid) .feedback p { display: block }
+:is(.te-field,.rate-block) :invalid { border-color: var(--alert) }
+.te-editor:has(#new-time-clientId:valid) #new-time-engagementId-feedback p { display: var(--missing, block) }
+.te-editor:has(#new-time-clientId:valid) #new-time-engagementId:not(:focus) { border-color: var(--engagement-border, var(--alert)) }
+.te-editor:has(#new-time-clientId:invalid) #new-time-engagementId-feedback p { display: none }
+.te-editor:has(:is(.annual,.ops,.audit):checked):has(#new-time-projectId option:checked:not([value=""])) {
+  --project-warning: block;
+  --project-border: var(--alert);
+  --amount-visibility: none;
+  --check-details: flex;
+}
+#new-time-projectId-feedback p { display: var(--project-warning, none) }
+#new-time-projectId:not(:focus) { border-color: var(--project-border, var(--edge)) }
+.te-conversion .invalid-duration { display: none }
+.te-editor:has(#new-time-minutes:invalid) .te-conversion b span { display: none }
+.te-editor:has(#new-time-minutes:invalid) .te-conversion b .invalid-duration { display: inline }
 .rate-help { margin-top: 8px }
 .source b { font-variant-numeric: tabular-nums }
 @media (max-width: 1150px) {

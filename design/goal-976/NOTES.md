@@ -1,11 +1,11 @@
 # Log time
 
-**A · Inline guidance** keeps the familiar two columns. The empty hourly rate field sits above a short line naming the engagement and its current rate. The amount shows how 30 minutes are billed.
+## new-time-entry.html
 
-**B · Billing strip** puts the three selectors in one row. Directly below, the user can compare the engagement’s $100 rate with a typed $80 override. The amount shows which rate applies.
+The manual entry fields stay on the left and the amount stays on the right. On phones the amount follows the fields. The navigation, page header and both save actions keep their familiar positions.
 
-**C · Guided correction** places the error under the empty engagement selector. The project stays selected, and a dark panel keeps the typed $80 visible beside the missing rate message.
+The example starts with an explicit engagement selection and 30 minutes. The empty hourly rate field sits above a line showing where the $200 rate comes from. The $100 total shows the cost of half an hour. Reset is gone because it copied the rate into the field.
 
-**I recommend B.** Keeping the engagement and both rates together makes it easier to spot an unintended override before confirming or saving a draft.
+Typing a rate changes the guidance to explain that the override stays with this entry across engagement changes. Clearing the field returns to the engagement rate. If the engagement is missing or belongs to another client, the form asks for a choice beside the selector and shows “No engagement rate”. A mismatched project gets its own message. The controls keep the reviewer’s selections and typed values.
 
-All three omit Reset because it copied a rate into the field. The rate text responds to the selectors through CSS. Totals and validation are static examples. The shared stylesheet was missing, so the frame follows the supplied screenshot and phone header markup. Browser rendering was unavailable for visual verification.
+The CSS previews rates and rounding for the 30-minute example. It hides the inherited total when an override is entered. The static mockup does not calculate arbitrary inputs, submit entries or simulate server responses.

@@ -44,7 +44,7 @@
 <li><a href="#" class="ui-link">Task</a></li>
 <li><a href="#" class="ui-link">Work item</a></li>
 <li><a href="#" class="ui-link">Meeting</a></li>
-<li><a href="#" class="ui-link">Time entry</a></li></ul></details></header>
+<li><a href="new-time-entry.html" class="ui-link">Time entry</a></li></ul></details></header>
 
 <aside class="sidebar">
 <div class="rail-inner"><a class="brand ui-link" href="#"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><rect width="40" height="40" rx="11" fill="#526cf0"></rect><path d="m7 25 9-16 5 8-9 16z" fill="#fff"></path><path d="m18 25 9-16 5 8-9 16z" fill="#b9d5ff"></path></svg><span>DevMesh<small>Client operations</small></span></a>
@@ -72,65 +72,52 @@
 
 <form class="te-editor te-editor-manual" action="#">
 
-<section class="placement-panel">
-<div class="te-pane-title">
-<h2><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zm0 3h18"/></svg>Client and billing</h2></div>
-<div class="te-placement">
-<div class="te-field te-wide">
-<label class="te-label" for="new-time-clientId">Client</label>
-<div class="te-control">
-<select id="new-time-clientId" name="clientId" required>
-<option value="">Choose a client</option>
-<option value="client-1" selected class="north">Northwind Advisory</option>
-<option value="client-2" class="harbor">Harbor Lane Studio</option>
-<option value="client-3">Cedar Ridge Legal</option>
-<option value="client-4">Bluefern Clinic</option></select></div></div>
-<div class="te-field te-placement-field">
-<label class="te-label" for="new-time-engagementId">Engagement</label>
-<div class="te-control">
-<select id="new-time-engagementId" name="engagementId" required>
-<option value="">Client only</option>
-<option value="engagement-1" selected class="spring">Spring Planning Review</option>
-<option value="engagement-2" class="annual">Annual Advisory Retainer</option>
-<option value="engagement-3" class="audit">Brand Audit</option>
-<option value="engagement-4" class="ops">Operations Review</option></select></div></div>
-<div class="te-field te-placement-field">
-<label class="te-label" for="new-time-projectId">Project <span class="te-optional">(optional)</span></label>
-<div class="te-control">
-<select id="new-time-projectId" name="projectId">
-<option value="">Engagement only</option>
-<option value="project-1" selected>Website Refresh</option>
-<option value="project-2">Pricing Study</option>
-<option value="project-3">Onboarding Guide</option>
-<option value="project-4">Hiring Plan</option></select></div></div></div>
-<div class="billing">
-<div class="fallback">
-<div class="context-title" id="rate-condition"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 15l6-6m-7.5 3-2 2a4 4 0 0 0 5.7 5.7l3.3-3.3a4 4 0 0 0 0-5.7M16.5 12l2-2a4 4 0 0 0-5.7-5.7L9.5 7.6a4 4 0 0 0 0 5.7"/></svg>If you leave the hourly rate blank</div>
-<p class="source" id="rate-source" aria-live="polite">
-<span class="annual">Inherits <b>$200.00</b> from Annual Advisory Retainer</span>
-<span class="spring">Inherits <b>$100.00</b> from Spring Planning Review</span>
-<span class="audit">Inherits <b>$150.00</b> from Brand Audit</span>
-<span class="ops">Inherits <b>$128.00</b> from Operations Review</span>
-<span class="no-rate">No engagement rate</span>
-</p></div>
-<div class="override">
-<label class="te-label" for="new-time-rate">Hourly rate ($) <span class="te-optional">(optional)</span></label>
-<div class="te-control">
-<input id="new-time-rate" type="number" name="rate" value="80" min="0" step="0.01" inputmode="decimal" aria-describedby="rate-condition rate-source rate-help"></div>
-<p class="rate-help" id="rate-help">A rate you type overrides the default for this entry, even if you change engagements.</p></div></div></section>
 <div class="te-ledger">
 <section class="te-panel">
 <div class="te-pane-title">
 <h2><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m4 16 11-11 4 4L8 20l-5 1zM13 7l4 4"></path></svg><span>Manual entry</span></h2></div>
+<div class="te-placement">
+<div class="te-field te-wide">
+<label class="te-label" for="new-time-clientId">Client</label>
+<div class="te-control">
+<select id="new-time-clientId" name="clientId" required aria-describedby="new-time-clientId-feedback">
+<option value="">Choose a client</option>
+<option value="client-1" selected class="north">Northwind Advisory</option>
+<option value="client-2" class="harbor">Harbor Lane Studio</option>
+<option value="client-3">Cedar Ridge Legal</option>
+<option value="client-4">Bluefern Clinic</option></select></div>
+<div class="feedback" id="new-time-clientId-feedback" aria-live="polite"><p>Choose a client.</p></div></div>
+<div class="te-field te-placement-field">
+<label class="te-label" for="new-time-engagementId">Engagement</label>
+<div class="te-control">
+<select id="new-time-engagementId" name="engagementId" required aria-describedby="new-time-engagementId-feedback">
+<option value="">Client only</option>
+<option value="engagement-1" class="spring">Spring Planning Review</option>
+<option value="engagement-2" selected class="annual">Annual Advisory Retainer</option>
+<option value="engagement-3" class="audit">Brand Audit</option>
+<option value="engagement-4" class="ops">Operations Review</option></select></div>
+<div class="feedback" id="new-time-engagementId-feedback" aria-live="polite"><p>Choose an engagement for this client.</p></div></div>
+<div class="te-field te-placement-field">
+<label class="te-label" for="new-time-projectId">Project <span class="te-optional">(optional)</span></label>
+<div class="te-control">
+<select id="new-time-projectId" name="projectId" aria-describedby="new-time-projectId-feedback">
+<option value="">Engagement only</option>
+<option value="project-1">Website Refresh</option>
+<option value="project-2">Pricing Study</option>
+<option value="project-3">Onboarding Guide</option>
+<option value="project-4">Hiring Plan</option></select></div>
+<div class="feedback" id="new-time-projectId-feedback" aria-live="polite"><p>This project belongs to another engagement. Choose a matching project or select “Engagement only”.</p></div></div></div>
 <div class="te-fields">
 <div class="te-field">
 <label class="te-label" for="new-time-date">Date</label>
 <div class="te-control">
-<input id="new-time-date" type="date" name="date" value="2026-12-21" required=""></div></div>
+<input id="new-time-date" type="date" name="date" value="2026-12-21" required="" aria-describedby="new-time-date-feedback"></div>
+<div class="feedback" id="new-time-date-feedback" aria-live="polite"><p>Enter a date.</p></div></div>
 <div class="te-field">
 <label class="te-label" for="new-time-minutes">Minutes</label>
 <div class="te-control">
-<input id="new-time-minutes" type="number" name="minutes" value="30" min="1" step="1" inputmode="numeric" required=""></div></div>
+<input id="new-time-minutes" type="number" name="minutes" value="30" min="1" step="1" inputmode="numeric" required="" aria-describedby="new-time-minutes-feedback"></div>
+<div class="feedback" id="new-time-minutes-feedback" aria-live="polite"><p>Enter a whole number of minutes greater than zero.</p></div></div>
 <div class="te-field">
 <label class="te-label" for="new-time-kind">Kind</label>
 <div class="te-control">
@@ -157,10 +144,38 @@
 <h2><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 21V3l3 2 4-2 4 2 3-2v18l-3-2-4 2-4-2zM9 9h6m-6 4h6"></path></svg><span>Entry amount</span></h2></div>
 <div class="te-calc">
 <div class="te-conversion">
-<div><span>Actual time</span><b>30 min</b></div><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14m-6-6 6 6-6 6"></path></svg>
-<div><span>Rounded</span><b>0.50 h</b></div></div>
-<p class="te-hint">Exact minutes</p></div>
-<div class="te-amount"><span>0.50 h × $80</span><strong class="total">$40.00</strong></div>
+<div><span>Actual time</span><b><span>30 min</span><span class="invalid-duration">—</span></b></div><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14m-6-6 6 6-6 6"></path></svg>
+<div><span>Rounded</span><b><span class="invalid-duration">—</span><span class="annual">0.5 h</span><span class="spring">0.50 h</span><span class="audit">0.5 h</span><span class="ops">1 h</span><span class="no-rate">—</span></b></div></div>
+<p class="te-hint">
+<span class="annual">Nearest quarter hour</span>
+<span class="spring">Exact minutes</span>
+<span class="audit">Nearest half hour</span>
+<span class="ops">Nearest whole hour</span>
+<span class="no-rate">Choose an engagement to see rounding.</span>
+</p>
+<div class="rate-block">
+<label class="te-label" for="new-time-rate">Hourly rate ($) <span class="te-optional">(optional)</span></label>
+<div class="te-control">
+<input id="new-time-rate" type="number" name="rate" value="" placeholder=" " min="0" step="0.01" inputmode="decimal" aria-describedby="rate-source rate-help rate-feedback"></div>
+<div class="feedback" id="rate-feedback" aria-live="polite"><p>Enter a rate of zero or more with up to two decimal places.</p></div>
+<div class="linked-rate"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 15l6-6m-7.5 3-2 2a4 4 0 0 0 5.7 5.7l3.3-3.3a4 4 0 0 0 0-5.7M16.5 12l2-2a4 4 0 0 0-5.7-5.7L9.5 7.6a4 4 0 0 0 0 5.7"/></svg>
+<p class="source" id="rate-source" aria-live="polite">
+<span class="annual"><span class="reference">If blank, this entry inherits</span><span class="inherit">Inherits</span> <b>$200.00</b> from Annual Advisory Retainer</span>
+<span class="spring"><span class="reference">If blank, this entry inherits</span><span class="inherit">Inherits</span> <b>$100.00</b> from Spring Planning Review</span>
+<span class="audit"><span class="reference">If blank, this entry inherits</span><span class="inherit">Inherits</span> <b>$150.00</b> from Brand Audit</span>
+<span class="ops"><span class="reference">If blank, this entry inherits</span><span class="inherit">Inherits</span> <b>$128.00</b> from Operations Review</span>
+<span class="no-rate">No engagement rate</span>
+</p></div>
+<p class="rate-help" id="rate-help"><span class="inherit">Leave blank to use the engagement rate. A rate you enter applies only to this entry.</span><span class="reference">Your rate stays with this entry when you change engagements. Clear the field to use the engagement rate.</span></p></div></div>
+<div class="te-amount" aria-live="polite">
+<div class="annual"><span>0.5 h × $200</span><strong class="total">$100.00</strong></div>
+<div class="spring"><span>0.50 h × $100</span><strong class="total">$50.00</strong></div>
+<div class="audit"><span>0.5 h × $150</span><strong class="total">$75.00</strong></div>
+<div class="ops"><span>1 h × $128</span><strong class="total">$128.00</strong></div>
+<div class="reference"><span>Using your hourly rate</span><strong>—</strong></div>
+<div class="no-rate"><span>Choose an engagement</span><strong>—</strong></div>
+<div class="incomplete"><span>Check entry details</span><strong>—</strong></div>
+</div>
 <div class="te-commit">
 <button type="button" name="action" value="confirm" class="action-primary"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m4 12 5 5L20 6"></path></svg><span>Confirm entry</span></button>
 <button type="button" name="action" value="draft" class="action-secondary"><span>Save draft</span></button>
