@@ -27,10 +27,15 @@ import { MissingRecordError } from "./model.ts";
 import {
   defaultInvoicePeriod,
   invoicePanelInput,
+  invoicePrefixOf,
+  openingReviewState,
+  refusedReviewState,
   renderInvoicePeriodForm,
   renderInvoicePreviewFromContext,
+  renderInvoiceReviewArea,
   renderLockedInvoiceResult,
   selectUnpricedInvoiceEntries,
+  setupReviewState,
   type InvoicePanelInput,
 } from "./invoice-panels.ts";
 import { renderTimeLedger } from "./time-ledger.ts";
@@ -138,9 +143,11 @@ export function renderInvoiceMemoPage(context: TimePageContext): Page {
   const locked = lockedInvoiceNumbers(context.snapshot)
     .map((number) => renderLockedInvoiceResult({ ...input, prefix: `${MEMO_PREFIX}-${number}` }, number))
     .join("");
+  const review = invoicePrefixOf(context.snapshot) === "" ? setupReviewState() : openingReviewState();
   const body =
     `<div class="inv-layout" data-invoice-page${dataAttr("data-instance", MEMO_PREFIX)}>` +
     renderInvoicePeriodForm(input) +
+    renderInvoiceReviewArea(input, review) +
     locked +
     `</div>`;
   return renderPage("Invoice memo", body, {
@@ -506,10 +513,11 @@ function correctedInvoiceForm(
   };
   const period = renderInvoicePeriodForm(input);
   if (matched.pattern !== "/time/invoice-memo/preview") return period;
+  const review = renderInvoiceReviewArea(input, refusedReviewState(invoicePrefixOf(snapshot) !== ""));
   const defaults = defaultInvoicePeriod(snapshot, now);
   const from = error.values.from ?? defaults.from;
   const to = error.values.to ?? defaults.to;
-  return period + unpricedEditors(snapshot, now, from, to, prefix);
+  return period + review + unpricedEditors(snapshot, now, from, to, prefix);
 }
 
 /**

@@ -248,7 +248,15 @@ export const INVOICE_PANEL_STYLES = [
   // At phone width the number group spans the date pair above the full-width submit action, so the two dated controls sit side by side in one row.
   // The paired-date layout serves the phone and the narrow desktop after the rail appears: Chromium measured 81.5 px usable dates at 901 px in the four-column grid and 110 px from 995 px up, so the interval ends at 1000 px where the four-column grid is readable again.
   "@media (max-width:760px),(min-width:901px) and (max-width:1000px){.inv-period-fields{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--space-2);row-gap:var(--space-3)}.inv-period-fields .inv-number,.inv-period-fields button[type=submit]{grid-column:1 / -1}.inv-period-fields button[type=submit]{justify-content:center}}",
-  ".inv-prerequisite{margin:var(--space-0);color:var(--muted);font-size:var(--size-sm);overflow-wrap:anywhere}",
+  ".inv-prerequisite{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:var(--space-0);padding:var(--space-2) var(--space-3);border-radius:var(--radius-control);background:var(--warning-bg);color:var(--warning-text);font-size:var(--size-sm);font-weight:var(--weight-semibold);line-height:var(--line-height);overflow-wrap:anywhere}",
+  ".inv-prerequisite .ico{width:16px;height:16px;flex:0 0 auto}",
+  ".inv-prerequisite>span{flex:1 1 12ch;min-width:0;overflow-wrap:anywhere}",
+  ".inv-prerequisite>a{flex:0 0 auto;display:inline-flex;align-items:center;gap:var(--space-2);min-height:44px;padding:var(--space-2) var(--space-4);font-weight:var(--weight-semibold)}",
+  ".inv-guidance{margin:var(--space-0);padding:var(--space-4);color:var(--muted);font-size:var(--size-sm);line-height:var(--line-height);overflow-wrap:anywhere}",
+  ".inv-disabled,.inv-mark-trigger:disabled{opacity:.55;cursor:not-allowed}",
+  ".inv-period button[type=submit]:disabled{border-color:var(--divider);background:var(--surface-muted);color:var(--muted)}",
+  // At the narrowest widths the prerequisite's settings action takes the row beneath its explanation, so neither is squeezed.
+  "@media (max-width:420px){.inv-prerequisite>a{flex:1 1 100%;justify-content:center}}",
   ".inv-ledger{display:grid;grid-template-columns:minmax(0,2fr) minmax(315px,1fr);gap:var(--space-6);align-items:start;min-width:0}",
   ".inv-panel,.inv-estimate,.inv-locked{background:var(--surface);border:1px solid var(--divider);border-radius:var(--radius-panel);min-width:0;padding:var(--space-0)}",
   ".inv-pane-title{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-4);min-width:0}",
