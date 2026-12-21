@@ -1105,13 +1105,17 @@ describe("manual time-entry corrections", () => {
 
     const retried = await withScriptlessPage(async (browser) => {
       await browser.setContent(body);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-field="minutes"]').fill("30");
       const state = await readEditor(browser);
       const confirming = await serializeEditor(browser, "confirm");
       return { state, confirming, drafted: await serializeEditor(browser, "draft") };
     });
     assert.equal(retried.confirming.controls.projectId, "project-1", "the unavailable project survives serialization");
+    assert.equal(retried.confirming.controls.minutes, "30");
     assert.equal(retried.drafted.controls.action, "draft", "Save draft submits the retained project too");
     assert.equal(retried.drafted.controls.projectId, "project-1");
+    assert.equal(retried.drafted.controls.minutes, "30");
     assert.deepEqual(retried.state.selected, { client: "client-1", engagement: "engagement-1", project: "project-1" });
     for (const attempt of [retried.confirming, retried.drafted]) {
       const again = await send(base, { method: "POST", path: attempt.action, form: attempt.controls });
@@ -1127,9 +1131,11 @@ describe("manual time-entry corrections", () => {
     }
     assert.equal((store.snapshot().timeEntries ?? []).length, 0, "the refused retries write nothing");
 
+    // Scripted replacement and clearing resolve the unavailable project in place.
     for (const choice of ["project-2", ""] as const) {
-      const resolved = await withScriptlessPage(async (browser) => {
-        await browser.setContent(body);
+      const fresh = await archivedProject();
+      const resolved = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+        await openRendered(browser, fresh.base, fresh.body);
         const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
         await form.locator('[data-field="minutes"]').fill("30");
         await form.locator('[data-placement-select="project"]').selectOption(choice);
@@ -1139,39 +1145,38 @@ describe("manual time-entry corrections", () => {
       assert.equal(resolved.serialized.controls.projectId, choice, "the project replacement or clearing is submitted");
       assert.equal(resolved.serialized.controls.engagementId, "engagement-1");
       assert.equal(resolved.state.selected.project, choice);
-      const saved = await send(base, { method: "POST", path: resolved.serialized.action, form: resolved.serialized.controls });
+      assert.equal(resolved.state.projectReason, "", "the obsolete explanation is removed on replacement");
+      const saved = await send(fresh.base, { method: "POST", path: resolved.serialized.action, form: resolved.serialized.controls });
       assert.equal(saved.status, 303, `${choice === "" ? "Engagement only" : "Review"} saves the correction`);
-      const entries = store.snapshot().timeEntries ?? [];
+      const entries = fresh.store.snapshot().timeEntries ?? [];
       assert.equal(entries.length, 1, "exactly one entry is committed");
       assert.equal(entries[0]!.projectId, choice === "" ? undefined : "project-2");
       assert.equal(entries[0]!.engagementId, "engagement-1");
       assert.equal(entries[0]!.state, "confirmed");
-      await store.setArchived("project", entries[0]!.projectId ?? "", false).catch(() => undefined);
-      if (choice === "") break;
-      // Remove the committed entry for the second resolution run by opening a fresh app.
-      break;
     }
-    // A fresh app resolves the cleared project through Engagement only.
-    const clearedRun = await archivedProject();
-    const clearedResolved = await withScriptlessPage(async (browser) => {
-      await browser.setContent(clearedRun.body);
-      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
-      await form.locator('[data-field="minutes"]').fill("30");
-      await form.locator('[data-placement-select="project"]').selectOption("");
-      const state = await readEditor(browser);
-      return { state, serialized: await serializeEditor(browser, "confirm") };
-    });
-    assert.equal(clearedResolved.serialized.controls.projectId, "", "Engagement only submits the empty project value");
-    assert.equal(clearedResolved.state.selected.project, "", "the cleared project stays cleared");
-    const clearedSaved = await send(clearedRun.base, {
-      method: "POST",
-      path: clearedResolved.serialized.action,
-      form: clearedResolved.serialized.controls,
-    });
-    assert.equal(clearedSaved.status, 303);
-    const clearedEntry = onlyEntry(clearedRun.store);
-    assert.equal(clearedEntry.engagementId, "engagement-1");
-    assert.equal(clearedEntry.projectId, undefined, "no project was chosen");
+
+    // Scriptless replacement and clearing keep working without the page script.
+    for (const choice of ["project-2", ""] as const) {
+      const fresh = await archivedProject();
+      const resolved = await withScriptlessPage(async (browser) => {
+        await browser.setContent(fresh.body);
+        const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+        await form.locator('[data-field="minutes"]').fill("30");
+        await form.locator('[data-placement-select="project"]').selectOption(choice);
+        const state = await readEditor(browser);
+        return { state, serialized: await serializeEditor(browser, "confirm") };
+      });
+      assert.equal(resolved.serialized.controls.projectId, choice, "the scriptless project replacement or clearing is submitted");
+      assert.equal(resolved.serialized.controls.engagementId, "engagement-1");
+      assert.equal(resolved.state.selected.project, choice);
+      const saved = await send(fresh.base, { method: "POST", path: resolved.serialized.action, form: resolved.serialized.controls });
+      assert.equal(saved.status, 303, `${choice === "" ? "Engagement only" : "Review"} saves the scriptless correction`);
+      const entries = fresh.store.snapshot().timeEntries ?? [];
+      assert.equal(entries.length, 1, "exactly one entry is committed");
+      assert.equal(entries[0]!.projectId, choice === "" ? undefined : "project-2");
+      assert.equal(entries[0]!.engagementId, "engagement-1");
+      assert.equal(entries[0]!.state, "confirmed");
+    }
   });
 
   it("escapes stored project, engagement and label text in every correction explanation", async () => {

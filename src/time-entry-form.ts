@@ -330,11 +330,22 @@ function renderPlacementMarkup(
       `<select id="${escapeHtml(controlId(prefix, "engagementId"))}" name="engagementId" data-placement-select="engagement" required>${engagementOptions}</select>`;
     const projectControl =
       `<select id="${escapeHtml(controlId(prefix, "projectId"))}" name="projectId" data-placement-select="project">${projectOptions}</select>`;
+    const chosenClient = options.clients.find((client) => client.id === selection.clientId);
+    const visibleEngagements = options.engagements.filter((engagement) => engagement.clientId === selection.clientId);
+    let prerequisite = "";
+    if (selection.clientId !== "") {
+      if (visibleEngagements.length === 0) {
+        prerequisite = `Add an engagement for ${chosenClient?.name ?? selection.clientId} before logging this time.`;
+      } else if (visibleEngagements.length > 1 && selection.engagementId === "") {
+        prerequisite = `Choose an engagement for ${chosenClient?.name ?? selection.clientId}.`;
+      }
+    }
     return (
       `<div class="te-placement">` +
       labelled(prefix, "clientId", "Client", clientControl, errors, "te-field te-wide") +
       labelled(prefix, "engagementId", "Engagement", engagementControl, errors, "te-field te-placement-field") +
       labelled(prefix, "projectId", "Project", projectControl, errors, "te-field te-placement-field", true) +
+      `<p class="te-prerequisite" data-placement-prerequisite${prerequisite === "" ? " hidden" : ""}>${escapeHtml(prerequisite)}</p>` +
       `</div>`
     );
   }
@@ -669,6 +680,9 @@ export function renderManualAmountCard(
   }
   generated.push(`${keep} .te-amount-live{display:flex}`);
   generated.push(`${keep} .te-amount-neutral{display:none}`);
+  // The manual description placeholder is real text, so it takes the theme's
+  // muted foreground instead of the browser's default grey.
+  generated.push(".te-editor-manual [data-field=\"description\"]::placeholder{color:var(--muted)}");
   const style = `<style>${generated.join("")}</style>`;
   return (
     `<aside class="te-estimate panel te-estimate-manual" aria-label="Entry amount">` +
@@ -900,13 +914,13 @@ export function renderManualEditor(input: EditorInput): string {
     ? undefined
     : options.engagements.find((engagement) => engagement.id === projectOption.engagementId);
   const placementConflict =
-    compatible !== undefined &&
+    engagementOption !== undefined &&
     projectOption !== undefined &&
     owningEngagement !== undefined &&
-    projectOption.engagementId !== compatible.id
+    projectOption.engagementId !== engagementOption.id
       ? {
           projectId: projectOption.id,
-          message: incompatibleProjectMessage(projectOption, owningEngagement, compatible),
+          message: incompatibleProjectMessage(projectOption, owningEngagement, engagementOption),
         }
       : undefined;
   const derived: FieldError[] = [];
