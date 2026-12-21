@@ -455,6 +455,101 @@ function validRateText(raw: string): boolean {
   return /^[0-9]+(\.[0-9]{1,2})?$/.test(raw);
 }
 
+/** What one manual-entry correction prepares before any field is validated. */
+interface PreparedNewEntry {
+  /** The values a refusal shows again: restored context and refreshed pricing. */
+  readonly values: FormValues;
+  /** True when an empty engagement still had unresolved correction context. */
+  readonly unresolvedEngagement: boolean;
+  /** True when the rate is the replacement's copied amount rather than an override. */
+  readonly inheritsReplacement: boolean;
+}
+
+/**
+ * Prepare one manual-entry submission's correction decision before any field
+ * validation can throw, reading every allowed own property through `text` and
+ * never inventing placement or billing terms of its own.
+ *
+ * An empty or omitted submitted engagement keeps its context for redisplay: a
+ * nonempty `pendingEngagementId` has precedence, otherwise a nonempty
+ * `correctionEngagementId` is restored when it is absent from the visible
+ * engagements while a client or project remains, or when the submitted visible
+ * project belongs to another engagement. The independently submitted client,
+ * project, rate and correction metadata are preserved in every case, and an
+ * ordinary fully cleared placement is left to the store's resolver. A nonempty
+ * submitted engagement differing from the rendered correction engagement is an
+ * explicit visible replacement: its displayed rate and correction context are
+ * refreshed from the replacement's terms when the submitted rate is blank or a
+ * complete valid amount numerically equal to the previous inherited amount, so
+ * the store inherits the replacement's current pricing, while a distinct
+ * override, zero included, and an invalid rate string are kept as submitted.
+ */
+function prepareNewEntry(
+  values: Record<string, string>,
+  placement: NewEntryPlacementFacts,
+): PreparedNewEntry {
+  const pendingEngagementId = text(values, "pendingEngagementId") ?? "";
+  const submittedEngagementId = text(values, "engagementId") ?? "";
+  const submittedClientId = text(values, "clientId") ?? "";
+  const submittedProjectId = text(values, "projectId") ?? "";
+  const correctionEngagementId = text(values, "correctionEngagementId") ?? "";
+  const correctionInheritedRate = text(values, "correctionInheritedRate") ?? "";
+  const replacement =
+    submittedEngagementId !== "" && submittedEngagementId !== correctionEngagementId
+      ? placement.engagements.find((engagement) => engagement.id === submittedEngagementId)
+      : undefined;
+  const replacementDefault =
+    replacement === undefined || replacement.hourlyRate === null ? "" : String(replacement.hourlyRate);
+  const submittedRateText = text(values, "rate") ?? "";
+  const unchangedInherited =
+    submittedRateText !== "" &&
+    correctionInheritedRate !== "" &&
+    validRateText(submittedRateText) &&
+    validRateText(correctionInheritedRate) &&
+    Number(submittedRateText) === Number(correctionInheritedRate);
+  const inheritsReplacement = replacement !== undefined && (submittedRateText === "" || unchangedInherited);
+  const prepared: FormValues = inheritsReplacement
+    ? {
+        ...values,
+        rate: replacementDefault,
+        correctionEngagementId: submittedEngagementId,
+        correctionInheritedRate: replacementDefault,
+      }
+    : values;
+  if (submittedEngagementId !== "") {
+    return { values: prepared, unresolvedEngagement: false, inheritsReplacement };
+  }
+  if (pendingEngagementId !== "") {
+    return {
+      values: { ...prepared, engagementId: pendingEngagementId },
+      unresolvedEngagement: true,
+      inheritsReplacement,
+    };
+  }
+  if (correctionEngagementId === "") {
+    return { values: prepared, unresolvedEngagement: false, inheritsReplacement };
+  }
+  const previousVisible = placement.engagements.some(
+    (engagement) => engagement.id === correctionEngagementId,
+  );
+  const placementRemains = submittedClientId !== "" || submittedProjectId !== "";
+  const selectedProject =
+    submittedProjectId === ""
+      ? undefined
+      : placement.projects.find((project) => project.id === submittedProjectId);
+  const projectConflict =
+    selectedProject !== undefined && selectedProject.engagementId !== correctionEngagementId;
+  const unresolved = (!previousVisible && placementRemains) || projectConflict;
+  if (!unresolved) {
+    return { values: prepared, unresolvedEngagement: false, inheritsReplacement };
+  }
+  return {
+    values: { ...prepared, engagementId: correctionEngagementId },
+    unresolvedEngagement: true,
+    inheritsReplacement,
+  };
+}
+
 /**
  * Read the manual-entry creation form. Placement selectors and the optional
  * type and rate are copied only when supplied and nonempty; the rate inherits
@@ -463,14 +558,18 @@ function validRateText(raw: string): boolean {
  *
  * A correction carries the identity of the engagement its editor was rendered
  * for and, only when the rendered rate was a copy of that engagement's price,
- * `correctionInheritedRate`. An empty or omitted engagement cannot resolve still
- * unresolved correction context: a previous engagement that has become
- * unavailable with a placement remaining, or a still-conflicting visible
- * project, restores the previous engagement for redisplay and is refused before
- * the store input is built. An explicitly selected replacement engagement omits
- * the rate when it is blank or still the previous inherited amount by value,
- * so the store copies the replacement's current terms; a distinct valid override
- * is kept.
+ * `correctionInheritedRate`. That context is prepared before any field is
+ * validated: an empty or omitted engagement restores the pending or previous
+ * engagement for redisplay when its correction is still unresolved, and an
+ * explicit visible replacement refreshes the displayed rate and its inherited
+ * context from the replacement's terms. Field refusals keep those prepared
+ * values and the existing messages and order, a valid submission whose empty
+ * engagement is still unresolved is refused with `Choose another engagement
+ * before saving this entry.` before the store input is built, and an ordinary
+ * fully cleared placement keeps the store's own empty-placement refusal. An
+ * explicit replacement omits `rate` when it is blank or still the previous
+ * inherited amount by value, so the store copies the replacement's current
+ * terms; a distinct valid override is kept.
  */
 export function readNewEntryForm(
   form: FormValues,
@@ -484,52 +583,12 @@ export function readNewEntryForm(
     const message = "action must name draft or confirm.";
     throw refusal(action, values, fields, message);
   }
-  // The correction context: a retained unavailable engagement is carried in a
-  // hidden field so an omitted or empty engagement choice can be refused
-  // instead of silently inferred by the store. The values shown again restore
-  // that pending id as the engagement selector's own value; the submitted
-  // engagement is read separately, and the hidden function never supplies
-  // placement or billing terms of its own.
-  const pendingEngagementId = text(values, "pendingEngagementId") ?? "";
-  const submittedEngagementId = text(values, "engagementId") ?? "";
-  const submittedClientId = text(values, "clientId") ?? "";
-  const submittedProjectId = text(values, "projectId") ?? "";
-  const correctionEngagementId = text(values, "correctionEngagementId") ?? "";
-  const correctionInheritedRate = text(values, "correctionInheritedRate") ?? "";
-  const correctionValues =
-    pendingEngagementId !== "" && submittedEngagementId === ""
-      ? { ...values, engagementId: pendingEngagementId }
-      : values;
-  // Replacement pricing is prepared before any field validation can throw, so
-  // a refused replacement is shown with the replacement's own default copied
-  // amount and a regenerated correction context rather than the old copied
-  // amount, which a later retry could otherwise read as an override. A nonempty
-  // submitted engagement differing from the rendered correction engagement is an
-  // explicit replacement; a blank rate or a complete valid rate numerically
-  // equal to the previous inherited amount leaves the store to inherit the
-  // replacement's current rate. Distinct overrides, zero included, are kept.
-  const replacement =
-    submittedEngagementId !== "" && submittedEngagementId !== correctionEngagementId
-      ? placement.engagements.find((engagement) => engagement.id === submittedEngagementId)
-      : undefined;
-  const replacementDefault =
-    replacement === undefined || replacement.hourlyRate === null ? "" : String(replacement.hourlyRate);
-  const submittedRateText = text(correctionValues, "rate") ?? "";
-  const unchangedInherited =
-    submittedRateText !== "" &&
-    correctionInheritedRate !== "" &&
-    validRateText(submittedRateText) &&
-    validRateText(correctionInheritedRate) &&
-    Number(submittedRateText) === Number(correctionInheritedRate);
-  const inheritsReplacement = replacement !== undefined && (submittedRateText === "" || unchangedInherited);
-  const effectiveValues: FormValues = inheritsReplacement
-    ? {
-        ...correctionValues,
-        rate: replacementDefault,
-        correctionEngagementId: submittedEngagementId,
-        correctionInheritedRate: replacementDefault,
-      }
-    : correctionValues;
+  // The correction decision is made once, before Minutes, Kind, Type or Rate
+  // can refuse, so every refusal keeps the restored engagement, the refreshed
+  // replacement pricing and the independently submitted strings.
+  const prepared = prepareNewEntry(values, placement);
+  const effectiveValues = prepared.values;
+  const inheritsReplacement = prepared.inheritsReplacement;
   const date = text(effectiveValues, "date") ?? "";
   const minutesText = text(effectiveValues, "minutes") ?? "";
   const kindText = text(effectiveValues, "kind") ?? "";
@@ -546,41 +605,17 @@ export function readNewEntryForm(
     : rateText === undefined || rateText === ""
       ? undefined
       : rateValue(rateText, action, effectiveValues, fields);
-  // An unresolved correction with an empty or omitted engagement is refused
-  // before the store input is built, even when a project could supply an
-  // engagement, so no unresolved placement is inferred and saved.
-  if (pendingEngagementId !== "" && submittedEngagementId === "") {
+  // A restored engagement is for redisplay only and never counts as a
+  // submitted replacement: once the fields are valid, an unresolved empty or
+  // omitted engagement is refused before the store input is built, even when a
+  // project could supply an engagement, so nothing is silently inferred.
+  if (prepared.unresolvedEngagement) {
     throw refusal(
       action,
       effectiveValues,
       fields,
       "Choose another engagement before saving this entry.",
     );
-  }
-  // The same unresolved decision covers a correction whose rendered engagement
-  // has become unavailable while a placement remains, and a still-conflicting
-  // visible project, which an empty engagement cannot resolve through its stored
-  // owner. The previous engagement is restored for the refused editor; a fully
-  // cleared placement keeps its ordinary empty-placement refusal.
-  if (correctionEngagementId !== "" && submittedEngagementId === "") {
-    const previousVisible = placement.engagements.some(
-      (engagement) => engagement.id === correctionEngagementId,
-    );
-    const placementRemains = submittedClientId !== "" || submittedProjectId !== "";
-    const selectedProject =
-      submittedProjectId === ""
-        ? undefined
-        : placement.projects.find((project) => project.id === submittedProjectId);
-    const projectConflict =
-      selectedProject !== undefined && selectedProject.engagementId !== correctionEngagementId;
-    if ((!previousVisible && placementRemains) || projectConflict) {
-      throw refusal(
-        action,
-        { ...effectiveValues, engagementId: correctionEngagementId },
-        fields,
-        "Choose another engagement before saving this entry.",
-      );
-    }
   }
   const state: TimeEntryState = submit === "confirm" ? "confirmed" : "draft";
   const input: TimeEntryCreate = {
