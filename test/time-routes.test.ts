@@ -536,6 +536,70 @@ describe("D1 manual entry creation", () => {
     assert.equal(form.outer.includes("Hidden Pilot"), false, "an archived project is neither offered nor named");
   });
 
+  it("D1: tells duplicate project names apart on parser and store refusals", async () => {
+    // North owning Build with Launch and Review, listed before South's Support with Pilot and Review.
+    const store = await openStore(tempDir());
+    opened.push(store);
+    await store.createClient({ name: "North" });
+    await store.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 300, roundingRule: "quarter_hour" });
+    await store.createProject({ engagementId: "engagement-1", name: "Launch" });
+    await store.createProject({ engagementId: "engagement-1", name: "Review" });
+    await store.createClient({ name: "South" });
+    await store.createEngagement({ clientId: "client-2", name: "Support", hourlyRate: 200, roundingRule: "half_hour" });
+    await store.createProject({ engagementId: "engagement-2", name: "Pilot" });
+    await store.createProject({ engagementId: "engagement-2", name: "Review" });
+    const before = JSON.stringify(store.snapshot());
+    const expected = [
+      ["", "Choose a project", false],
+      ["project-1", "Launch", true],
+      ["project-2", "Review (Project #2)", false],
+      ["project-3", "Pilot", false],
+      ["project-4", "Review (Project #4)", false],
+    ];
+
+    const parser = readForm(
+      renderFormError(
+        await refusal(store, {
+          projectId: "project-1",
+          date: "2026-12-18",
+          minutes: "0",
+          kind: "prep",
+          type: "billable",
+          description: "Planning",
+          rate: "80",
+          action: "confirm",
+        }),
+      ),
+    );
+    assert.equal(parser.action, "/new/time-entry", "the shared form posts at the manual-entry destination");
+    assert.equal(parser.value("projectId"), "project-1");
+    assert.deepEqual(
+      parser.control("projectId")!.choices.map((choice) => [choice.value, choice.label, choice.selected]),
+      expected,
+      "the parser refusal offers every project, the duplicate names disambiguated",
+    );
+
+    const validation = readForm(
+      renderFormError(
+        await refusal(store, {
+          projectId: "project-1",
+          date: "2026-12-18",
+          minutes: "30",
+          kind: "prep",
+          description: "",
+          action: "confirm",
+        }),
+      ),
+    );
+    assert.equal(validation.value("projectId"), "project-1");
+    assert.deepEqual(
+      validation.control("projectId")!.choices.map((choice) => [choice.value, choice.label, choice.selected]),
+      expected,
+      "the store refusal offers the same disambiguated choices",
+    );
+    assert.equal(JSON.stringify(store.snapshot()), before, "neither refusal writes anything");
+  });
+
   it("D2: recognizes a submitted engagement that disappeared during the queued write and keeps its project refusal", async () => {
     const store = await seeded();
     await store.createProject({ engagementId: "engagement-1", name: "Review" });
