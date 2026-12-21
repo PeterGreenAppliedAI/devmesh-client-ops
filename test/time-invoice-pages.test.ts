@@ -263,7 +263,9 @@ async function assertPeriodLayout(
 
   // The width's own arrangement: the paired layout puts the number group above
   // a shared From/To row with the action spanning the pair; otherwise one row.
-  const paired = number.box.bottom <= from.box.top + LAYOUT_EPSILON || width <= 760;
+  // Geometry only picks the arrangement up to 901 px, so the desktop width still
+  // exercises the one-row branch and the phone width the paired branch.
+  const paired = width <= 760 || (width <= 901 && number.box.bottom <= from.box.top + LAYOUT_EPSILON);
   if (paired) {
     // The number group first, then both dates in one equal-width row, then the
     // action spanning the combined date row width.
