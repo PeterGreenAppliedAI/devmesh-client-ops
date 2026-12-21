@@ -317,7 +317,14 @@ function renderPlacementMarkup(
     `<option value=""${selection.projectId === "" ? " selected" : ""}>Engagement only</option>`,
     retainedProject,
     ...options.projects.map((project) => {
-      const disabled = selection.engagementId !== "" && project.engagementId !== selection.engagementId;
+      // A manual correction whose engagement is unavailable offers the visible
+      // projects of the submitted client as immediate replacements, so the
+      // replacement project needs no separate failed submission. Every other
+      // placement, including the timer renderer, keeps the engagement filter.
+      const disabled =
+        unavailable?.engagement !== undefined
+          ? selection.clientId !== "" && project.clientId !== selection.clientId
+          : selection.engagementId !== "" && project.engagementId !== selection.engagementId;
       return (
         `<option value="${escapeHtml(project.id)}"${dataAttr("data-engagement", project.engagementId)}${dataAttr("data-client", project.clientId)}${dataAttr("data-name", project.label)}${project.id === selection.projectId ? " selected" : ""}${disabled ? " disabled hidden" : ""}>${escapeHtml(project.label)}</option>`
       );
@@ -748,6 +755,7 @@ export function renderManualEditor(input: EditorInput): string {
   );
   return (
     `<form method="post" action="${escapeHtml(TIME_ACTION_TARGETS["new-entry"])}" class="te-editor te-editor-manual" data-form data-time-editor data-mode="manual"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", rule)}${dataAttr("data-default-rate", defaultRate)} novalidate>` +
+    (unavailableEngagement === undefined ? "" : hiddenField("pendingEngagementId", unavailableEngagement.id)) +
     renderSummary(prepared) +
     `<div class="te-ledger">` +
     `<section class="te-panel">` +

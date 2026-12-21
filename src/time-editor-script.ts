@@ -198,6 +198,8 @@ const TIME_EDITOR_SCRIPT_LINES = [
   "      var ename=retained.getAttribute('data-name')||retained.value;",
   "      if(retained.parentNode!==null){retained.parentNode.removeChild(retained);}",
   "      clearUnavailableError(root,engSel,retained,'engagementId',ename+' is unavailable. Choose another engagement.');",
+  "      var pendingEngagement=root.querySelector('input[name=\"pendingEngagementId\"]');",
+  "      if(pendingEngagement!==null&&pendingEngagement.parentNode!==null){pendingEngagement.parentNode.removeChild(pendingEngagement);}",
   "      retained=null;",
   "    }",
   "  }",

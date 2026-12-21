@@ -82,6 +82,7 @@ export const TIME_ACTION_FIELDS: Readonly<Record<TimeAction, readonly string[]>>
     "type",
     "rate",
     "action",
+    "pendingEngagementId",
   ]),
   "timer-start": Object.freeze([
     "clientId",
@@ -435,21 +436,44 @@ export function readNewEntryForm(form: FormValues): NewEntryForm {
     const message = "action must name draft or confirm.";
     throw refusal(action, values, fields, message);
   }
-  const date = text(values, "date") ?? "";
-  const minutesText = text(values, "minutes") ?? "";
-  const kindText = text(values, "kind") ?? "";
-  const description = text(values, "description") ?? "";
-  const minutes = positiveInteger(minutesText, "minutes", action, values, fields);
-  const kind = enumValue<TimeEntryKind>(kindText, TIME_ENTRY_KINDS, "kind", action, values, fields);
-  const typeText = text(values, "type");
+  // The correction context: a retained unavailable engagement is carried in a
+  // hidden field so an omitted or empty engagement choice can be refused
+  // instead of silently inferred by the store. The values shown again restore
+  // that pending id as the engagement selector's own value; the submitted
+  // engagement is read separately, and the hidden function never supplies
+  // placement or billing terms of its own.
+  const pendingEngagementId = text(values, "pendingEngagementId") ?? "";
+  const submittedEngagementId = text(values, "engagementId") ?? "";
+  const correctionValues =
+    pendingEngagementId !== "" && submittedEngagementId === ""
+      ? { ...values, engagementId: pendingEngagementId }
+      : values;
+  const date = text(correctionValues, "date") ?? "";
+  const minutesText = text(correctionValues, "minutes") ?? "";
+  const kindText = text(correctionValues, "kind") ?? "";
+  const description = text(correctionValues, "description") ?? "";
+  const minutes = positiveInteger(minutesText, "minutes", action, correctionValues, fields);
+  const kind = enumValue<TimeEntryKind>(kindText, TIME_ENTRY_KINDS, "kind", action, correctionValues, fields);
+  const typeText = text(correctionValues, "type");
   const type = typeText === undefined || typeText === ""
     ? undefined
-    : enumValue<TimeEntryType>(typeText, TIME_ENTRY_TYPES, "type", action, values, fields);
-  const rateText = text(values, "rate");
-  const rate = rateText === undefined || rateText === "" ? undefined : rateValue(rateText, action, values, fields);
+    : enumValue<TimeEntryType>(typeText, TIME_ENTRY_TYPES, "type", action, correctionValues, fields);
+  const rateText = text(correctionValues, "rate");
+  const rate = rateText === undefined || rateText === "" ? undefined : rateValue(rateText, action, correctionValues, fields);
+  // An unresolved correction with an empty or omitted engagement is refused
+  // before the store input is built, even when a project could supply an
+  // engagement, so no unresolved placement is inferred and saved.
+  if (pendingEngagementId !== "" && submittedEngagementId === "") {
+    throw refusal(
+      action,
+      correctionValues,
+      fields,
+      "Choose another engagement before saving this entry.",
+    );
+  }
   const state: TimeEntryState = submit === "confirm" ? "confirmed" : "draft";
   const input: TimeEntryCreate = {
-    ...readPlacement(values),
+    ...readPlacement(correctionValues),
     date,
     minutes,
     kind,
@@ -459,7 +483,7 @@ export function readNewEntryForm(form: FormValues): NewEntryForm {
   };
   if (type !== undefined) (input as { type?: TimeEntryType }).type = type;
   if (rate !== undefined) (input as { rate?: number | null }).rate = rate;
-  return { input, values, fields };
+  return { input, values: correctionValues, fields };
 }
 
 /** One read timer start submission: its input and its session expectation. */
