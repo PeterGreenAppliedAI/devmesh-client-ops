@@ -229,10 +229,18 @@ export interface ClientCreate {
   stakeholders?: string;
   requirements?: string;
   objectives?: string;
+  /** Optional hourly billing rate in dollars; omitted means unset. */
+  hourlyRate?: number;
 }
 
-/** Partial update of a client; omitted fields keep their current value. */
-export type ClientEdit = Partial<ClientCreate>;
+/**
+ * Partial update of a client; omitted fields keep their current value. A
+ * supplied hourlyRate sets the rate, an explicit null clears it, and omission
+ * preserves it.
+ */
+export type ClientEdit = Partial<Omit<ClientCreate, "hourlyRate">> & {
+  hourlyRate?: number | null;
+};
 
 /** Input fields accepted when creating an engagement. */
 export interface EngagementCreate {
@@ -1327,6 +1335,22 @@ function parseState(text: string): State {
           if (raw.hourlyRate !== undefined || raw.roundingRule !== undefined) {
             throw new ValidationError(
               `Stored schema version ${version} cannot contain engagement billing terms`,
+            );
+          }
+        }
+        // A client hourly rate belongs to schema 7 alone: a raw pre-7 client
+        // naming the field is refused before the parser could read or drop it.
+        if (
+          key === "clients" &&
+          !latest &&
+          typeof value === "object" &&
+          value !== null &&
+          !Array.isArray(value)
+        ) {
+          const raw = value as Record<string, unknown>;
+          if (Object.hasOwn(raw, "hourlyRate")) {
+            throw new ValidationError(
+              `Stored schema version ${version} cannot contain client billing terms`,
             );
           }
         }
@@ -2804,6 +2828,7 @@ class StoreImpl implements Store {
           "stakeholders",
           "requirements",
           "objectives",
+          "hourlyRate",
         ]);
         // Defaults apply only to omitted fields; an explicitly supplied null or
         // other invalid value reaches validation and is rejected.
@@ -2815,6 +2840,7 @@ class StoreImpl implements Store {
           stakeholders: "stakeholders" in fields ? fields.stakeholders : "",
           requirements: "requirements" in fields ? fields.requirements : "",
           objectives: "objectives" in fields ? fields.objectives : "",
+          ...("hourlyRate" in fields ? { hourlyRate: fields.hourlyRate } : {}),
         });
         draft.clients.push(client);
         return {
@@ -2836,8 +2862,14 @@ class StoreImpl implements Store {
           "stakeholders",
           "requirements",
           "objectives",
+          "hourlyRate",
         ]);
-        const updated = parseClient({ ...current, ...changes });
+        const base: Record<string, unknown> = { ...current };
+        const { hourlyRate, ...rest } = changes;
+        // An explicit null edit clears the stored rate; omission preserves it.
+        if (hourlyRate === null) delete base.hourlyRate;
+        else if (hourlyRate !== undefined) base.hourlyRate = hourlyRate;
+        const updated = parseClient({ ...base, ...rest });
         draft.clients = draft.clients.map((c) => (c.id === id ? updated : c));
         return editedChange("client", updated, current);
       }),
