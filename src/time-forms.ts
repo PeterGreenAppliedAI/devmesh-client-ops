@@ -689,6 +689,12 @@ export function readEntryEditForm(
  * one. An omitted minutes control and a sparse state command keep their
  * partial-edit semantics, and Save draft never validates a blank minutes.
  *
+ * The rate control distinguishes three submissions: an omitted control leaves
+ * both pricing properties absent so the stored pricing is preserved, a blank
+ * value on a saved manual entry becomes `inheritRate: true` (the internal
+ * inheritance command) while a blank value on a non-manual entry stores an
+ * explicit `rate: null`, and any nonempty value is validated by `rateValue`.
+ *
  * A supplied nonempty `state` is validated first; a recognized submit action
  * (`confirm` or `draft`) then decides the final state, overriding it. Either
  * recognized action also counts as an edit by itself, and the mapping is
@@ -702,15 +708,7 @@ function parseEntryEditForm(
   const action = "entry-edit";
   const values = readActionForm(action, form);
   const fields = editFieldsFor(values, entry);
-  const edit: {
-    date?: string;
-    minutes?: number;
-    kind?: TimeEntryKind;
-    type?: TimeEntryType;
-    description?: string;
-    rate?: number | null;
-    state?: TimeEntryState;
-  } = {};
+  const edit: TimeEntryEdit = {};
   const date = text(values, "date");
   if (date !== undefined) edit.date = date;
   // The displayed controls are compared with the stored end's own local
@@ -736,7 +734,16 @@ function parseEntryEditForm(
   const description = text(values, "description");
   if (description !== undefined) edit.description = description;
   const rateText = text(values, "rate");
-  if (rateText !== undefined) edit.rate = rateText === "" ? null : rateValue(rateText, action, values, fields);
+  if (rateText === "") {
+    // A blank rate on a saved manual entry requests the internal inheritance
+    // command when the engagement prices the entry, and an explicit null when
+    // no engagement rate exists; a blank non-manual rate still stores an
+    // explicit null. An omitted control leaves both properties absent.
+    if (entry.source === "manual") edit.inheritRate = true;
+    else edit.rate = null;
+  } else if (rateText !== undefined) {
+    edit.rate = rateValue(rateText, action, values, fields);
+  }
   const stateText = text(values, "state");
   if (stateText !== undefined && stateText !== "") {
     edit.state = enumValue<TimeEntryState>(stateText, TIME_ENTRY_STATES, "state", action, values, fields);

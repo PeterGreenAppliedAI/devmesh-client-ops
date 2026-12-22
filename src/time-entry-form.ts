@@ -432,7 +432,11 @@ export function renderPlacementControls(
  * the overridable hourly rate. Kinds are the five stored values with their
  * readable wording; types are the four readable labels.
  */
-export function renderEditableFields(input: EditorInput, mode: TimeEditorMode, rateDefault = ""): string {
+export function renderEditableFields(
+  input: EditorInput,
+  mode: TimeEditorMode,
+  pricing?: SavedRatePricing,
+): string {
   const prefix = input.prefix;
   const errors = input.errors ?? [];
   const values = input.values ?? {};
@@ -465,31 +469,151 @@ export function renderEditableFields(input: EditorInput, mode: TimeEditorMode, r
     labelled(prefix, "description", "Invoice description", descriptionControl, errors, "te-field te-wide"),
   ];
   if (mode === "review" || mode === "dialog") {
-    parts.push(renderRateField(input, rateDefault));
+    const resolved = pricing ?? (entry === undefined ? undefined : savedRatePricing(input, entry));
+    if (resolved !== undefined) parts.push(renderRateField(input, resolved));
   }
   return `<div class="te-fields">${parts.join("")}</div>`;
 }
 
+/** The saved pricing provenance and current engagement reference of one editor. */
+interface SavedRatePricing {
+  /** True when the saved record is a manual entry with a shared optional rate. */
+  readonly manual: boolean;
+  /** True for an explicitly unpriced manual record (explicit null, no inheritance). */
+  readonly unpricedManual: boolean;
+  /** The editable value: the explicit override text, or empty for inheritance. */
+  readonly editableRate: string;
+  /** The current engagement price the blank field would inherit, or null unset. */
+  readonly currentRate: number | null;
+  /** The current engagement price as option text, or empty when unset. */
+  readonly currentPriceText: string;
+  /** The current engagement price as two-decimal dollars, or empty when unset. */
+  readonly currentPriceLabel: string;
+  /** The fixed engagement's id and collision-aware label, when it resolves. */
+  readonly engagementId: string;
+  readonly engagementLabel: string;
+  /** The historical effective rate the saved entry was priced by. */
+  readonly historicalRate: number | null;
+}
+
 /**
- * The hourly-rate field used by a saved-entry edit and a compact dialog: a
- * nonnegative dollar amount with cent precision, the copy of the saved rate and
- * the reset control beside it.
+ * The saved pricing of one entry, resolved from snapshot provenance: the
+ * snapshot kept by id is authoritative because a projected ledger record
+ * drops `rateInherited`, and the supplied entry is the fallback for a
+ * standalone fragment fixture with no matching snapshot record. A manual
+ * record's inherited basis leaves the field empty; any explicit override,
+ * zero and equal-price included, is its literal text.
  */
-function renderRateField(input: EditorInput, rateDefault: string): string {
+function savedRatePricing(input: EditorInput, entry: TimeEntryView): SavedRatePricing {
+  const snapshotEntry =
+    (input.snapshot.timeEntries ?? []).find((candidate) => candidate.id === entry.id) ?? entry;
+  if (snapshotEntry.source !== "manual") {
+    return {
+      manual: false,
+      unpricedManual: false,
+      editableRate: snapshotEntry.rate === null ? "" : String(snapshotEntry.rate),
+      currentRate: null,
+      currentPriceText: "",
+      currentPriceLabel: "",
+      engagementId: "",
+      engagementLabel: "",
+      historicalRate: snapshotEntry.rate,
+    };
+  }
+  const inherited = snapshotEntry.rateInherited === true;
+  const explicit = !inherited && snapshotEntry.rate !== null ? snapshotEntry.rate : null;
+  const options = placementOptions(input.snapshot);
+  const engagement = options.engagements.find(
+    (candidate) => candidate.id === entry.engagementId && candidate.clientId === entry.clientId,
+  );
+  const currentRate = engagement === undefined ? null : engagement.hourlyRate;
+  return {
+    manual: true,
+    unpricedManual: !inherited && explicit === null,
+    editableRate: explicit === null ? "" : String(explicit),
+    currentRate,
+    currentPriceText: currentRate === null ? "" : String(currentRate),
+    currentPriceLabel: currentRate === null ? "" : priceLabel(currentRate),
+    engagementId: engagement?.id ?? "",
+    engagementLabel: engagement?.label ?? "",
+    historicalRate: snapshotEntry.rate,
+  };
+}
+
+/** The static rule that keeps a saved manual entry's priced reference visible. */
+const SAVED_RATE_STYLE =
+  "<style>" +
+  ".te-editor-manual[data-saved-manual] .te-rate-source .te-ref{display:inline}" +
+  ".te-editor-manual[data-saved-manual] .te-rate-help .te-inherit{display:inline}" +
+  ".te-editor-manual[data-saved-manual] .te-rate-help .te-reference{display:none}" +
+  ".te-editor-manual[data-saved-manual][data-rate-override=true] .te-rate-source .te-inherit," +
+  ".te-editor-manual[data-saved-manual][data-rate-override=true] .te-rate-help .te-inherit{display:none}" +
+  ".te-editor-manual[data-saved-manual][data-rate-override=true] .te-rate-source .te-reference," +
+  ".te-editor-manual[data-saved-manual][data-rate-override=true] .te-rate-help .te-reference{display:inline}" +
+  "</style>";
+
+/**
+ * The hourly-rate field used by a saved-entry edit and a compact dialog. A
+ * non-manual saved entry keeps the saved numeric rate beside its Reset
+ * control; a manual entry reuses the new-entry optional decimal control,
+ * source inset, inheritance help and error association, showing only the
+ * explicit override and naming the fixed engagement's current price. A saved
+ * manual entry carries no saved-rate Reset.
+ */
+function renderRateField(input: EditorInput, pricing: SavedRatePricing): string {
   const prefix = input.prefix;
   const errors = input.errors ?? [];
   const values = input.values ?? {};
-  const rate = valueOf(values, "rate", rateDefault);
-  const error = controlErrors(prefix, "rate", errors);
+  const rate = valueOf(values, "rate", pricing.editableRate);
+  if (!pricing.manual) {
+    const error = controlErrors(prefix, "rate", errors);
+    const control =
+      `<input id="${escapeHtml(controlId(prefix, "rate"))}" type="number" name="rate" value="${escapeHtml(rate)}" min="0" step="0.01" inputmode="decimal" data-field="rate" data-rate-input${error.attrs}>`;
+    return (
+      `<div class="te-field te-rate">` +
+      `<label class="te-label" for="${escapeHtml(controlId(prefix, "rate"))}">Hourly rate ($)</label>` +
+      `<div class="te-control">${control}` +
+      `<button type="button" class="te-reset" data-rate-reset aria-label="Reset rate to the saved rate">Reset</button></div>` +
+      `${error.message}` +
+      `<p class="te-hint" data-rate-hint>Rate is the saved rate for this entry. Changes here apply only to this entry.</p>` +
+      `</div>`
+    );
+  }
+  const inputId = controlId(prefix, "rate");
+  const sourceId = escapeHtml(controlId(prefix, "rate-source"));
+  const helpId = escapeHtml(controlId(prefix, "rate-help"));
+  const errorId = controlId(prefix, "rate-error");
+  const matchedErrors = errors.filter((error) => error.field === "rate");
+  const describedBy = matchedErrors.length === 0
+    ? `${sourceId} ${helpId}`
+    : `${sourceId} ${helpId} ${escapeHtml(errorId)}`;
+  const errorMessage = matchedErrors.length === 0
+    ? ""
+    : `<p class="te-field-error" id="${escapeHtml(errorId)}" data-field-error="rate" data-error-for="${escapeHtml(inputId)}">${matchedErrors.map((error) => escapeHtml(error.display ?? error.message)).join(" ")}</p>`;
+  const invalidAttr = matchedErrors.length === 0 ? "" : dataAttr("aria-invalid", "true");
   const control =
-    `<input id="${escapeHtml(controlId(prefix, "rate"))}" type="number" name="rate" value="${escapeHtml(rate)}" min="0" step="0.01" inputmode="decimal" data-field="rate" data-rate-input${error.attrs}>`;
+    `<input id="${escapeHtml(inputId)}" type="text" name="rate" value="${escapeHtml(rate)}" inputmode="decimal" placeholder=" " autocomplete="off" data-field="rate" data-rate-input aria-describedby="${escapeHtml(describedBy)}"${invalidAttr}>`;
+  const source =
+    pricing.currentPriceLabel === ""
+      ? `<span class="te-norate">No engagement rate</span>`
+      : `<span class="te-ref"${dataAttr("data-rate-ref", pricing.engagementId)}>` +
+        `<span class="te-reference">If blank, this entry inherits</span>` +
+        `<span class="te-inherit">Inherits</span> ` +
+        `<b>${escapeHtml(pricing.currentPriceLabel)}</b> from ${escapeHtml(pricing.engagementLabel)}</span>`;
   return (
-    `<div class="te-field te-rate">` +
-    `<label class="te-label" for="${escapeHtml(controlId(prefix, "rate"))}">Hourly rate ($)</label>` +
-    `<div class="te-control">${control}` +
-    `<button type="button" class="te-reset" data-rate-reset aria-label="Reset rate to the saved rate">Reset</button></div>` +
-    `${error.message}` +
-    `<p class="te-hint" data-rate-hint>Rate is the saved rate for this entry. Changes here apply only to this entry.</p>` +
+    `<div class="te-field te-rate te-wide">` +
+    `<div class="te-rate-block">` +
+    `<label class="te-label" for="${escapeHtml(inputId)}">Hourly rate ($) <span class="te-optional">(optional)</span></label>` +
+    `<div class="te-control">${control}</div>` +
+    errorMessage +
+    `<div class="te-rate-source" data-rate-source-inset>${RATE_SOURCE_ICON}` +
+    `<p class="te-source" id="${sourceId}" data-rate-source${dataAttr("data-rate-name", pricing.engagementLabel)} aria-live="polite">${source}</p>` +
+    `</div>` +
+    `<p class="te-hint te-rate-help" id="${helpId}" data-rate-help>` +
+    `<span class="te-inherit">Leave blank to use the engagement rate. A rate you enter applies only to this entry.</span>` +
+    `<span class="te-reference">Your rate stays with this entry. Clear the field to use the engagement rate.</span>` +
+    `</p>` +
+    `</div>` +
     `</div>`
   );
 }
@@ -1103,18 +1227,29 @@ export function renderReviewEditForm(input: EditorInput): string {
   if (entry === undefined) return "";
   const prefix = input.prefix;
   const values = input.values ?? {};
-  const defaultRate = entry.rate === null ? "" : String(entry.rate);
+  const pricing = savedRatePricing(input, entry);
+  const defaultRate = pricing.manual ? pricing.currentPriceText : pricing.editableRate;
   const minutes = parsedMinutesText(valueOf(values, "minutes", String(entry.minutes))) ?? entry.minutes;
-  const rateText = valueOf(values, "rate", defaultRate);
-  const effectiveRate = parsedRateText(rateText);
-  const editable = renderEditableFields(input, "review", defaultRate);
+  const submittedRate = values["rate"];
+  const effectiveRate = submittedRate === undefined
+    ? pricing.historicalRate
+    : pricing.manual
+      ? (submittedRate === "" ? pricing.currentRate : parsedRateText(submittedRate))
+      : parsedRateText(submittedRate);
+  const editable = renderEditableFields(input, "review", pricing);
+  const manualClass = pricing.manual ? " te-editor-manual" : "";
+  const manualAttrs = pricing.manual ? dataAttr("data-saved-manual", "true") : "";
+  const historical = pricing.manual
+    ? dataAttr("data-rate-historical", pricing.historicalRate === null ? "" : String(pricing.historicalRate))
+    : "";
   return (
-    `<form method="post" action="${escapeHtml(entryEditTarget(entry.id))}" class="te-editor te-editor-review" data-form data-time-editor data-mode="review"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", entry.roundingRule)}${dataAttr("data-default-rate", defaultRate)} novalidate>` +
+    `<form method="post" action="${escapeHtml(entryEditTarget(entry.id))}" class="te-editor te-editor-review${manualClass}" data-form data-time-editor data-mode="review"${dataAttr("data-instance", prefix)}${dataAttr("data-rule", entry.roundingRule)}${dataAttr("data-default-rate", defaultRate)}${manualAttrs}${historical} novalidate>` +
     hiddenField("id", entry.id) +
     renderSummary(input) +
     savedScopeLine(input) +
     editable +
     amountReadout(minutes, entry.roundingRule, effectiveRate) +
+    (pricing.manual ? SAVED_RATE_STYLE : "") +
     stateSelection(input) +
     `<div class="te-commit">` +
     `<button type="submit" class="action-primary">${icon("check")}<span>Save changes</span></button>` +
@@ -1139,10 +1274,21 @@ export function renderReviewDialog(input: EditorInput): string {
   const variant = input.variant ?? "review";
   const dialogId = fragment ? entry.id : `te-review-${prefix}`;
   const titleId = `${prefix}-review-title`;
-  const defaultRate = entry.rate === null ? "" : String(entry.rate);
+  const pricing = savedRatePricing(input, entry);
+  const defaultRate = pricing.manual ? pricing.currentPriceText : pricing.editableRate;
   const minutes = parsedMinutesText(valueOf(values, "minutes", String(entry.minutes))) ?? entry.minutes;
-  const effectiveRate = parsedRateText(valueOf(values, "rate", defaultRate));
-  const editable = renderEditableFields(input, "dialog", defaultRate);
+  const submittedRate = values["rate"];
+  const effectiveRate = submittedRate === undefined
+    ? pricing.historicalRate
+    : pricing.manual
+      ? (submittedRate === "" ? pricing.currentRate : parsedRateText(submittedRate))
+      : parsedRateText(submittedRate);
+  const editable = renderEditableFields(input, "dialog", pricing);
+  const manualClass = pricing.manual ? " te-editor-manual" : "";
+  const manualAttrs = pricing.manual ? dataAttr("data-saved-manual", "true") : "";
+  const historical = pricing.manual
+    ? dataAttr("data-rate-historical", pricing.historicalRate === null ? "" : String(pricing.historicalRate))
+    : "";
   const timerControls = entry.source === "timer" && entry.startedAt !== undefined
     ? renderTimerSessionControls(input, entry)
     : "";
@@ -1150,9 +1296,13 @@ export function renderReviewDialog(input: EditorInput): string {
   const closeControl = fragment
     ? richLink("#drafts", "te-xbtn ui-link", icon("close"), `${dataAttr("aria-label", "Close")}${dataAttr("data-fragment-close", entry.id)}`)
     : `<button type="button" class="te-xbtn" popovertarget="${escapeHtml(dialogId)}" aria-label="Close">${icon("close")}</button>`;
+  const discard = pricing.manual && pricing.unpricedManual && fragment && variant === "entry"
+    ? `<button type="reset" class="action-secondary" data-rate-reset>Discard changes</button>`
+    : "";
   const actions = variant === "entry"
     ? stateSelection(input) +
       `<div class="te-commit te-pop-commit">` +
+      `${discard}` +
       `<button type="submit" class="action-primary">${icon("check")}<span>Save changes</span></button>` +
       (fragment
         ? actionLink("action-secondary ui-link", "#drafts", "Cancel")
@@ -1163,10 +1313,10 @@ export function renderReviewDialog(input: EditorInput): string {
       `<button type="submit" name="state" value="confirmed" class="action-primary">${icon("check")}<span>Confirm entry</span></button>` +
       `</div>`;
   const wrapper = fragment
-    ? `class="te-dialog te-fragment"${dataAttr("data-fragment", entry.id)}`
-    : `class="te-dialog" popover="auto"`;
+    ? `class="te-dialog te-fragment${manualClass}"${dataAttr("data-fragment", entry.id)}`
+    : `class="te-dialog${manualClass}" popover="auto"`;
   return (
-    `<section id="${escapeHtml(dialogId)}" ${wrapper} aria-labelledby="${escapeHtml(titleId)}" data-time-editor data-mode="review"${dataAttr("data-dialog", prefix)}${dataAttr("data-instance", prefix)}${dataAttr("data-rule", entry.roundingRule)}${dataAttr("data-default-rate", defaultRate)}>` +
+    `<section id="${escapeHtml(dialogId)}" ${wrapper} aria-labelledby="${escapeHtml(titleId)}" data-time-editor data-mode="review"${dataAttr("data-dialog", prefix)}${dataAttr("data-instance", prefix)}${dataAttr("data-rule", entry.roundingRule)}${dataAttr("data-default-rate", defaultRate)}${manualAttrs}${historical}>` +
     `<div class="te-pane-title"><h2 id="${escapeHtml(titleId)}">${icon(variant === "entry" ? "edit" : "draft")}<span>${escapeHtml(title)}</span></h2>` +
     `${closeControl}</div>` +
     `<div class="te-pop-body">` +
@@ -1180,6 +1330,7 @@ export function renderReviewDialog(input: EditorInput): string {
     actions +
     `</form>` +
     `</div>` +
+    (pricing.manual ? SAVED_RATE_STYLE : "") +
     `</section>`
   );
 }

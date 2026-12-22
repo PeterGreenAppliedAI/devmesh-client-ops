@@ -1138,6 +1138,7 @@ describe("partial edits and corrected ends", () => {
 
   it("keeps an omitted rate and distinguishes an explicitly blank rate", async () => {
     const store = await seeded();
+    // A saved manual override distinct from the engagement's $100 price.
     await store.createTimeEntry({
       projectId: "project-1",
       date: "2026-12-18",
@@ -1145,13 +1146,31 @@ describe("partial edits and corrected ends", () => {
       kind: "prep",
       description: "Original",
       state: "draft",
+      rate: 80,
     });
     const omitted = await post(store, {}, "/time/time-1", { minutes: "45" });
     assert.equal(locationOf(omitted), "/time");
-    assert.equal(storedEntry(store, "time-1")!.rate, 100, "an omitted rate keeps the stored one");
+    assert.equal(storedEntry(store, "time-1")!.rate, 80, "an omitted rate keeps the stored override");
     const blank = await post(store, {}, "/time/time-1", { rate: "" });
     assert.equal(locationOf(blank), "/time");
-    assert.equal(storedEntry(store, "time-1")!.rate, null, "an explicitly blank rate clears it");
+    const inherited = storedEntry(store, "time-1")!;
+    assert.equal(inherited.rate, 100, "a blank manual rate inherits the engagement price");
+    assert.equal(inherited.rateInherited, true, "the stored basis drops the explicit override");
+    // A non-manual entry's blank rate still stores an explicit null.
+    const assistantStore = await seeded();
+    await assistantStore.createTimeEntry({
+      projectId: "project-1",
+      date: "2026-12-18",
+      minutes: 30,
+      kind: "prep",
+      description: "Assistant draft",
+      state: "draft",
+      source: "assistant",
+    });
+    const assistantBlank = await post(assistantStore, {}, "/time/time-1", { rate: "" });
+    assert.equal(locationOf(assistantBlank), "/time");
+    assert.equal(storedEntry(assistantStore, "time-1")!.rate, null, "an explicitly blank non-manual rate clears it");
+    assert.equal(storedEntry(assistantStore, "time-1")!.rateInherited, undefined, "no inheritance command is stored");
   });
 
   it("preserves an omitted field and applies a partial date, minutes and kind edit", async () => {
