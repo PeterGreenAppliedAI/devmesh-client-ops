@@ -560,6 +560,15 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
         "the reopened card names the client price",
       );
     });
+    // The Details save is committed before the quick editor reseeds the
+    // engagement: the stored rate override is gone and the stored rounding rule
+    // the Details form kept is retained.
+    assert.equal(
+      engagementOf(store, survey.id).hourlyRate,
+      undefined,
+      "the Details save removes the stored override",
+    );
+    assert.equal(engagementOf(store, survey.id).roundingRule, "half_hour", "the Details save keeps the stored rule");
     // The quick editor's own controls show the saved engagement independently of
     // the Details form: an unsaved Details edit never changes the dialog, each
     // form's explanation switches on its own input, Cancel writes nothing and a
