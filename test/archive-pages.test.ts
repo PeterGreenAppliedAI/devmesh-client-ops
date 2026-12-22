@@ -1489,7 +1489,11 @@ describe("archived forms keep their notice on a correctable refusal", () => {
         assert.equal(reply.status, 400, path);
         assert.match(String(reply.headers["content-type"]), /^text\/html/, path);
         assert.ok(reply.body.includes("This record is archived"), `${path} keeps the notice`);
-        assert.ok(reply.body.includes("Check the form"), `${path} is still correctable`);
+        // The engagement card keeps its own Edit heading on a refusal; every
+        // other family keeps the shared Check the form correction heading.
+        const heading = path.startsWith("/engagements/") ? "Edit engagement" : "Check the form";
+        assert.ok(reply.body.includes(heading), `${path} is still correctable under ${heading}`);
+        assert.match(reply.body, /role="alert"/, `${path} states a correctable problem`);
       }
       // The stored client is untouched by the refused edits.
       assert.equal(flagOf(server.store, "clients", s.client.id), true);

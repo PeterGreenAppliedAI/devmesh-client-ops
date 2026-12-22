@@ -1226,6 +1226,7 @@ export const UI_STYLE = [
   "form[data-form] [data-engagement-rate-help]{display:flex;align-items:flex-start;gap:var(--space-2);margin:var(--space-3) var(--space-0) var(--space-0);padding:var(--space-3);border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);font-size:var(--size-sm);line-height:1.45;min-width:0;overflow-wrap:anywhere}",
   "form[data-form] [data-engagement-rate-help] p{margin:var(--space-0);min-width:0}",
   "form[data-form] [data-engagement-rate-help] a{color:var(--info-text)}",
+  "[data-engagement-body] [data-engagement-rate-note]{margin:var(--space-3) var(--space-0) var(--space-0)}",
   "[data-engagement-form] .using-client{display:none}",
   "[data-engagement-form]:has([name=hourlyRate]:placeholder-shown) .using-own{display:none}",
   "[data-engagement-form]:has([name=hourlyRate]:placeholder-shown) .using-client{display:inline}",

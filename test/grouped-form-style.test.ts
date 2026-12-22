@@ -791,7 +791,7 @@ interface Served {
   readonly taskEdit: string;
   readonly taskCorrection: string;
   readonly transcriptImport: string;
-  /** The engagement edit page: the unchanged hierarchy family's grouped form. */
+  /** The engagement edit page: the approved Engagement details card. */
   readonly engagementEdit: string;
   readonly clientCreate: string;
   readonly home: string;
@@ -1174,7 +1174,6 @@ describe("grouped-form-style: grouped record forms shrink and stay bounded", () 
   it("gives every rendered fieldset a zero minimum inline size and a token boundary", async () => {
     const pages = await served();
     const forms: [string, string][] = [
-      ["GET /engagements/:id/edit", formOf(pages.engagementEdit).outer],
       ["the task edit form", formOf(pages.taskEdit).outer],
       ["the refused task form", formOf(pages.taskCorrection).outer],
       ["the transcript import form", formOf(pages.transcriptImport).outer],
@@ -1266,9 +1265,105 @@ describe("grouped-form-style: grouped record forms shrink and stay bounded", () 
         assert.equal(effectiveCss(pages.style, label, { width, theme }).get("display"), "block", `${at}: block label`);
       }
     }
+    // The Edit engagement page is the same approved icon-headed card as Add
+    // engagement rather than a banded group: its one fieldset draws no box or
+    // padding, the form carries the one-pixel frame and the legend the header
+    // divider, both in the divider token, and the footer ends the card.
+    const engagementFields = fieldsetsOf(formOf(pages.engagementEdit).outer);
+    assert.equal(engagementFields.length, 1, "GET /engagements/:id/edit renders its one Engagement details card");
+    assert.ok(engagementFields[0]!.includes("Engagement details"), "the card legend names Engagement details");
+    const engagementForm = element("form", { parent: shell(), attrs: { "data-form": "", "data-engagement-form": "" } });
+    const engagementGroup = element("fieldset", { parent: engagementForm, attrs: { "data-engagement-group": "" } });
+    const engagementLegend = element("legend", { parent: engagementGroup, attrs: { "data-engagement-legend": "" } });
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const at = `GET /engagements/:id/edit ${theme} ${width}`;
+        const css = effectiveCss(pages.style, engagementGroup, { width, theme });
+        assert.equal(css.get("min-inline-size"), "0", `${at}: the card group shrinks`);
+        assert.equal(css.get("max-inline-size"), "100%", `${at}: the card group is bounded`);
+        assert.equal(px(css.get("margin-left") ?? ""), 0, `${at}: no inline margin`);
+        assert.equal(px(css.get("margin-right") ?? ""), 0, `${at}: no inline margin`);
+        assert.equal(px(css.get("padding-left") ?? ""), 0, `${at}: the card's own insets replace the group padding`);
+        assert.equal(px(css.get("margin-bottom") ?? ""), 0, `${at}: the card is the whole block`);
+        const divider = themeTokens(pages.style, theme).get("--divider") ?? "";
+        assert.match(divider, /^#[0-9a-f]{6}$/i, `${at}: the divider token is a colour`);
+        const frame = effectiveCss(pages.style, engagementForm, { width, theme });
+        assert.equal(frame.get("border-top-style"), "solid", `${at}: the card frame is a visible boundary`);
+        assert.equal(px(frame.get("border-top-width") ?? ""), 1, `${at}: the card frame is one pixel`);
+        assert.ok((frame.get("border-top-color") ?? "").includes(divider), `${at}: the card frame uses the divider token`);
+        const legendCss = effectiveCss(pages.style, engagementLegend, { width, theme });
+        const header = legendCss.get("border-bottom") ?? "";
+        assert.match(header, /^1px solid #/, `${at}: the header legend draws a one pixel solid divider`);
+        assert.ok(header.includes(divider), `${at}: the header divider uses the divider token`);
+        assert.equal(px(legendCss.get("font-size") ?? ""), 20, `${at}: legend size`);
+        assert.equal(Number(legendCss.get("font-weight")), 600, `${at}: legend weight`);
+        assert.equal(legendCss.get("max-inline-size"), "100%", `${at}: legend bounded`);
+        assert.equal(legendCss.get("overflow-wrap"), "anywhere", `${at}: long legends wrap`);
+        const background = paintedBackground(pages.style, engagementGroup, { width, theme });
+        assert.ok(contrast(background, divider) > 1, `${at}: the divider is visible on the card surface`);
+        assert.ok(
+          contrast(textColour(pages.style, engagementLegend, { width, theme }), background) >= 4.5,
+          `${at}: the legend contrasts with the card`,
+        );
+        const label = element("label", { parent: element("div", { parent: engagementGroup }) });
+        assert.equal(effectiveCss(pages.style, label, { width, theme }).get("display"), "block", `${at}: block label`);
+        // The card footer is the shared right-aligned, divided action row, which
+        // the served engagement edit page actually emits.
+        const footer = formOf(pages.engagementEdit).page.elements.find((node) =>
+          node.attrs.some((entry) => entry.name === "class" && entry.value.split(/\s+/).includes("form-buttons")),
+        );
+        assert.ok(footer !== undefined, `${at}: the card ends on its action footer`);
+        const footerCss = effectiveCss(pages.style, element("div", { classes: ["form-buttons"], parent: engagementForm }), { width, theme });
+        assert.equal(footerCss.get("justify-content"), "flex-end", `${at}: the footer actions are right aligned`);
+        assert.match(footerCss.get("border-top") ?? "", /^1px solid #/, `${at}: the footer is divided from the card body`);
+      }
+    }
     // The edit and correction pages keep the whole 200-character project name.
     for (const html of [pages.taskEdit, pages.taskCorrection]) {
       assert.ok(html.includes(escapeHtml(LONG_PROJECT_NAME)), "the project option keeps all 200 characters");
+    }
+  });
+
+  it("stacks the Edit engagement card at a phone width and keeps its correction text readable", async () => {
+    const pages = await served();
+    for (const theme of THEMES) {
+      for (const width of [390, 1366] as const) {
+        await browserFixture.withPage({ html: pages.engagementEdit }, { width, theme }, async (view) => {
+          const at = `Edit engagement ${theme} ${width}`;
+          const card = view.locator("[data-engagement-group]").first();
+          const box = await renderedBox(card, `${at} card`);
+          assert.ok(box.width <= width, `${at}: the card stays inside the viewport`);
+          const cardForm = view.locator("form[data-form]").first();
+          const cardBox = await renderedBox(cardForm, `${at} card form`);
+          assert.ok(cardBox.width <= 744, `${at}: the card form is bounded to the reference width`);
+          assert.ok(cardBox.right <= width + 0.5, `${at}: the card form stays inside the viewport`);
+          const fields = view.locator("[data-engagement-fields]").first();
+          const fieldsCss = await computedStyle(fields, ["display", "grid-template-columns"]);
+          assert.equal(fieldsCss["display"], "grid", `${at}: the controls are laid out as a grid`);
+          const columns = fieldsCss["grid-template-columns"]!.trim().split(/\s+/).map((part) =>
+            computedPixel(part, `${at} field track`),
+          );
+          assert.equal(
+            columns.length,
+            width === 390 ? 1 : 2,
+            `${at}: the controls stack at the phone width and pair at the laptop width`,
+          );
+          const note = view.locator("[data-engagement-rate-help]").first();
+          assert.equal(await note.isVisible(), true, `${at}: the rate explanation is visible`);
+          const noteText = (await note.innerText()).replace(/\s+/g, " ").trim();
+          assert.ok(noteText.length > 0, `${at}: the rate explanation has readable text`);
+          const historical = view.locator("[data-engagement-rate-note]").first();
+          assert.ok(
+            (await historical.innerText()).includes("Changes to the rate apply only to new entries."),
+            `${at}: the historical-price note is visible`,
+          );
+          const cancel = view.locator("main .form-buttons a").filter({ hasText: "Cancel" }).first();
+          assert.equal(await cancel.isVisible(), true, `${at}: Cancel is visible`);
+          const save = view.locator("main .form-buttons button[type=submit]").first();
+          assert.equal(await save.innerText(), "Save engagement", `${at}: the primary action reads Save engagement`);
+          assert.equal(await save.isVisible(), true, `${at}: Save engagement is visible`);
+        });
+      }
     }
   });
 
@@ -2000,7 +2095,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         // the create page carries the plain Home/Cancel pair, and a board's
         // scope picker is its own navigation.
         assert.ok(readHome(pages.home).activityRows.length >= 1, "the served home page lists a recent activity row");
-        assert.ok(/<nav>/.test(pages.engagementEdit), "the served engagement edit page carries a plain nav");
+        assert.ok(/<nav>/.test(pages.taskEdit), "the served task edit page carries a plain nav");
         const scopeNav = element("a", { classes: ["ui-link"], attrs: { href: "/kanban?scope=x" }, states: ["link"], parent: element("nav", { classes: ["scope-nav"], parent: shell() }) });
         assert.equal(decorationOf(pages.style, scopeNav, options), "none", `${theme} ${width}: a scope-picker link has no resting underline`);
         // A compact list states a record's title as the opening anchor of a
@@ -2727,10 +2822,10 @@ describe("grouped-form-style: the served design resolves at both widths and them
     const rendered = uiLink("/", "Home");
     assert.equal(rendered, '<a href="/" class="ui-link">Home</a>', "the renderer emits one escaped structural anchor");
     // A create page's plain Home/Cancel pair is exactly the renderer's output,
-    // not a second copy of the anchor markup. The client form now ends on its
-    // own footer Cancel link, so the plain pair is read on the unchanged
-    // transcript import page.
-    const nav = /<nav>([\s\S]*?)<\/nav>/.exec(pages.engagementEdit)?.[1] ?? "";
+    // not a second copy of the anchor markup. The client and engagement cards
+    // now end on their own footer Cancel link, so the plain pair is read on the
+    // unchanged task edit page.
+    const nav = /<nav>([\s\S]*?)<\/nav>/.exec(pages.taskEdit)?.[1] ?? "";
     assert.ok(nav.includes(rendered), "the served plain nav carries the renderer's Home anchor");
     assert.equal((nav.match(/<a [^>]*>(?=[^<]|<\/a>)/g) ?? []).length, 2, "the plain nav carries exactly its Home and Cancel pair");
     for (const tag of nav.match(/<a href="[^"]+" class="ui-link">/g) ?? []) {

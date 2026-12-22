@@ -481,6 +481,47 @@ describe("record forms: one presentation per family and mode", () => {
             "create engagement: the fallback is never a submitted control",
           );
         }
+        if (item.mode === "edit engagement") {
+          // The full Edit card is the same opt-in presentation as Add: the Edit
+          // heading, the linked owning client, the local rate explanation and
+          // the edit-only historical-price note, one detail Cancel and one
+          // primary Save engagement.
+          const pageForm = readForm(reply.body);
+          assert.equal(/<h1>([^<]*)<\/h1>/.exec(reply.body)?.[1], "Edit engagement", "edit engagement heading");
+          const clientLink = pageForm.page
+            .links(pageForm.element)
+            .find((anchor) => visibleTextOf(anchor) === h.client.name);
+          assert.equal(clientLink?.href, `/clients/${h.client.id}`, "edit engagement links the owning client");
+          assert.equal(
+            pageForm.value("id"),
+            h.engagement.id,
+            "edit engagement keeps the authoritative hidden id",
+          );
+          assert.equal(pageForm.action, `/engagements/${h.engagement.id}/edit`, "edit engagement posts to itself");
+          const cancel = pageForm.page.links(pageForm.element).filter((anchor) => visibleTextOf(anchor) === "Cancel");
+          assert.equal(cancel.length, 1, "edit engagement: one Cancel destination in the footer");
+          assert.equal(cancel[0]?.href, `/engagements/${h.engagement.id}`, "edit engagement: Cancel returns to the detail");
+          const explanation = pageForm.page.elements.find((element) =>
+            element.attrs.some((entry) => entry.name === "data-engagement-rate-help"),
+          );
+          assert.ok(explanation !== undefined, "edit engagement: the rate explanation is marked for a reader");
+          assert.ok(
+            visibleTextOf(explanation).includes("Enter 0 for $0.00."),
+            "edit engagement: the explanation states the zero guidance",
+          );
+          const historical = pageForm.page.elements.find((element) =>
+            element.attrs.some((entry) => entry.name === "data-engagement-rate-note"),
+          );
+          assert.ok(
+            visibleTextOf(historical).includes("Changes to the rate apply only to new entries."),
+            "edit engagement: the historical-price note is stated",
+          );
+          assert.equal(
+            Object.hasOwn(pageForm.values, "clientRate"),
+            false,
+            "edit engagement: the fallback is never a submitted control",
+          );
+        }
       }
     } finally {
       await server.close();
@@ -522,6 +563,30 @@ describe("record forms: one presentation per family and mode", () => {
           new RegExp(`id="field-${item.reject}"[^>]*aria-invalid="true"[^>]*aria-describedby="${errorId}"`),
           item.mode,
         );
+        if (item.mode === "edit engagement") {
+          // The refused edit keeps the same Edit card, heading, linked client,
+          // historical note and one detail Cancel, with the authoritative id.
+          const correctionPage = readForm(refused.body);
+          assert.equal(/<h1>([^<]*)<\/h1>/.exec(refused.body)?.[1], "Edit engagement", "refusal keeps the Edit heading");
+          assert.equal(correctionPage.value("id"), h.engagement.id, "refusal keeps the authoritative id");
+          const cancel = correctionPage.page
+            .links(correctionPage.element)
+            .filter((anchor) => visibleTextOf(anchor) === "Cancel");
+          assert.equal(cancel.length, 1, "refusal: one Cancel destination");
+          assert.equal(cancel[0]?.href, `/engagements/${h.engagement.id}`, "refusal: Cancel returns to the detail");
+          assert.ok(
+            correctionPage.page.elements.some((element) =>
+              element.attrs.some((entry) => entry.name === "data-engagement-rate-help"),
+            ),
+            "refusal: the rate explanation is kept",
+          );
+          assert.ok(
+            correctionPage.page.elements.some((element) =>
+              element.attrs.some((entry) => entry.name === "data-engagement-rate-note"),
+            ),
+            "refusal: the historical-price note is kept",
+          );
+        }
         const inline = inlineMessage(refused.body, item.reject);
         assert.equal(inline, `${controls(served).find((c) => c.name === item.reject)!.label.replace(/ \(optional\)$/, "")} is required`, item.mode);
         assert.ok(alertText(refused.body).includes(inline!), `${item.mode} alert states the same problem`);
