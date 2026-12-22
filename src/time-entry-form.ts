@@ -435,6 +435,21 @@ export function renderPlacementControls(
 export function renderEditableFields(
   input: EditorInput,
   mode: TimeEditorMode,
+  rateDefault = "",
+): string {
+  const entry = input.entry;
+  const pricing = entry === undefined ? undefined : savedRatePricing(input, entry);
+  return renderEditableFieldsWithPricing(
+    input,
+    mode,
+    pricing === undefined || rateDefault === "" ? pricing : { ...pricing, editableRate: rateDefault },
+  );
+}
+
+/** The same editable fields for a saved renderer that already resolved pricing. */
+function renderEditableFieldsWithPricing(
+  input: EditorInput,
+  mode: TimeEditorMode,
   pricing?: SavedRatePricing,
 ): string {
   const prefix = input.prefix;
@@ -1236,7 +1251,7 @@ export function renderReviewEditForm(input: EditorInput): string {
     : pricing.manual
       ? (submittedRate === "" ? pricing.currentRate : parsedRateText(submittedRate))
       : parsedRateText(submittedRate);
-  const editable = renderEditableFields(input, "review", pricing);
+  const editable = renderEditableFieldsWithPricing(input, "review", pricing);
   const manualClass = pricing.manual ? " te-editor-manual" : "";
   const manualAttrs = pricing.manual ? dataAttr("data-saved-manual", "true") : "";
   const historical = pricing.manual
@@ -1283,7 +1298,7 @@ export function renderReviewDialog(input: EditorInput): string {
     : pricing.manual
       ? (submittedRate === "" ? pricing.currentRate : parsedRateText(submittedRate))
       : parsedRateText(submittedRate);
-  const editable = renderEditableFields(input, "dialog", pricing);
+  const editable = renderEditableFieldsWithPricing(input, "dialog", pricing);
   const manualClass = pricing.manual ? " te-editor-manual" : "";
   const manualAttrs = pricing.manual ? dataAttr("data-saved-manual", "true") : "";
   const historical = pricing.manual
