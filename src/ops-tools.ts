@@ -557,7 +557,7 @@ const OPERATIONS: readonly OpsOperation[] = [
   {
     name: "create_time_entry",
     description:
-      "Create one time entry for the assistant and return { timeEntry } with the committed record, its calculated hours and amount and its named scope. Placement follows the usual rules: supply clientId, engagementId or projectId, at least one is required, and clientId alone resolves only when that client has exactly one effectively visible engagement — several choices are refused naming them. The date is a real YYYY-MM-DD calendar day; minutes is a positive whole number of worked minutes; kind is one of meeting, build, prep, research or admin; description is single-line text, required on every create and allowed to be blank on a draft while a confirmed entry requires it nonblank. Optional type is billable (the default), bd, learning or admin_time; optional state is draft (the default) or confirmed; optional rate is a numeric hourly-dollar override with at most two decimals — zero keeps an unpaid entry and an omitted rate inherits the engagement's current rate and rounding rule. The source is always assistant and the entry starts with no invoice number. Calculated hours, amount, invoice number and source are refused as arguments. A refused create leaves the records, counters and activity unchanged.",
+      "Create one time entry for the assistant and return { timeEntry } with the committed record, its calculated hours and amount and its named scope. Placement follows the usual rules: supply clientId, engagementId or projectId, at least one is required, and clientId alone resolves only when that client has exactly one effectively visible engagement — several choices are refused naming them. The date is a real YYYY-MM-DD calendar day; minutes is a positive whole number of worked minutes; kind is one of meeting, build, prep, research or admin; description is single-line text, required on every create and allowed to be blank on a draft while a confirmed entry requires it nonblank. Optional type is billable (the default), bd, learning or admin_time; optional state is draft (the default) or confirmed; optional rate is a numeric hourly-dollar override with at most two decimals — zero keeps an unpaid entry and an omitted rate inherits the engagement's current rate first, then the owning client's rate when the engagement has none, and remains unpriced when neither carries one, always under the engagement's rounding rule. The source is always assistant and the entry starts with no invoice number. Calculated hours, amount, invoice number and source are refused as arguments. A refused create leaves the records, counters and activity unchanged.",
     inputSchema: {
       type: "object",
       properties: {
@@ -591,7 +591,7 @@ const OPERATIONS: readonly OpsOperation[] = [
         rate: {
           type: "number",
           description:
-            "Optional numeric hourly rate in dollars with at most two decimals that overrides the engagement's rate for this entry; zero is kept. Omit to inherit the engagement's current rate.",
+            "Optional numeric hourly rate in dollars with at most two decimals that overrides the engagement's and client's rate for this entry; zero is kept. Omit to inherit the engagement's current rate first, then the owning client's rate, leaving the entry unpriced when neither exists, under the engagement's rounding rule.",
         },
         state: {
           type: "string",
