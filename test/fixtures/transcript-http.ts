@@ -1659,7 +1659,12 @@ export function parseForm(document: string): ParsedForm {
     // marked client group is read out: it is a read-only indication, never a
     // submitted control, so it carries no value. Every select outside that
     // group still has to carry a name.
-    if (name === null && isDisabled(match[1]) && insideDisabledFieldset(clientGroups, match.index!)) continue;
+    if (
+      name === null &&
+      isDisabled(match[1]) &&
+      /\sid="field-status"/.test(match[1]) &&
+      insideDisabledFieldset(clientGroups, match.index!)
+    ) continue;
     assert.notEqual(name, null, "the select carries a name");
     const content = match[2];
     // An option inside a disabled optgroup, like a disabled option itself, is
