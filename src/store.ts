@@ -1560,7 +1560,10 @@ function parseState(text: string): State {
     } catch (cause) {
       throw new PersistenceError("Stored settings are invalid", { cause });
     }
-    if (record.runningTimer !== null && record.runningTimer !== undefined) {
+    if (!("runningTimer" in record)) {
+      throw new PersistenceError("Stored schema version 7 must contain runningTimer");
+    }
+    if (record.runningTimer !== null) {
       let timer: RunningTimer;
       try {
         timer = parseRunningTimer(record.runningTimer, "runningTimer");
