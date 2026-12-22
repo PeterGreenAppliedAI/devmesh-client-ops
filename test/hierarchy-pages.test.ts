@@ -2553,15 +2553,21 @@ describe("client record forms: the hourly rate, the shared card and the footer",
       assert.equal(correction.control("hourlyRate")!.value, "12.345");
       assert.equal(correction.control("contacts")!.value, "Mira");
       assert.equal(correction.control("hourlyRate")!.invalid, true);
-      assert.match(correction.message("hourlyRate"), /Hourly rate \(\$\) must be a nonnegative dollar amount/);
+      assert.match(
+        correction.message("hourlyRate"),
+        /Hourly rate \(\$\) must be a nonnegative dollar amount with at most two decimal places/,
+      );
       assert.deepEqual(correction.values.id, "client-1", "the fixed identity still targets the URL record");
       assert.equal(server.store.snapshot().clients[0]?.hourlyRate, 120, "the stored rate is still 120");
 
-      // Correcting the rate to blank clears it and keeps contacts.
+      // Correcting the rate to blank clears it and keeps contacts: the corrected
+      // form itself carries Mira, so resubmitting its own values proves the
+      // stored contacts survive the correction page and not just the first POST.
+      assert.equal(correction.values.contacts, "Mira", "the correction form carries the submitted contacts");
       const saved = await send(server.origin, {
         method: "POST",
         path: correction.action,
-        form: { ...correction.values, hourlyRate: "", contacts: "Mira" },
+        form: { ...correction.values, hourlyRate: "" },
       });
       assert.equal(saved.status, 303);
       assert.equal(redirectTarget(saved), location);
