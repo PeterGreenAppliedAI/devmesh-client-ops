@@ -66,6 +66,21 @@ it("subtracts touching and adjacent intervals without double counting", () => {
   assert.equal(JSON.stringify(touching), before);
 });
 
+it("refuses a final open pause that starts inside the preceding closed pause (D1)", () => {
+  assert.throws(
+    () => activeMilliseconds(start, at(45), [pause(at(10), at(25)), pause(at(15), null)]),
+    (error: unknown) =>
+      error instanceof ValidationError &&
+      error.message === "pauses must be chronological, nonoverlapping intervals",
+    "an overlapping open pause is refused before any subtraction",
+  );
+});
+
+it("accepts a final open pause that starts exactly where the closed pause ends (D2)", () => {
+  const pauses = [pause(at(10), at(25)), pause(at(25), null)];
+  assert.equal(activeMilliseconds(start, at(45), pauses), 600_000);
+});
+
 it("never mutates or reorders the pause history it is handed", () => {
   const open: readonly (readonly [number, number | null])[] = [
     [at(10), at(25)],

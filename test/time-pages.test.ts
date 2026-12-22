@@ -467,6 +467,73 @@ describe("registered Time pages", () => {
     assert.equal(resumed.pausedMs, 300000);
   });
 
+  it("D4: refuses a Pause that overlaps the closed pause and keeps the running session at 30 minutes", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    clock.at(9, 0);
+    const started = await send(base, {
+      method: "POST",
+      path: "/time/timer/start",
+      form: { projectId: "project-1", kind: "build", note: "Project preparation", startedAt: "" },
+    });
+    assert.equal(started.status, 303);
+    const startedAt = store.snapshot().runningTimer!.startedAt;
+    assert.equal(startedAt, "2026-12-18T09:00:00.000Z");
+
+    clock.at(9, 10);
+    const paused = await send(base, { method: "POST", path: "/time/timer/pause", form: { startedAt } });
+    assert.equal(paused.status, 303);
+    clock.at(9, 25);
+    const resumed = await send(base, { method: "POST", path: "/time/timer/resume", form: { startedAt } });
+    assert.equal(resumed.status, 303);
+
+    // The store clock moves back inside the closed pause, so the appended open
+    // pause overlaps it and the complete history is refused.
+    clock.at(9, 15);
+    const refused = await send(base, { method: "POST", path: "/time/timer/pause", form: { startedAt } });
+    assert.equal(refused.status, 400);
+    const correction = correctionOf(refused.body, "timer-pause");
+    assert.equal(correction.form.alert, "pauses must be chronological, nonoverlapping intervals");
+    assert.equal(correction.form.action, "/time/timer/pause");
+    assert.deepEqual(
+      correction.form.controls.map((control) => ({ name: control.name, hidden: control.hidden, value: control.value })),
+      [{ name: "startedAt", hidden: true, value: "2026-12-18T09:00:00.000Z" }],
+      "the retry keeps the submitted session identity",
+    );
+    assert.equal(headerSession(refused.body), "2026-12-18T09:00:00.000Z");
+
+    // At 09:45 the refused pause changed nothing: one closed pause, 30 active minutes.
+    clock.at(9, 45);
+    const running = store.snapshot().runningTimer!;
+    assert.equal(running.startedAt, startedAt);
+    assert.equal(running.pausedAt, undefined);
+    assert.deepEqual(running.pauses, [["2026-12-18T09:10:00.000Z", "2026-12-18T09:25:00.000Z"]]);
+    const view = store.getRunningTimer(clock.now());
+    assert.ok(view !== null, "the session is still running at 09:45");
+    assert.equal(view!.paused, false);
+    assert.equal(view!.elapsedMs, 1_800_000);
+    assert.equal(view!.elapsedMinutes, 30);
+
+    const ledger = await send(base, { path: "/time" });
+    assert.equal(ledger.status, 200);
+    const page = new Page(ledger.body);
+    const bar = page.withAttr("data-timer")[0];
+    assert.ok(bar !== undefined, "the ledger shows the running timer bar");
+    assert.equal(attrOf(bar, "data-started-at"), startedAt, "the bar shows the same session");
+    const clockElement = page.within(bar, "data-timer-clock")[0];
+    assert.ok(clockElement !== undefined, "the bar shows its elapsed clock");
+    assert.equal(
+      (visibleText(clockElement).match(/\d{2}:\d{2}:\d{2}/u) ?? [""])[0],
+      "00:30:00",
+      "30 active minutes are shown at 09:45",
+    );
+    const actions = page.within(bar, "data-timer-action").map((element) => attrOf(element, "data-timer-action"));
+    assert.ok(actions.includes("pause"), "Pause stays available on the running session");
+    assert.equal(actions.includes("resume"), false, "the session offers no resume");
+  });
+
   it("D3: a stale pause keeps the submitted identity while the header shows the replacement session", async () => {
     const clock = controlledClock();
     const { store, base } = await startApp(clock);
