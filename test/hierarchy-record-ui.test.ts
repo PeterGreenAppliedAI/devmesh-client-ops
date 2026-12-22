@@ -22,11 +22,11 @@ import { openStore, type Store } from "../src/store.ts";
 import { statusBadge } from "../src/ui-values.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { ClientPage } from "./client-page.ts";
-import { readForm } from "./form-page.ts";
+import { FormPage, readForm } from "./form-page.ts";
 import { readRecord } from "./record-page.ts";
 import { readScopedHistorySwitch } from "./history-page.ts";
 import type { PageElement } from "./page-reader.ts";
-import { attrOf, glyphIn, graphicsAround, visibleText } from "./page-reader.ts";
+import { attrOf, glyphIn, graphicsAround, Page, visibleText } from "./page-reader.ts";
 import {
   accumulatedInlineEdges,
   browserStyles,
@@ -2780,6 +2780,32 @@ describe("record reader: engagement and project details", () => {
         "",
       );
       assert.match(record.section("Details").text, /No objectives recorded yet\./);
+      // Beside Objectives the Details panel carries the inline terms form: one
+      // marked form posting to the engagement's edit handler, the optional rate
+      // and rounding rule controls, the rate explanation naming the owning
+      // Profile and the one Save changes action.
+      const detailsElement = record.section("Details").element;
+      const detailsPage = new Page(page.body);
+      const termsElement = detailsPage
+        .within(detailsElement, "data-engagement-terms")
+        .find((element) => element.tag === "form");
+      assert.ok(termsElement !== undefined, "Details carries its own terms form");
+      const terms = new FormPage(detailsPage, termsElement);
+      assert.equal(terms.action, `/engagements/${s.e1.id}/edit`, "the terms form posts to the engagement edit handler");
+      assert.equal(terms.value("id"), s.e1.id, "the hidden identity travels in the terms form");
+      assert.equal(terms.value("hourlyRate"), "", "an engagement with no own rate opens empty");
+      assert.equal(terms.value("roundingRule"), "quarter_hour", "the stored default rule shows selected");
+      assert.equal(terms.control("hourlyRate")?.optional, true, "the rate is marked optional");
+      assert.equal(terms.control("hourlyRate")?.label, "Hourly rate ($) (optional)");
+      assert.equal(terms.submitLabel, "Save changes", "the inline form saves through one labelled control");
+      const detailsHelp = detailsPage.within(detailsElement, "data-engagement-rate-help")[0];
+      assert.ok(detailsHelp !== undefined, "the terms form explains which price applies");
+      assert.ok(
+        visibleText(detailsHelp).includes("Leave blank to leave the engagement unpriced."),
+        "an unpriced client and engagement explain the unpriced outcome",
+      );
+      const detailsProfile = detailsPage.links(detailsHelp).find((anchor) => visibleText(anchor) === "Profile");
+      assert.equal(detailsProfile?.href, `/clients/${s.client.id}#profile`, "the explanation links the owning Profile");
       // The engagement-only work is in its own nested group; the project's task is not.
       const work = record.section("Work");
       const workTally = record.tally(work.element);

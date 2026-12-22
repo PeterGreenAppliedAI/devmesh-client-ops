@@ -1518,6 +1518,33 @@ export function engagementRateExplanation(engagement: EngagementFormPresentation
 }
 
 /**
+ * The engagement rate control the full engagement cards and the inline Details
+ * terms form share: the shared control renderer with its decorative dollar
+ * inset, its muted optional suffix, the presentation-local label `Hourly rate
+ * ($)`, the single-space placeholder that lets the stylesheet switch the local
+ * explanation on the field's own placeholder state, and the association with
+ * `engagementRateHelpId(idPrefix)` the explanation carries. Invalid marks and
+ * inline corrections are the shared renderer's, so a refused full-form edit
+ * keeps every association it had.
+ */
+export function renderEngagementRateField(
+  field: FieldSpec,
+  values: Readonly<Record<string, string>>,
+  errors: readonly FieldError[] = [],
+  idPrefix = "",
+  shown: (message: string, field?: FieldSpec) => string = displayMessages([field], true),
+): string {
+  const helpId = engagementRateHelpId(idPrefix);
+  return renderControl(field, values, errors, shown, idPrefix, {
+    currency: true,
+    optionalSpan: true,
+    label: "Hourly rate ($)",
+    placeholder: " ",
+    describedBy: [helpId],
+  });
+}
+
+/**
  * The engagement creation form's one marked card: the layers-icon Engagement
  * details legend, the linked parent client, the ordered controls in two equal
  * shrinkable columns with full-width Name, Objectives and Status, the empty
@@ -1550,11 +1577,11 @@ function renderEngagementFormParts(
       if (field === undefined) continue;
       rendered.add(name);
       const cell = wide.has(name) ? `<div class="wide">` : `<div>`;
-      const extras =
-        name === "hourlyRate"
-          ? { currency: true, optionalSpan: true, label: "Hourly rate ($)", placeholder: " ", describedBy: [helpId] }
-          : { optionalSpan: true };
-      body.push(`${cell}${renderControl(field, values, errors, shown, idPrefix, extras)}</div>`);
+      if (name === "hourlyRate") {
+        body.push(`${cell}${renderEngagementRateField(field, values, errors, idPrefix, shown)}</div>`);
+      } else {
+        body.push(`${cell}${renderControl(field, values, errors, shown, idPrefix, { optionalSpan: true })}</div>`);
+      }
     }
     if (body.length === 0) continue;
     cards.push(`<fieldset data-engagement-group>`);

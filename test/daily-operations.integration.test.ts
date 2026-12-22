@@ -411,7 +411,10 @@ async function readWorkspace(
   const recordLink = /^\/(clients|engagements|projects|tasks|items|meetings)\/[^/]+$/;
   for (const page of [...pages]) {
     for (const href of linksOf(mainContentOf(page.body))) {
-      if (recordLink.test(href)) await visit(href);
+      // A fragment selects a section of a page that is already read; the
+      // request itself names only the path, which is the page under test.
+      const target = href.split("#")[0] ?? "";
+      if (recordLink.test(target)) await visit(target);
     }
   }
   return { pages };
