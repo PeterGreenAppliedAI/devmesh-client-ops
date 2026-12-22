@@ -2174,9 +2174,8 @@ export function workRoutes(
   /** One note's stored instant as the local calendar date and zero-padded time. */
   function noteTimestamp(note: TaskNote): string {
     const at = new Date(note.at);
-    // The readable date is the shared one without its leading weekday.
-    const readable = readableDate(localCalendarToday(at));
-    const dateText = readable.split(" ").slice(1).join(" ");
+    // The complete shared local date, weekday included, for the instant's own day.
+    const dateText = readableDate(localCalendarToday(at));
     const hours = String(at.getHours()).padStart(2, "0");
     const minutes = String(at.getMinutes()).padStart(2, "0");
     return (
