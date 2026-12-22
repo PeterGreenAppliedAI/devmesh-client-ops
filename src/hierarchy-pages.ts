@@ -380,7 +380,7 @@ const ENGAGEMENT_FORM: RecordFormDefinition = {
       fields: ["name", "objectives", "status", "hourlyRate", "roundingRule"],
     },
   ],
-  labels: { create: "Create engagement", save: "Save engagement" },
+  labels: { create: "Add engagement", save: "Save engagement" },
 };
 const PROJECT_FORM: RecordFormDefinition = {
   groups: [{ legend: "Project details", fields: ["name", "objectives", "status"] }],
@@ -426,6 +426,27 @@ function clientPresentation(
 }
 const ENGAGEMENT_CREATE = recordPresentation(ENGAGEMENT_FORM, "create");
 const ENGAGEMENT_SAVE = recordPresentation(ENGAGEMENT_FORM, "save");
+
+/**
+ * The engagement creation presentation, built once from the resolved parent
+ * client so the fresh form and its refused submission share one definition.
+ * The heading and submit wording come from the family's definition; the linked
+ * parent, its optional rate and the Cancel destination come from the client.
+ */
+function engagementPresentation(client: Client): FormPresentation {
+  const path = `/clients/${encodeURIComponent(client.id)}`;
+  return {
+    ...ENGAGEMENT_CREATE,
+    engagement: {
+      heading: ENGAGEMENT_CREATE.submitLabel ?? "Add engagement",
+      clientId: client.id,
+      clientName: client.name,
+      clientRate:
+        typeof client.hourlyRate === "number" && Number.isFinite(client.hourlyRate) ? client.hourlyRate : null,
+      cancelHref: path,
+    },
+  };
+}
 const PROJECT_CREATE = recordPresentation(PROJECT_FORM, "create");
 const PROJECT_SAVE = recordPresentation(PROJECT_FORM, "save");
 
@@ -1893,10 +1914,10 @@ function renderHierarchyForm(
   cancelHref: string,
   notice = "",
 ): Page {
-  // The client form carries its own footer Cancel link, so it suppresses the
-  // plain Home/Cancel navigation every other family keeps.
+  // The client and engagement cards carry their own footer Cancel link, so the
+  // plain Home/Cancel navigation every other family keeps is suppressed.
   const navigation =
-    presentation.client === undefined
+    presentation.client === undefined && presentation.engagement === undefined
       ? [`<nav>${titleLink("/", "Home")} · ${titleLink(cancelHref, "Cancel")}</nav>`]
       : [];
   const body = [
@@ -2189,7 +2210,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
         "/engagements/new",
         undefined,
         archiveNoticeFor(snapshot(), client, "clients"),
-        ENGAGEMENT_CREATE,
+        engagementPresentation(client),
       );
       if (failure !== null) throw failure;
       throw error;
@@ -2359,13 +2380,13 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
             hiddenParent("clientId", client.id, "Client"),
           );
           return renderHierarchyForm(
-            "New engagement",
+            "Add engagement",
             // The form posts to the collection's new endpoint, which writes
             // one engagement under the client carried in the hidden field.
             `/engagements/new`,
             fields,
             createFormValues(fields),
-            ENGAGEMENT_CREATE,
+            engagementPresentation(client),
             `/clients/${encodeURIComponent(client.id)}`,
             archiveNotice(snap, client, { family: "clients" }),
           );

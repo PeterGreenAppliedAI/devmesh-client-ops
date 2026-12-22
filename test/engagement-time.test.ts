@@ -15,8 +15,12 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readForm, type FormPage } from "./form-page.ts";
-import { attrOf, visibleText } from "./page-reader.ts";
+import { attrOf, visibleText, type PageElement } from "./page-reader.ts";
 import { readRecord } from "./record-page.ts";
+import { browserStyles, type BrowserPage } from "./browser-styles.ts";
+
+/** The file-scoped lazy Chromium fixture this suite shares. */
+const browserFixture = browserStyles();
 
 const roots: string[] = [];
 const stores: Store[] = [];
@@ -114,6 +118,13 @@ function engagementOf(store: Store, id: string) {
 async function seed(store: Store): Promise<void> {
   await store.createClient({ name: "North" });
   await store.createEngagement({ clientId: "client-1", name: "Discovery", status: "planned" });
+}
+
+/** The one engagement rate explanation the form renders, found by its own mark. */
+function rateExplanation(form: FormPage): PageElement | undefined {
+  return form.page.elements.find((element) =>
+    element.attrs.some((entry) => entry.name === "data-engagement-rate-help"),
+  );
 }
 
 /** The scope inside a page that opens on one marked form. */
@@ -271,6 +282,129 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
     assert.equal(blankForm.value("hourlyRate"), "");
   });
 
+  it("explains the parent client rate on Add engagement, switches when typing zero, and keeps the fallback display-only", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    // Birch Studio at 120, an invented zero-rate client and an unset-rate client.
+    const birch = await store.createClient({ name: "Birch Studio", hourlyRate: 120 });
+    const zeroClient = await store.createClient({ name: "Zero Rate Co", hourlyRate: 0 });
+    const unsetClient = await store.createClient({ name: "Unset Rate Co" });
+    const path = `/clients/${birch.id}/engagements/new`;
+
+    // D1: the fresh form is empty, names the client rate and lands on the
+    // engagement, with the client fallback only as presentation.
+    const fresh = await send(base, { path });
+    assert.equal(fresh.status, 200);
+    const freshForm = readForm(fresh.body);
+    assert.equal(freshForm.submitLabel, "Add engagement");
+    assert.equal(freshForm.value("hourlyRate"), "");
+    assert.equal(freshForm.value("roundingRule"), "quarter_hour", "the fresh form keeps Quarter hour");
+    assert.equal(freshForm.value("clientId"), birch.id, "the parent travels in the hidden control");
+    const explanation = rateExplanation(freshForm);
+    assert.ok(explanation !== undefined, "the form carries one rate explanation");
+    const explainText = visibleText(explanation);
+    assert.ok(explainText.includes("Leave blank to use the client rate of $120.00 per hour."), explainText);
+    assert.ok(explainText.includes("Enter 0 for $0.00."), "the zero guidance is stated");
+    const rateLink = freshForm.page.links(explanation).find((anchor) => visibleText(anchor) === "client rate");
+    assert.equal(rateLink?.href, `/clients/${birch.id}#profile`, "the client rate links to the encoded profile");
+    const parentLink = freshForm.page.links(freshForm.element).find((anchor) => visibleText(anchor) === "Birch Studio");
+    assert.equal(parentLink?.href, `/clients/${birch.id}`, "the parent client is linked from the card");
+    // The fallback is never a submitted control and never a value.
+    assert.equal(Object.hasOwn(freshForm.values, "clientRate"), false);
+    assert.equal(freshForm.value("hourlyRate"), "", "the empty rate stays empty");
+
+    // Typing 0 switches the visible explanation to the engagement's own rate,
+    // and clearing restores the client explanation.
+    await browserFixture.withPage({ origin: base, path }, { width: 1366, theme: "light" }, async (page) => {
+      const note = page.locator("[data-engagement-rate-help]");
+      const input = page.locator('input[name="hourlyRate"]');
+      assert.equal(
+        (await note.innerText()).replace(/\s+/g, " ").trim(),
+        "Leave blank to use the client rate of $120.00 per hour. Enter 0 for $0.00.",
+        "an empty rate explains the client fallback",
+      );
+      await input.fill("0");
+      assert.equal(
+        (await note.innerText()).replace(/\s+/g, " ").trim(),
+        "This engagement uses its own rate. Clear the field to use the client rate of $120.00 per hour. Enter 0 for $0.00.",
+        "a typed zero explains the engagement's own rate",
+      );
+      await input.fill("");
+      assert.ok(
+        (await note.innerText()).includes("Leave blank to use the client rate of $120.00 per hour."),
+        "clearing restores the client explanation",
+      );
+    });
+
+    // Submitting Survey blank redirects and leaves hourlyRate absent.
+    const created = await send(base, {
+      method: "POST",
+      path: "/engagements/new",
+      form: { clientId: birch.id, name: "Survey", objectives: "", status: "planned", hourlyRate: "", roundingRule: "quarter_hour" },
+    });
+    assert.equal(redirectTarget(created), "/engagements/engagement-1");
+    const survey = engagementOf(store, "engagement-1");
+    assert.equal(survey.name, "Survey");
+    assert.equal(survey.hourlyRate, undefined, "a blank creation rate is omitted from the stored record");
+
+    // D2: a refused over-precise rate keeps its raw value, rule, parent and the
+    // client fallback, and correcting to zero stores an explicit zero.
+    const refused = await send(base, {
+      method: "POST",
+      path: "/engagements/new",
+      form: {
+        clientId: birch.id,
+        name: "Survey",
+        objectives: "",
+        status: "planned",
+        hourlyRate: "12.345",
+        roundingRule: "half_hour",
+      },
+    });
+    assert.equal(refused.status, 400);
+    const correction = readForm(refused.body);
+    assert.equal(correction.value("hourlyRate"), "12.345", "the raw rate stays submitted");
+    assert.equal(correction.value("roundingRule"), "half_hour", "Half hour stays selected");
+    assert.equal(correction.value("clientId"), birch.id, "the authoritative parent is kept");
+    assert.ok(correction.alert.includes("two decimal places"), "the precision error is stated");
+    assert.ok(correction.alert.includes("Hourly rate"), "the alert names the rate control");
+    const rate = correction.control("hourlyRate")!;
+    assert.equal(rate.invalid, true, "the rate is marked invalid");
+    assert.ok(rate.messages[0].includes("two decimal places"), rate.messages[0]);
+    assert.equal(correction.submitLabel, "Add engagement");
+    const refusalNote = rateExplanation(correction);
+    assert.ok(refusalNote !== undefined, "the refused form keeps its rate explanation");
+    assert.ok(visibleText(refusalNote).includes("$120.00"), "the refused form keeps the Birch Studio fallback");
+
+    const corrected = await send(base, {
+      method: "POST",
+      path: "/engagements/new",
+      form: { ...correction.values, hourlyRate: "0" },
+    });
+    assert.equal(redirectTarget(corrected), "/engagements/engagement-2");
+    const priced = engagementOf(store, "engagement-2");
+    assert.equal(priced.hourlyRate, 0, "a typed zero is an explicit engagement price");
+    assert.equal(priced.roundingRule, "half_hour");
+    assert.equal(store.snapshot().engagements.length, 2, "a refused write creates nothing");
+
+    // A zero client rate reads $0.00 and an unset client rate stays unpriced.
+    const zeroForm = readForm((await send(base, { path: `/clients/${zeroClient.id}/engagements/new` })).body);
+    const zeroNode = rateExplanation(zeroForm);
+    assert.ok(zeroNode !== undefined, "a zero client rate still explains the field");
+    const zeroExplain = visibleText(zeroNode);
+    assert.ok(zeroExplain.includes("client rate of $0.00 per hour."), zeroExplain);
+    assert.ok(!zeroExplain.includes("unpriced"), "a zero client rate is a real fallback price");
+    const unsetBody = (await send(base, { path: `/clients/${unsetClient.id}/engagements/new` })).body;
+    const unsetForm = readForm(unsetBody);
+    const unsetNote = rateExplanation(unsetForm);
+    assert.ok(unsetNote !== undefined, "an unset client rate still explains the field");
+    const unsetText = visibleText(unsetNote);
+    assert.ok(unsetText.includes("leave the engagement unpriced"), unsetText);
+    assert.ok(unsetText.includes("Set a rate in Profile."), "the unset fallback links Profile");
+    const profileLink = unsetForm.page.links(unsetNote).find((anchor) => visibleText(anchor) === "Profile");
+    assert.equal(profileLink?.href, `/clients/${unsetClient.id}#profile`);
+  });
+
   it("refuses malformed, negative and over-precise rates and invalid rule tokens with field-associated corrections", async () => {
     const clock = controlledClock();
     const { store, base } = await startApp(clock);
@@ -321,7 +455,7 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
     assert.equal(createCorrection.value("clientId"), "client-1", "the hidden parent is kept");
     assert.equal(createCorrection.value("hourlyRate"), "bad");
     assert.equal(createCorrection.value("roundingRule"), "none");
-    assert.equal(createCorrection.submitLabel, "Create engagement");
+    assert.equal(createCorrection.submitLabel, "Add engagement");
 
     // A correction succeeds once the rate is fixed.
     const fixed = await send(base, {
