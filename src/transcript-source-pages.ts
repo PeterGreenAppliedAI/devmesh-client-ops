@@ -973,10 +973,61 @@ function planPassagePages(
   return { pages: paginateRows(rows, rowBudget), totalRows: rows.length, singlePage: false };
 }
 
+/**
+ * The plan cache for one route table's passages reads, keyed by the source and
+ * the rendered layout that set its byte budget. Planning measures the whole
+ * source text, so a page request reuses the plan the same request would have
+ * built instead of measuring the passages again; a source's stored id carries
+ * its canonical and original hashes, so an edited source always misses.
+ */
+const PLAN_CACHE_LIMIT = 8;
+
+function planCacheKey(
+  source: PassageSourceMetadata,
+  meetingId: string,
+  title: string,
+  layout?: LayoutContext,
+): string {
+  return [
+    meetingId,
+    source.meetingId,
+    source.transcriptId,
+    source.sourceId,
+    source.format,
+    source.passages.length,
+    title,
+    layout === undefined ? "" : JSON.stringify(layout),
+  ].join("\u0000");
+}
+
+/**
+ * Plan a source's pages once per route table, reusing the plan for the page
+ * requests that measure against the same source and layout. The returned plan
+ * is immutable, so a later request never mutates what an earlier one measured.
+ */
+export function cachedPassagePlan(
+  cache: Map<string, PassagesPlan>,
+  read: PassageSourceMetadata,
+  meetingId: string,
+  title: string,
+  layout?: LayoutContext,
+): PassagesPlan {
+  const key = planCacheKey(read, meetingId, title, layout);
+  const held = cache.get(key);
+  if (held !== undefined) return held;
+  const plan = planPassagePages(read, meetingId, title, layout);
+  if (cache.size >= PLAN_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, plan);
+  return plan;
+}
+
 export function passagesSection(
   read: TranscriptSourceRead,
   meetingId: string,
-  options: { readonly page?: number; readonly layout?: LayoutContext } = {},
+  options: { readonly page?: number; readonly layout?: LayoutContext; readonly planCache?: Map<string, PassagesPlan> } = {},
 ): {
   readonly title: string;
   readonly body: string;
@@ -988,7 +1039,10 @@ export function passagesSection(
     throw new MissingRecordError("No page for that path");
   }
   const title = "Passages";
-  const plan = planPassagePages(read, meetingId, title, options.layout);
+  const plan =
+    options.planCache === undefined
+      ? planPassagePages(read, meetingId, title, options.layout)
+      : cachedPassagePlan(options.planCache, read, meetingId, title, options.layout);
   const finalPage = plan.pages.length;
   if (plan.singlePage && page > 1) {
     throw new MissingRecordError("No page for that path");
@@ -1152,6 +1206,9 @@ export function transcriptSourceRoutes(store: Store): TranscriptSourceRoutes {
   const snapshot = (): Snapshot => store.snapshot();
   let service: TranscriptStore | null = null;
   const borrow = (): TranscriptStore => (service ??= transcriptService(store));
+  // One plan cache per route table, so repeated page reads of the same source
+  // measure its passages once instead of once per request.
+  const planCache = new Map<string, PassagesPlan>();
 
   /**
    * The resolved reference and its verified read, or a 404 before any read. The
@@ -1183,7 +1240,7 @@ export function transcriptSourceRoutes(store: Store): TranscriptSourceRoutes {
         sourcePageHref(read.meetingId, read.transcriptId, read.sourceId, pageNumber),
         snapshot(),
       );
-      const section = passagesSection(read, read.meetingId, { page: pageNumber, layout });
+      const section = passagesSection(read, read.meetingId, { page: pageNumber, layout, planCache });
       // The existing `renderPage` helper's page and its own headers, with
       // `nosniff` added on this page only; the shell forwards page headers and
       // sets Content-Type and no-store itself.

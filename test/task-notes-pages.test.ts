@@ -275,8 +275,8 @@ describe("task notes D1: one native submit appends a dated note and survives a r
         ["Sent the revised slides", "Drafted"],
         "the newest note stands first",
       );
-      assert.equal(entries[0]!.shown, "20 Dec 2026 14:35");
-      assert.equal(entries[1]!.shown, "20 Dec 2026 10:15");
+      assert.equal(entries[0]!.shown, "Sun 20 Dec 2026 14:35");
+      assert.equal(entries[1]!.shown, "Sun 20 Dec 2026 10:15");
       assert.equal(entries[1]!.datetime, canonicalNewest, "the canonical stored instant stays on the time element");
       assert.match(entries[0]!.datetime, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, "the timestamp carries its canonical instant");
       // The composer is empty after the reload and still offers Add note.
@@ -540,7 +540,7 @@ describe("task notes: the served three-entry example in stored order", () => {
       assert.equal(visibleText(parsed.within(panel, "data-task-note-order")[0]), "Newest first");
       assert.deepEqual(
         noteEntries(page.body).map((entry) => entry.shown),
-        ["20 Dec 2026 14:35", "20 Dec 2026 10:15", "18 Dec 2026 16:40"].map((_, at) => noteEntries(page.body)[at]!.shown),
+        ["Sun 20 Dec 2026 14:35", "Sun 20 Dec 2026 10:15", "Sun 20 Dec 2026 10:15"],
       );
       const shown = noteEntries(page.body);
       assert.equal(shown.length, 3);
@@ -604,6 +604,65 @@ describe("task notes: the MCP bridge and the served composer share one log", () 
         ["Sent the revised slides", "Drafted"],
         "the page's native submit is the same stored log the bridge reads",
       );
+    } finally {
+      await started.close();
+    }
+  });
+});
+
+describe("task notes: the local weekday across the UTC day boundary", () => {
+  it("shows each note's local weekday beside its clock while every stored and listed instant stays canonical", async () => {
+    // A local 23:03 and a local 04:03 on consecutive local days: in
+    // America/New_York these straddle the UTC day boundary, so the local
+    // weekday and the canonical UTC date disagree for the earlier note.
+    let now = new Date(2026, 11, 21, 23, 3);
+    const started: McpHarness = await startHarness({ storeNow: () => now });
+    try {
+      await seed(started.store);
+      const draftedAt = now.toISOString();
+      await started.store.addTaskNote("task-1", "Drafted");
+
+      now = new Date(2026, 11, 22, 4, 3);
+      const sentAt = now.toISOString();
+      const added = await started.client.callTool({
+        name: "add_task_note",
+        arguments: { taskId: "task-1", text: "Sent" },
+      });
+      assert.notEqual(added.isError, true, "add_task_note succeeds");
+      const addedContent = (added as { readonly content?: readonly { readonly text?: string }[] }).content;
+      assert.ok(Array.isArray(addedContent) && addedContent.length === 1, "the reply carries one text block");
+      assert.deepEqual(JSON.parse(addedContent[0]!.text ?? ""), {
+        taskId: "task-1",
+        note: { text: "Sent", at: sentAt },
+      });
+
+      const page = await send(started.origin, { path: "/tasks/task-1" });
+      assert.equal(page.status, 200);
+      assert.deepEqual(noteEntries(page.body), [
+        { text: "Sent", datetime: sentAt, shown: "Tue 22 Dec 2026 04:03" },
+        { text: "Drafted", datetime: draftedAt, shown: "Mon 21 Dec 2026 23:03" },
+      ]);
+
+      const expected = [
+        { text: "Sent", at: sentAt },
+        { text: "Drafted", at: draftedAt },
+      ];
+      const stored = started.store.snapshot().tasks.find((task) => task.id === "task-1");
+      assert.deepEqual(stored?.notes, expected, "the stored log keeps its canonical instants newest first");
+
+      const listed = await started.client.callTool({
+        name: "list_task_notes",
+        arguments: { taskId: "task-1" },
+      });
+      assert.notEqual(listed.isError, true, "list_task_notes succeeds");
+      const listedContent = (listed as { readonly content?: readonly { readonly text?: string }[] }).content;
+      assert.ok(Array.isArray(listedContent) && listedContent.length === 1, "the reply carries one text block");
+      const parsed = JSON.parse(listedContent[0]!.text ?? "") as {
+        readonly taskId: string;
+        readonly notes: readonly { readonly text: string; readonly at: string }[];
+      };
+      assert.equal(parsed.taskId, "task-1");
+      assert.deepEqual(parsed.notes, expected, "the bridge lists the same canonical records as the store");
     } finally {
       await started.close();
     }
