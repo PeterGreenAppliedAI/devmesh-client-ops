@@ -74,6 +74,7 @@ import {
 } from "./workspace-lock.ts";
 import { isEffectivelyArchived } from "./archive.ts";
 import { resolvePlacement } from "./ops-placement.ts";
+import { resolveHourlyRate } from "./hourly-rate.ts";
 import {
   parseTimeEntry,
   projectTimeEntry,
@@ -3181,15 +3182,31 @@ class StoreImpl implements Store {
   }
 
   /**
+   * Resolve the hourly rate an omitted entry rate inherits from the owning
+   * engagement and client in the supplied draft. The engagement's rate wins,
+   * then the client's, then an unpriced null; the source is discarded because
+   * the stored billing fields already record which source supplied the amount.
+   */
+  private inheritedRateFor(
+    draft: State,
+    engagement: Engagement,
+    clientId: string,
+  ): number | null {
+    const client = findRecord(draft.clients, clientId, "client");
+    return resolveHourlyRate(engagement.hourlyRate, client.hourlyRate).rate;
+  }
+
+  /**
    * Share the trusted append of one entry whose placement chain is already
    * resolved and validated: allocate the next id, copy the engagement's
    * current billing terms, validate the complete record and append it. An
    * explicit rate override (including zero, and an explicit null that leaves
-   * it unset) wins on the single stored `rate` field. A manual entry created
-   * with an omitted rate stores no `rate` at all and keeps the engagement's
-   * current rate or null in the separate historical `inheritedRate` basis,
-   * while an assistant or timer entry keeps the single `rate` field for its
-   * omitted-rate fallback.
+   * it unset) wins on the single stored `rate` field. With an omitted rate the
+   * pure hourly-rate resolver chooses the engagement's rate, then the owning
+   * client's rate, then none: a manual entry stores the resolved number or
+   * null in the separate historical `inheritedRate` basis with no `rate`,
+   * while an assistant or timer entry stores it in `rate` with
+   * `inheritedRate` absent.
    */
   private appendResolvedTimeEntry(
     draft: State,
@@ -3197,12 +3214,14 @@ class StoreImpl implements Store {
     fields: TimeEntryCreateFields,
   ): TimeEntry {
     const engagement = findRecord(draft.engagements, placement.engagementId, "engagement");
+    const inheritedRate =
+      fields.rate === undefined ? this.inheritedRateFor(draft, engagement, placement.clientId) : undefined;
     const billing =
       fields.rate !== undefined
         ? { rate: fields.rate }
         : fields.source === "manual"
-          ? { inheritedRate: engagement.hourlyRate ?? null }
-          : { rate: engagement.hourlyRate ?? null };
+          ? { inheritedRate: inheritedRate ?? null }
+          : { rate: inheritedRate ?? null };
     const roundingRule = engagement.roundingRule ?? "quarter_hour";
     const entry = parseTimeEntry({
       id: this.nextId(draft, "timeEntries"),
@@ -3241,7 +3260,8 @@ class StoreImpl implements Store {
    * against the session start and the commit instant through `stopDetails`,
    * require the already-resolved parent chain (never the placement resolver,
    * so an archived parent cannot strand a running session), copy the
-   * engagement's current pricing, derive the local start date with the
+   * engagement's and owning client's current pricing through the hourly-rate
+   * resolver, derive the local start date with the
    * `localFinishedOn` convention, append the billable timer draft carrying the
    * original start, chosen end, kind, pause evidence and explicit description
    * (falling back to the note, then empty text) and clear the running timer.
@@ -3415,7 +3435,7 @@ class StoreImpl implements Store {
           updated = parseTimeEntry({
             ...retained,
             ...ordinary,
-            inheritedRate: engagement.hourlyRate ?? null,
+            inheritedRate: this.inheritedRateFor(draft, engagement, current.clientId),
           });
         } else if (changes.rate !== undefined) {
           // An explicit rate, zero and null included, replaces any inherited
