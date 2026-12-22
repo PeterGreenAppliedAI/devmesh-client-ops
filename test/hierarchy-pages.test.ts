@@ -1219,6 +1219,66 @@ describe("hierarchy pages", () => {
     }
   });
 
+  it("presents Add engagement from the parent client on the fresh form and its refusal", async () => {
+    const server = await running();
+    try {
+      // A client whose name needs escaping proves the linked context is escaped.
+      const client = await server.store.createClient({ name: "Birch & <Studio>", hourlyRate: 120 });
+      const path = `/clients/${client.id}/engagements/new`;
+      const fresh = await send(server.origin, { path });
+      assert.equal(fresh.status, 200);
+      const heading = /<h1>([^<]*)<\/h1>/.exec(fresh.body);
+      assert.equal(heading?.[1], "Add engagement", "the creation page is headed Add engagement");
+      const form = readForm(fresh.body);
+      assert.equal(form.action, "/engagements/new", "the form posts to the collection endpoint");
+      assert.deepEqual(form.legends, ["Engagement details"], "the one card heads the grouped controls");
+      assert.deepEqual(
+        form.groups[0]?.controls.filter((control) => !control.hidden).map((control) => control.name),
+        ["name", "objectives", "status", "hourlyRate", "roundingRule"],
+        "the card shows every control once in order",
+      );
+      assert.equal(form.control("clientId")?.value, client.id, "the parent travels as a hidden control");
+      assert.equal(form.submitLabel, "Add engagement", "the one filled button reads Add engagement");
+      // The card links the parent client with its stored name escaped.
+      const parent = form.page.links(form.element).filter((anchor) => visibleText(anchor) === "Birch & <Studio>");
+      assert.equal(parent.length, 1, "the card links the parent client once");
+      assert.equal(parent[0]?.href, `/clients/${client.id}`, "the link names the encoded client detail");
+      assert.ok(fresh.body.includes("Birch &amp; &lt;Studio&gt;"), "the stored name is escaped");
+      // The card carries its own Cancel footer link, so no Home/Cancel nav stands above it.
+      const cancel = form.page.links(form.element).filter((anchor) => visibleText(anchor) === "Cancel");
+      assert.equal(cancel.length, 1, "one Cancel destination");
+      assert.equal(cancel[0]?.href, `/clients/${client.id}`, "Cancel returns to the parent client");
+      assert.ok(!fresh.body.includes(">Home</a>"), "the standalone Home navigation is suppressed");
+
+      // A refusal keeps the same presentation, heading, parent and archive notice.
+      const refused = await send(server.origin, {
+        method: "POST",
+        path: "/engagements/new",
+        form: { clientId: client.id, name: "", objectives: "", status: "planned", hourlyRate: "12.345", roundingRule: "half_hour" },
+      });
+      assert.equal(refused.status, 400);
+      const refusedHeading = /<h1>([^<]*)<\/h1>/.exec(refused.body);
+      assert.equal(refusedHeading?.[1], "Add engagement", "the refusal keeps the Add engagement heading");
+      const correction = readForm(refused.body);
+      assert.equal(correction.submitLabel, "Add engagement", "the refusal keeps the Add engagement button");
+      assert.deepEqual(correction.legends, ["Engagement details"], "the refusal keeps the one card");
+      assert.equal(correction.value("clientId"), client.id, "the authoritative parent survives the refusal");
+      const invalid = correction.control("hourlyRate")!;
+      assert.equal(invalid.value, "12.345", "the raw submitted rate stays");
+      assert.equal(invalid.invalid, true, "the rate is marked invalid");
+      assert.ok(invalid.messages.length >= 1, "the rate carries its own correction");
+      assert.equal(correction.value("roundingRule"), "half_hour", "Half hour stays selected");
+      assert.ok(refused.body.includes("Birch &amp; &lt;Studio&gt;"), "the refusal keeps the escaped parent name");
+      assert.deepEqual(
+        server.store.snapshot().engagements.map((engagement) => engagement.name),
+        [],
+        "a refused creation writes nothing",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
   it("edits objectives and statuses and keeps other fields", async () => {
     const server = await running();
     try {

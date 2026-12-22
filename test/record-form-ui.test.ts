@@ -17,7 +17,7 @@ import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { readForm, type FormPage } from "./form-page.ts";
-import { attrOf } from "./page-reader.ts";
+import { attrOf, visibleText as visibleTextOf } from "./page-reader.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -247,7 +247,7 @@ function cases(h: Awaited<ReturnType<typeof seed>>): readonly Case[] {
       optional: ["objectives", "hourlyRate"],
       required: ["name"],
       hidden: ["clientId"],
-      button: "Create engagement",
+      button: "Add engagement",
       reject: "name",
     },
     {
@@ -454,6 +454,33 @@ describe("record forms: one presentation per family and mode", () => {
         // The form posts to its own action with the method and encoding a
         // browser submits.
         assert.match(form, new RegExp(`^<form method="post" action="${item.action}"`), item.mode);
+        if (item.mode === "create engagement") {
+          // The creation card is opt-in: it links the parent client it was
+          // opened from, keeps its own Cancel footer beside the one primary
+          // submit, and shows its local rate explanation outside every
+          // submitted control.
+          const pageForm = readForm(reply.body);
+          const cancel = pageForm.page.links(pageForm.element).filter((anchor) => visibleTextOf(anchor) === "Cancel");
+          assert.equal(cancel.length, 1, "create engagement: one Cancel destination in the footer");
+          assert.equal(
+            cancel[0]?.href,
+            `/clients/${h.client.id}`,
+            "create engagement: Cancel returns to the parent client",
+          );
+          const explanation = pageForm.page.elements.find((element) =>
+            element.attrs.some((entry) => entry.name === "data-engagement-rate-help"),
+          );
+          assert.ok(explanation !== undefined, "create engagement: the rate explanation is marked for a reader");
+          assert.ok(
+            visibleTextOf(explanation).includes("Enter 0 for $0.00."),
+            "create engagement: the explanation states the zero guidance",
+          );
+          assert.equal(
+            Object.hasOwn(pageForm.values, "clientRate"),
+            false,
+            "create engagement: the fallback is never a submitted control",
+          );
+        }
       }
     } finally {
       await server.close();

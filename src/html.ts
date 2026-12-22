@@ -393,12 +393,36 @@ export interface FormPresentation {
    */
   readonly client?: ClientFormPresentation;
   /**
+   * Opt-in engagement creation presentation metadata: the linked parent client
+   * its heading names, the client's own rate (null when unset) the local rate
+   * explanation falls back to, and the Cancel destination its footer links to.
+   * Absent for the full edit form and every other family.
+   */
+  readonly engagement?: EngagementFormPresentation;
+  /**
    * The submit button's variant. A principal create or save submission is
    * `primary` (the default); a correction that is not the page's principal
    * write — a refused board Move — states `secondary`, and `renderForm`
    * honors it, keeping the same POST target and submitted values.
    */
   readonly submitVariant?: "primary" | "secondary";
+}
+
+/**
+ * The engagement creation form's own presentation metadata, built once per
+ * page so the GET and its refused submission share one definition.
+ */
+export interface EngagementFormPresentation {
+  /** The page heading and corrected-form heading: `Add engagement`. */
+  readonly heading: string;
+  /** The linked parent client's stored identity. */
+  readonly clientId: string;
+  /** The linked parent client's stored name, shown escaped. */
+  readonly clientName: string;
+  /** The parent client's dollar rate, or null when it has none. */
+  readonly clientRate: number | null;
+  /** The Cancel destination: the encoded parent client's detail page. */
+  readonly cancelHref: string;
 }
 
 /**
@@ -519,6 +543,7 @@ export function renderFormError(
   title = "Check the form",
   layout?: LayoutContext,
 ): Page {
+  const heading = error.presentation?.engagement?.heading ?? title;
   const body = renderForm({
     action: error.action,
     fields: error.fields,
@@ -534,7 +559,7 @@ export function renderFormError(
   });
   // A notice a route attached to the refusal is shown above the form; it is
   // already escaped HTML, and it never replaces the form or its messages.
-  return renderPage(title, error.notice === "" ? body : `${error.notice}\n${body}`, layout);
+  return renderPage(heading, error.notice === "" ? body : `${error.notice}\n${body}`, layout);
 }
 
 /**
@@ -1290,7 +1315,9 @@ export function renderForm(options: {
   const enctype = options.enctype === undefined ? "" : ` enctype="${escapeHtml(options.enctype)}"`;
   // The form element is marked once, so a test reader finds the page's own
   // submission controls natively -- grouped record form or flat correction.
-  parts.push(`<form method="post" action="${escapeHtml(options.action)}"${enctype} data-form>`);
+  parts.push(
+    `<form method="post" action="${escapeHtml(options.action)}"${enctype} data-form${presentation?.engagement === undefined ? "" : " data-engagement-form"}>`,
+  );
   // The hidden identity and parent controls are rendered once, from the fixed
   // field and value data, before any visible control.
   for (const field of options.fields) {
@@ -1302,6 +1329,8 @@ export function renderForm(options: {
   }
   if (presentation !== undefined && presentation.client !== undefined) {
     parts.push(...renderClientFormParts(options.fields, values, errors, shown, idPrefix, presentation));
+  } else if (presentation !== undefined && presentation.engagement !== undefined) {
+    parts.push(...renderEngagementFormParts(options.fields, values, errors, shown, idPrefix, presentation));
   } else if (presentation === undefined) {
     for (const field of options.fields) {
       if (field.hidden) continue;
@@ -1353,10 +1382,12 @@ export function renderForm(options: {
       ? ""
       : ` class="${presentation.submitVariant === "secondary" ? "action-secondary" : "action-primary"}"`;
   const submit = `<button${primary} type="submit">${escapeHtml(label)}</button>`;
-  if (presentation?.client !== undefined) {
-    // The client form ends on its action footer: the outlined Cancel link back
-    // to the list or the record, then the one filled primary submit.
-    parts.push(`<div class="form-buttons">${secondaryLink(presentation.client.cancelHref, "Cancel", true)}${submit}</div>`);
+  const cancelHref = presentation?.client?.cancelHref ?? presentation?.engagement?.cancelHref;
+  if (cancelHref !== undefined) {
+    // The client and engagement cards end on their action footer: the outlined
+    // Cancel link back to the list, the parent or the record, then the one
+    // filled primary submit.
+    parts.push(`<div class="form-buttons">${secondaryLink(cancelHref, "Cancel", true)}${submit}</div>`);
   } else {
     parts.push(submit);
   }
@@ -1435,6 +1466,115 @@ function renderClientFormParts(
   return cards;
 }
 
+/** The id the engagement rate explanation carries, per id prefix. */
+export function engagementRateHelpId(idPrefix: string): string {
+  return `${idPrefix}field-hourlyRate-help`;
+}
+
+/** The decorative chain glyph the engagement rate explanation opens with. */
+const CHAIN_GLYPH =
+  '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
+  '<path d="M9 15l6-6m-7.5 3-2 2a4 4 0 0 0 5.7 5.7l3.3-3.3a4 4 0 0 0 0-5.7M16.5 12l2-2a4 4 0 0 0-5.7-5.7L9.5 7.6a4 4 0 0 0 0 5.7"></path>' +
+  "</svg>";
+
+/**
+ * The engagement form's one reusable rate explanation. It states, in two spans
+ * a stylesheet picks between by the rate input's own placeholder state, what an
+ * empty field and a filled field mean; the fallback is presentation only and
+ * never a submitted value. With a client rate it names the linked client rate
+ * in dollars; without one it states that the engagement stays unpriced and
+ * links the parent's Profile destination. Every stored value is escaped once
+ * and the link is the shared anchor renderer.
+ */
+export function engagementRateExplanation(engagement: EngagementFormPresentation, id: string): string {
+  const profileHref = `/clients/${encodeURIComponent(engagement.clientId)}#profile`;
+  const rate = engagement.clientRate;
+  let own: string;
+  let inherited: string;
+  let tail = "";
+  if (rate === null) {
+    own = "This engagement uses its own rate. Clear the field to leave the engagement unpriced.";
+    inherited = "Leave blank to leave the engagement unpriced.";
+    tail = ` Set a rate in ${link(profileHref, "Profile")}.`;
+  } else {
+    const amount = `<strong>$${rate.toFixed(2)}</strong>`;
+    const clientRate = link(profileHref, "client rate");
+    own = `This engagement uses its own rate. Clear the field to use the ${clientRate} of ${amount} per hour.`;
+    inherited = `Leave blank to use the ${clientRate} of ${amount} per hour.`;
+  }
+  return [
+    `<div class="inherit-note" id="${escapeHtml(id)}" data-engagement-rate-help>`,
+    CHAIN_GLYPH,
+    `<p><span class="using-own">${own}</span><span class="using-client">${inherited}</span> Enter 0 for $0.00.${tail}</p>`,
+    `</div>`,
+  ].join("");
+}
+
+/**
+ * The engagement creation form's one marked card: the layers-icon Engagement
+ * details legend, the linked parent client, the ordered controls in two equal
+ * shrinkable columns with full-width Name, Objectives and Status, the empty
+ * optional dollar rate beside Rounding rule and the local rate explanation
+ * beneath them. Every control still comes from the shared control renderer, so
+ * labels, escaping, invalid marks and inline corrections are unchanged, and the
+ * explanation stays outside every submitted control.
+ */
+function renderEngagementFormParts(
+  fields: readonly FieldSpec[],
+  values: Readonly<Record<string, string>>,
+  errors: readonly FieldError[],
+  shown: (message: string, field?: FieldSpec) => string,
+  idPrefix: string,
+  presentation: FormPresentation,
+): readonly string[] {
+  const engagement = presentation.engagement;
+  if (engagement === undefined) return [];
+  const visible = fields.filter((field) => !field.hidden);
+  const byName = new Map(visible.map((field) => [field.name, field]));
+  const helpId = engagementRateHelpId(idPrefix);
+  const wide = new Set(["name", "objectives", "status"]);
+  const cards: string[] = [];
+  const rendered = new Set<string>();
+  for (const group of presentation.groups ?? []) {
+    const body: string[] = [];
+    for (const name of group.fields) {
+      if (rendered.has(name)) continue;
+      const field = byName.get(name);
+      if (field === undefined) continue;
+      rendered.add(name);
+      const cell = wide.has(name) ? `<div class="wide">` : `<div>`;
+      const extras =
+        name === "hourlyRate"
+          ? { currency: true, optionalSpan: true, label: "Hourly rate ($)", placeholder: " ", describedBy: [helpId] }
+          : { optionalSpan: true };
+      body.push(`${cell}${renderControl(field, values, errors, shown, idPrefix, extras)}</div>`);
+    }
+    if (body.length === 0) continue;
+    cards.push(`<fieldset data-engagement-group>`);
+    cards.push(
+      `<legend data-engagement-legend><span class="head-icon">${icon("items")}</span><span>${escapeHtml(group.legend)}</span></legend>`,
+    );
+    cards.push(`<div class="engagement-body" data-engagement-body>`);
+    cards.push(
+      `<div class="context-client" data-client-context><span>Client</span>${link(
+        `/clients/${encodeURIComponent(engagement.clientId)}`,
+        engagement.clientName,
+      )}</div>`,
+    );
+    cards.push(`<div class="engagement-fields" data-engagement-fields>${body.join("\n")}</div>`);
+    cards.push(engagementRateExplanation(engagement, helpId));
+    cards.push(`</div>`);
+    cards.push(`</fieldset>`);
+  }
+  const ungrouped = visible.filter((field) => !rendered.has(field.name));
+  if (ungrouped.length > 0) {
+    cards.push(`<fieldset><legend>Other details</legend>`);
+    cards.push(ungrouped.map((field) => renderControl(field, values, errors, shown, idPrefix)).join("\n"));
+    cards.push(`</fieldset>`);
+  }
+  return cards;
+}
+
 /**
  * Render one visible field's whole labelled control outside a `<form>` builder:
  * the shared label-for, the escaped control and its optional error slot, with
@@ -1466,6 +1606,10 @@ interface ControlExtras {
   readonly optionalSpan?: boolean;
   /** Extra ids the control is described by, after any of its own messages. */
   readonly describedBy?: readonly string[];
+  /** A presentation-local label that replaces the field's shared wording. */
+  readonly label?: string;
+  /** A placeholder attribute, when a control opts into one. */
+  readonly placeholder?: string;
 }
 
 function renderControl(
@@ -1489,10 +1633,11 @@ function renderControl(
   const invalid = described === "" ? invalidFlags : `${invalidFlags} aria-describedby="${described}"`;
   const escapedId = escapeHtml(id);
   const required = field.required ? " required" : "";
-  const label = field.optional === true ? `${field.label} (optional)` : field.label;
+  const baseLabel = extras.label ?? field.label;
+  const label = field.optional === true ? `${baseLabel} (optional)` : baseLabel;
   const shownLabel =
     extras.optionalSpan === true && field.optional === true
-      ? `${escapeHtml(field.label)} <span class="te-optional">(optional)</span>`
+      ? `${escapeHtml(baseLabel)} <span class="te-optional">(optional)</span>`
       : escapeHtml(label);
   parts.push(`<div>`);
   parts.push(`<label for="${escapedId}">${shownLabel}</label>`);
@@ -1549,8 +1694,10 @@ function renderControl(
     // and an empty submission stays empty as an intentional clear.
     const decimal = field.decimal === true;
     const attrs = decimal ? ' inputmode="decimal"' : "";
+    const placeholder =
+      extras.placeholder === undefined ? "" : ` placeholder="${escapeHtml(extras.placeholder)}"`;
     parts.push(
-      `<input type="${decimal ? "text" : "number"}" id="${escapedId}" name="${escapeHtml(field.name)}" value="${escapeHtml(value)}"${attrs}${required}${invalid}>`,
+      `<input type="${decimal ? "text" : "number"}" id="${escapedId}" name="${escapeHtml(field.name)}" value="${escapeHtml(value)}"${attrs}${placeholder}${required}${invalid}>`,
     );
   } else {
     parts.push(
