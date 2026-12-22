@@ -1117,6 +1117,7 @@ describe("invoice settings navigation", () => {
       assert.equal(await target.isVisible(), true, "the visible Settings button is the fragment target");
 
       const dialog = settingsDialog(page);
+      await dialog.waitFor({ state: "visible", timeout: 5_000 });
       assert.equal(await dialog.isVisible(), true, "the associated Settings popover opens on navigation");
       const prefix = dialog.locator('[data-field="invoice_prefix"]');
       assert.equal(await prefix.evaluate((element) => element === document.activeElement), true, "Invoice prefix receives focus");
