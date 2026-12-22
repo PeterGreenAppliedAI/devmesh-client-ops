@@ -200,6 +200,151 @@ async function measureField(view: BrowserPage, field: string): Promise<MeasuredC
   return { box, usableWidth: box.width - inset };
 }
 
+/** One unconstrained browser-rendered text measurement and its line count. */
+interface MeasuredText {
+  readonly text: string;
+  readonly width: number;
+  readonly rectCount: number;
+}
+
+/**
+ * Settle the document's fonts and two animation frames before a populated
+ * measurement reads the live controls. A JavaScript-disabled document never
+ * resolves the awaited font promise, so the settle is bounded and leaves the
+ * already-loaded document in place.
+ */
+async function settleLayout(view: BrowserPage): Promise<void> {
+  const settling = view.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    settling.catch(() => undefined),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, 200);
+    }),
+  ]);
+  if (timer !== undefined) clearTimeout(timer);
+}
+
+/**
+ * Measure the live suffix text in an off-screen, non-wrapping browser probe
+ * carrying the input's own computed typography, independent of the constrained
+ * control. The probe is removed before returning.
+ */
+async function measureSuffixText(view: BrowserPage): Promise<MeasuredText> {
+  const locator = view.locator('[data-invoice-period] [data-field="suffix"]');
+  assert.equal(await locator.count(), 1, "the suffix control is rendered once");
+  return await locator.evaluate((element) => {
+    const input = element as HTMLInputElement;
+    const style = getComputedStyle(input);
+    const probe = document.createElement("span");
+    probe.textContent = input.value;
+    probe.style.cssText =
+      "position:absolute;left:-9999px;top:-9999px;visibility:hidden;margin:0;padding:0;border:0;white-space:pre;";
+    for (const name of [
+      "font-family",
+      "font-size",
+      "font-style",
+      "font-variant",
+      "font-variant-numeric",
+      "font-weight",
+      "font-kerning",
+      "letter-spacing",
+      "text-transform",
+      "word-spacing",
+    ]) {
+      probe.style.setProperty(name, style.getPropertyValue(name));
+    }
+    document.body.appendChild(probe);
+    try {
+      return {
+        text: input.value,
+        width: probe.getBoundingClientRect().width,
+        rectCount: probe.getClientRects().length,
+      };
+    } finally {
+      probe.remove();
+    }
+  });
+}
+
+/**
+ * Measure one live native date control's intrinsic border-box width with an
+ * off-screen, intrinsically sized date-input clone carrying the same value,
+ * typography, padding, borders and native picker, with no imposed width or flex
+ * constraints. The clone is removed before returning.
+ */
+async function measureDateIntrinsic(
+  view: BrowserPage,
+  field: string,
+): Promise<{ readonly value: string; readonly width: number }> {
+  const locator = view.locator(`[data-invoice-period] [data-field="${field}"]`);
+  assert.equal(await locator.count(), 1, `the ${field} control is rendered once`);
+  return await locator.evaluate((element) => {
+    const input = element as HTMLInputElement;
+    const style = getComputedStyle(input);
+    const clone = document.createElement("input");
+    clone.type = "date";
+    clone.value = input.value;
+    clone.style.cssText =
+      "position:absolute;left:-9999px;top:-9999px;visibility:hidden;width:auto;min-width:0;max-width:none;flex:0 0 auto;box-sizing:border-box;margin:0;";
+    for (const name of [
+      "font-family",
+      "font-size",
+      "font-style",
+      "font-variant",
+      "font-variant-numeric",
+      "font-weight",
+      "font-kerning",
+      "letter-spacing",
+      "text-transform",
+      "word-spacing",
+      "padding-top",
+      "padding-right",
+      "padding-bottom",
+      "padding-left",
+      "border-top-width",
+      "border-right-width",
+      "border-bottom-width",
+      "border-left-width",
+      "border-top-style",
+      "border-right-style",
+      "border-bottom-style",
+      "border-left-style",
+      "border-radius",
+      "color-scheme",
+    ]) {
+      clone.style.setProperty(name, style.getPropertyValue(name));
+    }
+    document.body.appendChild(clone);
+    try {
+      return { value: clone.value, width: clone.getBoundingClientRect().width };
+    } finally {
+      clone.remove();
+    }
+  });
+}
+
+/** Measure the configured prefix text as the browser laid it out. */
+async function measurePrefixText(view: BrowserPage): Promise<MeasuredText> {
+  const locator = view.locator("[data-invoice-prefix]").first();
+  assert.equal(await locator.count(), 1, "the prefix is rendered once");
+  return await locator.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const rects = [...range.getClientRects()];
+    return {
+      text: (element.textContent ?? "").trim(),
+      width: rects.reduce((total, rect) => total + rect.width, 0),
+      rectCount: rects.length,
+    };
+  });
+}
+
 /** The rendered period form's own outer box. */
 async function measurePeriod(view: BrowserPage): Promise<MeasuredControl> {
   const box = await renderedBox(view.locator("[data-invoice-period]").first(), "period form");
@@ -275,7 +420,7 @@ async function assertPeriodLayout(
   view: BrowserPage,
   width: number,
   at: string,
-  options: { readonly aligned?: boolean } = {},
+  options: { readonly aligned?: boolean; readonly populated?: boolean } = {},
 ): Promise<void> {
   const number = await measureField(view, "suffix");
   const from = await measureField(view, "from");
@@ -330,6 +475,24 @@ async function assertPeriodLayout(
     `${at}: the prefix stays beside the suffix on the same row`,
   );
 
+  // The prefix text renders in full on one line inside its own rendered box.
+  const prefixText = await measurePrefixText(view);
+  const prefixInset = await view.locator("[data-invoice-prefix]").first().evaluate((element) => {
+    const style = getComputedStyle(element);
+    return (
+      parseFloat(style.borderLeftWidth) +
+      parseFloat(style.borderRightWidth) +
+      parseFloat(style.paddingLeft) +
+      parseFloat(style.paddingRight)
+    );
+  });
+  assert.equal(prefixText.text, "DEMO-", `${at}: the prefix text is the configured DEMO-`);
+  assert.equal(prefixText.rectCount, 1, `${at}: the prefix text stays on one line`);
+  assert.ok(
+    prefixText.width <= prefixBox.width - prefixInset + LAYOUT_EPSILON,
+    `${at}: the prefix text fits its rendered box (${prefixText.width} vs ${prefixBox.width - prefixInset})`,
+  );
+
   assert.ok(number.usableWidth >= 40, `${at}: the suffix keeps usable room for its digits (${number.usableWidth})`);
   for (const [name, control] of [["from", from], ["to", to]] as const) {
     assert.ok(
@@ -338,6 +501,33 @@ async function assertPeriodLayout(
     );
   }
   assert.ok(submit.box.height >= 44 - LAYOUT_EPSILON, `${at}: the action keeps its full touch height`);
+
+  // A populated review must fit the actual value rather than only the minimum
+  // floor: the live suffix text and an intrinsically sized native date control
+  // carrying the same value, typography, padding, borders and picker must fit
+  // inside the rendered controls they belong to.
+  if (options.populated === true) {
+    await settleLayout(view);
+    const suffixText = await measureSuffixText(view);
+    assert.notEqual(suffixText.text, "", `${at}: the reviewed suffix is populated`);
+    assert.equal(suffixText.rectCount, 1, `${at}: the suffix text stays on one line`);
+    assert.ok(
+      suffixText.width <= number.usableWidth + LAYOUT_EPSILON,
+      `${at}: the suffix text ${JSON.stringify(suffixText.text)} fits its control (${suffixText.width} vs ${number.usableWidth})`,
+    );
+    for (const [name, control] of [["from", from], ["to", to]] as const) {
+      const liveValue = await view
+        .locator(`[data-invoice-period] [data-field="${name}"]`)
+        .inputValue();
+      if (liveValue === "") continue;
+      const intrinsic = await measureDateIntrinsic(view, name);
+      assert.equal(intrinsic.value, liveValue, `${at}: the ${name} measurement uses the live date`);
+      assert.ok(
+        intrinsic.width <= control.box.width + LAYOUT_EPSILON,
+        `${at}: the ${name} date ${liveValue} and its picker fit the rendered control (${intrinsic.width} vs ${control.box.width})`,
+      );
+    }
+  }
 
   // Suffix, dates and action never overlap, whichever axis the width reflows along.
   const apart = (one: MeasuredControl, other: MeasuredControl, what: string): void => {
@@ -616,12 +806,19 @@ describe("registered invoice memo pages", () => {
     assert.deepEqual([...positions].sort((a, b) => a - b), positions, "the memo lists the entries in date order");
     assert.match(memo, /Total: 16\.5 hrs \$1650$/);
 
-    // The headline, summary, ordered client subtotals and status.
-    assert.equal(visibleText(page.withAttr("data-invoice-amount")[0]), "$1,650");
-    assert.equal(
-      visibleText(page.withAttr("data-invoice-summary")[0]),
-      "16.5 hours · 5 entries · 2 clients",
-    );
+    // The headline, summary, ordered client subtotals and status all read from
+    // the one reviewed Invoice total card, scoped through Page.within.
+    assert.equal(page.withAttr("data-invoice-review").length, 1, "the review area is shown once");
+    const totalCards = page.withAttr("data-invoice-total");
+    assert.equal(totalCards.length, 1, "the review shows one Invoice total card");
+    const totalCard = totalCards[0];
+    const amount = page.within(totalCard, "data-invoice-amount");
+    assert.equal(amount.length, 1, "the total card shows one headline amount");
+    assert.equal(visibleText(amount[0]), "$1,650");
+    const summary = page.within(totalCard, "data-invoice-summary");
+    assert.equal(summary.length, 1, "the total card shows one headline summary");
+    assert.equal(visibleText(summary[0]), "16.5 hours · 5 entries · 2 clients");
+    assert.match(visibleText(totalCard), /Invoice total/, "the total card names its own title");
     assert.equal(visibleText(page.withAttr("data-invoice-status")[0]), "Unbilled");
     assert.deepEqual(
       page.withAttr("data-client-name").map((element) => visibleText(element)),
@@ -631,6 +828,8 @@ describe("registered invoice memo pages", () => {
       page.withAttr("data-client-amount").map((element) => visibleText(element)),
       ["$850", "$800"],
     );
+    const scopedSubtitles = page.within(totalCard, "data-client-name");
+    assert.equal(scopedSubtitles.length, 2, "both client subtotals sit inside the total card");
 
     // The mark action opens its confirmation, which posts the five known values.
     assert.equal(visibleText(page.withAttr("data-invoice-mark-trigger")[0]), "Mark entries invoiced");
@@ -1074,16 +1273,97 @@ describe("rendered invoice period layout", () => {
 
   /**
    * Submit the period form through its real button and return the status of
-   * the exact preview POST response, so a later observation cannot be satisfied
-   * by the preceding document.
+   * the exact preview POST response. The navigation wait is registered before
+   * the click and awaited through the new document's load, so a repeated
+   * submission to the same URL cannot be satisfied by the previous review.
    */
   async function submitPeriod(view: BrowserPage, base: string): Promise<number> {
-    const [response] = await Promise.all([
-      view.waitForResponse((candidate) =>
-        candidate.url() === new URL("/time/invoice-memo/preview", base).href && candidate.request().method() === "POST"),
+    const navigation = view.waitForNavigation({ waitUntil: "load" });
+    navigation.catch(() => undefined);
+    const response = view.waitForResponse(
+      (candidate) =>
+        candidate.url() === new URL("/time/invoice-memo/preview", base).href &&
+        candidate.request().method() === "POST",
+    );
+    const [reply] = await Promise.all([
+      response,
+      navigation,
       view.locator('[data-invoice-period] button[type="submit"]').click(),
     ]);
-    return response.status();
+    await view.locator("[data-invoice-period]").first().waitFor({ state: "visible" });
+    await settleLayout(view);
+    return reply.status();
+  }
+
+  /**
+   * Assert the rendered reviewed response's visible headline in the single
+   * reviewed Invoice total card: the card's title, the grouped amount above its
+   * summary, both within the page width, and the selectable memo's first and
+   * last rendered lines. Expected strings are supplied by the example, not
+   * computed or reformatted here.
+   */
+  async function assertRenderedReview(
+    view: BrowserPage,
+    at: string,
+    expected: {
+      readonly invoiceNumber: string;
+      readonly amount: string;
+      readonly summary: string;
+      readonly memoFirst: string;
+      readonly memoLast: string;
+    },
+  ): Promise<void> {
+    await settleLayout(view);
+    const cards = view.locator("[data-invoice-review] [data-invoice-total]");
+    assert.equal(await cards.count(), 1, `${at}: the review shows one Invoice total card`);
+    const card = cards.first();
+    assert.equal(await card.isVisible(), true, `${at}: the Invoice total card is visible`);
+    const title = card.getByRole("heading", { name: "Invoice total", exact: true });
+    assert.equal(await title.count(), 1, `${at}: the card shows its Invoice total title`);
+    assert.equal(await title.isVisible(), true, `${at}: the Invoice total title is visible`);
+
+    const amount = card.locator("[data-invoice-amount]");
+    assert.equal(await amount.count(), 1, `${at}: the card shows one headline amount`);
+    assert.equal(await amount.isVisible(), true, `${at}: the headline amount is visible`);
+    assert.equal((await amount.innerText()).trim(), expected.amount, `${at}: the headline reads ${expected.amount}`);
+    const summary = card.locator("[data-invoice-summary]");
+    assert.equal(await summary.count(), 1, `${at}: the card shows one headline summary`);
+    assert.equal(await summary.isVisible(), true, `${at}: the headline summary is visible`);
+    assert.equal(
+      (await summary.innerText()).trim(),
+      expected.summary,
+      `${at}: the summary reads ${expected.summary}`,
+    );
+
+    const viewportWidth = await view.evaluate(() => document.documentElement.clientWidth);
+    const amountBox = await renderedBox(amount, `${at}: invoice headline`);
+    const summaryBox = await renderedBox(summary, `${at}: invoice summary`);
+    assert.ok(
+      amountBox.bottom <= summaryBox.top + LAYOUT_EPSILON,
+      `${at}: the amount sits above its summary (${amountBox.bottom} vs ${summaryBox.top})`,
+    );
+    assert.ok(
+      amountBox.right <= viewportWidth + LAYOUT_EPSILON,
+      `${at}: the headline stays inside the page width (${amountBox.right} vs ${viewportWidth})`,
+    );
+    assert.ok(
+      summaryBox.right <= viewportWidth + LAYOUT_EPSILON,
+      `${at}: the summary stays inside the page width (${summaryBox.right} vs ${viewportWidth})`,
+    );
+
+    // The selectable memo keeps its own exact text, read as rendered lines.
+    const memo = view.locator("[data-invoice-review] [data-invoice-memo-text]");
+    assert.equal(await memo.count(), 1, `${at}: the review shows one selectable memo`);
+    assert.equal(await memo.isVisible(), true, `${at}: the memo is visible`);
+    const selectable = await memo.evaluate((element) => getComputedStyle(element).userSelect);
+    assert.notEqual(selectable, "none", `${at}: the memo text stays selectable`);
+    const lines = (await memo.innerText()).trim().split(/\r?\n/u).map((line) => line.trim());
+    assert.equal(lines[0], expected.memoFirst, `${at}: the memo opens with its reviewed invoice heading`);
+    assert.equal(
+      lines[lines.length - 1],
+      expected.memoLast,
+      `${at}: the memo ends with its ungrouped total`,
+    );
   }
 
   /**
@@ -1109,22 +1389,22 @@ describe("rendered invoice period layout", () => {
     assert.equal(await submitPeriod(view, base), 200, `${at}: the reviewed preview answers 200`);
     await view.waitForSelector("[data-invoice-review]");
 
-    // The reviewed response repeats the arrangement with the submitted values.
-    await assertPeriodLayout(view, width, `${at} reviewed`);
+    // The reviewed response repeats the arrangement with the submitted values,
+    // and the populated controls fit their actual suffix and dates at this width.
+    await assertPeriodLayout(view, width, `${at} reviewed`, { populated: true });
     assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "12");
     assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
     assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-18");
 
-    // The visible total card carries the grouped headline inside the page width.
-    const card = view.locator("[data-invoice-review] [data-invoice-total]");
-    assert.equal(await card.isVisible(), true, `${at}: the invoice total card is visible`);
-    const headline = view.locator("[data-invoice-review] [data-invoice-total] [data-invoice-amount]");
-    assert.equal(await headline.count(), 1, `${at}: the total card shows one headline`);
-    assert.equal(await headline.isVisible(), true, `${at}: the headline is visible`);
-    assert.equal((await headline.innerText()).trim(), "$1,650", `${at}: the reviewed headline is grouped`);
-    const headlineBox = await renderedBox(headline, "invoice headline");
-    const viewportWidth = await view.evaluate(() => document.documentElement.clientWidth);
-    assert.ok(headlineBox.right <= viewportWidth + LAYOUT_EPSILON, `${at}: the headline stays inside the page width`);
+    // The visible total card carries the grouped headline above its summary,
+    // inside the page width, beside the ungrouped memo ending.
+    await assertRenderedReview(view, `${at} reviewed`, {
+      invoiceNumber: "DEMO-12",
+      amount: "$1,650",
+      summary: "16.5 hours · 5 entries · 2 clients",
+      memoFirst: "Invoice DEMO-12, period 12/14 to 12/18",
+      memoLast: "Total: 16.5 hrs $1650",
+    });
 
     // A refused submission restores the form with the same arrangement; the
     // wait is for this response's own correction, not any earlier document.
@@ -1208,13 +1488,17 @@ describe("rendered invoice period layout", () => {
       await view.locator('[data-invoice-period] [data-field="to"]').fill("2026-12-18");
       assert.equal(await submitPeriod(view, base), 200, `${at}: the corrected preview answers 200`);
       await view.waitForSelector("[data-invoice-memo-text]");
-      await assertPeriodLayout(view, PHONE_WIDTH, `${at} reviewed`);
+      await assertPeriodLayout(view, PHONE_WIDTH, `${at} reviewed`, { populated: true });
       assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "12");
       assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
       assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-18");
-      const headline = view.locator("[data-invoice-review] [data-invoice-total] [data-invoice-amount]");
-      assert.equal(await headline.count(), 1, `${at}: the total card shows one headline`);
-      assert.equal((await headline.innerText()).trim(), "$1,650", `${at}: the reviewed headline is grouped`);
+      await assertRenderedReview(view, `${at} reviewed`, {
+        invoiceNumber: "DEMO-12",
+        amount: "$1,650",
+        summary: "16.5 hours · 5 entries · 2 clients",
+        memoFirst: "Invoice DEMO-12, period 12/14 to 12/18",
+        memoLast: "Total: 16.5 hrs $1650",
+      });
       for (const id of IDS) {
         const entry = storedEntry(store, id);
         assert.equal(entry.invoiceNumber, "", `${at}: ${id} stays unbilled before confirming`);
@@ -1236,6 +1520,128 @@ describe("rendered invoice period layout", () => {
         assert.equal(entry.invoiceNumber, "DEMO-12", `${at}: ${id} carries the reviewed invoice number`);
         assert.equal(entry.state, "confirmed", `${at}: ${id} stays confirmed`);
       }
+    });
+  });
+
+  it("D2: refuses a cleared To at 390 px, keeps the correction and retries to the five-entry review", async () => {
+    const IDS = ["time-1", "time-2", "time-3", "time-4", "time-5"] as const;
+    const { store, base } = await startExampleApp();
+    await withNavigationBrowser(true, async (view) => {
+      const at = `${PHONE_WIDTH}px light retry`;
+      await view.setViewportSize({ width: PHONE_WIDTH, height: VIEWPORT_HEIGHT });
+      await view.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      await assertPeriodLayout(view, PHONE_WIDTH, `${at} opening`);
+
+      // The leading-zero suffix and From date with a cleared To are refused for correction.
+      await view.locator('[data-invoice-period] [data-field="suffix"]').fill("0012");
+      await view.locator('[data-invoice-period] [data-field="from"]').fill("2026-12-14");
+      await view.locator('[data-invoice-period] [data-field="to"]').fill("");
+      assert.equal(await submitPeriod(view, base), 400, `${at}: the cleared To answers 400`);
+      await view.waitForSelector('[data-invoice-period] [data-field-errors="to"]');
+      await assertFieldCorrection(view, "to", /to must be a YYYY-MM-DD date/u, `${at} refused`);
+      await view.waitForSelector('[role="alert"]');
+      assert.match(await view.locator('[role="alert"]').innerText(), /to must be a YYYY-MM-DD date/u);
+      await assertPeriodLayout(view, PHONE_WIDTH, `${at} refused`, { aligned: false });
+
+      // The correction retains the supplied suffix and From date beside the empty To.
+      assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "0012");
+      assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
+      assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "");
+      assert.equal(await view.locator("[data-invoice-review]").count(), 0, `${at}: no review is built from the refusal`);
+      assert.equal(await view.locator("[data-invoice-memo-text]").count(), 0, `${at}: no memo is generated from the refusal`);
+      for (const id of IDS) {
+        const entry = storedEntry(store, id);
+        assert.equal(entry.invoiceNumber, "", `${at}: ${id} stays unbilled through the refusal`);
+        assert.equal(entry.state, "confirmed", `${at}: ${id} stays confirmed`);
+      }
+
+      // Filling only To and retrying the restored form builds the five-entry review.
+      await view.locator('[data-invoice-period] [data-field="to"]').fill("2026-12-18");
+      assert.equal(await submitPeriod(view, base), 200, `${at}: the retried preview answers 200`);
+      await view.waitForSelector("[data-invoice-review]");
+      await assertPeriodLayout(view, PHONE_WIDTH, `${at} reviewed`, { populated: true });
+      assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "0012");
+      assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
+      assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-18");
+      await assertRenderedReview(view, `${at} reviewed`, {
+        invoiceNumber: "DEMO-0012",
+        amount: "$1,650",
+        summary: "16.5 hours · 5 entries · 2 clients",
+        memoFirst: "Invoice DEMO-0012, period 12/14 to 12/18",
+        memoLast: "Total: 16.5 hrs $1650",
+      });
+      for (const id of IDS) {
+        const entry = storedEntry(store, id);
+        assert.equal(entry.invoiceNumber, "", `${at}: ${id} stays unbilled after the retry`);
+        assert.equal(entry.state, "confirmed", `${at}: ${id} stays confirmed after the retry`);
+      }
+    });
+  });
+
+  it("D3: changes To twice before one submission at 1366 px and marks the first four entries", async () => {
+    const IDS = ["time-1", "time-2", "time-3", "time-4", "time-5"] as const;
+    const { store, base } = await startExampleApp();
+    await withNavigationBrowser(true, async (view) => {
+      const at = `${DESKTOP_WIDTH}px light reselection`;
+      await view.setViewportSize({ width: DESKTOP_WIDTH, height: VIEWPORT_HEIGHT });
+      await view.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+
+      // Establish the 14–18 December review with the leading-zero suffix.
+      await view.locator('[data-invoice-period] [data-field="suffix"]').fill("0012");
+      await view.locator('[data-invoice-period] [data-field="from"]').fill("2026-12-14");
+      await view.locator('[data-invoice-period] [data-field="to"]').fill("2026-12-18");
+      assert.equal(await submitPeriod(view, base), 200, `${at}: the first review answers 200`);
+      await view.waitForSelector("[data-invoice-review]");
+      await assertRenderedReview(view, `${at} first review`, {
+        invoiceNumber: "DEMO-0012",
+        amount: "$1,650",
+        summary: "16.5 hours · 5 entries · 2 clients",
+        memoFirst: "Invoice DEMO-0012, period 12/14 to 12/18",
+        memoLast: "Total: 16.5 hrs $1650",
+      });
+
+      // Change To twice without submitting, then submit the restored form once.
+      await view.locator('[data-invoice-period] [data-field="to"]').fill("2026-12-16");
+      await view.locator('[data-invoice-period] [data-field="to"]').fill("2026-12-17");
+      assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-17");
+      assert.equal(await submitPeriod(view, base), 200, `${at}: the changed period answers 200`);
+      await view.waitForSelector("[data-invoice-review]");
+      await assertPeriodLayout(view, DESKTOP_WIDTH, `${at} changed`, { populated: true });
+      assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "0012");
+      assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
+      assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-17");
+      await assertRenderedReview(view, `${at} changed`, {
+        invoiceNumber: "DEMO-0012",
+        amount: "$1,500",
+        summary: "15 hours · 4 entries · 2 clients",
+        memoFirst: "Invoice DEMO-0012, period 12/14 to 12/17",
+        memoLast: "Total: 15 hrs $1500",
+      });
+      for (const id of IDS) {
+        const entry = storedEntry(store, id);
+        assert.equal(entry.invoiceNumber, "", `${at}: ${id} stays unbilled before confirming`);
+        assert.equal(entry.state, "confirmed", `${at}: ${id} stays confirmed`);
+      }
+
+      // Confirming Mark entries invoiced saves DEMO-0012 on the first four entries only.
+      await view.locator("[data-invoice-mark-trigger]").click();
+      const [marked] = await Promise.all([
+        view.waitForResponse((response) =>
+          response.url() === new URL("/time/invoice-memo/mark", base).href && response.request().method() === "POST"),
+        view.locator('[data-invoice-confirm] form button[type="submit"]').click(),
+      ]);
+      assert.equal(marked.status(), 303, `${at}: confirming the mark redirects`);
+      assert.equal(marked.headers()["location"], "/time/invoice-memo");
+      await view.waitForURL((url) => url.pathname === "/time/invoice-memo");
+      await view.locator("[data-locked-result]").first().waitFor({ state: "visible" });
+      for (const id of IDS.slice(0, 4)) {
+        const entry = storedEntry(store, id);
+        assert.equal(entry.invoiceNumber, "DEMO-0012", `${at}: ${id} carries the reviewed invoice number`);
+        assert.equal(entry.state, "confirmed", `${at}: ${id} stays confirmed`);
+      }
+      const outside = storedEntry(store, "time-5");
+      assert.equal(outside.invoiceNumber, "", `${at}: time-5 stays unbilled`);
+      assert.equal(outside.state, "confirmed", `${at}: time-5 stays confirmed`);
     });
   });
 });
