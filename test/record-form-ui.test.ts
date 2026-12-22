@@ -124,6 +124,7 @@ interface Control {
   readonly label: string;
   readonly required: boolean;
   readonly hidden: boolean;
+  readonly enabled: boolean;
   readonly value: string;
 }
 
@@ -135,6 +136,7 @@ function controls(form: string): Control[] {
     label: control.label,
     required: control.required,
     hidden: control.hidden,
+    enabled: control.enabled,
     value: control.value,
   }));
 }
