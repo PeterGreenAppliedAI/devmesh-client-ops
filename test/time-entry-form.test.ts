@@ -312,8 +312,11 @@ describe("time-entry editor fragments", () => {
     assert.equal(choiceOf(manyPage, manyScope, "engagement").value, "", "several visible engagements require an explicit choice");
     assert.equal(attrOf(manyScope, "data-rule"), "quarter_hour", "no engagement means no inherited rounding rule");
     assert.equal(attrOf(manyScope, "data-default-rate"), "", "no engagement means no inherited rate");
-    assert.match(needsChoice, /Inherits [^<]*|No engagement rate/u);
-    assert.equal(needsChoice.includes("Inherits $"), false, "an unselected engagement prices nothing");
+    const neither = await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openEditor(page, renderPage("Log time", needsChoice, layout(several)));
+      return (await page.locator("[data-rate-source]").innerText()).replace(/\s+/g, " ").trim();
+    });
+    assert.equal(neither, "Choose an engagement to see its rate.", "an unselected engagement prices nothing and prompts for one");
   });
 
   it("keeps every submitted and stored value escaped in the raw HTML", () => {
@@ -392,13 +395,15 @@ describe("time-entry editor fragments", () => {
     await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
       await openEditor(page, rendered);
       assert.equal(await page.locator("[data-rate-input]").inputValue(), "", "the manual rate box starts empty");
-      assert.ok((await page.locator("[data-rate-source]").innerText()).includes("Inherits $100.00 from Spring Planning Review"), "the empty box names the inherited price and engagement");
+      assert.equal(await page.locator("[data-rate-live-title]").innerText(), "Engagement rate · $100.00 per hour", "the empty box names the inherited price and its kind");
+      assert.equal(await page.locator("[data-rate-live-owner]").innerText(), "Spring Planning Review", "the source names the price owner");
       await page.locator("[data-rate-input]").fill("80");
       await page.locator("[data-rate-input]").dispatchEvent("input");
       await page.locator('[data-field="minutes"]').fill("90");
       await page.locator('[data-field="minutes"]').dispatchEvent("input");
       assert.equal(await page.locator("[data-preview-amount]").innerText(), "$120.00", "the override survives an unrelated minutes change");
-      assert.ok((await page.locator("[data-rate-source]").innerText()).includes("If blank, this entry inherits $100.00 from Spring Planning Review"), "the guidance identifies the override's reference price");
+      assert.equal(await page.locator("[data-rate-live-title]").innerText(), "Engagement rate · $100.00 per hour", "the fallback price stays shown while an override is typed");
+      assert.equal(await page.locator("[data-rate-live-owner]").innerText(), "Spring Planning Review", "the owner stays shown while an override is typed");
       assert.equal(await page.getByRole("button", { name: /Reset rate/u }).count(), 0, "the copied-rate reset control is gone");
       await page.locator("[data-rate-input]").fill("");
       await page.locator("[data-rate-input]").dispatchEvent("input");
@@ -418,17 +423,19 @@ describe("time-entry editor fragments", () => {
     await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
       await openEditor(page, rendered);
       assert.equal(await page.locator("[data-rate-input]").inputValue(), "", "the rate box stays empty");
-      assert.ok((await page.locator("[data-rate-source]").innerText()).includes("Inherits $200.00 from Annual Advisory Retainer"));
+      assert.equal(await page.locator("[data-rate-live-title]").innerText(), "Engagement rate · $200.00 per hour");
+      assert.match(await page.locator("[data-rate-live-owner]").innerText(), /^Annual Advisory Retainer/u, "the owner label names the engagement, numbering a collision");
       assert.equal(await page.locator("[data-preview-amount]").innerText(), "$100.00", "half an hour at the inherited price");
       await page.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
       assert.equal(await page.locator("[data-rate-input]").inputValue(), "", "an empty box stays empty across a placement change");
-      assert.ok((await page.locator("[data-rate-source]").innerText()).includes("Inherits $100.00 from Spring Planning Review"), "the source names the newly compatible engagement");
+      assert.equal(await page.locator("[data-rate-live-title]").innerText(), "Engagement rate · $100.00 per hour", "the source follows the newly compatible engagement");
+      assert.equal(await page.locator("[data-rate-live-owner]").innerText(), "Spring Planning Review", "the owner follows the newly compatible engagement");
       assert.equal(await page.locator("[data-preview-amount]").innerText(), "$50.00", "the preview follows the new inherited price");
       await page.locator("[data-rate-input]").fill("80");
       await page.locator("[data-rate-input]").dispatchEvent("input");
       await page.locator('[data-placement-select="engagement"]').selectOption(annual.id);
       assert.equal(await page.locator("[data-rate-input]").inputValue(), "80", "a typed override stays in the box across the placement change");
-      assert.ok((await page.locator("[data-rate-source]").innerText()).includes("If blank, this entry inherits $200.00 from Annual Advisory Retainer"), "the guidance identifies the new engagement's reference price");
+      assert.equal(await page.locator("[data-rate-live-title]").innerText(), "Engagement rate · $200.00 per hour", "the fallback names the new engagement's reference price");
       assert.equal(await page.locator("[data-preview-amount]").innerText(), "$40.00", "the override still prices the entry");
     });
   });
@@ -441,7 +448,7 @@ describe("time-entry editor fragments", () => {
       prefix: "zero",
       values: { clientId: "client-1", engagementId: "engagement-1", minutes: "60", rate: "" },
     });
-    assert.ok((blank.match(/data-rate-source[^>]*>([\s\S]*?)<\/p>/u)?.[1] ?? "").includes("Inherits"), "a blank manual rate names the engagement price it inherits");
+    assert.ok((blank.match(/<p class="te-source"[^>]*>([\s\S]*?)<\/p>/u)?.[1] ?? "").includes("Engagement rate · $100.00 per hour"), "a blank manual rate names the engagement price it inherits");
     assert.equal(blank.includes('name="rate" value=""'), true, "the manual rate box starts empty");
     const zeroEntry = {
       id: "time-2",

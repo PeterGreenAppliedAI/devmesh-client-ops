@@ -812,22 +812,171 @@ describe("manual rate separation", () => {
       await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
       await form.locator('[data-field="minutes"]').fill("30");
       assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "the box stays empty");
-      assert.ok((await form.locator("[data-rate-source]").innerText()).includes("Inherits $200.00 from Annual"));
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Engagement rate · $200.00 per hour");
+      assert.equal(await form.locator("[data-rate-live-owner]").innerText(), "Annual");
       await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
       assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "changing engagement leaves the box empty");
-      assert.ok((await form.locator("[data-rate-source]").innerText()).includes("Inherits $100.00 from Spring"), "the source names the new engagement");
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Engagement rate · $100.00 per hour", "the source names the new engagement");
+      assert.equal(await form.locator("[data-rate-live-owner]").innerText(), "Spring", "the owner names the new engagement");
       assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$50.00", "the preview follows the new inherited price");
       await form.locator("[data-rate-input]").fill("80");
       await form.locator("[data-rate-input]").dispatchEvent("input");
       await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
       assert.equal(await form.locator("[data-rate-input]").inputValue(), "80", "the typed rate stays in the box");
-      assert.ok((await form.locator("[data-rate-source]").innerText()).includes("If blank, this entry inherits $200.00 from Annual"), "the guidance identifies Annual's reference price");
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Engagement rate · $200.00 per hour", "the source identifies Annual's reference price while an override is typed");
       assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$40.00", "the override prices the entry across the change");
       await form.locator("[data-placement-select=\"engagement\"]").selectOption("engagement-2");
       assert.equal(await form.locator("[data-rate-input]").inputValue(), "80", "the typed rate is still kept");
-      assert.ok((await form.locator("[data-rate-source]").innerText()).includes("If blank, this entry inherits $100.00 from Spring"), "the guidance identifies Spring's reference price");
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Engagement rate · $100.00 per hour", "the source identifies Spring's reference price");
       assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$40.00", "the override still prices the entry");
-      assert.equal(await browser.locator("[data-preview-multiplier]").first().innerText(), "0.50 h × $80");
+      assert.equal(await browser.locator("[data-preview-multiplier]").first().innerText(), "0.50 h × $80.00");
+    });
+  });
+
+  /** The approved Mockup hierarchy: Birch Studio at 120, Survey unpriced and Build at 80. */
+  async function seedBirchSite(store: Store): Promise<void> {
+    await store.createClient({ name: "Birch Studio", hourlyRate: 120 });
+    await store.createEngagement({ clientId: "client-1", name: "Survey", roundingRule: "none" });
+    await store.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 80, roundingRule: "none" });
+  }
+
+  it("D1: a client-priced pair names the client rate and an engagement-priced pair names its own", async () => {
+    const { base } = await startApp({ seed: seedBirchSite });
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200);
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, fresh.body, 200);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      await form.locator('[data-field="minutes"]').fill("60");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "the rate box stays empty");
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Client rate · $120.00 per hour");
+      assert.equal(await form.locator("[data-rate-live-owner]").innerText(), "Birch Studio");
+      assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$120.00");
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "switching engagement leaves the box empty");
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Engagement rate · $80.00 per hour");
+      assert.equal(await form.locator("[data-rate-live-owner]").innerText(), "Build");
+      assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$80.00");
+      await form.locator("[data-rate-input]").fill("65");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "65", "the typed override is kept");
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Client rate · $120.00 per hour", "the client fallback is named while an override is typed");
+      assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$65.00", "the override prices the entry");
+      assert.equal(await browser.locator("[data-preview-multiplier]").first().innerText(), "1.00 h × $65.00");
+    });
+  });
+
+  it("D2: a refused zero-minute zero-rate entry keeps the client fallback, and its corrected save inherits 120", async () => {
+    const { store, base, directory } = await startApp({ seed: seedBirchSite });
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        clientId: "client-1",
+        engagementId: "engagement-1",
+        date: "2026-12-18",
+        minutes: "0",
+        rate: "0",
+        kind: "research",
+        type: "billable",
+        description: "Survey",
+        action: "confirm",
+      },
+    });
+    assert.equal(refused.status, 400, "zero minutes is refused");
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "manual");
+    assert.equal(namedControl(page, scope, "minutes").reason, "minutes must be a whole number of at least 1.");
+    assert.equal(namedControl(page, scope, "rate").value, "0", "the submitted zero rate text stays as submitted");
+    assert.match(refused.body, /Client rate · \$120\.00 per hour/u, "the refusal names the client fallback");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, refused.body, 400);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "0", "the refused zero rate stays in the box");
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Client rate · $120.00 per hour");
+      await form.locator('[data-field="minutes"]').fill("60");
+      assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$0.00", "a typed zero prices the entry at zero");
+      await form.locator("[data-rate-input]").fill("");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$120.00", "clearing the box resumes the client fallback");
+      const saved = await send(base, {
+        method: "POST",
+        path: "/new/time-entry",
+        form: {
+          clientId: "client-1",
+          engagementId: "engagement-1",
+          date: "2026-12-18",
+          minutes: "60",
+          rate: "",
+          kind: "research",
+          type: "billable",
+          description: "Survey",
+          action: "confirm",
+        },
+      });
+      assert.equal(saved.status, 303);
+      const entry = (store.snapshot().timeEntries ?? [])[0]!;
+      assert.equal(entry.amount, 120, "the server prices the inherited client rate");
+      const durable = JSON.parse(readFileSync(join(directory, "workspace.json"), "utf8")) as {
+        timeEntries: Record<string, unknown>[];
+      };
+      assert.equal(durable.timeEntries[0]!.inheritedRate, 120, "the durable record stores the inherited client price");
+      assert.equal("rate" in durable.timeEntries[0]!, false, "an inherited save carries no own rate");
+    });
+  });
+
+  it("D1: an unpriced, incompatible or duplicate-named option shows an honest source", async () => {
+    const { store, base } = await startApp({
+      seed: async (seeded) => {
+        await seedBirchSite(seeded);
+        await seeded.createClient({ name: "Same Name", hourlyRate: 150 });
+        await seeded.createClient({ name: "Same Name", hourlyRate: 160 });
+        await seeded.createEngagement({ clientId: "client-2", name: "Same Name", roundingRule: "none" });
+        const unpricedClient = await seeded.createClient({ name: "Unpriced <b> Co" });
+        await seeded.createEngagement({ clientId: unpricedClient.id, name: "Empty", roundingRule: "none" });
+      },
+    });
+    const snapshot = store.snapshot();
+    const unpriced = snapshot.engagements.find((e) => e.name === "Empty")!;
+    const escaped = snapshot.clients.find((c) => c.name.startsWith("Unpriced"))!;
+    const refused = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        clientId: escaped.id,
+        engagementId: unpriced.id,
+        date: "2026-12-18",
+        minutes: "0",
+        rate: "",
+        kind: "research",
+        type: "billable",
+        description: "Survey",
+        action: "confirm",
+      },
+    });
+    assert.equal(refused.status, 400, "zero minutes is refused");
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "manual");
+    assert.equal(namedControl(page, scope, "minutes").reason, "minutes must be a whole number of at least 1.");
+    assert.match(refused.body, /No rate set/u, "an unpriced pair states no rate rather than a stale amount");
+    assert.equal(refused.body.includes("Unpriced <b> Co"), false, "the escaped owner name is not raw markup");
+    const fresh = await send(base, { path: "/new/time-entry" });
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, fresh.body, 200);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-placement-select="client"]').selectOption(snapshot.clients.find((c) => c.hourlyRate === 150)!.id);
+      const sameEngagement = snapshot.engagements.find((e) => e.name === "Same Name" && e.clientId === "client-2")!;
+      await form.locator('[data-placement-select="engagement"]').selectOption(sameEngagement.id);
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Client rate · $150.00 per hour", "an engagement without its own rate inherits the client's");
+      assert.match(await form.locator("[data-rate-live-owner]").innerText(), /^Same Name \(Client #\d+\)$/u, "a duplicate owner name is numbered");
+      await form.locator('[data-placement-select="client"]').selectOption(escaped.id);
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Choose an engagement for this client.", "an unselected engagement prompts once the client changes");
+      assert.equal(await form.locator("[data-rate-live-owner]").innerText(), "");
+      await form.locator('[data-placement-select="engagement"]').selectOption(unpriced.id);
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "No rate set");
+      assert.equal(await form.locator("[data-rate-live-owner]").innerText(), "Empty", "the unpriced engagement is named as the owner of no rate");
     });
   });
 
