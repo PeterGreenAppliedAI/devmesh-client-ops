@@ -486,21 +486,60 @@ const CLIENT_PROFILE_FIELDS: readonly FieldSpec[] = CLIENT_FIELDS.filter((field)
   ["background", "contacts", "stakeholders", "requirements", "objectives"].includes(field.name),
 );
 
+/** The scope sentence beside the Profile rate row. */
+const CLIENT_PROFILE_RATE_SCOPE = "For engagements without their own rate.";
+
+/** The inline rate editor's help: clearing, zero and historical prices. */
+const CLIENT_PROFILE_RATE_HELP =
+  "Leave blank to clear the rate. Enter 0 for $0.00. Past entries keep their prices.";
+
 /**
- * The client's Profile body: the nonblank read-only values of Background,
- * Contacts, Stakeholders, Requirements and Objectives, in that field order.
- * Trimming only decides whether a value counts as blank; each populated value
- * is passed through unchanged to the shared escaped display renderer, so the
- * stored text is escaped exactly once. A client with no populated value gets
- * the one quiet sentence instead of an empty definition list.
+ * The Profile card's always-present rate row: the Hourly rate label, the
+ * displayed amount (`$120.00`) or `Not set`, and a native disclosure that opens
+ * the in-place editor. Closing the disclosure is the Cancel: it is the summary
+ * toggle itself, so it sends nothing. The editor is its own POST form carrying
+ * only the hidden identity and the optional dollar input, so it submits
+ * through the existing `/clients/:id/edit` handler without touching any other
+ * field or the archive state. The displayed value and the editor start from the
+ * same stored rate through `clientEditValues`, so the two never disagree.
  */
-function clientProfile(client: Client): string {
+function clientProfileRate(client: Client, editHref: string): string {
+  const rate = clientEditValues(client)["hourlyRate"];
+  const state = rate === undefined ? "unset" : "set";
+  const shown = rate === undefined ? "Not set" : `$${rate}`;
+  return [
+    `<div class="profile-rate" data-profile-rate data-rate-state="${state}">`,
+    `<span class="rate-name" data-fact="rate-name">${escapeHtml("Hourly rate")}</span>`,
+    `<details class="rate-change" data-rate-change>`,
+    `<summary><span class="rate-value" data-fact="rate-value" data-rate-state="${state}">${escapeHtml(shown)}</span><span class="edit-rate">${icon("edit")}<span>Edit rate</span></span><span class="edit-cancel">Cancel</span></summary>`,
+    `<form class="inline-rate" data-rate-form method="post" action="${escapeHtml(editHref)}">`,
+    `<input type="hidden" name="id" value="${escapeHtml(client.id)}">`,
+    `<label class="rate-label" for="client-profile-rate">${escapeHtml("Hourly rate ($)")} <span>(optional)</span></label>`,
+    `<div class="rate-input-line"><div class="rate-field"><span aria-hidden="true">$</span><input id="client-profile-rate" name="hourlyRate" type="text" inputmode="decimal" value="${escapeHtml(rate ?? "")}" aria-describedby="client-profile-rate-help"></div><button type="submit" class="action-primary">${escapeHtml("Save rate")}</button></div>`,
+    `<p class="rate-help" data-fact="rate-help" id="client-profile-rate-help">${escapeHtml(CLIENT_PROFILE_RATE_HELP)}</p>`,
+    "</form>",
+    "</details>",
+    `<p class="rate-help" data-fact="rate-scope">${escapeHtml(CLIENT_PROFILE_RATE_SCOPE)}</p>`,
+    "</div>",
+  ].join("");
+}
+
+/**
+ * The client's Profile body: the always-visible Hourly rate row first, then the
+ * nonblank read-only values of Background, Contacts, Stakeholders, Requirements
+ * and Objectives in that field order. Trimming only decides whether a value
+ * counts as blank; each populated value is passed through unchanged to the
+ * shared escaped display renderer, so the stored text is escaped exactly once.
+ * The definition list is appended only when it has a populated fact; the rate
+ * row alone keeps Profile meaningful for a client with no text profile.
+ */
+function clientProfile(client: Client, editHref: string): string {
   const values = client as unknown as Readonly<Record<string, string | undefined>>;
   const filled = CLIENT_PROFILE_FIELDS.filter((field) => (values[field.name] ?? "").trim() !== "");
-  if (filled.length === 0) return `<p>${escapeHtml("No profile details yet.")}</p>`;
+  const facts = filled.length === 0 ? "" : profileFields(filled, client);
   // The client page divides its facts into label-over-value rows, so the pairs
   // sit inside one marked profile block rather than a bare list.
-  return `<div class="profile" data-fact="profile">${profileFields(filled, client)}</div>`;
+  return `<div class="profile" data-fact="profile">${clientProfileRate(client, editHref)}${facts}</div>`;
 }
 
 /** The prerequisite of a list whose scope is an archived client. */
@@ -1311,7 +1350,8 @@ function clientShowPage(
     );
   });
 
-  const profileSection: PageSection = { title: "Profile", body: clientProfile(client) };
+  const editHref = `/clients/${encodeURIComponent(clientId)}/edit`;
+  const profileSection: PageSection = { title: "Profile", body: clientProfile(client, editHref) };
 
   // An active client with no visible engagement gets its one Add engagement
   // action and the one prerequisite sentence that says why it cannot add
@@ -1352,7 +1392,6 @@ function clientShowPage(
       .join("\n"),
   };
 
-  const editHref = `/clients/${encodeURIComponent(clientId)}/edit`;
   const boardHref = `/clients/${encodeURIComponent(clientId)}/kanban`;
   // The scoped Start timer: one prefix for the trigger and the dialog it opens,
   // the client placed by its own id so the shared resolver offers the sole

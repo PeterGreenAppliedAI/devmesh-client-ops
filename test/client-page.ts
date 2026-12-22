@@ -26,6 +26,27 @@ export interface ClientFact {
   readonly value: string;
 }
 
+/**
+ * The Profile card's leading Hourly rate row: the words the page displays as
+ * its label and value (the stored amount with its dollar prefix, or the
+ * `Not set` wording), the state the reader can check without parsing the text,
+ * the actions the row offers (Edit rate / Cancel / Save rate), and whether it
+ * precedes the text facts the Profile section prints. Read from the row's own
+ * data attributes and visible text so a person's view of it is what is checked.
+ */
+export interface ProfileRate {
+  readonly label: string;
+  readonly value: string;
+  readonly state: string;
+  readonly editLabel: string;
+  readonly cancelLabel: string;
+  readonly saveLabel: string;
+  readonly fieldName: string;
+  readonly fieldValue: string;
+  /** True when the row is drawn before every text fact the Profile panel prints. */
+  readonly leadsFacts: boolean;
+}
+
 /** One printed tally phrase: its leading count and the wording that follows. */
 export interface CountPhrase {
   readonly count: number;
@@ -674,6 +695,55 @@ export class ClientPage {
       }
     }
     return facts;
+  }
+
+  /**
+   * The Profile card's always-visible Hourly rate row: its displayed label and
+   * value, the state the row carries, the three actions it offers and the
+   * value its editor starts from. Undefined when the page prints no such row.
+   */
+  get profileRate(): ProfileRate | undefined {
+    const section = this.section("profile");
+    if (section === undefined) return undefined;
+    const row = this.page
+      .descendants(section.element)
+      .find((element) => element.attrs.some((entry) => entry.name === "data-profile-rate"));
+    if (row === undefined) return undefined;
+    const inRow = this.page.descendants(row);
+    const fact = (name: string): PageElement | undefined =>
+      inRow.find((element) => attrOf(element, "data-fact") === name);
+    const labelCell = fact("rate-name");
+    const valueCell = fact("rate-value");
+    const actionWithClass = (hook: string): string => {
+      const found = inRow.find((element) =>
+        (attrOf(element, "class") ?? "").split(/\s+/).includes(hook),
+      );
+      return found === undefined ? "" : visibleText(found);
+    };
+    const input = inRow.find(
+      (element) => element.tag === "input" && attrOf(element, "name") === "hourlyRate",
+    );
+    const submit = inRow.find(
+      (element) => element.tag === "button" && attrOf(element, "type") === "submit",
+    );
+    const ordered = this.page.descendants(section.element);
+    const firstFact = ordered.find((element) => element.tag === "dt");
+    const rowAt = ordered.indexOf(row);
+    const factAt = firstFact === undefined ? -1 : ordered.indexOf(firstFact);
+    return {
+      label: labelCell === undefined ? "" : visibleText(labelCell),
+      value: valueCell === undefined ? "" : visibleText(valueCell),
+      state:
+        (valueCell === undefined ? "" : attrOf(valueCell, "data-rate-state")) ??
+        attrOf(row, "data-rate-state") ??
+        "",
+      editLabel: actionWithClass("edit-rate"),
+      cancelLabel: actionWithClass("edit-cancel"),
+      saveLabel: submit === undefined ? "" : visibleText(submit),
+      fieldName: input === undefined ? "" : attrOf(input, "name") ?? "",
+      fieldValue: input === undefined ? "" : attrOf(input, "value") ?? "",
+      leadsFacts: factAt < 0 || rowAt < factAt,
+    };
   }
 
   /** Every engagement row the page renders, in document order. */

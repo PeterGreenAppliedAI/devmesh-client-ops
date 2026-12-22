@@ -1228,6 +1228,38 @@ export const UI_STYLE = [
   ".client-grid .profile dt:first-of-type,.client-grid .profile dd:first-of-type{border-top:var(--space-0) solid var(--divider)}",
   ".client-grid .profile dt{font-size:var(--size-sm);font-weight:var(--weight-normal);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
   ".client-grid .profile dd{margin:var(--space-0);border-top:1px solid var(--divider);padding:var(--space-3) var(--space-0) var(--space-2) var(--space-2);min-width:0;overflow-wrap:anywhere}",
+  // The Profile card's leading Hourly rate row: the same proportional label and
+  // value tracks as the facts beneath it, the amount emphasised in tabular
+  // numerals beside a pencil Edit rate action that becomes Cancel while the
+  // native disclosure is open, a muted scope sentence, and an inline editor
+  // with an inset dollar prefix, an adjacent Save rate control, its muted help
+  // and a full-width open state on narrow screens. Every colour is a token.
+  ".client-grid .profile-rate{display:grid;grid-template-columns:minmax(106px,30%) minmax(0,1fr);column-gap:var(--space-2);align-items:center;padding:var(--space-3) var(--space-0) var(--space-2);border-bottom:1px solid var(--divider);min-width:0}",
+  ".client-grid .profile-rate>.rate-name{font-size:var(--size-sm);color:var(--muted);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .profile-rate .rate-change{min-width:0}",
+  ".client-grid .profile-rate .rate-change>summary{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);min-height:32px;min-width:0;border-radius:var(--radius-control);cursor:pointer}",
+  ".client-grid .profile-rate .rate-value{font-size:var(--size-lg);font-weight:var(--weight-bold);font-variant-numeric:tabular-nums;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .profile-rate .edit-rate{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--size-sm);font-weight:var(--weight-bold);color:var(--link);min-height:28px;flex:0 0 auto}",
+  ".client-grid .profile-rate .edit-rate .ico{width:16px;height:16px}",
+  ".client-grid .profile-rate .edit-cancel,.client-grid .profile-rate .rate-change[open] .edit-rate{display:none}",
+  ".client-grid .profile-rate .rate-change[open] .edit-cancel{display:block;color:var(--link);font-weight:var(--weight-bold);font-size:var(--size-sm);flex:0 0 auto}",
+  ".client-grid .profile-rate .rate-change>summary:hover .edit-rate,.client-grid .profile-rate .rate-change>summary:hover .edit-cancel{text-decoration:underline;text-underline-offset:3px}",
+  ".client-grid .profile-rate>p{grid-column:2;margin:var(--space-0);font-size:var(--size-xs);color:var(--muted);line-height:1.45;min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .profile-rate .inline-rate{margin:var(--space-2) var(--space-0) var(--space-0);display:grid;gap:var(--space-2);min-width:0}",
+  ".client-grid .profile-rate .rate-label{display:block;font-size:var(--size-sm);color:var(--text);min-width:0;overflow-wrap:anywhere}",
+  ".client-grid .profile-rate .rate-label span{color:var(--muted);font-weight:var(--weight-normal)}",
+  ".client-grid .profile-rate .rate-input-line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-2);align-items:center;font-size:var(--size-sm);min-width:0}",
+  ".client-grid .profile-rate .rate-input-line .action-primary{padding-inline:var(--space-3)}",
+  ".client-grid .profile-rate .rate-field{display:flex;align-items:center;position:relative;min-width:0}",
+  ".client-grid .profile-rate .rate-field>span{position:absolute;left:14px;pointer-events:none;color:var(--muted);font-size:var(--size-base)}",
+  ".client-grid .profile-rate .rate-field input[type=text]{width:100%;min-width:0;padding:var(--space-2) var(--space-3) var(--space-2) var(--space-8);font-size:var(--size-base);font-variant-numeric:tabular-nums}",
+  ".client-grid .profile-rate .inline-rate .rate-help{margin:var(--space-0);max-width:65ch;font-size:var(--size-xs);color:var(--muted);line-height:1.45;min-width:0}",
+  ".client-grid .profile-rate:has(details[open]){align-items:start}",
+  ".client-grid .profile-rate:has(details[open])>.rate-name{margin-top:var(--space-1)}",
+  ".client-grid .profile-rate:has(details[open])>p{grid-row:2;margin-top:var(--space-1)}",
+  "@media (min-width:1100px){.client-grid .profile-rate{grid-template-columns:minmax(0,.6fr) minmax(0,1.4fr)}}",
+  "@media (max-width:1099px){.client-grid .profile-rate:has(details[open]) .rate-change{grid-column:1/-1}.client-grid .profile-rate:has(details[open])>p{grid-row:auto;grid-column:1/-1}}",
+  "@media (max-width:600px){.client-grid .profile-rate{grid-template-columns:106px minmax(0,1fr);padding-top:var(--space-2)}.client-grid .profile-rate>p{grid-column:1/-1}.client-grid .profile-rate .rate-change>summary{min-height:40px}}",
   // One engagement row: its linked name and status, then each project card.
   ".client-grid ul.engagements,.client-grid ul.projects,.client-grid ul.counts,.client-grid ul.rows{margin:var(--space-0);padding:var(--space-0);list-style:none}",
   ".client-grid .engagement-content{padding:var(--space-3) var(--space-2);min-width:0}",

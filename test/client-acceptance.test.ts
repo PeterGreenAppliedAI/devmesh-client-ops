@@ -74,6 +74,42 @@ function send(origin: string, path: string): Promise<Reply> {
   });
 }
 
+/** POST a url-encoded form to the running server over loopback HTTP. */
+function post(
+  origin: string,
+  path: string,
+  form: Readonly<Record<string, string>>,
+): Promise<{ readonly status: number; readonly body: string; readonly location: string }> {
+  const body = new URLSearchParams(form).toString();
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(
+      new URL(path, origin),
+      {
+        method: "POST",
+        headers: {
+          host: new URL(origin).host,
+          "content-type": "application/x-www-form-urlencoded",
+          "content-length": Buffer.byteLength(body),
+          origin,
+        },
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("end", () =>
+          resolve({
+            status: response.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+            location: String(response.headers.location ?? ""),
+          }),
+        );
+      },
+    );
+    request.on("error", reject);
+    request.end(body);
+  });
+}
+
 async function running(now?: () => Date): Promise<{ readonly origin: string; readonly store: Store; close(): Promise<void> }> {
   const store = await openStore(tempDir());
   const server = await startServer({
@@ -2961,6 +2997,137 @@ describe("client page: the blocker panel and both tally scopes", () => {
       const decisionGlyph = decisionsRead.page.descendants(decisionIcon).find((one) => one.tag === "svg");
       assert.equal(attrOf(decisionGlyph, "aria-hidden"), "true", "the head's glyph is decorative");
       assert.deepEqual(decisionsCard!.rows.map((one) => one.id), [decision.id], "the card holds the one open decision");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("client page: the Profile rate row and its editor", () => {
+  it("D1 and D2: edits, zeroes and clears the rate from the Profile card, over the real disclosure", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Birch Studio", contacts: "Mira" });
+      const path = `/clients/${client.id}`;
+
+      // D1: the initial unset state, then 120 through the native disclosure.
+      const before = new ClientPage((await send(server.origin, path)).body);
+      assert.equal(before.profileRate?.label, "Hourly rate");
+      assert.equal(before.profileRate?.value, "Not set");
+      assert.equal(before.profileRate?.state, "unset");
+      assert.deepEqual(before.profile.map((fact) => fact.label), ["Contacts"]);
+      assert.equal(before.profileRate?.leadsFacts, true);
+
+      await browserFixture.withPage(
+        { origin: server.origin, path },
+        { width: 1366, theme: "light" },
+        async (view) => {
+          const row = view.locator("[data-profile-rate]");
+          assert.equal(await row.count(), 1, "the Profile card draws one rate row");
+          const summary = row.locator("summary").first();
+          assert.equal(await summary.count(), 1, "the rate row is a native disclosure");
+          const details = row.locator("details").first();
+          assert.equal(await details.evaluate((element) => (element as HTMLDetailsElement).open), false,
+            "the editor starts closed");
+          assert.equal((await row.getByText("Edit rate", { exact: true }).count()), 1,
+            "the closed disclosure names Edit rate");
+          assert.equal(await row.locator('[data-rate-form]').isVisible(), false,
+            "the closed disclosure hides the editor form");
+
+          // Cancel is the disclosure toggle itself: opening and closing it sends no POST.
+          const requests: string[] = [];
+          view.on("request", (request) => {
+            if (request.method() === "POST") requests.push(request.url());
+          });
+          await summary.click();
+          assert.equal(await details.evaluate((element) => (element as HTMLDetailsElement).open), true,
+            "opening the disclosure opens the editor");
+          assert.equal(await row.locator(".edit-cancel").isVisible(), true,
+            "the open disclosure switches the action to Cancel");
+          await summary.click();
+          assert.equal(await details.evaluate((element) => (element as HTMLDetailsElement).open), false,
+            "Cancel closes the editor natively");
+          assert.deepEqual(requests, [], "closing the disclosure sends no request");
+
+          // Enter 120 and Save rate: the form posts only id and hourlyRate, and
+          // the redirect lands back on the client with $120.00.
+          await summary.click();
+          const input = row.locator("input[name=hourlyRate]");
+          assert.equal(await input.count(), 1, "the editor offers one hourlyRate control");
+          assert.equal(await input.getAttribute("inputmode"), "decimal");
+          assert.equal(await input.inputValue(), "", "an unset rate starts blank");
+          await input.fill("120");
+          const submitted: string[] = [];
+          view.once("request", (request) => {
+            if (request.method() === "POST") submitted.push(request.postData() ?? "");
+          });
+          await Promise.all([
+            view.waitForLoadState("load"),
+            row.locator('button[type=submit]').click(),
+          ]);
+          assert.equal(submitted.length, 1, "Save rate posts one request");
+          const fields = [...new URLSearchParams(submitted[0]!).keys()].sort();
+          assert.deepEqual(fields, ["hourlyRate", "id"], "the rate form submits only id and hourlyRate");
+          assert.ok(new URL(view.url()).pathname === path, "the redirect returns to the client page");
+          assert.equal(new ClientPage(await view.content()).profileRate?.value, "$120.00");
+          assert.equal(server.store.snapshot().clients[0]!.hourlyRate, 120);
+        },
+      );
+
+      // Reloading the page reads the stored rate as the leading Profile value.
+      const afterSave = new ClientPage((await send(server.origin, path)).body);
+      assert.equal(afterSave.profileRate?.value, "$120.00");
+      assert.equal(afterSave.profileRate?.state, "set");
+      assert.deepEqual(afterSave.profile.map((fact) => fact.label), ["Contacts"]);
+
+      // D2: zero shows $0.00, and clearing shows Not set with Contacts kept.
+      const zero = await post(server.origin, `/clients/${client.id}/edit`, {
+        id: client.id,
+        hourlyRate: "0",
+      });
+      assert.equal(zero.status, 303);
+      assert.equal(zero.location, path);
+      assert.equal(new ClientPage((await send(server.origin, path)).body).profileRate?.value, "$0.00");
+      const cleared = await post(server.origin, `/clients/${client.id}/edit`, {
+        id: client.id,
+        hourlyRate: "",
+      });
+      assert.equal(cleared.status, 303);
+      const clearedPage = new ClientPage((await send(server.origin, path)).body);
+      assert.equal(clearedPage.profileRate?.value, "Not set");
+      assert.equal(clearedPage.profileRate?.state, "unset");
+      assert.deepEqual(clearedPage.profile.map((fact) => [fact.label, fact.value]), [["Contacts", "Mira"]]);
+      assert.equal(server.store.snapshot().clients[0]!.hourlyRate, undefined);
+
+      // An invalid amount keeps the attempted rate and stored fields on the
+      // full 400 correction form; correcting through that form saves the rate.
+      const refused = await post(server.origin, `/clients/${client.id}/edit`, {
+        id: client.id,
+        hourlyRate: "12.345",
+      });
+      assert.equal(refused.status, 400, "a malformed rate is refused");
+      const correction = readForm(refused.body);
+      assert.equal(correction.action, `/clients/${client.id}/edit`);
+      assert.equal(correction.value("hourlyRate"), "12.345", "the attempted rate is retained");
+      assert.equal(correction.value("contacts"), "Mira", "the stored fields are retained");
+      const corrected = await post(server.origin, `/clients/${client.id}/edit`, {
+        ...correction.values,
+        hourlyRate: "120",
+      });
+      assert.equal(corrected.status, 303);
+      assert.equal(new ClientPage((await send(server.origin, path)).body).profileRate?.value, "$120.00");
+
+      // A rate-only edit preserves the unrelated fields and the archive state.
+      await server.store.setArchived("client", client.id, true);
+      const rateOnly = await post(server.origin, `/clients/${client.id}/edit`, {
+        id: client.id,
+        hourlyRate: "130",
+      });
+      assert.equal(rateOnly.status, 303);
+      const archived = server.store.snapshot().clients[0]!;
+      assert.equal(archived.hourlyRate, 130);
+      assert.equal(archived.contacts, "Mira", "the rate-only edit keeps the other fields");
+      assert.equal(archived.archived, true, "the rate-only edit keeps the archive state");
     } finally {
       await server.close();
     }
