@@ -14,8 +14,8 @@ import { after, describe, it } from "node:test";
 import { registerRoutes } from "../src/index.ts";
 import { startServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { readForm, type FormPage } from "./form-page.ts";
-import { attrOf, visibleText, type PageElement } from "./page-reader.ts";
+import { FormPage, readForm } from "./form-page.ts";
+import { attrOf, Page, visibleText, type PageElement } from "./page-reader.ts";
 import { readRecord } from "./record-page.ts";
 import { browserStyles, type BrowserPage } from "./browser-styles.ts";
 
@@ -127,19 +127,25 @@ function rateExplanation(form: FormPage): PageElement | undefined {
   );
 }
 
-/** The scope inside a page that opens on one marked form. */
-function formScoped(body: string, marker: string): FormPage {
-  const start = body.indexOf(`data-form`);
-  assert.ok(start >= 0, "the page carries a form");
-  const markerAt = body.indexOf(marker);
-  assert.ok(markerAt >= 0, `the page carries ${marker}`);
-  // Walk back to the opening form tag before the marker.
-  const previous = body.lastIndexOf("<form", markerAt);
-  const previousCloses = previous < 0 ? -1 : body.indexOf("</form>", previous);
-  const opened = previous >= 0 && previousCloses > markerAt ? previous : body.indexOf("<form", markerAt);
-  assert.ok(opened >= 0, `${marker} belongs to a form`);
-  const close = body.indexOf("</form>", opened);
-  return readForm(`<main>${body.slice(opened, close + "</form>".length)}</main>`);
+/**
+ * The one marked form a page shows, read from the document itself: the form
+ * carrying that marker when the page marks one, or the form inside the marked
+ * dialog when the marker names a disclosure. A page that shows no such form, or
+ * more than one, fails here rather than silently reading a neighbour.
+ */
+function markedForm(body: string, marker: string): FormPage {
+  const parsed = new Page(body);
+  const forms = parsed.elements.filter((element) => element.tag === "form");
+  const direct = forms.filter((form) => form.attrs.some((entry) => entry.name === marker));
+  let matched = direct;
+  if (matched.length === 0) {
+    matched = parsed
+      .withAttr(marker)
+      .flatMap((scope) => parsed.descendants(scope).filter((element) => element.tag === "form"));
+  }
+  const unique = [...new Set(matched)];
+  assert.equal(unique.length, 1, `${marker} names exactly one form`);
+  return new FormPage(parsed, unique[0]!);
 }
 
 describe("engagement terms: create, Details edit, popover and scoped timer", () => {
@@ -183,28 +189,28 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
     // The engagement page carries the inline Details terms form, prefilled.
     const page = await send(base, { path: engagementPath });
     assert.equal(page.status, 200);
-    const terms = formScoped(page.body, "data-engagement-terms");
+    const terms = markedForm(page.body, "data-engagement-terms");
     assert.equal(terms.action, `${engagementPath}/edit`);
     assert.equal(terms.value("id"), engagementId);
-    assert.equal(terms.value("hourlyRate"), "100");
+    assert.equal(terms.value("hourlyRate"), "100.00", "Details prints the stored own rate to two places");
     assert.equal(terms.value("roundingRule"), "quarter_hour");
     assert.equal(terms.submitLabel, "Save changes");
 
     // The edit popover is prefilled from the same stored values.
-    const popover = formScoped(page.body, "data-edit-dialog");
+    const popover = markedForm(page.body, "data-edit-dialog");
     assert.equal(popover.action, `${engagementPath}/edit`);
     assert.equal(popover.value("name"), "Build");
     assert.equal(popover.value("status"), "planned");
-    assert.equal(popover.value("hourlyRate"), "100");
+    assert.equal(popover.value("hourlyRate"), "100", "the header popover keeps its stored digits");
     assert.equal(popover.value("roundingRule"), "quarter_hour");
     assert.equal(popover.submitLabel, "Save engagement");
     assert.ok(popover.value("objectives").includes("Ship"));
 
-    // Saving 120 and Half hour through the Details form updates the record.
+    // Saving 120 and Half hour through the rendered Details controls updates the record.
     const saved = await send(base, {
       method: "POST",
-      path: `${engagementPath}/edit`,
-      form: { id: engagementId, hourlyRate: "120", roundingRule: "half_hour" },
+      path: terms.action,
+      form: { ...terms.values, hourlyRate: "120", roundingRule: "half_hour" },
     });
     assert.equal(redirectTarget(saved), engagementPath);
     stored = engagementOf(store, engagementId);
@@ -427,6 +433,152 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
     assert.equal(escaped.status, 400);
     assert.ok(escaped.body.includes("&lt;b&gt;X&lt;/b&gt;"), "the submitted markup is escaped");
     assert.ok(!escaped.body.includes("<b>X</b>"));
+  });
+
+  it("identifies the applicable rate in the engagement Details card through its own controls (D1, D2)", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    const birch = await store.createClient({ name: "Birch Studio", hourlyRate: 120 });
+    const unpriced = await store.createClient({ name: "Unset Rate Co" });
+    const zeroClient = await store.createClient({ name: "Zero Rate Co", hourlyRate: 0 });
+
+    // D1: Survey at 125 with Half hour under Birch Studio at 120.
+    const survey = await store.createEngagement({
+      clientId: birch.id,
+      name: "Survey",
+      objectives: "Grow",
+      status: "active",
+      hourlyRate: 125,
+      roundingRule: "half_hour",
+    });
+    const surveyPath = `/engagements/${survey.id}`;
+    const opened = await send(base, { path: surveyPath });
+    assert.equal(opened.status, 200);
+    const details = markedForm(opened.body, "data-engagement-terms");
+    assert.equal(details.action, `${surveyPath}/edit`, "the inline form posts to the edit handler");
+    assert.equal(details.value("id"), survey.id, "the authoritative id travels hidden");
+    assert.equal(details.value("hourlyRate"), "125.00", "the stored own rate reads to two places");
+    assert.equal(details.value("roundingRule"), "half_hour", "the stored rule stays selected");
+    assert.equal(details.submitLabel, "Save changes", "the inline form keeps its one save control");
+    const rateControl = details.control("hourlyRate");
+    assert.equal(rateControl?.optional, true, "the rate is optional");
+    assert.equal(rateControl?.id, "terms-field-hourlyRate", "the rate carries the terms- prefix");
+    assert.equal(
+      rateControl?.label,
+      "Hourly rate ($) (optional)",
+      "the optional label reads in the Details control",
+    );
+    const ruleControl = details.control("roundingRule");
+    assert.equal(ruleControl?.id, "terms-field-roundingRule", "the rule carries the terms- prefix");
+    assert.equal(ruleControl?.label, "Rounding rule");
+    const helpId = rateControl?.describedBy.find((token) => token === "terms-field-hourlyRate-help");
+    assert.equal(helpId, "terms-field-hourlyRate-help", "the rate names the local explanation");
+    const note = rateExplanation(details);
+    assert.ok(note !== undefined, "Details carries the shared rate explanation");
+    assert.equal(note?.id, helpId, "the explanation carries the id the rate names");
+    const noteText = visibleText(note);
+    assert.ok(noteText.includes("This engagement uses its own rate."), noteText);
+    assert.ok(noteText.includes("client rate of $120.00 per hour."), noteText);
+    assert.ok(noteText.includes("Enter 0 for $0.00."), "the zero guidance is stated");
+    const rateLink = details.page.links(note).find((anchor) => visibleText(anchor) === "client rate");
+    assert.equal(rateLink?.href, `/clients/${birch.id}#profile`, "the client rate links the owning Profile");
+    assert.equal(Object.hasOwn(details.values, "clientRate"), false, "the fallback is presentation only");
+    assert.ok(
+      visibleText(details.page.withAttr("data-rate-note").find((element) => details.page.inside(element, "data-engagement-terms"))).includes(
+        "Existing entries keep their rate.",
+      ),
+      "the historical note is kept",
+    );
+    // The header popover keeps its own stored digits.
+    const popover = markedForm(opened.body, "data-edit-dialog");
+    assert.equal(popover.value("hourlyRate"), "125", "the popover keeps the shared edit values");
+
+    // Typing, clearing and typing zero switch the visible explanation through
+    // the actual control in the browser, and saving through the rendered form
+    // clears the override and returns to the engagement with the fallback.
+    await browserFixture.withPage({ origin: base, path: surveyPath }, { width: 1366, theme: "light" }, async (page) => {
+      const terms = page.locator("form[data-engagement-terms]");
+      const note = terms.locator("[data-engagement-rate-help]");
+      const input = terms.locator('input[name="hourlyRate"]');
+      assert.equal(await input.inputValue(), "125.00", "the field shows the stored rate to two places");
+      assert.ok(
+        (await note.innerText()).includes("This engagement uses its own rate."),
+        "a populated rate names the engagement as the source",
+      );
+      await input.fill("");
+      assert.equal(
+        (await note.innerText()).replace(/\s+/g, " ").trim(),
+        "Leave blank to use the client rate of $120.00 per hour. Enter 0 for $0.00.",
+        "clearing names the client price",
+      );
+      await input.fill("0");
+      assert.ok(
+        (await note.innerText()).includes("This engagement uses its own rate."),
+        "a typed zero is the engagement's own price",
+      );
+      await input.fill("");
+      await terms.getByRole("button", { name: "Save changes" }).click();
+      await page.waitForURL((url) => url.pathname === surveyPath);
+      const reopened = page.locator("form[data-engagement-terms]");
+      assert.equal(await reopened.locator('input[name="hourlyRate"]').inputValue(), "", "the cleared field stays empty");
+      assert.equal(await reopened.locator('select[name="roundingRule"]').inputValue(), "half_hour", "the rule is kept");
+      assert.ok(
+        (await reopened.locator("[data-engagement-rate-help]").innerText()).includes(
+          "Leave blank to use the client rate of $120.00 per hour.",
+        ),
+        "the reopened card names the client price",
+      );
+    });
+    let stored = engagementOf(store, survey.id);
+    assert.equal(stored.hourlyRate, undefined, "clearing removes the stored override");
+    assert.equal(stored.roundingRule, "half_hour", "the stored rule is retained");
+    const savedEntry = (store.snapshot().timeEntries ?? []).length;
+    assert.equal(savedEntry, 0, "an engagement edit writes no entry");
+
+    // D2: an unset engagement rate under a zero-rate client opens empty and
+    // names $0.00, and a client with no price at all reads as unpriced.
+    const free = await store.createEngagement({ clientId: zeroClient.id, name: "Free", status: "planned" });
+    const zeroTerms = markedForm((await send(base, { path: `/engagements/${free.id}` })).body, "data-engagement-terms");
+    assert.equal(zeroTerms.value("hourlyRate"), "", "an unset own rate opens empty");
+    const zeroText = visibleText(rateExplanation(zeroTerms));
+    assert.ok(zeroText.includes("client rate of $0.00 per hour."), zeroText);
+    assert.ok(!zeroText.includes("unpriced"), "a zero client price is a real fallback price");
+    const zeroProfile = zeroTerms.page.links(rateExplanation(zeroTerms)!).find((anchor) => visibleText(anchor) === "client rate");
+    assert.equal(zeroProfile?.href, `/clients/${zeroClient.id}#profile`);
+
+    const plain = await store.createEngagement({ clientId: unpriced.id, name: "Plain", status: "planned" });
+    const plainTerms = markedForm((await send(base, { path: `/engagements/${plain.id}` })).body, "data-engagement-terms");
+    assert.equal(plainTerms.value("hourlyRate"), "", "an unset own rate opens empty");
+    const plainText = visibleText(rateExplanation(plainTerms));
+    assert.ok(plainText.includes("leave the engagement unpriced"), plainText);
+    assert.ok(plainText.includes("Set a rate in Profile."), "the unpriced outcome names Profile");
+    const plainProfile = plainTerms.page.links(rateExplanation(plainTerms)!).find((anchor) => visibleText(anchor) === "Profile");
+    assert.equal(plainProfile?.href, `/clients/${unpriced.id}#profile`);
+
+    // An engagement with its own zero opens 0.00 and names its own price.
+    await store.updateEngagement(plain.id, { hourlyRate: 0 });
+    const ownZero = markedForm((await send(base, { path: `/engagements/${plain.id}` })).body, "data-engagement-terms");
+    assert.equal(ownZero.value("hourlyRate"), "0.00", "a stored zero reads to two places");
+    assert.ok(
+      visibleText(rateExplanation(ownZero)).includes("This engagement uses its own rate."),
+      "a stored zero names the engagement as the source",
+    );
+
+    // Clearing the client's own rate through its Profile editor and reopening
+    // the engagement switches the explanation to the unpriced outcome.
+    await store.updateClient(unpriced.id, { hourlyRate: 90 });
+    const priced = markedForm((await send(base, { path: `/engagements/${plain.id}` })).body, "data-engagement-terms");
+    assert.ok(
+      visibleText(rateExplanation(priced)).includes("This engagement uses its own rate."),
+      "an own zero takes precedence over the client price",
+    );
+    const clearedClient = await store.createEngagement({ clientId: unpriced.id, name: "Later", status: "planned" });
+    await store.updateClient(unpriced.id, { hourlyRate: null });
+    const laterTerms = markedForm((await send(base, { path: `/engagements/${clearedClient.id}` })).body, "data-engagement-terms");
+    assert.ok(
+      visibleText(rateExplanation(laterTerms)).includes("leave the engagement unpriced"),
+      "clearing the client rate makes the engagement unpriced again",
+    );
   });
 
   it("explains the parent client rate on Add engagement, switches when typing zero, and keeps the fallback display-only", async () => {

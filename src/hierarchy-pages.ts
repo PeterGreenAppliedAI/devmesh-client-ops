@@ -21,6 +21,8 @@ import {
   richLink,
   uiLink,
   engagementRateHelpId,
+  engagementRateExplanation,
+  renderEngagementRateField,
   type EngagementFormPresentation,
   type FieldSpec,
   type FormPresentation,
@@ -437,7 +439,10 @@ const ENGAGEMENT_SAVE = recordPresentation(ENGAGEMENT_FORM, "save");
  * and the edit-only historical-price note. The linked parent's identity and
  * nullable dollar rate always come from the resolved client.
  */
-function engagementPresentation(client: Client, stored?: Engagement): FormPresentation {
+function engagementPresentation(
+  client: Client,
+  stored?: Engagement,
+): FormPresentation & { readonly engagement: EngagementFormPresentation } {
   const base = stored === undefined ? ENGAGEMENT_CREATE : ENGAGEMENT_SAVE;
   const lastSegment = stored === undefined ? encodeURIComponent(client.id) : encodeURIComponent(stored.id);
   const cancelHref = stored === undefined
@@ -1554,18 +1559,26 @@ function engagementShowPage(
   const archivedEngagement = isEffectivelyArchived(snapshot, engagement);
   const encodedEngagement = encodeURIComponent(engagementId);
   const detailsAction = `/engagements/${encodedEngagement}/edit`;
+  // The header popover keeps the shared edit values untouched, while the
+  // Details form prints the stored own rate the way the full edit card does.
   const detailsValues = editFormValues({ ...engagement, id: engagementId });
+  const termsValues = engagementEditValues({ ...engagement, id: engagementId });
   const rateField = ENGAGEMENT_FIELDS.find((field) => field.name === "hourlyRate");
   const ruleField = ENGAGEMENT_FIELDS.find((field) => field.name === "roundingRule");
+  const termsPresentation = engagementPresentation(client, engagement).engagement;
+  const termsHelpId = engagementRateHelpId("terms-");
   // The engagement's inline terms form: only the hidden identity and the two
   // pricing controls, posting through the same edit handler as the full form.
+  // The shared rate control and explanation identify which price is in effect;
+  // the client fallback is presentation only and never a submitted field.
   const termsForm = [
     `<form method="post" action="${escapeHtml(detailsAction)}" class="billing" data-form data-engagement-terms novalidate>`,
     `<input type="hidden" name="id" value="${escapeHtml(engagementId)}">`,
     `<div class="rate-fields" data-rate-fields>`,
-    rateField === undefined ? "" : renderField(rateField, detailsValues, "terms-"),
-    ruleField === undefined ? "" : renderField(ruleField, detailsValues, "terms-"),
+    rateField === undefined ? "" : renderEngagementRateField(rateField, termsValues, [], "terms-"),
+    ruleField === undefined ? "" : renderField(ruleField, termsValues, "terms-"),
     `</div>`,
+    engagementRateExplanation(termsPresentation, termsHelpId),
     `<div class="rate-note" data-rate-note>`,
     `<p>${escapeHtml("Existing entries keep their rate.")}</p>`,
     `<button type="submit" class="action-secondary">${escapeHtml("Save changes")}</button>`,
@@ -1916,9 +1929,9 @@ function clientEditValues(client: object): Record<string, string> {
 
 /**
  * An engagement's edit values: the stored record formatted for the full edit
- * page, where its own stored rate reads to two decimal places (zero included)
- * and an absent rate stays blank. The shared `editFormValues` keeps the inline
- * Details and popover values untouched, so only this formatter is used here.
+ * page and the inline Details terms form, where the own stored rate reads to
+ * two decimal places (zero included) and an absent rate stays blank. The
+ * shared `editFormValues` keeps the header popover's digits untouched.
  */
 function engagementEditValues(engagement: object): Record<string, string> {
   const values = editFormValues(engagement);

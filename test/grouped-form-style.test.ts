@@ -1501,6 +1501,84 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
                   ["Start timer", "Edit engagement"],
                   `${at}: the header actions read in order`,
                 );
+                // The Details card carries its inline terms form: the optional
+                // rate beside the rounding rule, the explanation inset naming
+                // the applicable price and the historical note beside the one
+                // Save changes action, laid out inside the Details panel.
+                const detailsPanel = view.locator('section[data-record-panel="Details"]').first();
+                const termsForm = detailsPanel.locator("form[data-engagement-terms]");
+                assert.equal(await termsForm.count(), 1, `${at}: Details carries one terms form`);
+                const pair = termsForm.locator("[data-rate-fields]");
+                const rate = pair.locator('input[name="hourlyRate"]');
+                const rule = pair.locator('select[name="roundingRule"]');
+                assert.equal(await rate.count(), 1, `${at}: the terms form offers one rate control`);
+                assert.equal(await rule.count(), 1, `${at}: the terms form offers one rounding rule control`);
+                assert.equal(await rate.isVisible(), true, `${at}: the rate control is visible`);
+                assert.equal(await rule.isVisible(), true, `${at}: the rounding rule is visible`);
+                assert.equal(
+                  await rate.evaluate((element) => {
+                    const input = element as HTMLInputElement;
+                    return input.labels !== null && input.labels.length === 1;
+                  }),
+                  true,
+                  `${at}: the rate control is labelled`,
+                );
+                assert.equal(
+                  await rate.getAttribute("aria-disabled"),
+                  null,
+                  `${at}: the rate control stays editable`,
+                );
+                const help = termsForm.locator("[data-engagement-rate-help]");
+                assert.equal(await help.count(), 1, `${at}: the terms form explains the price in effect`);
+                assert.equal(await help.isVisible(), true, `${at}: the explanation is visible`);
+                const helpText = (await help.innerText()).replace(/\s+/g, " ").trim();
+                assert.ok(
+                  helpText.includes("Enter 0 for $0.00."),
+                  `${at}: the explanation states the zero guidance (${helpText})`,
+                );
+                const rateBox = await renderedBox(rate, `${at} rate control`);
+                const ruleBox = await renderedBox(rule, `${at} rounding rule`);
+                const helpBox = await renderedBox(help, `${at} rate explanation`);
+                const formBox = await renderedBox(termsForm, `${at} terms form`);
+                const panelBox = await renderedBox(detailsPanel, `${at} Details panel`);
+                if (width === 1366) {
+                  assert.ok(
+                    Math.abs(rateBox.top - ruleBox.top) <= 1.5,
+                    `${at}: the rate and rule sit as one pair (${rateBox.top}, ${ruleBox.top})`,
+                  );
+                  assert.ok(
+                    rateBox.right <= ruleBox.left + 0.5 || ruleBox.right <= rateBox.left + 0.5,
+                    `${at}: the pair stays side by side`,
+                  );
+                } else {
+                  assert.ok(ruleBox.top >= rateBox.bottom - 1, `${at}: the pair stacks on a phone`);
+                }
+                assert.ok(
+                  rateBox.left >= formBox.left - 0.5 && ruleBox.right <= formBox.right + 0.5,
+                  `${at}: both controls stay inside the terms form`,
+                );
+                assert.ok(
+                  helpBox.left >= formBox.left - 0.5 && helpBox.right <= formBox.right + 0.5,
+                  `${at}: the explanation stays inside its inset`,
+                );
+                assert.ok(helpBox.top >= Math.max(rateBox.bottom, ruleBox.bottom) - 1,
+                  `${at}: the explanation follows the field pair`);
+                assert.ok(helpBox.right <= panelBox.right + 0.5, `${at}: the explanation fits the Details panel`);
+                const historical = termsForm.locator("[data-rate-note]");
+                assert.equal(await historical.count(), 1, `${at}: one historical note row closes the form`);
+                assert.equal(
+                  (await historical.innerText()).includes("Existing entries keep their rate."),
+                  true,
+                  `${at}: the historical note is shown`,
+                );
+                const save = historical.getByRole("button", { name: "Save changes" });
+                assert.equal(await save.count(), 1, `${at}: the row offers Save changes`);
+                assert.equal(await save.isVisible(), true, `${at}: Save changes is visible`);
+                const historicalBox = await renderedBox(historical, `${at} historical row`);
+                assert.ok(historicalBox.top >= helpBox.bottom - 1, `${at}: the historical row follows the explanation`);
+                assert.ok(historicalBox.right <= formBox.right + 0.5, `${at}: the row stays inside the form`);
+                const saveBox = await renderedBox(save, `${at} Save changes`);
+                assert.ok(saveBox.right <= formBox.right + 0.5, `${at}: Save changes stays inside the form`);
               } else if (name === "GET /projects/:id") {
                 // The project header offers Start timer then Edit project, and
                 // that Edit still carries the project's own edit destination.
