@@ -1136,6 +1136,7 @@ describe("rendered invoice period layout", () => {
     assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
     assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-18");
     await assertFieldCorrection(view, "suffix", /invoice suffix must be nonblank/u, `${at} restored`);
+    await view.waitForSelector('[role="alert"]');
     assert.match(await view.locator('[role="alert"]').innerText(), /invoice suffix must be nonblank/u);
   }
 
