@@ -2169,3 +2169,281 @@ describe("visible locked invoice groups", () => {
     assert.equal(storedEntry(store, "time-1").invoiceNumber, "DEMO-12");
   });
 });
+
+/**
+ * Reopening an assigned invoice through the registered period form: the locked
+ * presenter answers a visible assignment from the same snapshot before any
+ * unbilled selection runs, and falls through to the ordinary reviewed preview
+ * when nothing visible carries the submitted number.
+ */
+describe("reopening a locked invoice through the period form", () => {
+  /** The visible words of one alert on the page, normalised to single spaces. */
+  function pageAlert(html: string): string {
+    return alertText(html).replace(/\s+/gu, " ").trim();
+  }
+
+  /** Every form of the page whose action posts to the mark target. */
+  function markForms(html: string): readonly ReturnType<Page["withAttr"]>[number][] {
+    return new Page(html)
+      .withAttr("data-form")
+      .filter((element) => element.tag === "form")
+      .filter((element) => (attrOf(element, "action") ?? "") === "/time/invoice-memo/mark");
+  }
+
+  /** The locked result group of one opened preview page, read through the shared reader. */
+  function lockedGroup(html: string, number: string): ReturnType<Page["withAttr"]>[number] {
+    const groups = new Page(html).withAttr("data-locked-result");
+    assert.equal(groups.length, 1, "the reopened page carries one locked result group");
+    assert.equal(attrOf(groups[0], "data-invoice"), number, "the group names its full invoice number");
+    return groups[0];
+  }
+
+  /** Every clear-invoice action a locked group offers, in row order. */
+  function groupClearTargets(page: Page, group: ReturnType<Page["withAttr"]>[number]): readonly string[] {
+    return page
+      .within(group, "data-form")
+      .filter((element) => element.tag === "form")
+      .map((element) => attrOf(element, "action") ?? "");
+  }
+
+  /** Fill the period form of the live page and submit it, answering its status. */
+  async function updatePreview(view: BrowserPage, base: string, suffix: string, from: string, to: string): Promise<number> {
+    await view.locator('[data-invoice-period] [data-field="suffix"]').fill(suffix);
+    await view.locator('[data-invoice-period] [data-field="from"]').fill(from);
+    await view.locator('[data-invoice-period] [data-field="to"]').fill(to);
+    const response = view.waitForResponse(
+      (candidate) =>
+        candidate.url() === new URL("/time/invoice-memo/preview", base).href &&
+        candidate.request().method() === "POST",
+    );
+    const [reply] = await Promise.all([
+      response,
+      view.locator('[data-invoice-period] button[type="submit"]').click(),
+    ]);
+    await view.locator("[data-invoice-period]").first().waitFor({ state: "visible" });
+    return reply.status();
+  }
+
+  /** Reach /time/invoice-memo from the Time ledger through its Invoice memo action. */
+  async function reopenFromTime(view: BrowserPage, base: string): Promise<void> {
+    await view.goto(new URL("/time", base).href, { waitUntil: "load" });
+    await Promise.all([
+      view.waitForURL((url) => url.pathname === "/time/invoice-memo"),
+      view.locator("[data-invoice-memo]").first().click(),
+    ]);
+  }
+
+  it("D1: reopens the marked invoice from /time with the restored period and only its locked rows", async () => {
+    const { store, base, dir } = await startApp();
+    await store.setTimeEntriesInvoice(["time-1", "time-2"], "DEMO-12");
+    const bytesBefore = workspaceBytes(dir);
+
+    await withNavigationBrowser(true, async (view) => {
+      await reopenFromTime(view, base);
+      assert.equal(await updatePreview(view, base, "12", "2026-12-14", "2026-12-18"), 200, "the reopened preview answers 200");
+
+      const group = view.locator('[data-locked-result][data-invoice="DEMO-12"]');
+      await group.waitFor({ state: "visible" });
+      assert.equal(await group.isVisible(), true, "the visible assignment opens its locked result");
+      assert.equal(
+        (await group.locator("[data-locked-summary]").innerText()).replace(/\s+/gu, " ").trim(),
+        "2 entries locked · 1.75 h · $175",
+      );
+      assert.match((await group.locator("[data-locked-number]").first().innerText()).trim(), /^Invoice DEMO-12$|^DEMO-12$/u);
+      assert.deepEqual(
+        await group.locator("[data-entry-description]").allInnerTexts(),
+        ["North planning", "South build"],
+        "rows are ordered by date then numeric id",
+      );
+      assert.deepEqual(
+        await group.locator("form.inv-clear-form button").allInnerTexts().then((labels) => labels.map((label) => label.trim())),
+        ["Clear invoice", "Clear invoice"],
+      );
+      assert.deepEqual(
+        await group.locator("form.inv-clear-form").evaluateAll((forms) => forms.map((form) => form.getAttribute("action"))),
+        ["/time/time-1/clear-invoice", "/time/time-2/clear-invoice"],
+      );
+
+      assert.equal(await view.locator('[data-invoice-period] [data-field="suffix"]').inputValue(), "12");
+      assert.equal(await view.locator('[data-invoice-period] [data-field="from"]').inputValue(), "2026-12-14");
+      assert.equal(await view.locator('[data-invoice-period] [data-field="to"]').inputValue(), "2026-12-18");
+      assert.equal(await view.locator('[data-invoice-mark-trigger]').count(), 0, "no assignment trigger is offered");
+      assert.equal(await view.locator('[data-invoice-confirm]').count(), 0, "no confirmation form is offered");
+      assert.equal(
+        await view.locator("form").evaluateAll((forms) => forms.filter((form) => form.getAttribute("action") === "/time/invoice-memo/mark").length),
+        0,
+        "the assignment form count is zero",
+      );
+      assert.equal(await view.locator("[data-invoice-memo-text]").count(), 0, "no unbilled memo is composed");
+    });
+
+    assert.deepEqual(
+      storedTimeEntries(dir).map((entry) => entry["invoiceNumber"]),
+      ["DEMO-12", "DEMO-12"],
+      "both stored numbers remain DEMO-12",
+    );
+    assert.equal(workspaceBytes(dir), bytesBefore, "a reopened preview writes nothing");
+  });
+
+  it("D2: clears only the row's entry, reopens the remainder and keeps the editing guards", async () => {
+    const { store, base, dir } = await startApp();
+    await store.setTimeEntriesInvoice(["time-1", "time-2"], "DEMO-12");
+
+    await withNavigationBrowser(true, async (view) => {
+      await reopenFromTime(view, base);
+      assert.equal(await updatePreview(view, base, "12", "2026-12-14", "2026-12-18"), 200);
+      const group = view.locator('[data-locked-result][data-invoice="DEMO-12"]');
+      await group.waitFor({ state: "visible" });
+
+      // North planning's own clear action submits only its committed id.
+      const [cleared] = await Promise.all([
+        view.waitForResponse((response) =>
+          response.url() === new URL("/time/time-1/clear-invoice", base).href && response.request().method() === "POST"),
+        group.locator('li[data-entry="time-1"] button[type="submit"]').click(),
+      ]);
+      assert.equal(cleared.status(), 303, "clearing redirects");
+      assert.equal(cleared.headers()["location"], "/time/invoice-memo");
+      assert.equal(cleared.request().postData(), "id=time-1", "the clear form submits only its own id");
+      await view.waitForURL((url) => url.pathname === "/time/invoice-memo");
+
+      // Returning through /time and the same period form reopens the remainder.
+      await reopenFromTime(view, base);
+      assert.equal(await updatePreview(view, base, "12", "2026-12-14", "2026-12-18"), 200, "the partial reopen answers 200");
+      const remaining = view.locator('[data-locked-result][data-invoice="DEMO-12"]');
+      await remaining.waitFor({ state: "visible" });
+      assert.equal(
+        (await remaining.locator("[data-locked-summary]").innerText()).replace(/\s+/gu, " ").trim(),
+        "1 entry locked · 1 h · $100",
+      );
+      assert.deepEqual(await remaining.locator("[data-entry-description]").allInnerTexts(), ["South build"]);
+      assert.equal(await view.locator('[data-invoice-confirm]').count(), 0, "zero assignment forms remain");
+      assert.equal(
+        await view.locator("form").evaluateAll((forms) => forms.filter((form) => form.getAttribute("action") === "/time/invoice-memo/mark").length),
+        0,
+      );
+
+      // The unlocked entry offers its ordinary editor again.
+      await view.goto(new URL("/time/time-1", base).href, { waitUntil: "load" });
+      assert.equal(await view.getByRole("button", { name: "Save changes" }).isVisible(), true);
+    });
+
+    // A change to 60 minutes is accepted with the invoice number empty.
+    const saved = await send(base, {
+      method: "POST",
+      path: "/time/time-1",
+      form: { id: "time-1", minutes: "60", state: "confirmed" },
+    });
+    assert.equal(saved.status, 303, "saving the cleared entry redirects");
+    assert.equal(saved.headers["location"], "/time");
+    assert.deepEqual(storedEntry(store, "time-1"), { rate: 100, state: "confirmed", invoiceNumber: "" });
+    const stored = storedTimeEntries(dir).find((entry) => entry["id"] === "time-1");
+    assert.equal(stored?.["minutes"], 60, "the changed minutes are persisted");
+
+    // The assigned entry stays locked with Clear invoice as its sole action.
+    const lockedPage = await send(base, { path: "/time/time-2" });
+    assert.equal(lockedPage.status, 200);
+    const page = new Page(lockedPage.body);
+    assert.match(visibleText(page.withAttr("data-time-error-form")[0]), /Entry locked on invoice/u);
+    assert.match(visibleText(page.withAttr("data-invoice-number")[0]), /DEMO-12/u);
+    assert.deepEqual(
+      page.withAttr("data-form")
+        .filter((element) => element.tag === "form")
+        .map((element) => attrOf(element, "action") ?? ""),
+      ["/time/time-2/clear-invoice"],
+      "Clear invoice is the entry's sole action",
+    );
+    assert.equal(lockedPage.body.includes("Save changes"), false, "no editable action is offered");
+    assert.deepEqual(storedEntry(store, "time-2"), { rate: 100, state: "confirmed", invoiceNumber: "DEMO-12" });
+    const south = storedTimeEntries(dir).find((entry) => entry["id"] === "time-2");
+    assert.equal(south?.["minutes"], 60, "the locked entry retains its minutes");
+  });
+
+  it("D3: reopens a spaced suffix over an out-of-period group and refuses a distinct leading-zero number", async () => {
+    const { store, base, dir } = await startApp();
+    await store.setTimeEntriesInvoice(["time-2"], "DEMO-12");
+    await store.createTimeEntry({ engagementId: "engagement-1", date: "2026-12-18", minutes: 30, kind: "prep", description: "North work", state: "confirmed", rate: null });
+    const bytesBefore = workspaceBytes(dir);
+
+    const spaced = await send(base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { suffix: " 12 ", from: "2026-12-18", to: "2026-12-18" },
+    });
+    assert.equal(spaced.status, 200, "the assigned number reopens even though its entry lies outside the period");
+    const spacedForm = scopedForm(spaced.body, "data-invoice-period");
+    assert.equal(spacedForm.value("suffix"), " 12 ", "the original spaced suffix is restored");
+    assert.equal(spacedForm.value("from"), "2026-12-18");
+    assert.equal(spacedForm.value("to"), "2026-12-18");
+    const spacedPage = new Page(spaced.body);
+    const group = lockedGroup(spaced.body, "DEMO-12");
+    assert.equal(
+      visibleText(spacedPage.within(group, "data-locked-summary")[0]).replace(/\s+/gu, " ").trim(),
+      "1 entry locked · 1 h · $100",
+    );
+    assert.deepEqual(spacedPage.within(group, "data-entry-description").map((element) => visibleText(element)), ["South build"]);
+    assert.equal(spacedPage.withAttr("data-locked-open").length, 1, "the reopened group is marked for automatic opening");
+    assert.equal(markForms(spaced.body).length, 0, "no assignment form is composed for the locked reopen");
+
+    // DEMO-0012 is distinct from DEMO-12 and reaches the ordinary unpriced correction.
+    const zeroed = await send(base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { suffix: "0012", from: "2026-12-18", to: "2026-12-18" },
+    });
+    assert.equal(zeroed.status, 400, "an unassigned leading-zero number falls through to the unbilled selector");
+    assert.match(pageAlert(zeroed.body), /Time entries without a rate cannot be invoiced: time-3/u);
+    assert.equal(scopedForm(zeroed.body, "data-invoice-period").value("suffix"), "0012");
+    assert.equal(new Page(zeroed.body).withAttr("data-locked-result").length, 0);
+
+    assert.equal(workspaceBytes(dir), bytesBefore, "read-only submissions write nothing");
+    assert.deepEqual(
+      storedTimeEntries(dir).map((entry) => entry["invoiceNumber"]),
+      ["", "DEMO-12", ""],
+      "both records retain their original invoice numbers",
+    );
+  });
+
+  it("refuses a reversed period even when the submitted number is visibly assigned", async () => {
+    const { store, base } = await startLockedApp();
+    const refused = await send(base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { suffix: "12", from: "2026-12-18", to: "2026-12-14" },
+    });
+    assert.equal(refused.status, 400);
+    assert.match(pageAlert(refused.body), /from must not be after to/u);
+    assert.equal(scopedForm(refused.body, "data-invoice-period").value("suffix"), "12");
+    assert.equal(scopedForm(refused.body, "data-invoice-period").value("from"), "2026-12-18");
+    assert.equal(new Page(refused.body).withAttr("data-locked-result").length, 0);
+    assert.equal(storedEntry(store, "time-1").invoiceNumber, "DEMO-12");
+  });
+
+  it("falls through to the ordinary preview when the number is only hidden, and after the final clear", async () => {
+    const { store, base } = await startApp();
+    await store.setTimeEntriesInvoice(["time-1"], "DEMO-12");
+    await store.setArchived("client", "client-1", true);
+    const hidden = await send(base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { suffix: "12", from: "2026-12-14", to: "2026-12-18" },
+    });
+    assert.equal(hidden.status, 200, "a hidden-only assignment falls through to the unbilled preview");
+    assert.equal(new Page(hidden.body).withAttr("data-locked-result").length, 0);
+    assert.equal(new Page(hidden.body).withAttr("data-invoice-review").length, 1, "the ordinary reviewed preview is composed");
+    assert.equal(new Page(hidden.body).withAttr("data-invoice-mark-trigger").length, 1);
+
+    // A separate workspace whose one assignment has been cleared returns to a fresh preview.
+    const fresh = await startApp();
+    await fresh.store.setTimeEntriesInvoice(["time-1"], "DEMO-12");
+    await fresh.store.clearTimeEntryInvoice("time-1");
+    const cleared = await send(fresh.base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { suffix: "12", from: "2026-12-14", to: "2026-12-18" },
+    });
+    assert.equal(cleared.status, 200, "after the final clear the number is freshly assignable");
+    assert.equal(new Page(cleared.body).withAttr("data-locked-result").length, 0);
+    assert.equal(new Page(cleared.body).withAttr("data-invoice-review").length, 1);
+    assert.equal(new Page(cleared.body).withAttr("data-invoice-mark-trigger").length, 1);
+  });
+});
