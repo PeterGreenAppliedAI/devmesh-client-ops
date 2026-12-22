@@ -11,7 +11,8 @@ import { after, describe, it } from "node:test";
 import { registerRoutes } from "../src/index.ts";
 import { startServer, type StartedServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { buildInvoiceMemo } from "../src/invoice-memo.ts";
+import { buildInvoiceMemo, selectInvoicePreview } from "../src/invoice-memo.ts";
+import { previewDigest } from "../src/time-routes.ts";
 import { Page, attrOf, exactText, visibleText } from "./page-reader.ts";
 import { FormPage, readForm } from "./form-page.ts";
 import { LAYOUT_EPSILON, VIEWPORT_HEIGHT, browserStyles, launchChromium, renderedBox, type Box, type BrowserPage, type Theme } from "./browser-styles.ts";
@@ -930,6 +931,85 @@ describe("registered invoice memo pages", () => {
     assert.equal(period.control("suffix")?.required, true, "the suffix is still required");
     assert.equal(period.value("from"), "2026-12-14");
     assert.equal(period.value("to"), "2026-12-18");
+  });
+
+  it("D1: keeps the literal submitted suffix through the confirmation and marks the batch", async () => {
+    const { store, base, dir } = await startApp();
+    const submitted = { suffix: " 12 ", from: "2026-12-14", to: "2026-12-18" };
+    const preview = await send(base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: submitted,
+    });
+    assert.equal(preview.status, 200);
+    const page = new Page(preview.body);
+    assert.equal(visibleText(page.withAttr("data-confirm-number")[0]), "DEMO-12");
+    assert.equal(visibleText(page.withAttr("data-invoice-amount")[0]), "$175");
+
+    const confirm = scopedForm(preview.body, "data-invoice-confirm");
+    assert.equal(confirm.action, "/time/invoice-memo/mark");
+    assert.deepEqual(Object.keys(confirm.values).sort(), [
+      "digest",
+      "from",
+      "invoiceNumber",
+      "suffix",
+      "to",
+    ]);
+    const reviewed = selectInvoicePreview(store.snapshot(), submitted);
+    assert.equal(confirm.values["suffix"], " 12 ", "the literal submitted suffix is retained");
+    assert.equal(confirm.values["from"], "2026-12-14");
+    assert.equal(confirm.values["to"], "2026-12-18");
+    assert.equal(confirm.values["invoiceNumber"], "DEMO-12");
+    assert.equal(confirm.values["digest"], previewDigest(reviewed, submitted.suffix));
+
+    const marked = await send(base, {
+      method: "POST",
+      path: confirm.action,
+      form: { ...confirm.values },
+    });
+    assert.equal(marked.status, 303);
+    assert.equal(marked.headers.location, "/time/invoice-memo");
+    const numbers = new Map(storedTimeEntries(dir).map((entry) => [entry["id"], entry["invoiceNumber"]]));
+    assert.equal(numbers.get("time-1"), "DEMO-12");
+    assert.equal(numbers.get("time-2"), "DEMO-12");
+  });
+
+  it("D2: refuses the unchanged confirmation after a new entry and keeps the literal suffix", async () => {
+    const { store, base, dir } = await startApp();
+    const preview = await send(base, {
+      method: "POST",
+      path: "/time/invoice-memo/preview",
+      form: { suffix: " 12 ", from: "2026-12-14", to: "2026-12-18" },
+    });
+    assert.equal(preview.status, 200);
+    const confirm = scopedForm(preview.body, "data-invoice-confirm");
+    const captured = { ...confirm.values };
+
+    await store.createTimeEntry({
+      engagementId: "engagement-1",
+      date: "2026-12-16",
+      minutes: 30,
+      kind: "prep",
+      description: "Late work",
+      state: "confirmed",
+    });
+    const stale = await send(base, {
+      method: "POST",
+      path: confirm.action,
+      form: captured,
+    });
+    assert.equal(stale.status, 400);
+    assert.equal(alertText(stale.body), "Time entries changed. Update the preview.");
+    const correction = scopedForm(stale.body, "data-invoice-period");
+    assert.equal(correction.action, "/time/invoice-memo/preview");
+    assert.equal(correction.value("suffix"), " 12 ", "the correction form keeps the literal suffix");
+    assert.equal(correction.value("from"), "2026-12-14");
+    assert.equal(correction.value("to"), "2026-12-18");
+    assert.deepEqual(
+      storedTimeEntries(dir).map((entry) => entry["invoiceNumber"]),
+      ["", "", ""],
+      "the refused batch leaves every invoice number empty",
+    );
   });
 });
 

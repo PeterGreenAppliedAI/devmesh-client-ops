@@ -439,7 +439,9 @@ export function renderInvoiceMarkConfirm(
   if (count === 0) return "";
   const countText = count === 1 ? "1 entry" : `${count} entries`;
   const amount = preview.totals.amount === null ? "" : invoiceDollars(preview.totals.amount);
-  const suffix = preview.invoiceNumber.slice(invoicePrefixOf(input.snapshot).length + 1);
+  const suffix =
+    input.values?.suffix ??
+    preview.invoiceNumber.slice(invoicePrefixOf(input.snapshot).length + 1);
   const fields = invoiceMarkFields(preview, suffix, digest);
   const hidden = (
     ["suffix", "from", "to", "invoiceNumber", "digest"] as const)
@@ -620,7 +622,7 @@ export function renderInvoicePreviewFromContext(
   return (
     `<div class="inv-layout" data-invoice-review${dataAttr("data-instance", prefix)}>` +
     renderInvoicePeriodForm(restored) +
-    renderInvoiceReviewArea(input, { kind: "reviewed", preview, digest }) +
+    renderInvoiceReviewArea(restored, { kind: "reviewed", preview, digest }) +
     `</div>`
   );
 }
