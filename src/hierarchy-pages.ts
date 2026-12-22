@@ -1559,14 +1559,16 @@ function engagementShowPage(
   const archivedEngagement = isEffectivelyArchived(snapshot, engagement);
   const encodedEngagement = encodeURIComponent(engagementId);
   const detailsAction = `/engagements/${encodedEngagement}/edit`;
-  // The header popover keeps the shared edit values untouched, while the
-  // Details form prints the stored own rate the way the full edit card does.
-  const detailsValues = editFormValues({ ...engagement, id: engagementId });
-  const termsValues = engagementEditValues({ ...engagement, id: engagementId });
+  // Both rendered editors — the Details terms form and the header popover —
+  // show the stored engagement and its owning client from this one snapshot, so
+  // each prints the saved own rate to two places independently of the other's
+  // unsaved controls.
+  const editValues = engagementEditValues({ ...engagement, id: engagementId });
   const rateField = ENGAGEMENT_FIELDS.find((field) => field.name === "hourlyRate");
   const ruleField = ENGAGEMENT_FIELDS.find((field) => field.name === "roundingRule");
   const termsPresentation = engagementPresentation(client, engagement).engagement;
   const termsHelpId = engagementRateHelpId("terms-");
+  const editHelpId = engagementRateHelpId("edit-");
   // The engagement's inline terms form: only the hidden identity and the two
   // pricing controls, posting through the same edit handler as the full form.
   // The shared rate control and explanation identify which price is in effect;
@@ -1575,8 +1577,8 @@ function engagementShowPage(
     `<form method="post" action="${escapeHtml(detailsAction)}" class="billing" data-form data-engagement-terms novalidate>`,
     `<input type="hidden" name="id" value="${escapeHtml(engagementId)}">`,
     `<div class="rate-fields" data-rate-fields>`,
-    rateField === undefined ? "" : renderEngagementRateField(rateField, termsValues, [], "terms-"),
-    ruleField === undefined ? "" : renderField(ruleField, termsValues, "terms-"),
+    rateField === undefined ? "" : renderEngagementRateField(rateField, editValues, [], "terms-"),
+    ruleField === undefined ? "" : renderField(ruleField, editValues, "terms-"),
     `</div>`,
     engagementRateExplanation(termsPresentation, termsHelpId),
     `<div class="rate-note" data-rate-note>`,
@@ -1611,6 +1613,11 @@ function engagementShowPage(
   const headerAction = archivedEngagement
     ? editTrigger
     : `${startTimerTrigger(timerPrefix)}${editTrigger}`;
+  // The header popover: the same stored values and the same shared rate control
+  // and explanation as Details, under its own `edit-` identities so both forms
+  // keep distinct labels, help associations and placeholder-state switches.
+  // Its Cancel dismisses without writing and its submit posts to the same edit
+  // handler, whose correction page renders the full form on refusal.
   const editDialog = [
     `<section id="${escapeHtml(editPopoverId)}" class="tw-dialog te-dialog" popover="auto" aria-labelledby="${escapeHtml(`${editPopoverId}-title`)}" data-edit-dialog>`,
     `<div class="te-pane-title"><h2 id="${escapeHtml(`${editPopoverId}-title`)}">${icon("edit")}<span>${escapeHtml("Edit engagement")}</span></h2>`,
@@ -1619,11 +1626,13 @@ function engagementShowPage(
     `<input type="hidden" name="id" value="${escapeHtml(engagementId)}">`,
     `<div class="tw-pop-body"><div class="tw-fields">`,
     ...ENGAGEMENT_FIELDS.filter((field) => field.name !== "hourlyRate" && field.name !== "roundingRule").map(
-      (field) => `<div class="tw-field tw-wide">${renderField(field, detailsValues, "edit-")}</div>`,
+      (field) => `<div class="tw-field tw-wide">${renderField(field, editValues, "edit-")}</div>`,
     ),
-    rateField === undefined ? "" : `<div class="tw-field">${renderField(rateField, detailsValues, "edit-")}</div>`,
-    ruleField === undefined ? "" : `<div class="tw-field">${renderField(ruleField, detailsValues, "edit-")}</div>`,
-    `</div><p class="tw-sub">${escapeHtml("Changes to the rate apply only to new entries.")}</p></div>`,
+    rateField === undefined ? "" : `<div class="tw-field">${renderEngagementRateField(rateField, editValues, [], "edit-")}</div>`,
+    ruleField === undefined ? "" : `<div class="tw-field">${renderField(ruleField, editValues, "edit-")}</div>`,
+    `</div>`,
+    engagementRateExplanation(termsPresentation, editHelpId),
+    `<p class="tw-sub">${escapeHtml("Changes to the rate apply only to new entries.")}</p></div>`,
     `<div class="tw-actions-bar">`,
     `${richLink(detailsAction, "action-secondary ui-link", "Open the full edit form")}`,
     `<button type="button" class="action-secondary" popovertarget="${escapeHtml(editPopoverId)}" data-edit-cancel>${escapeHtml("Cancel")}</button>`,
@@ -1929,9 +1938,9 @@ function clientEditValues(client: object): Record<string, string> {
 
 /**
  * An engagement's edit values: the stored record formatted for the full edit
- * page and the inline Details terms form, where the own stored rate reads to
- * two decimal places (zero included) and an absent rate stays blank. The
- * shared `editFormValues` keeps the header popover's digits untouched.
+ * page, the inline Details terms form and the header Edit engagement popover,
+ * where the own stored rate reads to two decimal places (zero included) and an
+ * absent rate stays blank. Every rendered editor prints the same stored digits.
  */
 function engagementEditValues(engagement: object): Record<string, string> {
   const values = editFormValues(engagement);
