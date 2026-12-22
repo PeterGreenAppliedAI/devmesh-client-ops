@@ -110,8 +110,13 @@ function post(
   });
 }
 
-async function running(now?: () => Date): Promise<{ readonly origin: string; readonly store: Store; close(): Promise<void> }> {
-  const store = await openStore(tempDir());
+async function running(
+  now?: () => Date,
+  workspace?: string,
+): Promise<{ readonly origin: string; readonly store: Store; close(): Promise<void> }> {
+  // An explicit workspace directory lets a case close this server and store,
+  // then reopen the same directory to read what was persisted.
+  const store = await openStore(workspace ?? tempDir());
   const server = await startServer({
     store,
     port: 0,
@@ -3080,7 +3085,59 @@ describe("client page: the Profile rate row and its editor", () => {
       assert.equal(afterSave.profileRate?.state, "set");
       assert.deepEqual(afterSave.profile.map((fact) => fact.label), ["Contacts"]);
 
-      // D2: zero shows $0.00, and clearing shows Not set with Contacts kept.
+      // One engagement without its own rate and a confirmed 60-minute entry
+      // priced at the client's 120: the evidence the zero and blank edits keep.
+      const engagement = await server.store.createEngagement({ clientId: client.id, name: "Discovery" });
+      const entry = await server.store.createTimeEntry({
+        engagementId: engagement.id,
+        date: "2026-12-18",
+        minutes: 60,
+        kind: "research",
+        description: "Site visit",
+        state: "confirmed",
+      });
+      assert.equal(entry.amount, 120, "the one-hour entry inherits the client rate of 120");
+
+      // D2 through the real disclosure: zero shows $0.00 and blank shows Not set,
+      // with Contacts retained and the original entry's amount still 120.
+      await browserFixture.withPage(
+        { origin: server.origin, path },
+        { width: 1366, theme: "light" },
+        async (view) => {
+          const row = () => view.locator("[data-profile-rate]");
+          const saveRate = async (value: string): Promise<void> => {
+            const details = row().locator("details").first();
+            const open = await details.evaluate((element) => (element as HTMLDetailsElement).open);
+            if (!open) await row().locator("summary").first().click();
+            await row().locator("input[name=hourlyRate]").fill(value);
+            await Promise.all([view.waitForLoadState("load"), row().locator("button[type=submit]").click()]);
+          };
+          await saveRate("0");
+          const zeroPage = new ClientPage(await view.content());
+          assert.equal(zeroPage.profileRate?.value, "$0.00", "zero saves as $0.00");
+          assert.equal(zeroPage.profileRate?.state, "set");
+          assert.deepEqual(zeroPage.profile.map((fact) => [fact.label, fact.value]), [["Contacts", "Mira"]],
+            "saving zero keeps the contacts");
+          assert.equal(
+            server.store.snapshot().timeEntries?.find((one) => one.id === entry.id)?.amount,
+            120,
+            "the one-hour entry keeps its amount after saving zero",
+          );
+          await saveRate("");
+          const clearedPage = new ClientPage(await view.content());
+          assert.equal(clearedPage.profileRate?.value, "Not set", "clearing the field shows Not set");
+          assert.equal(clearedPage.profileRate?.state, "unset");
+          assert.deepEqual(clearedPage.profile.map((fact) => [fact.label, fact.value]), [["Contacts", "Mira"]],
+            "clearing the rate keeps the contacts");
+          assert.equal(
+            server.store.snapshot().timeEntries?.find((one) => one.id === entry.id)?.amount,
+            120,
+            "the one-hour entry keeps its amount after clearing the rate",
+          );
+        },
+      );
+
+      // D2 over the direct edit path as well.
       const zero = await post(server.origin, `/clients/${client.id}/edit`, {
         id: client.id,
         hourlyRate: "0",
@@ -3128,6 +3185,56 @@ describe("client page: the Profile rate row and its editor", () => {
       assert.equal(archived.hourlyRate, 130);
       assert.equal(archived.contacts, "Mira", "the rate-only edit keeps the other fields");
       assert.equal(archived.archived, true, "the rate-only edit keeps the archive state");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("D1: the saved rate is read as the first Profile value after reopening the workspace", async () => {
+    const workspace = tempDir();
+    let server = await running(undefined, workspace);
+    try {
+      const client = await server.store.createClient({ name: "Birch Studio" });
+      const path = `/clients/${client.id}`;
+
+      // An empty text profile still leads Profile with the unset Hourly rate row.
+      const before = new ClientPage((await send(server.origin, path)).body);
+      assert.equal(before.profileRate?.label, "Hourly rate");
+      assert.equal(before.profileRate?.value, "Not set");
+      assert.equal(before.profileRate?.state, "unset");
+      assert.equal(before.profileRate?.leadsFacts, true);
+      assert.equal(before.profileRate?.leadsFacts, true);
+      assert.deepEqual(before.profile, [], "a name-only client has no text profile");
+
+      // Enter 120 through the native disclosure and Save rate.
+      await browserFixture.withPage(
+        { origin: server.origin, path },
+        { width: 1366, theme: "light" },
+        async (view) => {
+          const row = view.locator("[data-profile-rate]");
+          await row.locator("summary").first().click();
+          await row.locator("input[name=hourlyRate]").fill("120");
+          await Promise.all([view.waitForLoadState("load"), row.locator("button[type=submit]").click()]);
+          assert.ok(new URL(view.url()).pathname === path, "the redirect returns to the client page");
+          const saved = new ClientPage(await view.content());
+          assert.equal(saved.profileRate?.value, "$120.00");
+          assert.equal(saved.profileRate?.value, "$120.00");
+          assert.equal(saved.profileRate?.leadsFacts, true);
+        },
+      );
+    } finally {
+      // Close both the server and the store before reopening the directory.
+      await server.close();
+    }
+    server = await running(undefined, workspace);
+    try {
+      const fresh = await send(server.origin, "/clients/client-1");
+      assert.equal(fresh.status, 200);
+      const reopened = new ClientPage(fresh.body);
+      assert.equal(reopened.profileRate?.value, "$120.00", "the first GET after restart reads $120.00");
+      assert.equal(reopened.profileRate?.state, "set");
+      assert.equal(reopened.profileRate?.leadsFacts, true);
+      assert.deepEqual(reopened.profile, [], "the text profile is still empty");
     } finally {
       await server.close();
     }
