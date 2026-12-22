@@ -1218,19 +1218,26 @@ export const UI_STYLE = [
   "[data-engagement-fields]>.wide{grid-column:1/-1}",
   "[data-engagement-fields]>div{min-width:0}",
   "[data-engagement-fields] textarea{min-height:5rem}",
-  "[data-engagement-fields] .rate-field,[data-engagement-terms] .rate-field{display:flex;align-items:center;position:relative;min-width:0}",
-  "[data-engagement-fields] .rate-field>span,[data-engagement-terms] .rate-field>span{position:absolute;left:14px;pointer-events:none;color:var(--muted);font-size:var(--size-base)}",
-  "[data-engagement-fields] .rate-field input[type=text],[data-engagement-terms] .rate-field input[type=text]{padding-left:var(--space-8);font-variant-numeric:tabular-nums}",
-  "[data-engagement-fields] label .te-optional,[data-engagement-terms] label .te-optional{color:var(--muted);font-weight:var(--weight-normal)}",
+  "[data-engagement-fields] .rate-field,[data-engagement-terms] .rate-field,[data-edit-dialog] .rate-field{display:flex;align-items:center;position:relative;min-width:0}",
+  "[data-engagement-fields] .rate-field>span,[data-engagement-terms] .rate-field>span,[data-edit-dialog] .rate-field>span{position:absolute;left:14px;pointer-events:none;color:var(--muted);font-size:var(--size-base)}",
+  "[data-engagement-fields] .rate-field input[type=text],[data-engagement-terms] .rate-field input[type=text],[data-edit-dialog] .rate-field input[type=text]{padding-left:var(--space-8);font-variant-numeric:tabular-nums}",
+  "[data-engagement-fields] label .te-optional,[data-engagement-terms] label .te-optional,[data-edit-dialog] label .te-optional{color:var(--muted);font-weight:var(--weight-normal)}",
   "form[data-form] [data-engagement-rate-help] .ico{width:16px;height:16px;flex:0 0 auto;margin-top:var(--space-1)}",
   "form[data-form] [data-engagement-rate-help]{display:flex;align-items:flex-start;gap:var(--space-2);margin:var(--space-3) var(--space-0) var(--space-0);padding:var(--space-3);border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);font-size:var(--size-sm);line-height:1.45;min-width:0;overflow-wrap:anywhere}",
   "form[data-form] [data-engagement-rate-help] p{margin:var(--space-0);min-width:0}",
   "form[data-form] [data-engagement-rate-help] a{color:var(--info-text)}",
   "[data-engagement-body] [data-engagement-rate-note]{margin:var(--space-3) var(--space-0) var(--space-0)}",
-  "[data-engagement-form] .using-client,[data-engagement-terms] .using-client{display:none}",
-  "[data-engagement-form]:has([name=hourlyRate]:placeholder-shown) .using-own,[data-engagement-terms]:has([name=hourlyRate]:placeholder-shown) .using-own{display:none}",
-  "[data-engagement-form]:has([name=hourlyRate]:placeholder-shown) .using-client,[data-engagement-terms]:has([name=hourlyRate]:placeholder-shown) .using-client{display:inline}",
-  "[data-engagement-form]:has([name=hourlyRate]:not(:placeholder-shown)) .using-client,[data-engagement-terms]:has([name=hourlyRate]:not(:placeholder-shown)) .using-client{display:none}",
+  // The Edit engagement popover's own inset and label layout: the shared rate
+  // explanation follows the field grid with no extra top margin inside the
+  // already-gapped popover body, and its wrapper column stacks each label above
+  // its control like every other popover field.
+  "[data-edit-dialog] .tw-field>div{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}",
+  "[data-edit-dialog] .tw-field label{font-size:var(--size-sm);font-weight:var(--weight-semibold);color:var(--muted)}",
+  "[data-edit-dialog] [data-engagement-rate-help]{margin-top:var(--space-0)}",
+  "[data-engagement-form] .using-client,[data-engagement-terms] .using-client,[data-edit-dialog] .using-client{display:none}",
+  "[data-engagement-form]:has([name=hourlyRate]:placeholder-shown) .using-own,[data-engagement-terms]:has([name=hourlyRate]:placeholder-shown) .using-own,[data-edit-dialog] form[data-form]:has([name=hourlyRate]:placeholder-shown) .using-own{display:none}",
+  "[data-engagement-form]:has([name=hourlyRate]:placeholder-shown) .using-client,[data-engagement-terms]:has([name=hourlyRate]:placeholder-shown) .using-client,[data-edit-dialog] form[data-form]:has([name=hourlyRate]:placeholder-shown) .using-client{display:inline}",
+  "[data-engagement-form]:has([name=hourlyRate]:not(:placeholder-shown)) .using-client,[data-engagement-terms]:has([name=hourlyRate]:not(:placeholder-shown)) .using-client,[data-edit-dialog] form[data-form]:has([name=hourlyRate]:not(:placeholder-shown)) .using-client{display:none}",
   "@media (max-width:620px){[data-engagement-fields]{grid-template-columns:minmax(0,1fr);gap:var(--space-3)}[data-engagement-body]{padding:var(--space-3)}form[data-form]>fieldset[data-engagement-group]>legend{padding:var(--space-2) var(--space-4);min-height:48px}}",
 
 

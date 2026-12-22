@@ -1579,6 +1579,55 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
                 assert.ok(historicalBox.right <= formBox.right + 0.5, `${at}: the row stays inside the form`);
                 const saveBox = await renderedBox(save, `${at} Save changes`);
                 assert.ok(saveBox.right <= formBox.right + 0.5, `${at}: Save changes stays inside the form`);
+                // The Edit engagement disclosure opens its own dialog carrying
+                // the saved field pair and its own explanation, laid out inside
+                // the popover at the same desktop and phone widths.
+                await view.getByRole("button", { name: "Edit engagement" }).click();
+                const dialog = view.locator("[data-edit-dialog]");
+                await dialog.waitFor({ state: "visible" });
+                assert.equal(await dialog.count(), 1, `${at}: the disclosure opens one dialog`);
+                const editRate = dialog.locator('input[name="hourlyRate"]');
+                const editRule = dialog.locator('select[name="roundingRule"]');
+                assert.equal(await editRate.count(), 1, `${at}: the dialog offers one rate control`);
+                assert.equal(await editRule.count(), 1, `${at}: the dialog offers one rounding rule control`);
+                assert.equal(await editRate.isVisible(), true, `${at}: the dialog rate is visible`);
+                assert.equal(await editRule.isVisible(), true, `${at}: the dialog rule is visible`);
+                const savedRate = /id="edit-field-hourlyRate"[^>]*value="([^"]*)"/.exec(html)?.[1] ?? "";
+                if (savedRate !== "") {
+                  assert.match(savedRate, /^\d+\.\d{2}$/, `${at}: the dialog prints the saved rate to two places`);
+                }
+                assert.equal(await editRate.inputValue(), savedRate, `${at}: the dialog shows the saved rate it printed`);
+                const editHelp = dialog.locator("[data-engagement-rate-help]");
+                assert.equal(await editHelp.count(), 1, `${at}: the dialog explains the price in effect`);
+                assert.equal(await editHelp.isVisible(), true, `${at}: the dialog explanation is visible`);
+                assert.ok(
+                  (await editHelp.innerText()).includes("Enter 0 for $0.00."),
+                  `${at}: the dialog explanation states the zero guidance`,
+                );
+                const editRateBox = await renderedBox(editRate, `${at} dialog rate`);
+                const editRuleBox = await renderedBox(editRule, `${at} dialog rule`);
+                const editHelpBox = await renderedBox(editHelp, `${at} dialog explanation`);
+                const dialogBox = await renderedBox(dialog, `${at} dialog`);
+                if (width === 1366) {
+                  assert.ok(Math.abs(editRateBox.top - editRuleBox.top) <= 1.5, `${at}: the dialog pair sits on one row`);
+                  assert.ok(
+                    editRateBox.right <= editRuleBox.left + 0.5 || editRuleBox.right <= editRateBox.left + 0.5,
+                    `${at}: the dialog pair stays side by side`,
+                  );
+                } else {
+                  assert.ok(editRuleBox.top >= editRateBox.bottom - 1, `${at}: the dialog pair stacks on a phone`);
+                }
+                assert.ok(
+                  editRateBox.left >= dialogBox.left - 0.5 && editRuleBox.right <= dialogBox.right + 0.5,
+                  `${at}: both dialog controls stay inside the dialog`,
+                );
+                assert.ok(
+                  editHelpBox.top >= Math.max(editRateBox.bottom, editRuleBox.bottom) - 1,
+                  `${at}: the dialog explanation follows the field pair`,
+                );
+                assert.ok(editHelpBox.left >= dialogBox.left - 0.5 && editHelpBox.right <= dialogBox.right + 0.5, `${at}: the dialog explanation stays inside the dialog`);
+                await dialog.getByRole("button", { name: "Cancel" }).click();
+                assert.equal(await dialog.isVisible(), false, `${at}: Cancel dismisses the dialog`);
               } else if (name === "GET /projects/:id") {
                 // The project header offers Start timer then Edit project, and
                 // that Edit still carries the project's own edit destination.

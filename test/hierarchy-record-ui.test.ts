@@ -1214,6 +1214,32 @@ describe("hierarchy: summaries and direct sections", () => {
         "the header edit leads to the engagement's full edit form",
       );
       assert.deepEqual(engagementRecord.sectionTitles(), ["Details", "Projects", "Work", "Meetings", "Record management"]);
+      // The Edit engagement disclosure opens its own dialog: the saved field
+      // pair and explanation live inside the popover, distinct from Details,
+      // and the dialog's full-edit link is told apart from the Profile fallback.
+      {
+        const page = new Page(engagement.body);
+        const trigger = page.withAttr("data-edit-href").find((node) => attrOf(node, "data-edit-href") === `/engagements/${s.e1.id}/edit`);
+        assert.ok(trigger !== undefined, "the engagement header opens its edit disclosure");
+        const dialog = page.byId(attrOf(trigger, "popovertarget"));
+        assert.ok(dialog !== undefined, "the disclosure target is the Edit engagement dialog");
+        const rateInputs = page.descendants(dialog).filter((node) => node.tag === "input" && attrOf(node, "name") === "hourlyRate");
+        assert.equal(rateInputs.length, 1, "the dialog carries one rate control");
+        assert.ok(attrOf(rateInputs[0], "aria-describedby").includes("edit-field-hourlyRate-help"), "the rate names its own explanation");
+        const editNote = page.within(dialog, "data-engagement-rate-help");
+        assert.equal(editNote.length, 1, "the dialog explains the price in effect");
+        assert.ok(visibleText(editNote[0]).includes("Enter 0 for $0.00."), "the dialog states the zero guidance");
+        assert.ok(
+          visibleText(page.descendants(dialog).find((node) => node.tag === "p" && visibleText(node).includes("Changes to the rate"))).includes(
+            "Changes to the rate apply only to new entries.",
+          ),
+          "the dialog keeps the new-entries-only note",
+        );
+        // The dialog's own full-edit link and the Profile fallback are different destinations.
+        const links = page.links(dialog).map((anchor) => ({ label: visibleText(anchor), href: anchor.href ?? "" }));
+        assert.ok(links.some((l) => l.label === "Open the full edit form" && l.href === `/engagements/${s.e1.id}/edit`), "the dialog opens the full edit form");
+        assert.ok(links.filter((l) => l.href.endsWith("#profile")).length === 1, "the fallback links the owning Profile once");
+      }
 
       // The project page reads the same way, with its own status and Edit.
       const project = await send(server.origin, `/projects/${s.project.id}`);

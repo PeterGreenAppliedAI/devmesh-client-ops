@@ -120,11 +120,15 @@ async function seed(store: Store): Promise<void> {
   await store.createEngagement({ clientId: "client-1", name: "Discovery", status: "planned" });
 }
 
-/** The one engagement rate explanation the form renders, found by its own mark. */
+/**
+ * The one engagement rate explanation the form renders, read inside that form:
+ * the page carries both the Details terms form and the quick editor, so the
+ * explanation is found within form.element rather than anywhere on the page.
+ */
 function rateExplanation(form: FormPage): PageElement | undefined {
-  return form.page.elements.find((element) =>
-    element.attrs.some((entry) => entry.name === "data-engagement-rate-help"),
-  );
+  const found = form.page.within(form.element, "data-engagement-rate-help");
+  assert.ok(found.length <= 1, "a form renders at most one rate explanation");
+  return found[0];
 }
 
 /**
@@ -201,7 +205,7 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
     assert.equal(popover.action, `${engagementPath}/edit`);
     assert.equal(popover.value("name"), "Build");
     assert.equal(popover.value("status"), "planned");
-    assert.equal(popover.value("hourlyRate"), "100", "the header popover keeps its stored digits");
+    assert.equal(popover.value("hourlyRate"), "100.00", "the popover prints the stored own rate to two places");
     assert.equal(popover.value("roundingRule"), "quarter_hour");
     assert.equal(popover.submitLabel, "Save engagement");
     assert.ok(popover.value("objectives").includes("Ship"));
@@ -489,9 +493,36 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
       ),
       "the historical note is kept",
     );
-    // The header popover keeps its own stored digits.
+    // The header popover prints the same stored own rate and carries its own
+    // explanation with distinct identities.
     const popover = markedForm(opened.body, "data-edit-dialog");
-    assert.equal(popover.value("hourlyRate"), "125", "the popover keeps the shared edit values");
+    assert.equal(popover.value("hourlyRate"), "125.00", "the popover prints the stored own rate to two places");
+    const editRate = popover.controlLabeled("Hourly rate ($) (optional)");
+    assert.equal(editRate?.name, "hourlyRate", "the popover labels its rate control");
+    assert.equal(editRate?.id, "edit-field-hourlyRate", "the popover rate keeps the edit- prefix");
+    assert.equal(
+      editRate?.describedBy.find((token) => token === "edit-field-hourlyRate-help"),
+      "edit-field-hourlyRate-help",
+      "the popover rate names the edit-local explanation",
+    );
+    const editNote = rateExplanation(popover);
+    assert.equal(editNote?.id, "edit-field-hourlyRate-help", "the popover explanation carries the id its rate names");
+    assert.notEqual(editNote?.id, note?.id, "the two forms keep independent help identities");
+    assert.equal(
+      popover.page.links(editNote).find((anchor) => visibleText(anchor) === "client rate")?.href,
+      `/clients/${birch.id}#profile`,
+      "the popover fallback links the owning Profile",
+    );
+    assert.ok(
+      visibleText(popover.page.within(popover.element, "data-engagement-rate-help")[0]).includes("Enter 0 for $0.00."),
+      "the popover states the zero guidance",
+    );
+    assert.equal(popover.page.links(popover.element).filter((a) => visibleText(a) === "Open the full edit form").length, 1);
+    assert.equal(popover.submitLabel, "Save engagement", "the popover keeps its save action");
+    assert.equal(popover.value("name"), survey.name, "the popover prefill keeps the saved name");
+    assert.equal(popover.value("objectives"), survey.objectives, "the popover prefill keeps the saved objectives");
+    assert.equal(popover.value("status"), survey.status, "the popover prefill keeps the saved status");
+    assert.equal(Object.hasOwn(popover.values, "clientRate"), false, "the popover fallback is presentation only");
 
     // Typing, clearing and typing zero switch the visible explanation through
     // the actual control in the browser, and saving through the rendered form
@@ -529,6 +560,76 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
         "the reopened card names the client price",
       );
     });
+    // The quick editor's own controls show the saved engagement independently of
+    // the Details form: an unsaved Details edit never changes the dialog, each
+    // form's explanation switches on its own input, Cancel writes nothing and a
+    // cleared save removes the override so Details names the client price.
+    await store.updateEngagement(survey.id, { hourlyRate: 125, roundingRule: "half_hour" });
+    await browserFixture.withPage({ origin: base, path: surveyPath }, { width: 1366, theme: "light" }, async (page) => {
+      const terms = page.locator("form[data-engagement-terms]");
+      const termsRate = terms.locator('input[name="hourlyRate"]');
+      const termsNote = terms.locator("[data-engagement-rate-help]");
+      // Unsaved Details changes leave the quick editor's saved values alone.
+      await termsRate.fill("0");
+      assert.ok((await termsNote.innerText()).includes("This engagement uses its own rate."));
+      const trigger = page.getByRole("button", { name: "Edit engagement" });
+      await trigger.click();
+      const dialog = page.locator("[data-edit-dialog]");
+      await dialog.waitFor({ state: "visible" });
+      const editRate = dialog.locator('input[name="hourlyRate"]');
+      const editNote = dialog.locator("[data-engagement-rate-help]");
+      assert.equal(await editRate.inputValue(), "125.00", "the dialog shows the saved own rate, not the unsaved Details edit");
+      assert.ok(
+        (await editNote.innerText()).includes("This engagement uses its own rate."),
+        "a populated saved rate names the engagement as the source",
+      );
+      assert.ok(
+        (await termsNote.innerText()).includes("This engagement uses its own rate."),
+        "the unsaved Details edit keeps its own explanation",
+      );
+      await editRate.fill("");
+      assert.equal(
+        (await editNote.innerText()).replace(/\s+/g, " ").trim(),
+        "Leave blank to use the client rate of $120.00 per hour. Enter 0 for $0.00.",
+        "clearing the dialog field names the client fallback",
+      );
+      assert.ok(
+        (await termsNote.innerText()).includes("This engagement uses its own rate."),
+        "the Details explanation does not answer the dialog's input",
+      );
+      await editRate.fill("0");
+      assert.ok(
+        (await editNote.innerText()).includes("This engagement uses its own rate."),
+        "a typed zero explains the engagement's own rate",
+      );
+      // Cancel dismisses without writing and a fresh navigation reopens the
+      // dialog with the stored values.
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      assert.equal(await dialog.isVisible(), false, "Cancel dismisses the dialog");
+      assert.equal(engagementOf(store, survey.id).hourlyRate, 125, "Cancel writes nothing");
+      await page.goto(new URL(surveyPath, base).toString());
+      await page.getByRole("button", { name: "Edit engagement" }).click();
+      await dialog.waitFor({ state: "visible" });
+      assert.equal(await editRate.inputValue(), "125.00", "a fresh page reopens the dialog at the saved rate");
+      // Clearing and saving removes the override and Details then names $120.00.
+      await editRate.fill("");
+      await dialog.getByRole("button", { name: "Save engagement" }).click();
+      await page.waitForURL((url) => url.pathname === surveyPath);
+      const reopened = page.locator("form[data-engagement-terms]");
+      assert.equal(
+        await reopened.locator('input[name="hourlyRate"]').inputValue(),
+        "",
+        "the saved dialog leaves the own rate absent",
+      );
+      assert.ok(
+        (await reopened.locator("[data-engagement-rate-help]").innerText()).includes(
+          "Leave blank to use the client rate of $120.00 per hour.",
+        ),
+        "Details then names the client price",
+      );
+    });
+    assert.equal(engagementOf(store, survey.id).hourlyRate, undefined, "the dialog save removes the override");
+
     let stored = engagementOf(store, survey.id);
     assert.equal(stored.hourlyRate, undefined, "clearing removes the stored override");
     assert.equal(stored.roundingRule, "half_hour", "the stored rule is retained");
