@@ -166,6 +166,32 @@ function renderInvoice(
 }
 
 /**
+ * Validate one submitted invoice identity and period against the snapshot: the
+ * input object itself, the literal suffix, both inclusive days, the configured
+ * workspace prefix and the inclusive date order, in that order, and build the
+ * full number as prefix-suffix without any numeric conversion. The snapshot is
+ * only read.
+ */
+export function validateInvoicePeriod(
+  snapshot: Snapshot,
+  input: InvoicePreviewInput,
+): { readonly invoiceNumber: string; readonly from: string; readonly to: string } {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw new ValidationError("invoice preview input must be an object");
+  }
+  const record = input as unknown as Record<string, unknown>;
+  const suffix = requireInvoiceLine(record.suffix, "invoice suffix");
+  const from = requireDate(record.from, "from");
+  const to = requireDate(record.to, "to");
+  const prefix = requireInvoiceLine(snapshot.settings?.invoice_prefix, "invoice_prefix");
+  const invoiceNumber = `${prefix}-${suffix}`;
+  if (from > to) {
+    throw new ValidationError("from must not be after to");
+  }
+  return { invoiceNumber, from, to };
+}
+
+/**
  * Select the invoice preview for one period: validate the suffix and the
  * configured workspace prefix, build the full number as prefix-suffix without
  * any numeric conversion, collect the eligible entries from the shared time
@@ -175,15 +201,8 @@ export function selectInvoicePreview(
   snapshot: Snapshot,
   input: InvoicePreviewInput,
 ): InvoicePreview {
-  if (typeof input !== "object" || input === null || Array.isArray(input)) {
-    throw new ValidationError("invoice preview input must be an object");
-  }
-  const record = input as unknown as Record<string, unknown>;
-  const suffix = requireInvoiceLine(record.suffix, "invoice suffix");
-  const from = requireDate(record.from, "from");
-  const to = requireDate(record.to, "to");
-  const prefix = requireInvoiceLine(snapshot.settings?.invoice_prefix, "invoice_prefix");
-  const rendered = renderInvoice(snapshot, `${prefix}-${suffix}`, from, to);
+  const { invoiceNumber, from, to } = validateInvoicePeriod(snapshot, input);
+  const rendered = renderInvoice(snapshot, invoiceNumber, from, to);
   return {
     invoiceNumber: rendered.invoiceNumber,
     from,

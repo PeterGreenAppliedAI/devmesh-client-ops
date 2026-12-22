@@ -25,7 +25,12 @@
  */
 import { createHash } from "node:crypto";
 import { fieldErrorsFor, FormError, redirect, type FieldSpec, type Page, type Redirect } from "./html.ts";
-import { INVOICE_REVIEW_CHANGED, selectInvoicePreview, type InvoicePreview } from "./invoice-memo.ts";
+import {
+  INVOICE_REVIEW_CHANGED,
+  selectInvoicePreview,
+  validateInvoicePeriod,
+  type InvoicePreview,
+} from "./invoice-memo.ts";
 import { isEffectivelyArchived } from "./archive.ts";
 import { MissingRecordError, ValidationError } from "./model.ts";
 import type { PathRouteTable, Route, RouteRequest, RouteResult } from "./server.ts";
@@ -165,6 +170,20 @@ export interface TimeRenderers {
   readonly entry?: (context: TimePageContext) => Promise<Page> | Page;
   readonly invoiceMemo?: (context: TimePageContext) => Promise<Page> | Page;
   readonly presentPreview?: (context: InvoicePreviewContext) => Promise<Page> | Page;
+  /**
+   * The optional locked-invoice presenter: it receives one page context
+   * extended with the literal suffix, the validated period and the normalized
+   * full number, and answers the page for a visible match or `undefined` when
+   * the number has no visible assignment so the ordinary preview runs.
+   */
+  readonly presentLockedInvoice?: (
+    context: TimePageContext & {
+      readonly suffix: string;
+      readonly from: string;
+      readonly to: string;
+      readonly invoiceNumber: string;
+    },
+  ) => Promise<Page | undefined> | Page | undefined;
   readonly stoppedDraft?: (
     entry: TimeEntryView,
     over12Hours: boolean,
@@ -596,18 +615,13 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
     invoicePreview: (): Route | undefined => {
       const present = options.presentPreview;
       if (present === undefined) return undefined;
+      const presentLocked = options.presentLockedInvoice;
       return post((request) => {
         const form = readInvoicePreviewForm(request.form);
         return (async (): Promise<RouteResult> => {
-          const snapshot = store.snapshot();
-          let preview: InvoicePreview;
-          try {
-            preview = selectInvoicePreview(snapshot, {
-              suffix: form.suffix,
-              from: form.from,
-              to: form.to,
-            });
-          } catch (error) {
+          const context = contextFor();
+          const snapshot = context.snapshot;
+          const refuse = (error: unknown): never => {
             const corrected = correctable(
               "/time/invoice-memo/preview",
               form.values,
@@ -616,9 +630,39 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
             );
             if (corrected !== null) throw corrected;
             throw error;
+          };
+          const period = ((): { readonly invoiceNumber: string; readonly from: string; readonly to: string } => {
+            try {
+              return validateInvoicePeriod(snapshot, {
+                suffix: form.suffix,
+                from: form.from,
+                to: form.to,
+              });
+            } catch (error) {
+              return refuse(error);
+            }
+          })();
+          // A registered locked presenter answers a visible assignment from the
+          // same snapshot before any unbilled selection or digest is built, so
+          // reopening an assigned invoice never prices unbilled work; an absent
+          // or refused match falls through to the ordinary reviewed preview.
+          if (presentLocked !== undefined) {
+            const locked = await presentLocked({ ...context, suffix: form.suffix, ...period });
+            if (locked !== undefined) return locked;
           }
+          const preview = ((): InvoicePreview => {
+            try {
+              return selectInvoicePreview(snapshot, {
+                suffix: form.suffix,
+                from: form.from,
+                to: form.to,
+              });
+            } catch (error) {
+              return refuse(error);
+            }
+          })();
           const digest = previewDigest(preview, form.suffix);
-          return present({ snapshot, now: clock(), preview, digest, suffix: form.suffix });
+          return present({ snapshot, now: context.now, preview, digest, suffix: form.suffix });
         })();
       });
     },

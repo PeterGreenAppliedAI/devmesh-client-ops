@@ -184,6 +184,46 @@ export function renderInvoicePreviewPage(context: InvoicePreviewContext): Page {
   });
 }
 
+/**
+ * The reopened locked-invoice page: a submitted invoice identity whose full
+ * number has a visible assignment renders the period form restored to the
+ * submitted suffix and validated days beside only that invoice's locked result,
+ * opened automatically through the existing presentation marker, with the
+ * ordinary unbilled review, assignment trigger, confirmation and digest absent.
+ * A number with no visible assignment answers `undefined`, so the ordinary
+ * reviewed preview and its correction paths are used unchanged.
+ */
+export function renderLockedInvoicePreviewPage(
+  context: TimePageContext & {
+    readonly suffix: string;
+    readonly from: string;
+    readonly to: string;
+    readonly invoiceNumber: string;
+  },
+): Page | undefined {
+  if (!lockedInvoiceNumbers(context.snapshot).includes(context.invoiceNumber)) return undefined;
+  const input = invoicePanelInput(context, MEMO_PREFIX);
+  const restored: InvoicePanelInput = {
+    ...input,
+    values: { suffix: context.suffix, from: context.from, to: context.to },
+  };
+  const locked = renderLockedInvoiceResult(
+    { ...input, prefix: `${MEMO_PREFIX}-group-0` },
+    context.invoiceNumber,
+    { open: true },
+  );
+  const body =
+    `<div class="inv-layout" data-invoice-page${dataAttr("data-instance", MEMO_PREFIX)}>` +
+    renderInvoicePeriodForm(restored) +
+    locked +
+    `</div>`;
+  return renderPage("Invoice memo", body, {
+    ...layoutContextFor("/time/invoice-memo", context.snapshot),
+    renderHeading: memoHeading,
+    editor: true,
+  });
+}
+
 /** The server-controlled stopped-draft destination choice: the committed entry. */
 export function stoppedDraftDestination(_entry: unknown, _over12Hours: boolean): StoppedDraftChoice {
   return "entry";
@@ -276,6 +316,7 @@ export function timePageOptions(now?: () => Date): TimeRouteOptions {
     entry: renderEntryPage,
     invoiceMemo: renderInvoiceMemoPage,
     presentPreview: renderInvoicePreviewPage,
+    presentLockedInvoice: renderLockedInvoicePreviewPage,
     stoppedDraft: stoppedDraftDestination,
   };
 }
