@@ -791,6 +791,8 @@ interface Served {
   readonly taskEdit: string;
   readonly taskCorrection: string;
   readonly transcriptImport: string;
+  /** The engagement edit page: the unchanged hierarchy family's grouped form. */
+  readonly engagementEdit: string;
   readonly clientCreate: string;
   readonly home: string;
   readonly kanban: string;
@@ -854,6 +856,7 @@ async function served(): Promise<Served> {
       taskEdit,
       taskCorrection: refused.body,
       transcriptImport: await page(`/engagements/${ids.engagementId}/transcripts/import`),
+      engagementEdit: await page(`/engagements/${ids.engagementId}/edit`),
       clientCreate: await page("/clients/new"),
       home: await page("/"),
       kanban: await page("/kanban"),
@@ -1170,8 +1173,13 @@ describe("grouped-form-style: selector specificity", () => {
 describe("grouped-form-style: grouped record forms shrink and stay bounded", () => {
   it("gives every rendered fieldset a zero minimum inline size and a token boundary", async () => {
     const pages = await served();
+    // The client card is the approved icon-headed panel, which sets its legend
+    // as a flex-free grid of icon and label inside the card header, so its
+    // legend is read for the shared accessible grouping and the card's own
+    // bounded panel rules rather than the plain banded legend of the other
+    // families.
     const forms: [string, string][] = [
-      ["GET /clients/new", formOf(pages.clientCreate).outer],
+      ["GET /engagements/:id/edit", formOf(pages.engagementEdit).outer],
       ["the task edit form", formOf(pages.taskEdit).outer],
       ["the refused task form", formOf(pages.taskCorrection).outer],
       ["the transcript import form", formOf(pages.transcriptImport).outer],
@@ -1908,7 +1916,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         // the create page carries the plain Home/Cancel pair, and a board's
         // scope picker is its own navigation.
         assert.ok(readHome(pages.home).activityRows.length >= 1, "the served home page lists a recent activity row");
-        assert.ok(/<nav>/.test(pages.clientCreate), "the served create page carries a plain nav");
+        assert.ok(/<nav>/.test(pages.engagementEdit), "the served engagement edit page carries a plain nav");
         const scopeNav = element("a", { classes: ["ui-link"], attrs: { href: "/kanban?scope=x" }, states: ["link"], parent: element("nav", { classes: ["scope-nav"], parent: shell() }) });
         assert.equal(decorationOf(pages.style, scopeNav, options), "none", `${theme} ${width}: a scope-picker link has no resting underline`);
         // A compact list states a record's title as the opening anchor of a
@@ -2346,7 +2354,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
       }
     }
     // The served create form's one submit is a filled primary action.
-    assert.match(pages.clientCreate, /<button class="action-primary" type="submit">Create client<\/button>/);
+    assert.match(pages.clientCreate, /<button class="action-primary" type="submit">Add client<\/button>/);
   });
 
   it("keeps the anchor minimum after the row-child shrink rule", async () => {
@@ -2635,8 +2643,10 @@ describe("grouped-form-style: the served design resolves at both widths and them
     const rendered = uiLink("/", "Home");
     assert.equal(rendered, '<a href="/" class="ui-link">Home</a>', "the renderer emits one escaped structural anchor");
     // A create page's plain Home/Cancel pair is exactly the renderer's output,
-    // not a second copy of the anchor markup.
-    const nav = /<nav>([\s\S]*?)<\/nav>/.exec(pages.clientCreate)?.[1] ?? "";
+    // not a second copy of the anchor markup. The client form now ends on its
+    // own footer Cancel link, so the plain pair is read on the unchanged
+    // transcript import page.
+    const nav = /<nav>([\s\S]*?)<\/nav>/.exec(pages.engagementEdit)?.[1] ?? "";
     assert.ok(nav.includes(rendered), "the served plain nav carries the renderer's Home anchor");
     assert.equal((nav.match(/<a [^>]*>(?=[^<]|<\/a>)/g) ?? []).length, 2, "the plain nav carries exactly its Home and Cancel pair");
     for (const tag of nav.match(/<a href="[^"]+" class="ui-link">/g) ?? []) {

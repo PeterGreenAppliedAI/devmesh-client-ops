@@ -43,6 +43,7 @@ import { renderStartTimerDialog, renderTimerStart, startTimerTrigger } from "./t
 import type {
   Client,
   ClientCreate,
+  ClientEdit,
   Meeting,
   Engagement,
   EngagementCreate,
@@ -291,6 +292,13 @@ const STATUS_OPTIONS: readonly { readonly value: string; readonly label: string 
 
 const CLIENT_FIELDS: readonly FieldSpec[] = [
   { name: "name", label: "Name", required: true },
+  {
+    name: "hourlyRate",
+    label: "Hourly rate ($)",
+    type: "number",
+    decimal: true,
+    optional: true,
+  },
   { name: "background", label: "Background", type: "textarea", optional: true },
   { name: "contacts", label: "Contacts", type: "textarea", optional: true },
   { name: "stakeholders", label: "Stakeholders", type: "textarea", optional: true },
@@ -358,10 +366,12 @@ const PROJECT_FIELDS: readonly FieldSpec[] = [
  */
 const CLIENT_FORM: RecordFormDefinition = {
   groups: [
-    { legend: "Client details", fields: ["name", "background", "requirements", "objectives"] },
-    { legend: "People", fields: ["contacts", "stakeholders"] },
+    {
+      legend: "Client details",
+      fields: ["name", "hourlyRate", "background", "contacts", "stakeholders", "requirements", "objectives"],
+    },
   ],
-  labels: { create: "Create client", save: "Save client" },
+  labels: { create: "Add client", save: "Save client" },
 };
 const ENGAGEMENT_FORM: RecordFormDefinition = {
   groups: [
@@ -382,6 +392,38 @@ const PROJECT_FORM: RecordFormDefinition = {
 // same value, so they can never drift apart.
 const CLIENT_CREATE = recordPresentation(CLIENT_FORM, "create");
 const CLIENT_SAVE = recordPresentation(CLIENT_FORM, "save");
+
+/**
+ * The rate help shown under a client form's rate control, per mode. The create
+ * wording explains the inherited default; the edit wording adds clearing and
+ * the fact that past entries keep the prices they were recorded with.
+ */
+const CLIENT_RATE_HELP_CREATE =
+  "Engagements without their own rate use this rate. Leave blank for no default, or enter 0 for $0.00.";
+const CLIENT_RATE_HELP_EDIT =
+  "Engagements without their own rate use this rate. Leave blank to clear it, or enter 0 for $0.00. Past entries keep their prices.";
+
+/**
+ * The client form's own presentation for one mode: the shared record wording,
+ * the Cancel destination (the list on add, the encoded detail on edit), the
+ * archive-derived Status word and the mode's rate help. Built once per form so
+ * the GET page and its correction page share one definition.
+ */
+function clientPresentation(
+  mode: "create" | "edit",
+  cancelHref: string,
+  archived: boolean,
+): FormPresentation {
+  return {
+    ...recordPresentation(CLIENT_FORM, mode === "create" ? "create" : "save"),
+    client: {
+      mode,
+      cancelHref,
+      statusLabel: archived ? "Archived" : "Active",
+      help: mode === "create" ? CLIENT_RATE_HELP_CREATE : CLIENT_RATE_HELP_EDIT,
+    },
+  };
+}
 const ENGAGEMENT_CREATE = recordPresentation(ENGAGEMENT_FORM, "create");
 const ENGAGEMENT_SAVE = recordPresentation(ENGAGEMENT_FORM, "save");
 const PROJECT_CREATE = recordPresentation(PROJECT_FORM, "create");
@@ -1775,16 +1817,30 @@ function createFormValues(fields: readonly FieldSpec[]): Record<string, string> 
   return values;
 }
 
-/** Values for an edit form: every field starts from the stored record. */
+/**
+ * Values for an edit form: every field starts from the stored record. A stored
+ * rate is stringified exactly (zero included) for every family; the client
+ * edit form shows its rate to two decimal places, so `clientEditValues` adds
+ * that presentation on top for clients alone and the engagement and project
+ * forms keep the stored digits exactly.
+ */
 function editFormValues(record: object): Record<string, string> {
   const values: Record<string, string> = {};
   for (const [key, value] of Object.entries(record)) {
     if (typeof value === "string") values[key] = value;
-    // A stored numeric rate is stringified exactly, zero included; an unset
-    // rate stays blank and every non-rate non-string stays omitted.
     else if (key === "hourlyRate" && typeof value === "number" && Number.isFinite(value)) {
       values[key] = String(value);
     }
+  }
+  return values;
+}
+
+/** A client's edit values: a stored rate is shown to two decimal places. */
+function clientEditValues(client: object): Record<string, string> {
+  const values = editFormValues(client);
+  const record = client as { readonly hourlyRate?: unknown };
+  if (typeof record.hourlyRate === "number" && Number.isFinite(record.hourlyRate)) {
+    values["hourlyRate"] = record.hourlyRate.toFixed(2);
   }
   return values;
 }
@@ -1798,8 +1854,14 @@ function renderHierarchyForm(
   cancelHref: string,
   notice = "",
 ): Page {
+  // The client form carries its own footer Cancel link, so it suppresses the
+  // plain Home/Cancel navigation every other family keeps.
+  const navigation =
+    presentation.client === undefined
+      ? [`<nav>${titleLink("/", "Home")} · ${titleLink(cancelHref, "Cancel")}</nav>`]
+      : [];
   const body = [
-    `<nav>${titleLink("/", "Home")} · ${titleLink(cancelHref, "Cancel")}</nav>`,
+    ...navigation,
     notice,
     renderForm({ action, fields, values, presentation }),
   ].join("\n");
@@ -1839,7 +1901,8 @@ function formFailure(
   presentation: FormPresentation,
 ): FormError | null {
   if (!(error instanceof ValidationError)) return null;
-  const base = record === undefined ? {} : editFormValues(record);
+  const base =
+    record === undefined ? {} : presentation.client === undefined ? editFormValues(record) : clientEditValues(record);
   const filled: Record<string, string> = {};
   for (const field of fields) {
     // A hidden control keeps the server-chosen value; a visible one shows the
@@ -1903,23 +1966,40 @@ function pickFields(
   return picked;
 }
 
+/**
+ * Convert one submitted hourly rate into its typed input: absent when the
+ * control was not supplied, `null` when an edit explicitly cleared it, and a
+ * finite nonnegative number otherwise. Whitespace is trimmed before the decimal
+ * syntax check; a malformed, negative or nonfinite rate raises the shared
+ * ValidationError naming the control. Rounding-rule validation stays with the
+ * engagement terms input, which owns the rule alone.
+ */
+function hourlyRateInput(
+  values: Readonly<Record<string, string>>,
+  mode: "create" | "edit",
+): { readonly hourlyRate?: number | null } {
+  const input: { hourlyRate?: number | null } = {};
+  if (!Object.hasOwn(values, "hourlyRate")) return input;
+  const raw = (values["hourlyRate"] ?? "").trim();
+  if (raw === "") {
+    if (mode === "edit") input.hourlyRate = null;
+    return input;
+  }
+  const message = "hourlyRate must be a nonnegative dollar amount with at most two decimal places";
+  if (!/^[0-9]+(\.[0-9]{1,2})?$/.test(raw)) throw new ValidationError(message);
+  const rate = Number(raw);
+  if (!Number.isFinite(rate) || rate < 0) throw new ValidationError(message);
+  input.hourlyRate = rate;
+  return input;
+}
+
 function engagementTermsInput(
   values: Readonly<Record<string, string>>,
   mode: "create" | "edit",
 ): { readonly hourlyRate?: number | null; readonly roundingRule?: RoundingRule } {
-  const input: { hourlyRate?: number | null; roundingRule?: RoundingRule } = {};
-  if (Object.hasOwn(values, "hourlyRate")) {
-    const raw = (values["hourlyRate"] ?? "").trim();
-    if (raw === "") {
-      if (mode === "edit") input.hourlyRate = null;
-    } else {
-      const message = "hourlyRate must be a nonnegative dollar amount with at most two decimal places";
-      if (!/^[0-9]+(\.[0-9]{1,2})?$/.test(raw)) throw new ValidationError(message);
-      const rate = Number(raw);
-      if (!Number.isFinite(rate) || rate < 0) throw new ValidationError(message);
-      input.hourlyRate = rate;
-    }
-  }
+  const input: { hourlyRate?: number | null; roundingRule?: RoundingRule } = {
+    ...hourlyRateInput(values, mode),
+  };
   if (Object.hasOwn(values, "roundingRule")) {
     const rule = values["roundingRule"] ?? "";
     if (!(ROUNDING_RULES as readonly string[]).includes(rule)) {
@@ -1983,10 +2063,21 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
   async function createClient(form: Readonly<Record<string, string>>): Promise<HierarchyResult> {
     const values = suppliedFields(form, CLIENT_FIELDS);
     try {
-      const client = await store.createClient(values as unknown as ClientCreate);
+      const client = await store.createClient({
+        ...pickFields(values, ["name", "background", "contacts", "stakeholders", "requirements", "objectives"]),
+        ...hourlyRateInput(values, "create"),
+      } as ClientCreate);
       return redirect(`/clients/${encodeURIComponent(client.id)}`);
     } catch (error) {
-      const failure = formFailure(error, values, CLIENT_FIELDS, "/clients/new", undefined, "", CLIENT_CREATE);
+      const failure = formFailure(
+        error,
+        values,
+        CLIENT_FIELDS,
+        "/clients/new",
+        undefined,
+        "",
+        clientPresentation("create", "/clients", false),
+      );
       if (failure !== null) throw failure;
       throw error;
     }
@@ -2005,7 +2096,11 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
     const refusal = target.conflict;
     try {
       if (refusal !== null) throw refusal;
-      await store.updateClient(client.id, values);
+      const edit = {
+        ...pickFields(values, ["name", "background", "contacts", "stakeholders", "requirements", "objectives"]),
+        ...hourlyRateInput(values, "edit"),
+      } as ClientEdit;
+      await store.updateClient(client.id, edit);
       return redirect(`/clients/${encodeURIComponent(client.id)}`);
     } catch (error) {
       const failure = formFailure(
@@ -2015,7 +2110,11 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
         action,
         client,
         archiveNoticeFor(snapshot(), client, "clients"),
-        CLIENT_SAVE,
+        clientPresentation(
+          "edit",
+          `/clients/${encodeURIComponent(client.id)}`,
+          isEffectivelyArchived(snapshot(), client),
+        ),
       );
       if (failure !== null) throw failure;
       throw error;
@@ -2149,7 +2248,14 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
       get: {
         method: "GET",
         render: () =>
-          renderHierarchyForm("New client", "/clients/new", CLIENT_FIELDS, createFormValues(CLIENT_FIELDS), CLIENT_CREATE, "/clients"),
+          renderHierarchyForm(
+            "Add client",
+            "/clients/new",
+            CLIENT_FIELDS,
+            createFormValues(CLIENT_FIELDS),
+            clientPresentation("create", "/clients", false),
+            "/clients",
+          ),
       },
       post: {
         method: "POST",
@@ -2183,8 +2289,12 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
             "Edit client",
             `/clients/${encodeURIComponent(client.id)}/edit`,
             fields,
-            editFormValues({ ...client, id: client.id }),
-            CLIENT_SAVE,
+            clientEditValues({ ...client, id: client.id }),
+            clientPresentation(
+              "edit",
+              `/clients/${encodeURIComponent(client.id)}`,
+              isEffectivelyArchived(snap, client),
+            ),
             `/clients/${encodeURIComponent(client.id)}`,
             archiveNotice(snap, client, { family: "clients" }),
           );

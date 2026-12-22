@@ -1635,6 +1635,9 @@ export function parseForm(document: string): ParsedForm {
   }
   for (const match of inner.matchAll(/<select([^>]*)>([\s\S]*?)<\/select>/g)) {
     const name = /\sname="([^"]+)"/.exec(match[1]);
+    // A disabled select with no name is a read-only indication (the client
+    // form's Status word), never a submitted control, so it carries no value.
+    if (name === null && isDisabled(match[1])) continue;
     assert.notEqual(name, null, "the select carries a name");
     const content = match[2];
     // An option inside a disabled optgroup, like a disabled option itself, is

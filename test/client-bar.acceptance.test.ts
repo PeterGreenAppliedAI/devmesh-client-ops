@@ -6,7 +6,7 @@
  * and New record fully visible from left to right in one navy bar, and the
  * client banner is the first block after one content inset; following New
  * record then Client opens `/clients/new` with the same one-row bar above the
- * New client introduction.
+ * Add client introduction.
  *
  * D2: opening Menu on a project task reveals the stored ancestry in order —
  * client, engagement, project — with each link leading to its own detail page,
@@ -143,7 +143,7 @@ describe("phone bar: D1 one navy row and one content inset", () => {
       );
       // The creation page carries the same one-row bar above its own heading.
       const create = readShell((await send(server.origin, "/clients/new")).body);
-      assert.deepEqual(create.headings(), ["New client"], "the New client introduction opens the content");
+      assert.deepEqual(create.headings(), ["Add client"], "the New client introduction opens the content");
       assert.equal(create.main().children[0]?.tag, "h1", "directly under the bar");
       // The one inset is the shared main's own top padding, on the 24 px token,
       // with the grid's row gap closed and the banner's own top margin cleared.

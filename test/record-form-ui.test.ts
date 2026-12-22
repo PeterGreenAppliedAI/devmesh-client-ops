@@ -214,21 +214,21 @@ function cases(h: Awaited<ReturnType<typeof seed>>): readonly Case[] {
       mode: "create client",
       path: "/clients/new",
       action: "/clients/new",
-      legends: ["Client details", "People"],
-      controls: ["name", "background", "requirements", "objectives", "contacts", "stakeholders"],
-      optional: ["background", "requirements", "objectives", "contacts", "stakeholders"],
+      legends: ["Client details"],
+      controls: ["name", "hourlyRate", "background", "contacts", "stakeholders", "requirements", "objectives"],
+      optional: ["hourlyRate", "background", "contacts", "stakeholders", "requirements", "objectives"],
       required: ["name"],
       hidden: [],
-      button: "Create client",
+      button: "Add client",
       reject: "name",
     },
     {
       mode: "edit client",
       path: `/clients/${h.client.id}/edit`,
       action: `/clients/${h.client.id}/edit`,
-      legends: ["Client details", "People"],
-      controls: ["name", "background", "requirements", "objectives", "contacts", "stakeholders"],
-      optional: ["background", "requirements", "objectives", "contacts", "stakeholders"],
+      legends: ["Client details"],
+      controls: ["name", "hourlyRate", "background", "contacts", "stakeholders", "requirements", "objectives"],
+      optional: ["hourlyRate", "background", "contacts", "stakeholders", "requirements", "objectives"],
       required: ["name"],
       hidden: ["id"],
       button: "Save client",
@@ -369,14 +369,17 @@ describe("record forms: one presentation per family and mode", () => {
         // The grouping, order and wording are the presentation's own, not the
         // field array's order.
         assert.deepEqual(legends(form), item.legends, item.mode);
-        const rendered = controls(form);
+        const everyControl = controls(form);
+        // The client presentation adds a disabled, unnamed Status indication
+        // that is never submitted, so only the named controls submit values.
+        const named = everyControl.filter((control) => control.name !== "");
         // Visible controls appear once each, in order, and every id is unique.
-        const ids = rendered.map((control) => control.id).filter((id) => id !== "");
+        const ids = named.map((control) => control.id).filter((id) => id !== "");
         assert.equal(new Set(ids).size, ids.length, `${item.mode} unique ids`);
-        const visible = rendered.filter((control) => !control.hidden).map((control) => control.name);
+        const visible = named.filter((control) => !control.hidden).map((control) => control.name);
         assert.deepEqual(visible, item.controls, item.mode);
         assert.equal(new Set(visible).size, visible.length, `${item.mode} renders each control once`);
-        for (const control of rendered) {
+        for (const control of named) {
           if (control.hidden) continue;
           // The label sits above the control: the label is emitted first.
           assert.ok(
@@ -390,16 +393,28 @@ describe("record forms: one presentation per family and mode", () => {
           assert.equal(control.required, item.required.includes(control.name), `${item.mode} required ${control.name}`);
           assert.match(form, new RegExp(`for="${control.id}"`), `${item.mode} ${control.name} has a label`);
         }
-        // The hidden identities and parents are present exactly once each.
-        const hiddenNames = rendered.filter((control) => control.hidden).map((control) => control.name);
+        // The hidden identities and parents are present exactly once each, and
+        // the disabled Status indication is never submitted.
+        assert.ok(
+          everyControl.every((control) => control.name !== "" || !control.enabled),
+          `${item.mode}: every unnamed indication is disabled and never submitted`,
+        );
+        const hiddenNames = named.filter((control) => control.hidden).map((control) => control.name);
         assert.deepEqual(hiddenNames, item.hidden, item.mode);
         // The page's one filled button is the form's last element and reads the
         // presentation's wording.
         assert.equal(submitButton(form), item.button, item.mode);
+        // The one filled submit button carries the presentation's wording and is
+        // the form's last control: only closing tags follow it.
+        const submits = [...form.matchAll(/<button[^>]*type="submit"[^>]*>([\s\S]*?)<\/button>/g)];
+        assert.equal(submits.length, 1, `${item.mode}: exactly one submit button`);
+        const button = submits[0]!;
+        assert.equal(button[1], escapeHtml(item.button), item.mode);
+        assert.match(button[0], /class="action-primary"/, `${item.mode}: the filled primary action`);
         assert.match(
-          form,
-          new RegExp(`<button class="action-primary" type="submit">${escapeHtml(item.button)}</button>\\n</form>$`),
-          item.mode,
+          form.slice((button.index ?? 0) + button[0].length),
+          /^(\s*<\/(div|form)>)*$/,
+          `${item.mode}: the primary action closes the form`,
         );
         // The form posts to its own action with the method and encoding a
         // browser submits.
@@ -520,8 +535,8 @@ describe("record forms: the reader's own acceptance cases", () => {
       assert.equal(contacts.value, "R&D");
       assert.equal(contacts.invalid, false);
       assert.equal(correction.value("contacts"), "R&D");
-      // And Create client posts to the client creation route.
-      assert.equal(correction.submitLabel, "Create client");
+      // And Add client posts to the client creation route.
+      assert.equal(correction.submitLabel, "Add client");
       assert.equal(correction.action, "/clients/new");
       // Correct Name and resubmit the returned values to the rendered action.
       const saved = await send(server.origin, {

@@ -1175,6 +1175,29 @@ export const UI_STYLE = [
   "form[data-form] button[type=submit]:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)){border:1px solid var(--control-border);background:var(--surface);color:var(--text)}",
   "form[data-form] button[type=submit]:where(:not(.action-primary)):where(:not(.action-secondary)):where(:not(.action-danger)):hover{background:var(--surface-muted)}",
   ".chooser-panel>.panelhead>h2{overflow-wrap:anywhere}",
+  // The client record form's own card: one left-aligned 744 px panel with an
+  // icon-headed Client details legend, two equal shrinkable columns, a currency
+  // inset rate beside a disabled unnamed Status select, a full-width rate help
+  // and a right-aligned divided footer. Every colour is a theme token.
+  "form[data-form]:has([data-client-group]){max-width:744px;padding:var(--space-0)}",
+  "form[data-form]>fieldset[data-client-group]{margin:var(--space-0);padding:var(--space-0);border:var(--space-0) solid var(--divider)}",
+  "form[data-form]>fieldset[data-client-group]>legend{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:var(--space-2) var(--space-4);width:100%;margin:var(--space-0);padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--divider);font-size:var(--size-md);font-weight:var(--weight-semibold);color:var(--text);min-height:53px}",
+  "[data-client-legend] .head-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);flex:0 0 auto}",
+  "[data-client-legend] .head-icon .ico{width:16px;height:16px}",
+  "[data-client-legend] span:last-child{min-width:0;overflow-wrap:anywhere}",
+  "[data-client-fields]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-4);padding:var(--space-4);min-width:0}",
+  "[data-client-fields]>.wide{grid-column:1/-1}",
+  "[data-client-fields]>div{min-width:0}",
+  "[data-client-fields] textarea{min-height:5rem}",
+  "[data-client-fields] .rate-field{display:flex;align-items:center;position:relative;min-width:0}",
+  "[data-client-fields] .rate-field>span{position:absolute;left:14px;pointer-events:none;color:var(--muted);font-size:var(--size-base)}",
+  "[data-client-fields] .rate-field input[type=text]{padding-left:var(--space-8);font-variant-numeric:tabular-nums}",
+  "[data-client-fields] label .te-optional{color:var(--muted);font-weight:var(--weight-normal)}",
+  "[data-client-fields] select[disabled]{background:var(--soft);border-color:var(--divider);color:var(--muted)}",
+  "form[data-form] [data-client-rate-help]{margin:var(--space-0);max-width:65ch;font-size:var(--size-sm);font-weight:var(--weight-normal);color:var(--muted);line-height:1.45}",
+  "form[data-form] .form-buttons{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-2);padding:var(--space-4);border-top:1px solid var(--divider);min-width:0;flex-wrap:wrap}",
+  "form[data-form] .form-buttons>*{margin-top:var(--space-0)}",
+  "@media (max-width:620px){[data-client-fields]{grid-template-columns:minmax(0,1fr);padding:var(--space-3)}[data-client-fields] .rate-help{grid-row:3}form[data-form]>fieldset[data-client-group]>legend{padding:var(--space-2) var(--space-4);min-height:48px}form[data-form] .form-buttons{padding:var(--space-3)}}",
 
   // The client page's own composition: a patterned hero with its initials, then
   // one flow container with four children in document order — Profile, the
