@@ -374,9 +374,17 @@ describe("record forms: one presentation per family and mode", () => {
         const everyControl = controls(form);
         // The client presentation adds a disabled, unnamed Status indication
         // that is never submitted, so only the named controls submit values.
+        // The exception is limited to that one disabled, unnamed indication:
+        // no enabled control may go unnamed.
+        const unnamed = everyControl.filter((control) => control.name === "");
+        assert.ok(
+          unnamed.every((control) => !control.enabled),
+          `${item.mode}: the unnamed Status indication is disabled and never submitted`,
+        );
         const named = everyControl.filter((control) => control.name !== "");
-        // Visible controls appear once each, in order, and every id is unique.
-        const ids = named.map((control) => control.id).filter((id) => id !== "");
+        // Visible controls appear once each, in order, and every id is unique
+        // across every rendered control, named or not.
+        const ids = everyControl.map((control) => control.id).filter((id) => id !== "");
         assert.equal(new Set(ids).size, ids.length, `${item.mode} unique ids`);
         const visible = named.filter((control) => !control.hidden).map((control) => control.name);
         assert.deepEqual(visible, item.controls, item.mode);
