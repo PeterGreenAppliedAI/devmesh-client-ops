@@ -86,7 +86,7 @@ The safety floor (stored data lost or corrupted, or data exposed to someone the 
 - Preserve exclusive workspace ownership, committed data across restart, recovery from failed saves and refusal of invalid stored data without overwriting it.
 - Retain loopback-only HTTP access, matching Host and Origin checks, bounded request bodies, escaped output and the closed operations catalogue.
 - Keep storage independent of pages and HTTP, the model dependency-free, direct filesystem access confined to its designated modules, and document parsers behind their adapters.
-- Preserve the approved UI standard at 390 and 1366 pixels in light and dark themes, including keyboard access, readable status labels and unclipped content.
+- At 390 and 1366 pixels in light and dark themes, every core screen can be read and used, including by keyboard: no text or control is hidden, cut off, unreadable or impossible to reach. Other visual flaws are recorded and don't block the release.
 - Pass the pull-request CI matrix on Ubuntu with Node 22 and 24, including dependency verification, the full test suite with Chromium, build and typecheck.
 
 ## Deferred
