@@ -24,6 +24,7 @@ import {
 } from "./html.ts";
 import { currentInstant, layoutContextFor, layoutContextForFormError } from "./layout.ts";
 import { MissingRecordError } from "./model.ts";
+import { isEffectivelyArchived } from "./archive.ts";
 import {
   defaultInvoicePeriod,
   invoicePanelInput,
@@ -125,23 +126,40 @@ function entryHeading(h1Html: string): string {
   return pageHeading(h1Html, "");
 }
 
-/** The distinct nonempty invoice numbers the snapshot carries, in order. */
+/**
+ * The distinct nonempty invoice numbers the snapshot carries from its
+ * effectively visible entries, in first visible occurrence order. An archived
+ * entry's number never opens a group, and a hidden member contributes nothing
+ * to its group's rows or totals, while the stored assignment stays unchanged.
+ */
 function lockedInvoiceNumbers(snapshot: Snapshot): readonly string[] {
   const seen = new Set<string>();
   const numbers: string[] = [];
   for (const entry of snapshot.timeEntries ?? []) {
     if (entry.invoiceNumber === "" || seen.has(entry.invoiceNumber)) continue;
+    if (isEffectivelyArchived(snapshot, entry)) continue;
     seen.add(entry.invoiceNumber);
     numbers.push(entry.invoiceNumber);
   }
   return numbers;
 }
 
-/** The Read-only Invoice memo page: period form and the locked invoice groups. */
+/**
+ * The Read-only Invoice memo page: period form, the opening review area and one
+ * visible locked-invoice group per effectively visible invoice number, each
+ * with a stable prefix derived from the page prefix and the group's ordinal,
+ * never from arbitrary invoice text. The fixed editor script is enabled so a
+ * presentation-only hint can open one group after marking.
+ */
 export function renderInvoiceMemoPage(context: TimePageContext): Page {
   const input = invoicePanelInput(context, MEMO_PREFIX);
   const locked = lockedInvoiceNumbers(context.snapshot)
-    .map((number) => renderLockedInvoiceResult({ ...input, prefix: `${MEMO_PREFIX}-${number}` }, number))
+    .map((number, ordinal) =>
+      renderLockedInvoiceResult(
+        { ...input, prefix: `${MEMO_PREFIX}-group-${ordinal}` },
+        number,
+      ),
+    )
     .join("");
   const review = invoicePrefixOf(context.snapshot) === "" ? setupReviewState() : openingReviewState();
   const body =
@@ -153,6 +171,7 @@ export function renderInvoiceMemoPage(context: TimePageContext): Page {
   return renderPage("Invoice memo", body, {
     ...layoutContextFor("/time/invoice-memo", context.snapshot),
     renderHeading: memoHeading,
+    editor: true,
   });
 }
 
