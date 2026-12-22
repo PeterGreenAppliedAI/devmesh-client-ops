@@ -1562,6 +1562,48 @@ describe("grouped-form-style: hierarchy surfaces at both widths and themes", () 
               ["Profile", "Engagements", "Current tasks", "Work items", "Meetings", "Decisions", "Record management"],
               `${at}: the page's top-level cards are counted separately from the nested category sections`,
             );
+            // The Profile card's leading Hourly rate row and its native
+            // disclosure editor: the row is always drawn, closed at first, and
+            // its own form stays inside the Profile panel and inside the card.
+            const profileSection = view.locator('section[data-panel="profile"]').first();
+            assert.equal(await profileSection.count(), 1, `${at}: the Profile card is drawn once`);
+            const rateRow = profileSection.locator("[data-profile-rate]");
+            assert.equal(await rateRow.count(), 1, `${at}: the Profile card leads with one rate row`);
+            assert.equal(await rateRow.locator("summary").count(), 1, `${at}: the rate row is a native disclosure`);
+            assert.equal(await rateRow.getByText("Edit rate", { exact: true }).count(), 1,
+              `${at}: the closed disclosure offers Edit rate`);
+            const rateForm = rateRow.locator("[data-rate-form]");
+            assert.equal(await rateForm.count(), 1, `${at}: the rate row owns one editor form`);
+            assert.equal(await rateForm.isVisible(), false, `${at}: the editor starts closed`);
+            const rateSummary = rateRow.locator("summary").first();
+            await rateSummary.click();
+            assert.equal(await rateForm.isVisible(), true, `${at}: opening the disclosure shows the editor`);
+            assert.equal(await rateRow.locator(".edit-cancel").isVisible(), true,
+              `${at}: the open disclosure switches the action to Cancel`);
+            const rateInput = rateForm.locator('input[name="hourlyRate"]');
+            assert.equal(await rateInput.count(), 1, `${at}: the editor offers one rate control`);
+            assert.equal(await rateInput.getAttribute("inputmode"), "decimal");
+            const saveButton = rateForm.getByRole("button", { name: "Save rate" });
+            assert.equal(await saveButton.count(), 1, `${at}: the editor offers Save rate`);
+            // The form and its action stay inside the Profile panel and inside
+            // the card: the editor uses the available width at this width.
+            const profileBox = await renderedBox(profileSection, `${at} Profile card`);
+            const formBox = await renderedBox(rateForm, `${at} rate form`);
+            assert.ok(formBox.left >= profileBox.left - 0.5 && formBox.right <= profileBox.right + 0.5,
+              `${at}: the rate form stays inside the Profile card`);
+            assert.ok(formBox.width <= profileBox.width + 0.5, `${at}: the rate form fits the card width`);
+            const inputBox = await renderedBox(rateInput, `${at} rate input`);
+            const saveBox = await renderedBox(saveButton, `${at} Save rate`);
+            assert.ok(inputBox.right <= saveBox.left + 0.5, `${at}: Save rate sits beside the amount input`);
+            assert.ok(saveBox.right <= formBox.right + 0.5, `${at}: Save rate stays inside its form`);
+            // Closing the disclosure is the Cancel: no request is sent.
+            const requests: string[] = [];
+            view.on("request", (request) => {
+              if (request.method() === "POST") requests.push(request.url());
+            });
+            await rateSummary.click();
+            assert.equal(await rateForm.isVisible(), false, `${at}: closing the disclosure hides the editor`);
+            assert.deepEqual(requests, [], `${at}: closing the disclosure sends no request`);
             assert.equal(
               clientPage.page.elements.filter((one) => attrOf(one, "class").includes("client-management")).length,
               1,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -164,6 +164,16 @@ function send(base: string, options: RequestOptions = {}): Promise<Reply> {
     req.on("error", reject);
     req.end(body);
   });
+}
+
+/** The origin of a started server, as a plain string. */
+function serverOrigin(app: { readonly origin: string }): string {
+  return app.origin;
+}
+
+/** Post a url-encoded form to the running server and report its answer. */
+function post(origin: string, path: string, form: Readonly<Record<string, string>>): Promise<Reply> {
+  return send(origin, { method: "POST", path, form });
 }
 
 /** Follow one redirect from the reply, returning the target's path. */
@@ -1037,6 +1047,74 @@ describe("hierarchy pages", () => {
     }
   });
 
+  it("saves the Profile rate on a fresh GET after restart and keeps a historical price", async () => {
+    const dir = tempDir();
+    let store = await openStore(dir);
+    let app = await startServer({ store, port: 0, routes: registerRoutes(store) });
+    let clientId: string;
+    let entryId: string;
+    try {
+      const client = await store.createClient({ name: "Birch Studio", contacts: "Mira" });
+      clientId = client.id;
+      const engagement = await store.createEngagement({
+        clientId: client.id,
+        name: "Discovery",
+      });
+      // The entry inherits the client's 120 before the zero and clear edits.
+      await post(serverOrigin(app), `/clients/${client.id}/edit`, { id: client.id, hourlyRate: "120" });
+      const entry = await store.createTimeEntry({
+        engagementId: engagement.id,
+        date: "2026-12-18",
+        minutes: 60,
+        kind: "research",
+        description: "Site visit",
+        state: "confirmed",
+      });
+      entryId = entry.id;
+      assert.equal(entry.amount, 120, "the 60-minute entry inherits the 120 client rate");
+      // Zero, then clear, through the same rate-only edit path the profile
+      // form posts to.
+      const zero = await post(serverOrigin(app), `/clients/${client.id}/edit`, { id: client.id, hourlyRate: "0" });
+      assert.equal(zero.status, 303);
+      const zeroPage = new ClientPage((await send(serverOrigin(app), { path: `/clients/${client.id}` })).body);
+      assert.equal(zeroPage.profileRate?.value, "$0.00");
+      const cleared = await post(serverOrigin(app), `/clients/${client.id}/edit`, { id: client.id, hourlyRate: "" });
+      assert.equal(cleared.status, 303);
+      const clearedPage = new ClientPage((await send(serverOrigin(app), { path: `/clients/${client.id}` })).body);
+      assert.equal(clearedPage.profileRate?.value, "Not set");
+      assert.deepEqual(clearedPage.profile.map((fact) => fact.value), ["Mira"], "clearing the rate keeps the contacts");
+    } finally {
+      await app.close();
+      await store.close();
+    }
+    // The committed snapshot still holds the historical 120 price for the entry.
+    const saved = JSON.parse(readFileSync(join(dir, "workspace.json"), "utf8")) as {
+      timeEntries?: readonly Record<string, unknown>[];
+    };
+    const raw = (saved.timeEntries ?? []).find((one) => one["id"] === entryId);
+    assert.ok(raw !== undefined, "the time entry is committed");
+    assert.equal(raw["inheritedRate"], 120, "the historical price stays 120 after the zero and clear edits");
+    // A fresh store and server reopen the saved client and read $120.00 after
+    // setting it again, and the existing entry keeps its 120.
+    store = await openStore(dir);
+    app = await startServer({ store, port: 0, routes: registerRoutes(store) });
+    try {
+      const set = await post(serverOrigin(app), `/clients/${clientId}/edit`, { id: clientId, hourlyRate: "120" });
+      assert.equal(set.status, 303);
+      const fresh = await send(serverOrigin(app), { path: `/clients/${clientId}` });
+      assert.equal(fresh.status, 200);
+      const reopenedPage = new ClientPage(fresh.body);
+      assert.equal(reopenedPage.profileRate?.value, "$120.00", "a fresh GET reads the saved $120.00");
+      assert.equal(reopenedPage.profileRate?.state, "set");
+      assert.equal(reopenedPage.profileRate?.leadsFacts, true);
+      const entries = store.snapshot().timeEntries ?? [];
+      assert.equal(entries.find((one) => one.id === entryId)?.amount, 120, "the committed entry keeps 120");
+    } finally {
+      await app.close();
+      await store.close();
+    }
+  });
+
   it("edits a client profile and redirects to the saved record", async () => {
     const server = await running();
     try {
@@ -1529,8 +1607,22 @@ describe("hierarchy pages", () => {
         /<p>Add an engagement before adding projects\.<\/p>$/,
         "the engagement section states its one prerequisite sentence",
       );
-      // The Profile section states the one quiet sentence.
-      assert.match(sectionOf(empty.body, "Profile"), /No profile details yet\./);
+      // The Profile section still leads with its always-present rate row: the
+      // unset value and its editor's controls, while its text facts stay empty.
+      const emptyProfile = new ClientPage(empty.body);
+      assert.deepEqual(emptyProfile.profile, [], "no text profile fact is printed for a blank client");
+      const rate = emptyProfile.profileRate;
+      assert.ok(rate !== undefined, "the Profile card leads with an Hourly rate row");
+      assert.equal(rate!.label, "Hourly rate");
+      assert.equal(rate!.value, "Not set");
+      assert.equal(rate!.state, "unset");
+      assert.equal(rate!.editLabel, "Edit rate");
+      assert.equal(rate!.cancelLabel, "Cancel");
+      assert.equal(rate!.saveLabel, "Save rate");
+      assert.equal(rate!.fieldName, "hourlyRate");
+      assert.equal(rate!.fieldValue, "");
+      assert.equal(rate!.leadsFacts, true, "the rate row leads whatever text facts follow");
+      assert.deepEqual(emptyProfile.section("profile")?.guidance, [], "the profile states no empty-profile sentence");
       // The Work stack keeps its Current tasks and Work items cards, each with
       // its own client-wide chooser and quiet guidance; the Meetings stack holds
       // Meetings and the closing Decisions card, which owns the page's one Add

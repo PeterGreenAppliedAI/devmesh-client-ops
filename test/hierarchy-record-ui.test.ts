@@ -1567,10 +1567,16 @@ describe("hierarchy: one readable detail per record", () => {
       assert.equal(anchorLabelled(header, "Edit client").href, `/clients/${client.id}/edit`);
       assert.equal(anchorLabelled(main, "Client board").href, `/clients/${client.id}/kanban`);
 
-      // Profile is exactly Background then Contacts, escaped, no Name fact.
+      // Profile is exactly Background then Contacts, escaped, no Name fact,
+      // and the always-present Hourly rate row leads it with the unset value.
       const profile = sectionOf(page.body, "Profile");
       assert.equal(profile.split("<h2>").length - 1, 1, "Profile has one heading");
       assert.doesNotMatch(profile, /<dt>Name<\/dt>/, "Name is not a profile fact");
+      const profilePage = new ClientPage(page.body);
+      assert.equal(profilePage.profileRate?.label, "Hourly rate");
+      assert.equal(profilePage.profileRate?.value, "Not set");
+      assert.equal(profilePage.profileRate?.leadsFacts, true, "the rate row leads Background and Contacts");
+      assert.equal(profilePage.profileRate?.state, "unset");
       const labels = [...profile.matchAll(/<dt>([\s\S]*?)<\/dt>/g)].map((m) => unescapeHtml(m[1]));
       assert.deepEqual(labels, ["Background", "Contacts"]);
       assert.ok(profile.includes(escapeHtml("Tax <2027>")), "the background is escaped");
@@ -2597,7 +2603,12 @@ describe("hierarchy: the client detail page read by its own panels", () => {
       assert.equal(engagements.link("Add engagement")?.href, `/clients/${client.id}/engagements/new`);
       assert.deepEqual(engagements.guidance, ["Add an engagement before adding projects."]);
 
-      assert.deepEqual(page.section("profile")?.guidance, ["No profile details yet."]);
+      // The Profile card always shows its rate row; with a blank text profile
+      // no facts are printed and no empty-profile sentence is stated.
+      assert.deepEqual(page.section("profile")?.guidance, []);
+      assert.equal(page.profileRate?.label, "Hourly rate");
+      assert.equal(page.profileRate?.value, "Not set");
+      assert.equal(page.profileRate?.state, "unset");
       assert.deepEqual(page.section("current-tasks")?.guidance, ["No current tasks."]);
       assert.deepEqual(page.section("work-items")?.guidance, ["No open work items."]);
       assert.equal(page.section("meetings")?.link("Add meeting")?.href, `/new/meeting?client=${client.id}`);
