@@ -479,52 +479,89 @@ export function selectLockedInvoice(snapshot: Snapshot, invoiceNumber: string): 
   return listTimeEntries(narrowed);
 }
 
+/** Optional presentation a page composition may request for one locked group. */
+export interface LockedResultPresentation {
+  /** Request that the group's popover open automatically on a scripted page. */
+  readonly open?: boolean;
+}
+
 /**
- * The locked-invoice result for one invoice number over a fresh snapshot: the
- * escaped identifier, the locked count, aggregate hours and dollars, and every
- * locked entry's description, date and client beside its own single-entry
- * clear-invoice POST carrying only its committed id. After the final clear the
- * explicit zero-entry result confirms no locked rows remain.
+ * The locked-invoice result for one invoice number over a fresh snapshot: a
+ * labelled native popover opener followed by its self-contained result dialog.
+ * The dialog carries the escaped identifier as its title, the locked count,
+ * aggregate hours and dollars, every locked entry's description, date and
+ * client beside its own single-entry clear-invoice POST carrying only its
+ * committed id, and a Done link to Time. Every derived id comes from the safe
+ * instance prefix, never from the invoice number. An empty selection returns
+ * the existing direct zero-entry notice, with no opener, lock summary, rows or
+ * clear action, so the standalone end state stays available after the final
+ * clear.
  */
-export function renderLockedInvoiceResult(input: InvoicePanelInput, invoiceNumber: string): string {
+export function renderLockedInvoiceResult(
+  input: InvoicePanelInput,
+  invoiceNumber: string,
+  presentation?: LockedResultPresentation,
+): string {
   const prefix = input.prefix;
   const result = selectLockedInvoice(input.snapshot, invoiceNumber);
   const count = result.entries.length;
-  const amount = result.totals.amount === null ? "" : invoiceDollars(result.totals.amount);
+  if (count === 0) {
+    return (
+      `<section class="inv-locked panel" data-locked-result${dataAttr("data-invoice", invoiceNumber)}${dataAttr("data-instance", prefix)}>` +
+      `<div class="inv-pane-title"><h2>${icon("lock")}<span>Invoice <b data-locked-number>${escapeHtml(invoiceNumber)}</b></span></h2></div>` +
+      `<div class="inv-pop-body"><p class="inv-sub" data-locked-empty>No entries are locked on invoice ${escapeHtml(invoiceNumber)}.</p></div>` +
+      `</section>`
+    );
+  }
+  const dialogId = `${prefix}-locked`;
+  const titleId = `${prefix}-locked-title`;
+  const amount = result.totals.amount === null ? "" : invoiceHeadlineDollars(result.totals.amount);
   const countText = count === 1 ? "1 entry locked" : `${count} entries locked`;
-  const summary = count === 0
-    ? ""
-    : `<p class="inv-callout" data-locked-summary>${icon("lock")}<span>${escapeHtml(`${countText} · ${invoiceHours(result.totals.hours)} h · ${amount}`)}</span></p>`;
+  const summary =
+    `<p class="inv-callout" data-locked-summary>${icon("lock")}` +
+    `<span>${escapeHtml(`${countText} · ${invoiceHours(result.totals.hours)} h · ${amount}`)}</span></p>`;
   const rows =
-    count === 0
-      ? `<p class="inv-sub" data-locked-empty>No entries are locked on invoice ${escapeHtml(invoiceNumber)}.</p>`
-      : `<ul class="inv-locked-list" data-locked-list>` +
-        result.entries
-          .map(
-            (entry) =>
-              `<li class="inv-locked-item"${dataAttr("data-entry", entry.id)}>` +
-              `<div><b data-entry-description>${escapeHtml(entry.description)}</b>` +
-              `<p class="inv-sub">${escapeHtml(`${invoiceDayLabel(entry.date)} · ${clientNameOf(entry)}`)}</p></div>` +
-              `<form method="post" action="${escapeHtml(invoiceClearTarget(entry.id))}" class="inv-clear-form" data-form>` +
-              `<input type="hidden" name="id" value="${escapeHtml(entry.id)}">` +
-              `<button type="submit" class="ui-link inv-clear">Clear invoice</button>` +
-              `</form>` +
-              `</li>`,
-          )
-          .join("") +
-        `</ul>`;
-  return (
-    `<section class="inv-locked panel" data-locked-result${dataAttr("data-invoice", invoiceNumber)}${dataAttr("data-instance", prefix)}>` +
-    `<div class="inv-pane-title"><h2>${icon("lock")}<span>Invoice <b data-locked-number>${escapeHtml(invoiceNumber)}</b></span></h2></div>` +
+    `<ul class="inv-locked-list" data-locked-list>` +
+    result.entries
+      .map((entry) => {
+        const description = entry.description === "" ? entry.id : entry.description;
+        return (
+          `<li class="inv-locked-item"${dataAttr("data-entry", entry.id)}>` +
+          `<div><b data-entry-description>${escapeHtml(description)}</b>` +
+          `<p class="inv-sub">${escapeHtml(`${invoiceDayLabel(entry.date)} · ${clientNameOf(entry)}`)}</p></div>` +
+          `<form method="post" action="${escapeHtml(invoiceClearTarget(entry.id))}" class="inv-clear-form" data-form>` +
+          `<input type="hidden" name="id" value="${escapeHtml(entry.id)}">` +
+          `<button type="submit" class="ui-link inv-clear"${dataAttr("aria-label", `Clear invoice for ${description}`)}>Clear invoice</button>` +
+          `</form>` +
+          `</li>`
+        );
+      })
+      .join("") +
+    `</ul>`;
+  const openMarker = presentation?.open === true ? ` data-locked-open="true"` : "";
+  const opener =
+    `<button type="button" class="action-secondary inv-opener" popovertarget="${escapeHtml(dialogId)}"` +
+    `${dataAttr("data-locked-opener", "")}${dataAttr("data-locked-for", invoiceNumber)}` +
+    `${dataAttr("aria-haspopup", "dialog")}${dataAttr("aria-controls", dialogId)}>` +
+    `${icon("lock")}<span>Invoice <b data-locked-number>${escapeHtml(invoiceNumber)}</b></span>` +
+    `<span class="inv-opener-count">${escapeHtml(countText)}</span></button>`;
+  const dialog =
+    `<section id="${escapeHtml(dialogId)}" class="inv-dialog inv-locked-result" popover="auto"` +
+    ` aria-labelledby="${escapeHtml(titleId)}"` +
+    `${dataAttr("data-locked-result", "")}${dataAttr("data-invoice", invoiceNumber)}` +
+    `${dataAttr("data-instance", prefix)}${openMarker}>` +
+    `<div class="inv-pane-title"><h2 id="${escapeHtml(titleId)}">${icon("lock")}<span>Invoice <b data-locked-number>${escapeHtml(invoiceNumber)}</b></span></h2>` +
+    `<button type="button" class="te-xbtn" popovertarget="${escapeHtml(dialogId)}" aria-label="Close">${icon("close")}</button></div>` +
     `<div class="inv-pop-body">` +
     summary +
-    (count === 0
-      ? ""
-      : `<p class="inv-sub">Clear the invoice number on an entry to edit it again.</p>`) +
+    `<p class="inv-sub">Clear the invoice number on an entry to edit it again.</p>` +
     rows +
     `</div>` +
-    `</section>`
-  );
+    `<footer class="inv-pop-actions">` +
+    richLink("/time", "action-primary ui-link", "<span>Done</span>", dataAttr("data-locked-done", "")) +
+    `</footer>` +
+    `</section>`;
+  return opener + dialog;
 }
 
 /** The client name of one projected entry, or its stored client id. */

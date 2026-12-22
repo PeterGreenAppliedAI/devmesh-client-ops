@@ -82,7 +82,7 @@ const TRANSCRIPT_STYLES = [
   "[data-passages-views]{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);margin:var(--space-2) var(--space-0) var(--space-0);min-width:0}",
   ".passage-list{list-style:none;margin:var(--space-0);padding:var(--space-0)}",
   "[data-passage-row]{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-0);min-width:0;display:flex;flex-direction:column;gap:var(--space-2);scroll-margin-top:var(--space-4)}",
-  "[data-passage-text]{margin:var(--space-0);max-width:var(--prose-measure);overflow-wrap:anywhere;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;color:var(--text);font-size:var(--size-base);min-width:0}",
+  "[data-passage-text]{margin:var(--space-0);max-width:var(--prose-measure);overflow-wrap:anywhere;white-space:pre-wrap;word-break:break-word;color:var(--text);font-size:var(--size-base);min-width:0}",
   "[data-passage-facts]{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:var(--space-0) var(--space-4);margin:var(--space-0);font-size:var(--size-xs);color:var(--muted);min-width:0}",
   "[data-passage-facts]>dt{font-weight:var(--weight-semibold);min-width:0;overflow-wrap:anywhere}",
   "[data-passage-facts]>dd{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}",
@@ -330,8 +330,21 @@ export const INVOICE_PANEL_STYLES = [
   ".inv-locked-item{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);padding:var(--space-3) var(--space-0);border-top:1px solid var(--divider);min-width:0}",
   ".inv-locked-item>div{min-width:0}",
   ".inv-locked-item b{overflow-wrap:anywhere}",
-  ".inv-clear-form{margin:var(--space-0);max-width:none}",
-  ".inv-clear{border:var(--space-0) solid var(--divider);color:var(--link);cursor:pointer;font:inherit;font-size:var(--size-sm);font-weight:var(--weight-semibold);text-decoration:underline;padding:var(--space-1) var(--space-1);min-height:32px}",
+  ".inv-clear-form{margin:var(--space-0);max-width:none;width:auto;flex:0 0 auto;padding:var(--space-0);border:var(--space-0) solid var(--divider);border-radius:var(--space-0);background:var(--surface)}",
+  ".inv-clear-form button[type=submit]{margin-top:var(--space-0);min-height:32px;min-width:0;padding:var(--space-1) var(--space-2);border:var(--space-0) solid var(--divider);background:var(--surface);color:var(--link);font:inherit;font-size:var(--size-sm);font-weight:var(--weight-semibold);text-decoration:underline}",
+  ".inv-clear-form button[type=submit]:hover{background:var(--surface-muted)}",
+  // The locked-result popover reuses the invoice dialog vocabulary: a centred
+  // scrollable surface over a subdued backdrop, a compact header, separated
+  // rows and a right-aligned Done footer.
+  ".inv-locked-result{max-width:min(490px,calc(100% - 28px));width:min(490px,calc(100% - 28px))}",
+  ".inv-locked-result::backdrop{background:var(--nav)}",
+  ".inv-locked-result .inv-pane-title h2{overflow-wrap:anywhere}",
+  ".inv-locked-result .inv-pane-title .te-xbtn{margin-left:auto}",
+  ".inv-locked-result .inv-pop-actions{margin-top:var(--space-1);padding:var(--space-3) var(--space-4);border-top:1px solid var(--divider)}",
+  ".inv-opener{display:inline-flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-0);overflow-wrap:anywhere;text-align:left}",
+  ".inv-opener b{overflow-wrap:anywhere}",
+  ".inv-opener .ico{width:16px;height:16px;flex:0 0 auto}",
+  ".inv-opener-count{margin-left:auto;color:var(--muted);font-size:var(--size-sm);font-weight:var(--weight-normal)}",
   ".inv-unpriced-list li{padding:var(--space-1) var(--space-0)}",
   "@media (max-width:1000px){.inv-ledger{grid-template-columns:minmax(0,1fr)}}",
   // Below the phone breakpoint the paired dates stack into one column again.

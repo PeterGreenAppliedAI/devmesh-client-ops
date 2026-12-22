@@ -603,7 +603,22 @@ describe("D3 locked invoice result", () => {
     assert.equal(storedEntry(store, "time-2")!.invoiceNumber, "DEMO-12");
 
     const locked = new Page(renderLockedInvoiceResult(inputOf(store), "DEMO-12"));
+    const opener = locked.withAttr("data-locked-opener")[0];
+    const group = locked.withAttr("data-locked-result")[0];
+    assert.ok(opener !== undefined, "the result offers a labelled opener");
+    assert.ok(group !== undefined, "the result renders its own dialog");
+    assert.equal(attrOf(opener, "popovertarget"), group.id, "the opener targets the result dialog");
+    assert.equal(attrOf(group, "popover"), "auto", "the dialog is a native auto popover");
     assert.equal(visibleText(locked.withAttr("data-locked-number")[0]), "DEMO-12");
+    assert.ok(visibleText(group).includes("Invoice DEMO-12"), "the dialog heading names the invoice");
+    assert.ok(visibleText(group).includes("Clear the invoice number on an entry to edit it again."), "the clearing explanation is shown");
+    const done = locked.within(group, "data-locked-done");
+    assert.equal(done.length, 1, "the result offers its Done action");
+    assert.equal(done[0].href, "/time", "Done returns to Time");
+    assert.equal(visibleText(done[0]), "Done");
+    const labelledBy = attrOf(group, "aria-labelledby") ?? "";
+    assert.notEqual(labelledBy, "", "the dialog is labelled by its heading");
+    assert.ok(locked.descendants(group).some((element) => element.id === labelledBy), "the heading it is labelled by is inside the dialog");
     assert.match(
       visibleText(locked.withAttr("data-locked-summary")[0]),
       /2 entries locked · 1\.75 h · \$155/,
@@ -621,12 +636,20 @@ describe("D3 locked invoice result", () => {
       "/time/time-2/clear-invoice",
     ]);
 
-    const firstClear = new FormPage(
-      locked,
-      locked
-        .within(locked.withAttr("data-locked-list")[0], "action")
-        .find((element) => element.tag === "form")!,
+    const lockForms = locked
+      .within(group, "data-form")
+      .filter((element) => element.tag === "form")
+      .map((element) => new FormPage(locked, element));
+    assert.deepEqual(
+      lockForms.map((form) => attrOf(locked.within(form.element, "aria-label")[0], "aria-label")),
+      ["Clear invoice for North planning", "Clear invoice for South build"],
+      "each row's Clear invoice action names the description it clears",
     );
+    assert.deepEqual(
+      lockForms.map((form) => form.action),
+      ["/time/time-1/clear-invoice", "/time/time-2/clear-invoice"],
+    );
+    const firstClear = lockForms[0];
     assert.deepEqual(Object.keys(firstClear.values), ["id"], "each clear posts only the committed id");
 
     // Clear time-1: time-2 stays locked and time-1 is available for editing.

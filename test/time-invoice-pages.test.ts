@@ -895,22 +895,32 @@ describe("registered invoice memo pages", () => {
     assert.equal(marked.status, 303);
     assert.equal(marked.headers.location, "/time/invoice-memo");
 
-    // The memo page now shows the locked invoice group and its clear control.
+    // The memo page now shows one labelled opener targeting its locked group.
     const memo = await send(base, { path: "/time/invoice-memo" });
     assert.equal(memo.status, 200);
     const memoPage = new Page(memo.body);
-    assert.equal(memoPage.withAttr("data-locked-result").length, 1, "the memo page shows the locked result");
-    assert.equal(visibleText(memoPage.withAttr("data-locked-number")[0]), "DEMO-12");
-    const lockForms = memoPage
-      .withAttr("data-form")
+    const openers = memoPage.withAttr("data-locked-opener");
+    assert.equal(openers.length, 1, "the memo page offers one opener per visible group");
+    const target = attrOf(openers[0], "popovertarget") ?? "";
+    assert.notEqual(target, "", "the opener targets its own popover");
+    const groups = memoPage.withAttr("data-locked-result");
+    assert.equal(groups.length, 1, "the memo page renders one locked result");
+    assert.equal(groups[0].id, target, "the opener targets the rendered locked result");
+    assert.equal(visibleText(memoPage.within(groups[0], "data-locked-number")[0]), "DEMO-12");
+    assert.match(visibleText(groups[0]), /Clear the invoice number on an entry to edit it again\./, "the clearing explanation is shown");
+    const clear = memoPage
+      .within(groups[0], "data-form")
       .filter((element) => element.tag === "form")
-      .map((element) => new FormPage(memoPage, element));
-    const clear = lockForms.filter((form) => form.action === "/time/time-1/clear-invoice");
+      .map((element) => new FormPage(memoPage, element))
+      .filter((form) => form.action === "/time/time-1/clear-invoice");
     assert.equal(clear.length, 1, "the locked entry offers its own clear target");
     assert.equal(clear[0].values["id"], "time-1");
+    const done = memoPage.within(groups[0], "data-locked-done");
+    assert.equal(done.length, 1, "the result offers its Done action");
+    assert.equal(done[0].href, "/time", "Done returns to Time");
 
     // Clearing one entry returns to the memo page and frees it for editing.
-    const cleared = await send(base, { method: "POST", path: "/time/time-1/clear-invoice", form: { id: "time-1" } });
+    const cleared = await send(base, { method: "POST", path: clear[0].action, form: { ...clear[0].values } });
     assert.equal(cleared.status, 303);
     assert.equal(cleared.headers.location, "/time/invoice-memo");
     const entry = (store.snapshot().timeEntries ?? []).find((candidate) => candidate.id === "time-1");
@@ -1713,7 +1723,13 @@ describe("rendered invoice period layout", () => {
       assert.equal(marked.status(), 303, `${at}: confirming the mark redirects`);
       assert.equal(marked.headers()["location"], "/time/invoice-memo");
       await view.waitForURL((url) => url.pathname === "/time/invoice-memo");
-      await view.locator("[data-locked-result]").first().waitFor({ state: "visible" });
+      const opened = view.locator('[data-locked-result][data-invoice="DEMO-0012"]');
+      await opened.waitFor({ state: "visible" });
+      assert.equal(await opened.isVisible(), true, `${at}: the reviewed DEMO-0012 result opens after marking`);
+      assert.deepEqual(
+        await opened.locator("[data-entry-description]").allInnerTexts(),
+        ["Quarterly planning", "Website research", "Workshop preparation", "Homepage build"],
+      );
       for (const id of IDS.slice(0, 4)) {
         const entry = storedEntry(store, id);
         assert.equal(entry.invoiceNumber, "DEMO-0012", `${at}: ${id} carries the reviewed invoice number`);
@@ -1959,5 +1975,197 @@ describe("refused preview compact rate editors", () => {
     });
     assert.deepEqual(storedEntry(store, "time-2"), { rate: 120, state: "confirmed", invoiceNumber: "DEMO-12" });
     assert.deepEqual(storedEntry(store, "time-1"), { rate: null, state: "confirmed", invoiceNumber: "" });
+  });
+});
+
+describe("visible locked invoice groups", () => {
+  it("D1: hides an archived client's invoice group, keeps the stored assignment and restores it", async () => {
+    const { store, base } = await startApp();
+    await store.setTimeEntriesInvoice(["time-1"], "DEMO-12");
+    await store.setArchived("client", "client-1", true);
+
+    const hidden = await send(base, { path: "/time/invoice-memo" });
+    assert.equal(hidden.status, 200);
+    const hiddenPage = new Page(hidden.body);
+    assert.equal(scopedForm(hidden.body, "data-invoice-period").value("suffix"), "", "the period form stays");
+    assert.equal(hiddenPage.withAttr("data-locked-result").length, 0, "no hidden group is rendered");
+    assert.equal(hiddenPage.withAttr("data-locked-opener").length, 0, "no opener is rendered");
+    assert.equal(hiddenPage.withAttr("data-locked-empty").length, 0, "no empty-lock notice is rendered");
+    assert.equal(hiddenPage.withAttr("data-locked-summary").length, 0, "no lock summary is rendered");
+    assert.deepEqual(
+      hiddenPage.withAttr("data-form")
+        .filter((element) => element.tag === "form")
+        .map((element) => attrOf(element, "action") ?? "")
+        .filter((action) => action.endsWith("/clear-invoice")),
+      [],
+      "no clear action is rendered for a hidden group",
+    );
+    assert.equal(storedEntry(store, "time-1").invoiceNumber, "DEMO-12", "the stored assignment is unchanged");
+
+    await store.setArchived("client", "client-1", false);
+    const visible = await send(base, { path: "/time/invoice-memo" });
+    const page = new Page(visible.body);
+    const openers = page.withAttr("data-locked-opener");
+    assert.equal(openers.length, 1, "restoring North brings one opener back");
+    assert.match(visibleText(openers[0]), /Invoice DEMO-12/);
+    const groups = page.withAttr("data-locked-result");
+    assert.equal(groups.length, 1, "restoring North brings one group back");
+    assert.deepEqual(
+      page.within(groups[0], "data-entry-description").map((element) => visibleText(element)),
+      ["North planning"],
+    );
+    const clear = page.within(groups[0], "data-form").filter((element) => element.tag === "form");
+    assert.equal(clear.length, 1, "the restored entry offers its clear action");
+    assert.equal(attrOf(clear[0], "action"), "/time/time-1/clear-invoice");
+  });
+
+  it("shows only the visible members of a mixed group in its rows, totals and clear actions", async () => {
+    const { store, base } = await startLockedApp();
+    await store.setArchived("client", "client-2", true);
+    const reply = await send(base, { path: "/time/invoice-memo" });
+    const page = new Page(reply.body);
+    const group = page.withAttr("data-locked-result")[0];
+    assert.ok(group !== undefined, "the visible DEMO-12 member still opens its group");
+    assert.equal(visibleText(group.id === undefined ? group : group).length > 0, true);
+    assert.match(visibleText(page.withAttr("data-locked-summary")[0]), /1 entry locked · 0\.75 h · \$75/);
+    assert.deepEqual(
+      page.within(group, "data-entry-description").map((element) => visibleText(element)),
+      ["North planning"],
+    );
+    assert.ok(visibleText(group).includes("North"), "the visible client name is shown");
+    assert.equal(visibleText(group).includes("South build"), false, "the hidden member is excluded");
+    const clear = page.within(group, "data-form").filter((element) => element.tag === "form");
+    assert.equal(clear.length, 1, "only the visible member offers a clear action");
+    assert.equal(attrOf(clear[0], "action"), "/time/time-1/clear-invoice");
+    assert.equal(storedEntry(store, "time-2").invoiceNumber, "DEMO-12", "the hidden assignment stays stored");
+  });
+
+  it("orders groups by first visible occurrence, never by a hidden-only number", async () => {
+    const { store, base } = await startApp();
+    await store.createTimeEntry({ engagementId: "engagement-2", date: "2026-12-16", minutes: 30, kind: "prep", description: "Late planning", state: "confirmed" });
+    await store.setTimeEntriesInvoice(["time-1"], "DEMO-12");
+    await store.setTimeEntriesInvoice(["time-3"], "DEMO-11");
+    await store.setArchived("client", "client-1", true);
+    const reply = await send(base, { path: "/time/invoice-memo" });
+    const page = new Page(reply.body);
+    const numbers = page.withAttr("data-locked-result").map((group) => attrOf(group, "data-invoice") ?? "");
+    assert.deepEqual(numbers, ["DEMO-11"], "the hidden-only DEMO-12 group is absent");
+    assert.equal(page.withAttr("data-locked-opener").length, 1);
+    assert.deepEqual(
+      page.withAttr("data-entry-description").map((element) => visibleText(element)),
+      ["Late planning"],
+    );
+  });
+
+  it("D2: marks South build as DEMO-12, opens the matching result and switches between groups", async () => {
+    const { store, base } = await startApp();
+    await store.setTimeEntriesInvoice(["time-1"], "DEMO-11");
+    await withNavigationBrowser(true, async (view) => {
+      await view.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      await view.locator('[data-invoice-period] [data-field="suffix"]').fill("12");
+      await view.locator('[data-invoice-period] [data-field="from"]').fill("2026-12-14");
+      await view.locator('[data-invoice-period] [data-field="to"]').fill("2026-12-18");
+      await view.locator('[data-invoice-period] button[type="submit"]').click();
+      await view.locator("[data-invoice-mark-trigger]").waitFor({ state: "visible" });
+
+      // The confirmation form posts the reviewed invoice number to the fixed mark target.
+      await view.locator("[data-invoice-mark-trigger]").click();
+      const confirm = view.locator("[data-invoice-confirm]");
+      assert.equal(await confirm.getByRole("button", { name: "Mark invoiced" }).isVisible(), true);
+      const [marked] = await Promise.all([
+        view.waitForResponse((response) =>
+          response.url() === new URL("/time/invoice-memo/mark", base).href && response.request().method() === "POST"),
+        confirm.getByRole("button", { name: "Mark invoiced" }).click(),
+      ]);
+      assert.equal(marked.status(), 303, "confirming the mark redirects");
+      assert.equal(marked.headers()["location"], "/time/invoice-memo");
+      await view.waitForURL((url) => url.pathname === "/time/invoice-memo");
+
+      // The matching DEMO-12 result opens by itself.
+      const demoTwevle = view.locator('[data-locked-result][data-invoice="DEMO-12"]');
+      await demoTwevle.waitFor({ state: "visible" });
+      assert.equal(await demoTwevle.isVisible(), true, "the matching group opens after marking");
+      assert.match((await demoTwevle.getByRole("heading", { name: "Invoice DEMO-12" }).innerText()).trim(), /Invoice DEMO-12/);
+      assert.equal(
+        (await demoTwevle.locator("[data-locked-summary]").innerText()).replace(/\s+/gu, " ").trim(),
+        "1 entry locked · 1 h · $100",
+      );
+      assert.deepEqual(
+        await demoTwevle.locator("[data-entry-description]").allInnerTexts(),
+        ["South build"],
+      );
+      const other = view.locator('[data-locked-result][data-invoice="DEMO-11"]');
+      assert.equal(await other.isVisible(), false, "the unmatched group stays closed");
+
+      // Close dismisses it, and an ordinary GET leaves every group closed.
+      await demoTwevle.getByRole("button", { name: "Close" }).click();
+      assert.equal(await demoTwevle.isVisible(), false, "Close dismisses the result");
+      await view.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      assert.equal(await demoTwevle.isVisible(), false, "an ordinary subsequent GET keeps the group closed");
+
+      // Opening DEMO-11 shows North planning and its own totals.
+      await view.locator('[data-locked-opener][data-locked-for="DEMO-11"]').click();
+      await other.waitFor({ state: "visible" });
+      assert.equal(
+        (await other.locator("[data-locked-summary]").innerText()).replace(/\s+/gu, " ").trim(),
+        "1 entry locked · 0.75 h · $75",
+      );
+      assert.deepEqual(await other.locator("[data-entry-description]").allInnerTexts(), ["North planning"]);
+
+      // Done reaches /time with both assignments unchanged.
+      await other.getByRole("link", { name: "Done" }).click();
+      await view.waitForURL((url) => url.pathname === "/time");
+      assert.equal(storedEntry(store, "time-1").invoiceNumber, "DEMO-11");
+      assert.equal(storedEntry(store, "time-2").invoiceNumber, "DEMO-12");
+    });
+  });
+
+  it("opens and closes a group natively with JavaScript disabled, and escapes invoice punctuation", async () => {
+    const { store, base } = await startApp();
+    const number = 'DEMO-12"><X/>&';
+    await store.setTimeEntriesInvoice(["time-1"], number);
+    const html = (await send(base, { path: "/time/invoice-memo" })).body;
+    const page = new Page(html);
+    const opener = page.withAttr("data-locked-opener")[0];
+    assert.equal(attrOf(opener, "data-locked-for"), number, "the opener carries the escaped invoice identity");
+    assert.equal(opener.attrs.some((entry) => entry.name === "data-locked-opener"), true);
+    await withNavigationBrowser(false, async (view) => {
+      await view.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      const group = view.locator("[data-locked-result]");
+      assert.equal(await group.isVisible(), false, "a group starts closed without script");
+      await view.locator("[data-locked-opener]").click();
+      await group.waitFor({ state: "visible" });
+      assert.equal(await group.isVisible(), true, "the native opener shows the group");
+      assert.match((await group.locator("[data-locked-number]").first().innerText()).trim(), /DEMO-12/u);
+      await group.getByRole("button", { name: "Close" }).click();
+      assert.equal(await group.isVisible(), false, "the native Close control dismisses the group");
+    });
+  });
+
+  it("ignores a stale or unmatched hint and keeps storage failures harmless", async () => {
+    const { store, base } = await startLockedApp();
+    await withNavigationBrowser(true, async (view) => {
+      await view.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      const group = view.locator("[data-locked-result]");
+      await view.evaluate(() => {
+        sessionStorage.setItem("devmesh.invoice.pending", "DEMO-999");
+      });
+      await view.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      assert.equal(await group.isVisible(), false, "an unmatched hint opens nothing");
+      await view.evaluate(() => {
+        Object.defineProperty(window, "sessionStorage", {
+          configurable: true,
+          get() {
+            throw new Error("storage unavailable");
+          },
+        });
+      });
+      await view.goto(new URL("/time/invoice-memo", base).href, { waitUntil: "load" });
+      assert.equal(await group.isVisible(), false, "unavailable storage leaves the group closed");
+      await view.locator('[data-locked-opener][data-locked-for="DEMO-12"]').click();
+      await group.waitFor({ state: "visible" });
+      assert.equal(await group.isVisible(), true, "native controls stay usable without storage");
+    });
+    assert.equal(storedEntry(store, "time-1").invoiceNumber, "DEMO-12");
   });
 });
