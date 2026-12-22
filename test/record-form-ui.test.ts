@@ -122,18 +122,20 @@ interface Control {
   readonly name: string;
   readonly id: string;
   readonly label: string;
+  readonly type: string;
   readonly required: boolean;
   readonly hidden: boolean;
   readonly enabled: boolean;
   readonly value: string;
 }
 
-/** Every control of a form, in document order, read through its own label. */
+/** Every control of a form, named or unnamed, in document order, read through its own label. */
 function controls(form: string): Control[] {
-  return readForm(`<main>${form}</main>`).controls.map((control) => ({
+  return readForm(`<main>${form}</main>`).allControls.map((control) => ({
     name: control.name,
     id: control.id,
     label: control.label,
+    type: control.type,
     required: control.required,
     hidden: control.hidden,
     enabled: control.enabled,
@@ -372,15 +374,26 @@ describe("record forms: one presentation per family and mode", () => {
         // field array's order.
         assert.deepEqual(legends(form), item.legends, item.mode);
         const everyControl = controls(form);
-        // The client presentation adds a disabled, unnamed Status indication
-        // that is never submitted, so only the named controls submit values.
-        // The exception is limited to that one disabled, unnamed indication:
-        // no enabled control may go unnamed.
+        // Only the client presentation adds an unnamed control: the disabled
+        // Status indication beside the rate. Every other family renders named
+        // controls only, and no other unnamed control may appear anywhere.
         const unnamed = everyControl.filter((control) => control.name === "");
-        assert.ok(
-          unnamed.every((control) => !control.enabled),
-          `${item.mode}: the unnamed Status indication is disabled and never submitted`,
-        );
+        const isClient = item.mode === "create client" || item.mode === "edit client";
+        if (isClient) {
+          // The client presentation's one unnamed control is the disabled
+          // Status indication beside the rate: a select, labelled Status, and
+          // never submitted because a disabled control is not.
+          assert.equal(unnamed.length, 1, `${item.mode}: one unnamed Status indication`);
+          const [status] = unnamed;
+          assert.equal(status.id, "field-status", `${item.mode}: Status indication id`);
+          assert.equal(status.label, "Status", `${item.mode}: Status indication label`);
+          assert.equal(status.type, "select", `${item.mode}: Status indication is a select`);
+          assert.equal(status.enabled, false, `${item.mode}: Status indication is disabled and never submitted`);
+        } else {
+          // No other family renders an unnamed control of any kind, enabled or
+          // disabled, so an extra one cannot hide behind the client exception.
+          assert.equal(unnamed.length, 0, `${item.mode}: no unnamed control`);
+        }
         const named = everyControl.filter((control) => control.name !== "");
         // Visible controls appear once each, in order, and every id is unique
         // across every rendered control, named or not.
@@ -389,6 +402,16 @@ describe("record forms: one presentation per family and mode", () => {
         const visible = named.filter((control) => !control.hidden).map((control) => control.name);
         assert.deepEqual(visible, item.controls, item.mode);
         assert.equal(new Set(visible).size, visible.length, `${item.mode} renders each control once`);
+        // The client form's Status indication sits between the rate it qualifies
+        // and the next named control, and the client's Status is never named
+        // (an engagement or project Status is the named `status` control).
+        const order = everyControl
+          .filter((control) => !control.hidden)
+          .map((control) => (control.name === "" ? "Status" : control.name));
+        const expectedOrder = isClient
+          ? item.controls.flatMap((name) => (name === "hourlyRate" ? [name, "Status"] : [name]))
+          : item.controls;
+        assert.deepEqual(order, expectedOrder, `${item.mode} control order`);
         for (const control of named) {
           if (control.hidden) continue;
           // The label sits above the control: the label is emitted first.
@@ -405,9 +428,11 @@ describe("record forms: one presentation per family and mode", () => {
         }
         // The hidden identities and parents are present exactly once each, and
         // the disabled Status indication is never submitted.
+        const submitted = values(form);
         assert.ok(
-          everyControl.every((control) => control.name !== "" || !control.enabled),
-          `${item.mode}: every unnamed indication is disabled and never submitted`,
+          !Object.keys(submitted).includes("") &&
+            (!isClient || !("status" in submitted && !item.controls.includes("status"))),
+          `${item.mode}: the disabled Status indication is never submitted`,
         );
         const hiddenNames = named.filter((control) => control.hidden).map((control) => control.name);
         assert.deepEqual(hiddenNames, item.hidden, item.mode);
