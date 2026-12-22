@@ -824,10 +824,12 @@ describe("manual rate separation", () => {
       await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
       assert.equal(await form.locator("[data-rate-input]").inputValue(), "80", "the typed rate stays in the box");
       assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Engagement rate · $200.00 per hour", "the source identifies Annual's reference price while an override is typed");
+      assert.equal(await form.locator("[data-rate-live-owner]").innerText(), "Annual", "the owner still names Annual while an override is typed");
       assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$40.00", "the override prices the entry across the change");
       await form.locator("[data-placement-select=\"engagement\"]").selectOption("engagement-2");
       assert.equal(await form.locator("[data-rate-input]").inputValue(), "80", "the typed rate is still kept");
       assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Engagement rate · $100.00 per hour", "the source identifies Spring's reference price");
+      assert.equal(await form.locator("[data-rate-live-owner]").innerText(), "Spring", "the owner still names Spring while an override is typed");
       assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$40.00", "the override still prices the entry");
       assert.equal(await browser.locator("[data-preview-multiplier]").first().innerText(), "0.50 h × $80.00");
     });

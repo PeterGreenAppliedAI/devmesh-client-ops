@@ -237,6 +237,44 @@ const TIME_EDITOR_STYLES = [
  * every rule is scoped to the manual editor.
  */
 const MANUAL_RATE_STYLES = [
+  // The saved manual editor's own treatment, unchanged: the rate control, the
+  // source inset, the selection-aware visibility of the static reference labels
+  // and the neutral readout a scriptless edit shows until recalculated. These
+  // rules are scoped to the saved editor form, so the new-entry card's approved
+  // layout (below, scoped to form.te-editor-manual[data-mode="manual"]) is not
+  // affected by them.
+  ".te-estimate-manual .te-calc{display:flex;flex-direction:column;min-width:0}",
+  ".te-rate-block{display:flex;flex-direction:column;gap:var(--space-1);margin-top:var(--space-4);min-width:0}",
+  ".te-rate-block .te-control{flex-wrap:nowrap}",
+  ".te-rate-block input{min-height:44px;width:100%;min-width:0;flex:1 1 auto;padding:var(--space-2) var(--space-3);font:inherit;font-size:var(--size-base);background:var(--surface);border:1px solid var(--control-border);border-radius:var(--radius-control);color:var(--text)}",
+  ".te-rate-block input[aria-invalid=true]{border-color:var(--danger-text)}",
+  ".te-rate-source{display:flex;align-items:flex-start;gap:var(--space-2);margin-top:var(--space-3);padding:var(--space-3);border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);min-width:0}",
+  ".te-rate-source .ico{width:16px;height:16px;flex:0 0 auto;margin-top:var(--space-1)}",
+  ".te-source{margin:var(--space-0);font-size:var(--size-sm);line-height:var(--line-height);min-width:0;overflow-wrap:anywhere}",
+  ".te-source b{font-variant-numeric:tabular-nums;color:var(--text);font-weight:var(--weight-bold)}",
+  ".te-ref,.te-reference,.te-live-source,.te-ref .te-reference{display:none}",
+  ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-ref .te-reference{display:inline}",
+  ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-ref .te-inherit{display:none}",
+  ".te-norate,.te-inherit{display:inline}",
+  ".te-editor-manual[data-live=true] .te-rate-source .te-ref,.te-editor-manual[data-live=true] .te-rate-source .te-ref .te-reference,.te-editor-manual[data-live=true] .te-rate-source .te-norate{display:none}",
+  ".te-editor-manual[data-live=true] .te-live-source{display:inline}",
+  ".te-rate-help{margin-top:var(--space-2)}",
+  ".te-rate-help .te-inherit{display:inline}",
+  ".te-rate-help .te-reference{display:none}",
+  ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-rate-help .te-inherit{display:none}",
+  ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-rate-help .te-reference{display:inline}",
+  ".te-editor-manual[data-live=true] .te-rate-help .te-inherit,.te-editor-manual[data-live=true] .te-rate-help .te-reference{display:none}",
+  // The two amount rows are mutually exclusive: the shared rule only lays a row out,
+  // so each row's own display wins. The neutral readout stands in for the scriptless
+  // server total, and the calculated row takes the card's full width once the editor
+  // is live. The live flag lands on the editor form, so the live selectors reach the
+  // card's rows through that form (or through the card itself when it is the root).
+  ".te-estimate-manual .te-amount>div{align-items:center;justify-content:space-between;gap:var(--space-3);min-width:0;width:100%}",
+  ".te-estimate-manual .te-amount>div.te-amount-neutral{display:flex}",
+  ".te-estimate-manual .te-amount>div.te-amount-live{display:none}",
+  ".te-editor-manual[data-live=true] .te-estimate-manual .te-amount>div.te-amount-live,.te-estimate-manual[data-live=true] .te-amount>div.te-amount-live{display:flex}",
+  ".te-editor-manual[data-live=true] .te-estimate-manual .te-amount>div.te-amount-neutral,.te-editor-manual[data-live=true] .te-amount>div.te-amount-neutral{display:none}",
+  ".te-estimate-manual .te-amount-neutral strong{color:var(--muted)}",
   // The approved Log time layout: the outer manual entry card, its wider
   // paired-field panel and the narrower 340 px amount panel beside it. Every
   // rule is scoped to the new-entry manual form so saved manual editors keep
