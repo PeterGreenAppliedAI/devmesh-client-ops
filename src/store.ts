@@ -75,6 +75,7 @@ import {
 import { isEffectivelyArchived } from "./archive.ts";
 import { resolvePlacement } from "./ops-placement.ts";
 import { resolveHourlyRate } from "./hourly-rate.ts";
+import { rateBounds, type RateLimits } from "./time-limits.ts";
 import {
   parseTimeEntry,
   projectTimeEntry,
@@ -213,7 +214,16 @@ const TRANSCRIPT_KEYS = ["transcripts"] as const;
 const JOURNAL_STATE_KEYS = [...FLAGS_STATE_KEYS, ...ACTIVITY_KEYS] as const;
 /** The exact top-level keys a version-6 document carries. */
 const PREVIOUS_STATE_KEYS = [...JOURNAL_STATE_KEYS, ...TRANSCRIPT_KEYS] as const;
-const SETTINGS_KEYS = ["weekly_target_hours", "idle_prompt_minutes", "invoice_prefix"] as const;
+/** The three settings every stored document must state. */
+const REQUIRED_SETTINGS_KEYS = [
+  "weekly_target_hours",
+  "idle_prompt_minutes",
+  "invoice_prefix",
+] as const;
+/** The two optional hourly-rate bounds a stored document may carry. */
+const RATE_LIMIT_KEYS = ["lowest_hourly_rate", "highest_hourly_rate"] as const;
+/** Every field a settings object or a settings edit may name. */
+const SETTINGS_KEYS = [...REQUIRED_SETTINGS_KEYS, ...RATE_LIMIT_KEYS] as const;
 const SETTINGS_TOP_KEY = ["settings"] as const;
 const TIMER_KEYS = ["timeEntries", "runningTimer"] as const;
 const STATE_KEYS = [
@@ -327,8 +337,12 @@ export interface WorkItemEdit extends Partial<
   engagementId?: string;
 }
 
-/** The validated workspace time settings persisted in schema 7. */
-export interface TimeSettings {
+/**
+ * The validated workspace time settings persisted in schema 7. The three
+ * required keys are always present; the two optional hourly-rate bounds stay
+ * absent until they are supplied and an explicit zero is a real bound.
+ */
+export interface TimeSettings extends RateLimits {
   /** The weekly target in hours: finite and at least 1. */
   weekly_target_hours: number;
   /** The idle prompt interval in minutes: a positive safe integer. */
@@ -337,8 +351,12 @@ export interface TimeSettings {
   invoice_prefix: string;
 }
 
-/** A partial settings edit; omitted fields keep their current committed value. */
-export type TimeSettingsEdit = Partial<TimeSettings>;
+/**
+ * A partial settings edit; omitted fields keep their current committed value.
+ * Each rate bound also accepts `null`, which removes the stored bound.
+ */
+export type TimeSettingsEdit = Partial<Omit<TimeSettings, keyof RateLimits>> &
+  Partial<Record<keyof RateLimits, number | null>>;
 
 const DEFAULT_TIME_SETTINGS: TimeSettings = {
   weekly_target_hours: 25,
@@ -348,9 +366,12 @@ const DEFAULT_TIME_SETTINGS: TimeSettings = {
 
 /**
  * Validate a complete set of workspace time settings and return a detached
- * copy. The three stored keys are exact, the weekly target is finite and at
+ * copy. The three required keys are exact, the weekly target is finite and at
  * least 1, the idle interval is a positive safe integer and the invoice prefix
- * is single-line text that is trimmed (so blank text clears it).
+ * is single-line text that is trimmed (so blank text clears it). The two
+ * optional hourly-rate bounds may be absent, are each taken only when present
+ * and are validated as a pair through the shared `rateBounds`; without the
+ * copy's effective fallback endpoints.
  */
 export function validateTimeSettings(value: unknown): TimeSettings {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -362,7 +383,7 @@ export function validateTimeSettings(value: unknown): TimeSettings {
       throw new ValidationError(`settings has unsupported field ${JSON.stringify(key)}`);
     }
   }
-  for (const key of SETTINGS_KEYS) {
+  for (const key of REQUIRED_SETTINGS_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(record, key)) {
       throw new ValidationError(`settings is missing field ${JSON.stringify(key)}`);
     }
@@ -382,14 +403,29 @@ export function validateTimeSettings(value: unknown): TimeSettings {
   if (/[\r\n\u2028\u2029]/.test(prefix)) {
     throw new ValidationError("invoice_prefix must be single-line text");
   }
+  const limits: { lowest_hourly_rate?: number; highest_hourly_rate?: number } = {};
+  for (const key of RATE_LIMIT_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    const supplied = record[key];
+    if (typeof supplied !== "number") {
+      throw new ValidationError(`${key} must be a number`);
+    }
+    limits[key] = supplied;
+  }
+  rateBounds(limits);
   return {
     weekly_target_hours: weekly,
     idle_prompt_minutes: idle,
     invoice_prefix: prefix.trim(),
+    ...limits,
   };
 }
 
-/** Extract a validated partial settings edit: only the three stored keys survive. */
+/**
+ * Extract a validated partial settings edit: only the allowed keys survive,
+ * `undefined` means omitted and a rate bound's `null` is kept for the store
+ * to apply as a removal.
+ */
 function settingsEdit(value: unknown): Partial<Record<keyof TimeSettings, unknown>> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new ValidationError("settings edit must be an object");
@@ -3157,7 +3193,11 @@ class StoreImpl implements Store {
     return this.enqueue(() =>
       this.commit((draft: State) => {
         const changes = settingsEdit(edit);
-        const settings = validateTimeSettings({ ...draft.settings, ...changes });
+        const candidate: Record<string, unknown> = { ...draft.settings, ...changes };
+        for (const key of RATE_LIMIT_KEYS) {
+          if (candidate[key] === null) delete candidate[key];
+        }
+        const settings = validateTimeSettings(candidate);
         draft.settings = settings;
         return { value: settings };
       }),
