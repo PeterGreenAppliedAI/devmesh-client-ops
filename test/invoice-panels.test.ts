@@ -730,4 +730,32 @@ describe("unpriced work and context composition", () => {
       buildInvoiceMemo(store.snapshot(), { invoiceNumber: "12", from: START, to: END }),
     );
   });
+
+  it("keeps the literal supplied suffix and digest through the composed review", async () => {
+    const store = await seeded();
+    const suffix = " 12 ";
+    const preview = previewOf(store, suffix);
+    const digest = previewDigest(preview, suffix);
+    const context = {
+      snapshot: store.snapshot(),
+      now: NOW,
+      preview,
+      digest,
+      suffix,
+    };
+    const page = new Page(renderInvoicePreviewFromContext(context, "inv"));
+    const period = new FormPage(page, page.withAttr("data-invoice-period")[0]);
+    assert.equal(period.value("suffix"), suffix, "the period form retains the literal suffix");
+    assert.equal(period.value("from"), START);
+    assert.equal(period.value("to"), END);
+    const confirm = new FormPage(
+      page,
+      page.within(page.withAttr("data-invoice-confirm")[0], "action")
+        .find((element) => element.tag === "form")!,
+    );
+    assert.equal(confirm.values["suffix"], suffix, "the confirmation keeps the literal suffix");
+    assert.equal(confirm.values["digest"], digest, "the supplied digest is kept");
+    assert.equal(confirm.values["invoiceNumber"], preview.invoiceNumber, "the normalized number is kept");
+    assert.equal(confirm.values["invoiceNumber"], "DEMO-12");
+  });
 });
