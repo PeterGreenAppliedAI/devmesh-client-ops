@@ -791,6 +791,8 @@ interface Served {
   readonly taskEdit: string;
   readonly taskCorrection: string;
   readonly transcriptImport: string;
+  /** The engagement edit page: the unchanged hierarchy family's grouped form. */
+  readonly engagementEdit: string;
   readonly clientCreate: string;
   readonly home: string;
   readonly kanban: string;
@@ -854,6 +856,7 @@ async function served(): Promise<Served> {
       taskEdit,
       taskCorrection: refused.body,
       transcriptImport: await page(`/engagements/${ids.engagementId}/transcripts/import`),
+      engagementEdit: await page(`/engagements/${ids.engagementId}/edit`),
       clientCreate: await page("/clients/new"),
       home: await page("/"),
       kanban: await page("/kanban"),
@@ -1171,7 +1174,7 @@ describe("grouped-form-style: grouped record forms shrink and stay bounded", () 
   it("gives every rendered fieldset a zero minimum inline size and a token boundary", async () => {
     const pages = await served();
     const forms: [string, string][] = [
-      ["GET /clients/new", formOf(pages.clientCreate).outer],
+      ["GET /engagements/:id/edit", formOf(pages.engagementEdit).outer],
       ["the task edit form", formOf(pages.taskEdit).outer],
       ["the refused task form", formOf(pages.taskCorrection).outer],
       ["the transcript import form", formOf(pages.transcriptImport).outer],
@@ -1214,6 +1217,53 @@ describe("grouped-form-style: grouped record forms shrink and stay bounded", () 
             assert.equal(effectiveCss(pages.style, label, { width, theme }).get("display"), "block", `${name}: block label`);
           }
         }
+      }
+    }
+    // The client creation page's one Client details card keeps the shared fieldset
+    // rule for a zero minimum inline size and a bounded width. Its group is the
+    // approved icon-headed card rather than a banded section, so the boundary it
+    // is read for is the card's own: the fieldset draws no padding or box, the
+    // form carries the one pixel frame and the header legend carries the one
+    // pixel divider beneath it, both in the divider token of each theme.
+    const clientFields = fieldsetsOf(formOf(pages.clientCreate).outer);
+    assert.equal(clientFields.length, 1, "GET /clients/new renders its one Client details card");
+    assert.match(clientFields[0]!, /<legend[\s>]/, "GET /clients/new: the card opens with its legend");
+    assert.ok(clientFields[0]!.includes("Client details"), "GET /clients/new: the card legend names Client details");
+    const cardForm = element("form", { parent: shell(), attrs: { "data-form": "" } });
+    const cardGroup = element("fieldset", { parent: cardForm, attrs: { "data-client-group": "" } });
+    const cardLegend = element("legend", { parent: cardGroup, attrs: { "data-client-legend": "" } });
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const at = `GET /clients/new ${theme} ${width}`;
+        const css = effectiveCss(pages.style, cardGroup, { width, theme });
+        assert.equal(css.get("min-inline-size"), "0", `${at}: the card group shrinks`);
+        assert.equal(css.get("max-inline-size"), "100%", `${at}: the card group is bounded`);
+        assert.equal(px(css.get("margin-left") ?? ""), 0, `${at}: no inline margin`);
+        assert.equal(px(css.get("margin-right") ?? ""), 0, `${at}: no inline margin`);
+        assert.equal(px(css.get("padding-left") ?? ""), 0, `${at}: the card's own insets replace the group padding`);
+        assert.equal(px(css.get("margin-bottom") ?? ""), 0, `${at}: the card is the whole block`);
+        const divider = themeTokens(pages.style, theme).get("--divider") ?? "";
+        assert.match(divider, /^#[0-9a-f]{6}$/i, `${at}: the divider token is a colour`);
+        const frame = effectiveCss(pages.style, cardForm, { width, theme });
+        assert.equal(frame.get("border-top-style"), "solid", `${at}: the card frame is a visible boundary`);
+        assert.equal(px(frame.get("border-top-width") ?? ""), 1, `${at}: the card frame is one pixel`);
+        assert.ok((frame.get("border-top-color") ?? "").includes(divider), `${at}: the card frame uses the divider token`);
+        const legendCss = effectiveCss(pages.style, cardLegend, { width, theme });
+        const header = legendCss.get("border-bottom") ?? "";
+        assert.match(header, /^1px solid #/, `${at}: the header legend draws a one pixel solid divider`);
+        assert.ok(header.includes(divider), `${at}: the header divider uses the divider token`);
+        assert.equal(px(legendCss.get("font-size") ?? ""), 20, `${at}: legend size`);
+        assert.equal(Number(legendCss.get("font-weight")), 600, `${at}: legend weight`);
+        assert.equal(legendCss.get("max-inline-size"), "100%", `${at}: legend bounded`);
+        assert.equal(legendCss.get("overflow-wrap"), "anywhere", `${at}: long legends wrap`);
+        const background = paintedBackground(pages.style, cardGroup, { width, theme });
+        assert.ok(contrast(background, divider) > 1, `${at}: the divider is visible on the card surface`);
+        assert.ok(
+          contrast(textColour(pages.style, cardLegend, { width, theme }), background) >= 4.5,
+          `${at}: the legend contrasts with the card`,
+        );
+        const label = element("label", { parent: element("div", { parent: cardGroup }) });
+        assert.equal(effectiveCss(pages.style, label, { width, theme }).get("display"), "block", `${at}: block label`);
       }
     }
     // The edit and correction pages keep the whole 200-character project name.
@@ -1908,7 +1958,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
         // the create page carries the plain Home/Cancel pair, and a board's
         // scope picker is its own navigation.
         assert.ok(readHome(pages.home).activityRows.length >= 1, "the served home page lists a recent activity row");
-        assert.ok(/<nav>/.test(pages.clientCreate), "the served create page carries a plain nav");
+        assert.ok(/<nav>/.test(pages.engagementEdit), "the served engagement edit page carries a plain nav");
         const scopeNav = element("a", { classes: ["ui-link"], attrs: { href: "/kanban?scope=x" }, states: ["link"], parent: element("nav", { classes: ["scope-nav"], parent: shell() }) });
         assert.equal(decorationOf(pages.style, scopeNav, options), "none", `${theme} ${width}: a scope-picker link has no resting underline`);
         // A compact list states a record's title as the opening anchor of a
@@ -2346,7 +2396,7 @@ describe("grouped-form-style: structural links, action hovers and target minima"
       }
     }
     // The served create form's one submit is a filled primary action.
-    assert.match(pages.clientCreate, /<button class="action-primary" type="submit">Create client<\/button>/);
+    assert.match(pages.clientCreate, /<button class="action-primary" type="submit">Add client<\/button>/);
   });
 
   it("keeps the anchor minimum after the row-child shrink rule", async () => {
@@ -2635,8 +2685,10 @@ describe("grouped-form-style: the served design resolves at both widths and them
     const rendered = uiLink("/", "Home");
     assert.equal(rendered, '<a href="/" class="ui-link">Home</a>', "the renderer emits one escaped structural anchor");
     // A create page's plain Home/Cancel pair is exactly the renderer's output,
-    // not a second copy of the anchor markup.
-    const nav = /<nav>([\s\S]*?)<\/nav>/.exec(pages.clientCreate)?.[1] ?? "";
+    // not a second copy of the anchor markup. The client form now ends on its
+    // own footer Cancel link, so the plain pair is read on the unchanged
+    // transcript import page.
+    const nav = /<nav>([\s\S]*?)<\/nav>/.exec(pages.engagementEdit)?.[1] ?? "";
     assert.ok(nav.includes(rendered), "the served plain nav carries the renderer's Home anchor");
     assert.equal((nav.match(/<a [^>]*>(?=[^<]|<\/a>)/g) ?? []).length, 2, "the plain nav carries exactly its Home and Cancel pair");
     for (const tag of nav.match(/<a href="[^"]+" class="ui-link">/g) ?? []) {

@@ -2422,3 +2422,193 @@ describe("hierarchy pages: colliding client names", () => {
     }
   });
 });
+
+describe("client record forms: the hourly rate, the shared card and the footer", () => {
+  it("adds Birch Studio with a rate, shows it to two decimals and refuses a three-decimal edit (D1)", async () => {
+    const server = await running();
+    try {
+      const created = await send(server.origin, {
+        method: "POST",
+        path: "/clients/new",
+        form: { name: "Birch Studio", hourlyRate: "120" },
+      });
+      assert.equal(created.status, 303, "Add client redirects to the new client");
+      const location = redirectTarget(created);
+      assert.equal(location, "/clients/client-1");
+      assert.equal(server.store.snapshot().clients[0]?.hourlyRate, 120, "the rate is stored as a number");
+
+      // The edit form opens with the rate shown to two decimal places.
+      const editPage = await send(server.origin, { path: location + "/edit" });
+      assert.equal(editPage.status, 200);
+      const editForm = readForm(editPage.body);
+      assert.equal(editForm.control("hourlyRate")!.value, "120.00", "the edit shows 120.00");
+      assert.equal(editForm.submitLabel, "Save client");
+      assert.deepEqual(editForm.legends, ["Client details"]);
+
+      const before = JSON.stringify(server.store.snapshot());
+      const activity = await send(server.origin, { path: "/" });
+      assert.equal(activity.status, 200);
+      const refused = await send(server.origin, {
+        method: "POST",
+        path: location + "/edit",
+        form: { id: "client-1", name: "Birch Studio", hourlyRate: "12.345", contacts: "Mira" },
+      });
+      assert.equal(refused.status, 400, "a three-decimal rate is refused");
+      assert.equal(JSON.stringify(server.store.snapshot()), before, "the refusal changed nothing, activity included");
+      const correction = readForm(refused.body);
+      // The submitted strings stay authoritative on refusal, and the rate
+      // precision error is associated with the rate control.
+      assert.equal(correction.control("hourlyRate")!.value, "12.345");
+      assert.equal(correction.control("contacts")!.value, "Mira");
+      assert.equal(correction.control("hourlyRate")!.invalid, true);
+      assert.match(correction.message("hourlyRate"), /Hourly rate \(\$\) must be a nonnegative dollar amount/);
+      assert.deepEqual(correction.values.id, "client-1", "the fixed identity still targets the URL record");
+      assert.equal(server.store.snapshot().clients[0]?.hourlyRate, 120, "the stored rate is still 120");
+
+      // Correcting the rate to blank clears it and keeps contacts.
+      const saved = await send(server.origin, {
+        method: "POST",
+        path: correction.action,
+        form: { ...correction.values, hourlyRate: "", contacts: "Mira" },
+      });
+      assert.equal(saved.status, 303);
+      assert.equal(redirectTarget(saved), location);
+      const stored = server.store.snapshot().clients[0]!;
+      assert.equal(stored.hourlyRate, undefined, "a blank edit clears the rate");
+      assert.equal(stored.contacts, "Mira", "the rest of the profile is kept");
+      const reopened = readForm((await send(server.origin, { path: location + "/edit" })).body);
+      assert.equal(reopened.control("hourlyRate")!.value, "", "an unset rate opens blank");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("accepts blank and zero creation, trimmed fractional input, and preserves an omitted edit rate", async () => {
+    const server = await running();
+    try {
+      const blank = await send(server.origin, {
+        method: "POST",
+        path: "/clients/new",
+        form: { name: "Blank Rate", hourlyRate: "   " },
+      });
+      assert.equal(blank.status, 303, "blank creation is accepted");
+      assert.equal(redirectTarget(blank), "/clients/client-1");
+      assert.equal(server.store.snapshot().clients[0]!.hourlyRate, undefined, "blank creation leaves the rate unset");
+
+      const zero = await send(server.origin, {
+        method: "POST",
+        path: "/clients/new",
+        form: { name: "Zero Rate", hourlyRate: "0" },
+      });
+      assert.equal(zero.status, 303);
+      assert.equal(server.store.snapshot().clients[1]!.hourlyRate, 0, "zero is a real rate");
+      const zeroEdit = readForm((await send(server.origin, { path: "/clients/client-2/edit" })).body);
+      assert.equal(zeroEdit.control("hourlyRate")!.value, "0.00", "zero opens as 0.00");
+
+      const fractional = await send(server.origin, {
+        method: "POST",
+        path: "/clients/new",
+        form: { name: "Fractional", hourlyRate: " 75.5 " },
+      });
+      assert.equal(fractional.status, 303, "trimmed fractional input is accepted");
+      assert.equal(server.store.snapshot().clients[2]!.hourlyRate, 75.5);
+      const fractionalEdit = readForm((await send(server.origin, { path: "/clients/client-3/edit" })).body);
+      assert.equal(fractionalEdit.control("hourlyRate")!.value, "75.50");
+
+      // An edit that omits the rate keeps the stored one.
+      const omitted = await send(server.origin, {
+        method: "POST",
+        path: "/clients/client-3/edit",
+        form: { id: "client-3", name: "Fractional renamed" },
+      });
+      assert.equal(omitted.status, 303);
+      assert.equal(server.store.snapshot().clients[2]!.hourlyRate, 75.5, "an omitted rate is preserved");
+      assert.equal(server.store.snapshot().clients[2]!.name, "Fractional renamed");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses malformed, negative and nonfinite rates while preserving the submitted text", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Rate Guard", hourlyRate: 90 });
+      for (const bad of ["abc", "-5", "1e3", "12.345", "Infinity", "NaN", "12,50"]) {
+        const before = JSON.stringify(server.store.snapshot());
+        const reply = await send(server.origin, {
+          method: "POST",
+          path: `/clients/${client.id}/edit`,
+          form: { id: client.id, name: "Rate Guard", hourlyRate: bad },
+        });
+        assert.equal(reply.status, 400, `${JSON.stringify(bad)} is refused`);
+        assert.equal(JSON.stringify(server.store.snapshot()), before, `${JSON.stringify(bad)} wrote nothing`);
+        const form = readForm(reply.body);
+        assert.equal(form.control("hourlyRate")!.value, bad, `${JSON.stringify(bad)} stays visible exactly as submitted`);
+        assert.equal(form.control("hourlyRate")!.invalid, true, `${JSON.stringify(bad)} marks its control invalid`);
+        assert.match(form.message("hourlyRate"), /nonnegative dollar amount/);
+        assert.equal(form.submitLabel, "Save client");
+      }
+      // Whitespace around a refused value is kept verbatim too.
+      const spaced = await send(server.origin, {
+        method: "POST",
+        path: `/clients/${client.id}/edit`,
+        form: { id: client.id, name: "Rate Guard", hourlyRate: " 12.345 " },
+      });
+      assert.equal(spaced.status, 400);
+      assert.equal(readForm(spaced.body).control("hourlyRate")!.value, " 12.345 ");
+      assert.equal(server.store.snapshot().clients[0]!.hourlyRate, 90);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the fixed identity and shows the archive-derived Status in a disabled indication", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Fixed Identity" });
+      // A conflicting id is refused on the URL record's own form.
+      const conflict = await send(server.origin, {
+        method: "POST",
+        path: `/clients/${client.id}/edit`,
+        form: { id: "client-99", name: "Fixed Identity", hourlyRate: "50" },
+      });
+      assert.equal(conflict.status, 400, "a conflicting identity is refused");
+      const conflictForm = readForm(conflict.body);
+      assert.equal(conflictForm.values.id, client.id, "the corrected form posts back the URL record");
+      assert.equal(conflictForm.action, `/clients/${client.id}/edit`);
+
+      // The active edit page shows one disabled, unnamed Status indication
+      // reading Active, and it is never submitted.
+      const activePage = await send(server.origin, { path: `/clients/${client.id}/edit` });
+      const active = readForm(activePage.body);
+      // Status is a disabled, unnamed select, so it shows the lifecycle word
+      // without ever becoming a submitted field.
+      const statusSelect = activePage.body.match(/<select id="field-status" disabled>([\s\S]*?)<\/select>/);
+      assert.ok(statusSelect !== null, "the card carries one disabled Status select");
+      assert.ok(statusSelect![0].includes("<option selected>Active</option>"), "the active edit reads Active");
+      assert.ok(!Object.hasOwn(active.values, "status"), "no status value is submitted");
+      assert.ok(!/name="status"/.test(activePage.body), "Status carries no name");
+      // The footer Cancel links to the encoded client detail on edit.
+      const cancel = (document: string): string | undefined =>
+        /<a href="([^"]+)" class="action-secondary ui-link">Cancel<\/a>/.exec(document)?.[1];
+      assert.equal(cancel(activePage.body), `/clients/${client.id}`, "edit Cancel leads to the client detail");
+      // The add form's Cancel leads to the list.
+      const addPage = await send(server.origin, { path: "/clients/new" });
+      assert.equal(cancel(addPage.body), "/clients", "add Cancel leads to the client list");
+      const addShell = readShell(addPage.body);
+      assert.deepEqual(addShell.headings(), ["Add client"], "the create heading reads Add client");
+
+      // Archive the client: the edit form derives Archived and keeps the notice.
+      await server.store.setArchived("client", client.id, true);
+      const archivedPage = await send(server.origin, { path: `/clients/${client.id}/edit` });
+      assert.equal(archivedPage.status, 200, "an archived client's edit page still opens");
+      const archivedSelect = archivedPage.body.match(/<select id="field-status" disabled>([\s\S]*?)<\/select>/);
+      assert.ok(archivedSelect !== null, "the archived edit still carries the disabled Status select");
+      assert.ok(archivedSelect![0].includes("<option selected>Archived</option>"), "the archived edit reads Archived");
+      assert.ok(!/name="status"/.test(archivedPage.body), "Status stays unnamed");
+      assert.match(archivedPage.body, /data-archive-notice|Restore/, "the archive notice is retained");
+    } finally {
+      await server.close();
+    }
+  });
+});

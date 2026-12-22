@@ -1070,7 +1070,7 @@ describe("app frame: the full-width masthead and the visible shortcuts", () => {
     try {
       await seed(server.store);
       for (const [path, section, href, heading] of [
-        ["/clients/new", "Clients", "/clients", "New client"],
+        ["/clients/new", "Clients", "/clients", "Add client"],
         ["/new/task", "Tasks", "/tasks", "Add task"],
       ] as const) {
         const reply = await send(server.origin, { path });

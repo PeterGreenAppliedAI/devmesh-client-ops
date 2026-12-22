@@ -258,11 +258,11 @@ export class FormPage {
     return buttons.length === 1 ? visibleText(buttons[0]) : "";
   }
 
-  /** Every named control of the form, hidden ones included, in document order. */
+  /** Every control element of the form, named or not, hidden ones included, in document order. */
   private get elements(): readonly PageElement[] {
     return this.page
       .descendants(this.element)
-      .filter((child) => ["input", "textarea", "select"].includes(child.tag) && attrOf(child, "name") !== "");
+      .filter((child) => ["input", "textarea", "select"].includes(child.tag));
   }
 
   /** The label element associated with a control's own id. */
@@ -295,8 +295,18 @@ export class FormPage {
     return text.startsWith("\n") ? text.slice(1) : text;
   }
 
-  /** Every control of the form, in document order. */
+  /** Every named control of the form, hidden ones included, in document order. */
   get controls(): readonly FormControl[] {
+    return this.allControls.filter((control) => control.name !== "");
+  }
+
+  /**
+   * Every control the form renders, named or unnamed, hidden ones included, in
+   * document order. An unnamed control is never submitted by a browser; it is
+   * read here so a suite can say which indication it is and that it is
+   * disabled, without mistaking any other control for it.
+   */
+  get allControls(): readonly FormControl[] {
     return this.elements.map((element) => {
       const type = element.tag === "input"
         ? (attrOf(element, "type") || "text").toLowerCase()

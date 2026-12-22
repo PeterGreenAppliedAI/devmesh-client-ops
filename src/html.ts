@@ -385,6 +385,14 @@ export interface FormPresentation {
   readonly groups?: readonly FormGroup[];
   readonly submitLabel?: string;
   /**
+   * Opt-in client-form presentation metadata: the mode the form is drawn in,
+   * the Cancel destination its footer links to, the archive-derived Status
+   * indication shown beside the rate and the help sentence belonging to the
+   * rate control. Absent for every other family, which keeps the shared grouped
+   * form exactly as it was.
+   */
+  readonly client?: ClientFormPresentation;
+  /**
    * The submit button's variant. A principal create or save submission is
    * `primary` (the default); a correction that is not the page's principal
    * write — a refused board Move — states `secondary`, and `renderForm`
@@ -399,6 +407,17 @@ export interface FormPresentation {
  * A route asks for the presentation of the mode it renders, so a family's GET
  * and its correction page are drawn from the same definition.
  */
+/** The client form's own presentation metadata, built once per mode. */
+export interface ClientFormPresentation {
+  readonly mode: "create" | "edit";
+  /** The Cancel destination: `/clients` on add, the encoded detail on edit. */
+  readonly cancelHref: string;
+  /** The archive-derived Status word shown in the disabled indication. */
+  readonly statusLabel: string;
+  /** The rate help sentence shown below the rate and named by its input. */
+  readonly help: string;
+}
+
 export interface RecordFormDefinition {
   readonly groups: readonly FormGroup[];
   readonly labels: { readonly create: string; readonly save: string };
@@ -1281,7 +1300,9 @@ export function renderForm(options: {
       `<input type="hidden" name="${escapeHtml(field.name)}" value="${escapeHtml(hiddenValue)}">`,
     );
   }
-  if (presentation === undefined) {
+  if (presentation !== undefined && presentation.client !== undefined) {
+    parts.push(...renderClientFormParts(options.fields, values, errors, shown, idPrefix, presentation));
+  } else if (presentation === undefined) {
     for (const field of options.fields) {
       if (field.hidden) continue;
       parts.push(renderControl(field, values, errors, shown, idPrefix));
@@ -1331,9 +1352,87 @@ export function renderForm(options: {
     presentation === undefined
       ? ""
       : ` class="${presentation.submitVariant === "secondary" ? "action-secondary" : "action-primary"}"`;
-  parts.push(`<button${primary} type="submit">${escapeHtml(label)}</button>`);
+  const submit = `<button${primary} type="submit">${escapeHtml(label)}</button>`;
+  if (presentation?.client !== undefined) {
+    // The client form ends on its action footer: the outlined Cancel link back
+    // to the list or the record, then the one filled primary submit.
+    parts.push(`<div class="form-buttons">${secondaryLink(presentation.client.cancelHref, "Cancel", true)}${submit}</div>`);
+  } else {
+    parts.push(submit);
+  }
   parts.push("</form>");
   return parts.join("\n");
+}
+
+/**
+ * The client form's one marked card: a building-icon legend heading the single
+ * Client details group, the ordered controls in two equal shrinkable columns
+ * with the currency inset beside the disabled, unnamed Status indication, the
+ * mode-specific rate help and the paired textareas. Every control still comes
+ * from the shared control renderer, so labels, escaping, invalid marks and
+ * inline corrections are unchanged.
+ */
+function renderClientFormParts(
+  fields: readonly FieldSpec[],
+  values: Readonly<Record<string, string>>,
+  errors: readonly FieldError[],
+  shown: (message: string, field?: FieldSpec) => string,
+  idPrefix: string,
+  presentation: FormPresentation,
+): readonly string[] {
+  const client = presentation.client;
+  if (client === undefined) return [];
+  const visible = fields.filter((field) => !field.hidden);
+  const byName = new Map(visible.map((field) => [field.name, field]));
+  const helpId = `${idPrefix}field-hourlyRate-help`;
+  const wide = new Set(["name", "background"]);
+  const cards: string[] = [];
+  const rendered = new Set<string>();
+  for (const group of presentation.groups ?? []) {
+    const body: string[] = [];
+    for (const name of group.fields) {
+      if (rendered.has(name)) continue;
+      const field = byName.get(name);
+      if (field === undefined) continue;
+      rendered.add(name);
+      const cell = wide.has(name) ? `<div class="wide">` : `<div>`;
+      if (name === "hourlyRate") {
+        body.push(
+          `${cell}${renderControl(field, values, errors, shown, idPrefix, {
+            currency: true,
+            optionalSpan: true,
+            describedBy: [helpId],
+          })}</div>`,
+        );
+        body.push(
+          `<div><label for="${escapeHtml(`${idPrefix}field-status`)}">Status</label>` +
+            `<select id="${escapeHtml(`${idPrefix}field-status`)}" disabled>` +
+            ["Active", "Archived"]
+              .map(
+                (word) =>
+                  `<option${word === client.statusLabel ? " selected" : ""}>${escapeHtml(word)}</option>`,
+              )
+              .join("") +
+            `</select></div>`,
+        );
+        body.push(`<p id="${escapeHtml(helpId)}" class="rate-help wide" data-client-rate-help>${escapeHtml(client.help)}</p>`);
+      } else {
+        body.push(`${cell}${renderControl(field, values, errors, shown, idPrefix, { optionalSpan: true })}</div>`);
+      }
+    }
+    if (body.length === 0) continue;
+    cards.push(`<fieldset data-client-group>`);
+    cards.push(`<legend data-client-legend><span class="head-icon">${icon("clients")}</span><span>${escapeHtml(group.legend)}</span></legend>`);
+    cards.push(`<div class="client-fields" data-client-fields>${body.join("\n")}</div>`);
+    cards.push(`</fieldset>`);
+  }
+  const ungrouped = visible.filter((field) => !rendered.has(field.name));
+  if (ungrouped.length > 0) {
+    cards.push(`<fieldset><legend>Other details</legend>`);
+    cards.push(ungrouped.map((field) => renderControl(field, values, errors, shown, idPrefix)).join("\n"));
+    cards.push(`</fieldset>`);
+  }
+  return cards;
 }
 
 /**
@@ -1359,12 +1458,23 @@ export function renderField(
  * several reported problems keeps every message and every id distinct, and the
  * control's `aria-describedby` names them all.
  */
+/** The optional presentation extras a client control carries. */
+interface ControlExtras {
+  /** True for the rate input: the decorative dollar prefix sits outside it. */
+  readonly currency?: boolean;
+  /** True to mark the optional suffix as its own muted span. */
+  readonly optionalSpan?: boolean;
+  /** Extra ids the control is described by, after any of its own messages. */
+  readonly describedBy?: readonly string[];
+}
+
 function renderControl(
   field: FieldSpec,
   values: Readonly<Record<string, string>>,
   errors: readonly FieldError[],
   shown: (message: string, field?: FieldSpec) => string,
   idPrefix = "",
+  extras: ControlExtras = {},
 ): string {
   const parts: string[] = [];
   const value = values[field.name] ?? field.value ?? "";
@@ -1373,16 +1483,24 @@ function renderControl(
   const id = `${idPrefix}field-${field.name}`;
   const fieldErrors = errors.filter((candidate) => candidate.field === field.name);
   const errorIds = fieldErrors.map((_, index) => (index === 0 ? `${id}-error` : `${id}-error-${index + 1}`));
-  const described = errorIds.map((errorId) => escapeHtml(errorId)).join(" ");
-  const invalid =
-    errorIds.length === 0
-      ? ""
-      : ` aria-invalid="true" aria-describedby="${described}"`;
+  const tokens = [...errorIds, ...(extras.describedBy ?? [])];
+  const described = tokens.map((token) => escapeHtml(token)).join(" ");
+  const invalidFlags = errorIds.length === 0 ? "" : ` aria-invalid="true"`;
+  const invalid = described === "" ? invalidFlags : `${invalidFlags} aria-describedby="${described}"`;
   const escapedId = escapeHtml(id);
   const required = field.required ? " required" : "";
   const label = field.optional === true ? `${field.label} (optional)` : field.label;
+  const shownLabel =
+    extras.optionalSpan === true && field.optional === true
+      ? `${escapeHtml(field.label)} <span class="te-optional">(optional)</span>`
+      : escapeHtml(label);
   parts.push(`<div>`);
-  parts.push(`<label for="${escapedId}">${escapeHtml(label)}</label>`);
+  parts.push(`<label for="${escapedId}">${shownLabel}</label>`);
+  if (extras.currency === true) {
+    // The dollar prefix is decorative and sits outside the submitted input, so
+    // the value the store sees is the typed amount alone.
+    parts.push(`<div class="rate-field"><span aria-hidden="true">$</span>`);
+  }
   if (field.type === "textarea") {
     // The HTML parser discards one line feed immediately after the opening
     // tag, so a value starting with CR or LF needs an extra literal LF for
@@ -1439,6 +1557,7 @@ function renderControl(
       `<input type="${inputType(field, value)}" id="${escapedId}" name="${escapeHtml(field.name)}" value="${escapeHtml(value)}"${required}${invalid}>`,
     );
   }
+  if (extras.currency === true) parts.push(`</div>`);
   // Every inline correction of this control sits inside one container marked
   // with the field it corrects, and the paragraph inside it keeps the markup it
   // has always had. A reader finds the corrections the page shows beside a
