@@ -393,10 +393,10 @@ export interface FormPresentation {
    */
   readonly client?: ClientFormPresentation;
   /**
-   * Opt-in engagement creation presentation metadata: the linked parent client
+   * Opt-in engagement card presentation metadata: the linked parent client
    * its heading names, the client's own rate (null when unset) the local rate
    * explanation falls back to, and the Cancel destination its footer links to.
-   * Absent for the full edit form and every other family.
+   * Absent for every other family; the full edit form supplies it too.
    */
   readonly engagement?: EngagementFormPresentation;
   /**
@@ -421,8 +421,15 @@ export interface EngagementFormPresentation {
   readonly clientName: string;
   /** The parent client's dollar rate, or null when it has none. */
   readonly clientRate: number | null;
-  /** The Cancel destination: the encoded parent client's detail page. */
+  /** The Cancel destination: the encoded parent client's detail page, or the
+   * encoded engagement detail page on the full edit form. */
   readonly cancelHref: string;
+  /**
+   * True on the full edit form only, which adds the sentence `Changes to the
+   * rate apply only to new entries.` beneath the rate explanation. Add keeps
+   * its fresh-form guidance alone.
+   */
+  readonly historicalNote?: boolean;
 }
 
 /**
@@ -1563,6 +1570,9 @@ function renderEngagementFormParts(
     );
     cards.push(`<div class="engagement-fields" data-engagement-fields>${body.join("\n")}</div>`);
     cards.push(engagementRateExplanation(engagement, helpId));
+    if (engagement.historicalNote === true) {
+      cards.push(`<p class="tw-sub" data-engagement-rate-note>Changes to the rate apply only to new entries.</p>`);
+    }
     cards.push(`</div>`);
     cards.push(`</fieldset>`);
   }

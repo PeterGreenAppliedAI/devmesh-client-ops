@@ -216,7 +216,7 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
     const editPage = await send(base, { path: `${engagementPath}/edit` });
     assert.equal(editPage.status, 200);
     const editForm = readForm(editPage.body);
-    assert.equal(editForm.value("hourlyRate"), "120");
+    assert.equal(editForm.value("hourlyRate"), "120.00");
     assert.equal(editForm.value("roundingRule"), "half_hour");
 
     // The pre-existing 50-minute entry keeps its hours and amount.
@@ -272,7 +272,7 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
     assert.equal(stored.hourlyRate, 0);
     assert.equal(stored.roundingRule, "whole_hour", "an omitted rule keeps the stored one");
     const zeroForm = readForm((await send(base, { path: `/engagements/${id}/edit` })).body);
-    assert.equal(zeroForm.value("hourlyRate"), "0");
+    assert.equal(zeroForm.value("hourlyRate"), "0.00");
 
     // An explicitly blank rate clears it.
     await send(base, { method: "POST", path: `/engagements/${id}/edit`, form: { id, hourlyRate: "" } });
@@ -280,6 +280,153 @@ describe("engagement terms: create, Details edit, popover and scoped timer", () 
     assert.equal(stored.hourlyRate, undefined, "a blank edit clears the stored rate");
     const blankForm = readForm((await send(base, { path: `/engagements/${id}/edit` })).body);
     assert.equal(blankForm.value("hourlyRate"), "");
+  });
+
+  it("explains the client fallback on the full Edit engagement form and its refusal (D1, D2)", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    const birch = await store.createClient({ name: "Birch Studio", hourlyRate: 120 });
+    const unpriced = await store.createClient({ name: "Unset Rate Co" });
+    const zeroClient = await store.createClient({ name: "Zero Rate Co", hourlyRate: 0 });
+
+    // D1: Survey carries its own 125 with Half hour under Birch Studio at 120.
+    const engagement = await store.createEngagement({
+      clientId: birch.id,
+      name: "Survey",
+      objectives: "Grow",
+      status: "active",
+      hourlyRate: 125,
+      roundingRule: "half_hour",
+    });
+    const editPath = `/engagements/${engagement.id}/edit`;
+    const opened = await send(base, { path: editPath });
+    assert.equal(opened.status, 200);
+    assert.equal(/<h1>([^<]*)<\/h1>/.exec(opened.body)?.[1], "Edit engagement", "the edit page is headed Edit engagement");
+    const fresh = readForm(opened.body);
+    assert.equal(fresh.action, editPath, "the form posts to itself");
+    assert.equal(fresh.submitLabel, "Save engagement");
+    assert.equal(fresh.value("hourlyRate"), "125.00", "the stored own rate reads to two places");
+    assert.equal(fresh.value("roundingRule"), "half_hour");
+    assert.equal(fresh.value("id"), engagement.id, "the authoritative id travels hidden");
+    assert.deepEqual(fresh.legends, ["Engagement details"]);
+    const linkedClient = fresh.page.links(fresh.element).find((anchor) => visibleText(anchor) === "Birch Studio");
+    assert.equal(linkedClient?.href, `/clients/${birch.id}`, "the card links the owning client");
+    const ownNote = rateExplanation(fresh);
+    assert.ok(ownNote !== undefined, "the edit form carries the rate explanation");
+    const ownText = visibleText(ownNote);
+    assert.ok(
+      ownText.includes("This engagement uses its own rate. Clear the field to use the client rate of $120.00 per hour."),
+      ownText,
+    );
+    assert.ok(ownText.includes("Enter 0 for $0.00."), "the zero guidance is stated");
+    const rateLink = fresh.page.links(ownNote).find((anchor) => visibleText(anchor) === "client rate");
+    assert.equal(rateLink?.href, `/clients/${birch.id}#profile`, "the client rate links to the encoded profile");
+    assert.ok(
+      visibleText(fresh.page.elements.find((element) =>
+        element.attrs.some((entry) => entry.name === "data-engagement-rate-note"),
+      )).includes("Changes to the rate apply only to new entries."),
+      "the edit form states the historical-price note",
+    );
+    const cancel = fresh.page.links(fresh.element).filter((anchor) => visibleText(anchor) === "Cancel");
+    assert.equal(cancel.length, 1, "one Cancel destination in the footer");
+    assert.equal(cancel[0]?.href, `/engagements/${engagement.id}`, "Cancel returns to the engagement detail");
+    assert.ok(!opened.body.includes(">Home</a>"), "the standalone Home navigation is suppressed");
+    assert.equal(Object.hasOwn(fresh.values, "clientRate"), false, "the fallback is never a submitted control");
+
+    // Typing and clearing switches the visible sentence in the browser.
+    await browserFixture.withPage({ origin: base, path: editPath }, { width: 1366, theme: "light" }, async (page) => {
+      const note = page.locator("[data-engagement-rate-help]");
+      const input = page.locator('input[name="hourlyRate"]');
+      assert.ok(
+        (await note.innerText()).includes("This engagement uses its own rate."),
+        "a populated rate explains its own precedence",
+      );
+      await input.fill("");
+      assert.ok(
+        (await note.innerText()).includes("Leave blank to use the client rate of $120.00 per hour."),
+        "clearing switches to the client explanation",
+      );
+      await input.fill("0");
+      assert.ok(
+        (await note.innerText()).includes("This engagement uses its own rate."),
+        "a typed zero explains the own rate",
+      );
+    });
+
+    // Clearing the stored rate and saving stores no own rate and keeps Half hour.
+    const cleared = await send(base, { method: "POST", path: editPath, form: { ...fresh.values, hourlyRate: "" } });
+    assert.equal(redirectTarget(cleared), `/engagements/${engagement.id}`);
+    let stored = engagementOf(store, engagement.id);
+    assert.equal(stored.hourlyRate, undefined, "a blank edit removes the override");
+    assert.equal(stored.roundingRule, "half_hour", "the stored rule is retained");
+    const clearedForm = readForm((await send(base, { path: editPath })).body);
+    assert.equal(clearedForm.value("hourlyRate"), "", "an absent own rate stays blank");
+
+    // D2: a zero rate opens as 0.00 with the own-rate explanation, and an
+    // over-precise edit is refused with the entered values and the fallback.
+    await store.updateEngagement(engagement.id, { hourlyRate: 0 });
+    const zeroopened = readForm((await send(base, { path: editPath })).body);
+    assert.equal(zeroopened.value("hourlyRate"), "0.00", "a stored zero reads 0.00");
+    assert.ok(
+      visibleText(rateExplanation(zeroopened)).includes("This engagement uses its own rate."),
+      "a stored zero explains the own rate",
+    );
+    const before = JSON.stringify(store.snapshot());
+    const refused = await send(base, {
+      method: "POST",
+      path: editPath,
+      form: { ...zeroopened.values, hourlyRate: "12.345", objectives: "Review costs" },
+    });
+    assert.equal(refused.status, 400);
+    assert.equal(JSON.stringify(store.snapshot()), before, "a refused edit writes nothing");
+    const correction = readForm(refused.body);
+    assert.equal(/<h1>([^<]*)<\/h1>/.exec(refused.body)?.[1], "Edit engagement", "the refusal keeps the edit heading");
+    assert.equal(correction.submitLabel, "Save engagement", "the refusal keeps the Save engagement button");
+    assert.equal(correction.value("hourlyRate"), "12.345", "the raw submitted rate stays");
+    assert.equal(correction.value("objectives"), "Review costs", "the entered objectives stay");
+    assert.equal(correction.value("roundingRule"), "half_hour", "the selected rule stays");
+    assert.equal(correction.value("id"), engagement.id, "the authoritative id survives the refusal");
+    assert.ok(correction.alert.includes("two decimal places"), "the precision error is stated");
+    assert.equal(correction.control("hourlyRate")?.invalid, true, "the rate is marked invalid");
+    assert.ok(visibleText(rateExplanation(correction)).includes("$120.00"), "the refusal keeps the client fallback");
+    assert.equal(engagementOf(store, engagement.id).hourlyRate, 0, "the stored rate stays zero");
+
+    // An omitted control on a partial refusal keeps the stored value, and an
+    // unset client price explains the unpriced outcome while a zero client
+    // price names $0.00.
+    const partial = await send(base, {
+      method: "POST",
+      path: editPath,
+      form: { id: engagement.id, name: "   ", hourlyRate: "12.345" },
+    });
+    assert.equal(partial.status, 400);
+    const partialForm = readForm(partial.body);
+    assert.equal(partialForm.value("objectives"), "Grow", "an omitted control keeps its stored value");
+    assert.equal(partialForm.value("roundingRule"), "half_hour");
+
+    const unsetEngagement = await store.createEngagement({ clientId: unpriced.id, name: "Plain", status: "planned" });
+    const unsetForm = readForm((await send(base, { path: `/engagements/${unsetEngagement.id}/edit` })).body);
+    const unsetText = visibleText(rateExplanation(unsetForm));
+    assert.ok(unsetText.includes("leave the engagement unpriced"), unsetText);
+    const profileLink = unsetForm.page.links(rateExplanation(unsetForm)!).find((anchor) => visibleText(anchor) === "Profile");
+    assert.equal(profileLink?.href, `/clients/${unpriced.id}#profile`);
+
+    const zeroEngagement = await store.createEngagement({ clientId: zeroClient.id, name: "Free", status: "planned" });
+    const zeroClientForm = readForm((await send(base, { path: `/engagements/${zeroEngagement.id}/edit` })).body);
+    assert.ok(
+      visibleText(rateExplanation(zeroClientForm)).includes("client rate of $0.00 per hour."),
+      "a zero client price is a real fallback price",
+    );
+
+    // Raw submitted markup is escaped on the edit correction page.
+    const escaped = await send(base, {
+      method: "POST",
+      path: editPath,
+      form: { id: engagement.id, name: "<b>X</b>", objectives: "o", status: "active", hourlyRate: "bad", roundingRule: "half_hour" },
+    });
+    assert.equal(escaped.status, 400);
+    assert.ok(escaped.body.includes("&lt;b&gt;X&lt;/b&gt;"), "the submitted markup is escaped");
+    assert.ok(!escaped.body.includes("<b>X</b>"));
   });
 
   it("explains the parent client rate on Add engagement, switches when typing zero, and keeps the fallback display-only", async () => {

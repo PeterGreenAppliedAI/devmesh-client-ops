@@ -1599,6 +1599,129 @@ describe("hierarchy pages", () => {
     }
   });
 
+  it("presents the full Edit engagement form from the owning client and its refusal", async () => {
+    const server = await running();
+    try {
+      const client = await server.store.createClient({ name: "Birch & <Studio>", hourlyRate: 120 });
+      const engagement = await server.store.createEngagement({
+        clientId: client.id,
+        name: "Survey",
+        objectives: "Grow",
+        status: "planned",
+        hourlyRate: 125,
+        roundingRule: "half_hour",
+      });
+      const path = `/engagements/${engagement.id}/edit`;
+      const fresh = await send(server.origin, { path });
+      assert.equal(fresh.status, 200);
+      assert.equal(/<h1>([^<]*)<\/h1>/.exec(fresh.body)?.[1], "Edit engagement", "the page is headed Edit engagement");
+      const form = readForm(fresh.body);
+      assert.equal(form.action, path, "the form posts to itself");
+      assert.equal(form.submitLabel, "Save engagement");
+      assert.deepEqual(form.legends, ["Engagement details"], "the one card heads the grouped controls");
+      assert.deepEqual(
+        form.groups[0]?.controls.filter((control) => !control.hidden).map((control) => control.name),
+        ["name", "objectives", "status", "hourlyRate", "roundingRule"],
+        "the card shows every control once in order",
+      );
+      assert.equal(form.value("id"), engagement.id, "the authoritative id travels hidden");
+      assert.equal(form.value("hourlyRate"), "125.00", "the stored own rate reads to two places");
+      assert.equal(form.value("roundingRule"), "half_hour", "the stored rule stays selected");
+      // The card links the owning client with its stored name escaped.
+      const parent = form.page.links(form.element).filter((anchor) => visibleText(anchor) === "Birch & <Studio>");
+      assert.equal(parent.length, 1, "the card links the owning client once");
+      assert.equal(parent[0]?.href, `/clients/${client.id}`, "the link names the encoded client detail");
+      assert.ok(fresh.body.includes("Birch &amp; &lt;Studio&gt;"), "the stored name is escaped");
+      // The fallback explanation names the client rate and the zero guidance.
+      const explanation = form.page.elements.find((element) =>
+        element.attrs.some((entry) => entry.name === "data-engagement-rate-help"),
+      );
+      assert.ok(explanation !== undefined, "the card carries one rate explanation");
+      const explainText = visibleText(explanation);
+      assert.ok(explainText.includes("This engagement uses its own rate. Clear the field to use the client rate of $120.00 per hour."), explainText);
+      assert.ok(explainText.includes("Enter 0 for $0.00."), "the zero guidance is stated");
+      const rateLink = form.page.links(explanation).find((anchor) => visibleText(anchor) === "client rate");
+      assert.equal(rateLink?.href, `/clients/${client.id}#profile`, "the client rate links to the encoded profile");
+      assert.equal(Object.hasOwn(form.values, "clientRate"), false, "the fallback is never a submitted control");
+      const historical = form.page.elements.find((element) =>
+        element.attrs.some((entry) => entry.name === "data-engagement-rate-note"),
+      );
+      assert.ok(
+        visibleText(historical).includes("Changes to the rate apply only to new entries."),
+        "the edit card states the historical-price note",
+      );
+      // The card's own footer Cancel returns to the engagement detail, and the
+      // standalone Home navigation is suppressed.
+      const cancel = form.page.links(form.element).filter((anchor) => visibleText(anchor) === "Cancel");
+      assert.equal(cancel.length, 1, "one Cancel destination");
+      assert.equal(cancel[0]?.href, `/engagements/${engagement.id}`, "Cancel returns to the engagement detail");
+      assert.ok(!fresh.body.includes(">Home</a>"), "the standalone Home navigation is suppressed");
+
+      // A refused edit keeps the presentation, the submitted values and the
+      // authoritative identity, and writes nothing.
+      const before = JSON.stringify(server.store.snapshot());
+      const refused = await send(server.origin, {
+        method: "POST",
+        path,
+        form: { id: engagement.id, name: "", objectives: "Review costs", status: "active", hourlyRate: "12.345", roundingRule: "whole_hour" },
+      });
+      assert.equal(refused.status, 400);
+      assert.equal(JSON.stringify(server.store.snapshot()), before, "a refused edit writes nothing");
+      assert.equal(/<h1>([^<]*)<\/h1>/.exec(refused.body)?.[1], "Edit engagement", "the refusal keeps the edit heading");
+      const correction = readForm(refused.body);
+      assert.equal(correction.submitLabel, "Save engagement", "the refusal keeps the Save engagement button");
+      assert.deepEqual(correction.legends, ["Engagement details"], "the refusal keeps the one card");
+      assert.equal(correction.value("id"), engagement.id, "the authoritative id survives the refusal");
+      assert.equal(correction.value("hourlyRate"), "12.345", "the raw submitted rate stays");
+      assert.equal(correction.value("objectives"), "Review costs", "the entered objectives stay");
+      assert.equal(correction.value("status"), "active", "the submitted status stays selected");
+      assert.equal(correction.value("roundingRule"), "whole_hour", "the submitted rule stays selected");
+      const invalid = correction.control("hourlyRate")!;
+      assert.equal(invalid.invalid, true, "the rate is marked invalid");
+      assert.ok(invalid.messages.length >= 1, "the rate carries its own correction");
+      assert.ok(refused.body.includes("Birch &amp; &lt;Studio&gt;"), "the refusal keeps the escaped owning name");
+      const refusalNote = correction.page.elements.find((element) =>
+        element.attrs.some((entry) => entry.name === "data-engagement-rate-help"),
+      );
+      assert.ok(visibleText(refusalNote).includes("$120.00"), "the refusal keeps the client fallback");
+      assert.ok(
+        correction.page.links(correction.element).some((anchor) => anchor.href === `/engagements/${engagement.id}` && visibleText(anchor) === "Cancel"),
+        "the refusal keeps the Cancel destination",
+      );
+
+      // An omitted control on a partial refusal keeps its stored value, and a
+      // conflicting id is a summary-only correction on the URL record's form.
+      const partial = await send(server.origin, {
+        method: "POST",
+        path,
+        form: { id: engagement.id, hourlyRate: "12.345" },
+      });
+      assert.equal(partial.status, 400);
+      const partialForm = readForm(partial.body);
+      assert.equal(partialForm.value("objectives"), "Grow", "an omitted control keeps its stored value");
+      assert.equal(partialForm.value("roundingRule"), "half_hour", "an omitted rule keeps the stored one");
+      const conflict = await send(server.origin, {
+        method: "POST",
+        path,
+        form: { id: "engagement-99", name: "Survey" },
+      });
+      assert.equal(conflict.status, 400, "a conflicting identity is refused");
+      const conflictForm = readForm(conflict.body);
+      assert.equal(conflictForm.value("id"), engagement.id, "the corrected form posts back the URL record");
+      assert.equal(conflictForm.action, path);
+
+      // An archived owning client keeps the notice on the edit card.
+      await server.store.setArchived("client", client.id, true);
+      const archived = await send(server.origin, { path });
+      assert.equal(archived.status, 200, "an archived owning client's edit page still opens");
+      assert.match(archived.body, /class="archive-notice" role="status"/, "the archive notice is retained");
+      assert.ok(archived.body.includes("hidden through an archived ancestor"), "the notice names the archived ancestor");
+      assert.equal(readForm(archived.body).submitLabel, "Save engagement", "the archived edit keeps its primary action");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("shows status as a text badge on detail pages, escaped from stored text", async () => {
     const server = await running();
     try {

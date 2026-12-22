@@ -20,6 +20,8 @@ import {
   secondaryLink,
   richLink,
   uiLink,
+  engagementRateHelpId,
+  type EngagementFormPresentation,
   type FieldSpec,
   type FormPresentation,
   type RecordFormDefinition,
@@ -428,22 +430,29 @@ const ENGAGEMENT_CREATE = recordPresentation(ENGAGEMENT_FORM, "create");
 const ENGAGEMENT_SAVE = recordPresentation(ENGAGEMENT_FORM, "save");
 
 /**
- * The engagement creation presentation, built once from the resolved parent
- * client so the fresh form and its refused submission share one definition.
- * The heading and submit wording come from the family's definition; the linked
- * parent, its optional rate and the Cancel destination come from the client.
+ * The engagement card presentation, built once from the resolved parent client
+ * so the fresh form and its refused submission share one definition. Add is the
+ * default; a stored engagement passes it explicitly, which selects the Edit
+ * save wording, the Edit heading, the encoded engagement detail URL for Cancel
+ * and the edit-only historical-price note. The linked parent's identity and
+ * nullable dollar rate always come from the resolved client.
  */
-function engagementPresentation(client: Client): FormPresentation {
-  const path = `/clients/${encodeURIComponent(client.id)}`;
+function engagementPresentation(client: Client, stored?: Engagement): FormPresentation {
+  const base = stored === undefined ? ENGAGEMENT_CREATE : ENGAGEMENT_SAVE;
+  const lastSegment = stored === undefined ? encodeURIComponent(client.id) : encodeURIComponent(stored.id);
+  const cancelHref = stored === undefined
+    ? `/clients/${encodeURIComponent(client.id)}`
+    : `/engagements/${lastSegment}`;
   return {
-    ...ENGAGEMENT_CREATE,
+    ...base,
     engagement: {
-      heading: ENGAGEMENT_CREATE.submitLabel ?? "Add engagement",
+      heading: stored === undefined ? base.submitLabel ?? "Add engagement" : "Edit engagement",
       clientId: client.id,
       clientName: client.name,
       clientRate:
         typeof client.hourlyRate === "number" && Number.isFinite(client.hourlyRate) ? client.hourlyRate : null,
-      cancelHref: path,
+      cancelHref,
+      historicalNote: stored !== undefined,
     },
   };
 }
@@ -1905,6 +1914,28 @@ function clientEditValues(client: object): Record<string, string> {
   return values;
 }
 
+/**
+ * An engagement's edit values: the stored record formatted for the full edit
+ * page, where its own stored rate reads to two decimal places (zero included)
+ * and an absent rate stays blank. The shared `editFormValues` keeps the inline
+ * Details and popover values untouched, so only this formatter is used here.
+ */
+function engagementEditValues(engagement: object): Record<string, string> {
+  const values = editFormValues(engagement);
+  const record = engagement as { readonly hourlyRate?: unknown };
+  if (typeof record.hourlyRate === "number" && Number.isFinite(record.hourlyRate)) {
+    values["hourlyRate"] = record.hourlyRate.toFixed(2);
+  }
+  return values;
+}
+
+/** The stored base values of a refused edit, by the presentation's family. */
+function correctionBase(record: object, presentation: FormPresentation): Record<string, string> {
+  if (presentation.client !== undefined) return clientEditValues(record);
+  if (presentation.engagement !== undefined) return engagementEditValues(record);
+  return editFormValues(record);
+}
+
 function renderHierarchyForm(
   title: string,
   action: string,
@@ -1961,8 +1992,7 @@ function formFailure(
   presentation: FormPresentation,
 ): FormError | null {
   if (!(error instanceof ValidationError)) return null;
-  const base =
-    record === undefined ? {} : presentation.client === undefined ? editFormValues(record) : clientEditValues(record);
+  const base = record === undefined ? {} : correctionBase(record, presentation);
   const filled: Record<string, string> = {};
   for (const field of fields) {
     // A hidden control keeps the server-chosen value; a visible one shows the
@@ -2218,8 +2248,10 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
   }
 
   async function editEngagement(request: HierarchyRequest): Promise<HierarchyResult> {
-    const target = editTarget(snapshot().engagements, request, "engagement");
+    const snap = snapshot();
+    const target = editTarget(snap.engagements, request, "engagement");
     const engagement = target.record;
+    const client = findRecord(snap.clients, engagement.clientId, "client");
     const action = `/engagements/${encodeURIComponent(engagement.id)}/edit`;
     const fields = submissionFields(ENGAGEMENT_FIELDS, hiddenId(engagement.id));
     const values = suppliedFields(request.form, ENGAGEMENT_FIELDS);
@@ -2241,7 +2273,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
         action,
         engagement,
         archiveNoticeFor(snapshot(), engagement, "engagements"),
-        ENGAGEMENT_SAVE,
+        engagementPresentation(client, engagement),
       );
       if (failure !== null) throw failure;
       throw error;
@@ -2421,13 +2453,14 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
         render: (request) => {
           const snap = snapshot();
           const engagement = findRecord(snap.engagements, idFromPath(request.path), "engagement");
+          const client = findRecord(snap.clients, engagement.clientId, "client");
           const fields = submissionFields(ENGAGEMENT_FIELDS, hiddenId(engagement.id));
           return renderHierarchyForm(
             "Edit engagement",
             `/engagements/${encodeURIComponent(engagement.id)}/edit`,
             fields,
-            editFormValues({ ...engagement, id: engagement.id }),
-            ENGAGEMENT_SAVE,
+            engagementEditValues({ ...engagement, id: engagement.id }),
+            engagementPresentation(client, engagement),
             `/engagements/${encodeURIComponent(engagement.id)}`,
             archiveNotice(snap, engagement, { family: "engagements" }),
           );
