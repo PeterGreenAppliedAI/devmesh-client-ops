@@ -1558,17 +1558,18 @@ function isDisabled(attributes: string): boolean {
 }
 
 /**
- * The positions of the form's `<fieldset ... disabled>` elements (and of their
- * closing tags), so a control rendered inside one is recognised as unavailable:
- * a browser does not submit a control of a disabled fieldset even when the
- * control itself carries no `disabled` attribute.
+ * The positions of the form's fieldsets whose opening attributes satisfy
+ * `wanted`, each paired with the index of its own close.
  */
-function disabledFieldsets(inner: string): { readonly start: number; readonly end: number }[] {
+function markedFieldsets(
+  inner: string,
+  wanted: (attributes: string) => boolean,
+): { readonly start: number; readonly end: number }[] {
   const spans: { start: number; end: number }[] = [];
   const tags = [...inner.matchAll(/<fieldset([^>]*)>|<\/fieldset>/g)];
   for (const [index, match] of tags.entries()) {
     if (match[0] === "</fieldset>") continue;
-    if (!isDisabled(match[1])) continue;
+    if (!wanted(match[1])) continue;
     // The fieldset's own close is the first closing tag with no further open
     // fieldset between them, so a nested fieldset's close does not end it.
     let depth = 0;
@@ -1587,6 +1588,24 @@ function disabledFieldsets(inner: string): { readonly start: number; readonly en
     spans.push({ start: match.index!, end });
   }
   return spans;
+}
+
+/**
+ * The positions of the form's `<fieldset ... disabled>` elements (and of their
+ * closing tags), so a control rendered inside one is recognised as unavailable:
+ * a browser does not submit a control of a disabled fieldset even when the
+ * control itself carries no `disabled` attribute.
+ */
+function disabledFieldsets(inner: string): { readonly start: number; readonly end: number }[] {
+  return markedFieldsets(inner, isDisabled);
+}
+
+/**
+ * The client form's own group card, the one place its disabled, unnamed Status
+ * indication is rendered.
+ */
+function isClientGroup(attributes: string): boolean {
+  return /\sdata-client-group(?:[=\s]|>|$)/.test(attributes);
 }
 
 /** True when a control at `index` lies inside one of the disabled fieldsets. */
@@ -1610,6 +1629,7 @@ export function parseForm(document: string): ParsedForm {
   const selects = new Set<string>();
   const inner = form[1];
   const disabledSpans = disabledFieldsets(inner);
+  const clientGroups = markedFieldsets(inner, isClientGroup);
   for (const match of inner.matchAll(/<textarea([^>]*)>([\s\S]*?)<\/textarea>/g)) {
     const name = /\sname="([^"]+)"/.exec(match[1]);
     if (name === null) continue;
@@ -1635,9 +1655,11 @@ export function parseForm(document: string): ParsedForm {
   }
   for (const match of inner.matchAll(/<select([^>]*)>([\s\S]*?)<\/select>/g)) {
     const name = /\sname="([^"]+)"/.exec(match[1]);
-    // A disabled select with no name is a read-only indication (the client
-    // form's Status word), never a submitted control, so it carries no value.
-    if (name === null && isDisabled(match[1])) continue;
+    // Only the client card's disabled, unnamed Status indication inside the
+    // marked client group is read out: it is a read-only indication, never a
+    // submitted control, so it carries no value. Every select outside that
+    // group still has to carry a name.
+    if (name === null && isDisabled(match[1]) && insideDisabledFieldset(clientGroups, match.index!)) continue;
     assert.notEqual(name, null, "the select carries a name");
     const content = match[2];
     // An option inside a disabled optgroup, like a disabled option itself, is

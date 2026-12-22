@@ -1173,11 +1173,6 @@ describe("grouped-form-style: selector specificity", () => {
 describe("grouped-form-style: grouped record forms shrink and stay bounded", () => {
   it("gives every rendered fieldset a zero minimum inline size and a token boundary", async () => {
     const pages = await served();
-    // The client card is the approved icon-headed panel, which sets its legend
-    // as a flex-free grid of icon and label inside the card header, so its
-    // legend is read for the shared accessible grouping and the card's own
-    // bounded panel rules rather than the plain banded legend of the other
-    // families.
     const forms: [string, string][] = [
       ["GET /engagements/:id/edit", formOf(pages.engagementEdit).outer],
       ["the task edit form", formOf(pages.taskEdit).outer],
@@ -1222,6 +1217,53 @@ describe("grouped-form-style: grouped record forms shrink and stay bounded", () 
             assert.equal(effectiveCss(pages.style, label, { width, theme }).get("display"), "block", `${name}: block label`);
           }
         }
+      }
+    }
+    // The client creation page's one Client details card keeps the shared fieldset
+    // rule for a zero minimum inline size and a bounded width. Its group is the
+    // approved icon-headed card rather than a banded section, so the boundary it
+    // is read for is the card's own: the fieldset draws no padding or box, the
+    // form carries the one pixel frame and the header legend carries the one
+    // pixel divider beneath it, both in the divider token of each theme.
+    const clientFields = fieldsetsOf(formOf(pages.clientCreate).outer);
+    assert.equal(clientFields.length, 1, "GET /clients/new renders its one Client details card");
+    assert.match(clientFields[0]!, /<legend[\s>]/, "GET /clients/new: the card opens with its legend");
+    assert.ok(clientFields[0]!.includes("Client details"), "GET /clients/new: the card legend names Client details");
+    const cardForm = element("form", { parent: shell(), attrs: { "data-form": "" } });
+    const cardGroup = element("fieldset", { parent: cardForm, attrs: { "data-client-group": "" } });
+    const cardLegend = element("legend", { parent: cardGroup, attrs: { "data-client-legend": "" } });
+    for (const theme of THEMES) {
+      for (const width of WIDTHS) {
+        const at = `GET /clients/new ${theme} ${width}`;
+        const css = effectiveCss(pages.style, cardGroup, { width, theme });
+        assert.equal(css.get("min-inline-size"), "0", `${at}: the card group shrinks`);
+        assert.equal(css.get("max-inline-size"), "100%", `${at}: the card group is bounded`);
+        assert.equal(px(css.get("margin-left") ?? ""), 0, `${at}: no inline margin`);
+        assert.equal(px(css.get("margin-right") ?? ""), 0, `${at}: no inline margin`);
+        assert.equal(px(css.get("padding-left") ?? ""), 0, `${at}: the card's own insets replace the group padding`);
+        assert.equal(px(css.get("margin-bottom") ?? ""), 0, `${at}: the card is the whole block`);
+        const divider = themeTokens(pages.style, theme).get("--divider") ?? "";
+        assert.match(divider, /^#[0-9a-f]{6}$/i, `${at}: the divider token is a colour`);
+        const frame = effectiveCss(pages.style, cardForm, { width, theme });
+        assert.equal(frame.get("border-top-style"), "solid", `${at}: the card frame is a visible boundary`);
+        assert.equal(px(frame.get("border-top-width") ?? ""), 1, `${at}: the card frame is one pixel`);
+        assert.ok((frame.get("border-top-color") ?? "").includes(divider), `${at}: the card frame uses the divider token`);
+        const legendCss = effectiveCss(pages.style, cardLegend, { width, theme });
+        const header = legendCss.get("border-bottom") ?? "";
+        assert.match(header, /^1px solid #/, `${at}: the header legend draws a one pixel solid divider`);
+        assert.ok(header.includes(divider), `${at}: the header divider uses the divider token`);
+        assert.equal(px(legendCss.get("font-size") ?? ""), 20, `${at}: legend size`);
+        assert.equal(Number(legendCss.get("font-weight")), 600, `${at}: legend weight`);
+        assert.equal(legendCss.get("max-inline-size"), "100%", `${at}: legend bounded`);
+        assert.equal(legendCss.get("overflow-wrap"), "anywhere", `${at}: long legends wrap`);
+        const background = paintedBackground(pages.style, cardGroup, { width, theme });
+        assert.ok(contrast(background, divider) > 1, `${at}: the divider is visible on the card surface`);
+        assert.ok(
+          contrast(textColour(pages.style, cardLegend, { width, theme }), background) >= 4.5,
+          `${at}: the legend contrasts with the card`,
+        );
+        const label = element("label", { parent: element("div", { parent: cardGroup }) });
+        assert.equal(effectiveCss(pages.style, label, { width, theme }).get("display"), "block", `${at}: block label`);
       }
     }
     // The edit and correction pages keep the whole 200-character project name.
