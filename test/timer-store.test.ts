@@ -107,6 +107,34 @@ async function seeded(dir = tempDir(), tick = clock("2026-12-18T09:00:00.000Z"))
   return { store, dir, tick };
 }
 
+/**
+ * The otherwise valid schema-7 North/Retainer workspace the timer cases share:
+ * valid settings, empty collections, one client, one engagement and the given
+ * `runningTimer` value. Passing `undefined` omits the property when serialized.
+ */
+function base(runningTimer: unknown) {
+  return {
+    schemaVersion: 7,
+    clients: [
+      { id: "client-1", name: "North", background: "", contacts: "", stakeholders: "", requirements: "", objectives: "" },
+    ],
+    engagements: [
+      { id: "engagement-1", clientId: "client-1", name: "Retainer", objectives: "", status: "active", hourlyRate: 100, roundingRule: "quarter_hour" },
+    ],
+    projects: [],
+    tasks: [],
+    items: [],
+    meetings: [],
+    transcripts: [],
+    activity: [],
+    nextActivityId: 1,
+    settings: { weekly_target_hours: 25, idle_prompt_minutes: 90, invoice_prefix: "" },
+    timeEntries: [],
+    runningTimer,
+    nextIds: { clients: 2, engagements: 2 },
+  };
+}
+
 describe("the persisted stopwatch", () => {
   it("D1: keeps the paused session across reopen and reports 30 elapsed minutes at 09:45", async () => {
     const dir = tempDir();
@@ -453,26 +481,6 @@ describe("the persisted stopwatch", () => {
   });
 
   it("refuses malformed persisted timer histories and legacy timer reservations", async () => {
-    const base = (runningTimer: unknown) => ({
-      schemaVersion: 7,
-      clients: [
-        { id: "client-1", name: "North", background: "", contacts: "", stakeholders: "", requirements: "", objectives: "" },
-      ],
-      engagements: [
-        { id: "engagement-1", clientId: "client-1", name: "Retainer", objectives: "", status: "active", hourlyRate: 100, roundingRule: "quarter_hour" },
-      ],
-      projects: [],
-      tasks: [],
-      items: [],
-      meetings: [],
-      transcripts: [],
-      activity: [],
-      nextActivityId: 1,
-      settings: { weekly_target_hours: 25, idle_prompt_minutes: 90, invoice_prefix: "" },
-      timeEntries: [],
-      runningTimer,
-      nextIds: { clients: 2, engagements: 2 },
-    });
     const valid = {
       clientId: "client-1",
       engagementId: "engagement-1",
@@ -523,10 +531,43 @@ describe("the persisted stopwatch", () => {
     try {
       const view = opened.getRunningTimer(new Date("2026-12-18T09:30:00.000Z"));
       assert.equal(view?.elapsedMinutes, 30);
+      assert.equal(view?.elapsedMs, 1800000);
       assert.equal(view?.paused, false);
       assert.equal(opened.snapshot().runningTimer?.startedAt, "2026-12-18T09:00:00.000Z");
     } finally {
       await opened.close();
+    }
+  });
+
+  it("refuses a schema-7 workspace whose runningTimer key is omitted and keeps its bytes", async () => {
+    const dir = tempDir();
+    const path = storePath(dir);
+    writeFileSync(path, JSON.stringify(base(undefined)), "utf8");
+    const original = readFileSync(path);
+    const opened = await openStore(dir).then(
+      (store) => store,
+      (error: unknown) => {
+        assert.ok(error instanceof PersistenceError, `expected a PersistenceError, got ${String(error)}`);
+        assert.equal((error as Error).message, "Stored schema version 7 must contain runningTimer");
+        return null;
+      },
+    );
+    if (opened !== null) {
+      await opened.close();
+      assert.fail("a schema-7 workspace without runningTimer must be refused");
+    }
+    assert.deepEqual(readFileSync(path), original);
+  });
+
+  it("opens an explicitly stored null runningTimer as an idle stopwatch", async () => {
+    const dir = tempDir();
+    writeFileSync(storePath(dir), JSON.stringify(base(null)), "utf8");
+    const store = await openStore(dir);
+    try {
+      assert.equal(store.snapshot().runningTimer, null);
+      assert.equal(store.getRunningTimer(new Date("2026-12-18T09:30:00.000Z")), null);
+    } finally {
+      await store.close();
     }
   });
 
