@@ -830,6 +830,25 @@ describe("manual rate separation", () => {
       assert.equal(await browser.locator("[data-preview-multiplier]").first().innerText(), "0.50 h × $80");
     });
   });
+
+  it("D1/D2: the live card keeps exact hour hundredths and a finite large dollar amount", async () => {
+    const { base } = await startApp({ seed: seedPricingSite });
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200);
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, fresh.body, 200);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+      await form.locator('[data-field="minutes"]').fill("9007199254740991");
+      const boundaryHours = (await readAmountCard(browser)).hours;
+      await form.locator('[data-field="minutes"]').fill("60");
+      await form.locator("[data-rate-input]").fill("1" + "0".repeat(307));
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      const boundaryAmount = (await readAmountCard(browser)).amount;
+      assert.equal(boundaryHours, "150119987579016.52 h");
+      assert.equal(boundaryAmount, "$1e+307");
+    });
+  });
 });
 
 describe("manual time-entry corrections", () => {

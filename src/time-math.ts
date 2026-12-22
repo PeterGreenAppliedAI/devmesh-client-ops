@@ -64,10 +64,22 @@ export function timeHours(minutes: number, rule: RoundingRule): number {
  * The display text for billed hours. `none` always shows two decimal places
  * (`0.83`, `1.00`), while a stepped rule shows the shortest decimal for a whole
  * number of quarters (`0.75`, `1`, `1.25`). No unit suffix is added.
+ *
+ * The supported input is a positive safe whole minute count, 1 through
+ * Number.MAX_SAFE_INTEGER (9007199254740991), under one of the four rule tokens;
+ * anything else throws the shared ValidationError. Under `none` the exact ratio
+ * of billed minutes to 60 is rounded half up to the nearest hundredth in BigInt
+ * as `(billed * 100n + 30n) / 60n`, and those hundredths are then assembled as
+ * decimal text, so neither the hour quotient nor the hundredths pass through a
+ * Number and no display bit is lost at the top of the domain.
  */
 export function formatTimeHours(minutes: number, rule: RoundingRule): string {
   const billed = billedMinutes(minutes, rule);
-  if (rule === "none") return (Number(billed) / 60).toFixed(2);
+  if (rule === "none") {
+    const hundredths = (billed * 100n + 30n) / 60n;
+    const fraction = (hundredths % 100n).toString().padStart(2, "0");
+    return `${hundredths / 100n}.${fraction}`;
+  }
   const whole = billed / 60n;
   const remainder = billed % 60n;
   if (remainder === 0n) return whole.toString();
@@ -79,9 +91,18 @@ export function formatTimeHours(minutes: number, rule: RoundingRule): string {
 /**
  * The dollar amount for worked minutes under one rounding rule and an hourly
  * rate, or null when no rate is set. The minutes and rule are validated before
- * the unset rate returns null, so an unset rate suppresses only the money. The
- * line is priced from the billed minutes and integer rate cents and rounded
- * half up to the cent as (billedMinutes * rateCents + 30) / 60.
+ * the unset rate returns null, so an unset rate suppresses only the money.
+ *
+ * The accepted rate is any finite, nonnegative Number whose decimal expansion
+ * carries at most two decimal places, exponent notation included: `1e307` and
+ * Number.MAX_VALUE are valid and `0.001` is refused, as requireRateCents
+ * decides. The line keeps the exact integer cents `(billed * rateCents + 30n) /
+ * 60n`, rounded half up from the existing single cent calculation, and then
+ * converts that exact rounded dollar decimal once through `Number(String(cents)
+ * + "e-2")`. The result is therefore the Number nearest the exact rounded
+ * dollar amount: no intermediate Number of cents overflows, no extra rounding
+ * happens before scaling, and a genuinely out-of-range dollar amount keeps the
+ * existing overflow to Infinity.
  */
 export function timeAmount(
   minutes: number,
@@ -92,5 +113,5 @@ export function timeAmount(
   if (rate === null) return null;
   const cents = requireRateCents(rate);
   const lineCents = (billed * cents + 30n) / 60n;
-  return Number(lineCents) / 100;
+  return Number(`${lineCents}e-2`);
 }
