@@ -17,6 +17,7 @@ import { renderPage } from "../src/html.ts";
 import { layoutContextFor, type LayoutContext } from "../src/layout.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { renderTimeLedger, actualDuration, ledgerDollars } from "../src/time-ledger.ts";
+import { timeRoutes } from "../src/time-routes.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 import { withDetachedPage, type BrowserPage } from "./browser-styles.ts";
@@ -246,6 +247,88 @@ describe("time ledger", () => {
       assert.equal(await dialog.locator("form").getAttribute("action"), "/time/time-1");
       assert.equal(await browser.locator("[data-dialog][data-mode='review']").count(), 5, "one dialog per editable saved entry");
     });
+  });
+
+  it("D3: opens two 30-minute Annual manual drafts with inherited and explicit-200 editors and saves the first draft override", async () => {
+    const { store } = await freshStore();
+    await store.createClient({ name: "Northwind Advisory" });
+    await store.createEngagement({ clientId: "client-1", name: "Annual Advisory Retainer", hourlyRate: 200, roundingRule: "half_hour" });
+    await store.createTimeEntry({
+      clientId: "client-1", engagementId: "engagement-1", date: "2026-12-17", minutes: 30, kind: "prep",
+      type: "billable", description: "Inherited draft", state: "draft", source: "manual",
+    });
+    const explicit = await store.createTimeEntry({
+      clientId: "client-1", engagementId: "engagement-1", date: "2026-12-18", minutes: 30, kind: "prep",
+      type: "billable", description: "Explicit draft", state: "draft", source: "manual", rate: 200,
+    });
+    assert.equal(store.snapshot().timeEntries?.find((entry) => entry.id === "time-1")?.rateInherited, true);
+    assert.equal(store.snapshot().timeEntries?.find((entry) => entry.id === explicit.id)?.rateInherited, undefined);
+    const page = rendered(store.snapshot());
+    const seen = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openPage(browser, page);
+      const inheritedTrigger = browser.locator("[data-draft-review='time-1']");
+      const explicitTrigger = browser.locator("[data-draft-review='time-2']");
+      const inheritedTarget = await inheritedTrigger.getAttribute("popovertarget");
+      const explicitTarget = await explicitTrigger.getAttribute("popovertarget");
+      assert.notEqual(inheritedTarget, explicitTarget, "each draft opens its own compact editor");
+      const first = browser.locator(`#${inheritedTarget}`);
+      const second = browser.locator(`#${explicitTarget}`);
+      await inheritedTrigger.click();
+      assert.equal(await first.isVisible(), true, "the inherited dialog opens");
+      const firstRate = first.locator('[data-field="rate"]');
+      assert.equal(await firstRate.inputValue(), "", "the inherited draft opens with an empty rate");
+      assert.match(await first.locator("[data-rate-source]").innerText(), /Inherits \$200\.00 from Annual Advisory Retainer/u);
+      assert.equal(await first.locator("[data-preview-amount]").innerText(), "$100.00", "the inherited preview uses the engagement price");
+      await firstRate.fill("80");
+      assert.equal(await first.locator("[data-preview-amount]").innerText(), "$40.00", "the override previews in the first dialog");
+      assert.equal(await second.locator('[data-field="rate"]').inputValue(), "200", "the second dialog keeps its explicit 200");
+      await browser.keyboard.press("Escape");
+
+      await explicitTrigger.click();
+      assert.equal(await second.isVisible(), true, "the explicit dialog opens");
+      assert.equal(await second.locator('[data-field="rate"]').inputValue(), "200", "the explicit override stays 200");
+      assert.match(await second.locator("[data-rate-source]").innerText(), /If blank, this entry inherits \$200\.00 from Annual Advisory Retainer/u);
+      assert.equal(await second.locator("[data-preview-amount]").innerText(), "$100.00");
+      await second.locator('[data-field="rate"]').fill("90");
+      assert.equal(await second.locator("[data-preview-amount]").innerText(), "$45.00", "the second dialog previews independently");
+      assert.equal(await first.locator('[data-field="rate"]').inputValue(), "80", "the first dialog keeps its own value");
+      await browser.keyboard.press("Escape");
+
+      await inheritedTrigger.click();
+      const controls = await first.locator("form").first().evaluate((node) => {
+        const formElement = node as HTMLFormElement;
+        const submitter = formElement.querySelector('button[name="state"][value="draft"]') as HTMLButtonElement;
+        const data = new FormData(formElement, submitter);
+        const fields: Record<string, string> = {};
+        for (const [name, value] of data.entries()) if (typeof value === "string") fields[name] = value;
+        return { action: formElement.getAttribute("action") ?? "", fields };
+      });
+      return controls;
+    });
+    assert.equal(seen.action, "/time/time-1");
+    assert.equal(seen.fields.rate, "80");
+    assert.equal(seen.fields.state, "draft");
+    const table = timeRoutes(store, {});
+    const matched = table.match(seen.action);
+    assert.notEqual(matched, null, "the dialog posts to the entry's registered route");
+    const route = table.route(matched!, "POST");
+    assert.notEqual(route, undefined, "the entry route accepts POST");
+    await route!.render({
+      method: "POST",
+      path: seen.action,
+      origin: "http://127.0.0.1:3000",
+      form: seen.fields,
+      file: null,
+    });
+    const stored = store.snapshot().timeEntries ?? [];
+    const firstSaved = stored.find((entry) => entry.id === "time-1")!;
+    const secondStored = stored.find((entry) => entry.id === "time-2")!;
+    assert.equal(firstSaved.rate, 80, "saving the first draft stores its $80 override");
+    assert.equal(firstSaved.rateInherited, undefined);
+    assert.equal(firstSaved.state, "draft");
+    assert.equal(firstSaved.description, "Inherited draft");
+    assert.equal(secondStored.rate, 200, "the second draft is untouched");
+    assert.equal(secondStored.rateInherited, undefined);
   });
 
   it("opens a stopped timer draft by its canonical fragment and reveals only that editor", async () => {
