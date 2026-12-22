@@ -27,7 +27,14 @@ import {
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
-import { withDetachedPage, type BrowserPage } from "./browser-styles.ts";
+import {
+  computedContrast,
+  computedStyle,
+  isPaintedColor,
+  sameComputedColor,
+  withDetachedPage,
+  type BrowserPage,
+} from "./browser-styles.ts";
 
 const NOW = new Date("2026-12-18T10:00:00.000Z");
 const roots: string[] = [];
@@ -141,72 +148,342 @@ async function showPopover(page: BrowserPage, id: string): Promise<void> {
   });
 }
 
-describe("shared time components", () => {
-  it("D1: the sample week shows 20 h of 25 h, 16.5 h billable, two drafts and an 80 percent meter", async () => {
-    const { snapshot } = await seeded();
-    const rendered = renderPage(
-      "Time",
-      renderWeeklyPanel({ snapshot, now: NOW, prefix: "time" }, "time"),
-      layout(snapshot),
+/** The local Friday 18 December 2026 the weekly fixtures are read at. */
+const FRIDAY = new Date(2026, 11, 18, 10, 0);
+/** The sample week's confirmed minutes per Mon\u2013Sun day. */
+const SAMPLE_MINUTES = [270, 300, 210, 330, 90, 0, 0] as const;
+const SAMPLE_HOURS = SAMPLE_MINUTES.map((minutes) => minutes / 60);
+const SAMPLE_VALUES = ["4.5", "5", "3.5", "5.5", "1.5", "0", "0"] as const;
+const WEEK_DATES = [
+  "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20",
+] as const;
+const VIEWPORTS = [
+  { width: 1366, theme: "light" },
+  { width: 390, theme: "dark" },
+] as const;
+const MODES = ["home", "time"] as const;
+
+/** The independent share the renderer should draw: round(100 \u00d7 hours / maximum). */
+function derivedShares(hours: readonly number[]): readonly number[] {
+  const largest = Math.max(...hours);
+  return hours.map((value) => (largest <= 0 ? 0 : Math.round((100 * value) / largest)));
+}
+
+/** One day's value, drawing area, bar and label as the browser lays them out. */
+interface DayReading {
+  readonly date: string;
+  readonly value: string;
+  readonly weekday: string;
+  readonly current: boolean;
+  readonly zero: boolean;
+  readonly share: number;
+  readonly plotWidth: number;
+  readonly plotHeight: number;
+  readonly plotTop: number;
+  readonly plotBottom: number;
+  readonly barTop: number;
+  readonly barBottom: number;
+  readonly barHeight: number;
+  readonly barWidth: number;
+  readonly barColour: string;
+  readonly valueBottom: number;
+  readonly labelTop: number;
+}
+
+/** Read one weekly panel's seven days and its own painted surface. */
+async function readWeek(
+  page: BrowserPage,
+  mode: string,
+): Promise<{ readonly surface: string; readonly days: readonly DayReading[]; readonly fills: readonly number[] }> {
+  const panel = page.locator(`[data-week-panel="${mode}"]`);
+  const surface = (await computedStyle(panel, ["background-color"]))["background-color"] ?? "";
+  const days = await panel.locator("[data-day]").evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const day = node as HTMLElement;
+      const plot = day.querySelector<HTMLElement>("[data-day-plot]");
+      const bar = day.querySelector<HTMLElement>("[data-day-bar]");
+      const hours = day.querySelector<HTMLElement>("[data-day-hours]");
+      const label = day.querySelector("time");
+      const plotBox = plot?.getBoundingClientRect();
+      const barBox = bar?.getBoundingClientRect();
+      return {
+        date: day.getAttribute("data-day") ?? "",
+        value: hours?.textContent ?? "",
+        weekday: label?.textContent ?? "",
+        current: day.getAttribute("aria-current") === "date",
+        zero: day.getAttribute("data-zero") === "true",
+        share: Number(bar?.getAttribute("data-day-share") ?? "NaN"),
+        plotWidth: plotBox?.width ?? 0,
+        plotHeight: plotBox?.height ?? 0,
+        plotTop: plotBox?.top ?? 0,
+        plotBottom: plotBox?.bottom ?? 0,
+        barTop: barBox?.top ?? 0,
+        barBottom: barBox?.bottom ?? 0,
+        barHeight: barBox?.height ?? 0,
+        barWidth: barBox?.width ?? 0,
+        barColour: bar === null ? "" : getComputedStyle(bar).backgroundColor,
+        valueBottom: hours?.getBoundingClientRect().bottom ?? 0,
+        labelTop: label?.getBoundingClientRect().top ?? 0,
+      };
+    }),
+  );
+  const fills = await panel.locator("[data-week-meter-fill]").evaluateAll((nodes) =>
+    nodes.map((node) => (node as HTMLElement).offsetWidth),
+  );
+  return { surface, days, fills };
+}
+
+/** Open the sample panel beside an empty week so both treatments are read in one theme. */
+async function openSamplePanel(
+  page: BrowserPage,
+  sampleRendered: ReturnType<typeof renderPage>,
+  mode: string,
+  where: string,
+): Promise<Awaited<ReturnType<typeof readWeek>>> {
+  const second = await page.context().newPage();
+  try {
+    await openPage(second, sampleRendered);
+    const reading = await readWeek(second, mode);
+    assert.equal(reading.days.length, 7, `${where}: the reference sample has seven days`);
+    return reading;
+  } finally {
+    await second.close();
+  }
+}
+
+/**
+ * Check one rendered week's proportional scale and empty-day treatment: the
+ * shares derived independently from the supplied hours, the sample's strict
+ * height order, one shared baseline, label clearance and each zero label's
+ * short gap above its subdued 2 px mark.
+ */
+function assertWeekGeometry(
+  reading: { readonly surface: string; readonly days: readonly DayReading[] },
+  hours: readonly number[],
+  where: string,
+): void {
+  const { surface, days } = reading;
+  assert.equal(days.length, 7, `${where}: seven day columns`);
+  assert.deepEqual(days.map((day) => day.date), [...WEEK_DATES], `${where}: ordered Mon\u2013Sun dates`);
+  assert.deepEqual(
+    days.map((day) => day.share),
+    derivedShares(hours),
+    `${where}: the recorded shares follow the supplied hours`,
+  );
+  const positive = days.filter((day) => !day.zero);
+  const empty = days.filter((day) => day.zero);
+  assert.equal(positive.length, hours.filter((value) => value > 0).length, `${where}: zero days are marked as such`);
+  const heights = positive.map((day) => day.plotHeight);
+  const plotting = heights.length === 0 ? 0 : Math.max(...heights);
+  if (positive.length > 0) {
+    assert.ok(plotting > 8, `${where}: the positive plotting area is meaningful (${plotting}px)`);
+  } else {
+    assert.ok(plotting === 0, `${where}: an empty week draws no positive plotting area`);
+    assert.ok(
+      empty.every((day) => day.plotHeight === 2),
+      `${where}: every empty day collapses its plot to the 2 px mark (${empty.map((day) => day.plotHeight).join(", ")})`,
     );
-    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
-      await openPage(page, rendered);
-      const panel = page.locator('[data-week-panel="time"]');
-      assert.equal(await panel.getByText("Confirmed hours", { exact: true }).isVisible(), true, "Time labels Confirmed hours");
-      assert.equal(await panel.locator("[data-week-range]").innerText(), "14\u201320 Dec", "the reference week range is shown");
-      assert.equal(await panel.locator("[data-week-total]").innerText(), "20 h", "the confirmed total is shown");
-      assert.equal(await panel.locator("[data-week-target]").innerText(), "of 25 h target", "the target is shown");
-      assert.equal(await panel.locator("[data-week-billable]").innerText(), "16.5 h", "the billable hours are shown");
-      const meter = panel.getByRole("meter", { name: "Hours this week" });
-      assert.equal(await meter.getAttribute("aria-valuenow"), "80", "the meter reads 80 percent");
-      assert.equal(await meter.getAttribute("aria-valuemin"), "0");
-      assert.equal(await meter.getAttribute("aria-valuemax"), "100");
-      assert.match(await meter.getAttribute("aria-valuetext") ?? "", /20 h of 25 h target/u, "the meter carries the real hours");
-      assert.equal(await panel.locator("[data-week-drafts]").innerText(), "2", "two drafts");
-      assert.equal(await panel.locator("[data-week-unbilled]").innerText(), "16.5 h", "the unbilled confirmed billable hours");
-      const dayRows = panel.locator("[data-day]");
-      assert.equal(await dayRows.count(), 7, "seven ordered days");
-      const values = await dayRows.locator("[data-day-hours]").allInnerTexts();
-      assert.deepEqual(values, ["4.5", "5", "3.5", "5.5", "1.5", "0", "0"], "the seven daily values include zero days");
-      const dates = await dayRows.locator("time").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("datetime")));
-      assert.deepEqual(dates, [
-        "2026-12-14",
-        "2026-12-15",
-        "2026-12-16",
-        "2026-12-17",
-        "2026-12-18",
-        "2026-12-19",
-        "2026-12-20",
-      ]);
-      const names = await dayRows.locator("time").allInnerTexts();
-      assert.deepEqual(names, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], "each day is named");
-      assert.equal(await panel.locator('[data-day="2026-12-18"]').getAttribute("aria-current"), "date", "today is marked current");
-      assert.equal(await panel.locator("[data-day][aria-current]").count(), 1, "only the reference day is current");
-    });
-    const links = [...rendered.html.matchAll(/href="([^"]+)"[^>]*data-week-link="([^"]+)"/gu)].map((m) => [m[2], m[1]]);
-    assert.deepEqual(links, [
-      ["drafts", "/time#drafts"],
-      ["unbilled", "/time#unbilled"],
-      ["invoice-preview", "/time/invoice-memo"],
-    ]);
-    assert.match(rendered.html, /data-week-percent="80"/u, "80 percent from the unrounded totals");
+  }
+  assert.ok(
+    heights.every((height) => Math.abs(height - plotting) <= 1),
+    `${where}: every positive day shares one plotting height (${heights.join(", ")})`,
+  );
+  for (const day of positive) {
+    assert.ok(day.plotWidth > 0, `${where} ${day.date}: the drawing area has width`);
+    const expected = Math.max(2, (plotting * (day.share ?? 0)) / 100);
+    assert.ok(
+      Math.abs(day.barHeight - expected) <= 2,
+      `${where} ${day.date}: a ${day.share}% bar is ${day.barHeight}px against ${plotting}px (expected ${expected}px)`,
+    );
+    assert.ok(day.plotTop >= day.valueBottom - 0.5, `${where} ${day.date}: the drawing area clears the value above it`);
+    assert.ok(day.plotBottom <= day.labelTop + 0.5, `${where} ${day.date}: the drawing area ends above the weekday label`);
+    assert.ok(day.barBottom <= day.labelTop + 0.5, `${where} ${day.date}: the bar clears the weekday label`);
+  }
+  const sampleOrder = [3, 1, 0, 2, 4];
+  if (positive.length === 5) {
+    for (let index = 1; index < sampleOrder.length; index += 1) {
+      const taller = positive.find((day) => day.date === WEEK_DATES[sampleOrder[index - 1]!]);
+      const shorter = positive.find((day) => day.date === WEEK_DATES[sampleOrder[index]!]);
+      assert.ok(
+        taller !== undefined && shorter !== undefined && taller.barHeight > shorter.barHeight,
+        `${where}: ${WEEK_DATES[sampleOrder[index - 1]!]} is taller than ${WEEK_DATES[sampleOrder[index]!]}`,
+      );
+    }
+  }
+  const baseline = (positive[0] ?? empty[0] ?? days[0])!.barBottom;
+  assert.ok(
+    days.every((day) => Math.abs(day.barBottom - baseline) <= 1),
+    `${where}: every bar ends on one baseline (${days.map((day) => day.barBottom).join(", ")})`,
+  );
+  for (const day of empty) {
+    assert.equal(day.value, "0", `${where} ${day.date}: an empty day still shows a numeric zero`);
+    assert.equal(day.barHeight, 2, `${where} ${day.date}: the empty mark is 2 px tall`);
+    assert.ok(day.barWidth > 0, `${where} ${day.date}: the empty mark has width`);
+    assert.ok(isPaintedColor(day.barColour), `${where} ${day.date}: the empty mark is painted (${day.barColour})`);
+    assert.ok(Math.abs(day.barBottom - baseline) <= 1, `${where} ${day.date}: the empty mark shares the baseline`);
+    const gap = day.barTop - day.valueBottom;
+    assert.ok(
+      gap >= -0.5 && gap <= 6,
+      `${where} ${day.date}: the zero label sits 0\u20136 px above its mark (gap ${gap}px)`,
+    );
+  }
+  if (empty.length > 0 && positive.length > 0) {
+    const monday = positive[0]!;
+    const mondayContrast = computedContrast(monday.barColour, surface);
+    for (const day of empty) {
+      const contrast = computedContrast(day.barColour, surface);
+      assert.ok(
+        contrast < mondayContrast,
+        `${where} ${day.date}: the empty mark reads ${contrast.toFixed(2)}:1 against Monday's ${mondayContrast.toFixed(2)}:1`,
+      );
+    }
+    const firstEmpty = empty[0]!;
+    assert.ok(
+      empty.every((day) => sameComputedColor(day.barColour, firstEmpty.barColour)),
+      `${where}: every empty day shares one subdued colour`,
+    );
+  }
+}
+
+describe("shared time components", () => {
+  it("D1: the sample week shows 20 h of 25 h, 16.5 h billable, two drafts and an 80 percent meter, with proportional bars in both modes", async () => {
+    const { snapshot } = await seeded();
+    for (const mode of MODES) {
+      const rendered = renderPage(
+        "Time",
+        renderWeeklyPanel({ snapshot, now: FRIDAY, prefix: `sample-${mode}` }, mode),
+        layout(snapshot),
+      );
+      for (const viewport of VIEWPORTS) {
+        const where = `${mode} ${viewport.width}px ${viewport.theme}`;
+        await withDetachedPage(viewport, async (page) => {
+          await openPage(page, rendered);
+          const panel = page.locator(`[data-week-panel="${mode}"]`);
+          assert.equal(await panel.getByText("Time this week", { exact: true }).isVisible(), true, `${where}: the heading`);
+          assert.equal(await panel.locator("[data-week-range]").innerText(), "14\u201320 Dec", `${where}: the reference week range`);
+          assert.equal(await panel.locator("[data-week-total]").innerText(), "20 h", `${where}: the confirmed total`);
+          assert.equal(await panel.locator("[data-week-target]").innerText(), "of 25 h target", `${where}: the target`);
+          assert.equal(await panel.locator("[data-week-billable]").innerText(), "16.5 h", `${where}: the billable hours`);
+          assert.equal(await panel.locator("[data-week-drafts]").innerText(), "2", `${where}: two drafts`);
+          assert.equal(await panel.locator("[data-week-unbilled]").innerText(), "16.5 h", `${where}: the unbilled confirmed billable hours`);
+          if (mode === "time") {
+            assert.equal(await panel.getByText("Confirmed hours", { exact: true }).isVisible(), true, `${where}: Time labels Confirmed hours`);
+          } else {
+            assert.equal(await panel.getByText("Confirmed hours", { exact: true }).count(), 0, `${where}: Home omits the Time label`);
+            const logTime = panel.getByRole("link", { name: "Log time" });
+            assert.equal(await logTime.getAttribute("href"), "/new/time-entry", `${where}: Home offers Log time`);
+            const openTime = panel.getByRole("link", { name: "Open Time" });
+            assert.equal(await openTime.getAttribute("href"), "/time", `${where}: Home offers Open Time`);
+          }
+          const meter = panel.getByRole("meter", { name: "Hours this week" });
+          assert.equal(await meter.getAttribute("aria-valuenow"), "80", `${where}: the meter reads 80 percent`);
+          assert.equal(await meter.getAttribute("aria-valuemin"), "0");
+          assert.equal(await meter.getAttribute("aria-valuemax"), "100");
+          assert.match(await meter.getAttribute("aria-valuetext") ?? "", /20 h of 25 h target/u, `${where}: the meter carries the real hours`);
+          assert.equal(await panel.locator("[data-day]").count(), 7, `${where}: seven ordered days`);
+          assert.deepEqual(await panel.locator("[data-day-hours]").allInnerTexts(), [...SAMPLE_VALUES], `${where}: the seven daily values`);
+          const dates = await panel.locator("[data-day] time").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("datetime")));
+          assert.deepEqual(dates, [...WEEK_DATES], `${where}: every day keeps its stored date`);
+          assert.deepEqual(await panel.locator("[data-day] time").allInnerTexts(), ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], `${where}: each day is named`);
+          assert.equal(await panel.locator("[data-day][aria-current]").count(), 1, `${where}: only the reference day is current`);
+          assert.equal(await panel.locator('[data-day="2026-12-18"]').getAttribute("aria-current"), "date", `${where}: Friday is current`);
+          const shortcuts = panel.locator("[data-week-link]");
+          assert.deepEqual(
+            await shortcuts.evaluateAll((nodes) => nodes.map((node) => [node.getAttribute("data-week-link"), node.getAttribute("href")])),
+            mode === "home"
+              ? [
+                  ["log-time", "/new/time-entry"],
+                  ["open-time", "/time"],
+                  ["drafts", "/time#drafts"],
+                  ["unbilled", "/time#unbilled"],
+                  ["invoice-preview", "/time/invoice-memo"],
+                ]
+              : [
+                  ["drafts", "/time#drafts"],
+                  ["unbilled", "/time#unbilled"],
+                  ["invoice-preview", "/time/invoice-memo"],
+                ],
+            `${where}: the panel keeps its real destinations`,
+          );
+          const reading = await readWeek(page, mode);
+          assertWeekGeometry(reading, SAMPLE_HOURS, where);
+          assert.deepEqual(reading.days.map((day) => day.share), [82, 91, 64, 100, 27, 0, 0], `${where}: the sample shares`);
+          const weekend = reading.days.filter((day) => day.zero);
+          assert.ok(weekend.every((day) => !day.current), `${where}: the empty sample days are the weekend`);
+        });
+      }
+    }
   });
 
   it("shows an all-zero week without dividing by zero and caps the fill above target while keeping the real total", async () => {
     const emptyStore = await freshStore();
-    const empty = renderWeeklyPanel({ snapshot: emptyStore.snapshot(), now: NOW, prefix: "empty" }, "time");
-    assert.match(empty, /data-week-total>0 h</u, "an empty week reads zero hours");
-    assert.match(empty, /aria-valuenow="0"/u, "an empty week reads zero percent");
-    assert.ok(!/NaN|Infinity/u.test(empty), "no division by zero leaks into the markup");
-    const bars = [...empty.matchAll(/style="height:(\d+)%"/gu)].map((m) => m[1]);
-    assert.deepEqual(bars, ["0", "0", "0", "0", "0", "0", "0"], "every zero day has a baseline bar");
+    await emptyStore.updateTimeSettings({ weekly_target_hours: 25 });
+    for (const mode of MODES) {
+      const empty = renderWeeklyPanel({ snapshot: emptyStore.snapshot(), now: FRIDAY, prefix: `empty-${mode}` }, mode);
+      assert.ok(!/NaN|Infinity/u.test(empty), "no division by zero leaks into the markup");
+      assert.match(empty, /data-week-total>0 h</u, "an empty week reads zero hours");
+      assert.match(empty, /aria-valuenow="0"/u, "an empty week reads zero percent");
+      const rendered = renderPage("Time", empty, layout(emptyStore.snapshot()));
+      const { snapshot } = await seeded();
+      const sampleRendered = renderPage(
+        "Time",
+        renderWeeklyPanel({ snapshot, now: FRIDAY, prefix: `empty-ref-${mode}` }, mode),
+        layout(snapshot),
+      );
+      for (const viewport of VIEWPORTS) {
+        const where = `empty ${mode} ${viewport.width}px ${viewport.theme}`;
+        await withDetachedPage(viewport, async (page) => {
+          await openPage(page, rendered);
+          const panel = page.locator(`[data-week-panel="${mode}"]`);
+          assert.equal(await panel.locator("[data-week-total]").innerText(), "0 h", `${where}: 0 h`);
+          assert.equal(await panel.locator("[data-week-target]").innerText(), "of 25 h target", `${where}: the target`);
+          const meter = panel.getByRole("meter", { name: "Hours this week" });
+          assert.equal(await meter.getAttribute("aria-valuenow"), "0", `${where}: a zero meter`);
+          assert.equal(await meter.getAttribute("aria-valuemax"), "100");
+          const reading = await readWeek(page, mode);
+          assertWeekGeometry(reading, SAMPLE_HOURS.map(() => 0), where);
+          assert.ok(reading.days.every((day) => day.value === "0" && day.zero), `${where}: seven numeric zeroes`);
+          assert.equal(await panel.locator('[data-day="2026-12-18"]').getAttribute("aria-current"), "date", `${where}: Friday stays current`);
+          assert.ok(reading.days.every((day) => day.share === 0), `${where}: every day records a zero share`);
+          assert.ok(reading.fills.every((width) => width === 0), `${where}: the meter track holds no fill`);
+          const firstZero = reading.days[0]!;
+          assert.ok(
+            reading.days.every((day) => sameComputedColor(day.barColour, firstZero.barColour)),
+            `${where}: all seven marks share one subdued colour`,
+          );
+          const sample = await openSamplePanel(page, sampleRendered, mode, where);
+          const sampleWeekend = sample.days.filter((day) => day.zero);
+          assert.ok(
+            sampleWeekend.every((day) => sameComputedColor(day.barColour, firstZero.barColour)),
+            `${where}: the empty marks match the sample weekend's subdued treatment`,
+          );
+          const sampleMonday = sample.days[0]!;
+          assert.ok(
+            computedContrast(firstZero.barColour, reading.surface) < computedContrast(sampleMonday.barColour, sample.surface),
+            `${where}: the empty marks stay quieter than a working day's bar`,
+          );
+        });
+      }
+    }
     const { store } = await seeded();
     await store.updateTimeSettings({ weekly_target_hours: 1 });
-    const over = renderWeeklyPanel({ snapshot: store.snapshot(), now: NOW, prefix: "over" }, "time");
+    const over = renderWeeklyPanel({ snapshot: store.snapshot(), now: FRIDAY, prefix: "over" }, "time");
     assert.match(over, /data-week-total>20 h</u, "the real total stays 20 h");
     assert.match(over, /data-week-target>of 1 h target</u, "the target reads 1 h");
     assert.match(over, /aria-valuenow="100"/u, "the meter fill is capped at 100 percent");
     assert.match(over, /data-week-percent="2000"/u, "the unrounded percentage stays above target");
+    const overRendered = renderPage("Time", over, layout(store.snapshot()));
+    await withDetachedPage({ width: 390, theme: "dark" }, async (page) => {
+      await openPage(page, overRendered);
+      const panel = page.locator('[data-week-panel="time"]');
+      assert.equal(await panel.locator("[data-week-total]").innerText(), "20 h", "the over-target total keeps 20 h");
+      assert.equal(await panel.getByRole("meter", { name: "Hours this week" }).getAttribute("aria-valuenow"), "100");
+      const widths = await panel.locator("[data-week-meter-fill]").evaluate((node) => ({
+        fill: (node as HTMLElement).offsetWidth,
+        track: (node.parentElement as HTMLElement).offsetWidth,
+      }));
+      assert.ok(widths.track > 0 && widths.fill >= widths.track - 1 && widths.fill <= widths.track + 1, "the displayed fill stops at the track");
+    });
   });
 
   it("Home mode supplies Log time and Open Time, and both modes expose the same shortcuts", async () => {
@@ -458,58 +735,43 @@ describe("weekly panel reflow", () => {
     });
   });
 
-  it("scales each day's bar against its own drawing area, excluding the value and weekday label, at 1366 px", async () => {
+  it("scales each day's bar against the common drawing area, anchors empty days above subdued marks and keeps the sample order at 1366 and 390 px in both modes", async () => {
     const { snapshot } = await seeded();
-    const rendered = renderPage(
-      "Time",
-      renderWeeklyPanel({ snapshot, now: NOW, prefix: "scale" }, "home"),
-      layout(snapshot),
-    );
-    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
-      await openPage(page, rendered);
-      const panel = page.locator('[data-week-panel="home"]');
-      const measured = await panel.locator("[data-day]").evaluateAll((nodes) =>
-        nodes.map((node) => {
-          const day = node as HTMLElement;
-          const plot = day.querySelector<HTMLElement>("[data-day-plot]");
-          const bar = day.querySelector<HTMLElement>("[data-day-bar]");
-          const hours = day.querySelector<HTMLElement>("[data-day-hours]")?.getBoundingClientRect();
-          const label = day.querySelector("time")?.getBoundingClientRect();
-          const plotBox = plot?.getBoundingClientRect();
-          const barBox = bar?.getBoundingClientRect();
-          return {
-            share: Number(bar?.getAttribute("data-day-share") ?? "NaN"),
-            plotHeight: plotBox?.height ?? 0,
-            barHeight: barBox?.height ?? 0,
-            plotWidth: plotBox?.width ?? 0,
-            plotTop: plotBox?.top ?? 0,
-            plotBottom: plotBox?.bottom ?? 0,
-            valuesBottom: hours?.bottom ?? 0,
-            labelTop: label?.top ?? 0,
-          };
-        }),
+    for (const mode of MODES) {
+      const rendered = renderPage(
+        "Time",
+        renderWeeklyPanel({ snapshot, now: FRIDAY, prefix: `scale-${mode}` }, mode),
+        layout(snapshot),
       );
-      assert.equal(measured.length, 7, "seven measured days");
-      assert.deepEqual(
-        measured.map((day) => day.share),
-        [82, 91, 64, 100, 27, 0, 0],
-        "the week's shares follow its daily values",
-      );
-      for (const day of measured) {
-        assert.ok(day.plotHeight > 0 && day.plotWidth > 0, "every day has a drawing area");
-        assert.ok(day.plotTop >= day.valuesBottom - 1, "the drawing area starts below the day's value");
-        assert.ok(day.plotBottom <= day.labelTop + 1, "the drawing area ends above the weekday label");
-        const expected = Math.max(2, (day.share / 100) * day.plotHeight);
-        assert.ok(
-          Math.abs(day.barHeight - expected) <= 2,
-          `a ${day.share}% bar measures ${day.barHeight}px against a ${day.plotHeight}px drawing area (expected ${expected}px)`,
-        );
+      for (const viewport of VIEWPORTS) {
+        const where = `scale ${mode} ${viewport.width}px ${viewport.theme}`;
+        await withDetachedPage(viewport, async (page) => {
+          await openPage(page, rendered);
+          const panel = page.locator(`[data-week-panel="${mode}"]`);
+          const reading = await readWeek(page, mode);
+          assertWeekGeometry(reading, SAMPLE_HOURS, where);
+          const byDate = new Map(reading.days.map((day) => [day.date, day]));
+          const monday = byDate.get("2026-12-14")!;
+          const friday = byDate.get("2026-12-18")!;
+          assert.equal(friday.current, true, `${where}: Friday is current`);
+          assert.ok(
+            computedContrast(friday.barColour, reading.surface) !== computedContrast(monday.barColour, reading.surface) ||
+              !sameComputedColor(friday.barColour, monday.barColour),
+            `${where}: the current day keeps its own accent bar`,
+          );
+          const tallest = reading.days.slice(0, 5).reduce((a, b) => (a.barHeight >= b.barHeight ? a : b));
+          assert.equal(tallest.date, "2026-12-17", `${where}: Thursday is the tallest bar`);
+          assert.ok(
+            Math.abs(tallest.barHeight - tallest.plotHeight) <= 2,
+            `${where}: the largest day fills the drawing area (${tallest.barHeight}px of ${tallest.plotHeight}px)`,
+          );
+          for (const day of reading.days.filter((entry) => entry.zero)) {
+            assert.ok(day.barTop >= day.valueBottom - 0.5, `${where} ${day.date}: the zero label sits above its mark`);
+            assert.ok(day.barTop - day.valueBottom <= 6, `${where} ${day.date}: the zero label is close to its mark`);
+          }
+          assert.equal(await panel.locator("[data-day]").count(), 7, `${where}: seven days`);
+        });
       }
-      const tallest = Math.max(...measured.map((day) => day.barHeight));
-      const shortest = measured.find((day) => day.share === 100);
-      assert.ok(shortest !== undefined && shortest.barHeight === tallest, "the largest day fills the drawing area");
-      const zero = measured.filter((day) => day.share === 0);
-      assert.ok(zero.every((day) => day.barHeight === 2), "an empty day keeps a 2px baseline bar");
-    });
+    }
   });
 });
