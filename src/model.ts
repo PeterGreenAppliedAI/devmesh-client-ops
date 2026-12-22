@@ -29,6 +29,8 @@ export interface Client {
   stakeholders: string;
   requirements: string;
   objectives: string;
+  /** Optional hourly billing rate in dollars; absent means unset. */
+  hourlyRate?: number;
   /** True when the record is archived; false or absent means active. */
   archived?: boolean;
 }
@@ -212,8 +214,11 @@ export function requireRateCents(rate: unknown): bigint {
   return digits / divisor;
 }
 
-/** Report a supplied engagement rate with its field name, keeping the shared reasons. */
-function requireEngagementRate(value: unknown, what: string): number {
+/**
+ * Report a supplied client or engagement hourly rate with its field name,
+ * keeping the shared numeric reasons.
+ */
+function requireHourlyRate(value: unknown, what: string): number {
   if (value === null) {
     throw new ValidationError(`${what} must be a finite number when supplied`);
   }
@@ -234,6 +239,7 @@ const CLIENT_KEYS = [
   "stakeholders",
   "requirements",
   "objectives",
+  "hourlyRate",
   "archived",
 ] as const;
 const ENGAGEMENT_KEYS = [
@@ -267,6 +273,9 @@ export function parseClient(value: unknown, what = "client"): Client {
       stakeholders: requireText(record.stakeholders, `${what}.stakeholders`),
       requirements: requireText(record.requirements, `${what}.requirements`),
       objectives: requireText(record.objectives, `${what}.objectives`),
+      ...(record.hourlyRate === undefined
+        ? {}
+        : { hourlyRate: requireHourlyRate(record.hourlyRate, `${what}.hourlyRate`) }),
     },
     optionalArchived(record.archived, `${what}.archived`),
   );
@@ -287,7 +296,7 @@ export function parseEngagement(value: unknown, what = "engagement"): Engagement
         : requireRoundingRule(record.roundingRule),
   };
   if (record.hourlyRate !== undefined) {
-    fields.hourlyRate = requireEngagementRate(record.hourlyRate, `${what}.hourlyRate`);
+    fields.hourlyRate = requireHourlyRate(record.hourlyRate, `${what}.hourlyRate`);
   }
   // Keep one consistent property order so equivalent records compare equal.
   const ordered: Engagement = {
