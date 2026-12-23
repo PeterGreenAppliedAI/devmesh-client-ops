@@ -303,27 +303,6 @@ interface PanelHeader {
   readonly actions: Box | null;
 }
 
-/** Measure a visible text node's own line boxes rather than its element's box. */
-function textBoundsOf(element: Element | null): Box | null {
-  if (element === null) return null;
-  const range = document.createRange();
-  range.selectNodeContents(element);
-  const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
-  if (rects.length === 0) return null;
-  const left = Math.min(...rects.map((rect) => rect.left));
-  const right = Math.max(...rects.map((rect) => rect.right));
-  const top = Math.min(...rects.map((rect) => rect.top));
-  const bottom = Math.max(...rects.map((rect) => rect.bottom));
-  return { left, right, top, bottom, width: right - left, height: bottom - top };
-}
-
-/** The box of an element, or null when it is absent. */
-function elementBoundsOf(element: Element | null): Box | null {
-  if (element === null) return null;
-  const rect = element.getBoundingClientRect();
-  return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height };
-}
-
 /**
  * The expected rectangle helper for callers that already hold a locator.
  * Layout checks read visible text and rendered controls, never class names.

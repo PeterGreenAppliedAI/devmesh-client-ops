@@ -77,9 +77,6 @@ interface DraftHeader {
 /** Measure the Drafts heading and its count chip against the panel header's content edge. */
 async function readDraftHeader(page: BrowserPage, prefix: string): Promise<DraftHeader> {
   return await page.locator(`[data-ledger-drafts="${prefix}"]`).evaluate((panel) => {
-    const rect = (box: DOMRect | DOMRectReadOnly): Rect => ({
-      left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height,
-    });
     const heading = panel.querySelector("h2");
     const chip = panel.querySelector("[data-draft-count]");
     if (heading === null || chip === null) throw new Error("the drafts panel draws a heading and a count chip");
@@ -94,15 +91,22 @@ async function readDraftHeader(page: BrowserPage, prefix: string): Promise<Draft
     return {
       heading: heading.textContent?.trim() ?? "",
       chip: chip.textContent?.trim() ?? "",
-      label: rect({
+      label: {
         left: Math.min(...rects.map((entry) => entry.left)),
         top: Math.min(...rects.map((entry) => entry.top)),
         right: Math.max(...rects.map((entry) => entry.right)),
         bottom: Math.max(...rects.map((entry) => entry.bottom)),
         width: Math.max(...rects.map((entry) => entry.right)) - Math.min(...rects.map((entry) => entry.left)),
         height: Math.max(...rects.map((entry) => entry.bottom)) - Math.min(...rects.map((entry) => entry.top)),
-      }),
-      chipBox: rect(chip.getBoundingClientRect()),
+      },
+      chipBox: {
+        left: chip.getBoundingClientRect().left,
+        top: chip.getBoundingClientRect().top,
+        right: chip.getBoundingClientRect().right,
+        bottom: chip.getBoundingClientRect().bottom,
+        width: chip.getBoundingClientRect().width,
+        height: chip.getBoundingClientRect().height,
+      },
       contentLeft: paneBox.left + Number.parseFloat(paneStyle.paddingLeft || "0"),
       contentRight: paneBox.right - Number.parseFloat(paneStyle.paddingRight || "0"),
       visible: chip.getBoundingClientRect().width > 0,
