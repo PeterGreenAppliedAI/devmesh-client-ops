@@ -922,7 +922,7 @@ const OPERATIONS: readonly OpsOperation[] = [
   {
     name: "list_time_entries",
     description:
-      "List the workspace's visible time entries as { entries, byClient, totals } with each row's stored fields, calculated hours and amount and its named scope, ordered by ascending date and then ascending numeric id. Every supplied filter applies together: exact clientId, engagementId and projectId where nonempty (an omitted or empty string leaves that level unrestricted and an unknown value matches nothing), inclusive YYYY-MM-DD from and to calendar bounds (a real date; an impossible one or a from after to is refused with a readable 400), type (billable, bd, learning or admin_time), state (draft or confirmed), and the boolean unbilledOnly. With unbilledOnly: true only entries with an empty invoice number are retained in entries, and only the confirmed ones are counted in byClient and totals, so drafts stay listed without being aggregated as invoiceable work. Effectively archived entries and entries under an archived ancestor are excluded and the list is never capped.",
+      "List the workspace's visible time entries as { entries, byClient, totals } with each row's stored fields, calculated hours and amount and its named scope, ordered by ascending date and then ascending numeric id. Every supplied filter applies together: exact clientId, engagementId and projectId where nonempty (an omitted or empty string leaves that level unrestricted and an unknown value matches nothing), inclusive YYYY-MM-DD from and to calendar bounds (a real date; an empty string, an impossible one or a from after to is refused with a readable 400), type (billable, bd, learning or admin_time), state (draft or confirmed), and the boolean unbilledOnly. With unbilledOnly: true only entries with an empty invoice number are retained in entries, and only the confirmed ones are counted in byClient and totals, so drafts stay listed without being aggregated as invoiceable work. Effectively archived entries and entries under an archived ancestor are excluded and the list is never capped.",
     inputSchema: {
       type: "object",
       properties: {
@@ -947,13 +947,13 @@ const OPERATIONS: readonly OpsOperation[] = [
         from: {
           type: "string",
           description:
-            "Optional inclusive lower bound as a real YYYY-MM-DD calendar day; omit or pass an empty string for no lower bound.",
+            "Optional inclusive lower bound and the first day kept, as a real YYYY-MM-DD calendar date. Omit it to leave the lower side unrestricted; an empty string is refused rather than treated as no bound.",
           allowBlank: true,
         },
         to: {
           type: "string",
           description:
-            "Optional inclusive upper bound as a real YYYY-MM-DD calendar day; omit or pass an empty string for no upper bound. A to before from is refused.",
+            "Optional inclusive upper bound and the last day kept, as a real YYYY-MM-DD calendar date. Omit it to leave the upper side unrestricted; an empty string is refused rather than treated as no bound. A to before from is refused.",
           allowBlank: true,
         },
         type: {

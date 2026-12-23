@@ -253,6 +253,36 @@ describe("entry filtering, scope and ordering", () => {
     assert.throws(() => listTimeEntries(snapshot, { unbilledOnly: 1 as never }), ValidationError);
     assert.throws(() => selectTimeWeek(snapshot, "2026-13-01"), ValidationError);
   });
+
+  it("refuses an empty from bound with its field-specific message while omission stays open", () => {
+    const snapshot = deepFreeze(snapshotWith([stored({ id: "time-1" })]));
+    for (const query of [
+      () => listTimeEntries(snapshot, { from: "" }),
+      () => selectUnbilledBillable(snapshot, { from: "" }),
+    ]) {
+      assert.throws(query, (error: unknown) => {
+        assert.ok(error instanceof ValidationError);
+        assert.equal(error.message, "from must be a YYYY-MM-DD date");
+        return true;
+      });
+    }
+    assert.deepEqual(ids(listTimeEntries(snapshot, { from: undefined }).entries), ["time-1"]);
+  });
+
+  it("refuses an empty to bound with its field-specific message while omission stays open", () => {
+    const snapshot = deepFreeze(snapshotWith([stored({ id: "time-1" })]));
+    for (const query of [
+      () => listTimeEntries(snapshot, { to: "" }),
+      () => selectUnbilledBillable(snapshot, { to: "" }),
+    ]) {
+      assert.throws(query, (error: unknown) => {
+        assert.ok(error instanceof ValidationError);
+        assert.equal(error.message, "to must be a YYYY-MM-DD date");
+        return true;
+      });
+    }
+    assert.deepEqual(ids(listTimeEntries(snapshot, { to: undefined }).entries), ["time-1"]);
+  });
 });
 
 describe("aggregation over rates and rounding", () => {

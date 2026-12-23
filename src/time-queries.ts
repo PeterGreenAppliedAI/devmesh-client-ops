@@ -141,9 +141,9 @@ function optionalHierarchyFilter(value: unknown, what: string): string | undefin
   return value === "" ? undefined : value;
 }
 
-/** Require a supplied date bound to be a real calendar day; an empty bound is open. */
+/** Require a supplied date bound to be a real calendar day; only omission leaves it unrestricted. */
 function optionalDateFilter(value: unknown, what: string): string | undefined {
-  if (value === undefined || value === "") return undefined;
+  if (value === undefined) return undefined;
   return requireDate(value, what);
 }
 
@@ -164,7 +164,8 @@ function optionalEnumFilter<T extends string>(
  * Validate the supplied filters once: every supplied date goes through
  * `requireDate`, a range whose end precedes its start is refused, type and
  * state must name a stored token and `unbilledOnly` must be a boolean. An
- * omitted or empty hierarchy id leaves that level unrestricted.
+ * omitted or empty hierarchy id leaves that level unrestricted, while a date
+ * bound is open only when omitted.
  */
 function normalizeFilters(filters: TimeEntryFilters): NormalizedFilters {
   const input = filters as unknown as Readonly<Record<string, unknown>>;
