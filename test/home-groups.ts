@@ -27,6 +27,7 @@ import {
   LAYOUT_EPSILON,
   renderedBox,
   sameComputedColor,
+  computedColorAlpha,
   usedTracks,
   type Box,
   type BrowserPage,
@@ -500,7 +501,9 @@ export interface HomeTileLayout {
   readonly tracks: number;
   /** True when the tile is laid out as a grid rather than a stack. */
   readonly gridded: boolean;
-  /** True when the printed count sits at the tile's own content-end edge. */
+  /** True when the printed count is actually painted: a real box, visible rendering and live ink. */
+  readonly countVisible: boolean;
+  /** True when the printed count sits at the tile's own content-end edge and is actually visible. */
   readonly countAlignedEnd: boolean;
   /** The resolved `justify-self` of the printed count. */
   readonly countJustify: string;
@@ -594,6 +597,36 @@ export interface HomeGridLayout {
   readonly sideBySide: boolean;
 }
 
+/** One colour's alpha, with a missing paint and `none` counting as nothing painted. */
+function paintedAlpha(value: string): number {
+  const text = value.trim().toLowerCase();
+  if (text === "" || text === "none") return 0;
+  return computedColorAlpha(text);
+}
+
+/**
+ * How one element actually paints: its own computed visibility and display,
+ * and the opacity it really carries, multiplied down from every ancestor so a
+ * transparent parent hides its children too.
+ */
+async function paintState(
+  locator: Locator,
+): Promise<{ readonly visibility: string; readonly display: string; readonly opacity: number }> {
+  return await locator.evaluate((element) => {
+    let opacity = 1;
+    for (let current: Element | null = element; current !== null; current = current.parentElement) {
+      opacity *= Number(getComputedStyle(current).opacity);
+    }
+    const own = getComputedStyle(element);
+    return { visibility: own.visibility, display: own.display, opacity };
+  });
+}
+
+/** True when an element's paint state lets the reader actually see it. */
+function paintsState(state: { readonly visibility: string; readonly display: string; readonly opacity: number }): boolean {
+  return state.display !== "none" && state.visibility === "visible" && state.opacity > 0;
+}
+
 /** True when a rendered box has real width and height, so its element paints. */
 function positiveBox(box: Box, what: string): Box {
   assert.ok(
@@ -658,9 +691,12 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
   const labelBox = positiveBox(await renderedBox(label, `${what} label`), `${what} label`);
   const countBox = positiveBox(await renderedBox(count, `${what} count`), `${what} count`);
   const hintBox = positiveBox(await renderedBox(hint, `${what} hint`), `${what} hint`);
-  const countCss = await computedStyle(count, ["color", "justify-self", "text-align", "visibility", "opacity"]);
+  const countCss = await computedStyle(count, ["color", "justify-self", "text-align"]);
+  const countPaint = await paintState(count);
   const labelText = (await label.innerText()).trim();
-  const countText = (await count.innerText()).trim();
+  // The count's text is read trimmed from its content, so a hidden zero keeps
+  // its own numeric diagnostic rather than reading as an empty string.
+  const countText = ((await count.textContent()) ?? "").trim();
   const hintText = (await hint.innerText()).trim();
   const hintVisible = await hint.isVisible();
   assert.ok(labelText !== "", `${what}: its label is readable`);
@@ -668,7 +704,11 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
   assert.ok(hintText !== "", `${what}: its hint is readable`);
   assert.ok(hintVisible, `${what}: its hint is visible to the reader`);
 
-  const countAlignedEnd = Math.abs(countBox.right - contentEnd) <= 1.5 &&
+  // A numeric count the reader cannot see is no count at all: the box it
+  // occupies has to be drawn, its own visibility and effective opacity live,
+  // and its text ink non-transparent.
+  const countVisible = paintsState(countPaint) && paintedAlpha(countCss["color"] ?? "") > 0;
+  const countAlignedEnd = countVisible && Math.abs(countBox.right - contentEnd) <= 1.5 &&
     countBox.left >= contentStart - LAYOUT_EPSILON;
   const labelBesideCount = labelBox.bottom > countBox.top + LAYOUT_EPSILON &&
     labelBox.top < countBox.bottom - LAYOUT_EPSILON;
@@ -738,6 +778,7 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
     inert,
     tracks: tracks.length,
     gridded: (own["display"] ?? "") === "grid",
+    countVisible,
     countAlignedEnd,
     countJustify: countCss["justify-self"] ?? "auto",
     countAlign: countCss["text-align"] ?? "start",

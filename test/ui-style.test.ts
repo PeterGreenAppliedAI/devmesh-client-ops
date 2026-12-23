@@ -1519,6 +1519,32 @@ describe("ui-style: reflow at the specified widths", () => {
         );
       });
 
+      // One shared count requirement, used for every ordinary measurement and
+      // for the deliberately broken ones: a tile's number has to be painted,
+      // and in the phone grid it also has to sit at the tile's content-end edge.
+      const assertCounts = (
+        tiles: readonly HomeTileLayout[],
+        width: number,
+        theme: string,
+        context: string,
+        aligned: boolean,
+      ): void => {
+        for (const one of tiles) {
+          assert.equal(
+            one.countVisible,
+            true,
+            `${context} (${width} px ${theme}): ${one.card} paints its numeric count`,
+          );
+          if (aligned) {
+            assert.equal(
+              one.countAlignedEnd,
+              true,
+              `${context} (${width} px ${theme}): ${one.card} sits its painted count at the tile's content-end edge`,
+            );
+          }
+        }
+      };
+
       for (const theme of THEMES) {
         const phone = await measure(390, theme);
         const layout = phone.summary;
@@ -1531,12 +1557,12 @@ describe("ui-style: reflow at the specified widths", () => {
           `${theme}: each phone tile keeps its own row`,
         );
         assertConsecutive(layout.tiles, 390, theme, "phone tiles stack");
+        assertCounts(layout.tiles, 390, theme, "phone counts", true);
         for (const one of layout.tiles) {
           assert.equal(one.gridded, true, `${theme}: ${one.card} lays its own contents out as a grid`);
           assert.equal(one.tracks, 2, `${theme}: ${one.card} keeps a label track and a count track`);
           assert.equal(one.labelBesideCount, true, `${theme}: ${one.card} puts its label beside the count`);
           assert.equal(one.hintBelow, true, `${theme}: ${one.card} puts its hint on the lower line`);
-          assert.equal(one.countAlignedEnd, true, `${theme}: ${one.card} sits its count at the tile's content-end edge`);
         }
         const featured = layout.tiles[0]!;
         assert.equal(featured.inert, true, `${theme}: the empty featured tile is inert`);
@@ -1568,10 +1594,14 @@ describe("ui-style: reflow at the specified widths", () => {
       assert.deepEqual(narrow.summary.tiles.map((one) => one.spannedTracks), [1, 1, 1], "560 px gives each tile its own row");
       assert.equal(narrow.summary.oneRow, false, "560 px keeps the strip off one row");
       assertConsecutive(narrow.summary.tiles, 560, "light", "560 px phone tiles stack");
+      assertCounts(narrow.summary.tiles, 560, "light", "560 px phone counts", true);
       const wide = await measure(561, "light");
       assert.equal(wide.summary.tracks, 3, "561 px keeps the three-tile row");
       assert.equal(wide.summary.oneRow, true, "561 px puts the three tiles on one row");
       assert.equal(wide.summary.oneTrackEach, true, "561 px gives each tile one track of that row");
+      // A one-row strip is a column flex layout, so only the painted count is
+      // required there; the phone grid additionally demands end alignment.
+      assertCounts(wide.summary.tiles, 561, "light", "561 px counts", false);
 
       // D1: the same shared stacking requirement rejects both overlapping
       // arrangements at either phone width, and accepts the correctly stacked
@@ -1645,6 +1675,7 @@ describe("ui-style: reflow at the specified widths", () => {
           assert.equal(one.gridded, false, `${theme}: a desktop tile is not a phone grid`);
         }
         assert.equal(layout.oneTrackEach, true, `${theme}: one desktop tile per track`);
+        assertCounts(layout.tiles, 1366, theme, "desktop counts", false);
         const widths = layout.trackWidths;
         assert.equal(widths.length, 3, `${theme}: one used track per tile`);
         assert.ok(widths.every((width) => width > 0), `${theme}: every used track has a positive width`);
@@ -1652,6 +1683,39 @@ describe("ui-style: reflow at the specified widths", () => {
         assert.ok(widths[0]! > widths[2]! + 0.5, `${theme}: the featured track is wider than the waiting track`);
         assert.equal(desktop.agenda.bodyInsetInside, true, `${theme}: the populated agenda rows sit inside the panel inset`);
       }
+
+      // D2: a count hidden from the reader keeps its numeric text and its
+      // rectangle, reports countVisible and countAlignedEnd false, and is
+      // rejected by the ordinary phone count requirement.
+      const hideCountAt = async (declaration: string) =>
+        await browserFixture.withPage({ origin: server.origin, path: "/" }, { width: 390, theme: "light" }, async (view) => {
+          const count = homeTileOf(view, "overdue").locator("[data-count]");
+          const before = await renderedBox(count, "the overdue count");
+          const ordinary = await homeLayout(view, { width: 390, theme: "light" });
+          assertCounts(ordinary.tiles, 390, "light", "D2 ordinary phone counts", true);
+          await count.evaluate((element, css) => {
+            (element as HTMLElement).style.cssText = css;
+          }, declaration);
+          const after = await renderedBox(count, "the hidden overdue count");
+          assert.equal((await count.textContent())?.trim(), "0", "D2: the hidden zero keeps its numeric text");
+          assert.ok(
+            Math.abs(after.left - before.left) <= LAYOUT_EPSILON && Math.abs(after.right - before.right) <= LAYOUT_EPSILON &&
+              Math.abs(after.top - before.top) <= LAYOUT_EPSILON && Math.abs(after.bottom - before.bottom) <= LAYOUT_EPSILON,
+            "D2: the hidden zero keeps its own rectangle",
+          );
+          const hidden = await homeLayout(view, { width: 390, theme: "light" });
+          const overdue = hidden.tiles[0]!;
+          assert.equal(overdue.countVisible, false, "D2: a count hidden from the reader is not visible");
+          assert.equal(overdue.countAlignedEnd, false, "D2: a hidden count is not end aligned either");
+          assert.throws(
+            () => assertCounts(hidden.tiles, 390, "light", "D2 hidden phone counts", true),
+            (error: unknown) => /\boverdue\b/.test(pairMessage(error)),
+            "D2: the ordinary phone count requirement rejects the hidden Overdue zero",
+          );
+        });
+      await hideCountAt("visibility:hidden");
+      await hideCountAt("opacity:0");
+      await hideCountAt("color:transparent");
 
       // D3: the Due this week tile moved 8 px right off its track keeps its own
       // width, covers no complete track and is rejected by the occupancy check.

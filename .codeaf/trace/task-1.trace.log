@@ -3538,3 +3538,33 @@ call edit {"edits":[{"new":"      const wide = await measure(561, \"light\");\n 
 ── turn 21  finish=tool_calls  in=42059 out=102 cached=40912 hit=97% ──
 call sh {"cmd":"npm run typecheck 2>&1 | tail -5; node --experimental-strip-types --test --test-name-pattern='draws three compact phone rows' test/ui-style.test.ts 2>&1 | tail -25","timeout":180}
   → 636B: ⏎> devmesh-client-ops@0.1.0 typecheck⏎> tsc --noEmit -p tsconfig.json⏎⏎TAP version 13⏎# Subtest: ui-style: reflow at the specified widths⏎    # Subtest: draws three compact phone rows with a readable featured zero, and keeps three desktop tracks⏎    ok 1 - draws three compact phone row…
+── turn 22  finish=tool_calls  in=42375 out=196 cached=42048 hit=99% ──
+call sh {"cmd":"git add -A && git commit -q -m \"Home summary: reproduce the overlapping 80 px phone strips at 390 and 560 px\n\nAssisted-by: CodeAF (DeepSeek-V4.1-Flash-1214)\nCo-Authored-By: CodeAF <267109073+agentfield-bot@users.noreply.github.com>\" && git log --oneline -1"}
+  → 85B: 4fdf6d9 Home summary: reproduce the overlapping 80 px phone strips at 390 and 560 px⏎
+── turn 23  finish=tool_calls  in=42532 out=935 cached=42368 hit=99% ──
+call sh {"cmd":"sed -n '644,700p' test/home-groups.ts"}
+  → 3150B:     "border-left-width",⏎    "border-right-width",⏎  ]);⏎  const tracks = usedTracks(own["grid-template-columns"] ?? "none", `${what} grid columns`);⏎  const contentStart = box.left + computedPixel(own["padding-left"] ?? "", `${what} padding-left`) +⏎    computedPixel(own["border-left-widt…
+── turn 24  finish=tool_calls  in=43435 out=3857 cached=42528 hit=97% ──
+call edit {"edits":[{"new":"  sameComputedColor,\n  computedColorAlpha,\n  usedTracks,","old":"  sameComputedColor,\n  usedTracks,"},{"new":"  /** True when the printed count is actually painted: a real box, visible rendering and live ink. */\n  readonly countVisible: boolean;\n  /** True when the printed cou…
+  → 56B: Successfully replaced 5 block(s) in test/home-groups.ts.
+── turn 25  finish=tool_calls  in=44859 out=123 cached=43424 hit=96% ──
+call sh {"cmd":"sed -n '1478,1560p' test/ui-style.test.ts"}
+  → 4697B:         });⏎⏎      // One shared stacking requirement: every tile follows the one before it⏎      // in the strip's Overdue, Due and Waiting order, measured from Chromium's⏎      // own rectangles. Failures name the width, theme and the two cards.⏎      const assertConsecutive = (⏎      …
+── turn 26  finish=tool_calls  in=46053 out=1340 cached=44848 hit=97% ──
+call edit {"edits":[{"new":"      // One shared count requirement, used for every ordinary measurement and\n      // for the deliberately broken ones: a tile's number has to be painted,\n      // and in the phone grid it also has to sit at the tile's content-end edge.\n      const assertCounts = (\n        ti…
+  → 58B: Successfully replaced 2 block(s) in test/ui-style.test.ts.
+── turn 27  finish=tool_calls  in=46791 out=137 cached=46048 hit=98% ──
+call sh {"cmd":"grep -n \"narrow.summary\\|wide.summary\\|oneTrackEach\\|assertCounts\\|for (const theme of THEMES)\" test/ui-style.test.ts | sed -n '1,30p'"}
+  → 1669B: 932:    for (const theme of THEMES) {⏎1027:    for (const theme of THEMES) {⏎1085:    for (const theme of THEMES) {⏎1111:    for (const theme of THEMES) {⏎1180:    for (const theme of THEMES) {⏎1298:    for (const theme of THEMES) {⏎1525:      const assertCounts = (⏎1548:      for (con…
+── turn 28  finish=tool_calls  in=47407 out=93 cached=46784 hit=98% ──
+call sh {"cmd":"sed -n '1585,1690p' test/ui-style.test.ts"}
+  → 6534B:         // The populated agenda row stretches its own lines to the available width.⏎        assert.ok(phone.agenda.bodyInsetInside, `${theme}: the group contents carry the agenda inset`);⏎      }⏎⏎      // The breakpoint sits at 561 px: 560 keeps the one-column stack, 561 puts⏎      // the…
+── turn 29  finish=tool_calls  in=49124 out=1338 cached=47392 hit=96% ──
+call edit {"edits":[{"new":"      assertConsecutive(narrow.summary.tiles, 560, \"light\", \"560 px phone tiles stack\");\n      assertCounts(narrow.summary.tiles, 560, \"light\", \"560 px phone counts\", true);\n      const wide = await measure(561, \"light\");\n      assert.equal(wide.summary.tracks, 3, \"56…
+  → 58B: Successfully replaced 3 block(s) in test/ui-style.test.ts.
+── turn 30  finish=tool_calls  in=50405 out=1303 cached=49120 hit=97% ──
+call edit {"edits":[{"new":"      const hideCountAt = async (declaration: string) =>\n        await browserFixture.withPage({ origin: server.origin, path: \"/\" }, { width: 390, theme: \"light\" }, async (view) => {\n          const count = homeTileOf(view, \"overdue\").locator(\"[data-count]\");\n          c…
+  → 58B: Successfully replaced 1 block(s) in test/ui-style.test.ts.
+── turn 31  finish=tool_calls  in=51701 out=102 cached=50400 hit=97% ──
+call sh {"cmd":"npm run typecheck 2>&1 | tail -8; node --experimental-strip-types --test --test-name-pattern='draws three compact phone rows' test/ui-style.test.ts 2>&1 | tail -30","timeout":180}
+  → 637B: ⏎> devmesh-client-ops@0.1.0 typecheck⏎> tsc --noEmit -p tsconfig.json⏎⏎TAP version 13⏎# Subtest: ui-style: reflow at the specified widths⏎    # Subtest: draws three compact phone rows with a readable featured zero, and keeps three desktop tracks⏎    ok 1 - draws three compact phone row…
