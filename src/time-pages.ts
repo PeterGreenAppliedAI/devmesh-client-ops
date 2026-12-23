@@ -370,7 +370,7 @@ function correctedField(
   if (matched.length > 0) {
     const errorId = `${id}-error`;
     const tokens =
-      describedBy === undefined ? [errorId] : [escapeHtml(describedBy), errorId];
+      describedBy === undefined ? [escapeHtml(errorId)] : [escapeHtml(describedBy), escapeHtml(errorId)];
     attrs = `${dataAttr("aria-invalid", "true")} aria-describedby="${tokens.join(" ")}"`;
     const text = matched.map((error) => escapeHtml(error.display ?? error.message)).join(" ");
     message =
