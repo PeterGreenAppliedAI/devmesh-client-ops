@@ -287,7 +287,7 @@ function visibleItem(snapshot: Snapshot, itemId: string): void {
  * supplied status string is passed unchanged for the store to validate.
  */
 /** One scalar field of a task's saved record, as the change map reports it. */
-type PatchScalarField = "title" | "status" | "priority" | "owner" | "dueDate" | "context";
+type PatchScalarField = "title" | "status" | "priority" | "owner" | "dueDate" | "context" | "projectId";
 
 /** The editable scalar fields a supplied patch can actually change. */
 const PATCH_SCALAR_FIELDS: readonly PatchScalarField[] = [
@@ -297,6 +297,7 @@ const PATCH_SCALAR_FIELDS: readonly PatchScalarField[] = [
   "owner",
   "dueDate",
   "context",
+  "projectId",
 ];
 
 /** The output-only completion day, reported beside the editable fields. */
@@ -320,6 +321,45 @@ const PATCH_DUE_DATE_INVALID = "Enter a valid date for due date";
 const PATCH_STATUS_CHOICE = "Choose a valid status";
 const PATCH_PRIORITY_CHOICE = "Choose a valid priority";
 
+/** The record form's wording for a project selection that is not a usable id. */
+const PATCH_PROJECT_REASON = "task.projectId must be a nonblank project id";
+const PATCH_PROJECT_NONBLANK = "Project must be a nonblank project id";
+
+/** The store's cross-engagement reason, matched exactly before translation. */
+function patchProjectChainReason(projectId: string, engagementId: string): string {
+  return `projectId ${JSON.stringify(projectId)} does not belong to engagementId ${JSON.stringify(engagementId)}`;
+}
+
+/**
+ * Decide one supplied `projectId` for a task edit against the task's committed
+ * record and the pre-edit snapshot: an omitted key is absent from the edit (the
+ * link stays as stored), the empty string clears the link, and any other
+ * supplied id must be nonblank, visible and exist in the workspace. The store
+ * still enforces that the project belongs to the task's own engagement.
+ */
+function projectSelection(
+  snapshot: Snapshot,
+  task: Task,
+  args: Record<string, unknown>,
+  edit: TaskEdit,
+): string | undefined {
+  if (!hasArgument(args, "projectId")) return undefined;
+  const supplied = args["projectId"] as string;
+  if (supplied === "") {
+    edit.clearProject = true;
+    return undefined;
+  }
+  if (supplied.trim() === "") {
+    throw new ValidationError(PATCH_PROJECT_NONBLANK);
+  }
+  const project = snapshot.projects.find((entry) => entry.id === supplied);
+  if (project === undefined || isEffectivelyArchived(snapshot, project)) {
+    throw new ValidationError(`No project with id ${JSON.stringify(supplied)}`);
+  }
+  edit.projectId = supplied;
+  return supplied;
+}
+
 /**
  * Translate only the task edit's own store refusals into the wording the task
  * form shows a person; every other failure is propagated unchanged so create
@@ -332,7 +372,21 @@ function editRefusal(error: unknown): unknown {
   if (PATCH_DUE_DATE_REASONS.includes(message)) return new ValidationError(PATCH_DUE_DATE_INVALID);
   if (message === PATCH_STATUS_REASON) return new ValidationError(PATCH_STATUS_CHOICE);
   if (message === PATCH_PRIORITY_REASON) return new ValidationError(PATCH_PRIORITY_CHOICE);
+  if (message === PATCH_PROJECT_REASON) return new ValidationError(PATCH_PROJECT_NONBLANK);
   return error;
+}
+
+/**
+ * Translate the store's own cross-engagement refusal of a supplied project id,
+ * naming the supplied project and the task's stored engagement in the form's
+ * wording; every other failure is returned unchanged.
+ */
+function projectChainRefusal(error: unknown, projectId: string | undefined, engagementId: string): unknown {
+  if (!(error instanceof ValidationError) || projectId === undefined || engagementId === "") return error;
+  if (error.message !== patchProjectChainReason(projectId, engagementId)) return error;
+  return new ValidationError(
+    `Project ${JSON.stringify(projectId)} does not belong to Engagement ${JSON.stringify(engagementId)}`,
+  );
 }
 
 /** One scalar value as the change map reports it: null when the stored record has none. */
@@ -366,10 +420,10 @@ function taskChanges(
  * report the saved record beside the fields that actually changed. Only the
  * supplied editable properties are copied into the `TaskEdit`, untrimmed and
  * with omitted keys left out, so the store keeps every other field, the task's
- * note log and its parent links. The pre-edit record is captured inside the
- * store's own queue turn through `updateTask`'s internal callback, so the
- * comparison is made against exactly the record the edit replaced. An empty
- * edit is refused before the queue runs.
+ * note log and its parent links. The pre-edit record and the selected project's
+ * visibility are checked inside the store's own queue turn through `updateTask`'s
+ * internal callback, so both describe exactly the record the edit replaced. An
+ * empty edit is refused before the queue runs.
  */
 export async function patchTaskOperation(
   store: Store,
@@ -393,26 +447,37 @@ export async function patchTaskOperation(
   if (status !== undefined) edit.status = status as TaskStatus;
   const priority = optionalString(args, "priority");
   if (priority !== undefined) edit.priority = priority as TaskPriority;
-  if (Object.keys(edit).length === 0) {
+  // The project selection is resolved again inside the queue, so the project's
+  // visibility is judged against the snapshot the edit is about to replace.
+  projectSelection(store.snapshot(), visibleTask(store.snapshot(), taskId), args, edit);
+  if (Object.keys(edit).length === 0 && !hasArgument(args, "projectId")) {
     throw new ValidationError("Supply at least one field to change.");
   }
   let original: Task | undefined;
-  let saved: Task;
+  let engagementId = "";
+  let selected: string | undefined;
   try {
-    saved = await store.updateTask(taskId, edit, (snapshot) => {
-      original = visibleTask(snapshot, taskId);
+    const saved = await store.updateTask(taskId, edit, (snapshot) => {
+      const current = visibleTask(snapshot, taskId);
+      original = current;
+      engagementId = current.engagementId;
+      // Re-resolve the project selection from the queued snapshot so a project
+      // hidden since the request is refused before the link is applied.
+      delete edit.projectId;
+      delete edit.clearProject;
+      selected = projectSelection(snapshot, current, args, edit);
     });
+    const before = original;
+    if (before === undefined) {
+      throw new Error("The queued task edit did not capture its pre-edit record.");
+    }
+    return {
+      task: taskDetail(store.snapshot(), saved),
+      changes: taskChanges(before, saved, PATCH_REPORT_FIELDS),
+    };
   } catch (error) {
-    throw editRefusal(error);
+    throw projectChainRefusal(editRefusal(error), selected, engagementId);
   }
-  const before = original;
-  if (before === undefined) {
-    throw new Error("The queued task edit did not capture its pre-edit record.");
-  }
-  return {
-    task: taskDetail(store.snapshot(), saved),
-    changes: taskChanges(before, saved, PATCH_REPORT_FIELDS),
-  };
 }
 
 export async function setTaskStatusOperation(

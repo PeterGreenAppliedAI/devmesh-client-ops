@@ -54,7 +54,11 @@ async function withStoreClock(
 async function seed(store: Store): Promise<void> {
   await store.createClient({ name: "North" });
   await store.createEngagement({ clientId: "client-1", name: "Build" });
+  await store.createEngagement({ clientId: "client-1", name: "Support" });
   await store.createProject({ engagementId: "engagement-1", name: "Launch" });
+  await store.createProject({ engagementId: "engagement-2", name: "Renewals" });
+  await store.createProject({ engagementId: "engagement-1", name: "Paused" });
+  await store.createProject({ engagementId: "engagement-1", name: "Expansion" });
   await store.createTask({
     clientId: "client-1",
     engagementId: "engagement-1",
@@ -324,6 +328,59 @@ describe("operations: patch_task scalar edits and refusals", () => {
       assert.equal(last?.action, "edit");
       assert.equal(last?.targetKind, "task");
       assert.equal(last?.targetId, "task-1");
+    });
+  });
+});
+
+describe("operations: patch_task project selection", () => {
+  it("assigns, reassigns, clears and keeps an unchanged project link", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      const cleared = await patchTaskOperation(started.store, { taskId: "task-1", projectId: "" });
+      assert.deepEqual(cleared.changes, { projectId: { old: "project-1", new: null } });
+      assert.equal("projectId" in cleared.task, false, "a blank project id clears the link");
+      assert.equal(cleared.task.scope.project, null);
+      let stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
+      assert.equal(stored?.projectId, undefined);
+
+      const assigned = await patchTaskOperation(started.store, { taskId: "task-1", projectId: "project-3" });
+      assert.deepEqual(assigned.changes, { projectId: { old: null, new: "project-3" } });
+      assert.equal(assigned.task.projectId, "project-3");
+      assert.deepEqual(assigned.task.scope.project, { id: "project-3", name: "Paused" });
+
+      const reassigned = await patchTaskOperation(started.store, { taskId: "task-1", projectId: "project-4" });
+      assert.deepEqual(reassigned.changes, { projectId: { old: "project-3", new: "project-4" } });
+      stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
+      assert.equal(stored?.projectId, "project-4");
+      assert.equal(stored?.title, "Prepare outline", "the rest of the task stays as stored");
+
+      const activityBefore = started.store.snapshot().activity?.length ?? 0;
+      const unchanged = await patchTaskOperation(started.store, { taskId: "task-1", projectId: "project-4" });
+      assert.deepEqual(unchanged.changes, {}, "an unchanged selection changes nothing");
+      assert.equal(started.store.snapshot().activity?.length ?? 0, activityBefore);
+    });
+  });
+
+  it("refuses missing, hidden, whitespace-only and padded project ids and cross-engagement selections, keeping persisted state", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      await started.store.setArchived("project", "project-3", true);
+      const snapshotBefore = JSON.stringify(started.store.snapshot());
+      const documentBefore = committed(started);
+      const activityBefore = started.store.snapshot().activity?.length ?? 0;
+      const cases: [Record<string, unknown>, RegExp][] = [
+        [{ taskId: "task-1", projectId: "project-99" }, /No project with id "project-99"/],
+        [{ taskId: "task-1", projectId: "project-3" }, /No project with id "project-3"/],
+        [{ taskId: "task-1", projectId: "   " }, /Project must be a nonblank project id/],
+        [{ taskId: "task-1", projectId: " project-1 " }, /No project with id " project-1 "/],
+        [{ taskId: "task-1", projectId: "project-2" }, /Project "project-2" does not belong to Engagement "engagement-1"/],
+      ];
+      for (const [args, reason] of cases) {
+        await assert.rejects(patchTaskOperation(started.store, args), reason, JSON.stringify(args));
+        assert.equal(JSON.stringify(started.store.snapshot()), snapshotBefore, `${JSON.stringify(args)} keeps the snapshot`);
+        assert.equal(committed(started), documentBefore, `${JSON.stringify(args)} keeps the committed bytes`);
+        assert.equal(started.store.snapshot().activity?.length ?? 0, activityBefore, "no activity is recorded");
+      }
     });
   });
 });
