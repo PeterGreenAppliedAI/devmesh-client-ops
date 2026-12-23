@@ -9,7 +9,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { FormError, renderFormError } from "../src/html.ts";
+import { FormError, renderFormError, trustedScriptHash } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer, type StartedServer } from "../src/server.ts";
 import { timeRoutes } from "../src/time-routes.ts";
@@ -1770,21 +1770,84 @@ describe("manual time-entry corrections", () => {
 describe("the dedicated Time entry pages", () => {
   it("renders the Log time page with the shared shell, one heading and the editor script", async () => {
     const { base } = await startApp();
-    const page = await send(base, { path: "/new/time-entry" });
-    assert.equal(page.status, 200);
-    assert.match(page.body, /<h1>Log time<\/h1>/);
-    assert.match(page.body, /data-time-editor/);
-    assert.match(page.body, /data-mode="manual"/);
-    assert.match(page.body, /action="\/new\/time-entry"/);
-    assert.match(page.body, /name="action" value="confirm"/);
-    assert.match(page.body, /name="action" value="draft"/);
-    assert.match(page.body, /data-preview-minutes/);
-    assert.match(page.body, /data-preview-amount/);
-    assert.match(page.body, /data-placement-select="client"/);
-    assert.match(page.body, /data-priced|data-preview-rule/);
-    assert.match(page.body, /Drafts stay out of invoice totals\./);
-    assert.match(String(page.headers["content-security-policy"]), /scr/i);
-    assert.ok(page.body.includes("Back to Time"), "the heading links back to Time");
+    const response = await send(base, { path: "/new/time-entry" });
+    assert.equal(response.status, 200);
+    const page = new Page(response.body);
+    const headings = page.elements.filter((element) => element.tag === "h1");
+    assert.deepEqual(headings.map((element) => visibleText(element)), ["Log time"], "the page carries one Log time heading");
+    const primaryNav = page.elements.find((element) => element.tag === "nav" && attrOf(element, "aria-label") === "Primary");
+    assert.ok(primaryNav !== undefined, "the shared navigation is rendered");
+    const destinations = page.descendants(primaryNav).filter((element) => element.tag === "a");
+    assert.deepEqual(
+      destinations.map((anchor) => ({ href: anchor.href, name: visibleText(anchor) })),
+      [
+        { href: "/", name: "Home" },
+        { href: "/search", name: "Search" },
+        { href: "/due", name: "Due" },
+        { href: "/clients", name: "Clients" },
+        { href: "/tasks", name: "Tasks" },
+        { href: "/items", name: "Work items" },
+        { href: "/meetings", name: "Meetings" },
+        { href: "/time", name: "Time" },
+      ],
+      "the eight Workspace destinations are shared in order",
+    );
+    const back = page.elements.find((element) => element.tag === "a" && visibleText(element) === "Back to Time");
+    assert.ok(back !== undefined, "the heading links back to Time");
+    assert.equal(back.href, "/time", "the back link returns to the Time ledger");
+    const scope = editorScope(page, "manual");
+    assert.equal(attrOf(scope, "action"), "/new/time-entry", "the manual editor posts to the Log time destination");
+    const submitters = page
+      .descendants(scope)
+      .filter((element) => element.tag === "button" && attrOf(element, "name") === "action")
+      .map((element) => ({ value: attrOf(element, "value"), label: visibleText(element) }));
+    assert.deepEqual(
+      submitters,
+      [
+        { value: "confirm", label: "Confirm entry" },
+        { value: "draft", label: "Save draft" },
+      ],
+      "both manual submitters are offered, in order",
+    );
+    const client = page.descendants(scope).find((element) => attrOf(element, "data-placement-select") === "client");
+    assert.ok(client !== undefined, "the manual editor offers the Client selector");
+    const previewText = (hook: string): string =>
+      visibleText(page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === hook)));
+    assert.equal(previewText("data-preview-minutes"), "—", "an unentered duration previews a dash");
+    assert.equal(previewText("data-preview-hours"), "—", "an unentered duration previews no rounded hours");
+    assert.equal(previewText("data-preview-amount"), "—", "an unpriced, incomplete entry previews no amount");
+    assert.equal(previewText("data-preview-rule"), "Nearest quarter hour", "the served page names the rounding rule");
+    assert.ok(
+      page.descendants(scope).some((element) => visibleText(element) === "Drafts stay out of invoice totals."),
+      "the invoice-totals hint is shown",
+    );
+    assert.ok(
+      visibleText(page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-rate-help")))
+        .includes("Leave blank to use this rate."),
+      "the blank-rate explanation is shown beneath the rate inset",
+    );
+    assert.ok(
+      String(response.headers["content-security-policy"]).includes(`'${trustedScriptHash("timeEditor")}'`),
+      "the response authorizes the selected editor script",
+    );
+    assert.match(String(response.headers["content-security-policy"]), /scr/i, "the response restricts inline scripts");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, response.body, 200);
+      assert.equal(
+        await browser.locator("form[data-time-editor][data-mode=\"manual\"]").first().getAttribute("data-live"),
+        "true",
+        "the fixed editor script initialized the live form",
+      );
+      assert.equal(await browser.locator("[data-rate-live-title]").innerText(), "Choose an engagement to see its rate.", "the live source prompts for an engagement");
+      assert.equal(await browser.locator("[data-preview-rule]").first().innerText(), "Nearest quarter hour", "the live card names the rounding rule");
+      assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "—", "the live card withholds an amount until the entry is complete");
+      await browser.locator('form[data-time-editor] [data-placement-select="client"]').selectOption("client-1");
+      await browser.locator('form[data-time-editor] [data-placement-select="engagement"]').selectOption("engagement-1");
+      await browser.locator('form[data-time-editor] [data-field="minutes"]').fill("30");
+      assert.equal(await browser.locator("[data-rate-live-title]").innerText(), "Engagement rate · $100.00 per hour", "the live source names the inherited price");
+      assert.equal(await browser.locator("[data-rate-live-owner]").innerText(), "Spring Planning Review", "the live source names its owner");
+      assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$50.00", "the live card prices thirty minutes at the inherited rate");
+    });
   });
 
   it("confirms a manual entry and redirects to the Time ledger", async () => {

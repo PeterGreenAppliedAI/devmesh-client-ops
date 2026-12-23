@@ -1205,7 +1205,7 @@ export function renderManualAmountCard(
     `</div>` +
     `</div>` +
     `<div class="te-amount">` +
-    `<div class="te-amount-live" data-preview-row>` +
+    `<div class="te-amount-live" data-preview-row aria-live="polite">` +
     `<span data-preview-multiplier>${escapeHtml(multiplier)}</span>` +
     `<strong data-preview-amount data-state="${decision.state === "priced" ? "priced" : decision.state === "unpriced" ? "unpriced" : "invalid"}">${escapeHtml(amountText)}</strong>` +
     `</div>` +
