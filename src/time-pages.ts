@@ -416,7 +416,7 @@ function correctedStartForm(
     `<div class="tw-pop-body">` +
     `<div class="tw-placement-hook" data-time-editor data-mode="manual"${dataAttr("data-instance", prefix)}>${placement}</div>` +
     correctedField(prefix, "kind", "Kind", `<select id="${escapeHtml(`${prefix}-kind`)}" name="kind" data-field="kind">${kindOptions}</select>`, errors) +
-    correctedField(prefix, "note", "Note", `<input id="${escapeHtml(`${prefix}-note`)}" type="text" name="note" value="${escapeHtml(values.note ?? "")}" placeholder="What are you working on?" data-field="note">`, errors) +
+    correctedField(prefix, "note", "Note (optional)", `<input id="${escapeHtml(`${prefix}-note`)}" type="text" name="note" value="${escapeHtml(values.note ?? "")}" placeholder="What are you working on?" data-field="note">`, errors) +
     `<input type="hidden" name="startedAt" value="${escapeHtml(values.startedAt ?? "")}" data-start-identity>` +
     `</div>` +
     `<div class="tw-actions-bar">` +
