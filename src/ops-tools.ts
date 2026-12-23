@@ -443,6 +443,58 @@ const OPERATIONS: readonly OpsOperation[] = [
     },
   },
   {
+    name: "set_client_rate",
+    description:
+      `Set, change or clear one visible client's own hourly rate in dollars and return { client, changes }: the saved client detail with its stored profile, its own hourlyRate (a number including zero, or null when unset) and its named scope, beside a change map holding only the field that actually differs as { old, new } with null for an unset price, so a repeated price or clearing an already unset rate returns changes: {}. Supply the exact stored clientId from list_clients, get_client or search_records and exactly one of hourlyRate — a numeric dollar amount with at most two decimals, where an explicit 0 records unpaid work — or clearRate: true, which removes the client's own stored price and leaves it unpriced so engagements without their own rate inherit nothing. A request carrying clientId alone is refused with Supply at least one field to change, and supplying both hourlyRate and clearRate or clearRate: false is refused with Supply either hourlyRate or clearRate: true. A supplied price must follow the workspace Time settings: it must fall within the configured lowest and highest hourly rates inclusively (defaults $0.00 and $${MAX_HOURLY_RATE}.00), explicit zero is permitted below a positive minimum, and the absolute ceiling is $${MAX_HOURLY_RATE}.00; a value outside that range is refused with Enter an hourly rate from $<low> to $<high>, or $0.00 for unpaid work., while an unchanged historical own price is still accepted. A negative or sub-cent price is refused with Hourly rate ($) must be a nonnegative dollar amount with at most two decimal places. String prices and JSON null are invalid arguments. Names, profile text, objectives, rounding rules, archival and parent links cannot be changed here and any other property is refused as an unknown argument. Only future entries use the new terms: previously recorded time entries keep their recorded rates, hours, amounts, invoice numbers and sources untouched. A missing or effectively archived client answers 404 with Unknown client <clientId>. A refused request leaves the committed document, the activity journal and the ledger unchanged.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        clientId: {
+          type: "string",
+          description:
+            "The exact stored client id, as list_clients or get_client returns it; it must be nonblank.",
+        },
+        hourlyRate: {
+          type: "number",
+          description: `Optional new own hourly rate in dollars with at most two decimals; zero is kept for unpaid work and an explicit price must fall within the workspace's configured hourly-rate bounds when supplied, never above the absolute $${MAX_HOURLY_RATE}.00 ceiling. Omit it, or use clearRate: true, to leave the stored price alone or remove it; supplying both is refused.`,
+        },
+        clearRate: {
+          type: "boolean",
+          description:
+            "Optional clear command: true alone removes the client's own stored hourly rate, leaving the client unpriced, and reports { old, new } with new null. Supplying it beside hourlyRate, or as false, is refused with Supply either hourlyRate or clearRate: true.",
+        },
+      },
+      required: ["clientId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "set_engagement_rate",
+    description:
+      `Set, change or clear one visible engagement's own hourly rate in dollars and return { engagement, changes }: the saved engagement detail with its own hourlyRate (a number including zero, or null when unset), its applicableRate and rateSource (engagement when its own price applies, otherwise client when it falls back to the owning client's price, otherwise null and unpriced), its rounding rule and its named scope, beside a change map holding only hourlyRate as { old, new } with null for an unset price, so a repeated price or clearing an already unset override returns changes: {} and a derived fallback never becomes a change key. Supply the exact stored engagementId from get_client, get_engagement, get_project, list_open_tasks, search_records or create_engagement and exactly one of hourlyRate — a numeric dollar amount with at most two decimals, where an explicit 0 keeps a zero override — or clearRate: true, which removes the engagement's override so new entries fall back to the owning client's rate, or stay unpriced when the client has none. A request carrying engagementId alone is refused with Supply at least one field to change, and supplying both hourlyRate and clearRate or clearRate: false is refused with Supply either hourlyRate or clearRate: true. A supplied price must follow the workspace Time settings: it must fall within the configured lowest and highest hourly rates inclusively (defaults $0.00 and $${MAX_HOURLY_RATE}.00), explicit zero is permitted below a positive minimum, and the absolute ceiling is $${MAX_HOURLY_RATE}.00; a value outside that range is refused with Enter an hourly rate from $<low> to $<high>, or $0.00 for unpaid work., while an unchanged historical own price is still accepted. A negative or sub-cent price is refused with Hourly rate ($, optional) must be a nonnegative dollar amount with at most two decimal places. String prices and JSON null are invalid arguments. Names, objectives, status, rounding rules, archival and parent links cannot be changed here and any other property is refused as an unknown argument. Only future entries use the new terms: previously recorded time entries keep their recorded rates, hours, amounts, invoice numbers and sources untouched, and an engagement hidden by its own archive flag or by an archived client answers 404 with Unknown engagement <engagementId>. A refused request leaves the committed document, the activity journal and the ledger unchanged.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        engagementId: {
+          type: "string",
+          description:
+            "The exact stored engagement id, as get_engagement or get_client returns it; it must be nonblank.",
+        },
+        hourlyRate: {
+          type: "number",
+          description: `Optional new own hourly rate in dollars with at most two decimals overriding the client's rate for future entries; zero is kept for unpaid work and an explicit price must fall within the workspace's configured hourly-rate bounds when supplied, never above the absolute $${MAX_HOURLY_RATE}.00 ceiling. Omit it, or use clearRate: true, to leave the stored override alone or remove it; supplying both is refused.`,
+        },
+        clearRate: {
+          type: "boolean",
+          description:
+            "Optional clear command: true alone removes the engagement's own rate override, so future entries inherit the owning client's rate or stay unpriced, and reports { old, new } with new null. Supplying it beside hourlyRate, or as false, is refused with Supply either hourlyRate or clearRate: true.",
+        },
+      },
+      required: ["engagementId"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "set_work_item_state",
     description:
       "Change one visible work item's state and return { item } with the committed record, its stored links and its named scope. Supply the exact stored itemId from the lookups, search_records or create_work_item, and state: open or closed. Both moves are accepted, including reopening a closed item; the item's title, kind, placement and context stay as stored. A missing or effectively archived item answers 404 with Unknown work item <itemId>. A request may carry only itemId and state, so no other edit can ride along. An invalid state answers 400 with Choose a valid state, matching the record form.",

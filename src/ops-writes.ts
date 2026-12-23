@@ -21,6 +21,8 @@ import { MissingRecordError, ValidationError, ITEM_KINDS, ITEM_STATES, TASK_PRIO
 import { submitTranscript } from "./transcript-import.ts";
 import { transcriptService, type TranscriptImportOutcome } from "./transcript-store.ts";
 import type {
+  Client,
+  Engagement,
   EngagementStatus,
   ItemKind,
   ItemState,
@@ -112,11 +114,12 @@ function resolveParents(store: Store, args: Record<string, unknown>): Placement 
  * absent id and an effectively archived client are the same refusal, naming the
  * client the caller supplied.
  */
-function visibleClient(snapshot: Snapshot, clientId: string): void {
+function visibleClient(snapshot: Snapshot, clientId: string): Client {
   const client = snapshot.clients.find((entry) => entry.id === clientId);
   if (client === undefined || isEffectivelyArchived(snapshot, client)) {
     throw new MissingRecordError(`Unknown client ${clientId}.`);
   }
+  return client;
 }
 
 /**
@@ -124,11 +127,12 @@ function visibleClient(snapshot: Snapshot, clientId: string): void {
  * A directly archived engagement and one hidden through an archived client are
  * the same refusal, naming the engagement the caller asked for.
  */
-function visibleEngagement(snapshot: Snapshot, engagementId: string): void {
+function visibleEngagement(snapshot: Snapshot, engagementId: string): Engagement {
   const engagement = snapshot.engagements.find((entry) => entry.id === engagementId);
   if (engagement === undefined || isEffectivelyArchived(snapshot, engagement)) {
     throw new MissingRecordError(`Unknown engagement ${engagementId}.`);
   }
+  return engagement;
 }
 
 /**
@@ -676,6 +680,156 @@ export async function patchMeetingOperation(
     };
   } catch (error) {
     throw projectChainRefusal(meetingEditRefusal(error), selected, engagementId);
+  }
+}
+
+/** The store's own negative-rate refusals for the two hierarchy rate setters. */
+const RATE_MODEL_NEGATIVE_SUFFIX = "hourlyRate must not be negative";
+const RATE_MODEL_SUBCENT_SUFFIXES: readonly string[] = [
+  "hourlyRate must have at most two decimal places",
+  "hourlyRate must be a nonnegative number with at most two decimal places",
+];
+
+/** The hierarchy rate forms' wording for a negative or sub-cent price. */
+const CLIENT_RATE_FORM_WORDING =
+  "Hourly rate ($) must be a nonnegative dollar amount with at most two decimal places";
+const ENGAGEMENT_RATE_FORM_WORDING =
+  "Hourly rate ($, optional) must be a nonnegative dollar amount with at most two decimal places";
+
+/**
+ * Translate only the client setter's negative-rate and sub-cent model refusals
+ * into the client Profile form's wording; every other failure keeps its own
+ * reason so unrelated operations and the Time range refusal are untouched.
+ */
+function clientRateRefusal(error: unknown): unknown {
+  if (!(error instanceof ValidationError)) return error;
+  const message = error.message;
+  if (message === `client.${RATE_MODEL_NEGATIVE_SUFFIX}`) {
+    return new ValidationError(CLIENT_RATE_FORM_WORDING);
+  }
+  if (RATE_MODEL_SUBCENT_SUFFIXES.some((suffix) => message === `client.${suffix}`)) {
+    return new ValidationError(CLIENT_RATE_FORM_WORDING);
+  }
+  return error;
+}
+
+/**
+ * Translate only the engagement setter's negative-rate and sub-cent model
+ * refusals into the engagement terms form's wording; every other failure keeps
+ * its own reason.
+ */
+function engagementRateRefusal(error: unknown): unknown {
+  if (!(error instanceof ValidationError)) return error;
+  const message = error.message;
+  if (message === `engagement.${RATE_MODEL_NEGATIVE_SUFFIX}`) {
+    return new ValidationError(ENGAGEMENT_RATE_FORM_WORDING);
+  }
+  if (RATE_MODEL_SUBCENT_SUFFIXES.some((suffix) => message === `engagement.${suffix}`)) {
+    return new ValidationError(ENGAGEMENT_RATE_FORM_WORDING);
+  }
+  return error;
+}
+
+/**
+ * Read one rate setter's single rate choice: a supplied number, including zero,
+ * becomes that number, `clearRate: true` alone becomes null, neither is refused
+ * as an empty edit and both keys or `clearRate: false` are refused as ambiguous.
+ */
+function rateEditArgument(args: Record<string, unknown>): number | null {
+  const hasRate = hasArgument(args, "hourlyRate");
+  const hasClear = hasArgument(args, "clearRate");
+  if (!hasRate && !hasClear) {
+    throw new ValidationError("Supply at least one field to change.");
+  }
+  if (hasClear && (hasRate || args["clearRate"] !== true)) {
+    throw new ValidationError("Supply either hourlyRate or clearRate: true.");
+  }
+  return hasClear ? null : (args["hourlyRate"] as number);
+}
+
+/** One record's own hourly rate as the change map reports it: null when unset. */
+function ownRate(record: { readonly hourlyRate?: number }): number | null {
+  return typeof record.hourlyRate === "number" ? record.hourlyRate : null;
+}
+
+/**
+ * The actual own-rate difference between a hierarchy record before an edit and
+ * the record the store saved: a repeated price or clearing an unset rate is an
+ * empty map, and only the stored own price is ever compared, never a derived
+ * fallback.
+ */
+function rateChanges(
+  before: { readonly hourlyRate?: number },
+  after: { readonly hourlyRate?: number },
+): Record<string, { readonly old: number | null; readonly new: number | null }> {
+  const oldValue = ownRate(before);
+  const newValue = ownRate(after);
+  return oldValue === newValue ? {} : { hourlyRate: { old: oldValue, new: newValue } };
+}
+
+/**
+ * Set, change or clear one visible client's own hourly rate through the store's
+ * partial client edit and report the saved client beside the stored own-rate
+ * change. The previous client is captured inside the store's queue turn through
+ * `updateClient`'s internal callback, so the visibility check and the change
+ * map both describe exactly the record the edit replaced; validation, the Time
+ * settings bounds and the unchanged-price exception stay inside the store.
+ */
+export async function setClientRateOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{
+  readonly client: OpsClientDetail;
+  readonly changes: Readonly<Record<string, { readonly old: number | null; readonly new: number | null }>>;
+}> {
+  const clientId = optionalString(args, "clientId") ?? "";
+  const hourlyRate = rateEditArgument(args);
+  visibleClient(store.snapshot(), clientId);
+  let original: Client | undefined;
+  try {
+    const saved = await store.updateClient(clientId, { hourlyRate }, (snapshot) => {
+      original = visibleClient(snapshot, clientId);
+    });
+    const before = original;
+    if (before === undefined) {
+      throw new Error("The queued client edit did not capture its pre-edit record.");
+    }
+    return { client: clientDetail(store.snapshot(), saved), changes: rateChanges(before, saved) };
+  } catch (error) {
+    throw clientRateRefusal(error);
+  }
+}
+
+/**
+ * Set, change or clear one visible engagement's own hourly rate through the
+ * store's partial engagement edit and report the saved engagement beside the
+ * stored own-rate change; the derived `applicableRate` and `rateSource` stay in
+ * the detail projection and never become change keys. The queued capture keeps
+ * the visibility check, including an archived owning client, and the change map
+ * on the exact predecessor the edit replaced.
+ */
+export async function setEngagementRateOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{
+  readonly engagement: OpsEngagementDetail;
+  readonly changes: Readonly<Record<string, { readonly old: number | null; readonly new: number | null }>>;
+}> {
+  const engagementId = optionalString(args, "engagementId") ?? "";
+  const hourlyRate = rateEditArgument(args);
+  visibleEngagement(store.snapshot(), engagementId);
+  let original: Engagement | undefined;
+  try {
+    const saved = await store.updateEngagement(engagementId, { hourlyRate }, (snapshot) => {
+      original = visibleEngagement(snapshot, engagementId);
+    });
+    const before = original;
+    if (before === undefined) {
+      throw new Error("The queued engagement edit did not capture its pre-edit record.");
+    }
+    return { engagement: engagementDetail(store.snapshot(), saved), changes: rateChanges(before, saved) };
+  } catch (error) {
+    throw engagementRateRefusal(error);
   }
 }
 

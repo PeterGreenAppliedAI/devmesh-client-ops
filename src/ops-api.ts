@@ -39,6 +39,8 @@ import {
   patchWorkItemOperation,
   patchMeetingOperation,
   setWorkItemStateOperation,
+  setClientRateOperation,
+  setEngagementRateOperation,
   attachTranscriptOperation,
   addTaskNoteOperation,
 } from "./ops-writes.ts";
@@ -390,7 +392,7 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * to a readable `400`, and `get_running_timer`, whose store read receives the
  * one instant `clock()` returned for its elapsed calculation.
  *
- * The twenty-one asynchronous writes are the one exception to the synchronous
+ * The twenty-three asynchronous writes are the one exception to the synchronous
  * read shape: the three work creates and `create_time_entry` resolve placement
  * from one `store.snapshot()`, the three hierarchy creates check their single
  * direct parent against one snapshot without any placement inference, the two
@@ -399,7 +401,10 @@ function readEnvelope(bytes: Uint8Array): { readonly operation: string; readonly
  * allowlisted edit to the store's own locked partial record edit and capture
  * the pre-edit record inside the same queue turn through the store's internal
  * `beforeEdit` callback so they can report the saved record beside the fields
- * that actually changed,
+ * that actually changed, `set_client_rate` and `set_engagement_rate` hand their
+ * single own-rate edit to the store's locked client or engagement edit and
+ * capture the pre-edit record through the same `beforeEdit` callback so they
+ * can report the saved detail beside the stored own-rate change,
  * `update_time_entry` hands its edit straight to the store's own locked
  * partial update, `set_time_entries_invoice` and `clear_time_entry_invoice`
  * hand their validated ids and invoice number straight to the store's own
@@ -506,6 +511,10 @@ export function runOperation(store: Store, clock: () => Date, bytes: Uint8Array)
         return pendingWriteReply(patchMeetingOperation(store, args));
       case "set_work_item_state":
         return pendingWriteReply(setWorkItemStateOperation(store, args));
+      case "set_client_rate":
+        return pendingWriteReply(setClientRateOperation(store, args));
+      case "set_engagement_rate":
+        return pendingWriteReply(setEngagementRateOperation(store, args));
       case "attach_transcript":
         return pendingWriteReply(attachTranscriptOperation(store, args));
       case "create_time_entry":
