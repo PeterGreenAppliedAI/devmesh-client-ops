@@ -34,7 +34,7 @@ import {
 } from "./browser-styles.ts";
 
 type BrowserView = BrowserPage;
-import { homeAgendaLayout, homeLayout, homeTileOf, readHome, homeCounts } from "./home-groups.ts";
+import { homeAgendaLayout, homeLayout, homeTileOf, readHome, homeCounts, type HomeTileLayout } from "./home-groups.ts";
 import { servedStyles, sharedStyle, stylesheetBlocks } from "./stylesheet.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 
@@ -1477,6 +1477,30 @@ describe("ui-style: reflow at the specified widths", () => {
           };
         });
 
+      // One shared stacking requirement: every tile follows the one before it
+      // in the strip's Overdue, Due and Waiting order, measured from Chromium's
+      // own rectangles. Failures name the width, theme and the two cards.
+      const assertConsecutive = (
+        tiles: readonly HomeTileLayout[],
+        width: number,
+        theme: string,
+        context: string,
+      ): void => {
+        assert.deepEqual(
+          tiles.map((one) => one.card),
+          ["overdue", "due", "waiting"],
+          `${context} (${width} px ${theme}): the strip keeps its three tiles in order`,
+        );
+        for (let index = 1; index < tiles.length; index += 1) {
+          const previous = tiles[index - 1]!;
+          const next = tiles[index]!;
+          assert.ok(
+            next.box.top >= previous.box.bottom - LAYOUT_EPSILON,
+            `${context} (${width} px ${theme}): ${next.card} at ${next.box.top} is stacked below ${previous.card} whose bottom is ${previous.box.bottom}`,
+          );
+        }
+      };
+
       // The count's content-end edge is read from the tile's own right border:
       // an isolated asymmetric right border on the Overdue tile still leaves
       // its naturally aligned count passing the end-edge measurement.
@@ -1506,12 +1530,7 @@ describe("ui-style: reflow at the specified widths", () => {
           [1, 1, 1],
           `${theme}: each phone tile keeps its own row`,
         );
-        for (let index = 1; index < layout.tiles.length; index += 1) {
-          assert.ok(
-            layout.tiles[index]!.box.top >= layout.tiles[index - 1]!.box.bottom - 0.5,
-            `${theme}: ${layout.tiles[index]!.card} is stacked below ${layout.tiles[index - 1]!.card}`,
-          );
-        }
+        assertConsecutive(layout.tiles, 390, theme, "phone tiles stack");
         for (const one of layout.tiles) {
           assert.equal(one.gridded, true, `${theme}: ${one.card} lays its own contents out as a grid`);
           assert.equal(one.tracks, 2, `${theme}: ${one.card} keeps a label track and a count track`);
@@ -1547,6 +1566,8 @@ describe("ui-style: reflow at the specified widths", () => {
       assert.equal(narrow.summary.tracks, 1, "560 px keeps one track");
       assert.equal(narrow.summary.oneRow, false, "560 px stacks the three tiles in one column");
       assert.deepEqual(narrow.summary.tiles.map((one) => one.spannedTracks), [1, 1, 1], "560 px gives each tile its own row");
+      assert.equal(narrow.summary.oneRow, false, "560 px keeps the strip off one row");
+      assertConsecutive(narrow.summary.tiles, 560, "light", "560 px phone tiles stack");
       const wide = await measure(561, "light");
       assert.equal(wide.summary.tracks, 3, "561 px keeps the three-tile row");
       assert.equal(wide.summary.oneRow, true, "561 px puts the three tiles on one row");
