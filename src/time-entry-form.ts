@@ -23,7 +23,6 @@ import type { Snapshot } from "./store.ts";
 import { formatTimeHours, timeAmount } from "./time-math.ts";
 import { placementOptions } from "./time-placement-options.ts";
 import {
-  blankRateKeepsRecordedRate,
   keepsRecordedHistoricalRate,
   localDayOf,
   localTimeOf,
@@ -606,10 +605,11 @@ function savedRatePricing(input: EditorInput, entry: TimeEntryView): SavedRatePr
   );
   const currentRate = engagement === undefined ? null : engagement.applicableRate;
   const keepsRecordedRate = keepsRecordedHistoricalRate(snapshotEntry);
-  const submittedRate = input.values?.["rate"];
-  const recordedGuidance =
-    keepsRecordedRate &&
-    !(submittedRate === "" && !blankRateKeepsRecordedRate(snapshotEntry, input.values ?? {}));
+  // A saved editor always submits its other controls beside the rate control,
+  // so the edit adapter preserves the recorded historical basis for any blank
+  // rate the editor can produce; the guidance and the preview follow that same
+  // basis rather than inferring it from the previously submitted rate.
+  const recordedGuidance = keepsRecordedRate;
   return {
     manual: true,
     unpricedManual: !inherited && explicit === null,
@@ -628,22 +628,21 @@ function savedRatePricing(input: EditorInput, entry: TimeEntryView): SavedRatePr
 }
 
 /**
- * The rate a blank saved-manual submission resolves to: the recorded historical
- * rate whenever the edit adapter keeps that basis — an omitted control, or a
- * blank control beside other editor details on an entry above the absolute
- * ceiling — and the current applicable price when a blank rate is the
- * deliberate inheritance command.
+ * The rate a blank saved-manual submission from the editor resolves to: the
+ * recorded historical rate whenever the edit adapter keeps that basis — a
+ * blank control beside the editor's own other controls on an entry whose
+ * recorded basis exceeds the absolute ceiling — and the current applicable
+ * price otherwise.
  */
 function savedBlankRate(
-  entry: TimeEntryView,
   pricing: SavedRatePricing,
-  values: Readonly<Record<string, string>>,
 ): number | null {
   if (!pricing.manual) return pricing.currentRate;
-  if (pricing.keepsRecordedRate) {
-    if (values["rate"] === undefined) return pricing.historicalRate;
-    if (values["rate"] === "" && blankRateKeepsRecordedRate(entry, values)) return pricing.historicalRate;
-  }
+  // The saved editors always carry their other editor controls, so a blank
+  // rate on a record whose historical basis the adapter preserves resolves to
+  // that recorded rate; every other manual blank rate resolves to the current
+  // applicable price.
+  if (pricing.keepsRecordedRate) return pricing.historicalRate;
   return pricing.currentRate;
 }
 
@@ -657,7 +656,7 @@ function savedRateReadout(
   pricing: SavedRatePricing,
   values: Readonly<Record<string, string>>,
 ): { readonly defaultRate: string; readonly effectiveRate: number | null } {
-  const blankRate = savedBlankRate(entry, pricing, values);
+  const blankRate = savedBlankRate(pricing);
   const defaultRate = pricing.manual
     ? (blankRate === null ? "" : String(blankRate))
     : pricing.editableRate;
@@ -1377,6 +1376,11 @@ function savedRateAttributes(pricing: SavedRatePricing, values: Readonly<Record<
   return (
     dataAttr("data-rate-historical", pricing.historicalRate === null ? "" : String(pricing.historicalRate)) +
     dataAttr("data-rate-current", pricing.currentRate === null ? "" : String(pricing.currentRate)) +
+    // Marked where the editor is rendered: a blank rate from this editor keeps
+    // the recorded historical basis, so the preview, the guidance and the
+    // browser script read that one marker instead of inferring the adapter's
+    // decision from the previously submitted controls.
+    dataAttr("data-rate-preserves-recorded", pricing.recordedGuidance ? "true" : "false") +
     (values["rate"] === undefined ? "" : dataAttr("data-rate-submitted", "true"))
   );
 }

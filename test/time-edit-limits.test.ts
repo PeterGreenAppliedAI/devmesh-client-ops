@@ -533,6 +533,64 @@ describe("shared limits on POST /time/time-N", () => {
     assert.equal(savedEntry(directory)["description"], "Corrected note");
   });
 
+  it("D1: clears a submitted override in a correction to the preserved historical basis, not the current agreement price", async () => {
+    const document = documentWith(
+      inheritedStoredEntry({ minutes: 30, inheritedRate: 12000, description: "Inherited" }),
+      { hourlyRate: 200 },
+      { lowest_hourly_rate: 50, highest_hourly_rate: 150 },
+    );
+    const { origin, directory } = await startApp(document);
+    const refusedRate = await send(origin, {
+      method: "POST",
+      path: "/time/time-1",
+      form: { id: "time-1", minutes: "30", description: "Revised", rate: "150.01" },
+    });
+    assert.equal(refusedRate.status, 400, "an altered rate outside the configured bounds is refused");
+    const refusedPage = new Page(refusedRate.body);
+    assert.equal(valueOf(refusedPage, "rate"), "150.01", "the submitted override is kept for correction");
+
+    // The correction carries the submitted override, so the blank the person
+    // clears it to must preview the recorded basis the adapter will preserve,
+    // never the current $200 agreement price.
+    const refusedMinutes = await send(origin, {
+      method: "POST",
+      path: "/time/time-1",
+      form: { ...formValuesOf(refusedPage), rate: "", minutes: "1499", description: "Corrected note" },
+    });
+    assert.equal(refusedMinutes.status, 400, "a duration past the absolute ceiling is refused");
+    const corrected = new Page(refusedMinutes.body);
+    const correctedEditor = editorOf(corrected);
+    assert.equal(valueOf(corrected, "rate"), "", "the cleared rate is shown as the correction value");
+    assert.equal(
+      attrOf(correctedEditor, "data-default-rate"),
+      "12000",
+      "the editor's blank-rate fallback is the recorded historical rate, not the current agreement price",
+    );
+    assert.equal(
+      visibleText(
+        corrected.descendants(correctedEditor).find((element) => element.attrs.some((entry) => entry.name === "data-preview-amount"))!,
+      ),
+      "$300000.00",
+      "clearing the submitted override previews the preserved $12000 historical basis",
+    );
+    const correctedHelp = visibleText(
+      corrected.descendants(correctedEditor).find((element) => element.attrs.some((entry) => entry.name === "data-rate-help"))!,
+    );
+    assert.match(correctedHelp, /recorded rate/u);
+    assert.match(correctedHelp, /\$12000\.00/u, "the guidance names the preserved historical amount");
+    assert.doesNotMatch(correctedHelp, /use the current rate/u, "the guidance never promises the current agreement price");
+
+    const saved = await send(origin, {
+      method: "POST",
+      path: "/time/time-1",
+      form: { ...formValuesOf(corrected), minutes: "30", description: "Cleared note", rate: "" },
+    });
+    assert.equal(saved.status, 303, "the cleared field beside the editor details keeps the recorded basis");
+    assert.equal(savedEntry(directory)["inheritedRate"], 12000, "the historical inherited basis survives");
+    assert.equal("rate" in savedEntry(directory), false, "no explicit rate is introduced");
+    assert.equal(savedEntry(directory)["description"], "Cleared note");
+  });
+
   it("D1: the compact dialog keeps the preserved historical rate for its blank-rate preview and guidance and saves it", async () => {
     const document = documentWith(
       inheritedStoredEntry({ minutes: 30, inheritedRate: 12000, description: "Inherited compact" }),
