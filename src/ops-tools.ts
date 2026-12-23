@@ -12,6 +12,7 @@
 
 import { ITEM_KINDS, ITEM_STATES, TASK_PRIORITIES, TASK_STATUSES } from "./model.ts";
 import { TIME_ENTRY_KINDS, TIME_ENTRY_STATES, TIME_ENTRY_TYPES } from "./time-entries.ts";
+import { MAX_HOURLY_RATE, MAX_WORKED_MINUTES } from "./time-limits.ts";
 import { TIMER_KINDS } from "./timer.ts";
 
 /** One declared scalar argument property of an operation's input schema. */
@@ -557,7 +558,7 @@ const OPERATIONS: readonly OpsOperation[] = [
   {
     name: "create_time_entry",
     description:
-      "Create one time entry for the assistant and return { timeEntry } with the committed record, its calculated hours and amount and its named scope. Placement follows the usual rules: supply clientId, engagementId or projectId, at least one is required, and clientId alone resolves only when that client has exactly one effectively visible engagement — several choices are refused naming them. The date is a real YYYY-MM-DD calendar day; minutes is a positive whole number of worked minutes; kind is one of meeting, build, prep, research or admin; description is single-line text, required on every create and allowed to be blank on a draft while a confirmed entry requires it nonblank. Optional type is billable (the default), bd, learning or admin_time; optional state is draft (the default) or confirmed; optional rate is a numeric hourly-dollar override with at most two decimals — zero keeps an unpaid entry and an omitted rate inherits the engagement's current rate first, then the owning client's rate when the engagement has none, and remains unpriced when neither carries one, always under the engagement's rounding rule. The source is always assistant and the entry starts with no invoice number. Calculated hours, amount, invoice number and source are refused as arguments. A refused create leaves the records, counters and activity unchanged.",
+      `Create one time entry for the assistant and return { timeEntry } with the committed record, its calculated hours and amount and its named scope. Placement follows the usual rules: supply clientId, engagementId or projectId, at least one is required, and clientId alone resolves only when that client has exactly one effectively visible engagement — several choices are refused naming them. The date is a real YYYY-MM-DD calendar day; minutes is an inclusive positive whole number from 1 to ${MAX_WORKED_MINUTES} (24 hours maximum) and an excessive or nonwhole value is refused without rounding; kind is one of meeting, build, prep, research or admin; description is single-line text, required on every create and allowed to be blank on a draft while a confirmed entry requires it nonblank. Optional type is billable (the default), bd, learning or admin_time; optional state is draft (the default) or confirmed; optional rate is a numeric hourly-dollar override with at most two decimals — zero keeps an unpaid entry — and an explicit price must fall within the workspace's configured lowest and highest hourly rates when supplied, never above the absolute $${MAX_HOURLY_RATE}.00 ceiling, while an omitted rate inherits the engagement's current rate first, then the owning client's rate, and remains unpriced when neither carries one, always under the engagement's rounding rule; a copied inherited rate above the absolute ceiling is refused with guidance to correct it or enter an override. The source is always assistant and the entry starts with no invoice number. Calculated hours, amount, invoice number and source are refused as arguments. A refused create leaves the records, counters and activity unchanged.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -568,7 +569,7 @@ const OPERATIONS: readonly OpsOperation[] = [
         },
         minutes: {
           type: "number",
-          description: "The worked minutes actually performed: a positive whole number.",
+          description: `The worked minutes actually performed: a positive whole number from 1 to ${MAX_WORKED_MINUTES} (24 hours maximum), inclusive.`,
         },
         kind: {
           type: "string",
@@ -590,8 +591,7 @@ const OPERATIONS: readonly OpsOperation[] = [
         },
         rate: {
           type: "number",
-          description:
-            "Optional numeric hourly rate in dollars with at most two decimals that overrides the engagement's and client's rate for this entry; zero is kept. Omit to inherit the engagement's current rate first, then the owning client's rate, leaving the entry unpriced when neither exists, under the engagement's rounding rule.",
+          description: `Optional numeric hourly rate in dollars with at most two decimals that overrides the engagement's and client's rate for this entry: zero is kept for unpaid work and an explicit price must fall within the workspace's configured hourly-rate bounds when supplied, never above the absolute $${MAX_HOURLY_RATE}.00 ceiling. Omit to inherit the engagement's current rate first, then the owning client's rate, leaving the entry unpriced when neither exists, always under the engagement's rounding rule; a copied inherited rate above the absolute ceiling is refused with guidance to correct it or enter an override.`,
         },
         state: {
           type: "string",

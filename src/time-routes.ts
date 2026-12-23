@@ -24,7 +24,15 @@
  * writes stay available whether or not page composition has registered a page.
  */
 import { createHash } from "node:crypto";
-import { fieldErrorsFor, FormError, redirect, type FieldSpec, type Page, type Redirect } from "./html.ts";
+import {
+  fieldErrorsFor,
+  FormError,
+  redirect,
+  type FieldError,
+  type FieldSpec,
+  type Page,
+  type Redirect,
+} from "./html.ts";
 import {
   INVOICE_REVIEW_CHANGED,
   selectInvoicePreview,
@@ -239,6 +247,30 @@ const TIME_PAGE = "/time";
 const INVOICE_PAGE = "/time/invoice-memo";
 
 /**
+ * The field association of one shared limit refusal. A `ValidationError`
+ * carrying `field === 'minutes'` or `'rate'` is attached to the visible
+ * control of that name, keeping the store's shared message and the submitted
+ * digits; anything else, including a refusal whose control this form does not
+ * show, falls back to the ordinary message scan.
+ */
+function limitFieldErrors(
+  error: ValidationError,
+  values: Readonly<Record<string, string>>,
+  fields: readonly FieldSpec[],
+): readonly FieldError[] | undefined {
+  const associated = (error as ValidationError & { readonly field?: string }).field;
+  if (associated !== "minutes" && associated !== "rate") return undefined;
+  const field = fields.find((candidate) => candidate.name === associated && candidate.hidden !== true);
+  if (field === undefined) return undefined;
+  const value = values[field.name];
+  return [
+    value === undefined
+      ? { field: field.name, message: error.message }
+      : { field: field.name, message: error.message, value },
+  ];
+}
+
+/**
  * Turn a correctable failure into a `FormError` carrying the action the form
  * posted to, the submitted values, the controls and the field associations. A
  * missing or hidden path target is never converted: it propagates as
@@ -255,7 +287,7 @@ function correctable(
     return new FormError(
       error.message,
       values,
-      fieldErrorsFor(error.message, values, fields),
+      limitFieldErrors(error, values, fields) ?? fieldErrorsFor(error.message, values, fields),
       fields,
       target,
     );
