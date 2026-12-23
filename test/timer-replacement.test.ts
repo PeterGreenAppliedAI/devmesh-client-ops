@@ -609,6 +609,67 @@ describe("start timer replacement", () => {
     assert.equal(running!.note, "", "the timer records the empty-string note");
   });
 
+  it("D3: a refused Start timer in the browser keeps the Workshop note through engagement changes", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await page.goto(new URL("/time", base).href, { waitUntil: "load" });
+      await page.locator("[data-start-timer-trigger]").first().click();
+      const dialog = page.locator("[data-start-timer-dialog]").first();
+      assert.equal(await dialog.isVisible(), true, "the Start timer dialog opens from the Time page");
+      const dialogForm = dialog.locator("form[action='/time/timer/start']");
+      await dialogForm.locator('select[name="clientId"]').selectOption("client-2");
+      await dialogForm.locator('select[name="kind"]').selectOption("prep");
+      await dialogForm.locator('input[name="note"]').fill("Workshop");
+      assert.equal(await dialogForm.locator('select[name="clientId"]').inputValue(), "client-2");
+      assert.equal(await dialogForm.locator('select[name="engagementId"]').inputValue(), "");
+      assert.equal(await dialogForm.locator('select[name="projectId"]').inputValue(), "");
+      assert.equal(await dialogForm.locator('input[name="startedAt"]').inputValue(), "");
+
+      const refusalResponse = page.waitForResponse(
+        (res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start",
+      );
+      await dialogForm.locator('button[type="submit"]').click();
+      const refused = await refusalResponse;
+      assert.equal(refused.status(), 400, "the blank engagement is refused");
+      assert.equal(store.snapshot().runningTimer, null, "the refusal leaves the timer slot empty");
+
+      const correction = page.locator('[data-time-error-form="timer-start"]');
+      assert.equal(await correction.count(), 1, "the refusal serves the corrected Start timer form");
+      const alert = correction.locator('[role="alert"]');
+      assert.equal(
+        (await alert.innerText()).replace(/\s+/g, " ").trim(),
+        "Choose an engagement for South (client-2) from Support (engagement-2), Sales (engagement-3).",
+      );
+      const engagement = correction.locator('select[name="engagementId"]');
+      await engagement.selectOption("engagement-2");
+      assert.equal(await engagement.inputValue(), "engagement-2", "the correction takes Support");
+      await engagement.selectOption("engagement-3");
+      assert.equal(await engagement.inputValue(), "engagement-3", "the correction then changes to Sales");
+      const note = correction.getByLabel("Note (optional)", { exact: true });
+      assert.equal(await note.inputValue(), "Workshop", "Workshop stays visible under Note (optional)");
+      assert.equal(await correction.locator('input[name="startedAt"]').inputValue(), "", "the correction keeps the empty session identity");
+
+      const submittedResponse = page.waitForResponse(
+        (res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/time/timer/start",
+      );
+      await correction.locator('button[type="submit"]').click();
+      const submitted = await submittedResponse;
+      assert.equal(submitted.status(), 303, "the corrected submission redirects");
+      assert.equal(submitted.headers()["location"], "/time", "the corrected submission returns to Time");
+
+      const running = store.snapshot().runningTimer;
+      assert.ok(running !== null, "the corrected submission starts one timer");
+      assert.equal(running!.clientId, "client-2");
+      assert.equal(running!.engagementId, "engagement-3");
+      assert.equal(running!.projectId, undefined, "the corrected timer carries no project");
+      assert.equal(running!.kind, "prep");
+      assert.equal(running!.note, "Workshop");
+    });
+  });
+
   it("treats a submitted placement group as the selection and keeps the page placement for kind or note alone", async () => {
     const clock = controlledClock();
     const { store } = await startApp(clock);
