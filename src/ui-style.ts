@@ -252,18 +252,10 @@ const MANUAL_RATE_STYLES = [
   ".te-rate-source .ico{width:16px;height:16px;flex:0 0 auto;margin-top:var(--space-1)}",
   ".te-source{margin:var(--space-0);font-size:var(--size-sm);line-height:var(--line-height);min-width:0;overflow-wrap:anywhere}",
   ".te-source b{font-variant-numeric:tabular-nums;color:var(--text);font-weight:var(--weight-bold)}",
-  ".te-ref,.te-reference,.te-live-source,.te-ref .te-reference{display:none}",
-  ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-ref .te-reference{display:inline}",
-  ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-ref .te-inherit{display:none}",
-  ".te-norate,.te-inherit{display:inline}",
-  ".te-editor-manual[data-live=true] .te-rate-source .te-ref,.te-editor-manual[data-live=true] .te-rate-source .te-ref .te-reference,.te-editor-manual[data-live=true] .te-rate-source .te-norate{display:none}",
+  ".te-ref,.te-live-source{display:none}",
+  ".te-editor-manual[data-live=true] .te-rate-source .te-ref{display:none}",
   ".te-editor-manual[data-live=true] .te-live-source{display:inline}",
   ".te-rate-help{margin-top:var(--space-2)}",
-  ".te-rate-help .te-inherit{display:inline}",
-  ".te-rate-help .te-reference{display:none}",
-  ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-rate-help .te-inherit{display:none}",
-  ".te-editor-manual:has([data-rate-input]:not(:placeholder-shown)) .te-rate-help .te-reference{display:inline}",
-  ".te-editor-manual[data-live=true] .te-rate-help .te-inherit,.te-editor-manual[data-live=true] .te-rate-help .te-reference{display:none}",
   // The two amount rows are mutually exclusive: the shared rule only lays a row out,
   // so each row's own display wins. The neutral readout stands in for the scriptless
   // server total, and the calculated row takes the card's full width once the editor
@@ -323,6 +315,20 @@ const MANUAL_RATE_STYLES = [
   '@media (max-width:1240px){form.te-editor-manual[data-mode="manual"] .te-ledger{grid-template-columns:minmax(0,1fr) 315px;gap:var(--space-4)}form.te-editor-manual[data-mode="manual"]{padding:var(--space-3)}}',
   '@media (max-width:820px){form.te-editor-manual[data-mode="manual"] .te-ledger{grid-template-columns:minmax(0,1fr)}form.te-editor-manual[data-mode="manual"] .te-commit{padding-top:var(--space-4)}form.te-editor-manual[data-mode="manual"] .te-commit .action-secondary{margin-top:var(--space-3)}}',
   '@media (max-width:620px){form.te-editor-manual[data-mode="manual"] .te-placement,form.te-editor-manual[data-mode="manual"] .te-fields{grid-template-columns:minmax(0,1fr);padding-inline:var(--space-3);gap:var(--space-4)}form.te-editor-manual[data-mode="manual"] .te-pane-title{padding:var(--space-3)}}',
+  // The saved manual editors (the full saved-entry form and the compact review
+  // dialog) reuse the Log time dollar field, source inset and help treatment.
+  '.te-editor-manual[data-saved-manual] .te-rate-block{margin-top:var(--space-0)}',
+  '.te-editor-manual[data-saved-manual] .te-control-rate{position:relative;flex-wrap:nowrap}',
+  '.te-editor-manual[data-saved-manual] .te-currency{position:absolute;left:14px;pointer-events:none;color:var(--muted);font-size:var(--size-base)}',
+  '.te-editor-manual[data-saved-manual] .te-rate-block input{min-height:44px;width:100%;min-width:0;flex:1 1 auto;padding:var(--space-2) var(--space-3) var(--space-2) var(--space-8);font:inherit;font-size:var(--size-base);background:var(--surface);border:1px solid var(--control-border);border-radius:var(--radius-control);color:var(--text);font-variant-numeric:tabular-nums}',
+  '.te-editor-manual[data-saved-manual] .te-rate-block input[aria-invalid=true]{border-color:var(--danger-text)}',
+  '.te-editor-manual[data-saved-manual] .te-rate-source{display:flex;align-items:flex-start;gap:var(--space-2);margin:var(--space-4) 0 var(--space-3);padding:var(--space-3);border-radius:var(--radius-control);background:var(--info-bg);color:var(--info-text);font-size:var(--size-sm);line-height:var(--line-height);min-width:0}',
+  '.te-editor-manual[data-saved-manual] .te-rate-source .ico{width:16px;height:16px;flex:0 0 auto;margin-top:var(--space-1)}',
+  '.te-editor-manual[data-saved-manual] .te-source{margin:var(--space-0);min-width:0;overflow-wrap:anywhere}',
+  '.te-editor-manual[data-saved-manual] .te-source .source-title{display:block;font-weight:var(--weight-bold)}',
+  '.te-editor-manual[data-saved-manual] .te-source .source-owner{display:block;font-size:var(--size-sm)}',
+  '.te-editor-manual[data-saved-manual] .te-rate-help{margin-top:var(--space-2);line-height:1.45}',
+  '.te-editor-manual[data-saved-manual] .te-rate-block .te-optional{color:var(--muted)}',
 ];
 
 export const INVOICE_PANEL_STYLES = [
