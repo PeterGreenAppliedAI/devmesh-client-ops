@@ -75,7 +75,7 @@ import {
 import { isEffectivelyArchived } from "./archive.ts";
 import { resolvePlacement } from "./ops-placement.ts";
 import { resolveHourlyRate } from "./hourly-rate.ts";
-import { rateBounds, requireEntryRate, type RateLimits } from "./time-limits.ts";
+import { rateBounds, requireEntryMinutes, requireEntryRate, type RateLimits } from "./time-limits.ts";
 import {
   parseTimeEntry,
   projectTimeEntry,
@@ -3229,6 +3229,12 @@ class StoreImpl implements Store {
       ...(fields.projectId === undefined ? {} : { projectId: fields.projectId }),
     });
     requireWorkParents(draft, placement.clientId, placement.engagementId, placement.projectId);
+    // An ordinary create supplies no previous value, so the shared minute rule
+    // and the configured rate bounds apply to every new entry before anything
+    // is allocated, priced or projected. The affected record, counters, journal
+    // and committed bytes are left untouched by a refusal.
+    requireEntryMinutes(fields.minutes);
+    if (fields.rate !== undefined) requireEntryRate(fields.rate, draft.settings);
     return this.appendResolvedTimeEntry(draft, placement, fields);
   }
 
@@ -3267,6 +3273,23 @@ class StoreImpl implements Store {
     const engagement = findRecord(draft.engagements, placement.engagementId, "engagement");
     const inheritedRate =
       fields.rate === undefined ? this.inheritedRateFor(draft, engagement, placement.clientId) : undefined;
+    // An ordinary create that copies an inherited price validates the effective
+    // amount against the absolute ceiling alone: an existing agreement may sit
+    // outside the owner's optional band, but it can never be above the shared
+    // ceiling. The trusted timer branch keeps its existing recovery work.
+    if (fields.source !== "timer" && inheritedRate !== undefined && inheritedRate !== null) {
+      try {
+        requireEntryRate(inheritedRate, {});
+      } catch (error) {
+        if (!(error instanceof ValidationError)) throw error;
+        const guidance = new ValidationError(
+          `${error.message} Correct the inherited rate or enter an override.`,
+        );
+        (guidance as ValidationError & { field?: string }).field =
+          (error as ValidationError & { field?: string }).field;
+        throw guidance;
+      }
+    }
     const billing =
       fields.rate !== undefined
         ? { rate: fields.rate }

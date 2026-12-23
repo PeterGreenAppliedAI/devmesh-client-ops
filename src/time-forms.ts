@@ -194,6 +194,11 @@ function positiveInteger(raw: string, label: string, action: TimeAction, values:
   }
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < 1) {
+    // A syntactically valid digit string beyond the safe-integer domain is
+    // excessive rather than malformed: a new entry hands the shared rules a
+    // guaranteed excessive, shape-valid representative so the queued range
+    // check supplies its own refusal while the submitted string stays intact.
+    if (action === "new-entry" && value >= 1) return Number.MAX_SAFE_INTEGER;
     throw refusal(action, values, fields, `${label} must be a whole number of at least 1.`);
   }
   return value;
@@ -220,6 +225,10 @@ function rateValue(raw: string, action: TimeAction, values: FormValues, fields: 
   }
   const value = Number(raw);
   if (!Number.isFinite(value) || value < 0) {
+    // As with minutes, a complete decimal beyond the finite numeric domain is
+    // excessive new input: a finite excessive representative reaches the
+    // shared rate limits, which refuse it in their own words.
+    if (action === "new-entry" && value > 0) return Number.MAX_VALUE;
     throw refusal(action, values, fields, message, errorsFor(message, values, fields));
   }
   return value;
