@@ -17,30 +17,34 @@
  * the returned record and a fresh committed snapshot to the shared detail
  * projection in `src/ops-records.ts`.
  */
-import { MissingRecordError, ValidationError, TASK_PRIORITIES, TASK_STATUSES } from "./model.ts";
+import { MissingRecordError, ValidationError, ITEM_KINDS, ITEM_STATES, TASK_PRIORITIES, TASK_STATUSES } from "./model.ts";
 import { submitTranscript } from "./transcript-import.ts";
 import { transcriptService, type TranscriptImportOutcome } from "./transcript-store.ts";
 import type {
   EngagementStatus,
   ItemKind,
   ItemState,
+  Meeting,
   ProjectStatus,
   Task,
   TaskNote,
   TaskPriority,
   TaskStatus,
+  WorkItem,
 } from "./model.ts";
 import { isEffectivelyArchived } from "./archive.ts";
 import type {
   ClientCreate,
   EngagementCreate,
   MeetingCreate,
+  MeetingEdit,
   ProjectCreate,
   Snapshot,
   Store,
   TaskCreate,
   TaskEdit,
   WorkItemCreate,
+  WorkItemEdit,
 } from "./store.ts";
 import { resolvePlacement, type Placement, type PlacementInput } from "./ops-placement.ts";
 import {
@@ -273,11 +277,12 @@ function visibleTask(snapshot: Snapshot, taskId: string): Task {
 }
 
 /** Find one visible work item by its exact stored id; absent or hidden alike. */
-function visibleItem(snapshot: Snapshot, itemId: string): void {
+function visibleItem(snapshot: Snapshot, itemId: string): WorkItem {
   const item = snapshot.items.find((entry) => entry.id === itemId);
   if (item === undefined || isEffectivelyArchived(snapshot, item)) {
     throw new MissingRecordError(`Unknown work item ${itemId}.`);
   }
+  return item;
 }
 
 /**
@@ -325,6 +330,12 @@ const PATCH_PRIORITY_CHOICE = "Choose a valid priority";
 const PATCH_PROJECT_REASON = "task.projectId must be a nonblank project id";
 const PATCH_PROJECT_NONBLANK = "Project must be a nonblank project id";
 
+/** The shared edit shape every patchable record family accepts for a project link. */
+interface ProjectSelectionEdit {
+  projectId?: string;
+  clearProject?: boolean;
+}
+
 /** The store's cross-engagement reason, matched exactly before translation. */
 function patchProjectChainReason(projectId: string, engagementId: string): string {
   return `projectId ${JSON.stringify(projectId)} does not belong to engagementId ${JSON.stringify(engagementId)}`;
@@ -339,9 +350,8 @@ function patchProjectChainReason(projectId: string, engagementId: string): strin
  */
 function projectSelection(
   snapshot: Snapshot,
-  task: Task,
   args: Record<string, unknown>,
-  edit: TaskEdit,
+  edit: ProjectSelectionEdit,
 ): string | undefined {
   if (!hasArgument(args, "projectId")) return undefined;
   const supplied = args["projectId"] as string;
@@ -390,9 +400,31 @@ function projectChainRefusal(error: unknown, projectId: string | undefined, enga
 }
 
 /** One scalar value as the change map reports it: null when the stored record has none. */
-function scalarChangeValue(task: Task, field: PatchReportField): string | null {
-  const value = task[field];
-  return value === undefined ? null : value;
+function scalarChangeValue(record: Record<string, unknown>, field: string): string | null {
+  const value = record[field];
+  return typeof value === "string" ? value : null;
+}
+
+/**
+ * The actual scalar differences between a record as it stood before an edit
+ * and the record the store saved: identical fields are absent, an absent
+ * optional value is reported as null, and links, derived scope and the note
+ * log are never part of the map.
+ */
+function scalarChanges(
+  before: object,
+  after: object,
+  fields: readonly string[],
+): Record<string, { readonly old: string | null; readonly new: string | null }> {
+  const changes: Record<string, { readonly old: string | null; readonly new: string | null }> = {};
+  const oldRecord = before as Record<string, unknown>;
+  const newRecord = after as Record<string, unknown>;
+  for (const field of fields) {
+    const oldValue = scalarChangeValue(oldRecord, field);
+    const newValue = scalarChangeValue(newRecord, field);
+    if (oldValue !== newValue) changes[field] = { old: oldValue, new: newValue };
+  }
+  return changes;
 }
 
 /**
@@ -406,13 +438,7 @@ function taskChanges(
   after: Task,
   fields: readonly PatchReportField[],
 ): Record<string, { readonly old: string | null; readonly new: string | null }> {
-  const changes: Record<string, { readonly old: string | null; readonly new: string | null }> = {};
-  for (const field of fields) {
-    const oldValue = scalarChangeValue(before, field);
-    const newValue = scalarChangeValue(after, field);
-    if (oldValue !== newValue) changes[field] = { old: oldValue, new: newValue };
-  }
-  return changes;
+  return scalarChanges(before, after, fields);
 }
 
 /**
@@ -449,7 +475,7 @@ export async function patchTaskOperation(
   if (priority !== undefined) edit.priority = priority as TaskPriority;
   // The project selection is resolved again inside the queue, so the project's
   // visibility is judged against the snapshot the edit is about to replace.
-  projectSelection(store.snapshot(), visibleTask(store.snapshot(), taskId), args, edit);
+  projectSelection(store.snapshot(), args, edit);
   if (Object.keys(edit).length === 0 && !hasArgument(args, "projectId")) {
     throw new ValidationError("Supply at least one field to change.");
   }
@@ -465,7 +491,7 @@ export async function patchTaskOperation(
       // hidden since the request is refused before the link is applied.
       delete edit.projectId;
       delete edit.clearProject;
-      selected = projectSelection(snapshot, current, args, edit);
+      selected = projectSelection(snapshot, args, edit);
     });
     const before = original;
     if (before === undefined) {
@@ -477,6 +503,179 @@ export async function patchTaskOperation(
     };
   } catch (error) {
     throw projectChainRefusal(editRefusal(error), selected, engagementId);
+  }
+}
+
+/** The store's own work-item edit reasons that the item form rewords. */
+const ITEM_TITLE_REASON = "work item.title must be nonblank";
+const ITEM_KIND_REASON = `work item.kind must be one of ${ITEM_KINDS.join(", ")}`;
+const ITEM_STATE_REASON = `work item.state must be one of ${ITEM_STATES.join(", ")}`;
+const ITEM_PROJECT_REASON = "work item.projectId must be a nonblank project id when supplied";
+
+/** The work item form's wording for one item edit refusal. */
+const ITEM_TITLE_REQUIRED = "Title is required";
+const ITEM_KIND_CHOICE = "Choose a valid kind";
+const ITEM_STATE_CHOICE = "Choose a valid state";
+
+/** The store's own meeting edit reasons that the meeting form rewords. */
+const MEETING_TITLE_REASON = "meeting.title must be nonblank";
+const MEETING_DATE_REASONS: readonly string[] = [
+  "meeting.date must be a YYYY-MM-DD date",
+  "meeting.date must be a real calendar date",
+];
+const MEETING_PROJECT_REASON = "meeting.projectId must be a nonblank project id when supplied";
+
+/** The meeting form's wording for one meeting edit refusal. */
+const MEETING_TITLE_REQUIRED = "Title is required";
+const MEETING_DATE_INVALID = "Enter a valid date for date";
+
+/** Report the item's title, kind and state reasons in the item form's wording. */
+function itemEditRefusal(error: unknown): unknown {
+  if (!(error instanceof ValidationError)) return error;
+  const message = error.message;
+  if (message === ITEM_TITLE_REASON) return new ValidationError(ITEM_TITLE_REQUIRED);
+  if (message === ITEM_KIND_REASON) return new ValidationError(ITEM_KIND_CHOICE);
+  if (message === ITEM_STATE_REASON) return new ValidationError(ITEM_STATE_CHOICE);
+  if (message === ITEM_PROJECT_REASON) return new ValidationError(PATCH_PROJECT_NONBLANK);
+  return error;
+}
+
+/** Report the meeting's title and date reasons in the meeting form's wording. */
+function meetingEditRefusal(error: unknown): unknown {
+  if (!(error instanceof ValidationError)) return error;
+  const message = error.message;
+  if (message === MEETING_TITLE_REASON) return new ValidationError(MEETING_TITLE_REQUIRED);
+  if (MEETING_DATE_REASONS.includes(message)) return new ValidationError(MEETING_DATE_INVALID);
+  if (message === MEETING_PROJECT_REASON) return new ValidationError(PATCH_PROJECT_NONBLANK);
+  return error;
+}
+
+/**
+ * Edit one visible work item's permitted fields through the store's partial edit
+ * and report the saved item beside the scalar fields that actually changed.
+ * Only the supplied editable properties are copied into the `WorkItemEdit`,
+ * untrimmed and with omitted keys left out, so the store keeps the record's kind,
+ * state, completion date and parent links it was not asked to change. The
+ * pre-edit record and the project link's visibility are resolved inside the
+ * store's own queue turn through `updateItem`'s internal callback, so both
+ * describe exactly the record the edit replaced. An id alone is refused before
+ * the queue runs.
+ */
+export async function patchWorkItemOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{
+  readonly item: OpsWorkItemDetail;
+  readonly changes: Readonly<Record<string, { readonly old: string | null; readonly new: string | null }>>;
+}> {
+  const itemId = optionalString(args, "itemId") ?? "";
+  visibleItem(store.snapshot(), itemId);
+  const edit: WorkItemEdit = {};
+  const title = optionalString(args, "title");
+  if (title !== undefined) edit.title = title;
+  const kind = optionalString(args, "kind");
+  if (kind !== undefined) edit.kind = kind as ItemKind;
+  const state = optionalString(args, "state");
+  if (state !== undefined) edit.state = state as ItemState;
+  const context = optionalString(args, "context");
+  if (context !== undefined) edit.context = context;
+  if (!EDIT_ITEM_ARGUMENTS.some((key) => hasArgument(args, key))) {
+    throw new ValidationError("Supply at least one field to change.");
+  }
+  projectSelection(store.snapshot(), args, edit);
+  let original: WorkItem | undefined;
+  let engagementId = "";
+  let selected: string | undefined;
+  try {
+    const saved = await store.updateItem(itemId, edit, (snapshot) => {
+      const current = visibleItem(snapshot, itemId);
+      original = current;
+      engagementId = current.engagementId;
+      delete edit.projectId;
+      delete edit.clearProject;
+      selected = projectSelection(snapshot, args, edit);
+    });
+    const before = original;
+    if (before === undefined) {
+      throw new Error("The queued work item edit did not capture its pre-edit record.");
+    }
+    return {
+      item: workItemDetail(store.snapshot(), saved),
+      changes: scalarChanges(before, saved, PATCH_ITEM_REPORT_FIELDS),
+    };
+  } catch (error) {
+    throw projectChainRefusal(itemEditRefusal(error), selected, engagementId);
+  }
+}
+
+/** The editable work item arguments, counted by presence for the empty-edit refusal. */
+const EDIT_ITEM_ARGUMENTS: readonly string[] = ["title", "kind", "state", "context", "projectId"];
+
+/** The work item fields the change map compares, its completion day included. */
+const PATCH_ITEM_REPORT_FIELDS: readonly string[] = [
+  "title",
+  "kind",
+  "state",
+  "context",
+  "projectId",
+  "finishedOn",
+];
+
+/** The editable meeting arguments, counted by presence for the empty-edit refusal. */
+const EDIT_MEETING_ARGUMENTS: readonly string[] = ["title", "date", "notes", "projectId"];
+
+/** The meeting fields the change map compares. */
+const PATCH_MEETING_REPORT_FIELDS: readonly string[] = ["title", "date", "notes", "projectId"];
+
+/**
+ * Edit one visible meeting's permitted fields through the store's partial edit
+ * and report the saved meeting beside the scalar fields that actually changed.
+ * Only the supplied editable properties reach the `MeetingEdit`, so the record's
+ * stored transcripts, scope and omitted text stay untouched; the previous record
+ * and the project link's visibility are resolved inside the store's queue turn.
+ */
+export async function patchMeetingOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{
+  readonly meeting: OpsMeetingDetail;
+  readonly changes: Readonly<Record<string, { readonly old: string | null; readonly new: string | null }>>;
+}> {
+  const meetingId = optionalString(args, "meetingId") ?? "";
+  visibleMeeting(store.snapshot(), meetingId);
+  const edit: MeetingEdit = {};
+  const title = optionalString(args, "title");
+  if (title !== undefined) edit.title = title;
+  const date = optionalString(args, "date");
+  if (date !== undefined) edit.date = date;
+  const notes = optionalString(args, "notes");
+  if (notes !== undefined) edit.notes = notes;
+  if (!EDIT_MEETING_ARGUMENTS.some((key) => hasArgument(args, key))) {
+    throw new ValidationError("Supply at least one field to change.");
+  }
+  projectSelection(store.snapshot(), args, edit);
+  let original: Meeting | undefined;
+  let engagementId = "";
+  let selected: string | undefined;
+  try {
+    const saved = await store.updateMeeting(meetingId, edit, (snapshot) => {
+      const current = visibleMeeting(snapshot, meetingId);
+      original = current;
+      engagementId = current.engagementId;
+      delete edit.projectId;
+      delete edit.clearProject;
+      selected = projectSelection(snapshot, args, edit);
+    });
+    const before = original;
+    if (before === undefined) {
+      throw new Error("The queued meeting edit did not capture its pre-edit record.");
+    }
+    return {
+      meeting: meetingDetail(store.snapshot(), saved),
+      changes: scalarChanges(before, saved, PATCH_MEETING_REPORT_FIELDS),
+    };
+  } catch (error) {
+    throw projectChainRefusal(meetingEditRefusal(error), selected, engagementId);
   }
 }
 
@@ -528,11 +727,12 @@ export async function setWorkItemStateOperation(
  * absent id and an effectively archived meeting (its own flag or an archived
  * ancestor) are the same refusal, naming the meeting the caller asked for.
  */
-function visibleMeeting(snapshot: Snapshot, meetingId: string): void {
+function visibleMeeting(snapshot: Snapshot, meetingId: string): Meeting {
   const meeting = snapshot.meetings.find((entry) => entry.id === meetingId);
   if (meeting === undefined || isEffectivelyArchived(snapshot, meeting)) {
     throw new MissingRecordError(`Unknown meeting ${meetingId}.`);
   }
+  return meeting;
 }
 
 /**

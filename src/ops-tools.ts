@@ -355,6 +355,94 @@ const OPERATIONS: readonly OpsOperation[] = [
     },
   },
   {
+    name: "patch_work_item",
+    description:
+      `Edit one visible work item's permitted fields in a single partial update and return { item, changes }: the saved work item record with its stored links and named scope, beside a change map holding only the fields that actually differ, each as { old, new } with null for an absent value. Supply the exact stored itemId from get_engagement, get_project or create_work_item and at least one of the five editable properties title, kind, state, context and projectId; a request carrying itemId alone is refused with Supply at least one field to change. Omitted properties keep their stored values, and there is no need to resend fields the user did not ask to change — but read the work item first with get_engagement or get_project to see the current context and always resend the full text the user wants kept whenever you supply context, because a supplied context replaces the complete stored context rather than appending to it; pass the empty string to clear it. Supplied text is stored literally, so surrounding whitespace and line breaks are kept. kind is one of ${ITEM_KINDS.join(", ")} and state is one of ${ITEM_STATES.join(", ")}; any other kind is refused with Choose a valid kind, any other state with Choose a valid state and a blank title with Title is required. projectId selects the work item's project within its stored engagement: omit it to leave the link untouched, pass the empty string to clear the link back to no project, or pass an existing visible project id of the item's own engagement — a missing or effectively archived project answers No project with id "<projectId>" and another engagement's project is refused naming both ids. The item's client and engagement links are immutable, so parent links, clearProject, finishedOn, archived, transcript text and every other undeclared property are refused as unknown arguments. A missing or effectively archived work item, including one hidden by an archived client, engagement or project, answers 404 with Unknown work item <itemId>. Closing an item stamps the server-owned completion date finishedOn with the commit's local calendar day and reports it in changes; reopening removes it, a title-only edit keeps an existing completion date, and a same-value submission returns changes: {} and records no activity. The supplied text is the whole field, so preserve the text the user did not ask to change. A refused edit leaves the snapshot, the committed document and the activity journal unchanged.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemId: {
+          type: "string",
+          description:
+            "The exact stored work item id, as get_engagement, get_project or create_work_item returns it; it must be nonblank.",
+        },
+        title: {
+          type: "string",
+          description:
+            "Optional new title, stored literally with surrounding whitespace kept; a blank title is refused with Title is required. Omit to keep the stored title.",
+          allowBlank: true,
+        },
+        kind: {
+          type: "string",
+          description:
+            `Optional new kind: ${ITEM_KINDS.join(", ")}. Omit to keep the stored kind; any other value is refused with Choose a valid kind.`,
+          allowBlank: true,
+        },
+        state: {
+          type: "string",
+          description:
+            `Optional new state: ${ITEM_STATES.join(", ")}. Omit to keep the stored state; any other value is refused with Choose a valid state.`,
+          allowBlank: true,
+        },
+        context: {
+          type: "string",
+          description:
+            "Optional complete replacement for the work item's stored context, kept literally with surrounding whitespace and line breaks; pass the empty string to clear it. Read the item first with get_engagement or get_project and resend the existing text you want kept, because a supplied context replaces the whole stored value. Omit to keep the stored context.",
+          allowBlank: true,
+        },
+        projectId: {
+          type: "string",
+          description:
+            "Optional project link within the work item's stored engagement: omit to leave the link as stored, pass the empty string to clear it back to no project, or pass an existing visible project id of that engagement. A missing or hidden project answers No project with id \"<projectId>\" and another engagement's project is refused naming both ids.",
+          allowBlank: true,
+        },
+      },
+      required: ["itemId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "patch_meeting",
+    description:
+      `Edit one visible meeting's permitted fields in a single partial update and return { meeting, changes }: the saved meeting record with its stored links and named scope, beside a change map holding only the fields that actually differ, each as { old, new } with null for an absent value. Supply the exact stored meetingId from get_engagement, get_project or get_meeting and at least one of the four editable properties title, date, notes and projectId; a request carrying meetingId alone is refused with Supply at least one field to change. Omitted properties keep their stored values; read the meeting first with get_meeting to see the current notes and always resend the full text the user wants kept whenever you supply notes, because a supplied notes value replaces the complete stored notes rather than appending to it — pass the empty string to clear the notes altogether. Supplied text is stored literally, so surrounding whitespace and line breaks are kept. date is a required stored calendar day in YYYY-MM-DD form and cannot be cleared: a malformed or impossible date such as 2026-02-30 is refused with Enter a valid date for date, and a blank title with Title is required. projectId selects the meeting's project within its stored engagement: omit it to leave the link untouched, pass the empty string to clear the link back to no project, or pass an existing visible project id of the meeting's own engagement — a missing or effectively archived project answers No project with id "<projectId>" and another engagement's project is refused naming both ids. Meeting notes and attached transcripts remain distinct: this operation rewrites only the meeting's stored notes text and never the transcript sources, so use attach_transcript for transcript text. The meeting's client and engagement links are immutable, so parent links, clearProject, archived and every other undeclared property are refused as unknown arguments. A missing or effectively archived meeting, including one hidden by an archived client, engagement or project, answers 404 with Unknown meeting <meetingId>. A same-value submission returns changes: {} and records no activity, and a refused edit leaves the snapshot, the committed document, the attached transcripts and the activity journal unchanged.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        meetingId: {
+          type: "string",
+          description:
+            "The exact stored meeting id, as get_engagement, get_project or get_meeting returns it; it must be nonblank.",
+        },
+        title: {
+          type: "string",
+          description:
+            "Optional new title, stored literally with surrounding whitespace kept; a blank title is refused with Title is required. Omit to keep the stored title.",
+          allowBlank: true,
+        },
+        date: {
+          type: "string",
+          description:
+            "Optional new meeting date as a real YYYY-MM-DD calendar day; it cannot be cleared, and a blank, malformed or impossible day is refused with Enter a valid date for date. Omit to keep the stored date.",
+          allowBlank: true,
+        },
+        notes: {
+          type: "string",
+          description:
+            "Optional complete replacement for the meeting's stored notes, kept literally with surrounding whitespace and line breaks; pass the empty string to clear them. Read the meeting first with get_meeting and resend the existing text you want kept, because a supplied notes value replaces the whole stored notes. Transcript text is separate and is not edited here. Omit to keep the stored notes.",
+          allowBlank: true,
+        },
+        projectId: {
+          type: "string",
+          description:
+            "Optional project link within the meeting's stored engagement: omit to leave the link as stored, pass the empty string to clear it back to no project, or pass an existing visible project id of that engagement. A missing or hidden project answers No project with id \"<projectId>\" and another engagement's project is refused naming both ids.",
+          allowBlank: true,
+        },
+      },
+      required: ["meetingId"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "set_work_item_state",
     description:
       "Change one visible work item's state and return { item } with the committed record, its stored links and its named scope. Supply the exact stored itemId from the lookups, search_records or create_work_item, and state: open or closed. Both moves are accepted, including reopening a closed item; the item's title, kind, placement and context stay as stored. A missing or effectively archived item answers 404 with Unknown work item <itemId>. A request may carry only itemId and state, so no other edit can ride along. An invalid state answers 400 with Choose a valid state, matching the record form.",
