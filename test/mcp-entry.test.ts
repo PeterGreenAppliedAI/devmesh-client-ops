@@ -19,7 +19,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { MCP_ENTRY_PATH } from "./mcp-harness.ts";
 
 /** The catalogue size the bridge advertises from `src/ops-tools.ts`. */
-const EXPECTED_TOOL_COUNT = 33;
+const EXPECTED_TOOL_COUNT = 35;
 
 /** One temp directory, owned until the caller removes it. */
 function tempDirectory(): string {

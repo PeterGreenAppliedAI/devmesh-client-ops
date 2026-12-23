@@ -2260,9 +2260,21 @@ export interface Store {
   /** Detached, read-only snapshot of the committed state. */
   snapshot(): Snapshot;
   createClient(input: ClientCreate): Promise<Client>;
-  updateClient(id: string, edit: ClientEdit): Promise<Client>;
+  /**
+   * Apply one partial client edit inside the serialized queue. The optional
+   * `beforeEdit` callback is internal, exactly as on `updateTask`: it receives
+   * a detached, frozen snapshot of the state the edit is about to replace,
+   * synchronously, inside the same queue turn and before the edit is applied,
+   * and a thrown refusal aborts the commit so nothing is persisted or published.
+   */
+  updateClient(id: string, edit: ClientEdit, beforeEdit?: (snapshot: Snapshot) => void): Promise<Client>;
   createEngagement(input: EngagementCreate): Promise<Engagement>;
-  updateEngagement(id: string, edit: EngagementEdit): Promise<Engagement>;
+  /**
+   * Apply one partial engagement edit inside the serialized queue, with the
+   * same optional internal `beforeEdit` callback as `updateClient` and
+   * `updateTask`.
+   */
+  updateEngagement(id: string, edit: EngagementEdit, beforeEdit?: (snapshot: Snapshot) => void): Promise<Engagement>;
   createProject(input: ProjectCreate): Promise<Project>;
   updateProject(id: string, edit: ProjectEdit): Promise<Project>;
   createTask(input: TaskCreate): Promise<Task>;
@@ -2912,9 +2924,16 @@ class StoreImpl implements Store {
     );
   }
 
-  updateClient(id: string, edit: ClientEdit): Promise<Client> {
+  updateClient(
+    id: string,
+    edit: ClientEdit,
+    beforeEdit?: (snapshot: Snapshot) => void,
+  ): Promise<Client> {
     return this.enqueue(() =>
       this.commit((draft: State) => {
+        // The optional internal callback runs synchronously once in this queue
+        // turn against a detached pre-edit snapshot; a throw aborts the commit.
+        beforeEdit?.(this.snapshot());
         const current = findRecord(draft.clients, id, "client");
         const changes = supplied(edit, [
           "name",
@@ -2971,9 +2990,16 @@ class StoreImpl implements Store {
     );
   }
 
-  updateEngagement(id: string, edit: EngagementEdit): Promise<Engagement> {
+  updateEngagement(
+    id: string,
+    edit: EngagementEdit,
+    beforeEdit?: (snapshot: Snapshot) => void,
+  ): Promise<Engagement> {
     return this.enqueue(() =>
       this.commit((draft: State) => {
+        // The optional internal callback runs synchronously once in this queue
+        // turn against a detached pre-edit snapshot; a throw aborts the commit.
+        beforeEdit?.(this.snapshot());
         const current = findRecord(draft.engagements, id, "engagement");
         const changes = supplied(edit, [
           "name",
