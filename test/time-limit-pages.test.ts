@@ -309,6 +309,69 @@ describe("hourly-rate limits correction", () => {
     assert.equal(reopened.value("invoice_prefix"), "NEW", "the retry saved the correction's prefix");
     await app.close();
   });
+
+  it("D3: escapes the lowest-rate description's two references in order on a real correction, resolving to the shared help and the field's error, while the highest rate keeps the help alone", async () => {
+    const dir = tempDir();
+    const app = await openApp(dir);
+    try {
+      const refused = await send(app.base, {
+        method: "POST",
+        path: "/time/settings",
+        form: {
+          weekly_target_hours: "25",
+          idle_prompt_minutes: "90",
+          invoice_prefix: "NEW",
+          lowest_hourly_rate: "160.00",
+          highest_hourly_rate: "150",
+        },
+      });
+      assert.equal(refused.status, 400, "a reversed pair is refused");
+      const correction = correctionForm(refused.body);
+      assert.equal(correction.value("lowest_hourly_rate"), "160.00", "the correction keeps the submitted lowest text");
+      assert.equal(correction.value("highest_hourly_rate"), "150", "the correction keeps the submitted highest text");
+      const lowest = correction.visible("lowest_hourly_rate");
+      assert.equal(lowest?.invalid, true, "the lowest control is marked invalid");
+      assert.deepEqual(
+        lowest?.describedBy,
+        ["time-error--time-settings-rate-help", "time-error--time-settings-lowest_hourly_rate-error"],
+        "the lowest description names the shared help first and the field error second",
+      );
+      const help = correction.page.byId("time-error--time-settings-rate-help");
+      const error = correction.page.byId("time-error--time-settings-lowest_hourly_rate-error");
+      assert.equal(
+        help !== undefined && help.attrs.some((entry) => entry.name === "data-rate-bounds-help"),
+        true,
+        "the first reference resolves to the shared hourly-rate help",
+      );
+      assert.ok(visibleText(help).includes("$10,000.00"), "the shared help names the absolute maximum");
+      assert.equal(attrOf(error, "data-field-error"), "lowest_hourly_rate", "the second reference resolves to the field's own error element");
+      assert.equal(visibleText(error), "Lowest hourly rate cannot exceed Highest hourly rate.");
+      assert.equal(
+        lowest?.messages[0],
+        visibleText(help),
+        "the control's first resolved message is the shared help",
+      );
+      assert.equal(
+        lowest?.messages[1],
+        "Lowest hourly rate cannot exceed Highest hourly rate.",
+        "the control's second resolved message is its own error",
+      );
+      const highest = correction.visible("highest_hourly_rate");
+      assert.equal(highest?.invalid, false, "the highest control stays valid");
+      assert.deepEqual(
+        highest?.describedBy,
+        ["time-error--time-settings-rate-help"],
+        "the highest control retains the shared help reference alone",
+      );
+      assert.equal(
+        correction.page.byId(highest?.describedBy[0] ?? ""),
+        help,
+        "the highest reference resolves to the same shared help",
+      );
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 describe("hourly-rate limits clearing and the absolute ceiling", () => {
