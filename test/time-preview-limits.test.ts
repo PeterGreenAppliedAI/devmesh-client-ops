@@ -212,4 +212,44 @@ describe("per-editor preview limits", () => {
     const unrelated = await send(server.origin, { method: "POST", path: "/time/time-1", form: { id: "time-1", description: "Corrected" } });
     assert.equal(unrelated.status, 303, "an unchanged historical pair stays accepted");
   });
+
+  it("keeps an unchanged historical stopped-timer duration priced and withholds a different excessive one", async () => {
+    const directory = tempDir();
+    writeFileSync(storePath(directory), JSON.stringify({
+      schemaVersion: 7,
+      clients: [{ id: "client-1", name: "Northwind", background: "", contacts: "", stakeholders: "", requirements: "", objectives: "" }],
+      engagements: [{ id: "engagement-1", clientId: "client-1", name: "Spring", objectives: "", status: "active", hourlyRate: 80, roundingRule: "none" }],
+      projects: [{ id: "project-1", engagementId: "engagement-1", name: "Website", objectives: "", status: "planned" }],
+      tasks: [], items: [], meetings: [], transcripts: [], activity: [], nextActivityId: 1,
+      settings: { weekly_target_hours: 25, idle_prompt_minutes: 90, invoice_prefix: "", lowest_hourly_rate: 50, highest_hourly_rate: 150 },
+      timeEntries: [{
+        id: "time-1", date: "2026-12-18", clientId: "client-1", engagementId: "engagement-1", projectId: "project-1",
+        minutes: 1500, kind: "prep", type: "billable", rate: 12000, roundingRule: "none",
+        description: "Historical stopped timer", invoiceNumber: "", state: "draft", source: "timer",
+        startedAt: "2026-12-18T08:00:00.000Z", endedAt: "2026-12-18T09:00:00.000Z",
+      }],
+      runningTimer: null, nextIds: { clients: 2, engagements: 2, projects: 2, timeEntries: 2 },
+    }), "utf8");
+    const store = await openStore(directory);
+    stores.push(store);
+    const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
+    servers.push(server);
+    const opened = await send(server.origin, { path: "/time/time-1" });
+    assert.equal(opened.status, 200);
+    const page = new Page(opened.body);
+    const scope = editorScope(page, "timer");
+    assert.equal(attrOf(page.descendants(scope).find((e) => attrOf(e, "name") === "minutes")!, "value"), "1500", "the saved stopped-timer minutes stay literal");
+    const opening = previewOf(page, scope);
+    assert.equal(opening.hours, "25.00 h", "the unchanged historical stopped-timer duration keeps its rounded hours");
+    assert.equal(opening.amount, "$300000.00", "the unchanged historical stopped-timer duration keeps its amount");
+
+    const refused = await send(server.origin, { method: "POST", path: "/time/time-1", form: { id: "time-1", minutes: "1499" } });
+    assert.equal(refused.status, 400, "a changed excessive duration is refused");
+    const refusedPage = new Page(refused.body);
+    const refusedScope = editorScope(refusedPage, "timer");
+    assert.equal(attrOf(refusedPage.descendants(refusedScope).find((e) => attrOf(e, "name") === "minutes")!, "value"), "1499", "the refused minutes text stays literal");
+    const withheld = previewOf(refusedPage, refusedScope);
+    assert.equal(withheld.hours, "—", "a different excessive duration withholds the rounded hours");
+    assert.equal(withheld.amount, "—", "a different excessive duration withholds the amount");
+  });
 });

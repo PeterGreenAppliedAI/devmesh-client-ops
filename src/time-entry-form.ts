@@ -845,7 +845,7 @@ export function renderAmountCard(
   const decision = previewDecision({
     rule: scope.rule,
     minutes,
-    minutesIntervals: minuteIntervals(),
+    minutesIntervals: minuteIntervals(committed?.minutes),
     price: scope.rate,
     priceInvalid: submittedRate !== undefined && submittedRate !== "" && scope.rate === null,
     priceIntervals: rates,
