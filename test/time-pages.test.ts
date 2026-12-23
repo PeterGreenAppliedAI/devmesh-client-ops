@@ -356,10 +356,18 @@ describe("registered Time pages", () => {
       form: { projectId: "project-9", kind: "build", note: "Planning", startedAt: "" },
     });
     assert.equal(refused.status, 400);
-    assert.match(refused.body, /data-time-error-form="timer-start"/);
-    assert.match(refused.body, /name="projectId"/);
-    assert.match(refused.body, /action="\/time\/timer\/start"/);
-    assert.match(refused.body, /name="note" value="Planning"/);
+    const { form } = correctionOf(refused.body, "timer-start");
+    const note = form.visible("note");
+    assert.ok(note !== undefined, "the correction serves the visible note control");
+    assert.equal(note!.label, "Note (optional)", "the note caption names the field optional");
+    assert.equal(note!.optional, true, "the associated label marks the note optional");
+    assert.equal(note!.required, false, "the note stays non-required");
+    assert.equal(note!.value, "Planning", "the submitted note reads back");
+    assert.equal(
+      attrOf(note!.element, "placeholder"),
+      "What are you working on?",
+      "the note keeps its placeholder",
+    );
   });
 
   it("D1: retries a refused pause on the same session and leaves the header on the submitted identity", async () => {
@@ -623,7 +631,10 @@ interface Correction {
   readonly insideHeader: boolean;
 }
 
-function correctionOf(html: string, operation: "timer-pause" | "timer-resume"): Correction {
+function correctionOf(
+  html: string,
+  operation: "timer-pause" | "timer-resume" | "timer-start",
+): Correction {
   const page = new Page(html);
   const matches = page
     .withAttr("data-time-error-form")
