@@ -14,6 +14,7 @@ import { dataAttr, escapeHtml, renderFormSummary, richLink, type FieldError } fr
 import { invoiceHours } from "./invoice-panels.ts";
 import { selectTimeWeek, type TimeWeek } from "./time-queries.ts";
 import { localDayOf, TIME_ACTION_TARGETS } from "./time-forms.ts";
+import { MAX_HOURLY_RATE } from "./time-limits.ts";
 import { renderPlacementControls, resolvePlacementOrNull } from "./time-entry-form.ts";
 import { timerContextFor, timerKindLabel } from "./timer-bar.ts";
 import { DEFAULT_TIMER_KIND, TIMER_KINDS, type TimerKind } from "./timer.ts";
@@ -226,6 +227,7 @@ function dialogField(
   control: string,
   errors: readonly FieldError[],
   wide: boolean,
+  describedBy?: string,
 ): string {
   const matched = errors.filter((error) => error.field === name);
   const id = `${prefix}-${name}`;
@@ -233,9 +235,12 @@ function dialogField(
   let message = "";
   if (matched.length > 0) {
     const errorId = `${id}-error`;
-    attrs = `${dataAttr("aria-invalid", "true")} aria-describedby="${escapeHtml(errorId)}"`;
+    const tokens = describedBy === undefined ? errorId : `${escapeHtml(describedBy)} ${escapeHtml(errorId)}`;
+    attrs = `${dataAttr("aria-invalid", "true")} aria-describedby="${tokens}"`;
     const text = matched.map((error) => escapeHtml(error.display ?? error.message)).join(" ");
     message = `<p class="tw-field-error" id="${escapeHtml(errorId)}" data-field-error="${escapeHtml(name)}">${text}</p>`;
+  } else if (describedBy !== undefined) {
+    attrs = ` aria-describedby="${escapeHtml(describedBy)}"`;
   }
   const labelled = control.replace(`name="${escapeHtml(name)}"`, `name="${escapeHtml(name)}"${attrs}`);
   return (
@@ -400,12 +405,72 @@ export function renderStartTimerDialog(
 }
 
 /**
- * The Time settings dialog: the stored weekly target, idle-prompt interval and
- * invoice prefix defaulting to 25, 90 and an empty prefix, posting the three
- * guarded settings fields to the existing target. The example invoice number
- * shows the editable prefix beside the fixed, unsubmitted `-12` suffix, so
- * typing updates the example without another script, and Save settings, Cancel
- * and Preview idle prompt follow the reference dialog.
+ * One optional hourly-rate bound: the submitted text when the submission
+ * carried it, otherwise the stored amount at two decimal places, including
+ * `0.00`, and an empty string when the side carries no bound. The input is
+ * text with a decimal keypad and a decorative visible dollar sign, so a
+ * malformed submission and its original spelling survive correction.
+ */
+function rateBoundText(
+  values: Readonly<Record<string, string>>,
+  name: string,
+  stored: number | undefined,
+): string {
+  const submitted = values[name];
+  if (submitted !== undefined) return submitted;
+  return stored === undefined ? "" : stored.toFixed(2);
+}
+
+/**
+ * The two optional hourly-rate bound controls, labelled, ordered and marked
+ * with the same accessible help: either side left empty removes the owner's
+ * limit on that side, the absolute ceiling is the shared policy's maximum and
+ * zero stays available for unpaid work. `renderField` places the label, the
+ * control and its error slot on the surface the fields are shown in, so the
+ * dialog and the correction page share one field definition, order and help.
+ */
+export function rateBoundFields(
+  prefix: string,
+  values: Readonly<Record<string, string>>,
+  settings: Snapshot["settings"],
+  renderField: (name: string, label: string, control: string, describedBy: string) => string,
+): string {
+  const helpId = `${prefix}-rate-help`;
+  const ceiling = MAX_HOURLY_RATE.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const bounds: readonly [string, string, number | undefined][] = [
+    ["lowest_hourly_rate", "Lowest hourly rate", settings?.lowest_hourly_rate],
+    ["highest_hourly_rate", "Highest hourly rate", settings?.highest_hourly_rate],
+  ];
+  return (
+    bounds
+      .map(([name, label, stored]) => {
+        const id = `${prefix}-${name}`;
+        const control =
+          `<span class="tw-example" data-rate-control>` +
+          `<span aria-hidden="true">$</span>` +
+          `<input id="${escapeHtml(id)}" class="tw-prefix" type="text" name="${escapeHtml(name)}" value="${escapeHtml(rateBoundText(values, name, stored))}" inputmode="decimal" autocomplete="off" spellcheck="false" data-field="${escapeHtml(name)}">` +
+          `</span>`;
+        return renderField(name, label, control, helpId);
+      })
+      .join("") +
+    `<p class="tw-field tw-wide te-hint" id="${escapeHtml(helpId)}" data-rate-bounds-help>` +
+    `Leave either hourly-rate limit empty to remove the owner's limit on that side. ` +
+    `The absolute maximum is $${escapeHtml(ceiling)}, and $0.00 remains available for unpaid work.` +
+    `</p>`
+  );
+}
+
+/**
+ * The Time settings dialog: the stored weekly target, idle-prompt interval,
+ * invoice prefix and two optional hourly-rate bounds, defaulting to 25, 90 and
+ * an empty prefix, posting the five guarded settings fields to the existing
+ * target. The example invoice number shows the editable prefix beside the
+ * fixed, unsubmitted `-12` suffix, so typing updates the example without
+ * another script, and Save settings, Cancel and Preview idle prompt follow the
+ * reference dialog.
  */
 export function renderTimeSettingsDialog(input: TimeComponentsInput): string {
   const prefix = input.prefix;
@@ -455,6 +520,9 @@ export function renderTimeSettingsDialog(input: TimeComponentsInput): string {
         )}</p>`
       : "") +
     `</div>` +
+    rateBoundFields(prefix, values, settings, (name, label, control, describedBy) =>
+      dialogField(prefix, name, label, control, errors, false, describedBy),
+    ) +
     `<button type="button" class="tw-link-button" popovertarget="${escapeHtml(previewId)}"${dataAttr("data-idle-preview-trigger", prefix)}>${icon("stopwatch")}<span>Preview idle prompt</span></button>` +
     `</div>` +
     `<div class="tw-actions-bar">` +

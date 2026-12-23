@@ -49,6 +49,7 @@ import {
   type EditorInput,
 } from "./time-entry-form.ts";
 import { visibleEntryFor } from "./time-routes.ts";
+import { rateBoundFields } from "./time-components.ts";
 import type { TimeEntryView } from "./time-entries.ts";
 import { TIME_ACTION_TARGETS } from "./time-forms.ts";
 import { timerKindLabel } from "./timer-bar.ts";
@@ -360,6 +361,7 @@ function correctedField(
   control: string,
   errors: readonly FieldError[],
   wide = true,
+  describedBy?: string,
 ): string {
   const matched = errors.filter((error) => error.field === name);
   const id = `${prefix}-${name}`;
@@ -367,9 +369,15 @@ function correctedField(
   let message = "";
   if (matched.length > 0) {
     const errorId = `${id}-error`;
-    attrs = `${dataAttr("aria-invalid", "true")} aria-describedby="${escapeHtml(errorId)}"`;
+    const tokens =
+      describedBy === undefined ? [errorId] : [escapeHtml(describedBy), errorId];
+    attrs = `${dataAttr("aria-invalid", "true")} aria-describedby="${tokens.join(" ")}"`;
     const text = matched.map((error) => escapeHtml(error.display ?? error.message)).join(" ");
-    message = `<p class="tw-field-error" id="${escapeHtml(errorId)}" data-field-error="${escapeHtml(name)}">${text}</p>`;
+    message =
+      `<div data-field-errors="${escapeHtml(name)}">` +
+      `<p class="tw-field-error" id="${escapeHtml(errorId)}" data-field-error="${escapeHtml(name)}">${text}</p></div>`;
+  } else if (describedBy !== undefined) {
+    attrs = ` aria-describedby="${escapeHtml(describedBy)}"`;
   }
   const labelled = control.replace(`name="${escapeHtml(name)}"`, `name="${escapeHtml(name)}"${attrs}`);
   return (
@@ -496,6 +504,9 @@ function correctedSettingsForm(snapshot: Snapshot, error: FormError, prefix: str
     control("weekly_target_hours", "Weekly target (hours)", `<input id="${escapeHtml(`${prefix}-weekly_target_hours`)}" type="number" name="weekly_target_hours" value="${escapeHtml(target)}" min="1" step="any" inputmode="decimal" data-field="weekly_target_hours">`) +
     control("idle_prompt_minutes", "Idle prompt (minutes)", `<input id="${escapeHtml(`${prefix}-idle_prompt_minutes`)}" type="number" name="idle_prompt_minutes" value="${escapeHtml(idle)}" min="1" step="1" inputmode="numeric" data-field="idle_prompt_minutes">`) +
     correctedField(prefix, "invoice_prefix", "Invoice prefix", invoicePrefixControl, errors) +
+    rateBoundFields(prefix, values, snapshot.settings, (name, label, control, describedBy) =>
+      correctedField(prefix, name, label, control, errors, false, describedBy),
+    ) +
     `</div></div>` +
     `<div class="tw-actions-bar">` +
     `${richLink("/time", "action-secondary ui-link", "Cancel")}` +

@@ -72,7 +72,13 @@ export const TIME_ACTION_TARGETS: Readonly<Record<TimeAction, string>> = Object.
  * does not name is refused, so an unknown control can never reach the store.
  */
 export const TIME_ACTION_FIELDS: Readonly<Record<TimeAction, readonly string[]>> = Object.freeze({
-  settings: Object.freeze(["weekly_target_hours", "idle_prompt_minutes", "invoice_prefix"]),
+  settings: Object.freeze([
+    "weekly_target_hours",
+    "idle_prompt_minutes",
+    "invoice_prefix",
+    "lowest_hourly_rate",
+    "highest_hourly_rate",
+  ]),
   "new-entry": Object.freeze([
     "clientId",
     "engagementId",
@@ -288,6 +294,8 @@ export const SETTINGS_FIELDS: readonly FieldSpec[] = Object.freeze([
   spec("weekly_target_hours", "Weekly target hours", { required: true, type: "text" }),
   spec("idle_prompt_minutes", "Idle prompt minutes", { required: true, type: "text" }),
   spec("invoice_prefix", "Invoice prefix", { type: "text" }),
+  spec("lowest_hourly_rate", "Lowest hourly rate", { type: "text", optional: true }),
+  spec("highest_hourly_rate", "Highest hourly rate", { type: "text", optional: true }),
 ]);
 
 /** The manual-entry controls: placement selectors, day, minutes, kind and words. */
@@ -371,12 +379,49 @@ function settingsFieldsFor(values: Record<string, string>): readonly FieldSpec[]
   return Object.freeze(SETTINGS_FIELDS.filter((field) => supplied(values, field.name)));
 }
 
+/** The two optional hourly-rate bounds, in the order the settings form shows them. */
+const SETTINGS_RATE_NAMES = ["lowest_hourly_rate", "highest_hourly_rate"] as const;
+
+/** One dollar amount with US thousands separators and two decimal places. */
+function settingsDollars(amount: number): string {
+  const value = amount === 0 ? 0 : amount;
+  return value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/**
+ * One optional hourly-rate bound: blank clears that side, a complete unsigned
+ * dollar amount with at most two decimal places is a finite number and any
+ * other shape is refused with the shared settings guidance. The stored numeric
+ * range and the pair order stay with the store's own policy.
+ */
+function settingsRate(
+  raw: string,
+  name: string,
+  values: FormValues,
+  fields: readonly FieldSpec[],
+): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const label = fields.find((field) => field.name === name)?.label ?? name;
+  const message = `${label}: Enter a dollar amount from $${settingsDollars(0)} to $${settingsDollars(MAX_HOURLY_RATE)} with at most two decimal places.`;
+  const errors: readonly FieldError[] = [{ field: name, message, value: raw }];
+  if (!/^[0-9]+(\.[0-9]{1,2})?$/.test(trimmed)) {
+    throw refusal("settings", values, fields, message, errors);
+  }
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value < 0) {
+    throw refusal("settings", values, fields, message, errors);
+  }
+  return value;
+}
+
 /**
  * Read the settings form: the weekly target (finite decimals of at least 1),
- * the idle prompt interval (a positive safe integer) and the invoice prefix.
- * Only a supplied control is read, so an omitted one keeps its saved value and
- * a refusal keeps every submitted string exactly as it arrived, reported over
- * the controls the submission itself carried.
+ * the idle prompt interval (a positive safe integer), the invoice prefix and
+ * the two optional hourly-rate bounds. Only a supplied control is read, so an
+ * omitted one keeps its saved value and a refusal keeps every submitted string
+ * exactly as it arrived, reported over the controls the submission itself
+ * carried. A blank bound is null, which removes that stored bound.
  */
 export function readSettingsForm(form: FormValues): SettingsForm {
   const values = readActionForm("settings", form);
@@ -399,6 +444,11 @@ export function readSettingsForm(form: FormValues): SettingsForm {
   }
   const prefix = text(values, "invoice_prefix");
   if (prefix !== undefined) edit.invoice_prefix = prefix;
+  for (const name of SETTINGS_RATE_NAMES) {
+    const raw = text(values, name);
+    if (raw === undefined) continue;
+    edit[name] = settingsRate(raw, name, values, fields);
+  }
   if (Object.keys(edit).length === 0) {
     throw refusal("settings", values, fields, "Nothing was submitted to save.");
   }

@@ -636,7 +636,53 @@ describe("time settings and idle preview", () => {
       const fieldNames = await dialog.locator("form").evaluate((form) =>
         Array.from(new FormData(form as HTMLFormElement).keys()).sort(),
       );
-      assert.deepEqual(fieldNames, ["idle_prompt_minutes", "invoice_prefix", "weekly_target_hours"]);
+      assert.deepEqual(fieldNames, [
+        "highest_hourly_rate",
+        "idle_prompt_minutes",
+        "invoice_prefix",
+        "lowest_hourly_rate",
+        "weekly_target_hours",
+      ]);
+      // The two optional rate bounds sit after Invoice prefix and before the
+      // idle-prompt preview, show empty when no limit is stored, and each show a
+      // visible dollar sign and a decimal keypad.
+      assert.equal(await dialog.locator('[data-field="lowest_hourly_rate"]').inputValue(), "");
+      assert.equal(await dialog.locator('[data-field="highest_hourly_rate"]').inputValue(), "");
+      const boundOrder = await dialog.locator("form").evaluate((form) => {
+        const names = Array.from(form.querySelectorAll("[data-field]"))
+          .map((element) => (element as HTMLElement).dataset.field ?? "");
+        return names.filter((name) => name.endsWith("_hourly_rate") || name === "invoice_prefix");
+      });
+      assert.deepEqual(boundOrder, ["invoice_prefix", "lowest_hourly_rate", "highest_hourly_rate"]);
+      const labels = await dialog.locator("label").allInnerTexts();
+      assert.ok(
+        labels.includes("Lowest hourly rate") && labels.includes("Highest hourly rate"),
+        "both rate bounds carry their accessible labels",
+      );
+      for (const name of ["lowest_hourly_rate", "highest_hourly_rate"]) {
+        assert.equal(
+          await dialog.locator(`[data-field="${name}"]`).getAttribute("type"),
+          "text",
+          `${name} is a text control so a malformed submission survives`,
+        );
+        assert.equal(await dialog.locator(`[data-field="${name}"]`).getAttribute("inputmode"), "decimal");
+        const indications = await dialog
+          .locator(`[data-field="${name}"]`)
+          .evaluate((input) => {
+            const wrapper = input.parentElement;
+            return wrapper === null ? "" : wrapper.textContent ?? "";
+          });
+        assert.ok(indications.includes("$"), `${name} shows a visible dollar indication`);
+        const help = await dialog.locator(`[data-field="${name}"]`).evaluate((input) => {
+          const tokens = (input.getAttribute("aria-describedby") ?? "").split(/\s+/).filter((t) => t !== "");
+          return tokens.map((token) => document.getElementById(token)?.textContent ?? "").join(" ");
+        });
+        assert.ok(help.includes("$10,000.00"), `${name} help names the absolute maximum`);
+        assert.ok(help.includes("$0.00"), `${name} help names zero for unpaid work`);
+        assert.ok(help.includes("empty"), `${name} help explains removing that limit`);
+      }
+      const previewTrigger = dialog.locator("[data-idle-preview-trigger]");
+      assert.equal(await previewTrigger.isVisible(), true, "Preview idle prompt stays reachable");
       assert.equal(await dialog.locator("form").getAttribute("action"), "/time/settings");
       assert.equal(await dialog.getByRole("button", { name: "Save settings" }).isVisible(), true);
       assert.equal(await dialog.getByRole("button", { name: "Cancel" }).isVisible(), true);
@@ -683,11 +729,32 @@ describe("time settings and idle preview", () => {
 
   it("restores stored settings and submitted values, escapes an injection attempt, and validates the settings form names only", async () => {
     const store = await freshStore();
-    await store.updateTimeSettings({ weekly_target_hours: 30, idle_prompt_minutes: 45, invoice_prefix: "DEMO" });
+    await store.updateTimeSettings({
+      weekly_target_hours: 30,
+      idle_prompt_minutes: 45,
+      invoice_prefix: "DEMO",
+      lowest_hourly_rate: 50,
+      highest_hourly_rate: 150,
+    });
     const stored = renderTimeSettingsDialog({ snapshot: store.snapshot(), now: NOW, prefix: "stored" });
     assert.match(stored, /name="weekly_target_hours" value="30"/u);
     assert.match(stored, /name="idle_prompt_minutes" value="45"/u);
     assert.match(stored, /name="invoice_prefix" value="DEMO"/u);
+    assert.match(stored, /name="lowest_hourly_rate"[^>]*value="50\.00"/u, "a stored bound shows two decimal places");
+    assert.match(stored, /name="highest_hourly_rate"[^>]*value="150\.00"/u);
+    const zeroStore = await freshStore();
+    await zeroStore.updateTimeSettings({ lowest_hourly_rate: 0, highest_hourly_rate: 150 });
+    const zeroed = renderTimeSettingsDialog({ snapshot: zeroStore.snapshot(), now: NOW, prefix: "zero" });
+    assert.match(zeroed, /name="lowest_hourly_rate"[^>]*value="0\.00"/u, "a stored zero bound shows 0.00");
+    assert.match(zeroed, /name="highest_hourly_rate"[^>]*value="150\.00"/u);
+    const overridden = renderTimeSettingsDialog({
+      snapshot: store.snapshot(),
+      now: NOW,
+      prefix: "over",
+      values: { lowest_hourly_rate: " 160.0 ", highest_hourly_rate: "" },
+    });
+    assert.match(overridden, /name="lowest_hourly_rate"[^>]*value=" 160\.0 "/u, "submitted text wins over the stored amount");
+    assert.match(overridden, /name="highest_hourly_rate"[^>]*value=""/u, "a submitted blank overrides the stored amount");
     assert.match(stored, /data-invoice-example>Example invoice number — <input[^>]*value="DEMO"[^>]*><span data-invoice-example-suffix>-12<\/span>/u, "the stored prefix is the editable part of the example");
     const restored = renderTimeSettingsDialog({
       snapshot: store.snapshot(),
