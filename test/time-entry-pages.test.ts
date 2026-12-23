@@ -9,14 +9,21 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { FormError, renderFormError } from "../src/html.ts";
+import { FormError, renderFormError, trustedScriptHash } from "../src/html.ts";
 import { registerRoutes } from "../src/index.ts";
 import { startServer, type StartedServer } from "../src/server.ts";
 import { timeRoutes } from "../src/time-routes.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
-import { VIEWPORT_HEIGHT, launchChromium, withDetachedPage, type BrowserPage } from "./browser-styles.ts";
+import {
+  VIEWPORT_HEIGHT,
+  computedColorAlpha,
+  computedPixel,
+  launchChromium,
+  withDetachedPage,
+  type BrowserPage,
+} from "./browser-styles.ts";
 import { readForm } from "./form-page.ts";
 import { Page, attrOf, visibleText, type PageElement } from "./page-reader.ts";
 
@@ -740,6 +747,334 @@ describe("manual rate separation", () => {
         assert.equal("rateInherited" in (entry as unknown as Record<string, unknown>), run.rate === "", "only a blank submission is projected as inherited");
       }
     }
+  });
+
+  it("D1: the live card names the inherited retainer price and keeps Hourly rate's help visible across an override", async () => {
+    const { base } = await startApp({ seed: seedRetainerSite });
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200, "the Log time page is served");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, fresh.body, 200);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-placement-select="client"]').selectOption("client-1");
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+      await form.locator('[data-field="minutes"]').fill("30");
+      const divider = await form.evaluate((node) => {
+        const root = node as HTMLFormElement;
+        const group = root.querySelector("[data-placement-group]");
+        if (!(group instanceof HTMLElement)) return null;
+        const panel = group.parentElement;
+        const style = getComputedStyle(group);
+        const rect = group.getBoundingClientRect();
+        const panelRect = panel === null ? null : panel.getBoundingClientRect();
+        const controls = Array.from(group.querySelectorAll("select, input, button"));
+        const controlsBottom = controls.reduce(
+          (lowest, control) => Math.max(lowest, control.getBoundingClientRect().bottom),
+          Number.NEGATIVE_INFINITY,
+        );
+        return {
+          borderStyle: style.borderBottomStyle,
+          borderWidth: style.borderBottomWidth,
+          borderColor: style.borderBottomColor,
+          bottomPadding: style.paddingBottom,
+          left: rect.left,
+          right: rect.right,
+          panelLeft: panelRect === null ? Number.NaN : panelRect.left,
+          panelRight: panelRect === null ? Number.NaN : panelRect.right,
+          borderTop: rect.bottom,
+          controlsBottom,
+          dateTop: root.querySelector('[data-field="date"]')?.getBoundingClientRect().top ?? Number.NaN,
+          minutesTop: root.querySelector('[data-field="minutes"]')?.getBoundingClientRect().top ?? Number.NaN,
+        };
+      });
+      assert.ok(divider !== null, "the manual form renders one placement group");
+      assert.equal(divider.borderStyle, "solid", "the placement group draws a solid bottom border");
+      assert.ok(computedPixel(divider.borderWidth, "placement bottom border") >= 1, "the bottom border has a visible width");
+      assert.ok(computedColorAlpha(divider.borderColor) > 0, "the bottom border is painted in a visible colour");
+      assert.ok(computedPixel(divider.bottomPadding, "placement bottom padding") > 0, "the border clears the controls above it");
+      assert.ok(Math.abs(divider.left - divider.panelLeft) <= 1.5, "the placement group spans the panel's width on the left");
+      assert.ok(Math.abs(divider.right - divider.panelRight) <= 1.5, "the placement group spans the panel's width on the right");
+      assert.ok(divider.borderTop > divider.controlsBottom, "the border sits below the placement controls");
+      assert.ok(divider.borderTop <= divider.dateTop, "the border sits above the Date field");
+      assert.ok(divider.borderTop <= divider.minutesTop, "the border sits above the Minutes field");
+      const card = await readAmountCard(browser);
+      assert.equal(card.rate, "", "the rate box starts empty");
+      assert.equal(card.rule, "Nearest half hour", "the retainer's rounding rule is named");
+      assert.equal(card.minutes, "30 min", "the entered minutes are shown");
+      assert.equal(card.hours, "0.5 h", "thirty minutes at half-hour rounding is half an hour");
+      assert.equal(card.multiplier, "0.5 h × $200.00", "the calculation region shows the inherited price");
+      assert.equal(card.amount, "$100.00", "thirty minutes at $200.00 is $100.00");
+      assert.equal(card.sourceVisible, true, "the source inset is visible");
+      assert.equal(card.source, "Engagement rate · $200.00 per hour Annual Advisory Retainer", "the inset identifies the engagement and its price");
+      const helpOf = async (): Promise<string> =>
+        await form.locator('[data-rate-input]').evaluate((input) => {
+          const tokens = (input.getAttribute("aria-describedby") ?? "").split(/\s+/).filter((token) => token !== "");
+          const texts = tokens.map((token) => {
+            const root = input.ownerDocument;
+            const node = root.getElementById(token);
+            const visible = node !== null && node.getClientRects().length > 0 && !node.hidden;
+            return visible ? (node.textContent ?? "").replace(/\s+/g, " ").trim() : "";
+          });
+          return texts.filter((text) => text !== "").join(" ");
+        });
+      const initialHelp = await helpOf();
+      assert.ok(initialHelp.includes("Leave blank to use this rate."), "the help explains blank inheritance after initialization");
+      assert.ok(initialHelp.includes("A rate you enter applies only to this entry."), "the help explains an entry-only override after initialization");
+      assert.ok(initialHelp.includes("Enter 0 for $0.00."), "the help explains an explicit zero after initialization");
+      const helpBelowInset = await form.locator('[data-rate-help]').evaluate((node) => {
+        const inset = node.ownerDocument.querySelector("[data-rate-source-inset]");
+        if (inset === null) return false;
+        const insetRect = inset.getBoundingClientRect();
+        const helpRect = node.getBoundingClientRect();
+        return helpRect.top >= insetRect.bottom - 1 && node.getClientRects().length > 0;
+      });
+      assert.equal(helpBelowInset, true, "the help sits visibly below the source inset");
+      await form.locator("[data-rate-input]").fill("80");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      assert.equal((await readAmountCard(browser)).amount, "$40.00", "the typed override prices the half hour");
+      assert.equal(await form.locator("[data-rate-help]").getAttribute("data-state"), "override", "the help follows the override state");
+      const overrideHelp = await helpOf();
+      assert.ok(overrideHelp.includes("Leave blank to use this rate."), "the override help keeps the blank inheritance explanation");
+      assert.equal(card.sourceVisible, true, "the source inset remains visible while an override is typed");
+      await form.locator("[data-rate-input]").fill("");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      assert.equal(await form.locator("[data-rate-help]").getAttribute("data-state"), "inherit", "clearing returns the help to inheritance guidance");
+      const clearedHelp = await helpOf();
+      assert.ok(clearedHelp.includes("Leave blank to use this rate."), "the cleared help explains blank inheritance");
+      assert.ok(clearedHelp.includes("Enter 0 for $0.00."), "the cleared help explains an explicit zero");
+      assert.equal((await readAmountCard(browser)).amount, "$100.00", "clearing restores the inherited $100.00");
+    });
+  });
+
+  it("D2: one ASCII space is a typed rate, not inheritance, through refusal and recovery", async () => {
+    const { store, base } = await startApp({ seed: seedPricingSite });
+    const ledger = () => store.snapshot().timeEntries ?? [];
+    assert.equal(ledger().length, 0, "the ledger starts empty");
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200, "the Log time page is served");
+    const details = {
+      "clientId": "client-1",
+      "engagementId": "engagement-2",
+      "date": "2026-12-18",
+      "minutes": "30",
+      "kind": "research",
+      "type": "billable",
+      "description": "Planning",
+    };
+    const submitted = await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, fresh.body, 200);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+      await form.locator('[data-field="minutes"]').fill("30");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "the rate box starts empty");
+      assert.equal((await readAmountCard(browser)).amount, "$50.00", "an empty rate inherits Spring's $100.00 for thirty minutes");
+      await form.locator("[data-rate-input]").fill(" ");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      let card = await readAmountCard(browser);
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), " ", "one ASCII space stays literally in the control");
+      assert.equal(card.hours, "0.50 h", "the valid duration keeps its rounded hours");
+      assert.equal(card.multiplier, "—", "a space is not an inherited price, so no multiplier is shown");
+      assert.equal(card.amount, "—", "a space is not an inherited price, so no amount is shown");
+      await form.locator("[data-rate-input]").fill("  ");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "  ", "repeated ASCII spaces are retained literally");
+      card = await readAmountCard(browser);
+      assert.equal(card.multiplier, "—", "repeated spaces likewise withhold the multiplier");
+      assert.equal(card.amount, "—", "repeated spaces likewise withhold the amount");
+      await form.locator("[data-rate-input]").fill("  ");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      assert.equal(card.minutes, "30 min", "the entered duration stays shown");
+      assert.equal(card.minutes, "30 min", "the entered minutes stay shown across repeated spaces");
+      await form.locator('[data-field="date"]').fill("2026-12-18");
+      await form.locator('[data-field="kind"]').selectOption("research");
+      await form.locator('[data-field="description"]').fill("Planning");
+      for (const [name, value] of Object.entries(details)) {
+        if (name === "date" || name === "kind" || name === "description") continue;
+        await form.locator(`[name="${name}"]`).evaluate((element, next) => {
+          (element as HTMLInputElement).value = next;
+        }, value);
+      }
+      await form.locator("[data-rate-input]").fill("0");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      assert.equal((await readAmountCard(browser)).amount, "$0.00", "an explicit zero is a monetary zero");
+      await form.locator("[data-rate-input]").fill("");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      assert.equal((await readAmountCard(browser)).amount, "$50.00", "clearing the rate restores the inherited price");
+      await form.locator("[data-rate-input]").fill(" ");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      return await serializeEditor(browser, "confirm");
+    });
+    assert.equal(submitted.controls.rate, " ", "the browser submits the literal space");
+    assert.deepEqual(submitted.controls, {
+      clientId: "client-1",
+      engagementId: "engagement-2",
+      projectId: "",
+      date: "2026-12-18",
+      minutes: "30",
+      kind: "research",
+      type: "billable",
+      description: "Planning",
+      rate: " ",
+      action: "confirm",
+    }, "the submitted controls carry the entered details and the space");
+    const refused = await send(base, { method: "POST", path: submitted.action, form: submitted.controls });
+    assert.equal(refused.status, 400, "a space alone is not a dollar amount");
+    assert.equal(ledger().length, 0, "the refused submission leaves the ledger empty");
+    const page = new Page(refused.body);
+    const scope = editorScope(page, "manual");
+    const rate = namedControl(page, scope, "rate");
+    assert.equal(rate.value, " ", "the refused space stays in Hourly rate");
+    assert.equal(rate.invalid, true, "Hourly rate is marked invalid");
+    assert.ok(
+      rate.reason.includes("rate must be a nonnegative dollar amount with at most two decimal places."),
+      "the exact rate error is associated with Hourly rate through its aria-describedby target",
+    );
+    assert.ok(rate.reason.includes("Engagement rate · $100.00 per hour"), "the described source names the inherited price");
+    assert.ok(rate.reason.includes("Spring"), "the described source names the price owner");
+    assert.ok(rate.reason.includes("Leave blank to use this rate."), "the described help explains blank inheritance");
+    assert.ok(rate.reason.includes("A rate you enter applies only to this entry."), "the described help explains entry-only overrides");
+    assert.ok(rate.reason.includes("Enter 0 for $0.00."), "the described help explains an explicit zero");
+    assert.equal(namedControl(page, scope, "minutes").value, "30", "the entered minutes stay");
+    assert.equal(namedControl(page, scope, "description").value, "Planning", "the entered description stays");
+    assert.equal(placementChoice(page, scope, "engagement").value, "engagement-2", "the chosen engagement stays");
+    assert.equal(namedControl(page, scope, "date").value, "2026-12-18", "the entered date stays");
+    const chosenOf = (name: string): string => {
+      const select = page.descendants(scope).find((element) => attrOf(element, "name") === name);
+      assert.ok(select !== undefined, `the editor shows a ${name} selector`);
+      const chosen = page.descendants(select).find((option) => option.attrs.some((entry) => entry.name === "selected"));
+      return attrOf(chosen, "value");
+    };
+    assert.equal(chosenOf("kind"), "research", "the entered kind stays");
+    assert.equal(chosenOf("type"), "billable", "the entered type stays");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, refused.body, 400);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), " ", "the refused space opens in the control");
+      assert.equal(await form.locator("[data-rate-input]").getAttribute("aria-invalid"), "true", "the control opens marked invalid");
+      const card = await readAmountCard(browser);
+      assert.equal(card.hours, "0.50 h", "the valid duration is still shown");
+      assert.equal(card.amount, "—", "the refused value prices nothing");
+      await form.locator("[data-rate-input]").fill("");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      assert.equal(await form.locator("[data-rate-input]").inputValue(), "", "clearing the refused value empties the box");
+      assert.equal((await readAmountCard(browser)).amount, "$50.00", "clearing recovers the inherited $50.00 preview");
+    });
+  });
+
+  it("D3: one placement change writes the polite source title and owner once and the calculation region only where it changes", async () => {
+    const { base } = await startApp({ seed: seedPricingSite });
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200, "the Log time page is served");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, fresh.body, 200);
+      const form = browser.locator('form[data-time-editor][data-mode="manual"][action="/new/time-entry"]').first();
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      await form.locator('[data-field="minutes"]').fill("30");
+      assert.equal((await readAmountCard(browser)).amount, "$100.00", "thirty minutes at Annual's $200.00 is $100.00");
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Engagement rate · $200.00 per hour");
+      assert.equal(await form.locator("[data-rate-live-owner]").innerText(), "Annual");
+      await browser.evaluate(() => {
+        const source = document.querySelector("[data-rate-live]");
+        const title = document.querySelector("[data-rate-live-title]");
+        const owner = document.querySelector("[data-rate-live-owner]");
+        const region = document.querySelector("[data-preview-row]");
+        const multiplier = document.querySelector("[data-preview-multiplier]");
+        const amount = document.querySelector("[data-preview-amount]");
+        if (source === null || title === null || owner === null || region === null || multiplier === null || amount === null) {
+          throw new Error("the two polite regions are present after initialization");
+        }
+        const counts = {
+          title: 0,
+          owner: 0,
+          multiplier: 0,
+          amount: 0,
+          amountState: 0,
+          region: 0,
+        };
+        const watcher = (target: Node, counter: keyof typeof counts) =>
+          new MutationObserver((records) => {
+            for (const record of records) {
+              void target;
+              void record;
+              counts[counter] += 1;
+            }
+          });
+        const writers = [
+          watcher(title, "title"),
+          watcher(owner, "owner"),
+          watcher(multiplier, "multiplier"),
+          watcher(amount, "amount"),
+        ];
+        const attributeWatcher = new MutationObserver((records) => {
+          for (const record of records) {
+            if (record.attributeName === "data-state") counts.amountState += 1;
+          }
+        });
+        const regionWatcher = new MutationObserver((records) => {
+          counts.region += records.length;
+        });
+        const all = [...writers, attributeWatcher, regionWatcher];
+        const options: MutationObserverInit = { childList: true, characterData: true, attributes: true, subtree: true };
+        all.forEach((observer, index) => {
+          if (index === 0) observer.observe(title, options);
+          if (index === 1) observer.observe(owner, options);
+          if (index === 2) observer.observe(multiplier, options);
+          if (index === 3) observer.observe(amount, options);
+          if (index === 4) observer.observe(amount, { attributes: true, attributeFilter: ["data-state"] });
+          if (index === 5) observer.observe(region, { childList: true, characterData: true, subtree: true, attributes: true });
+        });
+        // Repeated identical assignments on the live score: the script must leave unchanged text alone.
+        (window as unknown as { __rateWatch?: unknown }).__rateWatch = { counts, all };
+      });
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+      assert.equal(await form.locator("[data-rate-live-title]").innerText(), "Engagement rate · $100.00 per hour", "the polite source title names Spring's price");
+      assert.equal(await form.locator("[data-rate-live-owner]").innerText(), "Spring", "the polite source owner names Spring");
+      const card = await readAmountCard(browser);
+      assert.equal(card.minutes, "30 min", "the duration is unchanged");
+      assert.equal(card.hours, "0.50 h", "the Spring rule rounds to two decimals");
+      assert.equal(card.multiplier, "0.50 h × $100.00", "the calculation region shows the new multiplier");
+      assert.equal(card.amount, "$50.00", "the calculation region shows the new total");
+      await browser.evaluate(() => new Promise<void>((resolve) => window.setTimeout(resolve, 0)));
+      const first = await browser.evaluate(() => {
+        const watch = (window as unknown as { __rateWatch: { counts: Record<string, number> } }).__rateWatch;
+        return JSON.parse(JSON.stringify(watch.counts)) as Record<string, number>;
+      });
+      assert.equal(first.title, 1, "the source title is written exactly once for the new engagement");
+      assert.equal(first.owner, 1, "the source owner is written exactly once for the new engagement");
+      assert.ok(first.multiplier >= 1, "the changed multiplier is written");
+      assert.ok(first.amount >= 1, "the changed total is written");
+      assert.ok(first.region >= 1, "the polite calculation region records the change");
+      assert.ok(first.amountState <= 1, "the amount state attribute is written at most once");
+      await browser.evaluate(() => {
+        const watch = (window as unknown as { __rateWatch: { counts: Record<string, number> } }).__rateWatch;
+        for (const key of Object.keys(watch.counts)) watch.counts[key] = 0;
+      });
+      await form.locator('[data-field="description"]').fill("Planning");
+      await form.locator('[data-field="description"]').blur();
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      await browser.evaluate(() => new Promise<void>((resolve) => window.setTimeout(resolve, 0)));
+      const later = await browser.evaluate(() => {
+        const watch = (window as unknown as { __rateWatch: { counts: Record<string, number> } }).__rateWatch;
+        return JSON.parse(JSON.stringify(watch.counts)) as Record<string, number>;
+      });
+      assert.equal(later.title, 0, "typing and blurring the description writes no source title");
+      assert.equal(later.owner, 0, "typing and blurring the description writes no source owner");
+      assert.equal(later.multiplier, 0, "an unchanged multiplier is never rewritten");
+      assert.equal(later.amount, 0, "an unchanged total is never rewritten");
+      assert.equal(later.amountState, 0, "an unchanged amount state attribute is left alone");
+      assert.equal(later.region, 0, "the polite calculation region records zero further writes");
+      await form.locator("[data-rate-input]").fill("80");
+      await form.locator("[data-rate-input]").dispatchEvent("input");
+      await browser.evaluate(() => new Promise<void>((resolve) => window.setTimeout(resolve, 0)));
+      const override = await browser.evaluate(() => {
+        const watch = (window as unknown as { __rateWatch: { counts: Record<string, number> } }).__rateWatch;
+        return JSON.parse(JSON.stringify(watch.counts)) as Record<string, number>;
+      });
+      assert.equal(override.title, 0, "a typed override keeps the same reference title");
+      assert.equal(override.owner, 0, "a typed override keeps the same owner");
+      assert.ok(override.amount >= 1, "the total follows the typed override");
+      assert.equal((await readAmountCard(browser)).multiplier, "0.50 h × $80.00", "the multiplier follows the typed override");
+    });
   });
 
   it("D1: a 30-minute Annual save through each action stores the inherited record and projects its price", async () => {
@@ -1770,21 +2105,84 @@ describe("manual time-entry corrections", () => {
 describe("the dedicated Time entry pages", () => {
   it("renders the Log time page with the shared shell, one heading and the editor script", async () => {
     const { base } = await startApp();
-    const page = await send(base, { path: "/new/time-entry" });
-    assert.equal(page.status, 200);
-    assert.match(page.body, /<h1>Log time<\/h1>/);
-    assert.match(page.body, /data-time-editor/);
-    assert.match(page.body, /data-mode="manual"/);
-    assert.match(page.body, /action="\/new\/time-entry"/);
-    assert.match(page.body, /name="action" value="confirm"/);
-    assert.match(page.body, /name="action" value="draft"/);
-    assert.match(page.body, /data-preview-minutes/);
-    assert.match(page.body, /data-preview-amount/);
-    assert.match(page.body, /data-placement-select="client"/);
-    assert.match(page.body, /data-priced|data-preview-rule/);
-    assert.match(page.body, /Drafts stay out of invoice totals\./);
-    assert.match(String(page.headers["content-security-policy"]), /scr/i);
-    assert.ok(page.body.includes("Back to Time"), "the heading links back to Time");
+    const response = await send(base, { path: "/new/time-entry" });
+    assert.equal(response.status, 200);
+    const page = new Page(response.body);
+    const headings = page.elements.filter((element) => element.tag === "h1");
+    assert.deepEqual(headings.map((element) => visibleText(element)), ["Log time"], "the page carries one Log time heading");
+    const primaryNav = page.elements.find((element) => element.tag === "nav" && attrOf(element, "aria-label") === "Primary");
+    assert.ok(primaryNav !== undefined, "the shared navigation is rendered");
+    const destinations = page.descendants(primaryNav).filter((element) => element.tag === "a");
+    assert.deepEqual(
+      destinations.map((anchor) => ({ href: anchor.href, name: visibleText(anchor) })),
+      [
+        { href: "/", name: "Home" },
+        { href: "/search", name: "Search" },
+        { href: "/due", name: "Due" },
+        { href: "/clients", name: "Clients" },
+        { href: "/tasks", name: "Tasks" },
+        { href: "/items", name: "Work items" },
+        { href: "/meetings", name: "Meetings" },
+        { href: "/time", name: "Time" },
+      ],
+      "the eight Workspace destinations are shared in order",
+    );
+    const back = page.elements.find((element) => element.tag === "a" && visibleText(element) === "Back to Time");
+    assert.ok(back !== undefined, "the heading links back to Time");
+    assert.equal(back.href, "/time", "the back link returns to the Time ledger");
+    const scope = editorScope(page, "manual");
+    assert.equal(attrOf(scope, "action"), "/new/time-entry", "the manual editor posts to the Log time destination");
+    const submitters = page
+      .descendants(scope)
+      .filter((element) => element.tag === "button" && attrOf(element, "name") === "action")
+      .map((element) => ({ value: attrOf(element, "value"), label: visibleText(element) }));
+    assert.deepEqual(
+      submitters,
+      [
+        { value: "confirm", label: "Confirm entry" },
+        { value: "draft", label: "Save draft" },
+      ],
+      "both manual submitters are offered, in order",
+    );
+    const client = page.descendants(scope).find((element) => attrOf(element, "data-placement-select") === "client");
+    assert.ok(client !== undefined, "the manual editor offers the Client selector");
+    const previewText = (hook: string): string =>
+      visibleText(page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === hook)));
+    assert.equal(previewText("data-preview-minutes"), "—", "an unentered duration previews a dash");
+    assert.equal(previewText("data-preview-hours"), "—", "an unentered duration previews no rounded hours");
+    assert.equal(previewText("data-preview-amount"), "—", "an unpriced, incomplete entry previews no amount");
+    assert.equal(previewText("data-preview-rule"), "Nearest quarter hour", "the served page names the rounding rule");
+    assert.ok(
+      page.descendants(scope).some((element) => visibleText(element) === "Drafts stay out of invoice totals."),
+      "the invoice-totals hint is shown",
+    );
+    assert.ok(
+      visibleText(page.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === "data-rate-help")))
+        .includes("Leave blank to use this rate."),
+      "the blank-rate explanation is shown beneath the rate inset",
+    );
+    assert.ok(
+      String(response.headers["content-security-policy"]).includes(`'${trustedScriptHash("timeEditor")}'`),
+      "the response authorizes the selected editor script",
+    );
+    assert.match(String(response.headers["content-security-policy"]), /scr/i, "the response restricts inline scripts");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openRendered(browser, base, response.body, 200);
+      assert.equal(
+        await browser.locator("form[data-time-editor][data-mode=\"manual\"]").first().getAttribute("data-live"),
+        "true",
+        "the fixed editor script initialized the live form",
+      );
+      assert.equal(await browser.locator("[data-rate-live-title]").innerText(), "Choose an engagement to see its rate.", "the live source prompts for an engagement");
+      assert.equal(await browser.locator("[data-preview-rule]").first().innerText(), "Nearest quarter hour", "the live card names the rounding rule");
+      assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "—", "the live card withholds an amount until the entry is complete");
+      await browser.locator('form[data-time-editor] [data-placement-select="client"]').selectOption("client-1");
+      await browser.locator('form[data-time-editor] [data-placement-select="engagement"]').selectOption("engagement-1");
+      await browser.locator('form[data-time-editor] [data-field="minutes"]').fill("30");
+      assert.equal(await browser.locator("[data-rate-live-title]").innerText(), "Engagement rate · $100.00 per hour", "the live source names the inherited price");
+      assert.equal(await browser.locator("[data-rate-live-owner]").innerText(), "Spring Planning Review", "the live source names its owner");
+      assert.equal(await browser.locator("[data-preview-amount]").first().innerText(), "$50.00", "the live card prices thirty minutes at the inherited rate");
+    });
   });
 
   it("confirms a manual entry and redirects to the Time ledger", async () => {

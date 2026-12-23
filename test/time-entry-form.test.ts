@@ -186,9 +186,15 @@ describe("time-entry editor fragments", () => {
       },
     };
     const rendered = renderPage("Log time", renderManualEditor(input), layout(snapshot));
-    assert.match(rendered.html, /data-preview-minutes[^>]*>50 min</u);
-    assert.match(rendered.html, /data-preview-hours[^>]*>0\.75 h</u);
-    assert.match(rendered.html, /data-preview-amount[^>]*>\$75\.00</u);
+    const served = new Page(rendered.html);
+    const scope = editorScopeOf(served);
+    const previewOf = (hook: string): string => {
+      const node = served.descendants(scope).find((element) => element.attrs.some((entry) => entry.name === hook));
+      return visibleText(node);
+    };
+    assert.equal(previewOf("data-preview-minutes"), "50 min", "the server previews the actual minutes");
+    assert.equal(previewOf("data-preview-hours"), "0.75 h", "the server previews the rounded hours");
+    assert.equal(previewOf("data-preview-amount"), "$75.00", "the server previews the inherited amount");
     await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
       await openEditor(page, rendered);
       await page.locator('[data-rate-input]').fill("80");
@@ -384,9 +390,22 @@ describe("time-entry editor fragments", () => {
     const snapshot = await seeded();
     const store = stores[0]!;
     const manual = renderManualEditor({ snapshot, now: NOW, prefix: "m", values: { clientId: "client-1", engagementId: "engagement-1", minutes: "50" } });
-    assert.match(manual, /action="\/new\/time-entry"/u);
-    assert.match(manual, /name="action" value="confirm"/u);
-    assert.match(manual, /name="action" value="draft"/u);
+    const manualPage = new Page(manual);
+    const manualScope = editorScopeOf(manualPage);
+    assert.equal(manualScope.tag, "form", "the manual editor is one form");
+    assert.equal(attrOf(manualScope, "method"), "post", "the manual editor posts");
+    assert.equal(attrOf(manualScope, "action"), "/new/time-entry", "the manual editor posts to the new-entry destination");
+    const submitters = manualPage
+      .descendants(manualScope)
+      .filter((element) => attrOf(element, "name") === "action" && element.tag === "button")
+      .map((element) => ({ value: attrOf(element, "value"), label: visibleText(element), type: attrOf(element, "type") }));
+    assert.deepEqual(
+      submitters.map((button) => button.value),
+      ["confirm", "draft"],
+      "both manual submit actions are offered, confirm first",
+    );
+    assert.deepEqual(submitters.map((button) => button.label), ["Confirm entry", "Save draft"], "each submitter names its action");
+    assert.deepEqual(submitters.map((button) => button.type), ["submit", "submit"], "both are submitting buttons");
     const one = await draftAssistant(snapshot, store);
     const edit = renderReviewEditForm({ snapshot, now: NOW, entry: one, prefix: "e" });
     assert.match(edit, new RegExp(`action="/time/${encodeURIComponent(one.id)}"`, "u"));
@@ -459,8 +478,25 @@ describe("time-entry editor fragments", () => {
       prefix: "zero",
       values: { clientId: "client-1", engagementId: "engagement-1", minutes: "60", rate: "" },
     });
-    assert.ok((blank.match(/<p class="te-source"[^>]*>([\s\S]*?)<\/p>/u)?.[1] ?? "").includes("Engagement rate · $100.00 per hour"), "a blank manual rate names the engagement price it inherits");
-    assert.equal(blank.includes('name="rate" value=""'), true, "the manual rate box starts empty");
+    const blankPage = new Page(blank);
+    const blankScope = editorScopeOf(blankPage);
+    const blankRate = blankPage.descendants(blankScope).find((element) => attrOf(element, "name") === "rate");
+    assert.equal(attrOf(blankRate, "value"), "", "the manual rate box starts empty");
+    const inheritedSource = blankPage.descendants(blankScope).find((element) => attrOf(element, "data-rate-ref") === "engagement-1");
+    assert.ok(inheritedSource !== undefined, "the source inset names the engagement's own reference");
+    const inheritedText = visibleText(inheritedSource);
+    assert.ok(inheritedText.includes("Engagement rate · $100.00 per hour"), "a blank manual rate names the engagement price it inherits");
+    assert.ok(inheritedText.includes("Spring Planning Review"), "the inherited source names the price owner");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openEditor(page, renderPage("Log time", blank, layout(snapshot)));
+      assert.equal(await page.locator("[data-rate-input]").inputValue(), "", "the served rate control is literally empty");
+      assert.equal(await page.locator("[data-rate-live-title]").innerText(), "Engagement rate · $100.00 per hour", "the live source shows the inherited price");
+      assert.equal(await page.locator("[data-rate-live-owner]").innerText(), "Spring Planning Review", "the live source names its owner");
+      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$100.00", "a blank rate previews the inherited price");
+      await page.locator("[data-rate-input]").fill("0");
+      await page.locator("[data-rate-input]").dispatchEvent("input");
+      assert.equal(await page.locator("[data-preview-amount]").innerText(), "$0.00", "a typed zero is a monetary zero");
+    });
     const zeroEntry = {
       id: "time-2",
       date: "2026-12-18",

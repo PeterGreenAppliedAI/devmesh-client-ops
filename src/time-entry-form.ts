@@ -349,11 +349,11 @@ function renderPlacementMarkup(
       }
     }
     return (
-      `<div class="te-placement">` +
+      `<div class="te-placement" data-placement-group>` +
       labelled(prefix, "clientId", "Client", clientControl, errors, "te-field te-wide") +
       labelled(prefix, "engagementId", "Engagement", engagementControl, errors, "te-field te-placement-field") +
       labelled(prefix, "projectId", "Project", projectControl, errors, "te-field te-placement-field", true) +
-      `<p class="te-prerequisite" data-placement-prerequisite${prerequisite === "" ? " hidden" : ""}>${escapeHtml(prerequisite)}</p>` +
+      `<p class="te-prerequisite te-wide" data-placement-prerequisite${prerequisite === "" ? " hidden" : ""}>${escapeHtml(prerequisite)}</p>` +
       `</div>`
     );
   }
@@ -1205,7 +1205,7 @@ export function renderManualAmountCard(
     `</div>` +
     `</div>` +
     `<div class="te-amount">` +
-    `<div class="te-amount-live" data-preview-row>` +
+    `<div class="te-amount-live" data-preview-row aria-live="polite">` +
     `<span data-preview-multiplier>${escapeHtml(multiplier)}</span>` +
     `<strong data-preview-amount data-state="${decision.state === "priced" ? "priced" : decision.state === "unpriced" ? "unpriced" : "invalid"}">${escapeHtml(amountText)}</strong>` +
     `</div>` +
