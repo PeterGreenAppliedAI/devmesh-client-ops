@@ -25,7 +25,8 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { describe, it } from "node:test";
 import { FormPage, readForm } from "./form-page.ts";
-import type { BrowserPage } from "./browser-styles.ts";
+import type { BrowserPage, Theme } from "./browser-styles.ts";
+import { LAYOUT_EPSILON, focusedStyle, renderedBox } from "./browser-styles.ts";
 import type { Locator } from "playwright-core";
 import { Page, attrOf, exactText, visibleText } from "./page-reader.ts";
 import {
@@ -40,8 +41,11 @@ import {
   decodeFormBody,
   observeSubmission,
   resolveReviewAddress,
+  selectionSeedProblems,
+  seedSelection,
   summarizeEngagement,
   summarizeInvoicePreview,
+  summarizeLedger,
   summarizeTimer,
   withReviewBrowser,
   openReviewServer,
@@ -51,6 +55,8 @@ import {
   reviewNow,
   seedClientOnly,
   seedComplete,
+  type NavigationObservation,
+  type SubmissionObservation,
 } from "./fixtures/time-billing-review.ts";
 
 describe("time and billing review fixture", () => {
@@ -134,6 +140,38 @@ describe("time and billing review fixture", () => {
       } finally {
         await partial.close();
       }
+    } finally {
+      await workspace.close();
+    }
+  });
+
+  it("seeds the selection fixture with Build and Support under North and keeps the sole time-1 entry", async () => {
+    const workspace = await openReviewWorkspace();
+    try {
+      await seedSelection(workspace.store);
+      const snapshot = workspace.store.snapshot();
+      assert.deepEqual(selectionSeedProblems(snapshot), [], "the selection verifier accepts the selection seed");
+      assert.deepEqual(
+        snapshot.engagements.map((record) => ({ id: record.id, name: record.name, clientId: record.clientId })),
+        [
+          { id: "engagement-1", name: "Build", clientId: "client-1" },
+          { id: "engagement-2", name: "Support", clientId: "client-1" },
+        ],
+        "Support is engagement-2 under North beside Build",
+      );
+      const support = snapshot.engagements.find((record) => record.id === "engagement-2");
+      assert.equal(support?.status, "active", "Support is active");
+      assert.equal(support?.hourlyRate, 80, "Support bills $80 an hour");
+      assert.equal(support?.roundingRule, "quarter_hour", "Support rounds to the quarter hour");
+      const build = snapshot.engagements.find((record) => record.id === "engagement-1");
+      assert.equal(build?.hourlyRate, 100, "Build keeps its $100 rate");
+      assert.equal(build?.roundingRule, "quarter_hour", "Build keeps quarter-hour rounding");
+      assert.equal(build?.status, "active", "Build stays active");
+      const entries = snapshot.timeEntries ?? [];
+      assert.equal(entries.length, 1, "the selection fixture holds exactly one entry");
+      assert.equal(entries[0]?.id, "time-1", "the original sole entry is time-1");
+      assert.equal(entries[0]?.engagementId, "engagement-1", "time-1 stays under Build");
+      assert.equal(entries[0]?.rate, 100, "time-1 keeps its inherited $100 rate");
     } finally {
       await workspace.close();
     }
@@ -1059,6 +1097,164 @@ describe("time and billing review W10/W11 invoice preview refusal and correction
       assert.equal(JSON.stringify(diagnostic.state.summary).includes('"invoiceNumber":""'), true,
         "the retry keeps the empty assignment");
       assert.notEqual(firstDiagnostic, diagnostic, "the refusal and the retry are separate records");
+    } finally {
+      await workspace.close();
+    }
+  });
+});
+
+describe("time and billing review W9 served diagnostics: captured page exception and 404", () => {
+  const settings = { width: 1366, theme: "dark", javaScriptEnabled: true } as const;
+
+  it("D3: records a deliberate uncaught exception in the loaded editor as the page's own failure while the GET survives", async (t) => {
+    const recorder = new ReviewCase("W9-page-exception", "W9", "complete", settings);
+    const workspace = await openReviewServer();
+    try {
+      await seedComplete(workspace.store);
+      recorder.setFixture(completeSeedProblems(workspace.store.snapshot()));
+      let observed: NavigationObservation | null = null;
+      await withReviewBrowser(recorder, settings, async (page) => {
+        observed = await observeNavigation(recorder, page, "/new/time-entry", workspace.origin);
+        if (observed === null) return;
+        recorder.recordOpening({
+          requested: recorder.request,
+          response: recorder.response,
+          address: page.url(),
+          viewport: page.viewportSize(),
+          theme: settings.theme,
+          javaScriptEnabled: settings.javaScriptEnabled,
+          exception: recorder.exception,
+        });
+        const pending = page.waitForEvent("pageerror");
+        await page.evaluate(() => {
+          setTimeout(() => {
+            (null as unknown as { boom: () => void }).boom();
+          }, 0);
+        });
+        const error = await pending;
+        recorder.recordException(error, "page", recorder.stage);
+        recorder.recordVisible(headingOf(observed.html));
+      });
+      assert.ok(observed !== null, "the served Log time page answered");
+      const opened = observed as NavigationObservation;
+      assert.equal(opened.status, 200, "the served Log time page answers 200");
+      assert.equal(opened.requestedUrl, new URL("/new/time-entry", workspace.origin).href);
+      assert.equal(opened.url, new URL("/new/time-entry", workspace.origin).href, "the final address survives the exception");
+      assert.equal(recorder.response?.status, 200, "the document response survives the exception");
+      assert.equal(recorder.exception?.source, "page", "the uncaught editor exception is the page's own");
+      assert.equal(recorder.exception?.stage, "navigate", "the recorded stage names when it happened");
+      assert.equal(recorder.exception?.name, "TypeError");
+      assert.match(recorder.exception?.message ?? "", /boom/, "the exception keeps its message");
+      assert.ok((recorder.exception?.frame ?? "").length > 0, "the exception keeps its originating frame");
+      assert.equal(recorder.opening?.response?.status, 200, "the opening evidence keeps the 200 GET before the exception");
+      assert.equal(recorder.opening?.exception, null, "the opening evidence predates the deliberate exception");
+      const verdict = evaluate(recorder, {
+        opening: { address: new URL("/new/time-entry", workspace.origin).href, status: 200 },
+      });
+      assert.equal(verdict.outcome, "application", "a controlled page exception is classified as application");
+      const diagnostic = finishCase(t, recorder, {
+        expected: "application",
+        opening: { address: new URL("/new/time-entry", workspace.origin).href, status: 200 },
+      });
+      assert.equal(diagnostic.exception?.source, "page");
+      assert.equal(diagnostic.opening?.response?.status, 200, "the diagnostic keeps the opening GET beside the exception");
+      assert.deepEqual(diagnostic.opening?.viewport, { width: 1366, height: 900 });
+      assert.equal(diagnostic.opening?.theme, "dark");
+      assert.equal(diagnostic.opening?.javaScriptEnabled, true);
+    } finally {
+      await workspace.close();
+    }
+  });
+
+  it("D3: a served unknown route keeps its 404 response and is classified as application without a URL exception", async (t) => {
+    const recorder = new ReviewCase("W9-served-404", "W9", "complete", settings);
+    const workspace = await openReviewServer();
+    try {
+      await seedComplete(workspace.store);
+      recorder.setFixture(completeSeedProblems(workspace.store.snapshot()));
+      let observed: NavigationObservation | null = null;
+      await withReviewBrowser(recorder, settings, async (page) => {
+        observed = await observeNavigation(recorder, page, "/unknown", workspace.origin);
+      });
+      assert.ok(observed !== null, "the served unknown route answered");
+      const opened = observed as NavigationObservation;
+      assert.equal(opened.status, 404, "the served unknown route answers 404");
+      assert.equal(opened.requestedUrl, new URL("/unknown", workspace.origin).href, "the requested address is distinct from the response address");
+      assert.equal(opened.responseUrl, new URL("/unknown", workspace.origin).href);
+      assert.equal(recorder.response?.status, 404, "the HTTP evidence is retained");
+      assert.equal(recorder.exception, null, "no URL-construction exception is recorded for the served 404");
+      // An ordinary journey expects 200, so the served 404 is the mismatch the
+      // evaluator reports, never mistaken for a reviewer URL failure.
+      const mismatched = evaluate(recorder, { response: { status: 200 } });
+      assert.equal(mismatched.outcome, "application", "a served 404 on a declared 200 journey is the application's failure");
+      assert.ok(mismatched.problems.some((problem) => problem.includes("expected status 200, observed 404")), "the verdict names the observed 404");
+      const diagnostic = recorder.emit(t, mismatched.outcome, mismatched.reason);
+      assert.equal(diagnostic.outcome, "application", "the diagnostic keeps the application classification");
+      assert.equal(diagnostic.response?.status, 404);
+      assert.equal(diagnostic.exception, null);
+    } finally {
+      await workspace.close();
+    }
+  });
+
+  it("D3: follows the emitted Log time link from /time and keeps the ledger GET apart from the editor GET", async (t) => {
+    const recorder = new ReviewCase("W9-ledger-link", "W9", "complete", {
+      width: 390,
+      theme: "light",
+      javaScriptEnabled: true,
+    });
+    const workspace = await openReviewServer();
+    try {
+      await seedComplete(workspace.store);
+      recorder.setFixture(completeSeedProblems(workspace.store.snapshot()));
+      let ledgerStatus = 0;
+      let editor: NavigationObservation | null = null;
+      await withReviewBrowser(recorder, { width: 390, theme: "light", javaScriptEnabled: true }, async (page) => {
+        const ledger = await observeNavigation(recorder, page, "/time", workspace.origin);
+        if (ledger === null) return;
+        ledgerStatus = ledger.status;
+        assert.equal(ledger.status, 200, "the Time ledger answers 200");
+        recorder.at("link");
+        const link = page.locator("[data-ledger-log-time]");
+        assert.equal(await link.count(), 1, "the Time ledger offers one Log time link");
+        assert.equal(await link.getAttribute("href"), "/new/time-entry", "the Log time link emits /new/time-entry");
+        editor = await observeNavigation(recorder, page, "/new/time-entry", workspace.origin, link.first());
+        if (editor !== null) {
+          recorder.recordVisible(headingOf(editor.html));
+          recorder.recordOpening({
+            requested: recorder.request,
+            response: recorder.response,
+            address: page.url(),
+            viewport: page.viewportSize(),
+            theme: "light",
+            javaScriptEnabled: true,
+            exception: recorder.exception,
+          });
+        }
+      });
+      assert.equal(ledgerStatus, 200, "the ledger page answered before the link was followed");
+      assert.ok(editor !== null, "clicking the emitted link answered");
+      const opened = editor as NavigationObservation;
+      assert.equal(opened.status, 200, "the followed editor answers 200");
+      assert.equal(
+        opened.responseUrl,
+        new URL("/new/time-entry", workspace.origin).href,
+        "the editor GET is answered at the bound origin's /new/time-entry",
+      );
+      assert.equal(opened.url, new URL("/new/time-entry", workspace.origin).href);
+      assert.equal(recorder.request?.method, "GET");
+      assert.equal(recorder.request?.path, "/new/time-entry");
+      assert.equal(recorder.request?.address, new URL("/new/time-entry", workspace.origin).href);
+      assert.equal(recorder.response?.status, 200);
+      assert.equal(recorder.navigation?.url, new URL("/new/time-entry", workspace.origin).href);
+      const diagnostic = finishCase(t, recorder, {
+        response: { status: 200 },
+        navigation: { path: "/new/time-entry", status: 200 },
+        visible: ["Log time"],
+        opening: { address: new URL("/new/time-entry", workspace.origin).href, status: 200 },
+      });
+      assert.equal(diagnostic.outcome, "pass");
+      assert.equal(diagnostic.opening?.response?.status, 200, "the opening evidence keeps its own 200 GET");
     } finally {
       await workspace.close();
     }
