@@ -240,7 +240,7 @@ function dialogField(
   let message = "";
   if (matched.length > 0) {
     const errorId = `${id}-error`;
-    const tokens = describedBy === undefined ? errorId : `${escapeHtml(describedBy)} ${escapeHtml(errorId)}`;
+    const tokens = describedBy === undefined ? escapeHtml(errorId) : `${escapeHtml(describedBy)} ${escapeHtml(errorId)}`;
     attrs = `${dataAttr("aria-invalid", "true")} aria-describedby="${tokens}"`;
     const text = matched.map((error) => escapeHtml(error.display ?? error.message)).join(" ");
     message = `<p class="tw-field-error" id="${escapeHtml(errorId)}" data-field-error="${escapeHtml(name)}">${text}</p>`;
