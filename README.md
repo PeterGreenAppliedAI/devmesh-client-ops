@@ -87,6 +87,14 @@ After restarting Claude Desktop, ask which tools `client-ops` offers. The bridge
 
 Calling `list_clients` returns one text block containing the JSON result: the active clients of the workspace in stored order, each with its `id`, `name` and `scope`. Supplying an argument the operation does not accept, such as `{"archive":true}`, returns an error result naming the unsupported field, and the session stays usable.
 
+The lookup sequence Claude follows is `list_clients`, then `get_client` for one stored id, then `get_engagement` for a single engagement. `get_client({clientId})` answers the client's full stored profile — including its own stored `hourlyRate` in dollars, a number with zero kept or `null` when the client carries no stored price — beside each visible engagement and its visible projects. Every engagement in that reply, and the `engagement` detail `get_engagement({engagementId})` returns, carries three pricing fields: `hourlyRate`, the engagement's own stored dollar amount (zero kept, `null` when unset); `applicableRate`, the amount a new entry under that engagement would take; and `rateSource`, which record supplied it — `"engagement"`, `"client"` or `null`. Reading the pair tells the three states apart:
+
+- an **inherited** rate: the engagement has no price of its own while its client charges $120, so the engagement reads `"hourlyRate":null,"applicableRate":120,"rateSource":"client"` and `client.hourlyRate` is `120`;
+- an **explicit engagement zero**: the engagement is priced at zero, which wins over the client rate, so it reads `"hourlyRate":0,"applicableRate":0,"rateSource":"engagement"`;
+- an **unpriced engagement**: neither record carries a price, so `client.hourlyRate` is `null` and the engagement reads `"hourlyRate":null,"applicableRate":null,"rateSource":null`.
+
+An engagement priced the same as its client still reports `"rateSource":"engagement"`, because the engagement's own stored number is what applies. All of these lookups are reads: they leave the committed workspace document and the activity journal unchanged.
+
 The three hierarchy creates build a workspace up from an empty store, one direct parent at a time, so each returned id is the id the next call reuses:
 
 1. `create_client({name})` takes a nonblank `name` and optional `background`, `contacts`, `stakeholders`, `requirements` and `objectives` profile text. It returns `{ client }` whose `client.id` (for example `client-1`) is the `clientId` the next call needs.
