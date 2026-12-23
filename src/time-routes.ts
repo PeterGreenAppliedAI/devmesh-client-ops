@@ -257,10 +257,18 @@ function limitFieldErrors(
   error: ValidationError,
   values: Readonly<Record<string, string>>,
   fields: readonly FieldSpec[],
+  context?: LimitFieldContext,
 ): readonly FieldError[] | undefined {
   const associated = (error as ValidationError & { readonly field?: string }).field;
   if (associated !== "minutes" && associated !== "rate") return undefined;
-  const field = fields.find((candidate) => candidate.name === associated && candidate.hidden !== true);
+  // A derived duration refusal belongs to whatever control determines the
+  // duration on this form: the ordinary Minutes control where the form has
+  // one, and the local end control on a timer stop or a timer end correction,
+  // where the submitted end itself is the value the person must change.
+  const name = associated === "minutes" && context?.minutesField !== undefined ? context.minutesField : associated;
+  const visible = (candidate: string): FieldSpec | undefined =>
+    fields.find((field) => field.name === candidate && field.hidden !== true);
+  const field = visible(name) ?? visible(associated);
   if (field === undefined) return undefined;
   const value = values[field.name];
   return [
@@ -271,9 +279,19 @@ function limitFieldErrors(
 }
 
 /**
+ * The optional control association a form supplies for a derived duration
+ * refusal: a stop form and a timer end correction name their local end
+ * control, so an overlong duration is reported beside the value the person
+ * must change rather than beside a Minutes control the stop form never shows.
+ */
+interface LimitFieldContext {
+  readonly minutesField?: string;
+}
+
+/**
  * Turn a correctable failure into a `FormError` carrying the action the form
- * posted to, the submitted values, the controls and the field associations. A
- * missing or hidden path target is never converted: it propagates as
+ * posted to, the submitted values, the controls and the field associations.
+ * A missing or hidden path target is never converted: it propagates as
  * `MissingRecordError` and the shell answers 404.
  */
 function correctable(
@@ -281,13 +299,14 @@ function correctable(
   values: Readonly<Record<string, string>>,
   fields: readonly FieldSpec[],
   error: unknown,
+  context?: LimitFieldContext,
 ): FormError | null {
   if (error instanceof FormError) return error;
   if (error instanceof ValidationError) {
     return new FormError(
       error.message,
       values,
-      limitFieldErrors(error, values, fields) ?? fieldErrorsFor(error.message, values, fields),
+      limitFieldErrors(error, values, fields, context) ?? fieldErrorsFor(error.message, values, fields),
       fields,
       target,
     );
@@ -529,7 +548,17 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
             }
           } catch (error) {
             if (error instanceof MissingRecordError) throw error;
-            const corrected = correctable(entryPage(entryId), form.values, form.fields, error);
+            // A changed end determines the duration, so a refusal of that
+            // derived duration belongs to the local end control the
+            // submission carried; an ordinary minutes or rate edit keeps its
+            // own association.
+            const corrected = correctable(
+              entryPage(entryId),
+              form.values,
+              form.fields,
+              error,
+              form.endedAt === undefined ? undefined : { minutesField: "endTime" },
+            );
             if (corrected !== null) throw corrected;
             throw error;
           }
@@ -628,6 +657,7 @@ export function timeRoutes(store: Store, options: TimeRouteOptions = {}): TimeRo
               form.values,
               TIMER_STOP_FIELDS,
               error,
+              { minutesField: "endTime" },
             );
             if (corrected !== null) throw corrected;
             throw error;

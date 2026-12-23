@@ -3273,18 +3273,22 @@ class StoreImpl implements Store {
     const engagement = findRecord(draft.engagements, placement.engagementId, "engagement");
     const inheritedRate =
       fields.rate === undefined ? this.inheritedRateFor(draft, engagement, placement.clientId) : undefined;
-    // An ordinary create that copies an inherited price validates the effective
-    // amount against the absolute ceiling alone: an existing agreement may sit
-    // outside the owner's optional band, but it can never be above the shared
-    // ceiling. The trusted timer branch keeps its existing recovery work.
-    if (fields.source !== "timer" && inheritedRate !== undefined && inheritedRate !== null) {
+    // A create that copies an inherited price — an ordinary create and the
+    // trusted timer branch alike — validates the effective amount against the
+    // absolute ceiling alone: an existing agreement may sit outside the owner's
+    // optional band, but it can never be above the shared ceiling. The timer
+    // branch keeps its existing recovery guidance, which names the parent
+    // prices to correct before retrying; the ordinary create keeps its own.
+    if (inheritedRate !== undefined && inheritedRate !== null) {
       try {
         requireEntryRate(inheritedRate, {});
       } catch (error) {
         if (!(error instanceof ValidationError)) throw error;
-        const guidance = new ValidationError(
-          `${error.message} Correct the inherited rate or enter an override.`,
-        );
+        const recovery =
+          fields.source === "timer"
+            ? " Correct the engagement or client rate before retrying."
+            : " Correct the inherited rate or enter an override.";
+        const guidance = new ValidationError(`${error.message}${recovery}`);
         (guidance as ValidationError & { field?: string }).field =
           (error as ValidationError & { field?: string }).field;
         throw guidance;
@@ -3345,7 +3349,12 @@ class StoreImpl implements Store {
     draft: State,
     timer: RunningTimer,
     at: string,
-    options: { readonly description?: string; readonly endedAt?: string },
+    options: {
+      readonly description?: string;
+      readonly endedAt?: string;
+      /** True when this stop is the automatic stop a replacement start performs. */
+      readonly replacement?: boolean;
+    },
   ): TimerStopResult {
     const startMs = new Date(timer.startedAt).getTime();
     const nowMs = new Date(at).getTime();
@@ -3354,6 +3363,24 @@ class StoreImpl implements Store {
         ? nowMs
         : new Date(requireTimerTimestamp(options.endedAt, "endedAt")).getTime();
     const details = stopDetails(startMs, endMs, nowMs, timerPausesInMilliseconds(timer));
+    // The shared worked-minute limit applies to the derived duration before
+    // anything is priced, allocated, appended or cleared, so an overlong stop
+    // leaves the session, the ledger and the next identifier exactly as they
+    // were. The shared refusal keeps its field association and gains the
+    // recovery sentence that names the earlier end the person can supply.
+    try {
+      requireEntryMinutes(details.minutes);
+    } catch (error) {
+      if (!(error instanceof ValidationError)) throw error;
+      const recovery =
+        options.replacement === true
+          ? " Stop the current timer with an earlier end time first."
+          : " Choose an earlier end time to stop this timer.";
+      const guidance = new ValidationError(`${error.message}${recovery}`);
+      (guidance as ValidationError & { field?: string }).field =
+        (error as ValidationError & { field?: string }).field;
+      throw guidance;
+    }
     const endedAt = new Date(endMs).toISOString();
     const placement = {
       clientId: timer.clientId,
@@ -3408,7 +3435,11 @@ class StoreImpl implements Store {
         requireQueuedTimer(expectedStart, draft.runningTimer);
         const fresh = startTimerRecord(placement, requested.kind, requested.note, at);
         if (draft.runningTimer !== null) {
-          this.stopRunningTimer(draft, draft.runningTimer, at, {});
+          // The automatic stop is the replacement path: an overlong current
+          // session refuses the replacement and asks for the earlier end first,
+          // and the whole draft — the prior session, the ledger and the
+          // counters — is discarded with the failure.
+          this.stopRunningTimer(draft, draft.runningTimer, at, { replacement: true });
         }
         draft.runningTimer = fresh;
         return { value: projectRunningTimer(fresh, new Date(at)) };
@@ -3605,6 +3636,25 @@ class StoreImpl implements Store {
               ] as const,
           ),
         );
+        // The corrected duration faces the shared minute rule with the entry's
+        // own stored minutes as its historical exception, and a supplied rate
+        // faces the shared rate rule with the entry's stored explicit rate and
+        // the draft's settings. Both are checked inside this commit before the
+        // merge, so a refusal leaves the stored draft untouched; the derived
+        // duration is decided first, so an overlong correction reports the
+        // earlier end before any price problem.
+        try {
+          requireEntryMinutes(details.minutes, current.minutes);
+        } catch (error) {
+          if (!(error instanceof ValidationError)) throw error;
+          const guidance = new ValidationError(`${error.message} Choose an earlier end time.`);
+          (guidance as ValidationError & { field?: string }).field =
+            (error as ValidationError & { field?: string }).field;
+          throw guidance;
+        }
+        if (changes.rate !== undefined) {
+          requireEntryRate(changes.rate, draft.settings, current.rate);
+        }
         const updated = parseTimeEntry({
           ...current,
           ...changes,
