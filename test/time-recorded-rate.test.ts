@@ -8,14 +8,19 @@
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { registerRoutes } from "../src/index.ts";
+import { startServer, type StartedServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 
 const roots: string[] = [];
 const stores: Store[] = [];
+const servers: StartedServer[] = [];
 after(async () => {
+  for (const server of servers) await server.close();
   for (const store of stores) await store.close();
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
@@ -28,6 +33,38 @@ function tempDir(): string {
 
 function storePath(dir: string): string {
   return join(dir, "workspace.json");
+}
+
+interface Reply {
+  readonly status: number;
+  readonly body: string;
+}
+
+/** One real JSON request to the registered operation endpoint. */
+function sendOps(origin: string, operation: string, args: Record<string, unknown>): Promise<Reply> {
+  const url = new URL(origin);
+  const body = JSON.stringify({ operation, arguments: args });
+  const headers: Record<string, string | number> = {
+    host: url.host,
+    origin,
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(body),
+  };
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(
+      { host: url.hostname, port: Number(url.port), method: "POST", path: "/api/ops", headers, agent: false },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("end", () =>
+          resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }),
+        );
+        response.on("error", reject);
+      },
+    );
+    request.on("error", reject);
+    request.end(body);
+  });
 }
 
 /** One raw stored entry read back from the committed document. */
@@ -210,6 +247,41 @@ describe("repeating and changing a time entry's recorded price", () => {
     assert.equal(queued[1]!.status, "rejected", "the old out-of-band rate is refused after the replacement");
     assert.equal(savedEntry(dir)["rate"], 55, "the valid replacement is the stored price");
     assert.equal(hasField(savedEntry(dir), "inheritedRate"), false);
+  });
+
+  it("accepts the recorded inherited number through POST /api/ops and refuses another out-of-band number", async () => {
+    const { store, dir } = await recordedFixture();
+    const server = await startServer({ store, port: 0, routes: registerRoutes(store) });
+    servers.push(server);
+    const origin = server.origin;
+
+    const accepted = await sendOps(origin, "update_time_entry", { timeEntryId: "time-1", rate: 40 });
+    assert.equal(accepted.status, 200, "the repeated recorded number succeeds through the JSON endpoint");
+    const result = (JSON.parse(accepted.body) as { result: Record<string, unknown> }).result;
+    const view = result["timeEntry"] as Record<string, unknown>;
+    assert.equal(view["id"], "time-1");
+    assert.equal(view["rate"], 40, "the public view carries the effective rate");
+    assert.equal(view["amount"], 40, "the public view carries the derived amount");
+    assert.equal(view["hours"], 1);
+    assert.equal(hasField(view, "inheritedRate"), false, "the inherited basis stays private");
+    assert.equal(hasField(view, "rateInherited"), false, "the projection's inheritance marker is not exposed here");
+    assert.equal(hasField(result, "scope"), false, "the scope belongs to the timeEntry record");
+    const scope = view["scope"] as Record<string, unknown>;
+    assert.equal((scope["client"] as Record<string, unknown>)["id"], "client-1", "the named scope is intact");
+    assert.equal((scope["engagement"] as Record<string, unknown>)["id"], "engagement-1");
+    assert.equal(scope["project"], null, "the entry has no project");
+    assert.equal(savedEntry(dir)["inheritedRate"], 40, "the durable record stays inherited");
+    assert.equal(hasField(savedEntry(dir), "rate"), false);
+
+    const before = readFileSync(storePath(dir), "utf8");
+    const snapshotBefore = JSON.stringify(store.snapshot());
+    const refused = await sendOps(origin, "update_time_entry", { timeEntryId: "time-1", rate: 40.01 });
+    assert.equal(refused.status, 400, "a different out-of-band number is refused");
+    assert.deepEqual(JSON.parse(refused.body), {
+      error: "Enter an hourly rate from $50.00 to $150.00, or $0.00 for unpaid work.",
+    });
+    assert.equal(readFileSync(storePath(dir), "utf8"), before, "the refusal writes no byte");
+    assert.equal(JSON.stringify(store.snapshot()), snapshotBefore, "the refusal leaves the snapshot unchanged");
   });
 
   it("accepts a rate-only repetition of the recorded inherited number", async () => {
