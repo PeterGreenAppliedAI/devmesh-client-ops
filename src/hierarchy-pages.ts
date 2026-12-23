@@ -1105,15 +1105,24 @@ function clientWorkPanels(
           },
         );
   const groupedBands = clientWorkGroups(openEntries, today);
-  // The sentence is printed only when this client has no open work item at all:
-  // a client whose only open items are the blocker and decision cards above
-  // states no emptiness beside a card it does not draw.
+  // The panel's body is one of four statements and is assembled once here, so
+  // desktop, phone and preference-return requests share it: the populated
+  // grouped bands when any remain, the quiet emptiness sentence when the client
+  // has no open work item at all, and otherwise — blockers and decisions only —
+  // the one sentence naming the separate cards that hold those open rows, in
+  // the order those cards are met. The closed history is appended after it, so
+  // the explanation stays independent of the closed count and the remembered
+  // preference.
+  const destinations = [
+    blockerEntries.length === 0 ? "" : CLIENT_BLOCKER_CATEGORY.title,
+    decisionEntries.length === 0 ? "" : CLIENT_DECISION_CATEGORY.title,
+  ].filter((title) => title !== "");
+  const openItemsSentence =
+    openEntries.length === 0
+      ? "No open work items."
+      : `Open items are listed under ${destinations.join(" and ")}.`;
   const workItemsBody = [
-    groupedBands === ""
-      ? openEntries.length === 0
-        ? `<p>${escapeHtml("No open work items.")}</p>`
-        : ""
-      : groupedBands,
+    groupedBands === "" ? `<p>${escapeHtml(openItemsSentence)}</p>` : groupedBands,
     itemList.history,
   ]
     .filter((part) => part !== "")
