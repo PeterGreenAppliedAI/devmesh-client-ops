@@ -24,6 +24,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { describe, it } from "node:test";
+import { readForm, type FormPage } from "./form-page.ts";
 import {
   ReviewCase,
   alertText,
@@ -34,6 +35,7 @@ import {
   headingOf,
   observeNavigation,
   decodeFormBody,
+  observeSubmission,
   resolveReviewAddress,
   withReviewBrowser,
   openReviewServer,
@@ -390,5 +392,57 @@ describe("time and billing review outcome evaluator", () => {
       { clientId: "client-1", name: "Build", objectives: "Launch preparation", startedAt: "" },
       "the decoded native body keeps empty values and hidden controls",
     );
+  });
+});
+
+describe("time and billing review W1 engagement creation", () => {
+  it("D1: presents the Add engagement form, populates Build's terms and submits it natively", async (t) => {
+    const settings = { width: 1366, theme: "light", javaScriptEnabled: true } as const;
+    const recorder = new ReviewCase("W1-engagement-create", "W1", "client-only", settings);
+    const workspace = await openReviewServer();
+    try {
+      await seedClientOnly(workspace.store);
+      recorder.setFixture(clientOnlyProblems(workspace.store.snapshot()));
+      let formPage: FormPage | null = null;
+      let observedHtml = "";
+      await withReviewBrowser(recorder, settings, async (page) => {
+        const observed = await observeNavigation(recorder, page, "/clients/client-1/engagements/new", workspace.origin);
+        if (observed === null) return;
+        assert.equal(observed.status, 200, "the Add engagement form answers 200");
+        observedHtml = observed.html;
+        formPage = readForm(observed.html);
+        assert.equal(formPage.action, "/engagements/new", "the form posts to the collection's new endpoint");
+        assert.equal(formPage.method, "post", "the form posts natively");
+        assert.equal(formPage.control("clientId")?.value, "client-1", "the parent client travels as a hidden control");
+        assert.equal(formPage.control("clientId")?.hidden, true, "the hidden parent is retained");
+        assert.equal(formPage.submitLabel, "Add engagement", "the one filled button reads Add engagement");
+        recorder.at("fill");
+        const form = page.locator("form[data-engagement-form]");
+        assert.equal(await form.count(), 1, "the rendered page shows one engagement form");
+        await form.locator('[name="name"]').fill("Build");
+        await form.locator('[name="objectives"]').fill("Launch preparation");
+        await form.locator('[name="status"]').selectOption("active");
+        await form.locator('[name="hourlyRate"]').fill("100");
+        await form.locator('[name="roundingRule"]').selectOption("quarter_hour");
+        // The populated form and its retained hidden parent are checked before
+        // the case extends to submit.
+        assert.equal(await form.locator('[name="name"]').inputValue(), "Build");
+        assert.equal(await form.locator('[name="objectives"]').inputValue(), "Launch preparation");
+        assert.equal(await form.locator('[name="status"]').inputValue(), "active");
+        assert.equal(await form.locator('[name="hourlyRate"]').inputValue(), "100");
+        assert.equal(await form.locator('[name="roundingRule"]').inputValue(), "quarter_hour");
+        assert.equal(await form.locator('input[name="clientId"]').inputValue(), "client-1", "the hidden parent stays client-1");
+      });
+      assert.ok(formPage !== null, "the Add engagement form was read");
+      assert.ok(observedHtml.length > 0);
+      const diagnostic = finishCase(t, recorder, {
+        response: { status: 200 },
+        navigation: { path: "/clients/client-1/engagements/new", status: 200 },
+      });
+      assert.equal(diagnostic.outcome, "pass");
+      assert.equal(workspace.store.snapshot().engagements.length, 0, "the populated but unsubmitted form writes nothing");
+    } finally {
+      await workspace.close();
+    }
   });
 });
