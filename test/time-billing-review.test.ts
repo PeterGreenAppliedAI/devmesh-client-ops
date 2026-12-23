@@ -503,3 +503,121 @@ describe("time and billing review W1 engagement creation", () => {
     }
   });
 });
+
+describe("time and billing review W10 timer start", () => {
+  it("D2: starts a Launch timer from the Time dialog and records the running session against the sole time-1 ledger", async (t) => {
+    const settings = { width: 1366, theme: "light", javaScriptEnabled: true } as const;
+    const recorder = new ReviewCase("W10-timer-start", "W10", "complete", settings);
+    const workspace = await openReviewServer();
+    try {
+      await seedComplete(workspace.store);
+      recorder.setFixture(completeSeedProblems(workspace.store.snapshot()));
+      await withReviewBrowser(recorder, settings, async (page) => {
+        const opened = await observeNavigation(recorder, page, "/time", workspace.origin);
+        if (opened === null) return;
+        assert.equal(opened.status, 200, "the Time ledger answers 200");
+
+        recorder.at("dialog");
+        const trigger = page.locator('[data-start-timer-trigger="time"]');
+        assert.equal(await trigger.count(), 1, "the Time ledger offers one Start timer trigger");
+        await trigger.click();
+        const dialog = page.locator('[data-start-timer-dialog="time"]');
+        assert.equal(await dialog.isVisible(), true, "the Start timer dialog opens");
+        // Scope every placement select, kind, note, hidden identity and submitter
+        // to the opened dialog.
+        const client = dialog.locator('[data-placement-select="client"]');
+        const engagement = dialog.locator('[data-placement-select="engagement"]');
+        const project = dialog.locator('[data-placement-select="project"]');
+        const kind = dialog.locator('[data-field="kind"]');
+        const note = dialog.locator('[data-field="note"]');
+        const startedAt = dialog.locator('input[name="startedAt"]');
+        const submitter = dialog.locator('button[type="submit"]');
+        await client.selectOption("client-1");
+        await engagement.selectOption("engagement-1");
+        await project.selectOption("project-1");
+        await kind.selectOption("build");
+        await note.fill("Project preparation");
+        assert.equal(await client.inputValue(), "client-1", "North is selected");
+        assert.equal(await engagement.inputValue(), "engagement-1", "Build is selected");
+        assert.equal(await project.inputValue(), "project-1", "Launch is selected");
+        assert.equal(await kind.inputValue(), "build", "Build kind is selected");
+        assert.equal(await note.inputValue(), "Project preparation", "the note is entered");
+        assert.equal(await startedAt.inputValue(), "", "the hidden session identity is empty for a new start");
+        assert.equal(await startedAt.isHidden(), true, "the session identity stays hidden");
+        assert.equal((await submitter.innerText()).trim(), "Start timer", "the real submitter reads Start timer");
+
+        const submission = await observeSubmission(
+          recorder,
+          page,
+          submitter,
+          "/time/timer/start",
+          workspace.origin,
+        );
+        if (submission === null) return;
+        assert.equal(submission.requestUrl, new URL("/time/timer/start", workspace.origin).href, "the dialog action resolves on the bound origin");
+        assert.deepEqual(
+          Object.keys(submission.fields).sort(),
+          ["clientId", "engagementId", "kind", "note", "projectId", "startedAt"],
+          "exactly the six allowed timer-start fields are submitted",
+        );
+        assert.equal(submission.fields.clientId, "client-1");
+        assert.equal(submission.fields.engagementId, "engagement-1");
+        assert.equal(submission.fields.projectId, "project-1");
+        assert.equal(submission.fields.kind, "build");
+        assert.equal(submission.fields.note, "Project preparation");
+        assert.equal(submission.fields.startedAt, "", "the submitted startedAt is empty");
+        assert.equal(submission.status, 303, "the timer start redirects with 303");
+        assert.equal(submission.location, "/time", "the redirect returns to the Time ledger");
+        assert.equal(submission.finalMethod, "GET", "the browser follows the redirect with GET");
+        assert.equal(submission.finalStatus, 200, "the ledger answers 200");
+        assert.equal(new URL(submission.finalUrl).pathname, "/time", "the browser returns to /time");
+
+        recorder.at("visible");
+        const pause = page.locator('[data-timer="1"] [data-timer-action="pause"] button[type="submit"]');
+        const stop = page.locator('[data-timer="1"] [data-timer-action="stop"] button[type="submit"]');
+        assert.equal(await pause.count(), 1, "the active timer shows one Pause timer control");
+        assert.equal(await pause.getAttribute("aria-label"), "Pause timer", "the active timer offers Pause timer");
+        assert.equal(await stop.count(), 1, "the active timer shows one Stop timer control");
+        assert.equal(await stop.getAttribute("aria-label"), "Stop timer and review draft", "the active timer offers Stop timer and review draft");
+        assert.equal(new URL(page.url()).pathname, "/time", "the visible ledger is the redirected page");
+        assert.equal(await page.locator("[data-ledger]").isVisible(), true, "the redirect renders the visible Ledger");
+        const unbilledRows = page.locator('[data-unbilled-entry="time-1"]');
+        assert.equal(await unbilledRows.count(), 1, "the ledger's sole unbilled row is time-1");
+        assert.equal(await page.locator("[data-unbilled-entry]").count(), 1, "the ledger holds no other unbilled row");
+        recorder.recordVisible(`${await pause.getAttribute("aria-label")} ${await stop.getAttribute("aria-label")}`);
+
+        recorder.at("state");
+        const snapshot = workspace.store.snapshot();
+        const problems: string[] = [];
+        const running = snapshot.runningTimer ?? null;
+        if (running === null) problems.push("no running timer is committed");
+        else {
+          if (running.clientId !== "client-1") problems.push(`running timer client is ${running.clientId}`);
+          if (running.engagementId !== "engagement-1") problems.push(`running timer engagement is ${running.engagementId}`);
+          if (running.projectId !== "project-1") problems.push(`running timer project is ${String(running.projectId)}`);
+          if (running.startedAt !== REVIEW_INSTANT) problems.push(`running timer started at ${running.startedAt}`);
+          if (running.kind !== "build") problems.push(`running timer kind is ${running.kind}`);
+          if (running.note !== "Project preparation") problems.push(`running timer note is ${JSON.stringify(running.note)}`);
+          if (running.pausedAt !== undefined) problems.push("the running timer is paused");
+        }
+        const entries = snapshot.timeEntries ?? [];
+        if (entries.length !== 1 || entries[0]?.id !== "time-1") {
+          problems.push(`expected the unchanged sole time-1 ledger, found ${entries.map((entry) => entry.id).join(",") || "none"}`);
+        }
+        recorder.recordState(problems);
+        assert.deepEqual(problems, [], "the snapshot holds one unpaused Launch session starting at the fixed instant and the unchanged time-1 entry");
+      });
+      const diagnostic = finishCase(t, recorder, {
+        response: { status: 303, location: "/time" },
+        navigation: { path: "/time", status: 200 },
+        visible: ["Pause timer", "Stop timer and review draft"],
+      });
+      assert.equal(diagnostic.outcome, "pass");
+      assert.equal(diagnostic.submitted?.startedAt, "", "the diagnostic retains the empty submitted startedAt");
+      assert.equal(diagnostic.submitted?.projectId, "project-1");
+      assert.equal(diagnostic.response?.location, "/time");
+    } finally {
+      await workspace.close();
+    }
+  });
+});
