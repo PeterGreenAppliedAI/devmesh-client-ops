@@ -509,8 +509,8 @@ describe("shared limits on POST /time/time-N", () => {
     );
     assert.equal(
       correctedAmount,
-      "$300000.00",
-      "the blank-rate correction previews the preserved $12000 historical basis (25 rounded hours), not the current $200 price",
+      "\u2014",
+      "the blank-rate correction with an out-of-range duration withholds the amount instead of previewing a stale historical charge",
     );
     assert.notEqual(correctedAmount, "$5000.00", "the current agreement price is never the blank-rate preview");
     const correctedHelp = visibleText(
@@ -570,8 +570,8 @@ describe("shared limits on POST /time/time-N", () => {
       visibleText(
         corrected.descendants(correctedEditor).find((element) => element.attrs.some((entry) => entry.name === "data-preview-amount"))!,
       ),
-      "$300000.00",
-      "clearing the submitted override previews the preserved $12000 historical basis",
+      "\u2014",
+      "clearing the submitted override beside an out-of-range duration withholds the amount",
     );
     const correctedHelp = visibleText(
       corrected.descendants(correctedEditor).find((element) => element.attrs.some((entry) => entry.name === "data-rate-help"))!,

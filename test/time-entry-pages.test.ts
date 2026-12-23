@@ -1121,7 +1121,7 @@ describe("manual rate separation", () => {
           description: "Historical minutes", invoiceNumber: "", state: "confirmed", source: "manual",
         },
         {
-          id: "time-2", date: "2026-12-18", clientId: "client-1", engagementId: "engagement-1", engagementId: "engagement-1", projectId: "project-1",
+          id: "time-2", date: "2026-12-18", clientId: "client-1", engagementId: "engagement-1", projectId: "project-1",
           minutes: 60, kind: "prep", type: "billable", rate: 1e307, roundingRule: "none",
           description: "Historical rate", invoiceNumber: "", state: "confirmed", source: "manual",
         },
@@ -2765,7 +2765,7 @@ describe("the dedicated Time entry pages", () => {
     assert.ok(refusedSource !== undefined);
     assert.match(visibleText(refusedSource), /Client rate · \$130\.00 per hour/u);
     const refusedAmount = refusedPage.descendants(refusedScope).find((element) => hasAttr(element, "data-preview-amount"))!;
-    assert.equal(visibleText(refusedAmount), "No rate set", "invalid rate text leaves an unpriced readout rather than a stale amount");
+    assert.equal(visibleText(refusedAmount), "\u2014", "invalid rate text withholds the amount rather than showing a stale or unpriced readout");
     assert.notEqual(attrOf(refusedAmount, "data-state"), "priced", "the readout is not a priced amount");
 
     const cleared = await send(app.base, {
