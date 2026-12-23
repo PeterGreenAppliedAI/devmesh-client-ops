@@ -75,7 +75,7 @@ import {
 import { isEffectivelyArchived } from "./archive.ts";
 import { resolvePlacement } from "./ops-placement.ts";
 import { resolveHourlyRate } from "./hourly-rate.ts";
-import { rateBounds, type RateLimits } from "./time-limits.ts";
+import { rateBounds, requireEntryRate, type RateLimits } from "./time-limits.ts";
 import {
   parseTimeEntry,
   projectTimeEntry,
@@ -2882,6 +2882,9 @@ class StoreImpl implements Store {
           objectives: "objectives" in fields ? fields.objectives : "",
           ...("hourlyRate" in fields ? { hourlyRate: fields.hourlyRate } : {}),
         });
+        // The shared rate rule decides whether a newly entered own rate is
+        // permitted; a create supplies no previous value to except.
+        requireEntryRate(client.hourlyRate, draft.settings);
         draft.clients.push(client);
         return {
           value: client,
@@ -2910,6 +2913,9 @@ class StoreImpl implements Store {
         if (hourlyRate === null) delete base.hourlyRate;
         else if (hourlyRate !== undefined) base.hourlyRate = hourlyRate;
         const updated = parseClient({ ...base, ...rest });
+        // The previous own rate, not the applicable parent price, is what the
+        // unchanged-value exception compares against.
+        requireEntryRate(updated.hourlyRate, draft.settings, current.hourlyRate);
         draft.clients = draft.clients.map((c) => (c.id === id ? updated : c));
         return editedChange("client", updated, current);
       }),
@@ -2937,6 +2943,7 @@ class StoreImpl implements Store {
           ...("hourlyRate" in fields ? { hourlyRate: fields.hourlyRate } : {}),
           ...("roundingRule" in fields ? { roundingRule: fields.roundingRule } : {}),
         });
+        requireEntryRate(engagement.hourlyRate, draft.settings);
         draft.engagements.push(engagement);
         return {
           value: engagement,
@@ -2963,6 +2970,7 @@ class StoreImpl implements Store {
         if (hourlyRate === null) delete base.hourlyRate;
         else if (hourlyRate !== undefined) base.hourlyRate = hourlyRate;
         const updated = parseEngagement({ ...base, ...rest });
+        requireEntryRate(updated.hourlyRate, draft.settings, current.hourlyRate);
         draft.engagements = draft.engagements.map((e) => (e.id === id ? updated : e));
         return editedChange("engagement", updated, current);
       }),

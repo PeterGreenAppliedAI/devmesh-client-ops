@@ -25,11 +25,13 @@ import {
   renderEngagementRateField,
   type EngagementFormPresentation,
   type FieldSpec,
+  type FieldError,
   type FormPresentation,
   type RecordFormDefinition,
   type Page,
   type Redirect,
 } from "./html.ts";
+import { requireEntryRate, type RateLimits } from "./time-limits.ts";
 import { isEffectivelyArchived } from "./archive.ts";
 import { ENGAGEMENT_STATUSES, MissingRecordError, ROUNDING_RULES, ValidationError, type RoundingRule } from "./model.ts";
 import { statusBadge } from "./ui-values.ts";
@@ -2027,7 +2029,7 @@ function formFailure(
       filled[field.name] = base[field.name];
     }
   }
-  const errors = fieldErrorsFor(error.message, filled, fields);
+  const errors = rateErrorFields(error, filled, fields) ?? fieldErrorsFor(error.message, filled, fields);
   return new FormError(error.message, filled, errors, fields, action)
     .withNotice(notice)
     .withPresentation(presentation);
@@ -2037,6 +2039,40 @@ function text(form: Readonly<Record<string, string>>, name: string): string {
   return form[name] ?? "";
 }
 
+/** The settings a write is judged under: the snapshot's committed limits. */
+function rateSettings(snapshot: Snapshot): RateLimits {
+  return snapshot.settings ?? {};
+}
+
+/**
+ * The shared rate rule's very large candidate, used only to obtain its own
+ * range refusal. A finite candidate no limit can cover produces the configured
+ * message, so this page names no range constant and compares no bound itself.
+ */
+const EXCESSIVE_RATE = Number.MAX_VALUE;
+
+/**
+ * A shared range refusal's field association: the store's `limitError` carries
+ * `field === 'rate'`, so the hourly-rate control keeps the refusal's own wording
+ * and the submitted digits the person typed. Every other refusal keeps the
+ * existing field-by-field association.
+ */
+function rateErrorFields(
+  error: ValidationError,
+  values: Readonly<Record<string, string>>,
+  fields: readonly FieldSpec[],
+): readonly FieldError[] | undefined {
+  const associated = (error as ValidationError & { readonly field?: string }).field;
+  if (associated !== "rate") return undefined;
+  const field = fields.find((candidate) => candidate.name === "hourlyRate" && candidate.hidden !== true);
+  if (field === undefined) return undefined;
+  const value = values["hourlyRate"] ?? field.value;
+  return [
+    value === undefined
+      ? { field: "hourlyRate", message: error.message }
+      : { field: "hourlyRate", message: error.message, value },
+  ];
+}
 /**
  * The fields the submission actually supplied: only names present in the form.
  * An edit changes only what was posted and keeps every omitted field, which is
@@ -2089,6 +2125,8 @@ function pickFields(
 function hourlyRateInput(
   values: Readonly<Record<string, string>>,
   mode: "create" | "edit",
+  previous?: number | null,
+  settings?: RateLimits,
 ): { readonly hourlyRate?: number | null } {
   const input: { hourlyRate?: number | null } = {};
   if (!Object.hasOwn(values, "hourlyRate")) return input;
@@ -2098,9 +2136,24 @@ function hourlyRateInput(
     return input;
   }
   const message = "hourlyRate must be a nonnegative dollar amount with at most two decimal places";
+  // Both editors print a stored rate with `toFixed(2)`, so a submission that
+  // repeats those exact digits is the saved own rate resubmitted unchanged and
+  // keeps its number, including a historical magnitude that spells itself in
+  // exponent form. Newly typed exponent syntax stays malformed.
+  if (typeof previous === "number" && Number.isFinite(previous) && raw === previous.toFixed(2)) {
+    input.hourlyRate = previous;
+    return input;
+  }
   if (!/^[0-9]+(\.[0-9]{1,2})?$/.test(raw)) throw new ValidationError(message);
   const rate = Number(raw);
-  if (!Number.isFinite(rate) || rate < 0) throw new ValidationError(message);
+  // A syntactically valid decimal that converts to a nonfinite number is
+  // excessive, not malformed: the shared rule supplies its own range refusal so
+  // this page keeps no range constant of its own.
+  if (!Number.isFinite(rate)) {
+    requireEntryRate(EXCESSIVE_RATE, settings ?? {});
+    throw new ValidationError(message);
+  }
+  if (rate < 0) throw new ValidationError(message);
   input.hourlyRate = rate;
   return input;
 }
@@ -2108,9 +2161,11 @@ function hourlyRateInput(
 function engagementTermsInput(
   values: Readonly<Record<string, string>>,
   mode: "create" | "edit",
+  previous?: number | null,
+  settings?: RateLimits,
 ): { readonly hourlyRate?: number | null; readonly roundingRule?: RoundingRule } {
   const input: { hourlyRate?: number | null; roundingRule?: RoundingRule } = {
-    ...hourlyRateInput(values, mode),
+    ...hourlyRateInput(values, mode, previous, settings),
   };
   if (Object.hasOwn(values, "roundingRule")) {
     const rule = values["roundingRule"] ?? "";
@@ -2177,7 +2232,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
     try {
       const client = await store.createClient({
         ...pickFields(values, ["name", "background", "contacts", "stakeholders", "requirements", "objectives"]),
-        ...hourlyRateInput(values, "create"),
+        ...hourlyRateInput(values, "create", undefined, rateSettings(snapshot())),
       } as ClientCreate);
       return redirect(`/clients/${encodeURIComponent(client.id)}`);
     } catch (error) {
@@ -2210,7 +2265,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
       if (refusal !== null) throw refusal;
       const edit = {
         ...pickFields(values, ["name", "background", "contacts", "stakeholders", "requirements", "objectives"]),
-        ...hourlyRateInput(values, "edit"),
+        ...hourlyRateInput(values, "edit", client.hourlyRate, rateSettings(snapshot())),
       } as ClientEdit;
       await store.updateClient(client.id, edit);
       return redirect(`/clients/${encodeURIComponent(client.id)}`);
@@ -2237,7 +2292,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
     const client = findRecord(snapshot().clients, text(form, "clientId"), "client");
     const values = suppliedFields(form, ENGAGEMENT_FIELDS);
     try {
-      const terms = engagementTermsInput(values, "create");
+      const terms = engagementTermsInput(values, "create", undefined, rateSettings(snapshot()));
       const input: EngagementCreate = {
         ...pickFields(values, ["name", "objectives", "status"]),
         ...terms,
@@ -2280,7 +2335,7 @@ export function hierarchyRoutes(store: Store): HierarchyRoutes {
     const refusal = target.conflict;
     try {
       if (refusal !== null) throw refusal;
-      const terms = engagementTermsInput(values, "edit");
+      const terms = engagementTermsInput(values, "edit", engagement.hourlyRate, rateSettings(snapshot()));
       const edit: EngagementEdit = {
         ...pickFields(values, ["name", "objectives", "status"]),
         ...terms,
