@@ -982,6 +982,95 @@ describe("manual rate separation", () => {
     });
   });
 
+  it("keeps the neutral scriptless total after clearing a submitted override and prompts without a client", async () => {
+    const { base } = await startApp({ seed: seedPricingSite });
+    const submitted = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        clientId: "client-1",
+        engagementId: "engagement-1",
+        date: "2026-12-18",
+        minutes: "0",
+        rate: "80",
+        kind: "research",
+        type: "billable",
+        description: "Planning",
+        action: "confirm",
+      },
+    });
+    assert.equal(submitted.status, 400, "zero minutes is refused");
+    const inherited = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        clientId: "client-1",
+        engagementId: "engagement-1",
+        date: "2026-12-18",
+        minutes: "0",
+        kind: "research",
+        type: "billable",
+        description: "Planning",
+        action: "confirm",
+      },
+    });
+    assert.equal(inherited.status, 400, "zero minutes is refused with an empty rate too");
+    const clientless = await send(base, {
+      method: "POST",
+      path: "/new/time-entry",
+      form: {
+        date: "2026-12-18",
+        minutes: "30",
+        kind: "research",
+        type: "billable",
+        description: "Planning",
+        action: "confirm",
+      },
+    });
+    assert.equal(clientless.status, 400, "a missing placement is refused");
+    const fresh = await send(base, { path: "/new/time-entry" });
+    assert.equal(fresh.status, 200);
+
+    await withScriptlessPage(async (browser) => {
+      const read = async (body: string) => {
+        await browser.setContent(body.replace("</head>", `<style>${UI_STYLE}</style></head>`));
+        const live = browser.locator("[data-preview-row]").first();
+        const neutral = browser.locator("[data-amount-neutral]").first();
+        return {
+          liveVisible: await live.count() > 0 && await live.isVisible(),
+          neutralVisible: await neutral.isVisible(),
+          source: (await browser.locator("[data-rate-source]").first().innerText()).replace(/\s+/g, " ").trim(),
+          rate: await browser.locator("[data-rate-input]").first().inputValue(),
+        };
+      };
+
+      const freshState = await read(fresh.body);
+      assert.equal(freshState.liveVisible, true, "an originally empty rate keeps the scriptless inherited total");
+      assert.equal(freshState.neutralVisible, false, "the neutral row is hidden while the inherited total is trustworthy");
+
+      const overridden = await read(submitted.body);
+      assert.equal(overridden.rate, "80", "the submitted override text is shown");
+      assert.equal(overridden.liveVisible, false, "a submitted override withholds the inherited total");
+      assert.equal(overridden.neutralVisible, true, "the neutral row stands in for the stale total");
+      assert.equal(await browser.locator("[data-rate-input]").first().inputValue(), "80");
+      await browser.locator("[data-rate-input]").first().fill("");
+      assert.equal(
+        await browser.locator("[data-preview-row]").first().isVisible(),
+        false,
+        "clearing a submitted override scriptlessly must not expose the own-rate total as inherited",
+      );
+      assert.equal(await browser.locator("[data-amount-neutral]").first().isVisible(), true, "the neutral readout stays after clearing");
+
+      const inheritedState = await read(inherited.body);
+      assert.equal(inheritedState.liveVisible, true, "an empty submitted rate keeps the inherited total");
+      assert.equal(inheritedState.neutralVisible, false);
+
+      const noClient = await read(clientless.body);
+      assert.match(noClient.source, /Choose an engagement to see its rate\./u, "a scriptless form with no client shows the placement prompt");
+      assert.equal(noClient.source.includes("per hour"), false, "no inherited source is exposed without a client");
+    });
+  });
+
   it("D1/D2: the live card keeps exact hour hundredths and a finite large dollar amount", async () => {
     const { base } = await startApp({ seed: seedPricingSite });
     const fresh = await send(base, { path: "/new/time-entry" });

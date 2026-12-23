@@ -802,6 +802,11 @@ export function renderManualAmountCard(
     generated.push(`${clientScope} .te-choose{display:inline}`);
     generated.push(`${clientScope} .te-ref,${clientScope} .te-other{display:none}`);
   }
+  // No selected client is the scriptless default: show the placement prompt
+  // until a client and engagement pair supplies its own source.
+  const noClient = options.clients.map((_, index) => `:not(:has(.te-opt-c${index}:checked))`).join("");
+  generated.push(`${scope}${noClient} .te-choose{display:inline}`);
+  generated.push(`${scope}${noClient} .te-ref,${scope}${noClient} .te-other{display:none}`);
   for (const [index, engagement] of options.engagements.entries()) {
     const owner = clientIndex.get(engagement.clientId);
     if (owner === undefined) continue;
@@ -821,17 +826,23 @@ export function renderManualAmountCard(
   const guards = options.engagements.map((_, index) => `:not(:has(.te-opt-e${index}:checked))`).join("");
   const keepBase = `form.te-editor-manual[data-mode="manual"]:not([data-saved-manual]):not([data-live="true"]):has([data-rate-input]:placeholder-shown)`;
   let keep = "";
-  if (compatible !== undefined && compatible.applicableRate !== null) {
-    const owner = clientIndex.get(compatible.clientId);
-    keep = `${keepBase}:has(.te-sel-c${owner}:checked):has(.te-sel-e${compatibleIndex}:checked)`;
-  } else if (selection.clientId !== "" && clientIndex.has(selection.clientId)) {
-    keep = `${keepBase}:has(.te-sel-c${clientIndex.get(selection.clientId)}:checked)${guards}`;
-  } else {
-    const clientGuards = options.clients.map((_, index) => `:not(:has(.te-opt-c${index}:checked))`).join("");
-    keep = `${keepBase}${clientGuards}${guards}`;
+  // Only a total the server rendered from an originally empty rate is an
+  // inherited preview; clearing a submitted override must keep the neutral row
+  // rather than expose a stale own-rate total as the inherited price.
+  if (state.rateText === "") {
+    if (compatible !== undefined && compatible.applicableRate !== null) {
+      const owner = clientIndex.get(compatible.clientId);
+      keep = `${keepBase}:has(.te-sel-c${owner}:checked):has(.te-sel-e${compatibleIndex}:checked)`;
+    } else if (selection.clientId !== "" && clientIndex.has(selection.clientId)) {
+      keep = `${keepBase}:has(.te-sel-c${clientIndex.get(selection.clientId)}:checked)${guards}`;
+    } else {
+      keep = `${keepBase}${noClient}${guards}`;
+    }
   }
-  generated.push(`${keep} .te-amount-live{display:flex}`);
-  generated.push(`${keep} .te-amount-neutral{display:none}`);
+  if (keep !== "") {
+    generated.push(`${keep} .te-amount-live{display:flex}`);
+    generated.push(`${keep} .te-amount-neutral{display:none}`);
+  }
   // The manual description placeholder is real text, so it takes the theme's
   // muted foreground instead of the browser's default grey.
   generated.push('.te-editor-manual [data-field="description"]::placeholder{color:var(--muted)}');
@@ -867,7 +878,7 @@ export function renderManualAmountCard(
     `<span data-preview-multiplier>${escapeHtml(multiplier)}</span>` +
     `<strong data-preview-amount data-state="${unpriced ? "unpriced" : "priced"}">${escapeHtml(amountText)}</strong>` +
     `</div>` +
-    `<div class="te-amount-neutral">` +
+    `<div class="te-amount-neutral" data-amount-neutral>` +
     `<span>Check entry details</span><strong data-state="unpriced">—</strong>` +
     `</div>` +
     `</div>` +
