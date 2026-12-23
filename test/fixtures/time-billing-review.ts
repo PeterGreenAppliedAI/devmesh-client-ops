@@ -11,7 +11,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import type { Browser, BrowserContext, Locator } from "playwright-core";
+import type { Browser, BrowserContext, Locator, Response as BrowserResponse } from "playwright-core";
 import { registerRoutes } from "../../src/index.ts";
 import { startServer, type Routes, type StartedServer } from "../../src/server.ts";
 import { openStore, type Snapshot, type Store } from "../../src/store.ts";
@@ -78,10 +78,14 @@ export async function seedClientOnly(store: Store): Promise<void> {
 export const REVIEW_IDS = Object.freeze({
   clientId: "client-1",
   engagementId: "engagement-1",
+  supportEngagementId: "engagement-2",
   projectId: "project-1",
   entryId: "time-1",
+  savedEntryId: "time-2",
   clientName: "North",
   engagementName: "Build",
+  supportEngagementName: "Support",
+  supportHourlyRate: 80,
   projectName: "Launch",
   entryDescription: "North planning",
   entryDate: "2026-12-14",
@@ -120,6 +124,53 @@ export async function seedComplete(store: Store): Promise<void> {
     source: "manual",
     description: REVIEW_IDS.entryDescription,
   });
+}
+
+/**
+ * The complete seed plus one active Support engagement, engagement-2 under
+ * North at $80 an hour with quarter_hour rounding, so a scriptless selection
+ * between two engagements of one client can be exercised. Build, Launch, the
+ * DEMO prefix and the sole time-1 entry stay exactly as the complete seed left
+ * them.
+ */
+export async function seedSelection(store: Store): Promise<void> {
+  await seedComplete(store);
+  await store.createEngagement({
+    clientId: REVIEW_IDS.clientId,
+    name: REVIEW_IDS.supportEngagementName,
+    status: "active",
+    hourlyRate: REVIEW_IDS.supportHourlyRate,
+    roundingRule: "quarter_hour",
+  });
+}
+
+/**
+ * Every prerequisite the selection fixture must hold: the complete seed's own
+ * problems, the second engagement Support under North with its active status,
+ * $80 rate and quarter_hour rounding, the unchanged Build terms and the still
+ * sole time-1 entry.
+ */
+export function selectionSeedProblems(snapshot: Snapshot): readonly string[] {
+  const problems: string[] = [...completeSeedProblems(snapshot)];
+  if (snapshot.engagements.length !== 2) {
+    problems.push(`expected 2 engagements, found ${snapshot.engagements.length}`);
+  }
+  const support = snapshot.engagements.find((record) => record.id === REVIEW_IDS.supportEngagementId);
+  if (support === undefined) problems.push(`engagement ${REVIEW_IDS.supportEngagementId} is missing`);
+  else {
+    if (support.clientId !== REVIEW_IDS.clientId) problems.push(`Support parent is ${support.clientId}`);
+    if (support.name !== REVIEW_IDS.supportEngagementName) problems.push(`Support engagement is named ${support.name}`);
+    if (support.status !== "active") problems.push(`Support status is ${support.status}`);
+    if (support.hourlyRate !== REVIEW_IDS.supportHourlyRate) problems.push(`Support rate is ${String(support.hourlyRate)}`);
+    if ((support.roundingRule ?? "quarter_hour") !== "quarter_hour") {
+      problems.push(`Support rounding rule is ${String(support.roundingRule)}`);
+    }
+  }
+  const entries = snapshot.timeEntries ?? [];
+  if (entries.length !== 1 || entries[0]?.id !== REVIEW_IDS.entryId) {
+    problems.push(`expected the sole time-1 entry, found ${entries.map((entry) => entry.id).join(",") || "none"}`);
+  }
+  return problems;
 }
 
 /**
@@ -212,7 +263,7 @@ export function completeSeedProblems(snapshot: Snapshot): readonly string[] {
 export type OutcomeClass = "pass" | "fixture" | "review-run" | "validation" | "application";
 
 /** Which seed a case's fixture holds. */
-export type FixtureKind = "client-only" | "complete";
+export type FixtureKind = "client-only" | "complete" | "selection";
 
 /** The browser configuration a case ran under. */
 export interface BrowserSettings {
@@ -278,8 +329,65 @@ export interface InvoicePreviewSummary {
   previewPostCount: number;
 }
 
+/**
+ * One projected saved entry: its stored identity, placement, worked values and
+ * the effective pricing the store derives for it.
+ */
+export interface SavedEntrySummary {
+  readonly id: string;
+  readonly date: string;
+  readonly clientId: string;
+  readonly engagementId: string;
+  readonly projectId: string | null;
+  readonly minutes: number;
+  readonly kind: string;
+  readonly type: string;
+  readonly state: string;
+  readonly source: string;
+  readonly description: string;
+  readonly invoiceNumber: string;
+  readonly roundingRule: string;
+  readonly rate: number | null;
+  readonly rateInherited: boolean;
+  readonly hours: number;
+  readonly amount: number | null;
+}
+
+/** The committed ledger: its entry IDs in stored order and each projected entry. */
+export interface LedgerSummary {
+  readonly ledgerEntryIds: readonly string[];
+  readonly entries: readonly SavedEntrySummary[];
+}
+
 /** The summary a recorded case keeps beside its committed-state problems. */
-export type SnapshotSummary = EngagementSummary | TimerSummary | InvoicePreviewSummary;
+export type SnapshotSummary = EngagementSummary | TimerSummary | InvoicePreviewSummary | LedgerSummary;
+
+/** Read the ledger IDs and every projected saved entry straight from the snapshot. */
+export function summarizeLedger(snapshot: Snapshot): LedgerSummary {
+  const entries = snapshot.timeEntries ?? [];
+  return {
+    ledgerEntryIds: entries.map((entry) => entry.id),
+    entries: entries.map((entry) => ({
+      id: entry.id,
+      date: entry.date,
+      clientId: entry.clientId,
+      engagementId: entry.engagementId,
+      projectId: entry.projectId ?? null,
+      minutes: entry.minutes,
+      kind: entry.kind,
+      type: entry.type,
+      state: entry.state,
+      source: entry.source,
+      description: entry.description,
+      invoiceNumber: entry.invoiceNumber,
+      roundingRule: entry.roundingRule,
+      rate: entry.rate ?? null,
+      rateInherited: entry.rateInherited === true,
+      hours: entry.hours,
+      amount: entry.amount ?? null,
+    })),
+  };
+}
 
 /** Read the stored engagement summary straight from the committed snapshot. */
 export function summarizeEngagement(snapshot: Snapshot): EngagementSummary {
@@ -370,6 +478,23 @@ export interface ObservedException {
   readonly frame: string;
 }
 
+/**
+ * The compact opening evidence one served reading keeps before interacting: the
+ * requested GET, the document response it received, the final address, the
+ * viewport dimensions, the theme and script mode it ran under, and any
+ * exception already recorded. It stays independent of the recorder's current
+ * exchange so later submissions never overwrite it.
+ */
+export interface OpeningEvidence {
+  readonly requested: ObservedRequest | null;
+  readonly response: ObservedResponse | null;
+  readonly address: string;
+  readonly viewport: { readonly width: number; readonly height: number } | null;
+  readonly theme: Theme;
+  readonly javaScriptEnabled: boolean;
+  readonly exception: ObservedException | null;
+}
+
 /** The compact record one case emits through the test context's diagnostic method. */
 export interface ReviewDiagnostic {
   readonly case: string;
@@ -381,6 +506,7 @@ export interface ReviewDiagnostic {
   };
   readonly browser: BrowserSettings | null;
   readonly stage: string;
+  readonly opening: OpeningEvidence | null;
   readonly request: ObservedRequest | null;
   readonly submitted: Readonly<Record<string, string>> | null;
   readonly response: ObservedResponse | null;
@@ -426,6 +552,7 @@ export class ReviewCase {
   readonly fixtureKind: FixtureKind;
   readonly browser: BrowserSettings | null;
   stage = "setup";
+  opening: OpeningEvidence | null = null;
   request: ObservedRequest | null = null;
   submitted: Readonly<Record<string, string>> | null = null;
   response: ObservedResponse | null = null;
@@ -486,6 +613,11 @@ export class ReviewCase {
     this.navigation = { method, url, status };
   }
 
+  /** Record the compact opening evidence of a served reading, kept apart from later exchanges. */
+  recordOpening(evidence: OpeningEvidence): void {
+    this.opening = evidence;
+  }
+
   /** Record the visible refusal reason or verified visible outcome. */
   recordVisible(text: string): void {
     this.visible = text;
@@ -523,6 +655,7 @@ export class ReviewCase {
       },
       browser: this.browser,
       stage: this.stage,
+      opening: this.opening,
       request: this.request,
       submitted: this.submitted,
       response: this.response,
@@ -562,6 +695,8 @@ export interface CaseExpectations {
   readonly visible?: readonly string[];
   /** The documented refusal a deliberate invalid submission must produce. */
   readonly refusal?: { readonly status: number; readonly reason: string };
+  /** The opening GET evidence a served reading must retain: an absent opening is an application failure. */
+  readonly opening?: { readonly address?: string; readonly status?: number };
 }
 
 /** The evaluator's verdict: its category, why and every mismatch found. */
@@ -611,6 +746,29 @@ export function evaluate(recorder: ReviewCase, expectations: CaseExpectations = 
       return { outcome: "review-run", reason: summary, problems: [] };
     }
     return { outcome: "application", reason: summary, problems: [`${exception.name}: ${exception.message}`] };
+  }
+  if (expectations.opening !== undefined) {
+    const observed = recorder.opening;
+    const openingProblems: string[] = [];
+    if (observed === null) openingProblems.push("the opening evidence is missing");
+    else {
+      if (expectations.opening.address !== undefined && observed.address !== expectations.opening.address) {
+        openingProblems.push(
+          `expected opening address ${expectations.opening.address}, observed ${JSON.stringify(observed.address)}`,
+        );
+      }
+      if (
+        expectations.opening.status !== undefined &&
+        observed.response?.status !== expectations.opening.status
+      ) {
+        openingProblems.push(
+          `expected opening status ${expectations.opening.status}, observed ${String(observed.response?.status ?? null)}`,
+        );
+      }
+    }
+    if (openingProblems.length > 0) {
+      return { outcome: "application", reason: openingProblems.join("; "), problems: openingProblems };
+    }
   }
   if (expectations.kind === "refusal") {
     const refusal = expectations.refusal;
@@ -891,23 +1049,32 @@ export async function withReviewBrowser(
   }
 }
 
-/** One observed GET navigation: its status, Location and rendered document. */
+/** One observed GET navigation: its status, addresses and rendered document. */
 export interface NavigationObservation {
   readonly status: number;
+  /** The final address the browser sits at after the response loaded. */
   readonly url: string;
+  /** The address the response itself answered, which a redirect may differ from. */
+  readonly responseUrl: string;
+  /** The requested address resolved against the bound origin. */
+  readonly requestedUrl: string;
   readonly html: string;
 }
 
 /**
- * Resolve one path against the bound origin, navigate to it in the page and
- * record the actual returned status and rendered document, keeping an absent
- * response explicit and registering the response wait before navigating.
+ * Resolve one path against the bound origin and either navigate to it directly
+ * or click a real link that emitted it, then record the actual returned status,
+ * the response address, the final page address and the rendered document. The
+ * document response and navigation waits are registered before the click, the
+ * requested address stays distinct from the observed ones, and a response that
+ * arrived is kept even when reading its body afterwards fails.
  */
 export async function observeNavigation(
   recorder: ReviewCase,
   page: BrowserPage,
   path: string,
   origin: string,
+  link?: Locator,
 ): Promise<NavigationObservation | null> {
   let address: string;
   try {
@@ -916,23 +1083,42 @@ export async function observeNavigation(
     return null;
   }
   recorder.at("navigate");
+  let reply: BrowserResponse;
   try {
     const waiting = page.waitForResponse(
       (candidate) => candidate.url() === address && candidate.request().method() === "GET",
       { timeout: 15000 },
     );
-    const response = await page.goto(address, { waitUntil: "load" });
-    if (response === null) return null;
-    const reply = await waiting.catch(() => response);
-    const status = reply.status();
-    const html = await reply.text();
-    recorder.recordResponse(status, "");
-    recorder.recordNavigation("GET", page.url(), status);
-    return { status, url: address, html };
+    let arrived: BrowserResponse | null = null;
+    if (link === undefined) {
+      const response = await page.goto(address, { waitUntil: "load" });
+      if (response === null) return null;
+      reply = await waiting.catch(() => response);
+    } else {
+      const navigation = page.waitForNavigation({ waitUntil: "load", timeout: 15000 });
+      navigation.catch(() => undefined);
+      await link.click();
+      reply = await waiting;
+      arrived = await navigation.catch(() => null);
+      if (arrived === null) return null;
+    }
+    recorder.recordResponse(reply.status(), "");
   } catch (error) {
     recorder.recordException(error, "review", "navigate");
     return null;
   }
+  const status = reply.status();
+  const responseUrl = reply.url();
+  let html = "";
+  try {
+    html = await reply.text();
+  } catch (error) {
+    // The response that already arrived stays recorded even when inspecting it fails.
+    recorder.recordException(error, "review", "navigate");
+  }
+  const finalUrl = page.url();
+  recorder.recordNavigation("GET", finalUrl, status);
+  return { status, url: finalUrl, responseUrl, requestedUrl: address, html };
 }
 
 /** One observed native submission: the POST reply apart from the browser's own follow-up GET. */
@@ -1005,8 +1191,12 @@ export async function observeSubmission(
         finalHtml = await arrived.text().catch(() => "");
       }
     } else {
-      finalMethod = response.request().method();
-      finalStatus = status;
+      // A refused document response is still the browser's own navigation, so
+      // the already registered navigation wait settles on the loaded correction
+      // page before its rendered content is inspected.
+      const arrived = await navigation.catch(() => null);
+      finalMethod = arrived === null ? response.request().method() : arrived.request().method();
+      finalStatus = arrived === null ? status : arrived.status();
       finalUrl = page.url();
       finalHtml = await page.content().catch(() => "");
       body = await response.text().catch(() => "");
