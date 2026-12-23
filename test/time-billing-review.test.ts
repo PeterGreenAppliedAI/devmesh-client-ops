@@ -25,10 +25,14 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
+  clientOnlyProblems,
+  completeSeedProblems,
   openReviewWorkspace,
+  REVIEW_IDS,
   REVIEW_INSTANT,
   reviewNow,
   seedClientOnly,
+  seedComplete,
 } from "./fixtures/time-billing-review.ts";
 
 describe("time and billing review fixture", () => {
@@ -49,9 +53,71 @@ describe("time and billing review fixture", () => {
       assert.deepEqual(snapshot.projects, [], "the client-only seed creates no project");
       assert.equal((snapshot.timeEntries ?? []).length, 0, "the client-only seed creates no time entry");
       assert.equal(snapshot.runningTimer ?? null, null, "the client-only seed starts no running timer");
+      assert.deepEqual(clientOnlyProblems(snapshot), [], "the client-only verifier accepts the fresh seed");
     } finally {
       await workspace.close();
     }
     assert.equal(existsSync(directory), false, "closing the workspace removes its temporary directory");
+  });
+
+  it("seeds the complete fixture and rejects an incomplete setup as complete", async () => {
+    const workspace = await openReviewWorkspace();
+    try {
+      await seedComplete(workspace.store);
+      const snapshot = workspace.store.snapshot();
+      assert.deepEqual(completeSeedProblems(snapshot), [], "the complete verifier accepts the complete seed");
+
+      const north = snapshot.clients.find((client) => client.id === REVIEW_IDS.clientId);
+      assert.equal(north?.name, "North", "North keeps client-1");
+      const engagement = snapshot.engagements.find((record) => record.id === REVIEW_IDS.engagementId);
+      assert.equal(engagement?.clientId, REVIEW_IDS.clientId, "Build belongs to North");
+      assert.equal(engagement?.name, "Build");
+      assert.equal(engagement?.status, "active", "Build is active");
+      assert.equal(engagement?.hourlyRate, 100, "Build bills $100 an hour");
+      assert.equal(engagement?.roundingRule, "quarter_hour", "Build rounds to the quarter hour");
+      const project = snapshot.projects.find((record) => record.id === REVIEW_IDS.projectId);
+      assert.equal(project?.engagementId, REVIEW_IDS.engagementId, "Launch belongs to Build");
+      assert.equal(project?.name, "Launch");
+      assert.equal(snapshot.settings?.invoice_prefix, "DEMO", "the invoice prefix is DEMO");
+      assert.equal(snapshot.runningTimer ?? null, null, "the stopwatch is idle");
+      const entries = snapshot.timeEntries ?? [];
+      assert.equal(entries.length, 1, "the complete fixture holds exactly one entry");
+      const [entry] = entries;
+      assert.equal(entry?.id, "time-1", "the sole entry is time-1");
+      assert.equal(entry?.date, "2026-12-14");
+      assert.equal(entry?.clientId, "client-1");
+      assert.equal(entry?.engagementId, "engagement-1");
+      assert.equal(entry?.projectId, undefined, "the entry names no project");
+      assert.equal(entry?.minutes, 45);
+      assert.equal(entry?.kind, "prep");
+      assert.equal(entry?.type, "billable");
+      assert.equal(entry?.state, "confirmed");
+      assert.equal(entry?.source, "manual");
+      assert.equal(entry?.description, "North planning");
+      assert.equal(entry?.invoiceNumber, "", "the entry carries an empty invoice number");
+      assert.equal(entry?.rate, 100, "the entry inherits the $100 rate");
+      assert.equal(entry?.rateInherited, true, "the inherited rate is marked inherited");
+
+      // The verifier rejects a complete-shaped snapshot with one prerequisite
+      // missing, so an incomplete setup can never be reported as complete.
+      const partial = await openReviewWorkspace();
+      try {
+        await seedClientOnly(partial.store);
+        const incomplete = completeSeedProblems(partial.store.snapshot());
+        assert.ok(incomplete.length > 0, "a client-only snapshot is not a complete fixture");
+        assert.ok(
+          incomplete.some((problem) => problem.includes("engagement engagement-1 is missing")),
+          "the verifier names the missing engagement",
+        );
+        assert.ok(
+          incomplete.some((problem) => problem.includes("entry time-1 is missing")),
+          "the verifier names the missing entry",
+        );
+      } finally {
+        await partial.close();
+      }
+    } finally {
+      await workspace.close();
+    }
   });
 });
