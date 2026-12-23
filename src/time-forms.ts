@@ -732,32 +732,28 @@ export function readEntryEditForm(
 type RecordedRateRecord = Pick<TimeEntryView, "source" | "rateInherited" | "rate">;
 
 /**
- * True when an already inherited manual record's historical basis exceeds the
- * absolute ceiling (`MAX_HOURLY_RATE`). The saved editors show such an entry
- * with an empty rate control, and a blank rate beside other editor details
- * keeps that recorded basis.
+ * True when a saved manual record inherited its recorded pricing basis (which
+ * may be a number, zero included, or null for an unpriced entry). The saved
+ * editors show such an entry with an empty rate control, and a blank rate
+ * beside other editor details keeps that recorded basis, independently of
+ * price size or today's limits.
  */
 export function keepsRecordedHistoricalRate(entry: RecordedRateRecord): boolean {
-  return (
-    entry.source === "manual" &&
-    entry.rateInherited === true &&
-    entry.rate !== null &&
-    entry.rate > MAX_HOURLY_RATE
-  );
+  return entry.source === "manual" && entry.rateInherited === true;
 }
 
 /** True when the submission carried an editor control beside its rate. */
 export function editorDetailsSubmitted(values: FormValues): boolean {
   return EDITOR_SUBMISSION_CONTROLS.some(
     (name) => name !== "rate" && supplied(values, name),
-  );
+  ) || supplied(values, "minutes");
 }
 
 /**
  * True when this submission's blank rate is omitted pricing rather than an
  * inheritance command: the blank control accompanies another editor control on
- * an already inherited manual entry whose recorded basis exceeds the absolute
- * ceiling, so the recorded basis is kept. A bare blank rate stays deliberate.
+ * an already inherited manual entry, so the recorded basis is kept. A bare
+ * blank rate stays deliberate.
  */
 export function blankRateKeepsRecordedRate(entry: RecordedRateRecord, values: FormValues): boolean {
   return keepsRecordedHistoricalRate(entry) && editorDetailsSubmitted(values);
@@ -789,13 +785,14 @@ export function blankRateKeepsRecordedRate(entry: RecordedRateRecord, values: Fo
  * value on a saved manual entry becomes `inheritRate: true` (the internal
  * inheritance command) while a blank value on a non-manual entry stores an
  * explicit `rate: null`, and any nonempty value is validated by `rateValue`.
- * The one exception is a blank rate submitted beside other editor details for
- * an already inherited manual entry whose historical basis exceeds the
- * absolute ceiling (`MAX_HOURLY_RATE`): the editors display that inherited
- * price with an empty rate control, so this is an unrelated save and the
- * pricing stays omitted, keeping the recorded basis rather than re-resolving
- * the agreement. A bare blank rate on its own stays the deliberate
- * inheritance command. A nonempty rate is accepted unchanged when it exactly
+ * The one exception is a blank rate submitted beside other editor details
+ * (`id`, `date`, `minutes`, `kind`, `type`, `description`, `state`, `endTime`
+ * or `endDate`) for an already inherited manual entry: the editors display
+ * that inherited price with an empty rate control, so this is an unrelated
+ * save and the pricing stays omitted, keeping the recorded basis — a number,
+ * zero included, or an inherited null — rather than re-resolving the
+ * agreement, independently of its size or today's limits. A bare blank rate on
+ * its own stays the deliberate inheritance command. A nonempty rate is accepted unchanged when it exactly
  * matches `String(entry.rate)` of a finite explicit saved rate, the spelling
  * an editor generates for an exponent-sized legacy value, and otherwise goes
  * through the ordinary decimal grammar of `rateValue`.
@@ -844,9 +841,9 @@ function parseEntryEditForm(
     // command when the engagement prices the entry, and an explicit null when
     // no engagement rate exists; a blank non-manual rate still stores an
     // explicit null. An omitted control leaves both properties absent. An
-    // already inherited historical price above the absolute ceiling is shown
-    // with an empty control, so the blank rate that accompanies other editor
-    // details leaves pricing omitted and keeps that recorded basis.
+    // already inherited manual entry is shown with an empty override control,
+    // so the blank rate that accompanies other editor details leaves pricing
+    // omitted and keeps that recorded basis.
     if (!blankRateKeepsRecordedRate(entry, values)) {
       if (entry.source === "manual") edit.inheritRate = true;
       else edit.rate = null;
