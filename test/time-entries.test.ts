@@ -488,10 +488,17 @@ describe("the durable time ledger", () => {
       });
       assert.equal(unpriced.rate, 120);
       assert.equal(unpriced.rateInherited, true);
-      const overridden = await reinstated.updateTimeEntry("time-2", { rate: 120 });
+      // Repeating the recorded inherited number keeps that basis; a different
+      // explicit price replaces it.
+      const repeated = await reinstated.updateTimeEntry("time-2", { rate: 120 });
+      assert.equal(repeated.rateInherited, true, "a repeated recorded number keeps the inherited basis");
+      assert.equal(repeated.rate, 120);
+      assert.equal(savedEntry(dir, 1).inheritedRate, 120);
+      assert.equal("rate" in savedEntry(dir, 1), false);
+      const overridden = await reinstated.updateTimeEntry("time-2", { rate: 100 });
       assert.equal(overridden.rateInherited, undefined, "an explicit value replaces the inherited basis");
-      assert.equal(overridden.rate, 120);
-      assert.equal(savedEntry(dir, 1).rate, 120);
+      assert.equal(overridden.rate, 100);
+      assert.equal(savedEntry(dir, 1).rate, 100);
       assert.equal("inheritedRate" in savedEntry(dir, 1), false);
       await reinstated.updateEngagement("engagement-1", { hourlyRate: 90 });
       const back = await reinstated.updateTimeEntry("time-2", { inheritRate: true });
