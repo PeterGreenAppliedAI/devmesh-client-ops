@@ -1260,3 +1260,534 @@ describe("time and billing review W9 served diagnostics: captured page exception
     }
   });
 });
+
+describe("time and billing review W9 Log time journeys", () => {
+  const REFUSAL_MINUTES = "minutes must be a whole number of at least 1.";
+  const REFUSAL_DESCRIPTION = "time entry.description must be nonblank on a confirmed entry";
+  const REFUSAL_ENGAGEMENT = "Choose an engagement for this client.";
+  const NEW_ENTRY = "/new/time-entry";
+  const NORMAL_FIELDS = {
+    clientId: "client-1",
+    engagementId: "engagement-1",
+    projectId: "",
+    date: "2026-12-18",
+    minutes: "30",
+    kind: "prep",
+    type: "billable",
+    description: "Review planning",
+    rate: "",
+    action: "confirm",
+  } as const;
+
+  /** The one manual editor of the served Log time page. */
+  function manualEditor(page: BrowserPage): Locator {
+    return page.locator('form[data-time-editor][data-mode="manual"]');
+  }
+
+  /** Keep the opening request, GET response and address apart from later exchanges. */
+  async function keepOpening(
+    recorder: ReviewCase,
+    page: BrowserPage,
+    settings: { readonly width: number; readonly theme: Theme; readonly javaScriptEnabled: boolean },
+  ): Promise<void> {
+    recorder.recordOpening({
+      requested: recorder.request,
+      response: recorder.response,
+      address: page.url(),
+      viewport: page.viewportSize(),
+      theme: settings.theme,
+      javaScriptEnabled: settings.javaScriptEnabled,
+      exception: recorder.exception,
+    });
+  }
+
+  /** The manual editor's own Confirm entry or Save draft submitter. */
+  function commitButton(page: BrowserPage, kind: "confirm" | "draft"): Locator {
+    return manualEditor(page).locator(`button[name="action"][value="${kind}"]`);
+  }
+
+  /**
+   * Check the served Log time editor the way a person meets it: the live
+   * heading and manual editor, its placement and work fields, both save
+   * controls, the editor's edges against the actual viewport and keyboard Tab
+   * reaching both save controls without submitting.
+   */
+  async function checkServedEditor(page: BrowserPage, html: string): Promise<void> {
+    assert.equal(headingOf(html), "Log time", "the served page heading reads Log time");
+    const editor = manualEditor(page);
+    assert.equal(await editor.count(), 1, "the served page shows one manual editor");
+    assert.equal(await editor.isVisible(), true, "the manual editor is visible");
+    const client = editor.locator('[data-placement-select="client"]');
+    const engagement = editor.locator('[data-placement-select="engagement"]');
+    const minutes = editor.locator('[data-field="minutes"]');
+    const confirm = commitButton(page, "confirm");
+    const draft = commitButton(page, "draft");
+    for (const [name, control] of [["Client", client], ["Engagement", engagement], ["Minutes", minutes], ["Confirm entry", confirm], ["Save draft", draft]] as const) {
+      assert.equal(await control.count(), 1, `the editor offers one ${name} control`);
+      assert.equal(await control.isVisible(), true, `the ${name} control is visible`);
+    }
+    assert.equal((await confirm.innerText()).trim(), "Confirm entry", "the real submitter reads Confirm entry");
+    assert.equal((await draft.innerText()).trim(), "Save draft", "the secondary submitter reads Save draft");
+    assert.equal(await confirm.isEnabled(), true, "Confirm entry is enabled");
+    assert.equal(await draft.isEnabled(), true, "Save draft is enabled");
+
+    // Viewport fit: the document does not scroll sideways and every control
+    // stays inside the actual viewport width within the shared tolerance.
+    const viewport = page.viewportSize();
+    assert.ok(viewport !== null, "the context reports its viewport");
+    const width = (viewport as { width: number }).width;
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= LAYOUT_EPSILON, `the page stays within the ${width}px viewport, overflow ${overflow}px`);
+    for (const [name, control] of [["editor", editor], ["Client", client], ["Engagement", engagement], ["Minutes", minutes], ["Confirm entry", confirm], ["Save draft", draft]] as const) {
+      const box = await renderedBox(control, name);
+      assert.ok(
+        box.left >= -LAYOUT_EPSILON && box.right <= width + LAYOUT_EPSILON,
+        `${name} stays within the ${width}px viewport, observed ${box.left}..${box.right}`,
+      );
+    }
+
+    // Keyboard: Tab reaches both save controls with a visible focus ring and
+    // neither press submits the form.
+    const confirmFocus = await focusedStyle(page, confirm, ["outline-style"], "Confirm entry");
+    assert.notEqual(confirmFocus["outline-style"], "none", "Tab gives Confirm entry a visible focus outline");
+    const draftFocus = await focusedStyle(page, draft, ["outline-style"], "Save draft");
+    assert.notEqual(draftFocus["outline-style"], "none", "Tab gives Save draft a visible focus outline");
+    assert.equal(new URL(page.url()).pathname, NEW_ENTRY, "Tab reaching the save controls does not submit the form");
+  }
+
+  /** Fill the manual editor's placement and work controls and check each value. */
+  async function fillManual(
+    page: BrowserPage,
+    values: Partial<Record<"clientId" | "engagementId" | "projectId" | "date" | "minutes" | "kind" | "type" | "description" | "rate", string>>,
+  ): Promise<Locator> {
+    const editor = manualEditor(page);
+    assert.equal(await editor.count(), 1, "the page shows one manual editor");
+    const selects: readonly [string, string][] = [
+      ["clientId", '[data-placement-select="client"]'],
+      ["engagementId", '[data-placement-select="engagement"]'],
+      ["projectId", '[data-placement-select="project"]'],
+      ["date", '[data-field="date"]'],
+      ["minutes", '[data-field="minutes"]'],
+      ["kind", '[data-field="kind"]'],
+      ["type", '[data-field="type"]'],
+      ["description", '[data-field="description"]'],
+      ["rate", '[data-field="rate"]'],
+    ];
+    for (const [name, selector] of selects) {
+      const value = values[name as keyof typeof values];
+      if (value === undefined) continue;
+      const control = editor.locator(selector);
+      if (name === "clientId" || name === "engagementId" || name === "projectId" || name === "kind" || name === "type") {
+        await control.selectOption(value);
+      } else {
+        await control.fill(value);
+      }
+      assert.equal(await control.inputValue(), value, `the ${name} control holds ${JSON.stringify(value)}`);
+    }
+    return editor;
+  }
+
+  /** Click the editor's own Confirm entry and resolve its emitted action on the bound origin. */
+  async function confirm(page: BrowserPage, recorder: ReviewCase, origin: string): Promise<SubmissionObservation | null> {
+    const action = await manualEditor(page).getAttribute("action");
+    assert.equal(action, NEW_ENTRY, "the manual editor posts to its own emitted action");
+    return await observeSubmission(recorder, page, commitButton(page, "confirm"), action ?? "", origin);
+  }
+
+  /** Check the committed ledger against the baseline and the declared saved entry. */
+  function checkSavedLedger(
+    store: { snapshot(): { timeEntries?: readonly unknown[] } },
+    expected: { readonly engagementId: string; readonly rate: number; readonly amount: number; readonly baseline: unknown },
+  ): { problems: string[]; ledger: ReturnType<typeof summarizeLedger> } {
+    const ledger = summarizeLedger(store.snapshot() as never);
+    const problems: string[] = [];
+    if (ledger.ledgerEntryIds.join(",") !== "time-1,time-2") {
+      problems.push(`expected the ledger time-1 and one new time-2, found ${ledger.ledgerEntryIds.join(",") || "none"}`);
+    }
+    const first = ledger.entries.find((entry) => entry.id === "time-1");
+    if (first === undefined) problems.push("time-1 is missing from the ledger");
+    else if (JSON.stringify(first) !== JSON.stringify(expected.baseline)) {
+      problems.push(`time-1 changed from its baseline, observed ${JSON.stringify(first)}`);
+    }
+    const saved = ledger.entries.find((entry) => entry.id === "time-2");
+    if (saved === undefined) problems.push("the new confirmed time-2 entry is missing");
+    else {
+      if (saved.state !== "confirmed") problems.push(`time-2 state is ${saved.state}`);
+      if (saved.source !== "manual") problems.push(`time-2 source is ${saved.source}`);
+      if (saved.clientId !== "client-1") problems.push(`time-2 client is ${saved.clientId}`);
+      if (saved.engagementId !== expected.engagementId) problems.push(`time-2 engagement is ${saved.engagementId}`);
+      if (saved.projectId !== null) problems.push(`time-2 project is ${String(saved.projectId)}`);
+      if (saved.date !== "2026-12-18") problems.push(`time-2 date is ${saved.date}`);
+      if (saved.minutes !== 30) problems.push(`time-2 minutes are ${saved.minutes}`);
+      if (saved.kind !== "prep") problems.push(`time-2 kind is ${saved.kind}`);
+      if (saved.type !== "billable") problems.push(`time-2 type is ${saved.type}`);
+      if (saved.description !== "Review planning") problems.push(`time-2 description is ${JSON.stringify(saved.description)}`);
+      if (saved.invoiceNumber !== "") problems.push(`time-2 invoice number is ${JSON.stringify(saved.invoiceNumber)}`);
+      if (saved.roundingRule !== "quarter_hour") problems.push(`time-2 rounding rule is ${saved.roundingRule}`);
+      if (saved.rate !== expected.rate) problems.push(`time-2 rate is ${String(saved.rate)}, expected ${expected.rate}`);
+      if (saved.rateInherited !== true) problems.push("time-2 rate is not inherited");
+      if (saved.amount !== expected.amount) problems.push(`time-2 amount is ${String(saved.amount)}, expected ${expected.amount}`);
+      if (saved.hours !== 0.5) problems.push(`time-2 hours are ${saved.hours}`);
+    }
+    return { problems, ledger };
+  }
+
+  it("D3: at 390 px light with JavaScript disabled selects Build, Support, Build and Support before confirming the normal entry", async (t) => {
+    const settings = { width: 390, theme: "light", javaScriptEnabled: false } as const;
+    const recorder = new ReviewCase("W9-log-time-scriptless-selection", "W9", "selection", settings);
+    const workspace = await openReviewServer();
+    try {
+      await seedSelection(workspace.store);
+      recorder.setFixture(selectionSeedProblems(workspace.store.snapshot()));
+      assert.equal(recorder.fixtureVerified, true, "the selection fixture is verified");
+      const baseline = summarizeLedger(workspace.store.snapshot()).entries.find((entry) => entry.id === "time-1");
+      assert.ok(baseline !== undefined, "the baseline holds the original sole time-1 entry");
+
+      await withReviewBrowser(recorder, settings, async (page) => {
+        const opened = await observeNavigation(recorder, page, NEW_ENTRY, workspace.origin);
+        if (opened === null) return;
+        assert.equal(opened.status, 200, "the served Log time page answers 200");
+        assert.equal(opened.requestedUrl, new URL(NEW_ENTRY, workspace.origin).href);
+        await keepOpening(recorder, page, settings);
+        recorder.at("visible");
+        assert.equal(headingOf(opened.html), "Log time", "the served heading reads Log time");
+        const editor = manualEditor(page);
+        assert.equal(await editor.count(), 1, "the scriptless page shows its one manual editor");
+        assert.equal(await editor.isVisible(), true, "the manual editor is visible without scripts");
+
+        recorder.at("fill");
+        await fillManual(page, { clientId: "client-1" });
+        const engagement = manualEditor(page).locator('[data-placement-select="engagement"]');
+        assert.deepEqual(
+          (await engagement.locator("option").allInnerTexts()).map((text) => text.trim()),
+          ["Choose an engagement", "Build", "Support"],
+          "the scriptless Engagement selector offers Build and Support under North",
+        );
+        for (const value of ["engagement-1", "engagement-2", "engagement-1", "engagement-2"]) {
+          await engagement.selectOption(value);
+          assert.equal(await engagement.inputValue(), value, `Engagement holds ${value}`);
+        }
+        await fillManual(page, {
+          date: "2026-12-18",
+          minutes: "30",
+          kind: "prep",
+          type: "billable",
+          description: "Review planning",
+        });
+        assert.equal(await manualEditor(page).locator('[data-placement-select="project"]').inputValue(), "", "the project stays empty");
+        assert.equal(await manualEditor(page).locator('[data-field="rate"]').inputValue(), "", "the rate override stays empty");
+
+        const submission = await confirm(page, recorder, workspace.origin);
+        if (submission === null) return;
+        assert.equal(submission.requestUrl, new URL(NEW_ENTRY, workspace.origin).href, "the emitted action resolves on the bound origin");
+        assert.deepEqual({ ...submission.fields }, { ...NORMAL_FIELDS, engagementId: "engagement-2" }, "the decoded fields carry action=confirm and Support");
+        assert.equal(submission.status, 303, "the confirmed entry redirects with 303");
+        assert.equal(submission.location, "/time", "the redirect returns to /time");
+        assert.equal(submission.finalMethod, "GET", "the browser follows the redirect with GET");
+        assert.equal(submission.finalStatus, 200, "the following /time answers 200");
+        assert.equal(new URL(submission.finalUrl).pathname, "/time", "the browser lands on /time");
+        recorder.recordVisible(headingOf(submission.finalHtml));
+
+        recorder.at("state");
+        const { problems, ledger } = checkSavedLedger(workspace.store, {
+          engagementId: "engagement-2",
+          rate: 80,
+          amount: 40,
+          baseline,
+        });
+        recorder.recordState(problems, ledger);
+        assert.deepEqual(problems, [], "the ledger holds the unchanged time-1 and one confirmed Support time-2 at $80 and $40");
+      });
+
+      const diagnostic = finishCase(t, recorder, {
+        opening: { address: new URL(NEW_ENTRY, workspace.origin).href, status: 200 },
+        response: { status: 303, location: "/time" },
+        navigation: { path: "/time", status: 200 },
+        visible: ["Time"],
+      });
+      assert.equal(diagnostic.outcome, "pass");
+      assert.equal(diagnostic.opening?.response?.status, 200, "the diagnostic keeps the opening GET");
+      assert.equal(diagnostic.submitted?.engagementId, "engagement-2");
+      assert.equal(diagnostic.submitted?.action, "confirm");
+      const state = diagnostic.state.summary as ReturnType<typeof summarizeLedger> | null;
+      assert.deepEqual(state?.ledgerEntryIds, ["time-1", "time-2"]);
+
+      // The finished case fails whenever the opening evidence is missing or a
+      // page exception was captured, so neither is treated as a pass.
+      const withoutOpening = new ReviewCase("W9-no-opening", "W9", "selection", settings);
+      withoutOpening.setFixture([]);
+      withoutOpening.recordResponse(303, "/time");
+      withoutOpening.recordNavigation("GET", new URL("/time", workspace.origin).href, 200);
+      const missing = evaluate(withoutOpening, {
+        opening: { address: new URL(NEW_ENTRY, workspace.origin).href, status: 200 },
+      });
+      assert.equal(missing.outcome, "application", "missing opening evidence fails the case");
+      assert.match(missing.reason, /opening evidence is missing/);
+
+      const withException = new ReviewCase("W9-page-exception-journey", "W9", "selection", settings);
+      withException.setFixture([]);
+      withException.recordOpening({
+        requested: { method: "GET", path: NEW_ENTRY, base: workspace.origin, address: new URL(NEW_ENTRY, workspace.origin).href },
+        response: { status: 200, location: "" },
+        address: new URL(NEW_ENTRY, workspace.origin).href,
+        viewport: { width: 390, height: 900 },
+        theme: "light",
+        javaScriptEnabled: false,
+        exception: null,
+      });
+      withException.recordException(new TypeError("Cannot read properties of null"), "page", "visible");
+      const failed = evaluate(withException, {
+        opening: { address: new URL(NEW_ENTRY, workspace.origin).href, status: 200 },
+      });
+      assert.equal(failed.outcome, "application", "a captured page exception fails the case even with complete opening evidence");
+    } finally {
+      await workspace.close();
+    }
+  });
+
+  for (const theme of ["light", "dark"] as const) {
+    it(`D1: ${theme} serves /new/time-entry with a usable editor, refuses Minutes 0 and a blank description, then saves the corrected entry`, async (t) => {
+      const settings = { width: 1366, theme, javaScriptEnabled: true } as const;
+      const recorder = new ReviewCase(`W9-log-time-direct-${theme}`, "W9", "complete", settings);
+      const workspace = await openReviewServer();
+      try {
+        await seedComplete(workspace.store);
+        recorder.setFixture(completeSeedProblems(workspace.store.snapshot()));
+        assert.equal(recorder.fixtureVerified, true, "the complete fixture is verified");
+        const baseline = summarizeLedger(workspace.store.snapshot()).entries.find((entry) => entry.id === "time-1");
+        assert.ok(baseline !== undefined, "the baseline holds the original sole time-1 entry");
+        const refusals: ReturnType<ReviewCase["report"]>[] = [];
+
+        await withReviewBrowser(recorder, settings, async (page) => {
+          const opened = await observeNavigation(recorder, page, NEW_ENTRY, workspace.origin);
+          if (opened === null) return;
+          assert.equal(opened.status, 200, "the served Log time page answers 200");
+          assert.equal(opened.requestedUrl, new URL(NEW_ENTRY, workspace.origin).href, "the requested address is the bound origin's /new/time-entry");
+          assert.equal(opened.responseUrl, new URL(NEW_ENTRY, workspace.origin).href);
+          await keepOpening(recorder, page, settings);
+          await checkServedEditor(page, opened.html);
+
+          // Minutes 0 and an empty description: only Minutes is refused first.
+          recorder.at("fill");
+          await fillManual(page, { ...NORMAL_FIELDS, minutes: "0", description: "" });
+          const first = await confirm(page, recorder, workspace.origin);
+          if (first === null) return;
+          assert.equal(first.fields.action, "confirm", "the confirmed submission carries action=confirm");
+          assert.equal(first.fields.minutes, "0");
+          assert.equal(first.fields.description, "");
+          assert.equal(first.status, 400, "Minutes 0 is refused with 400");
+          const minutesAlert = alertText(first.body);
+          recorder.recordVisible(minutesAlert);
+          assert.ok(minutesAlert.includes(REFUSAL_MINUTES), `the refusal names Minutes, observed ${JSON.stringify(minutesAlert)}`);
+          assert.equal(new URL(page.url()).pathname, NEW_ENTRY, "the refusal stays on /new/time-entry");
+          assert.equal(await manualEditor(page).locator('[data-field="minutes"]').inputValue(), "0", "the refused Minutes value is retained");
+          assert.equal(await manualEditor(page).locator('[data-placement-select="client"]').inputValue(), "client-1", "North is retained after the refusal");
+          assert.equal(await manualEditor(page).locator('[data-placement-select="engagement"]').inputValue(), "engagement-1", "Build is retained after the refusal");
+          assert.equal(
+            JSON.stringify(summarizeLedger(workspace.store.snapshot()).ledgerEntryIds),
+            JSON.stringify(["time-1"]),
+            "a refused submission creates no entry",
+          );
+          const minutesVerdict = evaluate(recorder, {
+            kind: "refusal",
+            refusal: { status: 400, reason: REFUSAL_MINUTES },
+          });
+          assert.equal(minutesVerdict.outcome, "validation", "the documented Minutes refusal is validation");
+          refusals.push(recorder.emit(t, minutesVerdict.outcome, minutesVerdict.reason));
+
+          // Change only Minutes to 30: Description is now refused.
+          recorder.at("fill");
+          await fillManual(page, { minutes: "30" });
+          const second = await confirm(page, recorder, workspace.origin);
+          if (second === null) return;
+          assert.equal(second.fields.minutes, "30");
+          assert.equal(second.fields.description, "");
+          assert.equal(second.status, 400, "the blank description is refused with 400");
+          const descriptionAlert = alertText(second.body);
+          recorder.recordVisible(descriptionAlert);
+          assert.ok(
+            descriptionAlert.includes(REFUSAL_DESCRIPTION),
+            `the refusal names the confirmed description, observed ${JSON.stringify(descriptionAlert)}`,
+          );
+          assert.equal(await manualEditor(page).locator('[data-placement-select="client"]').inputValue(), "client-1", "North is retained");
+          assert.equal(await manualEditor(page).locator('[data-placement-select="engagement"]').inputValue(), "engagement-1", "Build is retained");
+          assert.equal(await manualEditor(page).locator('[data-field="minutes"]').inputValue(), "30", "Minutes 30 is retained");
+          assert.equal(
+            JSON.stringify(summarizeLedger(workspace.store.snapshot()).ledgerEntryIds),
+            JSON.stringify(["time-1"]),
+            "the second refusal creates no entry",
+          );
+          const descriptionVerdict = evaluate(recorder, {
+            kind: "refusal",
+            refusal: { status: 400, reason: REFUSAL_DESCRIPTION },
+          });
+          assert.equal(descriptionVerdict.outcome, "validation", "the documented Description refusal is validation");
+          refusals.push(recorder.emit(t, descriptionVerdict.outcome, descriptionVerdict.reason));
+
+          // Change only Description to Review planning: the entry is saved.
+          recorder.at("fill");
+          await fillManual(page, { description: "Review planning" });
+          const saved = await confirm(page, recorder, workspace.origin);
+          if (saved === null) return;
+          assert.deepEqual({ ...saved.fields }, { ...NORMAL_FIELDS }, "the decoded POST carries every normal field and action=confirm");
+          assert.equal(saved.status, 303, "the corrected entry redirects with 303");
+          assert.equal(saved.location, "/time", "the redirect returns to /time");
+          assert.equal(saved.finalMethod, "GET", "the browser follows with GET");
+          assert.equal(saved.finalStatus, 200, "the following /time answers 200");
+          assert.equal(new URL(saved.finalUrl).pathname, "/time", "the browser lands on /time");
+          recorder.recordVisible(headingOf(saved.finalHtml));
+
+          recorder.at("state");
+          const { problems, ledger } = checkSavedLedger(workspace.store, {
+            engagementId: "engagement-1",
+            rate: 100,
+            amount: 50,
+            baseline,
+          });
+          recorder.recordState(problems, ledger);
+          assert.deepEqual(problems, [], "the ledger holds the unchanged time-1 and one confirmed Build time-2 at $100 and $50");
+        });
+
+        const diagnostic = finishCase(t, recorder, {
+          opening: { address: new URL(NEW_ENTRY, workspace.origin).href, status: 200 },
+          response: { status: 303, location: "/time" },
+          navigation: { path: "/time", status: 200 },
+          visible: ["Time"],
+        });
+        assert.equal(diagnostic.outcome, "pass");
+        assert.equal(diagnostic.opening?.response?.status, 200, "the opening GET survives the journey");
+        assert.equal(diagnostic.opening?.address, new URL(NEW_ENTRY, workspace.origin).href);
+        assert.deepEqual(diagnostic.opening?.viewport, { width: 1366, height: 900 });
+        assert.equal(diagnostic.opening?.theme, theme);
+        assert.equal(diagnostic.opening?.javaScriptEnabled, true);
+        assert.equal(diagnostic.exception, null, "the journey raised no exception");
+        assert.equal(refusals.length, 2, "both refusals emitted their own diagnostics");
+        assert.equal(refusals[0]?.outcome, "validation");
+        assert.equal(refusals[1]?.outcome, "validation");
+        assert.notEqual(refusals[0], refusals[1], "the two refusals stay separate records");
+        assert.deepEqual(refusals[0]?.submitted, { ...NORMAL_FIELDS, minutes: "0", description: "" });
+        assert.deepEqual(refusals[1]?.submitted, { ...NORMAL_FIELDS, description: "" });
+      } finally {
+        await workspace.close();
+      }
+    });
+
+    it(`D2: ${theme} follows Log time from /time, refuses an empty Engagement twice and saves the Build entry`, async (t) => {
+      const settings = { width: 390, theme, javaScriptEnabled: true } as const;
+      const recorder = new ReviewCase(`W9-log-time-ledger-${theme}`, "W9", "complete", settings);
+      const workspace = await openReviewServer();
+      try {
+        await seedComplete(workspace.store);
+        recorder.setFixture(completeSeedProblems(workspace.store.snapshot()));
+        const baseline = summarizeLedger(workspace.store.snapshot()).entries.find((entry) => entry.id === "time-1");
+        assert.ok(baseline !== undefined, "the baseline holds the original sole time-1 entry");
+        let ledgerStatus = 0;
+        const validations: ReturnType<ReviewCase["report"]>[] = [];
+
+        await withReviewBrowser(recorder, settings, async (page) => {
+          const ledgerPage = await observeNavigation(recorder, page, "/time", workspace.origin);
+          if (ledgerPage === null) return;
+          ledgerStatus = ledgerPage.status;
+          assert.equal(ledgerPage.status, 200, "the Time ledger answers 200");
+          recorder.at("link");
+          const link = page.locator("[data-ledger-log-time]");
+          assert.equal(await link.count(), 1, "the Time ledger offers one Log time link");
+          assert.equal(await link.getAttribute("href"), NEW_ENTRY, "the Log time link emits /new/time-entry");
+          const opened = await observeNavigation(recorder, page, NEW_ENTRY, workspace.origin, link.first());
+          if (opened === null) return;
+          assert.equal(opened.status, 200, "the followed editor answers 200");
+          assert.equal(opened.responseUrl, new URL(NEW_ENTRY, workspace.origin).href, "the editor GET is answered at the bound origin's /new/time-entry");
+          await keepOpening(recorder, page, settings);
+          await checkServedEditor(page, opened.html);
+
+          recorder.at("fill");
+          await fillManual(page, { ...NORMAL_FIELDS, engagementId: "" });
+          const refused = await confirm(page, recorder, workspace.origin);
+          if (refused === null) return;
+          assert.deepEqual({ ...refused.fields }, { ...NORMAL_FIELDS, engagementId: "" }, "the decoded body keeps the empty engagement");
+          assert.equal(refused.status, 400, "the empty Engagement is refused with 400");
+          const refusalAlert = alertText(refused.body);
+          recorder.recordVisible(refusalAlert);
+          assert.ok(refusalAlert.includes(REFUSAL_ENGAGEMENT), `the refusal names the engagement, observed ${JSON.stringify(refusalAlert)}`);
+          assert.equal(await manualEditor(page).locator('[data-placement-select="engagement"]').inputValue(), "", "the empty Engagement is retained");
+          assert.equal(await manualEditor(page).locator('[data-placement-select="client"]').inputValue(), "client-1", "North is retained");
+          assert.equal(await manualEditor(page).locator('[data-field="minutes"]').inputValue(), "30", "Minutes 30 is retained");
+          assert.equal(
+            JSON.stringify(summarizeLedger(workspace.store.snapshot()).ledgerEntryIds),
+            JSON.stringify(["time-1"]),
+            "the refusal leaves just time-1",
+          );
+          const refusalVerdict = evaluate(recorder, {
+            kind: "refusal",
+            refusal: { status: 400, reason: REFUSAL_ENGAGEMENT },
+          });
+          assert.equal(refusalVerdict.outcome, "validation", "the documented Engagement refusal is validation");
+          validations.push(recorder.emit(t, refusalVerdict.outcome, refusalVerdict.reason));
+
+          // Retry unchanged: the same refusal and the same submitted fields.
+          recorder.at("submit");
+          const retried = await confirm(page, recorder, workspace.origin);
+          if (retried === null) return;
+          assert.deepEqual({ ...retried.fields }, { ...refused.fields }, "the unchanged retry submits the same fields");
+          assert.equal(retried.status, 400, "the unchanged retry is refused with 400 again");
+          const retryAlert = alertText(retried.body);
+          recorder.recordVisible(retryAlert);
+          assert.equal(retryAlert, refusalAlert, "the unchanged retry shows the same refusal reason");
+          assert.equal(
+            JSON.stringify(summarizeLedger(workspace.store.snapshot()).ledgerEntryIds),
+            JSON.stringify(["time-1"]),
+            "neither refusal creates an entry",
+          );
+          const retryVerdict = evaluate(recorder, {
+            kind: "refusal",
+            refusal: { status: 400, reason: REFUSAL_ENGAGEMENT },
+          });
+          assert.equal(retryVerdict.outcome, "validation");
+          const retryDiagnostic = recorder.emit(t, retryVerdict.outcome, retryVerdict.reason);
+          validations.push(retryDiagnostic);
+          assert.deepEqual(retryDiagnostic.submitted, validations[0]?.submitted, "both validation diagnostics carry the same submitted fields");
+
+          // Choose Build and confirm: the entry is saved.
+          recorder.at("fill");
+          await fillManual(page, { engagementId: "engagement-1" });
+          const saved = await confirm(page, recorder, workspace.origin);
+          if (saved === null) return;
+          assert.deepEqual({ ...saved.fields }, { ...NORMAL_FIELDS }, "the saved entry posts every normal field and action=confirm");
+          assert.equal(saved.status, 303, "the confirmed entry redirects with 303");
+          assert.equal(saved.location, "/time", "the redirect returns to /time");
+          assert.equal(saved.finalMethod, "GET");
+          assert.equal(saved.finalStatus, 200);
+          assert.equal(new URL(saved.finalUrl).pathname, "/time", "the browser lands on /time");
+          recorder.recordVisible(headingOf(saved.finalHtml));
+
+          recorder.at("state");
+          const { problems, ledger } = checkSavedLedger(workspace.store, {
+            engagementId: "engagement-1",
+            rate: 100,
+            amount: 50,
+            baseline,
+          });
+          recorder.recordState(problems, ledger);
+          assert.deepEqual(problems, [], "the ledger holds the unchanged time-1 and one confirmed Build time-2");
+        });
+
+        assert.equal(ledgerStatus, 200, "the ledger GET answered before the editor GET");
+        const diagnostic = finishCase(t, recorder, {
+          opening: { address: new URL(NEW_ENTRY, workspace.origin).href, status: 200 },
+          response: { status: 303, location: "/time" },
+          navigation: { path: "/time", status: 200 },
+          visible: ["Time"],
+        });
+        assert.equal(diagnostic.outcome, "pass");
+        assert.equal(diagnostic.opening?.response?.status, 200, "the opening keeps the editor GET apart from the ledger GET");
+        assert.deepEqual(diagnostic.opening?.viewport, { width: 390, height: 900 });
+        assert.equal(diagnostic.opening?.theme, theme);
+        assert.equal(validations.length, 2, "the first refusal diagnostic was kept");
+        assert.equal(validations[0]?.outcome, "validation");
+        assert.deepEqual(validations[0]?.submitted, { ...NORMAL_FIELDS, engagementId: "" });
+      } finally {
+        await workspace.close();
+      }
+    });
+  }
+});

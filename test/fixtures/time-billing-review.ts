@@ -263,7 +263,7 @@ export function completeSeedProblems(snapshot: Snapshot): readonly string[] {
 export type OutcomeClass = "pass" | "fixture" | "review-run" | "validation" | "application";
 
 /** Which seed a case's fixture holds. */
-export type FixtureKind = "client-only" | "complete";
+export type FixtureKind = "client-only" | "complete" | "selection";
 
 /** The browser configuration a case ran under. */
 export interface BrowserSettings {
