@@ -183,11 +183,16 @@ describe("time ledger", () => {
       assert.equal(await browser.locator("[data-unbilled-client='client-1'] [data-client-amount]").innerText(), "$850");
       assert.equal(await browser.locator("[data-unbilled-client='client-2'] [data-client-hours]").innerText(), "8 h");
       assert.equal(await browser.locator("[data-unbilled-client='client-2'] [data-client-amount]").innerText(), "$800");
-      assert.equal(await browser.locator("[data-unbilled-entry]").count(), 5, "five editable rows");
+      assert.equal(await browser.locator("[data-unbilled-entry]" ).count(), 5, "five editable rows");
       assert.equal(await browser.locator("[data-unbilled-edit]").count(), 5, "each row offers an edit pencil");
       const first = browser.locator("[data-unbilled-entry='time-1']");
       assert.match(await first.innerText(), /Quarterly planning/u);
       assert.match(await first.innerText(), /14 Dec · Prep · \$100\/h/u);
+      assert.equal(
+        await browser.locator("[data-unbilled-amount='time-1']").innerText(),
+        "$400.00",
+        "an individual row reads its exact charge in dollars and cents",
+      );
       assert.equal(await browser.locator("[data-total-hours]").innerText(), "16.5 h");
       assert.equal(await browser.locator("[data-total-amount]").innerText(), "$1,650", "whole dollars are grouped");
       assert.equal(await browser.locator("[data-invoice-memo]").getAttribute("href"), "/time/invoice-memo");
@@ -490,6 +495,103 @@ describe("time ledger", () => {
     });
   });
 
+  it("D1: keeps each historical confirmed charge through manual submission and a store restart", async () => {
+    const dir = tempDir();
+    const clock = () => NOW;
+    const store = await openStore(dir, { now: clock });
+    stores.push(store);
+    await store.createClient({ name: "Birch Studio", hourlyRate: 120 });
+    await store.createEngagement({ clientId: "client-1", name: "Survey" });
+    await store.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 80, roundingRule: "quarter_hour" });
+
+    const table = timeRoutes(store, {});
+    const matched = table.match("/new/time-entry");
+    assert.notEqual(matched, null, "the manual entry path is registered");
+    const route = table.route(matched!, "POST");
+    assert.notEqual(route, undefined, "the manual entry path accepts POST");
+    const submit = async (fields: Record<string, string>): Promise<void> => {
+      const result = await route!.render({
+        method: "POST",
+        path: "/new/time-entry",
+        origin: "http://127.0.0.1:3000",
+        form: fields,
+        file: null,
+      });
+      assert.equal("location" in result ? result.location : null, "/time", "a confirmed submission redirects to /time");
+    };
+    const idOf = (description: string): string =>
+      (store.snapshot().timeEntries ?? []).find((entry) => entry.description === description)!.id;
+
+    await submit({
+      clientId: "client-1", engagementId: "engagement-1", date: "2026-12-14", minutes: "60",
+      kind: "prep", type: "billable", description: "Survey visit", rate: "", action: "confirm",
+    });
+    const surveyId = idOf("Survey visit");
+    await submit({
+      clientId: "client-1", engagementId: "engagement-2", date: "2026-12-15", minutes: "60",
+      kind: "build", type: "billable", description: "Build visit", rate: "", action: "confirm",
+    });
+    const buildId = idOf("Build visit");
+    await store.updateClient("client-1", { hourlyRate: 130 });
+    await submit({
+      clientId: "client-1", engagementId: "engagement-1", date: "2026-12-16", minutes: "60",
+      kind: "prep", type: "billable", description: "Survey follow-up", rate: "", action: "confirm",
+    });
+    const followUpId = idOf("Survey follow-up");
+
+    const checkRows = async (snapshot: Snapshot): Promise<void> => {
+      const page = rendered(snapshot);
+      await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+        await openPage(browser, page);
+        const survey = browser.locator(`[data-unbilled-entry='${surveyId}']`);
+        const surveyText = await survey.innerText();
+        assert.match(surveyText, /Survey visit/u, "the first Survey row keeps its description");
+        assert.match(surveyText, /14 Dec · Prep · \$120\/h/u, "the first Survey row keeps its date, kind and rate");
+        assert.match(surveyText, /1 h/u, "the first Survey row shows one hour");
+        assert.equal(await browser.locator(`[data-unbilled-amount='${surveyId}']`).innerText(), "$120.00");
+        assert.equal(await browser.locator(`[data-unbilled-amount='${buildId}']`).innerText(), "$80.00");
+        assert.equal(await browser.locator(`[data-unbilled-amount='${followUpId}']`).innerText(), "$130.00");
+      });
+    };
+
+    await checkRows(store.snapshot());
+    await store.close();
+    const reopened = await openStore(dir, { now: clock });
+    stores.push(reopened);
+    await checkRows(reopened.snapshot());
+  });
+
+  it("D2: shows grouped cents on an individual row and keeps a compact client subtotal", async () => {
+    const { store } = await freshStore();
+    await store.createClient({ name: "Cedar Works", hourlyRate: 200 });
+    await store.createClient({ name: "Larch Labs", hourlyRate: 200 });
+    await store.createEngagement({ clientId: "client-1", name: "Cents charge" });
+    await store.createEngagement({ clientId: "client-2", name: "Grouped subtotal" });
+    await store.createTimeEntry({
+      clientId: "client-1", engagementId: "engagement-1", date: "2026-12-14", minutes: 60, kind: "prep",
+      type: "billable", description: "Cents charge work", state: "confirmed", source: "manual", rate: 1650.5,
+    });
+    await store.createTimeEntry({
+      clientId: "client-2", engagementId: "engagement-2", date: "2026-12-15", minutes: 60, kind: "build",
+      type: "billable", description: "Grouped subtotal work", state: "confirmed", source: "manual", rate: 850,
+    });
+    const page = rendered(store.snapshot());
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openPage(browser, page);
+      assert.equal(
+        await browser.locator("[data-unbilled-amount='time-1']").innerText(),
+        "$1,650.50",
+        "an individual row groups its whole dollars and keeps both cents",
+      );
+      assert.equal(
+        await browser.locator("[data-unbilled-client='client-2'] [data-client-amount]").innerText(),
+        "$850",
+        "the client subtotal keeps the compact ledgerDollars text",
+      );
+      assert.equal(await browser.locator("[data-total-amount]").innerText(), "$2,500.50", "the total keeps its exact cents");
+    });
+  });
+
   it("shows missing-description prompts, a rate-needed state and preserves a priced zero", async () => {
     const { store } = await twoClients();
     await store.createTimeEntry({
@@ -512,7 +614,7 @@ describe("time ledger", () => {
       assert.match(await draft.innerText(), /Add a description/u, "a missing description asks for one");
       const zeroRow = browser.locator("[data-unbilled-entry='time-2']");
       assert.match(await zeroRow.innerText(), /\$0\/h/u, "a priced zero rate is shown as zero");
-      assert.equal(await zeroRow.locator("[data-unbilled-amount]").innerText(), "$0", "a priced zero keeps its dollar zero");
+      assert.equal(await zeroRow.locator("[data-unbilled-amount]").innerText(), "$0.00", "a priced zero reads as a two-decimal zero amount");
       const unpricedRow = browser.locator("[data-unbilled-entry='time-3']");
       assert.equal(await unpricedRow.locator("[data-unbilled-amount]").innerText(), "Rate needed", "an unset rate reads Rate needed");
       assert.equal(await unpricedRow.locator("[data-unbilled-amount]").getAttribute("data-state"), "unpriced");

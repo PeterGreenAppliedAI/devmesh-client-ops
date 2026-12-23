@@ -109,6 +109,16 @@ export function ledgerDollars(value: number): string {
   return `$${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${fraction}`;
 }
 
+/**
+ * One unbilled row's exact charge: the grouped `ledgerDollars` text, with
+ * `.00` appended when the amount is whole dollars, so `$400` reads `$400.00`
+ * and `$1,650.50` keeps its cents.
+ */
+function rowDollars(value: number): string {
+  const text = ledgerDollars(value);
+  return text.includes(".") ? text : `${text}.00`;
+}
+
 /** One stored rate as `$100/h`, keeping a priced zero as `$0/h`. */
 function ledgerRate(rate: number | null): string {
   if (rate === null) return RATE_NEEDED;
@@ -203,7 +213,7 @@ function unbilledClient(
   const prefix = input.prefix;
   const money = amount === null ? RATE_NEEDED : ledgerDollars(amount);
   const rows = entries.map((entry) => {
-    const rowAmount = entry.amount === null ? RATE_NEEDED : ledgerDollars(entry.amount);
+    const rowAmount = entry.amount === null ? RATE_NEEDED : rowDollars(entry.amount);
     const edit =
       `<button type="button" class="tl-xbtn" popovertarget="${escapeHtml(dialogIdOf(prefix, entry))}"` +
       `${dataAttr("aria-label", `Edit ${descriptionOf(entry)}`)}${dataAttr("data-unbilled-edit", entry.id)}>${icon("edit")}</button>`;
