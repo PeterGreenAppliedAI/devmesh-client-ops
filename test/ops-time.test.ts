@@ -224,6 +224,22 @@ describe("operations: time-entry discovery", () => {
       for (const word of ["byClient", "totals", "inclusive", "unbilledOnly", "billable", "admin_time", "draft"]) {
         assert.ok(listText.includes(word), `list_time_entries discovery names ${word}`);
       }
+      for (const key of ["from", "to"]) {
+        assert.equal(list.schema.properties[key].type, "string", `list_time_entries ${key} is a string`);
+      }
+      const lower = list.schema.properties.from.description;
+      for (const word of ["inclusive", "lower bound", "YYYY-MM-DD", "unrestricted", "empty string"]) {
+        assert.ok(lower.includes(word), `list_time_entries from description names ${word}`);
+      }
+      assert.ok(/omit/i.test(lower), "list_time_entries from description names omission");
+      assert.ok(/refused|invalid/i.test(lower), "list_time_entries from description refuses an empty string");
+      const upper = list.schema.properties.to.description;
+      for (const word of ["inclusive", "upper bound", "YYYY-MM-DD", "unrestricted", "empty string"]) {
+        assert.ok(upper.includes(word), `list_time_entries to description names ${word}`);
+      }
+      assert.ok(/omit/i.test(upper), "list_time_entries to description names omission");
+      assert.ok(/refused|invalid/i.test(upper), "list_time_entries to description refuses an empty string");
+      assert.ok(upper.includes("to before from"), "list_time_entries to description keeps the reversed-range guidance");
     });
   });
 });
@@ -639,6 +655,88 @@ describe("operations: time entries — refusals, validation, missing and locked 
       assert.equal(retried["rate"], 80);
       assert.equal(retried["amount"], 60);
       assert.equal(retried["state"], "confirmed");
+    });
+  });
+});
+
+describe("operations: date bounds — empty strings are refused, omission stays open", () => {
+  /** Three confirmed billable entries on consecutive days under the priced North / Build engagement. */
+  async function seedThreeEntries(store: Store): Promise<void> {
+    await seedPriced(store);
+    for (const [date, description] of [
+      ["2026-12-17", "First day"],
+      ["2026-12-18", "Second day"],
+      ["2026-12-19", "Third day"],
+    ]) {
+      await store.createTimeEntry({
+        engagementId: "engagement-1",
+        date,
+        minutes: 60,
+        kind: "build",
+        description,
+        type: "billable",
+        state: "confirmed",
+      });
+    }
+  }
+
+  /** One `list_time_entries` argument object as the JSON envelope carries it. */
+  function listRequest(arguments_: Record<string, unknown>): Record<string, unknown> {
+    return { operation: "list_time_entries", arguments: arguments_ };
+  }
+
+  /** The parsed reply's `result` object. */
+  function resultOf(reply: RawReply): Json {
+    assert.equal(reply.status, 200, `the query succeeds: ${reply.body}`);
+    return obj((JSON.parse(reply.body) as { result: unknown }).result);
+  }
+
+  /** The ordered entry ids of one successful list reply. */
+  function entryIds(result: Json): unknown[] {
+    const entries = result["entries"];
+    assert.ok(Array.isArray(entries), "a successful list carries an entries array");
+    return (entries as unknown[]).map((entry) => obj(entry)["id"]);
+  }
+
+  it("D3: an omitted date bound and empty hierarchy ids stay open across the whole three-entry ledger", async () => {
+    await withHarness(async (started) => {
+      await seedThreeEntries(started.store);
+
+      const reply = await postJson(
+        started.origin,
+        listRequest({ clientId: "", engagementId: "", projectId: "" }),
+      );
+      const result = resultOf(reply);
+      assert.deepEqual(entryIds(result), ["time-1", "time-2", "time-3"]);
+      assert.deepEqual(result["totals"], { minutes: 180, hours: 3, amount: 300, count: 3 });
+    });
+  });
+
+  it("D1: refuses an empty from bound and accepts an inclusive lower date on the same ledger", async () => {
+    await withHarness(async (started) => {
+      await seedThreeEntries(started.store);
+
+      const refused = await postJson(started.origin, listRequest({ from: "" }));
+      assert.equal(refused.status, 400);
+      assert.deepEqual(JSON.parse(refused.body), { error: "from must be a YYYY-MM-DD date" });
+
+      const retried = resultOf(await postJson(started.origin, listRequest({ from: "2026-12-18" })));
+      assert.deepEqual(entryIds(retried), ["time-2", "time-3"]);
+      assert.equal(obj(retried["totals"])["count"], 2);
+    });
+  });
+
+  it("D2: refuses an empty to bound and accepts an inclusive upper date on the same ledger", async () => {
+    await withHarness(async (started) => {
+      await seedThreeEntries(started.store);
+
+      const refused = await postJson(started.origin, listRequest({ to: "" }));
+      assert.equal(refused.status, 400);
+      assert.deepEqual(JSON.parse(refused.body), { error: "to must be a YYYY-MM-DD date" });
+
+      const retried = resultOf(await postJson(started.origin, listRequest({ to: "2026-12-18" })));
+      assert.deepEqual(entryIds(retried), ["time-1", "time-2"]);
+      assert.equal(obj(retried["totals"])["count"], 2);
     });
   });
 });
