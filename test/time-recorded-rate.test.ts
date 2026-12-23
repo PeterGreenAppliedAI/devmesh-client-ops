@@ -46,7 +46,7 @@ function hasField(entry: Record<string, unknown>, field: string): boolean {
  * `Planning`, created while its engagement charges $40, then the engagement is
  * repriced to $125 and the workspace bounds become $50 and $150.
  */
-async function recordedFixture(): Promise<{ readonly store: Store; readonly dir: string }> {
+async function recordedFixture(parentRate = 125): Promise<{ readonly store: Store; readonly dir: string }> {
   const dir = tempDir();
   const store = await openStore(dir);
   stores.push(store);
@@ -64,8 +64,8 @@ async function recordedFixture(): Promise<{ readonly store: Store; readonly dir:
   assert.equal(created.id, "time-1");
   assert.equal(created.rate, 40, "the entry recorded the engagement's $40 at creation");
   assert.equal(created.rateInherited, true, "an omitted rate records an inherited basis");
-  await store.updateEngagement("engagement-1", { hourlyRate: 125 });
-  await store.updateTimeSettings({ lowest_hourly_rate: 50, highest_hourly_rate: 150 });
+  await store.updateEngagement("engagement-1", { hourlyRate: parentRate });
+  if (parentRate <= 150) await store.updateTimeSettings({ lowest_hourly_rate: 50, highest_hourly_rate: 150 });
   return { store, dir };
 }
 
@@ -95,6 +95,121 @@ describe("repeating and changing a time entry's recorded price", () => {
     assert.equal(snapshotEntry.rateInherited, true);
     assert.equal(snapshotEntry.hours, 1);
     assert.equal(snapshotEntry.amount, 40);
+  });
+
+  it("accepts an inherited $42.50 client fallback, an in-band repetition and an inherited zero", async () => {
+    const dir = tempDir();
+    const store = await openStore(dir);
+    stores.push(store);
+    await store.createClient({ name: "Acme", hourlyRate: 42.5 });
+    await store.createEngagement({ clientId: "client-1", name: "Retainer", roundingRule: "quarter_hour" });
+    const created = await store.createTimeEntry({
+      engagementId: "engagement-1",
+      date: "2026-12-18",
+      minutes: 60,
+      kind: "prep",
+      type: "billable",
+      description: "Planning",
+      state: "confirmed",
+    });
+    assert.equal(created.rate, 42.5, "the client fallback supplied the recorded basis");
+    assert.equal(created.rateInherited, true);
+    await store.updateTimeSettings({ lowest_hourly_rate: 50, highest_hourly_rate: 150 });
+
+    const repeated = await store.updateTimeEntry("time-1", { rate: 42.5, description: "Planning revised" });
+    assert.equal(repeated.rate, 42.5, "the historical $42.50 is its own exception");
+    assert.equal(repeated.rateInherited, true, "a matching number keeps its original field");
+    assert.equal(repeated.description, "Planning revised");
+    assert.equal(repeated.amount, 42.5);
+    const raw = savedEntry(dir);
+    assert.equal(raw["inheritedRate"], 42.5);
+    assert.equal(hasField(raw, "rate"), false);
+
+    // A changed valid number becomes an explicit rate.
+    const changed = await store.updateTimeEntry("time-1", { rate: 50 });
+    assert.equal(changed.rate, 50);
+    assert.equal(changed.rateInherited, undefined, "a changed number is an explicit replacement");
+    assert.equal(changed.amount, 50);
+    assert.equal(savedEntry(dir)["rate"], 50);
+    assert.equal(hasField(savedEntry(dir), "inheritedRate"), false);
+
+    // Once changed, the old $42.50 is no longer the record's own price.
+    const before = readFileSync(storePath(dir), "utf8");
+    const snapshotBefore = JSON.stringify(store.snapshot());
+    await assert.rejects(() => store.updateTimeEntry("time-1", { rate: 42.5 }), /Enter an hourly rate from \$50\.00 to \$150\.00/);
+    assert.equal(readFileSync(storePath(dir), "utf8"), before, "the refusal writes no byte");
+    assert.equal(JSON.stringify(store.snapshot()), snapshotBefore, "the refusal leaves the snapshot unchanged");
+
+    // An inherited zero repeats as zero and stays inherited; a changed zero is
+    // the independent unpaid-work exception.
+    const zeroDir = tempDir();
+    const zeroStore = await openStore(zeroDir);
+    stores.push(zeroStore);
+    await zeroStore.createClient({ name: "Acme" });
+    await zeroStore.createEngagement({ clientId: "client-1", name: "Retainer", hourlyRate: 0, roundingRule: "quarter_hour" });
+    const zero = await zeroStore.createTimeEntry({
+      engagementId: "engagement-1",
+      date: "2026-12-18",
+      minutes: 60,
+      kind: "prep",
+      type: "billable",
+      description: "Pro bono",
+      state: "confirmed",
+    });
+    assert.equal(zero.rate, 0);
+    assert.equal(zero.rateInherited, true);
+    await zeroStore.updateTimeSettings({ lowest_hourly_rate: 50, highest_hourly_rate: 150 });
+    const zeroRepeated = await zeroStore.updateTimeEntry("time-1", { rate: 0 });
+    assert.equal(zeroRepeated.rate, 0, "an inherited zero repeats");
+    assert.equal(zeroRepeated.rateInherited, true, "the matching zero keeps its inherited field");
+    assert.equal(savedEntry(zeroDir)["inheritedRate"], 0);
+    assert.equal(hasField(savedEntry(zeroDir), "rate"), false);
+  });
+
+  it("refuses a different out-of-band parent price, another entry's price and a previously refused number", async () => {
+    const { store, dir } = await recordedFixture(200);
+    // Another entry's price confers no exception: time-2 records an out-of-band
+    // $200 by inheriting it from a different engagement.
+    await store.createEngagement({ clientId: "client-1", name: "Second", hourlyRate: 200, roundingRule: "quarter_hour" });
+    const other = await store.createTimeEntry({
+      engagementId: "engagement-2",
+      date: "2026-12-18",
+      minutes: 30,
+      kind: "prep",
+      type: "billable",
+      description: "Other",
+      state: "confirmed",
+    });
+    assert.equal(other.id, "time-2");
+    assert.equal(other.rate, 200, "the other entry recorded its own out-of-band price");
+    assert.equal(other.rateInherited, true);
+    await store.updateTimeSettings({ lowest_hourly_rate: 50, highest_hourly_rate: 150 });
+    const before = readFileSync(storePath(dir), "utf8");
+    const snapshotBefore = JSON.stringify(store.snapshot());
+    const refusal = /Enter an hourly rate from \$50\.00 to \$150\.00, or \$0\.00 for unpaid work\./;
+
+    // The engagement now charges $200, out of band, and that is not time-1's price.
+    await assert.rejects(() => store.updateTimeEntry("time-1", { rate: 200 }), refusal);
+    await assert.rejects(() => store.updateTimeEntry("time-1", { rate: 200 }), refusal);
+    // A refused number cannot become a later exception.
+    await assert.rejects(() => store.updateTimeEntry("time-1", { rate: 40.01 }), refusal);
+    await assert.rejects(() => store.updateTimeEntry("time-1", { rate: 40.01 }), refusal);
+    assert.equal(readFileSync(storePath(dir), "utf8"), before, "the refusals write no byte");
+    assert.equal(JSON.stringify(store.snapshot()), snapshotBefore, "the refusals leave the snapshot unchanged");
+    assert.equal(savedEntry(dir)["inheritedRate"], 40, "the recorded basis stays stored");
+
+    // A valid replacement is queued ahead of the old out-of-band rate, and the
+    // second edit sees the replacement, not the superseded basis.
+    const queued = await Promise.allSettled([
+      store.updateTimeEntry("time-1", { rate: 55 }),
+      store.updateTimeEntry("time-1", { rate: 40 }),
+    ]);
+    assert.equal(queued[0]!.status, "fulfilled", "the valid replacement is accepted");
+    assert.equal(queued[0]!.value.rate, 55);
+    assert.equal(queued[0]!.value.rateInherited, undefined);
+    assert.equal(queued[1]!.status, "rejected", "the old out-of-band rate is refused after the replacement");
+    assert.equal(savedEntry(dir)["rate"], 55, "the valid replacement is the stored price");
+    assert.equal(hasField(savedEntry(dir), "inheritedRate"), false);
   });
 
   it("accepts a rate-only repetition of the recorded inherited number", async () => {
