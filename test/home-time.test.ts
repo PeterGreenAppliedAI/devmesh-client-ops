@@ -745,6 +745,13 @@ describe("registered Home weekly summary", () => {
             assert.ok(header.actions!.right <= header.contentRight + 2, `${where}: the actions stay inside the header`);
             assert.equal(await panel.locator("[data-week-link]").count(), 5, `${where}: Home keeps Log time, Open Time and three shortcuts`);
           }
+          // The header's second column lines up with the heading and date group.
+          const opposite = route.mode === "time" ? header.qualifier : header.actions;
+          assert.ok(opposite !== null, `${where}: the header's second column is drawn`);
+          assert.ok(
+            Math.abs(opposite!.top - header.heading.top) <= header.heading.height + header.range.height,
+            `${where}: the ${route.mode === "time" ? "Confirmed hours" : "weekly actions"} aligns with the heading and date group (column top ${opposite!.top.toFixed(1)}, heading top ${header.heading.top.toFixed(1)})`,
+          );
           // The figures share one row above the meter, ordered left to right, and
           // the meter track spans their combined width.
           assert.equal(await panel.locator("[data-week-total]").innerText(), "20 h", `${where}: the confirmed total`);
