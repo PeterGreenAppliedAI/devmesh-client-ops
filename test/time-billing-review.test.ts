@@ -24,7 +24,9 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { describe, it } from "node:test";
-import { readForm, type FormPage } from "./form-page.ts";
+import { FormPage, readForm } from "./form-page.ts";
+import type { BrowserPage } from "./browser-styles.ts";
+import type { Locator } from "playwright-core";
 import { Page, attrOf, exactText, visibleText } from "./page-reader.ts";
 import {
   ReviewCase,
@@ -740,6 +742,215 @@ describe("time and billing review W10 timer start", () => {
         ledgerEntryIds: ["time-1"],
       }, "the emitted W10 diagnostic records the running Launch session and the unchanged time-1 ledger");
       assert.equal(JSON.stringify(diagnostic).includes(REVIEW_INSTANT), true, "the diagnostic retains the fixed start instant");
+    } finally {
+      await workspace.close();
+    }
+  });
+});
+
+describe("time and billing review W10/W11 invoice preview", () => {
+  const settings = { width: 1366, theme: "light", javaScriptEnabled: true } as const;
+  const MEMO_LINES = [
+    "Invoice DEMO-12, period 12/14 to 12/18",
+    "12/14 North: North planning, 0.75 hrs $100 $75",
+    "North: 0.75 hrs $75",
+    "Total: 0.75 hrs $75",
+  ];
+  const MEMO = MEMO_LINES.join("\n");
+
+  /** Read the memo panel and the total headline out of one rendered document. */
+  function readMemoAndTotal(html: string): { readonly memo: string; readonly total: string; readonly alert: string } {
+    const parsed = new Page(html);
+    const memoText = exactText(parsed.withAttr("data-invoice-memo-text")[0]);
+    const total = visibleText(parsed.within(parsed.withAttr("data-invoice-total")[0], "data-invoice-amount")[0]);
+    return { memo: memoText, total, alert: alertText(html) };
+  }
+
+  /**
+   * The verified configured opening of the preview page: navigate to
+   * /time/invoice-memo and read the period form, the displayed DEMO- prefix,
+   * the empty suffix and the enabled Update preview button without clicking it.
+   */
+  async function openConfiguredPreview(
+    recorder: ReviewCase,
+    page: BrowserPage,
+    origin: string,
+  ): Promise<{ readonly html: string; readonly form: FormPage } | null> {
+    const opened = await observeNavigation(recorder, page, "/time/invoice-memo", origin);
+    if (opened === null) return null;
+    assert.equal(opened.status, 200, "the Invoice memo page answers 200");
+    const parsed = new Page(opened.html);
+    const form = new FormPage(parsed, parsed.withAttr("data-invoice-period")[0]);
+    assert.equal(form.action, "/time/invoice-memo/preview", "the period form posts to the preview target");
+    assert.equal(form.method, "post", "the period form posts natively");
+    assert.equal(form.submitLabel, "Update preview", "the one submitter reads Update preview");
+    assert.equal(visibleText(parsed.withAttr("data-invoice-prefix")[0]), "DEMO-", "the form shows the configured DEMO- prefix");
+    assert.equal(form.value("suffix"), "", "the initial suffix is empty");
+    assert.equal(form.control("suffix")?.enabled, true, "the suffix control is enabled");
+    const submitter = page.locator('form[data-invoice-period] button[type="submit"]');
+    assert.equal(await submitter.count(), 1, "the period form renders one Update preview control");
+    assert.equal(await submitter.isEnabled(), true, "Update preview is enabled with a configured prefix");
+    return { html: opened.html, form };
+  }
+
+  /** Fill the suffix and the inclusive period of the scope's period form. */
+  async function fillPeriod(
+    page: BrowserPage,
+    suffix: string,
+  ): Promise<Locator> {
+    const form = page.locator("form[data-invoice-period]");
+    assert.equal(await form.count(), 1, "the page shows one period form");
+    await form.locator('[name="suffix"]').fill(suffix);
+    await form.locator('[name="from"]').fill("2026-12-14");
+    await form.locator('[name="to"]').fill("2026-12-18");
+    return form.locator('button[type="submit"]');
+  }
+
+  it("D1: with DEMO configured, Update preview posts the suffix and D1 dates and shows the memo, total and unchanged assignment", async (t) => {
+    const recorder = new ReviewCase("W10/W11-invoice-preview", "W10/W11", "complete", settings);
+    const workspace = await openReviewServer();
+    try {
+      await seedComplete(workspace.store);
+      recorder.setFixture(completeSeedProblems(workspace.store.snapshot()));
+      const baseline = JSON.stringify(workspace.store.snapshot());
+      const preSummary = summarizeInvoicePreview(workspace.store.snapshot());
+      assert.equal(preSummary.entry?.invoiceNumber, "", "time-1 starts with an empty invoice number");
+      assert.equal(
+        workspace.store.snapshot().timeEntries?.some((entry) => entry.invoiceNumber === "DEMO-12") ?? false,
+        false,
+        "the DEMO-12 number has not been assigned to an invoice",
+      );
+      recorder.recordState([], preSummary);
+      let previewPosts = 0;
+      await withReviewBrowser(recorder, settings, async (page) => {
+        page.on("request", (request) => {
+          if (request.method() === "POST" && new URL(request.url()).pathname === "/time/invoice-memo/preview") {
+            previewPosts += 1;
+          }
+        });
+        const opened = await openConfiguredPreview(recorder, page, workspace.origin);
+        if (opened === null) return;
+
+        recorder.at("fill");
+        const submitter = await fillPeriod(page, "12");
+        const form = page.locator("form[data-invoice-period]");
+        assert.equal(await form.locator('[name="suffix"]').inputValue(), "12");
+        assert.equal(await form.locator('[name="from"]').inputValue(), "2026-12-14");
+        assert.equal(await form.locator('[name="to"]').inputValue(), "2026-12-18");
+
+        const submission = await observeSubmission(
+          recorder,
+          page,
+          submitter,
+          "/time/invoice-memo/preview",
+          workspace.origin,
+        );
+        if (submission === null) return;
+        assert.deepEqual(
+          submission.fields,
+          { suffix: "12", from: "2026-12-14", to: "2026-12-18" },
+          "exactly suffix, from and to are submitted with the D1 values",
+        );
+        assert.equal(submission.status, 200, "the preview answers 200");
+        assert.equal(submission.finalStatus, 200, "the rendered review page answers 200");
+        const refusal = alertText(submission.body);
+        assert.equal(refusal, "", `the preview shows no refusal, observed ${JSON.stringify(refusal)}`);
+        const { memo, total } = readMemoAndTotal(submission.body);
+        recorder.recordVisible(memo + "\n" + total);
+        assert.equal(memo, MEMO, "the memo shows the four D1 lines in order");
+        assert.equal(total, "$75", "the Invoice total headline shows $75");
+
+        recorder.at("state");
+        const snapshot = workspace.store.snapshot();
+        assert.equal(JSON.stringify(snapshot), baseline, "the read-only preview leaves the stored workspace unchanged");
+        const stored = snapshot.timeEntries?.find((entry) => entry.id === "time-1");
+        assert.equal(stored?.invoiceNumber, "", "time-1 retains an empty invoice number");
+        const problems: string[] = [];
+        if (previewPosts !== 1) problems.push(`expected one preview POST, observed ${previewPosts}`);
+        recorder.recordState(problems, { ...summarizeInvoicePreview(snapshot), previewPostCount: previewPosts });
+        assert.deepEqual(problems, [], "exactly one preview POST was observed");
+      });
+      const diagnostic = finishCase(t, recorder, {
+        response: { status: 200 },
+        navigation: { status: 200 },
+        visible: MEMO_LINES,
+      });
+      assert.equal(diagnostic.outcome, "pass");
+      assert.deepEqual(diagnostic.submitted, { suffix: "12", from: "2026-12-14", to: "2026-12-18" });
+      assert.equal(diagnostic.response?.status, 200);
+      assert.deepEqual(diagnostic.state.summary, {
+        invoicePrefix: "DEMO",
+        entry: {
+          id: "time-1",
+          date: "2026-12-14",
+          state: "confirmed",
+          type: "billable",
+          invoiceNumber: "",
+          minutes: 45,
+          rate: 100,
+        },
+        previewPostCount: 1,
+      }, "the emitted W10/W11 diagnostic records the prefix, time-1's unchanged assignment and the one preview POST");
+      assert.equal((diagnostic.visible ?? "").includes("Total: 0.75 hrs $75"), true, "the diagnostic keeps the total line");
+      assert.equal((diagnostic.visible ?? "").indexOf("Invoice DEMO-12"), 0, "the diagnostic keeps the memo's line order");
+    } finally {
+      await workspace.close();
+    }
+  });
+
+  it("D2: with an empty invoice prefix the memo page refuses setup before any preview submission", async (t) => {
+    const recorder = new ReviewCase("W10/W11-missing-prefix", "W10/W11", "complete", settings);
+    const workspace = await openReviewServer();
+    try {
+      await seedComplete(workspace.store);
+      await workspace.store.updateTimeSettings({ invoice_prefix: "" });
+      recorder.setFixture(completeSeedProblems(workspace.store.snapshot()));
+      let previewPosts = 0;
+      let served = "";
+      let failed = false;
+      await withReviewBrowser(recorder, settings, async (page) => {
+        page.on("request", (request) => {
+          if (request.method() === "POST" && new URL(request.url()).pathname === "/time/invoice-memo/preview") {
+            previewPosts += 1;
+          }
+        });
+        page.on("pageerror", () => {
+          failed = true;
+        });
+        const opened = await observeNavigation(recorder, page, "/time/invoice-memo", workspace.origin);
+        if (opened === null) return;
+        served = opened.html;
+        const parsed = new Page(served);
+        const prerequisite = parsed.withAttr("data-invoice-prefix-missing")[0];
+        const sentence = visibleText(prerequisite);
+        const links = parsed.links(prerequisite).map((anchor) => ({
+          href: anchor.href ?? "",
+          label: visibleText(anchor),
+        }));
+        const submitter = page.locator('form[data-invoice-period] button[type="submit"]');
+        const disabled = (await submitter.count()) === 1 && (await submitter.isDisabled());
+        recorder.at("visible");
+        recorder.recordVisible(sentence);
+        recorder.recordState([], { ...summarizeInvoicePreview(workspace.store.snapshot()), previewPostCount: previewPosts });
+        const diagnostic = finishCase(t, recorder, { expected: "fixture" });
+        assert.equal(diagnostic.outcome, "fixture", "a missing prefix is an incomplete fixture, not a failed preview");
+        assert.equal(opened.status, 200, "the Invoice memo page answers 200");
+        assert.equal(
+          sentence,
+          "Set an invoice prefix in Time settings before numbering and previewing invoices. Time settings",
+          "the prerequisite states the missing prefix and offers Time settings",
+        );
+        assert.deepEqual(links, [{ href: "/time#settings", label: "Time settings" }],
+          "the prerequisite links to Time settings");
+        assert.equal(disabled, true, "Update preview is disabled without clicking it");
+        assert.equal(await submitter.innerText(), "Update preview");
+        assert.equal(previewPosts, 0, "no preview POST is attempted");
+        assert.equal(failed, false, "the page raises no browser exception");
+        assert.ok(diagnostic.fixture.problems.includes("invoice_prefix missing"),
+          "the diagnostic names invoice_prefix missing");
+        assert.equal(recorder.response?.status, 200);
+      });
+      assert.ok(served.length > 0, "the memo page was read");
     } finally {
       await workspace.close();
     }
