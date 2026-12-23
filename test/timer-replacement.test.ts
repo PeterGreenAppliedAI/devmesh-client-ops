@@ -434,6 +434,181 @@ describe("start timer replacement", () => {
     assert.equal(replacement!.startedAt, "2026-12-18T09:10:00.000Z");
   });
 
+  it("D1: a refused Start timer from Time is corrected to South and Support with the Planning note kept", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    const ledger = await send(base, { path: "/time" });
+    assert.equal(ledger.status, 200, "the Time page answers 200");
+    const dialog = dialogOf(ledger.body).form;
+    assert.equal(dialog.value("note"), "", "the Start timer dialog offers an empty note");
+
+    const refused = await send(base, {
+      method: "POST",
+      path: dialog.action,
+      form: {
+        ...dialog.values,
+        clientId: "",
+        engagementId: "",
+        projectId: "",
+        kind: "prep",
+        note: "Planning",
+        startedAt: "",
+      },
+    });
+    assert.equal(refused.status, 400, "a fully cleared placement is refused");
+    const blankPlacement = correctionForm(refused.body);
+    assert.equal(blankPlacement.alert, "Choose a client, engagement or project.");
+    assert.equal(blankPlacement.value("clientId"), "", "the refusal keeps the blank client");
+    assert.equal(blankPlacement.value("engagementId"), "", "the refusal keeps the blank engagement");
+    assert.equal(blankPlacement.value("projectId"), "", "the refusal keeps the blank project");
+    assert.equal(blankPlacement.value("kind"), "prep", "the refusal keeps the Prep kind");
+    assert.equal(blankPlacement.value("note"), "Planning", "the refusal keeps the note");
+    assert.equal(blankPlacement.value("startedAt"), "", "the refusal keeps the empty session identity");
+    const firstNote = blankPlacement.visible("note");
+    assert.ok(firstNote !== undefined, "the correction serves the visible note control");
+    assert.equal(firstNote!.label, "Note (optional)", "the note caption names the field optional");
+    assert.equal(firstNote!.optional, true, "the associated label marks the note optional");
+    assert.equal(firstNote!.required, false, "the note stays non-required");
+    assert.equal(firstNote!.value, "Planning", "the refused note reads back under Note (optional)");
+    const offeredClients = blankPlacement.visible("clientId")!.choices.map((choice) => ({
+      value: choice.value,
+      label: choice.label,
+    }));
+    assert.ok(
+      offeredClients.some((choice) => choice.value === "client-2" && choice.label === "South"),
+      "the correction offers South as a client choice",
+    );
+    const offeredEngagements = blankPlacement.visible("engagementId")!.choices.map((choice) => ({
+      value: choice.value,
+      label: choice.label,
+    }));
+    assert.ok(
+      offeredEngagements.some((choice) => choice.value === "engagement-2" && choice.label === "Support") &&
+        offeredEngagements.some((choice) => choice.value === "engagement-3" && choice.label === "Sales"),
+      "the correction offers South's engagements with their stored IDs",
+    );
+    assert.equal(store.snapshot().runningTimer, null, "the refusal leaves the timer slot empty");
+
+    const southOnly = await send(base, {
+      method: "POST",
+      path: blankPlacement.action,
+      form: { ...blankPlacement.values, clientId: "client-2" },
+    });
+    assert.equal(southOnly.status, 400, "an ambiguous client is refused");
+    const ambiguous = correctionForm(southOnly.body);
+    assert.equal(
+      ambiguous.alert,
+      "Choose an engagement for South (client-2) from Support (engagement-2), Sales (engagement-3).",
+    );
+    assert.equal(ambiguous.value("clientId"), "client-2", "the correction keeps South selected");
+    assert.equal(ambiguous.value("engagementId"), "", "the correction keeps the empty engagement");
+    assert.equal(ambiguous.value("projectId"), "", "the correction keeps the empty project");
+    assert.equal(ambiguous.value("kind"), "prep", "the correction keeps Prep selected");
+    assert.equal(ambiguous.value("startedAt"), "", "the correction keeps the empty session identity");
+    const secondNote = ambiguous.visible("note");
+    assert.ok(secondNote !== undefined, "the correction still serves the visible note control");
+    assert.equal(secondNote!.label, "Note (optional)", "the note caption still names the field optional");
+    assert.equal(secondNote!.optional, true, "the retried correction still marks the note optional");
+    assert.equal(secondNote!.required, false, "the retried correction keeps the note non-required");
+    assert.equal(secondNote!.value, "Planning", "Planning stays under Note (optional)");
+    assert.equal(store.snapshot().runningTimer, null, "the ambiguous client still leaves the timer slot empty");
+
+    const chosen = await send(base, {
+      method: "POST",
+      path: ambiguous.action,
+      form: { ...ambiguous.values, engagementId: "engagement-2" },
+    });
+    assert.equal(chosen.status, 303, "the corrected submission redirects");
+    assert.equal(chosen.headers.location, "/time", "the corrected submission returns to Time");
+    const running = store.snapshot().runningTimer;
+    assert.ok(running !== null, "the corrected submission starts one timer");
+    assert.equal(running!.clientId, "client-2");
+    assert.equal(running!.engagementId, "engagement-2");
+    assert.equal(running!.projectId, undefined, "the corrected timer carries no project");
+    assert.equal(running!.kind, "prep");
+    assert.equal(running!.note, "Planning");
+  });
+
+  it("D2: an unchanged retry of a refused Start timer keeps South, Research and the empty optional note", async () => {
+    const clock = controlledClock();
+    const { store, base } = await startApp(clock);
+    await seed(store);
+
+    const ledger = await send(base, { path: "/time" });
+    assert.equal(ledger.status, 200, "the Time page answers 200");
+    const dialog = dialogOf(ledger.body).form;
+    assert.equal(dialog.value("kind"), "research", "the dialog defaults to Research");
+    assert.equal(dialog.value("note"), "", "the dialog offers an empty note");
+
+    const refused = await send(base, {
+      method: "POST",
+      path: dialog.action,
+      form: { ...dialog.values, clientId: "client-2" },
+    });
+    assert.equal(refused.status, 400, "an ambiguous client is refused");
+    const message =
+      "Choose an engagement for South (client-2) from Support (engagement-2), Sales (engagement-3).";
+    const check = (html: string, where: string): FormPage => {
+      const form = correctionForm(html);
+      assert.equal(form.alert, message, `${where}: the correction states the refusal in the alert`);
+      assert.equal(form.value("clientId"), "client-2", `${where}: South stays selected`);
+      assert.equal(
+        form.visible("clientId")!.choices.find((choice) => choice.selected)?.label,
+        "South",
+        `${where}: the client selector shows South`,
+      );
+      assert.equal(form.value("engagementId"), "", `${where}: the engagement stays blank`);
+      assert.equal(form.value("projectId"), "", `${where}: the project stays blank`);
+      assert.equal(form.value("kind"), "research", `${where}: Research stays selected`);
+      assert.equal(
+        form.visible("kind")!.choices.find((choice) => choice.selected)?.label,
+        "Research",
+        `${where}: the kind selector shows Research`,
+      );
+      assert.equal(form.value("startedAt"), "", `${where}: the session identity stays empty`);
+      const note = form.visible("note");
+      assert.ok(note !== undefined, `${where}: the correction serves the visible note control`);
+      assert.equal(note!.label, "Note (optional)", `${where}: the note caption names the field optional`);
+      assert.equal(note!.optional, true, `${where}: the associated label marks the note optional`);
+      assert.equal(note!.required, false, `${where}: the note stays non-required`);
+      assert.equal(note!.enabled, true, `${where}: the empty note control stays enabled`);
+      assert.equal(note!.value, "", `${where}: the note stays empty`);
+      assert.ok("note" in form.values, `${where}: the empty note is part of the submitted values`);
+      assert.equal(form.values["note"], "", `${where}: the empty note submits as the empty string`);
+      assert.equal(store.snapshot().runningTimer, null, `${where}: the timer slot stays empty`);
+      return form;
+    };
+
+    const first = check(refused.body, "first refusal");
+    const offeredEngagements = first.visible("engagementId")!.choices;
+    assert.ok(
+      offeredEngagements.some((choice) => choice.value === "engagement-2" && choice.label === "Support") &&
+        offeredEngagements.some((choice) => choice.value === "engagement-3" && choice.label === "Sales"),
+      "the correction offers Support and Sales with their stored IDs",
+    );
+
+    const retried = await send(base, { method: "POST", path: first.action, form: { ...first.values } });
+    assert.equal(retried.status, 400, "the unchanged retry is refused again");
+    const second = check(retried.body, "unchanged retry");
+
+    const chosen = await send(base, {
+      method: "POST",
+      path: second.action,
+      form: { ...second.values, engagementId: "engagement-3" },
+    });
+    assert.equal(chosen.status, 303, "the corrected submission redirects");
+    assert.equal(chosen.headers.location, "/time", "the corrected submission returns to Time");
+    const running = store.snapshot().runningTimer;
+    assert.ok(running !== null, "the corrected submission starts one timer");
+    assert.equal(running!.clientId, "client-2");
+    assert.equal(running!.engagementId, "engagement-3");
+    assert.equal(running!.projectId, undefined, "the corrected timer carries no project");
+    assert.equal(running!.kind, "research");
+    assert.equal(running!.note, "", "the timer records the empty-string note");
+  });
+
   it("treats a submitted placement group as the selection and keeps the page placement for kind or note alone", async () => {
     const clock = controlledClock();
     const { store } = await startApp(clock);
