@@ -250,8 +250,11 @@ const INVOICE_PAGE = "/time/invoice-memo";
  * The field association of one shared limit refusal. A `ValidationError`
  * carrying `field === 'minutes'` or `'rate'` is attached to the visible
  * control of that name, keeping the store's shared message and the submitted
- * digits; anything else, including a refusal whose control this form does not
- * show, falls back to the ordinary message scan.
+ * digits; a settings refusal naming one hourly-rate bound is attached to that
+ * bound's supplied control, preferring the bound the policy named and falling
+ * back to the other bound when only that one was supplied. Anything else,
+ * including a refusal whose control this form does not show, falls back to the
+ * ordinary message scan.
  */
 function limitFieldErrors(
   error: ValidationError,
@@ -260,14 +263,28 @@ function limitFieldErrors(
   context?: LimitFieldContext,
 ): readonly FieldError[] | undefined {
   const associated = (error as ValidationError & { readonly field?: string }).field;
+  const visible = (candidate: string): FieldSpec | undefined =>
+    fields.find((field) => field.name === candidate && field.hidden !== true);
+  if (associated === "lowest_hourly_rate" || associated === "highest_hourly_rate") {
+    // A reversed pair belongs to the lowest control, and a one-sided conflict
+    // belongs to whichever side the submission actually carried, so the person
+    // is shown the value they must change.
+    const other = associated === "lowest_hourly_rate" ? "highest_hourly_rate" : "lowest_hourly_rate";
+    const field = visible(associated) ?? visible(other);
+    if (field === undefined) return undefined;
+    const value = values[field.name];
+    return [
+      value === undefined
+        ? { field: field.name, message: error.message }
+        : { field: field.name, message: error.message, value },
+    ];
+  }
   if (associated !== "minutes" && associated !== "rate") return undefined;
   // A derived duration refusal belongs to whatever control determines the
   // duration on this form: the ordinary Minutes control where the form has
   // one, and the local end control on a timer stop or a timer end correction,
   // where the submitted end itself is the value the person must change.
   const name = associated === "minutes" && context?.minutesField !== undefined ? context.minutesField : associated;
-  const visible = (candidate: string): FieldSpec | undefined =>
-    fields.find((field) => field.name === candidate && field.hidden !== true);
   const field = visible(name) ?? visible(associated);
   if (field === undefined) return undefined;
   const value = values[field.name];
