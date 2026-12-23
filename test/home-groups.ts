@@ -795,12 +795,11 @@ export async function homeLayout(view: BrowserPage, viewport: HomeViewport): Pro
   const tiles: HomeTileLayout[] = [];
   for (const card of cards) {
     const tile = await tileLayout(view, card);
-    const indexAt = boundaries.findIndex((edge, index) =>
-      Math.abs(edge - tile.box.left) <= 1.5 &&
-      Math.abs(edge + tracks[index]! - tile.box.right) <= 1.5,
+    const spanned = countTracks(tile.box, boundaries, tracks);
+    assert.ok(
+      spanned >= 1,
+      `${card}: the tile occupies at least one complete summary track, got ${spanned}`,
     );
-    const spanned = indexAt < 0 ? countTracks(tile.box, boundaries, tracks) : 1;
-    assert.ok(spanned >= 1, `${card}: the tile occupies at least one track`);
     tiles.push({ ...tile, spannedTracks: spanned });
   }
   const tops = tiles.map((tile) => tile.box.top);
@@ -817,7 +816,7 @@ function countTracks(box: Box, boundaries: readonly number[], widths: readonly n
     const end = edge + widths[index]!;
     if (box.left <= edge + LAYOUT_EPSILON && box.right >= end - LAYOUT_EPSILON) covered += 1;
   }
-  return Math.max(covered, 1);
+  return covered;
 }
 
 /** One edge rule read from the browser's own computed style and rendered box. */
@@ -963,7 +962,7 @@ export async function homeAgendaLayout(view: BrowserPage): Promise<HomeAgendaLay
 /** Candidate locators for one grid child, keyed by the panel it carries. */
 function panelLocatorOf(view: BrowserPage, key: string): Locator {
   return key === "agenda"
-    ? view.locator("main .home-grid > .home-work")
+    ? homeAgendaOf(view)
     : view.locator(`main .home-grid [data-panel="${key}"]`);
 }
 
@@ -1030,7 +1029,11 @@ export async function homeGridLayout(view: BrowserPage, viewport: HomeViewport):
     index === 0 || Math.abs(box.left - boxes[index - 1]!.left) > LAYOUT_EPSILON,
   );
   const oneRow = boxes.length > 1 ? alignedTops && ordered && distinctColumns && rows === 1 : true;
-  const sideBySide = boxes.length > 1 && oneRow && columns.every((column, index) => column > 0 && columns.indexOf(column) === index);
+  // The agenda keeps the wider of the two columns: a companion beside an agenda
+  // rendered narrower than itself is not side by side, whatever its wrapper says.
+  const widerAgenda = boxes.length > 1 && boxes[0]!.width > boxes[1]!.width + LAYOUT_EPSILON;
+  const sideBySide = boxes.length > 1 && oneRow && widerAgenda &&
+    columns.every((column, index) => column > 0 && columns.indexOf(column) === index);
   return { tracks: tracks.length, trackWidths: tracks, panels: keys, columns, boxes, rows, sideBySide };
 }
 

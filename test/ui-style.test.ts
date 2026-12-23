@@ -26,13 +26,14 @@ import {
   inspectStylesheet,
   sameComputedColor,
   withDetachedPage,
+  renderedBox,
   LAYOUT_EPSILON,
   type BrowserFixture,
   type BrowserPage,
 } from "./browser-styles.ts";
 
 type BrowserView = BrowserPage;
-import { homeAgendaLayout, homeLayout, readHome, homeCounts } from "./home-groups.ts";
+import { homeAgendaLayout, homeLayout, homeTileOf, readHome, homeCounts } from "./home-groups.ts";
 import { servedStyles, sharedStyle, stylesheetBlocks } from "./stylesheet.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 
@@ -1557,6 +1558,35 @@ describe("ui-style: reflow at the specified widths", () => {
         assert.ok(widths[0]! > widths[2]! + 0.5, `${theme}: the featured track is wider than the waiting track`);
         assert.equal(desktop.agenda.bodyInsetInside, true, `${theme}: the populated agenda rows sit inside the panel inset`);
       }
+
+      // D3: the Due this week tile moved 8 px right off its track keeps its own
+      // width, covers no complete track and is rejected by the occupancy check.
+      await browserFixture.withPage({ origin: server.origin, path: "/" }, { width: 1366, theme: "light" }, async (view) => {
+        const due = homeTileOf(view, "due");
+        const before = await renderedBox(due, "the due summary tile");
+        const ordinary = await homeLayout(view, { width: 1366, theme: "light" });
+        assert.equal(ordinary.tiles[1]!.spannedTracks, 1, "the ordinary due tile occupies one summary track");
+        await due.evaluate((element) => {
+          (element as HTMLElement).style.transform = "translateX(8px)";
+        });
+        const moved = await renderedBox(due, "the moved due summary tile");
+        assert.ok(
+          Math.abs(moved.left - (before.left + 8)) <= LAYOUT_EPSILON,
+          `the due tile is displaced 8 px right, got ${moved.left - before.left}`,
+        );
+        assert.ok(
+          Math.abs(moved.width - before.width) <= LAYOUT_EPSILON,
+          `the moved due tile keeps its width, got ${moved.width} against ${before.width}`,
+        );
+        await assert.rejects(
+          () => homeLayout(view, { width: 1366, theme: "light" }),
+          (error: unknown) => {
+            const message = error instanceof Error ? error.message : String(error);
+            return /\bdue\b/.test(message) && /\b0\b/.test(message);
+          },
+          "D3: a due tile covering no complete track is reported with its card and a count of 0",
+        );
+      });
 
       assert.equal(UI_STYLE.split(".group li.row:last-child{").length - 1, 1, "one copy of the last-row rule");
     } finally {
