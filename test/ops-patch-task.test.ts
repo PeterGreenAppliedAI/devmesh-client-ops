@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { patchTaskOperation } from "../src/ops-writes.ts";
 import type { Snapshot, Store } from "../src/store.ts";
 import { startHarness, type McpHarness } from "./mcp-harness.ts";
 
@@ -107,6 +108,108 @@ describe("store: the queued beforeEdit callback", () => {
       assert.equal(saved.title, "Plain edit", "a subsequent two-argument edit succeeds");
       const stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
       assert.equal(stored?.title, "Plain edit");
+    });
+  });
+});
+
+describe("operations: patch_task directly", () => {
+  it("edits only the due date, keeping a dated note and every other field untouched", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      await started.store.addTaskNote("task-1", "Outline approved");
+      const original = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
+      assert.ok(original !== undefined);
+
+      const result = await patchTaskOperation(started.store, { taskId: "task-1", dueDate: "2026-12-28" });
+      assert.deepEqual(result.changes, { dueDate: { old: "2026-12-24", new: "2026-12-28" } });
+      assert.equal(result.task.dueDate, "2026-12-28");
+      assert.equal(result.task.title, "Prepare outline");
+      assert.equal(result.task.owner, "Mira");
+      assert.equal(result.task.status, "waiting");
+      assert.equal(result.task.priority, "high");
+      assert.equal(result.task.context, "Keep the appendix");
+      assert.equal(result.task.projectId, "project-1");
+      assert.deepEqual(result.task.scope, {
+        client: { id: "client-1", name: "North" },
+        engagement: { id: "engagement-1", name: "Build" },
+        project: { id: "project-1", name: "Launch" },
+      });
+
+      const stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
+      assert.ok(stored !== undefined);
+      assert.deepEqual(stored, { ...original, dueDate: "2026-12-28" }, "only the date is replaced");
+      assert.deepEqual(stored.notes, [{ text: "Outline approved", at: "2026-12-20T12:00:00.000Z" }]);
+    });
+  });
+
+  it("keeps literal multiline context, replaces the complete context, clears text and removes a blank date", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      const literal = "  Line one\nLine two  ";
+      const replaced = await patchTaskOperation(started.store, { taskId: "task-1", context: literal });
+      assert.deepEqual(replaced.changes, { context: { old: "Keep the appendix", new: literal } });
+      assert.equal(replaced.task.context, literal, "context is stored literally and replaces the whole value");
+      assert.equal(replaced.task.owner, "Mira", "omitted fields are preserved");
+
+      const blanked = await patchTaskOperation(started.store, { taskId: "task-1", owner: "", context: "" });
+      assert.deepEqual(blanked.changes, {
+        owner: { old: "Mira", new: "" },
+        context: { old: literal, new: "" },
+      });
+      assert.equal(blanked.task.owner, "");
+      assert.equal(blanked.task.context, "");
+
+      const undated = await patchTaskOperation(started.store, { taskId: "task-1", dueDate: "" });
+      assert.deepEqual(undated.changes, { dueDate: { old: "2026-12-24", new: null } });
+      assert.equal("dueDate" in undated.task, false, "a blank date removes the optional field");
+      const stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
+      assert.equal(stored?.dueDate, undefined);
+      assert.equal(stored?.title, "Prepare outline", "the title stays as stored");
+    });
+  });
+
+  it("reports an empty change map and keeps the activity count on a same-value submission", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      const activityBefore = started.store.snapshot().activity?.length ?? 0;
+      const documentBefore = committed(started);
+      const result = await patchTaskOperation(started.store, { taskId: "task-1", title: "Prepare outline" });
+      assert.deepEqual(result.changes, {}, "no difference means no change pair");
+      assert.equal(result.task.title, "Prepare outline");
+      assert.equal(started.store.snapshot().activity?.length ?? 0, activityBefore, "a same-value edit records nothing");
+      assert.equal(committed(started), documentBefore, "a same-value edit writes the same document");
+    });
+  });
+
+  it("refuses an empty edit and unknown or effectively archived targets", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      await assert.rejects(
+        patchTaskOperation(started.store, { taskId: "task-1" }),
+        /Supply at least one field to change\./,
+      );
+      await assert.rejects(
+        patchTaskOperation(started.store, { taskId: "task-99", title: "Nowhere" }),
+        /Unknown task task-99\./,
+      );
+      await started.store.setArchived("task", "task-1", true);
+      await assert.rejects(
+        patchTaskOperation(started.store, { taskId: "task-1", title: "Hidden" }),
+        /Unknown task task-1\./,
+      );
+    });
+  });
+
+  it("queues two edits without awaiting the first and reports the first saved value as the second old value", async () => {
+    await withStoreClock(async (started) => {
+      await seed(started.store);
+      const first = patchTaskOperation(started.store, { taskId: "task-1", title: "First saved" });
+      const second = patchTaskOperation(started.store, { taskId: "task-1", title: "Second saved" });
+      const [firstResult, secondResult] = await Promise.all([first, second]);
+      assert.deepEqual(firstResult.changes, { title: { old: "Prepare outline", new: "First saved" } });
+      assert.deepEqual(secondResult.changes, { title: { old: "First saved", new: "Second saved" } });
+      const stored = started.store.snapshot().tasks.find((entry) => entry.id === "task-1");
+      assert.equal(stored?.title, "Second saved");
     });
   });
 });

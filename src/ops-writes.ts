@@ -17,7 +17,7 @@
  * the returned record and a fresh committed snapshot to the shared detail
  * projection in `src/ops-records.ts`.
  */
-import { MissingRecordError } from "./model.ts";
+import { MissingRecordError, ValidationError } from "./model.ts";
 import { submitTranscript } from "./transcript-import.ts";
 import { transcriptService, type TranscriptImportOutcome } from "./transcript-store.ts";
 import type {
@@ -25,6 +25,7 @@ import type {
   ItemKind,
   ItemState,
   ProjectStatus,
+  Task,
   TaskNote,
   TaskPriority,
   TaskStatus,
@@ -38,6 +39,7 @@ import type {
   Snapshot,
   Store,
   TaskCreate,
+  TaskEdit,
   WorkItemCreate,
 } from "./store.ts";
 import { resolvePlacement, type Placement, type PlacementInput } from "./ops-placement.ts";
@@ -262,11 +264,12 @@ export async function createMeetingOperation(
  * absent id and an effectively archived task are the same refusal: the caller
  * sees the family's own unknown-target message.
  */
-function visibleTask(snapshot: Snapshot, taskId: string): void {
+function visibleTask(snapshot: Snapshot, taskId: string): Task {
   const task = snapshot.tasks.find((entry) => entry.id === taskId);
   if (task === undefined || isEffectivelyArchived(snapshot, task)) {
     throw new MissingRecordError(`Unknown task ${taskId}.`);
   }
+  return task;
 }
 
 /** Find one visible work item by its exact stored id; absent or hidden alike. */
@@ -283,6 +286,83 @@ function visibleItem(snapshot: Snapshot, itemId: string): void {
  * activity behaviour stay exactly those of the form's partial edit, and the
  * supplied status string is passed unchanged for the store to validate.
  */
+/** One scalar field of a task's saved record, as the change map reports it. */
+type PatchScalarField = "title" | "owner" | "dueDate" | "context";
+
+/** The editable scalar fields a supplied patch can actually change. */
+const PATCH_SCALAR_FIELDS: readonly PatchScalarField[] = ["title", "owner", "dueDate", "context"];
+
+/** One scalar value as the change map reports it: null when the stored record has none. */
+function scalarChangeValue(task: Task, field: PatchScalarField): string | null {
+  const value = task[field];
+  return value === undefined ? null : value;
+}
+
+/**
+ * The actual scalar differences between the task as it stood before the edit
+ * and the record the store saved: identical fields are absent, an absent
+ * optional value is reported as null, and links, derived scope and the note
+ * log are never part of the map.
+ */
+function taskChanges(
+  before: Task,
+  after: Task,
+  fields: readonly PatchScalarField[],
+): Record<string, { readonly old: string | null; readonly new: string | null }> {
+  const changes: Record<string, { readonly old: string | null; readonly new: string | null }> = {};
+  for (const field of fields) {
+    const oldValue = scalarChangeValue(before, field);
+    const newValue = scalarChangeValue(after, field);
+    if (oldValue !== newValue) changes[field] = { old: oldValue, new: newValue };
+  }
+  return changes;
+}
+
+/**
+ * Edit one visible task's permitted fields through the store's partial edit and
+ * report the saved record beside the fields that actually changed. Only the
+ * supplied editable properties are copied into the `TaskEdit`, untrimmed and
+ * with omitted keys left out, so the store keeps every other field, the task's
+ * note log and its parent links. The pre-edit record is captured inside the
+ * store's own queue turn through `updateTask`'s internal callback, so the
+ * comparison is made against exactly the record the edit replaced. An empty
+ * edit is refused before the queue runs.
+ */
+export async function patchTaskOperation(
+  store: Store,
+  args: Record<string, unknown>,
+): Promise<{
+  readonly task: OpsTaskDetail;
+  readonly changes: Readonly<Record<string, { readonly old: string | null; readonly new: string | null }>>;
+}> {
+  const taskId = optionalString(args, "taskId") ?? "";
+  visibleTask(store.snapshot(), taskId);
+  const edit: TaskEdit = {};
+  const title = optionalString(args, "title");
+  if (title !== undefined) edit.title = title;
+  const owner = optionalString(args, "owner");
+  if (owner !== undefined) edit.owner = owner;
+  const dueDate = optionalString(args, "dueDate");
+  if (dueDate !== undefined) edit.dueDate = dueDate;
+  const context = optionalString(args, "context");
+  if (context !== undefined) edit.context = context;
+  if (Object.keys(edit).length === 0) {
+    throw new ValidationError("Supply at least one field to change.");
+  }
+  let original: Task | undefined;
+  const saved = await store.updateTask(taskId, edit, (snapshot) => {
+    original = visibleTask(snapshot, taskId);
+  });
+  const before = original;
+  if (before === undefined) {
+    throw new Error("The queued task edit did not capture its pre-edit record.");
+  }
+  return {
+    task: taskDetail(store.snapshot(), saved),
+    changes: taskChanges(before, saved, PATCH_SCALAR_FIELDS),
+  };
+}
+
 export async function setTaskStatusOperation(
   store: Store,
   args: Record<string, unknown>,
