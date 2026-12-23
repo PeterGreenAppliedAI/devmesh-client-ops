@@ -6,10 +6,22 @@
  * records; the complete seed builds the engagement, project, settings and
  * confirmed entry downstream journeys depend on.
  */
+import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TestContext } from "node:test";
+import type { Browser, BrowserContext, Locator } from "playwright-core";
+import { registerRoutes } from "../../src/index.ts";
+import { startServer, type Routes, type StartedServer } from "../../src/server.ts";
 import { openStore, type Snapshot, type Store } from "../../src/store.ts";
+import {
+  VIEWPORT_HEIGHT,
+  launchChromium,
+  type BrowserPage,
+  type Theme,
+} from "../browser-styles.ts";
+import { Page, visibleText } from "../page-reader.ts";
 
 /** The fixed instant the whole review shares. */
 export const REVIEW_INSTANT = "2026-12-18T09:00:00.000Z";
@@ -188,4 +200,689 @@ export function completeSeedProblems(snapshot: Snapshot): readonly string[] {
     if (entry.roundingRule !== "quarter_hour") problems.push(`entry rounding rule is ${entry.roundingRule}`);
   }
   return problems;
+}
+
+// ---------------------------------------------------------------------------
+// Shared case recorder and outcome classification
+// ---------------------------------------------------------------------------
+
+/** The five shared result categories every review case is classified into. */
+export type OutcomeClass = "pass" | "fixture" | "review-run" | "validation" | "application";
+
+/** Which seed a case's fixture holds. */
+export type FixtureKind = "client-only" | "complete";
+
+/** The browser configuration a case ran under. */
+export interface BrowserSettings {
+  readonly width: number;
+  readonly theme: Theme;
+  readonly javaScriptEnabled: boolean;
+}
+
+/** One observed HTTP response: its status and Location header. */
+export interface ObservedResponse {
+  readonly status: number;
+  readonly location: string;
+}
+
+/** The browser's own follow-up navigation: method, final URL and status. */
+export interface ObservedNavigation {
+  readonly method: string;
+  readonly url: string;
+  readonly status: number;
+}
+
+/** The requested method, path, base and resolved address, retained even when absent. */
+export interface ObservedRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly base: string | null;
+  readonly address: string | null;
+}
+
+/** One recorded exception: its origin, stage, name, message and first frame. */
+export interface ObservedException {
+  readonly source: "page" | "review";
+  readonly stage: string;
+  readonly name: string;
+  readonly message: string;
+  readonly frame: string;
+}
+
+/** The compact record one case emits through the test context's diagnostic method. */
+export interface ReviewDiagnostic {
+  readonly case: string;
+  readonly workflow: string;
+  readonly fixture: {
+    readonly kind: FixtureKind;
+    readonly verified: boolean;
+    readonly problems: readonly string[];
+  };
+  readonly browser: BrowserSettings | null;
+  readonly stage: string;
+  readonly request: ObservedRequest | null;
+  readonly submitted: Readonly<Record<string, string>> | null;
+  readonly response: ObservedResponse | null;
+  readonly navigation: ObservedNavigation | null;
+  readonly visible: string | null;
+  readonly state: { readonly checked: boolean; readonly problems: readonly string[] };
+  readonly exception: ObservedException | null;
+  readonly outcome: OutcomeClass;
+  readonly reason: string;
+}
+
+/** The first stack frame outside Node's own internals, the originating review frame. */
+export function originatingFrame(error: unknown): string {
+  const stack = error instanceof Error ? (error.stack ?? "") : "";
+  for (const line of stack.split("\n").slice(1)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("at ")) continue;
+    if (trimmed.includes("node:")) continue;
+    return trimmed;
+  }
+  return "";
+}
+
+/** One message carried by an unknown thrown value. */
+export function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * One recorded review case: its label, its workflow ID, the fixture it was
+ * verified against, the browser it ran in, its current stage and every observed
+ * request, submission, response, navigation, visible outcome and exception. The
+ * record retains an absent response explicitly, so a fixture failure that stops
+ * before any request is told apart from a journey whose response never came.
+ */
+export class ReviewCase {
+  readonly label: string;
+  readonly workflow: string;
+  readonly fixtureKind: FixtureKind;
+  readonly browser: BrowserSettings | null;
+  stage = "setup";
+  request: ObservedRequest | null = null;
+  submitted: Readonly<Record<string, string>> | null = null;
+  response: ObservedResponse | null = null;
+  navigation: ObservedNavigation | null = null;
+  visible: string | null = null;
+  exception: ObservedException | null = null;
+  stateChecked = false;
+  stateProblems_: readonly string[] = [];
+  fixtureVerified = false;
+  fixtureProblems: readonly string[] = [];
+  finished = false;
+
+  constructor(label: string, workflow: string, fixtureKind: FixtureKind, browser: BrowserSettings | null = null) {
+    this.label = label;
+    this.workflow = workflow;
+    this.fixtureKind = fixtureKind;
+    this.browser = browser;
+  }
+
+  /** Move the case to a new stage, named in every later exception. */
+  at(stage: string): void {
+    this.stage = stage;
+  }
+
+  /** Record the fixture verification result: no problems means verified. */
+  setFixture(problems: readonly string[]): void {
+    this.fixtureProblems = [...problems];
+    this.fixtureVerified = problems.length === 0;
+  }
+
+  /** Record the requested method, path and base, keeping the address absent until resolved. */
+  recordRequest(method: string, path: string, base: string | null): void {
+    this.request = { method, path, base, address: null };
+  }
+
+  /** Record the resolved address the request targets. */
+  recordAddress(address: string): void {
+    if (this.request === null) {
+      this.request = { method: "", path: "", base: null, address };
+      return;
+    }
+    this.request = { ...this.request, address };
+  }
+
+  /** Record the actual submitted form fields, empty values kept. */
+  recordSubmitted(fields: Readonly<Record<string, string>>): void {
+    this.submitted = { ...fields };
+  }
+
+  /** Record one observed HTTP response. */
+  recordResponse(status: number, location: string): void {
+    this.response = { status, location };
+  }
+
+  /** Record the browser's own follow-up navigation. */
+  recordNavigation(method: string, url: string, status: number): void {
+    this.navigation = { method, url, status };
+  }
+
+  /** Record the visible refusal reason or verified visible outcome. */
+  recordVisible(text: string): void {
+    this.visible = text;
+  }
+
+  /** Record the committed-state check result. */
+  recordState(problems: readonly string[]): void {
+    this.stateChecked = true;
+    this.stateProblems_ = [...problems];
+  }
+
+  /** Record the first exception of the case; a page error is marked as the page's own. */
+  recordException(error: unknown, source: "page" | "review", stage: string = this.stage): void {
+    if (this.exception !== null) return;
+    const name = error instanceof Error ? error.name : typeof error;
+    this.exception = {
+      source,
+      stage,
+      name,
+      message: messageOf(error),
+      frame: originatingFrame(error),
+    };
+  }
+
+  /** The diagnostic record with its classification. */
+  report(outcome: OutcomeClass, reason: string): ReviewDiagnostic {
+    return {
+      case: this.label,
+      workflow: this.workflow,
+      fixture: {
+        kind: this.fixtureKind,
+        verified: this.fixtureVerified,
+        problems: this.fixtureProblems,
+      },
+      browser: this.browser,
+      stage: this.stage,
+      request: this.request,
+      submitted: this.submitted,
+      response: this.response,
+      navigation: this.navigation,
+      visible: this.visible,
+      state: { checked: this.stateChecked, problems: this.stateProblems_ },
+      exception: this.exception,
+      outcome,
+      reason,
+    };
+  }
+
+  /** Emit one compact JSON diagnostic line through the test context and return the record. */
+  emit(context: Pick<TestContext, "diagnostic">, outcome: OutcomeClass, reason: string): ReviewDiagnostic {
+    const diagnostic = this.report(outcome, reason);
+    context.diagnostic(JSON.stringify(diagnostic));
+    return diagnostic;
+  }
+
+  /** Mark the case evaluated so a later assertion is not mistaken for a new failure. */
+  markFinished(): void {
+    this.finished = true;
+  }
+}
+
+/** What a case declares its verified result must be. */
+export interface CaseExpectations {
+  /** A journey expects a verified pass; a refusal expects its documented refusal. */
+  readonly kind?: "journey" | "refusal";
+  /** The category the caller asserts, defaulting to pass (journey) or validation (refusal). */
+  readonly expected?: OutcomeClass;
+  /** The exact POST response the case expects. */
+  readonly response?: { readonly status: number; readonly location?: string };
+  /** The browser's follow-up navigation the case expects. */
+  readonly navigation?: { readonly path?: string; readonly status?: number };
+  /** Visible words the page or ledger must show. */
+  readonly visible?: readonly string[];
+  /** The documented refusal a deliberate invalid submission must produce. */
+  readonly refusal?: { readonly status: number; readonly reason: string };
+}
+
+/** The evaluator's verdict: its category, why and every mismatch found. */
+export interface Evaluation {
+  readonly outcome: OutcomeClass;
+  readonly reason: string;
+  readonly problems: readonly string[];
+}
+
+/** The path of a recorded navigation URL, or the raw value when it is not a URL. */
+function navigationPath(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * Compare a recorded case's observed evidence with its declared expectations and
+ * classify it. Missing prerequisites are a fixture failure; a malformed reviewer
+ * address or a failed browser launch is a review-run failure; a deliberate
+ * invalid submission with its documented visible refusal is validation; and a
+ * verified valid journey whose response, navigation, visible outcome or
+ * committed state differs from the declaration is an application failure. A
+ * verified journey that matches everything exactly is a pass.
+ */
+export function evaluate(recorder: ReviewCase, expectations: CaseExpectations = {}): Evaluation {
+  if (recorder.fixtureProblems.length > 0) {
+    return {
+      outcome: "fixture",
+      reason: `missing prerequisite: ${recorder.fixtureProblems.join("; ")}`,
+      problems: [...recorder.fixtureProblems],
+    };
+  }
+  if (!recorder.fixtureVerified) {
+    return {
+      outcome: "fixture",
+      reason: "fixture prerequisites were never verified",
+      problems: ["fixture prerequisites were never verified"],
+    };
+  }
+  const exception = recorder.exception;
+  if (exception !== null) {
+    const summary = `${exception.source} exception at ${exception.stage}: ${exception.name}: ${exception.message}`;
+    if (exception.source === "review" && (exception.stage === "url" || exception.stage === "launch")) {
+      return { outcome: "review-run", reason: summary, problems: [] };
+    }
+    return { outcome: "application", reason: summary, problems: [`${exception.name}: ${exception.message}`] };
+  }
+  if (expectations.kind === "refusal") {
+    const refusal = expectations.refusal;
+    if (refusal === undefined) {
+      return {
+        outcome: "application",
+        reason: "a refusal case declared no documented refusal",
+        problems: ["the refusal expectation is missing"],
+      };
+    }
+    const problems: string[] = [];
+    const response = recorder.response;
+    if (response === null) problems.push("no HTTP response was observed");
+    else if (response.status !== refusal.status) {
+      problems.push(`expected refusal status ${refusal.status}, observed ${response.status}`);
+    }
+    const visible = recorder.visible ?? "";
+    if (!visible.includes(refusal.reason)) {
+      problems.push(`expected visible refusal ${JSON.stringify(refusal.reason)}, observed ${JSON.stringify(recordedOrAbsent(recorder.visible))}`);
+    }
+    if (problems.length > 0) {
+      return { outcome: "application", reason: problems.join("; "), problems };
+    }
+    return {
+      outcome: "validation",
+      reason: `documented refusal ${refusal.status}: ${refusal.reason}`,
+      problems: [],
+    };
+  }
+  const problems: string[] = [];
+  if (expectations.response !== undefined) {
+    const response = recorder.response;
+    if (response === null) {
+      problems.push("no HTTP response was observed");
+    } else {
+      if (response.status !== expectations.response.status) {
+        problems.push(`expected status ${expectations.response.status}, observed ${response.status}`);
+      }
+      if (
+        expectations.response.location !== undefined &&
+        response.location !== expectations.response.location
+      ) {
+        problems.push(
+          `expected Location ${JSON.stringify(expectations.response.location)}, observed ${JSON.stringify(response.location)}`,
+        );
+      }
+    }
+  }
+  if (expectations.navigation !== undefined) {
+    const navigation = recorder.navigation;
+    if (navigation === null) {
+      problems.push("no browser navigation was observed");
+    } else {
+      if (
+        expectations.navigation.path !== undefined &&
+        navigationPath(navigation.url) !== expectations.navigation.path
+      ) {
+        problems.push(
+          `expected navigation to ${expectations.navigation.path}, observed ${navigation.url}`,
+        );
+      }
+      if (expectations.navigation.status !== undefined && navigation.status !== expectations.navigation.status) {
+        problems.push(
+          `expected navigation status ${expectations.navigation.status}, observed ${navigation.status}`,
+        );
+      }
+    }
+  }
+  if (expectations.visible !== undefined) {
+    const visible = recorder.visible ?? "";
+    for (const word of expectations.visible) {
+      if (!visible.includes(word)) problems.push(`visible outcome is missing ${JSON.stringify(word)}`);
+    }
+  }
+  for (const problem of recorder.stateProblems_) {
+    problems.push(`committed state: ${problem}`);
+  }
+  if (problems.length > 0) {
+    return { outcome: "application", reason: problems.join("; "), problems };
+  }
+  return {
+    outcome: "pass",
+    reason: "the observed responses, visible outcome and committed state match the declared expectations",
+    problems: [],
+  };
+}
+
+/** A recorded string, or the explicit absence when none was recorded. */
+function recordedOrAbsent(value: string | null): string | null {
+  return value === null ? null : value;
+}
+
+/**
+ * Classify one finished case, emit its compact JSON diagnostic through the test
+ * context and assert that its category is the one the case declares.
+ */
+export function finishCase(
+  context: Pick<TestContext, "diagnostic">,
+  recorder: ReviewCase,
+  expectations: CaseExpectations = {},
+): ReviewDiagnostic {
+  const result = evaluate(recorder, expectations);
+  const diagnostic = recorder.emit(context, result.outcome, result.reason);
+  recorder.markFinished();
+  const wanted = expectations.expected ?? (expectations.kind === "refusal" ? "validation" : "pass");
+  assert.equal(
+    result.outcome,
+    wanted,
+    `${recorder.label}: expected ${wanted} but the evaluator classified ${result.outcome}: ${result.reason}`,
+  );
+  return diagnostic;
+}
+
+// ---------------------------------------------------------------------------
+// Address resolution and the live review server
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolve one path against a base inside the recorded URL construction stage.
+ * The attempted method, path and base are recorded first, so a malformed
+ * reviewer base leaves the attempted address and an absent response in the
+ * diagnostic with the originating review frame and its stage.
+ */
+export function resolveReviewAddress(
+  recorder: ReviewCase,
+  method: string,
+  path: string,
+  base: string,
+): string {
+  recorder.at("url");
+  recorder.recordRequest(method, path, base);
+  try {
+    const address = new URL(path, base).href;
+    recorder.recordAddress(address);
+    return address;
+  } catch (error) {
+    recorder.recordException(error, "review", "url");
+    throw error;
+  }
+}
+
+/** One live review workspace: its fresh directory, store, registered server and bound origin. */
+export interface ReviewServer {
+  readonly directory: string;
+  readonly store: Store;
+  readonly server: StartedServer;
+  readonly origin: string;
+  close(): Promise<void>;
+}
+
+/**
+ * Open one fresh temporary workspace with one store, the registered routes and
+ * one server on port 0, all sharing the fixed review clock, and expose the
+ * actual StartedServer.origin. A partial setup releases whatever was created,
+ * and a close releases the server, the store and then the directory in nested
+ * finally paths, whatever fails on the way.
+ */
+export async function openReviewServer(prefix = "time-billing-review-"): Promise<ReviewServer> {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  let store: Store | undefined;
+  let server: StartedServer | undefined;
+  try {
+    store = await openStore(directory, { now: reviewNow });
+    const routes: Routes = registerRoutes(store, { now: reviewNow });
+    server = await startServer({ store, port: 0, routes, now: reviewNow });
+  } catch (error) {
+    try {
+      if (server !== undefined) await server.close().catch(() => undefined);
+    } finally {
+      try {
+        if (store !== undefined) await store.close().catch(() => undefined);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    }
+    throw error;
+  }
+  const openedStore = store;
+  const startedServer = server;
+  let closed = false;
+  return {
+    directory,
+    store: openedStore,
+    server: startedServer,
+    origin: startedServer.origin,
+    async close(): Promise<void> {
+      if (closed) return;
+      closed = true;
+      try {
+        await startedServer.close();
+      } finally {
+        try {
+          await openedStore.close();
+        } finally {
+          rmSync(directory, { recursive: true, force: true });
+        }
+      }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Browser harness, navigation and native submission observers
+// ---------------------------------------------------------------------------
+
+/** Read the visible words of every alert element in one rendered document. */
+export function alertText(html: string): string {
+  const page = new Page(html);
+  return page
+    .withAttr("role")
+    .filter((element) => element.attrs.some((entry) => entry.name === "role" && entry.value === "alert"))
+    .map((element) => visibleText(element))
+    .join(" ")
+    .trim();
+}
+
+/** Read one rendered document's sole h1, the served record heading. */
+export function headingOf(html: string): string {
+  const page = new Page(html);
+  const headings = page.elements.filter((element) => element.tag === "h1");
+  return headings.length === 0 ? "" : visibleText(headings[0]);
+}
+
+/**
+ * Run one live browser case of its own width, colour scheme and script setting:
+ * a fresh Chromium launch and a fresh context, a pageerror listener registered
+ * before any navigation and the browser, context, listener and store released in
+ * nested finally paths whatever fails on the way. A failed launch or a failure
+ * of the review's own code is recorded as a review exception; a page error is
+ * recorded as the page's own exception.
+ */
+export async function withReviewBrowser(
+  recorder: ReviewCase,
+  settings: BrowserSettings,
+  run: (page: BrowserPage, context: BrowserContext) => Promise<void>,
+): Promise<void> {
+  recorder.at("launch");
+  let browser: Browser | undefined;
+  try {
+    browser = await launchChromium();
+  } catch (error) {
+    recorder.recordException(error, "review", "launch");
+    return;
+  }
+  let context: BrowserContext | undefined;
+  try {
+    recorder.at("context");
+    context = await browser.newContext({
+      viewport: { width: settings.width, height: VIEWPORT_HEIGHT },
+      colorScheme: settings.theme,
+      javaScriptEnabled: settings.javaScriptEnabled,
+    });
+    const page = await context.newPage();
+    const onPageError = (error: Error): void => {
+      recorder.recordException(error, "page", recorder.stage);
+    };
+    page.on("pageerror", onPageError);
+    try {
+      await run(page, context);
+    } catch (error) {
+      recorder.recordException(error, "review", recorder.stage);
+    } finally {
+      page.off("pageerror", onPageError);
+    }
+  } catch (error) {
+    recorder.recordException(error, "review", recorder.stage);
+  } finally {
+    try {
+      if (context !== undefined) await context.close().catch(() => undefined);
+    } finally {
+      await browser.close().catch(() => undefined);
+    }
+  }
+}
+
+/** One observed GET navigation: its status, Location and rendered document. */
+export interface NavigationObservation {
+  readonly status: number;
+  readonly url: string;
+  readonly html: string;
+}
+
+/**
+ * Resolve one path against the bound origin, navigate to it in the page and
+ * record the actual returned status and rendered document, keeping an absent
+ * response explicit and registering the response wait before navigating.
+ */
+export async function observeNavigation(
+  recorder: ReviewCase,
+  page: BrowserPage,
+  path: string,
+  origin: string,
+): Promise<NavigationObservation | null> {
+  let address: string;
+  try {
+    address = resolveReviewAddress(recorder, "GET", path, origin);
+  } catch {
+    return null;
+  }
+  recorder.at("navigate");
+  try {
+    const waiting = page.waitForResponse(
+      (candidate) => candidate.url() === address && candidate.request().method() === "GET",
+      { timeout: 15000 },
+    );
+    const response = await page.goto(address, { waitUntil: "load" });
+    if (response === null) return null;
+    const reply = await waiting.catch(() => response);
+    const status = reply.status();
+    const html = await reply.text();
+    recorder.recordResponse(status, "");
+    recorder.recordNavigation("GET", page.url(), status);
+    return { status, url: address, html };
+  } catch (error) {
+    recorder.recordException(error, "review", "navigate");
+    return null;
+  }
+}
+
+/** One observed native submission: the POST reply apart from the browser's own follow-up GET. */
+export interface SubmissionObservation {
+  readonly requestUrl: string;
+  readonly status: number;
+  readonly location: string;
+  readonly fields: Readonly<Record<string, string>>;
+  readonly body: string;
+  readonly finalMethod: string;
+  readonly finalUrl: string;
+  readonly finalStatus: number;
+  readonly finalHtml: string;
+}
+
+/** Decode one native url-encoded form body, retaining every supplied empty value. */
+export function decodeFormBody(raw: string): Readonly<Record<string, string>> {
+  const fields: Record<string, string> = {};
+  for (const [name, value] of new URLSearchParams(raw)) fields[name] = value;
+  return fields;
+}
+
+/**
+ * Click the real submitter of one native form and observe the actual exchange:
+ * the emitted form action resolved against the bound origin, the POST response's
+ * original status and Location captured separately from the browser's own
+ * follow-up navigation method, URL and status, and the decoded request body
+ * with its empty values and hidden controls retained. The response and
+ * navigation waits are registered before the click.
+ */
+export async function observeSubmission(
+  recorder: ReviewCase,
+  page: BrowserPage,
+  submitter: Locator,
+  action: string,
+  origin: string,
+): Promise<SubmissionObservation | null> {
+  let address: string;
+  try {
+    address = resolveReviewAddress(recorder, "POST", action, origin);
+  } catch {
+    return null;
+  }
+  recorder.at("submit");
+  try {
+    const responsePromise = page.waitForResponse(
+      (candidate) => candidate.url() === address && candidate.request().method() === "POST",
+      { timeout: 15000 },
+    );
+    const navigation = page.waitForNavigation({ waitUntil: "load", timeout: 15000 });
+    navigation.catch(() => undefined);
+    await submitter.click();
+    const response = await responsePromise;
+    const status = response.status();
+    const location = response.headers()["location"] ?? "";
+    const fields = decodeFormBody(response.request().postData() ?? "");
+    recorder.recordSubmitted(fields);
+    recorder.recordResponse(status, location);
+    let body = "";
+    let finalMethod = "GET";
+    let finalUrl = page.url();
+    let finalStatus = 0;
+    let finalHtml = "";
+    if (status >= 300 && status < 400) {
+      const arrived = await navigation;
+      if (arrived !== null) {
+        finalMethod = arrived.request().method();
+        finalStatus = arrived.status();
+        finalUrl = page.url();
+        finalHtml = await arrived.text().catch(() => "");
+      }
+    } else {
+      finalMethod = response.request().method();
+      finalStatus = status;
+      finalUrl = page.url();
+      finalHtml = await page.content().catch(() => "");
+      body = await response.text().catch(() => "");
+    }
+    recorder.recordNavigation(finalMethod, finalUrl, finalStatus);
+    return { requestUrl: address, status, location, fields, body, finalMethod, finalUrl, finalStatus, finalHtml };
+  } catch (error) {
+    recorder.recordException(error, "review", "submit");
+    return null;
+  }
 }

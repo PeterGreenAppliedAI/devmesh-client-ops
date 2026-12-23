@@ -25,8 +25,11 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
+  ReviewCase,
   clientOnlyProblems,
   completeSeedProblems,
+  evaluate,
+  openReviewServer,
   openReviewWorkspace,
   REVIEW_IDS,
   REVIEW_INSTANT,
@@ -118,6 +121,55 @@ describe("time and billing review fixture", () => {
       }
     } finally {
       await workspace.close();
+    }
+  });
+});
+
+describe("time and billing review diagnostics", () => {
+  it("classifies a missing prerequisite as fixture without HTTP results and runs an independent setup afterwards", async (t) => {
+    const recorder = new ReviewCase("fixture-missing", "W10", "complete", {
+      width: 1366,
+      theme: "light",
+      javaScriptEnabled: true,
+    });
+    const workspace = await openReviewServer();
+    try {
+      await seedClientOnly(workspace.store);
+      recorder.setFixture(completeSeedProblems(workspace.store.snapshot()));
+      assert.ok(recorder.fixtureVerified === false, "a client-only workspace is not a complete fixture");
+      recorder.at("fixture-check");
+      // A fixture failure stops the case before any dependent request is made.
+      if (recorder.fixtureVerified) {
+        recorder.recordRequest("GET", "/time", workspace.origin);
+      }
+      const diagnostic = recorder.emit(t, evaluate(recorder).outcome, evaluate(recorder).reason);
+      assert.equal(diagnostic.outcome, "fixture", "a missing prerequisite is a fixture failure");
+      assert.equal(diagnostic.request, null, "no HTTP request is attempted once the prerequisite is missing");
+      assert.equal(diagnostic.response, null, "the fixture failure has no HTTP response to report");
+      assert.equal(diagnostic.navigation, null, "no navigation was observed");
+      assert.equal(diagnostic.fixture.verified, false, "the fixture is recorded as unverified");
+      assert.ok(diagnostic.fixture.problems.length > 0, "the missing prerequisites are named");
+      assert.equal(JSON.stringify(JSON.parse(JSON.stringify(diagnostic))).includes('"response":null'), true,
+        "the absent response is retained explicitly in the emitted JSON");
+    } finally {
+      await workspace.close();
+    }
+
+    // The same independent setup runs its own fixture afterwards, unaffected by
+    // the fixture failure of the earlier case.
+    const independent = await openReviewServer();
+    try {
+      await seedComplete(independent.store);
+      const recorder2 = new ReviewCase("independent-complete", "W10", "complete", {
+        width: 1366,
+        theme: "light",
+        javaScriptEnabled: true,
+      });
+      recorder2.setFixture(completeSeedProblems(independent.store.snapshot()));
+      assert.equal(recorder2.fixtureVerified, true, "the independent setup is a complete fixture");
+      assert.equal(evaluate(recorder2).outcome, "pass", "the independent case is classified on its own verified fixture");
+    } finally {
+      await independent.close();
     }
   });
 });
