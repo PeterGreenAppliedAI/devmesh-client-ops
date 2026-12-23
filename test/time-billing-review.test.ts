@@ -25,6 +25,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { describe, it } from "node:test";
 import { readForm, type FormPage } from "./form-page.ts";
+import { Page, attrOf, exactText, visibleText } from "./page-reader.ts";
 import {
   ReviewCase,
   alertText,
@@ -38,6 +39,7 @@ import {
   observeSubmission,
   resolveReviewAddress,
   summarizeEngagement,
+  summarizeInvoicePreview,
   summarizeTimer,
   withReviewBrowser,
   openReviewServer,
@@ -130,6 +132,48 @@ describe("time and billing review fixture", () => {
       } finally {
         await partial.close();
       }
+    } finally {
+      await workspace.close();
+    }
+  });
+
+  it("reports an absent invoice prefix as the sole missing prerequisite", async () => {
+    const workspace = await openReviewWorkspace();
+    try {
+      await seedComplete(workspace.store);
+      await workspace.store.updateTimeSettings({ invoice_prefix: "" });
+      const problems = completeSeedProblems(workspace.store.snapshot());
+      assert.deepEqual(problems, ["invoice_prefix missing"], "clearing only invoice_prefix leaves that sole problem");
+    } finally {
+      await workspace.close();
+    }
+  });
+
+  it("summarizes the active prefix and time-1 for the invoice preview", async () => {
+    const workspace = await openReviewWorkspace();
+    try {
+      await seedComplete(workspace.store);
+      const recorder = new ReviewCase("preview-summary", "W10", "complete", {
+        width: 1366,
+        theme: "light",
+        javaScriptEnabled: true,
+      });
+      const summary = summarizeInvoicePreview(workspace.store.snapshot());
+      recorder.recordState([], summary);
+      const emitted = recorder.report("pass", "summary check");
+      assert.deepEqual(emitted.state.summary, {
+        invoicePrefix: "DEMO",
+        entry: {
+          id: "time-1",
+          date: "2026-12-14",
+          state: "confirmed",
+          type: "billable",
+          invoiceNumber: "",
+          minutes: 45,
+          rate: 100,
+        },
+        previewPostCount: 0,
+      }, "the preview summary records the prefix and time-1 with an empty assignment");
     } finally {
       await workspace.close();
     }
@@ -394,6 +438,64 @@ describe("time and billing review outcome evaluator", () => {
       { clientId: "client-1", name: "Build", objectives: "Launch preparation", startedAt: "" },
       "the decoded native body keeps empty values and hidden controls",
     );
+  });
+});
+
+describe("time and billing review outcome evaluator: unexpected preview refusal", () => {
+  it("classifies a verified valid preview whose POST answers 400 as application and keeps the fields, status and refusal", () => {
+    const recorder = new ReviewCase("preview-unexpected-400", "W10/W11", "complete", {
+      width: 1366,
+      theme: "light",
+      javaScriptEnabled: true,
+    });
+    recorder.setFixture([]);
+    recorder.at("submit");
+    recorder.recordRequest("POST", "/time/invoice-memo/preview", "http://127.0.0.1:1234");
+    recorder.recordAddress("http://127.0.0.1:1234/time/invoice-memo/preview");
+    recorder.recordSubmitted({ suffix: "12", from: "2026-12-14", to: "2026-12-18" });
+    recorder.recordResponse(400, "");
+    recorder.recordNavigation("POST", "http://127.0.0.1:1234/time/invoice-memo/preview", 400);
+    recorder.recordVisible("invoice suffix must be nonblank");
+    recorder.recordState([], null);
+
+    // The ordinary journey expectation is 200, so the simulated 400 is a
+    // failing application result, never a pass or a validation.
+    const expectations = {
+      response: { status: 200 },
+      visible: ["Invoice total"],
+    };
+    const verdict = evaluate(recorder, expectations);
+    assert.equal(verdict.outcome, "application", "a 400 on the documented valid submission is an application failure");
+    assert.ok(verdict.problems.some((problem) => problem.includes("expected status 200, observed 400")));
+    assert.ok(
+      verdict.reason.includes("invoice suffix must be nonblank"),
+      "the reason keeps the visible refusal the person actually saw",
+    );
+    assert.equal(recorder.submitted?.suffix, "12", "the submitted fields stay in the evidence");
+
+    // finishCase emits the failing diagnostic and asserts the unwated
+    // classification, so a controlled mismatch is visible as a failing check.
+    let emitted: unknown = null;
+    const context = {
+      diagnostic: (message: string): void => {
+        emitted = JSON.parse(message);
+      },
+    };
+    assert.throws(
+      () => finishCase(context, recorder, expectations),
+      /expected pass but the evaluator classified application: .*expected status 200, observed 400/,
+      "finishCase fails on the unexpected refusal",
+    );
+    const diagnostic = emitted as {
+      outcome: string;
+      submitted: Record<string, string> | null;
+      response: { status: number } | null;
+      reason: string;
+    };
+    assert.equal(diagnostic.outcome, "application");
+    assert.deepEqual(diagnostic.submitted, { suffix: "12", from: "2026-12-14", to: "2026-12-18" });
+    assert.equal(diagnostic.response?.status, 400);
+    assert.ok(diagnostic.reason.includes("invoice suffix must be nonblank"), "the diagnostic keeps the refusal");
   });
 });
 
