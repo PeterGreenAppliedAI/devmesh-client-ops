@@ -9,3 +9,7 @@ data/
 .env
 .env.*
 node_modules/
+
+# The factory coder's working files: session logs and shortened tool output.
+.codeaf/
+.obs/
