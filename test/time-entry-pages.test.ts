@@ -680,6 +680,13 @@ async function seedPricingSite(store: Store): Promise<void> {
 }
 
 /** D1: an empty or typed rate keeps its literal text through refusals and saves the right price. */
+/** The approved Mockup hierarchy: Birch Studio at 120, Survey unpriced and Build at 80. */
+async function seedBirchSite(store: Store): Promise<void> {
+  await store.createClient({ name: "Birch Studio", hourlyRate: 120 });
+  await store.createEngagement({ clientId: "client-1", name: "Survey", roundingRule: "none" });
+  await store.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 80, roundingRule: "none" });
+}
+
 describe("manual rate separation", () => {
   it("D1: inherits or overrides the engagement price through both submit actions and both refusals", async () => {
     for (const run of [{ rate: "", charged: 50, saved: undefined }, { rate: "80", charged: 40, saved: 80 }] as const) {
@@ -835,12 +842,6 @@ describe("manual rate separation", () => {
     });
   });
 
-  /** The approved Mockup hierarchy: Birch Studio at 120, Survey unpriced and Build at 80. */
-  async function seedBirchSite(store: Store): Promise<void> {
-    await store.createClient({ name: "Birch Studio", hourlyRate: 120 });
-    await store.createEngagement({ clientId: "client-1", name: "Survey", roundingRule: "none" });
-    await store.createEngagement({ clientId: "client-1", name: "Build", hourlyRate: 80, roundingRule: "none" });
-  }
 
   it("D1: a client-priced pair names the client rate and an engagement-priced pair names its own", async () => {
     const { base } = await startApp({ seed: seedBirchSite });
@@ -2129,6 +2130,79 @@ describe("the dedicated Time entry pages", () => {
     });
     assert.equal(again.status, 400, "the refused zero is refused again");
     assert.equal(JSON.stringify(storedEntry(store, "time-1")), before, "the ledger stays unchanged");
+  });
+
+  it("D1: the /time Start timer explains the Survey client rate, follows Build, and a refused ambiguous start replays its correction form", async () => {
+    const { store, base, clock } = await startApp({ seed: seedBirchSite });
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await openLive(browser, base, "/time");
+      await browser.locator('[data-start-timer-trigger="time"]').click();
+      const dialog = browser.locator("#time-start");
+      assert.equal(await dialog.isVisible(), true, "the ledger Start timer trigger opens the dialog");
+      const rate = dialog.locator("[data-timer-rate]");
+      await dialog.locator('[data-placement-select="client"]').selectOption("client-1");
+      await dialog.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      assert.equal((await rate.innerText()).replace(/\s+/gu, " ").trim(), "Client rate $120.00 per hour");
+      await dialog.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
+      assert.equal((await rate.innerText()).replace(/\s+/gu, " ").trim(), "Engagement rate $80.00 per hour");
+      await dialog.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      await dialog.locator('[data-field="note"]').fill("Survey visit");
+      const fields = await dialog.locator("form").evaluate((form) =>
+        Array.from(new FormData(form as HTMLFormElement).keys()).sort(),
+      );
+      assert.deepEqual(fields, ["clientId", "engagementId", "kind", "note", "projectId", "startedAt"]);
+      await dialog.locator('[data-start-cancel]').click();
+    });
+
+    // A refused ambiguous timer start replays the shared correction form with
+    // the same timer rate inset, the preserved note, kind and identity.
+    const refused = await send(base, {
+      method: "POST",
+      path: "/time/timer/start",
+      form: { clientId: "client-1", engagementId: "", projectId: "", kind: "prep", note: "Survey visit", startedAt: "" },
+    });
+    assert.equal(refused.status, 400, "an ambiguous client is refused");
+    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
+      await browser.route(`${base}/**`, async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/time") {
+          await route.fulfill({ status: refused.status, headers: { ...refused.headers }, body: refused.body });
+          return;
+        }
+        if (url.pathname === UI_STYLESHEET_PATH) {
+          await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: UI_STYLE });
+          return;
+        }
+        if (url.pathname === "/favicon.ico") {
+          await route.fulfill({ status: 204, body: "" });
+          return;
+        }
+        await route.abort();
+      });
+      await browser.goto(`${base}/time`, { waitUntil: "load" });
+      const form = browser.locator('form[data-time-error-form="timer-start"]').first();
+      assert.equal(await form.locator('[data-field="note"]').inputValue(), "Survey visit", "the note is preserved");
+      assert.equal(await form.locator('[data-field="kind"]').inputValue(), "prep", "the kind is preserved");
+      assert.equal(await form.locator('input[name="startedAt"]').inputValue(), "", "the identity is preserved");
+      assert.match((await form.locator("[data-placement-prerequisite]").innerText()).trim(), /Choose an engagement for Birch Studio\.$/u);
+      await form.locator('[data-placement-select="engagement"]').selectOption("engagement-1");
+      assert.equal(
+        (await form.locator("[data-timer-rate]").innerText()).replace(/\s+/gu, " ").trim(),
+        "Client rate $120.00 per hour",
+        "the correction form explains the compatible rate after the selection",
+      );
+      const values = await form.evaluate((node) => {
+        const data = new FormData(node as HTMLFormElement);
+        const out: Record<string, string> = {};
+        for (const [name, value] of data.entries()) if (typeof value === "string") out[name] = value;
+        return { action: (node as HTMLFormElement).getAttribute("action") ?? "", out };
+      });
+      assert.equal(values.action, "/time/timer/start");
+      const retried = await send(base, { method: "POST", path: values.action, form: values.out });
+      assert.equal(retried.status, 303, "the corrected start succeeds");
+      assert.equal(store.snapshot().runningTimer!.engagementId, "engagement-1");
+      assert.equal(store.snapshot().runningTimer!.startedAt, clock.now().toISOString());
+    });
   });
 
   it("D1: refuses a blank Minutes confirmation and D2 confirms the correction on the reopened store", async () => {
