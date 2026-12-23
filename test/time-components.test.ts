@@ -35,6 +35,7 @@ import {
   withDetachedPage,
   type BrowserPage,
 } from "./browser-styles.ts";
+import { Page, attrOf, visibleText } from "./page-reader.ts";
 
 const NOW = new Date("2026-12-18T10:00:00.000Z");
 const roots: string[] = [];
@@ -688,6 +689,105 @@ describe("start timer dialog", () => {
 });
 
 describe("time settings and idle preview", () => {
+  it("D1: escapes a quote in the instance prefix when associating an error, leaving one aria-describedby and no injected attribute", async () => {
+    const snapshot = (await freshStore()).snapshot();
+    const prefix = 'qa" data-probe="1';
+    const rendered = renderTimeSettingsDialog({
+      snapshot,
+      now: NOW,
+      prefix,
+      errors: [{ field: "weekly_target_hours", message: "Enter at least 1." }],
+    });
+    const page = new Page(rendered);
+    const controls = page.having("data-field", "weekly_target_hours");
+    assert.equal(controls.length, 1, "the weekly target control is rendered once");
+    const control = controls[0]!;
+    assert.ok(
+      control.outer.includes('aria-describedby="qa&quot; data-probe=&quot;1-weekly_target_hours-error"'),
+      "the raw description escapes the supplied quote inside one attribute value",
+    );
+    assert.equal(
+      control.attrs.filter((entry) => entry.name === "aria-describedby").length,
+      1,
+      "the control carries exactly one aria-describedby",
+    );
+    assert.equal(
+      control.attrs.filter((entry) => entry.name === "data-probe").length,
+      0,
+      "the supplied quote never introduces a data-probe attribute",
+    );
+    assert.equal(
+      control.outer.includes('data-probe="'),
+      false,
+      "the only data-probe text is the escaped entity spelling inside the identifier",
+    );
+    assert.equal(
+      attrOf(control, "aria-describedby"),
+      'qa" data-probe="1-weekly_target_hours-error',
+      "the decoded description is the single identifier with the quote kept",
+    );
+    assert.equal(attrOf(control, "aria-invalid"), "true", "the invalid control is marked invalid");
+    const errors = page.having("data-field-error", "weekly_target_hours");
+    assert.equal(errors.length, 1, "the message element is rendered once");
+    assert.ok(
+      errors[0]!.outer.includes('id="qa&quot; data-probe=&quot;1-weekly_target_hours-error"'),
+      "the error element's id escapes the same identifier exactly once",
+    );
+    assert.equal(attrOf(errors[0], "id"), 'qa" data-probe="1-weekly_target_hours-error');
+    assert.equal(visibleText(errors[0]), "Enter at least 1.", "the visible error reads as supplied");
+    assert.equal(
+      page.byId(attrOf(control, "aria-describedby")),
+      errors[0],
+      "the control's decoded description resolves to its own error element",
+    );
+  });
+
+  it("D2: escapes the shared help and error identifiers of a rate bound exactly once, in order, and resolves them to their targets", async () => {
+    const snapshot = (await freshStore()).snapshot();
+    const prefix = `qa&<>"'`;
+    const encoded = "qa&amp;&lt;&gt;&quot;&#39;";
+    const rendered = renderTimeSettingsDialog({
+      snapshot,
+      now: NOW,
+      prefix,
+      errors: [{ field: "lowest_hourly_rate", message: "Review the rate." }],
+    });
+    const page = new Page(rendered);
+    const controls = page.having("data-field", "lowest_hourly_rate");
+    assert.equal(controls.length, 1, "the lowest hourly rate control is rendered once");
+    const control = controls[0]!;
+    assert.ok(
+      control.outer.includes(`aria-describedby="${encoded}-rate-help ${encoded}-lowest_hourly_rate-error"`),
+      "the raw description escapes both identifiers exactly once in help-then-error order",
+    );
+    assert.equal(
+      control.attrs.filter((entry) => entry.name === "aria-describedby").length,
+      1,
+      "the control carries exactly one aria-describedby",
+    );
+    assert.equal(attrOf(control, "aria-invalid"), "true", "the lowest rate control is marked invalid");
+    const references = attrOf(control, "aria-describedby").split(/\s+/).filter((token) => token !== "");
+    assert.deepEqual(
+      references,
+      [`${prefix}-rate-help`, `${prefix}-lowest_hourly_rate-error`],
+      "the decoded description names the shared help and then the field error",
+    );
+    const help = page.byId(references[0]!);
+    const error = page.byId(references[1]!);
+    assert.equal(
+      help !== undefined && help.attrs.some((entry) => entry.name === "data-rate-bounds-help"),
+      true,
+      "the first reference resolves to the element marked as the shared help",
+    );    assert.ok(visibleText(help).includes("$10,000.00"), "the shared help names the absolute maximum");
+    assert.ok(visibleText(help).includes("$0.00"), "the shared help names zero for unpaid work");
+    assert.equal(attrOf(error, "data-field-error"), "lowest_hourly_rate", "the second reference resolves to the field's own error element");
+    assert.equal(visibleText(error), "Review the rate.", "the visible error reads as supplied");
+    assert.ok(
+      error !== undefined && error.outer.includes(`id="${encoded}-lowest_hourly_rate-error"`),
+      "the error element's id escapes the same identifier exactly once",
+    );
+  });
+
   it("D3: fresh settings show 25, 90 and an empty prefix, and the preview opens three choices whose dismissals leave settings and a running timer unchanged", async () => {
     const store = await freshStore();
     await store.createClient({ name: "Northwind Advisory" });

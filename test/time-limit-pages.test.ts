@@ -5,16 +5,19 @@
  * equal endpoints, zero and the shared rate enforcement on later client writes.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, describe, it } from "node:test";
 import { registerRoutes } from "../src/index.ts";
 import { startServer, type Routes, type StartedServer } from "../src/server.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { FormPage, readForm } from "./form-page.ts";
 import { Page, attrOf, visibleText, type PageElement } from "./page-reader.ts";
+import type { FieldError } from "../src/html.ts";
 
 const roots: string[] = [];
 const opened: Store[] = [];
@@ -116,6 +119,36 @@ function correctionForm(html: string): FormPage {
     .filter((element) => element.tag === "form" && attrOf(element, "data-mode") === "settings");
   assert.equal(matches.length, 1, "the refusal serves one settings correction form");
   return readForm(matches[0]!.outer);
+}
+
+/** The private corrected-field renderer, reached without widening production exports. */
+type CorrectedField = (
+  prefix: string,
+  name: string,
+  label: string,
+  control: string,
+  errors: readonly FieldError[],
+  wide?: boolean,
+  describedBy?: string,
+) => string;
+
+/**
+ * Load the checkout's own Time page module with one extra test-only export of
+ * its private corrected-field renderer. The module is assembled in memory from
+ * the tracked source, its relative imports are rewritten to the tracked files
+ * and a data: URL serves it, so the production module keeps its exports private
+ * and no file is written.
+ */
+async function correctedFieldRenderer(): Promise<CorrectedField> {
+  const file = fileURLToPath(new URL("../src/time-pages.ts", import.meta.url));
+  const source = `${readFileSync(file, "utf8")}\nexport { correctedField as __testCorrectedField };\n`;
+  const script = stripTypeScriptTypes(source, { mode: "strip" }).replace(
+    /from\s+"(\.\/[^"]+)"/g,
+    (_match: string, relative: string) => `from "${new URL(relative, pathToFileURL(file)).href}"`,
+  );
+  const inMemory = `data:text/javascript;base64,${Buffer.from(script, "utf8").toString("base64")}`;
+  const loaded = (await import(inMemory)) as { readonly __testCorrectedField: CorrectedField };
+  return loaded.__testCorrectedField;
 }
 
 /** The alert the refused settings save shows, as a person reads it. */
@@ -308,6 +341,113 @@ describe("hourly-rate limits correction", () => {
     assert.equal(reopened.value("highest_hourly_rate"), "150.00");
     assert.equal(reopened.value("invoice_prefix"), "NEW", "the retry saved the correction's prefix");
     await app.close();
+  });
+
+  it("D3: escapes the lowest-rate description's two references in order on a real correction, resolving to the shared help and the field's error, while the highest rate keeps the help alone", async () => {
+    const dir = tempDir();
+    const app = await openApp(dir);
+    try {
+      const refused = await send(app.base, {
+        method: "POST",
+        path: "/time/settings",
+        form: {
+          weekly_target_hours: "25",
+          idle_prompt_minutes: "90",
+          invoice_prefix: "NEW",
+          lowest_hourly_rate: "160.00",
+          highest_hourly_rate: "150",
+        },
+      });
+      assert.equal(refused.status, 400, "a reversed pair is refused");
+      const correction = correctionForm(refused.body);
+      assert.equal(correction.value("lowest_hourly_rate"), "160.00", "the correction keeps the submitted lowest text");
+      assert.equal(correction.value("highest_hourly_rate"), "150", "the correction keeps the submitted highest text");
+      const lowest = correction.visible("lowest_hourly_rate");
+      assert.equal(lowest?.invalid, true, "the lowest control is marked invalid");
+      assert.deepEqual(
+        lowest?.describedBy,
+        ["time-error--time-settings-rate-help", "time-error--time-settings-lowest_hourly_rate-error"],
+        "the lowest description names the shared help first and the field error second",
+      );
+      const help = correction.page.byId("time-error--time-settings-rate-help");
+      const error = correction.page.byId("time-error--time-settings-lowest_hourly_rate-error");
+      assert.equal(
+        help !== undefined && help.attrs.some((entry) => entry.name === "data-rate-bounds-help"),
+        true,
+        "the first reference resolves to the shared hourly-rate help",
+      );
+      assert.ok(visibleText(help).includes("$10,000.00"), "the shared help names the absolute maximum");
+      assert.equal(attrOf(error, "data-field-error"), "lowest_hourly_rate", "the second reference resolves to the field's own error element");
+      assert.equal(visibleText(error), "Lowest hourly rate cannot exceed Highest hourly rate.");
+      assert.equal(
+        lowest?.messages[0],
+        visibleText(help),
+        "the control's first resolved message is the shared help",
+      );
+      assert.equal(
+        lowest?.messages[1],
+        "Lowest hourly rate cannot exceed Highest hourly rate.",
+        "the control's second resolved message is its own error",
+      );
+      const highest = correction.visible("highest_hourly_rate");
+      assert.equal(highest?.invalid, false, "the highest control stays valid");
+      assert.deepEqual(
+        highest?.describedBy,
+        ["time-error--time-settings-rate-help"],
+        "the highest control retains the shared help reference alone",
+      );
+      assert.equal(
+        correction.page.byId(highest?.describedBy[0] ?? ""),
+        help,
+        "the highest reference resolves to the same shared help",
+      );
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("D2 correction renderer: escapes the shared help and the field error identifier exactly once, in help-then-error order", async () => {
+    const renderField = await correctedFieldRenderer();
+    const prefix = `qa&<>"'`;
+    const encoded = "qa&amp;&lt;&gt;&quot;&#39;";
+    const rendered = renderField(
+      prefix,
+      "lowest_hourly_rate",
+      "Lowest hourly rate",
+      `<input type="text" name="lowest_hourly_rate" data-field="lowest_hourly_rate">`,
+      [{ field: "lowest_hourly_rate", message: "Review the rate." }],
+      false,
+      `${prefix}-rate-help`,
+    );
+    const page = new Page(rendered);
+    const controls = page.having("data-field", "lowest_hourly_rate");
+    assert.equal(controls.length, 1, "the corrected control is rendered once");
+    const control = controls[0]!;
+    assert.ok(
+      control.outer.includes(`aria-describedby="${encoded}-rate-help ${encoded}-lowest_hourly_rate-error"`),
+      "the raw description escapes the shared help and the error identifier exactly once, help first",
+    );
+    assert.equal(
+      control.attrs.filter((entry) => entry.name === "aria-describedby").length,
+      1,
+      "the control carries exactly one aria-describedby",
+    );
+    assert.equal(attrOf(control, "aria-invalid"), "true", "the invalid control is marked invalid");
+    const references = attrOf(control, "aria-describedby").split(/\s+/).filter((token) => token !== "");
+    assert.deepEqual(
+      references,
+      [`${prefix}-rate-help`, `${prefix}-lowest_hourly_rate-error`],
+      "the decoded description names the shared help and then the field error",
+    );
+    const errors = page.having("data-field-error", "lowest_hourly_rate");
+    assert.equal(errors.length, 1, "the message element is rendered once");
+    assert.ok(
+      errors[0]!.outer.includes(`id="${encoded}-lowest_hourly_rate-error"`),
+      "the error element's id escapes the same identifier exactly once",
+    );
+    assert.equal(attrOf(errors[0], "id"), references[1], "the second reference resolves to the rendered error element");
+    assert.equal(page.byId(references[1]!), errors[0], "the error reference resolves by id");
+    assert.equal(visibleText(errors[0]), "Review the rate.", "the visible error reads as supplied");
   });
 });
 
