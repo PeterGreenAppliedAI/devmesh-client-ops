@@ -219,6 +219,81 @@ export interface BrowserSettings {
   readonly javaScriptEnabled: boolean;
 }
 
+/** A compact snapshot-derived summary of the stored engagements a case names. */
+export interface EngagementSummary {
+  /** How many engagements the snapshot holds. */
+  readonly count: number;
+  /** The identity of engagement-1, or null when it is missing. */
+  readonly identity: { readonly id: string; readonly name: string } | null;
+  /** The stored parent client of engagement-1, or null when it is missing. */
+  readonly parent: string | null;
+  /** The stored terms of engagement-1, or null when it is missing. */
+  readonly terms: {
+    readonly status: string;
+    readonly objectives: string;
+    readonly hourlyRate: number | null;
+    readonly roundingRule: string | null;
+  } | null;
+}
+
+/** A compact snapshot-derived running session together with its ledger entry IDs. */
+export interface TimerSummary {
+  readonly runningTimer: {
+    readonly placement: {
+      readonly clientId: string;
+      readonly engagementId: string;
+      readonly projectId: string | null;
+    };
+    readonly startedAt: string;
+    readonly kind: string;
+    readonly note: string;
+    readonly paused: boolean;
+  } | null;
+  readonly ledgerEntryIds: readonly string[];
+}
+
+/** The summary a recorded case keeps beside its committed-state problems. */
+export type SnapshotSummary = EngagementSummary | TimerSummary;
+
+/** Read the stored engagement summary straight from the committed snapshot. */
+export function summarizeEngagement(snapshot: Snapshot): EngagementSummary {
+  const engagement = snapshot.engagements.find((record) => record.id === REVIEW_IDS.engagementId) ?? null;
+  return {
+    count: snapshot.engagements.length,
+    identity: engagement === null ? null : { id: engagement.id, name: engagement.name },
+    parent: engagement === null ? null : engagement.clientId,
+    terms: engagement === null
+      ? null
+      : {
+          status: engagement.status,
+          objectives: engagement.objectives,
+          hourlyRate: engagement.hourlyRate ?? null,
+          roundingRule: engagement.roundingRule ?? null,
+        },
+  };
+}
+
+/** Read the running session and the ledger entry IDs straight from the committed snapshot. */
+export function summarizeTimer(snapshot: Snapshot): TimerSummary {
+  const timer = snapshot.runningTimer ?? null;
+  return {
+    runningTimer: timer === null
+      ? null
+      : {
+          placement: {
+            clientId: timer.clientId,
+            engagementId: timer.engagementId,
+            projectId: timer.projectId ?? null,
+          },
+          startedAt: timer.startedAt,
+          kind: timer.kind,
+          note: timer.note,
+          paused: timer.pausedAt !== undefined,
+        },
+    ledgerEntryIds: (snapshot.timeEntries ?? []).map((entry) => entry.id),
+  };
+}
+
 /** One observed HTTP response: its status and Location header. */
 export interface ObservedResponse {
   readonly status: number;
@@ -265,7 +340,11 @@ export interface ReviewDiagnostic {
   readonly response: ObservedResponse | null;
   readonly navigation: ObservedNavigation | null;
   readonly visible: string | null;
-  readonly state: { readonly checked: boolean; readonly problems: readonly string[] };
+  readonly state: {
+    readonly checked: boolean;
+    readonly problems: readonly string[];
+    readonly summary: SnapshotSummary | null;
+  };
   readonly exception: ObservedException | null;
   readonly outcome: OutcomeClass;
   readonly reason: string;
@@ -309,6 +388,7 @@ export class ReviewCase {
   exception: ObservedException | null = null;
   stateChecked = false;
   stateProblems_: readonly string[] = [];
+  stateSummary: SnapshotSummary | null = null;
   fixtureVerified = false;
   fixtureProblems: readonly string[] = [];
   finished = false;
@@ -365,10 +445,11 @@ export class ReviewCase {
     this.visible = text;
   }
 
-  /** Record the committed-state check result. */
-  recordState(problems: readonly string[]): void {
+  /** Record the committed-state check result and its snapshot-derived summary. */
+  recordState(problems: readonly string[], summary: SnapshotSummary | null = null): void {
     this.stateChecked = true;
     this.stateProblems_ = [...problems];
+    this.stateSummary = summary;
   }
 
   /** Record the first exception of the case; a page error is marked as the page's own. */
@@ -401,7 +482,7 @@ export class ReviewCase {
       response: this.response,
       navigation: this.navigation,
       visible: this.visible,
-      state: { checked: this.stateChecked, problems: this.stateProblems_ },
+      state: { checked: this.stateChecked, problems: this.stateProblems_, summary: this.stateSummary },
       exception: this.exception,
       outcome,
       reason,

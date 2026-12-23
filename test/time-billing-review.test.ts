@@ -37,6 +37,8 @@ import {
   decodeFormBody,
   observeSubmission,
   resolveReviewAddress,
+  summarizeEngagement,
+  summarizeTimer,
   withReviewBrowser,
   openReviewServer,
   openReviewWorkspace,
@@ -469,7 +471,8 @@ describe("time and billing review W1 engagement creation", () => {
         recorder.recordVisible(headingOf(submission.finalHtml));
 
         // Committed state: one matching Build engagement under North with those terms.
-        const engagements = workspace.store.snapshot().engagements;
+        const snapshot = workspace.store.snapshot();
+        const engagements = snapshot.engagements;
         const problems: string[] = [];
         if (engagements.length !== 1) problems.push(`expected one engagement, found ${engagements.length}`);
         const made = engagements.find((record) => record.id === "engagement-1");
@@ -482,7 +485,7 @@ describe("time and billing review W1 engagement creation", () => {
           if (made.hourlyRate !== 100) problems.push(`engagement rate is ${String(made.hourlyRate)}`);
           if (made.roundingRule !== "quarter_hour") problems.push(`engagement rounding rule is ${String(made.roundingRule)}`);
         }
-        recorder.recordState(problems);
+        recorder.recordState(problems, summarizeEngagement(snapshot));
         assert.deepEqual(problems, [], "exactly one matching engagement-1 is committed under North with those terms");
       });
       assert.ok(formPage !== null, "the Add engagement form was read");
@@ -497,6 +500,13 @@ describe("time and billing review W1 engagement creation", () => {
       assert.equal(diagnostic.response?.status, 303);
       assert.equal(diagnostic.response?.location, "/engagements/engagement-1");
       assert.equal(diagnostic.navigation?.status, 200);
+      // The emitted diagnostic carries the snapshot-derived engagement summary.
+      assert.deepEqual(diagnostic.state.summary, {
+        count: 1,
+        identity: { id: "engagement-1", name: "Build" },
+        parent: "client-1",
+        terms: { status: "active", objectives: "Launch preparation", hourlyRate: 100, roundingRule: "quarter_hour" },
+      }, "the emitted W1 diagnostic summarises the one stored Build engagement under North with those terms");
       assert.equal(JSON.stringify(diagnostic).includes("Launch preparation"), true, "the diagnostic retains the committed terms");
     } finally {
       await workspace.close();
@@ -604,7 +614,7 @@ describe("time and billing review W10 timer start", () => {
         if (entries.length !== 1 || entries[0]?.id !== "time-1") {
           problems.push(`expected the unchanged sole time-1 ledger, found ${entries.map((entry) => entry.id).join(",") || "none"}`);
         }
-        recorder.recordState(problems);
+        recorder.recordState(problems, summarizeTimer(snapshot));
         assert.deepEqual(problems, [], "the snapshot holds one unpaused Launch session starting at the fixed instant and the unchanged time-1 entry");
       });
       const diagnostic = finishCase(t, recorder, {
@@ -616,6 +626,18 @@ describe("time and billing review W10 timer start", () => {
       assert.equal(diagnostic.submitted?.startedAt, "", "the diagnostic retains the empty submitted startedAt");
       assert.equal(diagnostic.submitted?.projectId, "project-1");
       assert.equal(diagnostic.response?.location, "/time");
+      // The emitted diagnostic carries the snapshot-derived running session and ledger IDs.
+      assert.deepEqual(diagnostic.state.summary, {
+        runningTimer: {
+          placement: { clientId: "client-1", engagementId: "engagement-1", projectId: "project-1" },
+          startedAt: REVIEW_INSTANT,
+          kind: "build",
+          note: "Project preparation",
+          paused: false,
+        },
+        ledgerEntryIds: ["time-1"],
+      }, "the emitted W10 diagnostic records the running Launch session and the unchanged time-1 ledger");
+      assert.equal(JSON.stringify(diagnostic).includes(REVIEW_INSTANT), true, "the diagnostic retains the fixed start instant");
     } finally {
       await workspace.close();
     }
