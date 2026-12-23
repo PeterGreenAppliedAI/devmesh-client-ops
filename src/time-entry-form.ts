@@ -349,7 +349,7 @@ function renderPlacementMarkup(
       }
     }
     return (
-      `<div class="te-placement">` +
+      `<div class="te-placement" data-placement-group>` +
       labelled(prefix, "clientId", "Client", clientControl, errors, "te-field te-wide") +
       labelled(prefix, "engagementId", "Engagement", engagementControl, errors, "te-field te-placement-field") +
       labelled(prefix, "projectId", "Project", projectControl, errors, "te-field te-placement-field", true) +

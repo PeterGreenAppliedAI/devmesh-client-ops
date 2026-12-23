@@ -16,7 +16,14 @@ import { timeRoutes } from "../src/time-routes.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
-import { VIEWPORT_HEIGHT, launchChromium, withDetachedPage, type BrowserPage } from "./browser-styles.ts";
+import {
+  VIEWPORT_HEIGHT,
+  computedColorAlpha,
+  computedPixel,
+  launchChromium,
+  withDetachedPage,
+  type BrowserPage,
+} from "./browser-styles.ts";
 import { readForm } from "./form-page.ts";
 import { Page, attrOf, visibleText, type PageElement } from "./page-reader.ts";
 
@@ -752,6 +759,44 @@ describe("manual rate separation", () => {
       await form.locator('[data-placement-select="client"]').selectOption("client-1");
       await form.locator('[data-placement-select="engagement"]').selectOption("engagement-2");
       await form.locator('[data-field="minutes"]').fill("30");
+      const divider = await form.evaluate((node) => {
+        const root = node as HTMLFormElement;
+        const group = root.querySelector("[data-placement-group]");
+        if (!(group instanceof HTMLElement)) return null;
+        const panel = group.parentElement;
+        const style = getComputedStyle(group);
+        const rect = group.getBoundingClientRect();
+        const panelRect = panel === null ? null : panel.getBoundingClientRect();
+        const controls = Array.from(group.querySelectorAll("select, input, button"));
+        const controlsBottom = controls.reduce(
+          (lowest, control) => Math.max(lowest, control.getBoundingClientRect().bottom),
+          Number.NEGATIVE_INFINITY,
+        );
+        return {
+          borderStyle: style.borderBottomStyle,
+          borderWidth: style.borderBottomWidth,
+          borderColor: style.borderBottomColor,
+          bottomPadding: style.paddingBottom,
+          left: rect.left,
+          right: rect.right,
+          panelLeft: panelRect === null ? Number.NaN : panelRect.left,
+          panelRight: panelRect === null ? Number.NaN : panelRect.right,
+          borderTop: rect.bottom,
+          controlsBottom,
+          dateTop: root.querySelector('[data-field="date"]')?.getBoundingClientRect().top ?? Number.NaN,
+          minutesTop: root.querySelector('[data-field="minutes"]')?.getBoundingClientRect().top ?? Number.NaN,
+        };
+      });
+      assert.ok(divider !== null, "the manual form renders one placement group");
+      assert.equal(divider.borderStyle, "solid", "the placement group draws a solid bottom border");
+      assert.ok(computedPixel(divider.borderWidth, "placement bottom border") >= 1, "the bottom border has a visible width");
+      assert.ok(computedColorAlpha(divider.borderColor) > 0, "the bottom border is painted in a visible colour");
+      assert.ok(computedPixel(divider.bottomPadding, "placement bottom padding") > 0, "the border clears the controls above it");
+      assert.ok(Math.abs(divider.left - divider.panelLeft) <= 1.5, "the placement group spans the panel's width on the left");
+      assert.ok(Math.abs(divider.right - divider.panelRight) <= 1.5, "the placement group spans the panel's width on the right");
+      assert.ok(divider.borderTop > divider.controlsBottom, "the border sits below the placement controls");
+      assert.ok(divider.borderTop <= divider.dateTop, "the border sits above the Date field");
+      assert.ok(divider.borderTop <= divider.minutesTop, "the border sits above the Minutes field");
       const card = await readAmountCard(browser);
       assert.equal(card.rate, "", "the rate box starts empty");
       assert.equal(card.rule, "Nearest half hour", "the retainer's rounding rule is named");
