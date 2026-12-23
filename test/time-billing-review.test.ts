@@ -33,6 +33,7 @@ import {
   finishCase,
   headingOf,
   observeNavigation,
+  decodeFormBody,
   resolveReviewAddress,
   withReviewBrowser,
   openReviewServer,
@@ -263,5 +264,131 @@ describe("time and billing review W9 readings", () => {
     } finally {
       await workspace.close();
     }
+  });
+});
+
+describe("time and billing review outcome evaluator", () => {
+  /** A recorded case whose fixture is verified and whose evidence the caller sets. */
+  function verifiedCase(label: string): ReviewCase {
+    const recorder = new ReviewCase(label, "W1", "client-only", {
+      width: 1366,
+      theme: "light",
+      javaScriptEnabled: true,
+    });
+    recorder.setFixture([]);
+    return recorder;
+  }
+
+  it("classifies a verified valid request with a wrong response as application, keeping the underlying evidence", () => {
+    const recorder = verifiedCase("valid-request-mismatch");
+    recorder.at("submit");
+    recorder.recordRequest("POST", "/engagements/new", "http://127.0.0.1:1234");
+    recorder.recordAddress("http://127.0.0.1:1234/engagements/new");
+    recorder.recordSubmitted({ clientId: "client-1", name: "Build" });
+    recorder.recordResponse(200, "");
+    recorder.recordNavigation("GET", "http://127.0.0.1:1234/engagements/new", 200);
+    recorder.recordVisible("Add engagement");
+    const result = evaluate(recorder, {
+      response: { status: 303, location: "/engagements/engagement-1" },
+      navigation: { path: "/engagements/engagement-1", status: 200 },
+    });
+    assert.equal(result.outcome, "application", "a valid request with a wrong response is the application's failure");
+    assert.ok(result.problems.some((problem) => problem.includes("expected status 303, observed 200")));
+    assert.ok(result.problems.some((problem) => problem.includes('expected Location "/engagements/engagement-1"')),
+      "the missing redirect target is named beside the wrong status");
+    assert.equal(recorder.response?.status, 200, "the underlying response evidence is kept");
+    assert.equal(recorder.submitted?.name, "Build", "the submitted evidence is kept");
+
+    const wrongLocation = verifiedCase("wrong-location");
+    wrongLocation.setFixture([]);
+    wrongLocation.recordResponse(303, "/somewhere-else");
+    const locationVerdict = evaluate(wrongLocation, { response: { status: 303, location: "/engagements/engagement-1" } });
+    assert.equal(locationVerdict.outcome, "application", "a wrong redirect target is an application failure");
+    assert.match(locationVerdict.reason, /expected Location/);
+    assert.equal(wrongLocation.response?.location, "/somewhere-else", "the wrong Location is preserved as evidence");
+  });
+
+  it("classifies a deliberate invalid submission with its documented refusal as validation", () => {
+    const recorder = verifiedCase("documented-refusal");
+    recorder.at("submit");
+    recorder.recordRequest("POST", "/engagements/new", "http://127.0.0.1:1234");
+    recorder.recordAddress("http://127.0.0.1:1234/engagements/new");
+    recorder.recordSubmitted({ clientId: "client-1", name: "", status: "planned" });
+    recorder.recordResponse(400, "");
+    recorder.recordNavigation("POST", "http://127.0.0.1:1234/engagements/new", 400);
+    recorder.recordVisible("Add engagement Name is required.");
+    const refusal = { kind: "refusal" as const, refusal: { status: 400, reason: "Name is required." } };
+    const result = evaluate(recorder, refusal);
+    assert.equal(result.outcome, "validation", "a documented refusal is validation, not application");
+    assert.equal(result.problems.length, 0);
+    assert.equal(recorder.response?.status, 400, "the refusal response stays in the evidence");
+    assert.ok((recorder.visible ?? "").includes("Name is required."), "the visible reason stays in the evidence");
+
+    // The same evidence without a documented refusal is an application failure,
+    // so the classification cannot be a constant.
+    const undocumented = evaluate({ ...recorder, visible: "Add engagement" } as ReviewCase, refusal);
+    assert.equal(undocumented.outcome, "application", "a refusal without its documented reason is an application failure");
+    assert.match(undocumented.reason, /Name is required\./);
+
+    // A refusal case with a different category than validation also fails.
+    const mismatched = evaluate(recorder, { ...refusal, expected: "pass" });
+    assert.equal(mismatched.outcome, "validation", "the evaluator still classifies the documented refusal as validation");
+    assert.notEqual(mismatched.outcome, "pass");
+  });
+
+  it("keeps an ordinary journey that fails uncertain evidence as application and passes only on exact results", () => {
+    const recorder = verifiedCase("uncertain-journey");
+    recorder.recordResponse(303, "/engagements/engagement-1");
+    const uncertain = evaluate(recorder, { response: { status: 303, location: "/engagements/engagement-1" }, navigation: { path: "/engagements/engagement-1", status: 200 } });
+    assert.equal(uncertain.outcome, "application", "a journey with no observed navigation fails");
+    assert.match(uncertain.reason, /no browser navigation was observed/);
+
+    const complete = verifiedCase("exact-journey");
+    complete.recordResponse(303, "/engagements/engagement-1");
+    complete.recordNavigation("GET", "http://127.0.0.1:1234/engagements/engagement-1", 200);
+    complete.recordVisible("Build");
+    complete.recordState([]);
+    const exact = evaluate(complete, {
+      response: { status: 303, location: "/engagements/engagement-1" },
+      navigation: { path: "/engagements/engagement-1", status: 200 },
+      visible: ["Build"],
+    });
+    assert.equal(exact.outcome, "pass", "an exact ordinary journey passes");
+    assert.deepEqual(exact.problems, []);
+
+    const missingVisible = evaluate(complete, { visible: ["Launch"] });
+    assert.equal(missingVisible.outcome, "application", "a journey missing declared visible words fails as application");
+
+    const wrongState = evaluate(complete, {});
+    assert.equal(wrongState.outcome, "pass");
+    complete.recordState(["expected one Build engagement, found two"]);
+    const stateVerdict = evaluate(complete, { visible: ["Build"] });
+    assert.equal(stateVerdict.outcome, "application", "a wrong committed outcome is an application failure");
+    assert.match(stateVerdict.reason, /expected one Build engagement, found two/);
+  });
+
+  it("keeps a page exception apart from a review exception and decodes empty submitted values", () => {
+    const pageFailure = verifiedCase("page-exception");
+    pageFailure.at("visible");
+    pageFailure.recordException(new TypeError("Cannot read properties of null"), "page");
+    const pageVerdict = evaluate(pageFailure);
+    assert.equal(pageVerdict.outcome, "application", "a page exception in a verified journey is an application failure");
+    assert.equal(pageFailure.exception?.source, "page", "the page error is marked as the page's own");
+
+    const reviewFailure = verifiedCase("review-exception");
+    reviewFailure.recordException(new Error("review code threw"), "review", "submit");
+    const reviewVerdict = evaluate(reviewFailure);
+    assert.equal(reviewVerdict.outcome, "application", "a review exception during submission is preserved, not hidden");
+    assert.equal(reviewFailure.exception?.source, "review");
+
+    const launchFailure = verifiedCase("launch-failure");
+    launchFailure.recordException(new Error("browser launch failed"), "review", "launch");
+    assert.equal(evaluate(launchFailure).outcome, "review-run", "a failed browser launch is a review-run failure");
+
+    assert.deepEqual(
+      decodeFormBody("clientId=client-1&name=Build&objectives=Launch+preparation&startedAt="),
+      { clientId: "client-1", name: "Build", objectives: "Launch preparation", startedAt: "" },
+      "the decoded native body keeps empty values and hidden controls",
+    );
   });
 });
