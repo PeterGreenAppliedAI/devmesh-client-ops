@@ -1573,6 +1573,60 @@ describe("ui-style: reflow at the specified widths", () => {
       assert.equal(wide.summary.oneRow, true, "561 px puts the three tiles on one row");
       assert.equal(wide.summary.oneTrackEach, true, "561 px gives each tile one track of that row");
 
+      // D1: the same shared stacking requirement rejects both overlapping
+      // arrangements at either phone width, and accepts the correctly stacked
+      // one. Each tile is forced to an 80 px border-box height and translated
+      // vertically from its measured position, so its horizontal occupancy and
+      // the strip's tracks stay as the page laid them out.
+      const stackAt = async (width: number, tops: readonly number[]) => {
+        const cards = ["overdue", "due", "waiting"] as const;
+        return await browserFixture.withPage({ origin: server.origin, path: "/" }, { width, theme: "light" }, async (view) => {
+          for (const [index, card] of cards.entries()) {
+            const tile = homeTileOf(view, card);
+            await tile.evaluate((element, top) => {
+              const node = element as HTMLElement;
+              node.style.boxSizing = "border-box";
+              node.style.height = "80px";
+              node.style.transform = `translateY(${top - node.getBoundingClientRect().top}px)`;
+            }, tops[index]!);
+          }
+          const layout = await homeLayout(view, { width, theme: "light" });
+          layout.tiles.forEach((tile, index) => {
+            assert.ok(
+              Math.abs(tile.box.height - 80) <= LAYOUT_EPSILON,
+              `${width} px: ${tile.card} is forced to 80 px tall, got ${tile.box.height}`,
+            );
+            assert.ok(
+              Math.abs(tile.box.top - tops[index]!) <= LAYOUT_EPSILON,
+              `${width} px: ${tile.card} sits at top ${tops[index]}, got ${tile.box.top}`,
+            );
+          });
+          return layout;
+        });
+      };
+      const pairMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+      for (const width of [390, 560]) {
+        const firstPair = await stackAt(width, [237, 237, 328]);
+        assert.throws(
+          () => assertConsecutive(firstPair.tiles, width, "light", "D1 overlap"),
+          (error: unknown) => /\bdue\b/.test(pairMessage(error)) && /\boverdue\b/.test(pairMessage(error)) &&
+            !/\bwaiting\b/.test(pairMessage(error)),
+          `D1 (${width} px light): Due following Overdue at the same top fails the stacking requirement`,
+        );
+        const secondPair = await stackAt(width, [237, 328, 328]);
+        assert.throws(
+          () => assertConsecutive(secondPair.tiles, width, "light", "D1 second-pair overlap"),
+          (error: unknown) => /\bwaiting\b/.test(pairMessage(error)) && /\bdue\b/.test(pairMessage(error)) &&
+            !/\boverdue\b/.test(pairMessage(error)),
+          `D1 (${width} px light): Waiting overlapping Due fails the stacking requirement on the second pair`,
+        );
+        const stacked = await stackAt(width, [237, 328, 419]);
+        assert.doesNotThrow(
+          () => assertConsecutive(stacked.tiles, width, "light", "D1 stacked"),
+          `D1 (${width} px light): three separate 80 px tiles at 237, 328 and 419 pass both consecutive comparisons`,
+        );
+      }
+
       // The desktop keeps the reference's three tracks: each tile takes one
       // track of the one row, and the featured track is wider than either
       // companion, so the navy tile reads as the strip's leading tile.

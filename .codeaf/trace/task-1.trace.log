@@ -3529,3 +3529,12 @@ call edit {"edits":[{"new":"import { homeAgendaLayout, homeLayout, homeTileOf, r
 ── turn 18  finish=tool_calls  in=40536 out=196 cached=40336 hit=99% ──
 call sh {"cmd":"npm run typecheck 2>&1 | tail -5; node --experimental-strip-types --test --test-name-pattern='draws three compact phone rows' test/ui-style.test.ts 2>&1 | tail -15","timeout":180}
   → 288B: ⏎> devmesh-client-ops@0.1.0 typecheck⏎> tsc --noEmit -p tsconfig.json⏎⏎    1..1⏎ok 1 - ui-style: reflow at the specified widths⏎  ---⏎  duration_ms: 2278.327589⏎  type: 'suite'⏎  ...⏎1..1⏎# tests 1⏎# suites 1⏎# pass 1⏎# fail 0⏎# cancelled 0⏎# skipped 0⏎# todo 0⏎# …
+── turn 19  finish=tool_calls  in=40766 out=121 cached=40528 hit=99% ──
+call sh {"cmd":"git add -A && git commit -q -m \"Home summary: share the consecutive-tile stacking check across 390 and 560 px\n\nAssisted-by: CodeAF (DeepSeek-V4.1-Flash-1214)\nCo-Authored-By: CodeAF <267109073+agentfield-bot@users.noreply.github.com>\" && git log --oneline -1"}
+  → 86B: 54cb7fd Home summary: share the consecutive-tile stacking check across 390 and 560 px⏎
+── turn 20  finish=tool_calls  in=40919 out=2893 cached=40752 hit=99% ──
+call edit {"edits":[{"new":"      const wide = await measure(561, \"light\");\n      assert.equal(wide.summary.tracks, 3, \"561 px keeps the three-tile row\");\n      assert.equal(wide.summary.oneRow, true, \"561 px puts the three tiles on one row\");\n      assert.equal(wide.summary.oneTrackEach, true, \"561…
+  → 58B: Successfully replaced 1 block(s) in test/ui-style.test.ts.
+── turn 21  finish=tool_calls  in=42059 out=102 cached=40912 hit=97% ──
+call sh {"cmd":"npm run typecheck 2>&1 | tail -5; node --experimental-strip-types --test --test-name-pattern='draws three compact phone rows' test/ui-style.test.ts 2>&1 | tail -25","timeout":180}
+  → 636B: ⏎> devmesh-client-ops@0.1.0 typecheck⏎> tsc --noEmit -p tsconfig.json⏎⏎TAP version 13⏎# Subtest: ui-style: reflow at the specified widths⏎    # Subtest: draws three compact phone rows with a readable featured zero, and keeps three desktop tracks⏎    ok 1 - draws three compact phone row…
