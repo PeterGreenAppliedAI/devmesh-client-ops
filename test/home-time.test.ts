@@ -18,6 +18,7 @@ import {
   computedContrast,
   computedStyle,
   isPaintedColor,
+  renderedBox,
   sameComputedColor,
   type BrowserFixture,
   type BrowserPage,
@@ -280,6 +281,184 @@ function weeklyLinks(body: string): readonly (readonly [string, string])[] {
   return [...body.matchAll(/href="([^"]+)"[^>]*data-week-link="([^"]+)"/gu)].map((m) => [m[2]!, m[1]!] as const);
 }
 
+/** One rectangle as the browser laid it out, in CSS pixels. */
+interface Box {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** One weekly panel's header: its content edges, heading group and qualifier or actions. */
+interface PanelHeader {
+  readonly contentLeft: number;
+  readonly contentRight: number;
+  readonly panelTop: number;
+  readonly heading: Box;
+  readonly headingBox: Box;
+  readonly range: Box;
+  readonly qualifier: Box | null;
+  readonly actions: Box | null;
+}
+
+/**
+ * The expected rectangle helper for callers that already hold a locator.
+ * Layout checks read visible text and rendered controls, never class names.
+ */
+async function headerOf(page: BrowserPage, mode: string): Promise<PanelHeader> {
+  return await page.locator(`[data-week-panel="${mode}"]`).evaluate((panel) => {
+    const text = (element: Element | null) => {
+      if (element === null) return null;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
+      if (rects.length === 0) return null;
+      const left = Math.min(...rects.map((rect) => rect.left));
+      const right = Math.max(...rects.map((rect) => rect.right));
+      const top = Math.min(...rects.map((rect) => rect.top));
+      const bottom = Math.max(...rects.map((rect) => rect.bottom));
+      return { left, right, top, bottom, width: right - left, height: bottom - top };
+    };
+    const box = (element: Element | null) => {
+      if (element === null) return null;
+      const rect = element.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height };
+    };
+    const heading = panel.querySelector("h2");
+    const header = heading?.parentElement ?? panel;
+    const headingBox = box(heading)!;
+    const headerBox = header.getBoundingClientRect();
+    const style = getComputedStyle(header);
+    return {
+      contentLeft: headerBox.left + Number.parseFloat(style.paddingLeft || "0"),
+      contentRight: headerBox.right - Number.parseFloat(style.paddingRight || "0"),
+      panelTop: panel.getBoundingClientRect().top,
+      heading: text(heading?.querySelector("span") ?? heading) ?? box(heading)!,
+      headingBox,
+      range: text(panel.querySelector("[data-week-range]")) ?? box(panel.querySelector("[data-week-range]"))!,
+      qualifier: box(panel.querySelector("[data-week-confirmed]")),
+      actions: box(panel.querySelector("[data-week-actions]")),
+    };
+  });
+}
+
+/** The full visible phrase carrying billable hours, including the word after the figure. */
+async function billablePhrase(page: BrowserPage, mode: string): Promise<Box> {
+  const box = await page.locator(`[data-week-panel="${mode}"]`).evaluate((panel) => {
+    const figure = panel.querySelector("[data-week-billable]");
+    if (figure === null) throw new Error("the weekly panel draws a billable figure");
+    const host = figure.parentElement ?? figure;
+    const range = document.createRange();
+    range.selectNodeContents(host);
+    const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
+    const left = Math.min(...rects.map((rect) => rect.left));
+    const right = Math.max(...rects.map((rect) => rect.right));
+    const top = Math.min(...rects.map((rect) => rect.top));
+    const bottom = Math.max(...rects.map((rect) => rect.bottom));
+    return { left, right, top, bottom, width: right - left, height: bottom - top };
+  });
+  return box;
+}
+
+/** Measure one visible text hook's own line boxes in a weekly panel. */
+async function figureOf(page: BrowserPage, mode: string, hook: string): Promise<Box> {
+  const box = await page.locator(`[data-week-panel="${mode}"] [${hook}]`).evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
+    const left = Math.min(...rects.map((rect) => rect.left));
+    const right = Math.max(...rects.map((rect) => rect.right));
+    const top = Math.min(...rects.map((rect) => rect.top));
+    const bottom = Math.max(...rects.map((rect) => rect.bottom));
+    return { left, right, top, bottom, width: right - left, height: bottom - top };
+  });
+  return box;
+}
+
+/** The rendered box of one hook inside a weekly panel. */
+async function groupBox(page: BrowserPage, mode: string, selector: string): Promise<Box> {
+  const box = await page.locator(`[data-week-panel="${mode}"] ${selector}`).first().boundingBox();
+  assert.ok(box !== null, `${mode}: ${selector} is rendered`);
+  return { left: box!.x, top: box!.y, right: box!.x + box!.width, bottom: box!.y + box!.height, width: box!.width, height: box!.height };
+}
+
+/** The bounds enclosing the three review shortcuts of one weekly panel. */
+async function reviewGroup(page: BrowserPage, mode: string): Promise<Box> {
+  const boxes = await page.locator(`[data-week-panel="${mode}"] [data-week-link]`).evaluateAll((nodes) =>
+    nodes
+      .filter((node) => ["drafts", "unbilled", "invoice-preview"].includes(node.getAttribute("data-week-link") ?? ""))
+      .map((node) => {
+        const rect = node.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+      }),
+  );
+  assert.equal(boxes.length, 3, `${mode}: the three review shortcuts are drawn`);
+  return {
+    left: Math.min(...boxes.map((box) => box.left)),
+    right: Math.max(...boxes.map((box) => box.right)),
+    top: Math.min(...boxes.map((box) => box.top)),
+    bottom: Math.max(...boxes.map((box) => box.bottom)),
+    width: Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.left)),
+    height: Math.max(...boxes.map((box) => box.bottom)) - Math.min(...boxes.map((box) => box.top)),
+  };
+}
+
+/** The bounds enclosing the seven ordered daily values and their chart. */
+async function chartGroup(page: BrowserPage, mode: string): Promise<Box> {
+  const boxes = await page.locator(`[data-week-panel="${mode}"] [data-day]`).evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const rect = node.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+    }),
+  );
+  assert.equal(boxes.length, 7, `${mode}: seven day columns are drawn`);
+  return {
+    left: Math.min(...boxes.map((box) => box.left)),
+    right: Math.max(...boxes.map((box) => box.right)),
+    top: Math.min(...boxes.map((box) => box.top)),
+    bottom: Math.max(...boxes.map((box) => box.bottom)),
+    width: Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.left)),
+    height: Math.max(...boxes.map((box) => box.bottom)) - Math.min(...boxes.map((box) => box.top)),
+  };
+}
+
+/** The bounds enclosing the figures and meter of one weekly panel's summary. */
+async function figuresGroup(page: BrowserPage, mode: string): Promise<Box> {
+  const boxes = await page.locator(`[data-week-panel="${mode}"]`).evaluate((panel) => {
+    const collect: { left: number; right: number; top: number; bottom: number }[] = [];
+    const textOf = (element: Element | null): void => {
+      if (element === null) return;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      for (const rect of Array.from(range.getClientRects())) {
+        if (rect.width > 0 && rect.height > 0) collect.push({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+      }
+    };
+    const boxOf = (element: Element | null): void => {
+      if (element === null) return;
+      const rect = element.getBoundingClientRect();
+      collect.push({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+    };
+    textOf(panel.querySelector("[data-week-total]"));
+    textOf(panel.querySelector("[data-week-target]"));
+    const billable = panel.querySelector("[data-week-billable]");
+    textOf(billable?.parentElement ?? billable ?? null);
+    boxOf(panel.querySelector('[role="meter"]'));
+    return collect;
+  });
+  assert.ok(boxes.length >= 4, `${mode}: the figures and meter are drawn`);
+  return {
+    left: Math.min(...boxes.map((box) => box.left)),
+    right: Math.max(...boxes.map((box) => box.right)),
+    top: Math.min(...boxes.map((box) => box.top)),
+    bottom: Math.max(...boxes.map((box) => box.bottom)),
+    width: Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.left)),
+    height: Math.max(...boxes.map((box) => box.bottom)) - Math.min(...boxes.map((box) => box.top)),
+  };
+}
+
 describe("registered Home weekly summary", () => {
   it("shows the same confirmed week as Time, with its real shortcuts", async () => {
     const clock = { now: () => new Date(Date.UTC(2026, 11, 18, 9, 0)) };
@@ -443,143 +622,291 @@ describe("registered Home weekly summary", () => {
     });
   });
 
-  it("D2/D3: the registered Time panel sits below the heading actions and above the ledger, keeping its own label and shortcuts", async () => {
-    const clock = { now: () => FRIDAY };
-    const { store, base } = await startApp(clock);
-    await sampleSeed(store);
-    await browserFixture.withPage({ origin: base, path: "/time" }, { width: 1366, theme: "light" }, async (page) => {
-      assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Time", "Time's heading");
-      for (const name of ["Settings", "Start timer", "Log time"]) {
-        assert.equal(await page.getByRole("button", { name }).or(page.getByRole("link", { name })).first().isVisible(), true, `${name} is visible in Time's header`);
+  it("D2/D3: the registered Time panel sits below the heading actions and above the ledger, grouping the heading with its date opposite Confirmed hours", async () => {
+    for (const viewport of VIEWPORTS) {
+      for (const theme of ["light", "dark"] as const) {
+        const where = `${viewport.width}px ${theme}`;
+        const clock = { now: () => FRIDAY };
+        const { store, base } = await startApp(clock);
+        await sampleSeed(store);
+        await browserFixture.withPage({ origin: base, path: "/time" }, { width: viewport.width, theme }, async (page) => {
+          assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Time", `${where}: Time's heading`);
+          for (const name of ["Settings", "Start timer", "Log time"]) {
+            assert.equal(
+              await page.getByRole("button", { name }).or(page.getByRole("link", { name })).first().isVisible(),
+              true,
+              `${where}: ${name} is visible in Time's header`,
+            );
+          }
+          assert.equal(
+            await page.getByRole("link", { name: "Log time" }).first().getAttribute("href"),
+            "/new/time-entry",
+            `${where}: Log time opens /new/time-entry`,
+          );
+          const panel = page.locator('[data-week-panel="time"]');
+          assert.equal(await panel.getByText("Confirmed hours", { exact: true }).isVisible(), true, `${where}: Time labels Confirmed hours`);
+          assert.equal(await panel.getByText("Time this week", { exact: true }).isVisible(), true, `${where}: the clock heading`);
+          assert.equal(await panel.locator("[data-week-range]").innerText(), "14\u201320 Dec", `${where}: the week range`);
+          const links = await panel.locator("[data-week-link]").evaluateAll((nodes) =>
+            nodes.map((node) => [node.getAttribute("data-week-link"), node.getAttribute("href")]),
+          );
+          assert.deepEqual(links, [
+            ["drafts", "/time#drafts"],
+            ["unbilled", "/time#unbilled"],
+            ["invoice-preview", "/time/invoice-memo"],
+          ], `${where}: Time keeps its three shortcuts and no Home actions`);
+          assert.equal(await panel.locator("[data-week-total]").innerText(), "20 h", `${where}: the sample total`);
+          assert.equal(await panel.locator("[data-week-billable]").innerText(), "16.5 h", `${where}: the sample billable hours`);
+          assert.equal(await panel.getByRole("meter", { name: "Hours this week" }).getAttribute("aria-valuenow"), "80", `${where}: an 80% meter`);
+
+          // Rendered vertical order: heading actions, then the weekly panel, then the ledger.
+          const actionsBox = await renderedBox(page.locator("[data-ledger-actions]"), `${where}: the heading actions`);
+          const panelBox = await renderedBox(panel, `${where}: the weekly panel`);
+          const ledgerBox = await renderedBox(page.locator("[data-ledger]"), `${where}: the ledger`);
+          assert.ok(actionsBox.bottom <= panelBox.top + 1, `${where}: the weekly panel follows the heading actions`);
+          assert.ok(panelBox.bottom <= ledgerBox.top + 1, `${where}: the weekly panel precedes the ledger`);
+          assert.equal(await page.locator('[data-ledger-drafts="time"]').count(), 1, `${where}: the drafts column stays registered`);
+
+          // The heading and date form one compact left group; Confirmed hours ends
+          // at the header's content edge opposite it.
+          const header = await headerOf(page, "time");
+          assert.ok(header.qualifier !== null, `${where}: Confirmed hours is drawn`);
+          const qualifier = header.qualifier!;
+          assert.ok(
+            Math.abs(qualifier.right - header.contentRight) <= 2,
+            `${where}: Confirmed hours ends at the header's content edge (ends ${qualifier.right.toFixed(1)}, edge ${header.contentRight.toFixed(1)})`,
+          );
+          assert.ok(header.headingBox.left >= header.contentLeft - 1, `${where}: the heading starts at the header's content edge`);
+          assert.ok(
+            header.heading.right < qualifier.left,
+            `${where}: Confirmed hours sits opposite the heading group`,
+          );
+          const onOneLine = header.range.left >= header.heading.right - 1;
+          const onNextLine = header.range.top >= header.heading.bottom - 1;
+          if (viewport.width >= 1366) {
+            assert.ok(onOneLine, `${where}: the date sits beside the heading on desktop (heading ends ${header.heading.right.toFixed(1)}, date starts ${header.range.left.toFixed(1)})`);
+            assert.ok(
+              Math.abs(header.range.top - header.heading.top) <= header.heading.height,
+              `${where}: the date shares the heading's line on desktop`,
+            );
+            assert.ok(
+              header.range.left - header.heading.right <= 32,
+              `${where}: the date sits close to its heading (gap ${(header.range.left - header.heading.right).toFixed(1)}px)`,
+            );
+          } else {
+            assert.ok(onNextLine, `${where}: the date sits directly below the heading on the phone (heading ends ${header.heading.bottom.toFixed(1)}, date starts ${header.range.top.toFixed(1)})`);
+            assert.ok(
+              header.range.top - header.heading.bottom <= 16,
+              `${where}: the date follows the heading closely (gap ${(header.range.top - header.heading.bottom).toFixed(1)}px)`,
+            );
+            assert.ok(
+              Math.abs(header.range.left - header.headingBox.left) <= 1,
+              `${where}: the date shares the heading's left edge`,
+            );
+            assert.ok(
+              header.range.right <= qualifier.left + 1,
+              `${where}: the date stays in the left column beside Confirmed hours`,
+            );
+          }
+        });
       }
-      assert.equal(await page.getByRole("link", { name: "Log time" }).first().getAttribute("href"), "/new/time-entry", "Log time opens /new/time-entry");
-      const panel = page.locator('[data-week-panel="time"]');
-      assert.equal(await panel.getByText("Confirmed hours", { exact: true }).isVisible(), true, "Time labels Confirmed hours");
-      assert.equal(await panel.getByText("Time this week", { exact: true }).isVisible(), true, "the clock heading");
-      assert.equal(await panel.locator("[data-week-range]").innerText(), "14\u201320 Dec", "the week range");
-      const links = await panel.locator("[data-week-link]").evaluateAll((nodes) =>
-        nodes.map((node) => [node.getAttribute("data-week-link"), node.getAttribute("href")]),
-      );
-      assert.deepEqual(links, [
-        ["drafts", "/time#drafts"],
-        ["unbilled", "/time#unbilled"],
-        ["invoice-preview", "/time/invoice-memo"],
-      ], "Time keeps its three shortcuts and no Home actions");
-      assert.equal(await panel.locator("[data-week-total]").innerText(), "20 h", "the sample total");
-      assert.equal(await panel.locator("[data-week-billable]").innerText(), "16.5 h", "the sample billable hours");
-      assert.equal(await panel.getByRole("meter", { name: "Hours this week" }).getAttribute("aria-valuenow"), "80", "an 80% meter");
-      const placed = await page.evaluate(() => {
-        const actions = document.querySelector("[data-ledger-actions]");
-        const panelNode = document.querySelector('[data-week-panel="time"]');
-        const ledger = document.querySelector("[data-ledger]");
-        const precedes = (a: Element | null, b: Element | null): boolean =>
-          a !== null && b !== null && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-        return {
-          afterActions: precedes(actions, panelNode),
-          beforeLedger: precedes(panelNode, ledger),
-          hasDrafts: document.querySelector('[data-ledger-drafts="time"]') !== null,
-        };
-      });
-      assert.equal(placed.afterActions, true, "the weekly panel follows the heading actions");
-      assert.equal(placed.beforeLedger, true, "the weekly panel precedes the ledger");
-      assert.equal(placed.hasDrafts, true, "the drafts column stays registered");
-    });
+    }
   });
 
   it("D2: at 390 px the panel presents header, metrics, one seven-day row and stacked shortcuts in order, and fits the viewport", async () => {
     for (const route of ROUTES) {
-      const where = `phone ${route.path}`;
-      const clock = { now: () => FRIDAY };
-      const { store, base } = await startApp(clock);
-      await sampleSeed(store);
-      await browserFixture.withPage({ origin: base, path: route.path }, { width: 390, theme: "dark" }, async (page) => {
-        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-        assert.ok(overflow <= 1, `${where}: the page does not scroll sideways (overflow ${overflow})`);
-        const panel = page.locator(`[data-week-panel="${route.mode}"]`);
-        const box = await panel.boundingBox();
-        assert.ok(box !== null && box.x >= -1 && box.x + box.width <= 391, `${where}: the panel fits the viewport`);
-        const metrics = await panel.evaluate((root, mode) => {
-          const rect = (selector: string) => {
-            const node = root.querySelector(selector);
-            return node === null ? null : (node.getBoundingClientRect().toJSON() as { left: number; right: number; top: number; bottom: number; width: number; height: number });
-          };
-          const of = (selector: string) => Array.from(root.querySelectorAll(selector)).map((node) => node.getBoundingClientRect().toJSON() as { top: number; bottom: number; left: number; right: number; width: number; height: number });
-          return {
-            heading: rect("h2"),
-            range: rect("[data-week-range]"),
-            actions: rect(mode === "home" ? "[data-week-actions]" : "[data-week-confirmed]"),
-            metrics: rect(".tw-metrics"),
-            meter: rect('[role="meter"]'),
-            days: rect("ol[aria-label='Total hours by day']"),
-            shortcuts: of("[data-week-link]"),
-          };
-        }, route.mode);
-        assert.ok(metrics.heading !== null && metrics.range !== null, `${where}: heading and range are present`);
-        assert.ok(metrics.heading!.top < metrics.range!.top + 1, `${where}: the range sits below the heading`);
-        assert.ok(metrics.actions !== null, `${where}: the page-specific action or label is present`);
-        assert.ok(metrics.actions!.left >= metrics.heading!.left, `${where}: the action sits in the second column`);
-        assert.ok(Math.abs(metrics.actions!.top - metrics.heading!.top) <= metrics.heading!.height + metrics.range!.height, `${where}: the action aligns with the heading and range`);
-        assert.ok(
-          metrics.metrics !== null && metrics.meter !== null &&
-            metrics.meter!.top >= metrics.metrics!.top - 1 && metrics.meter!.bottom <= metrics.metrics!.bottom + 1,
-          `${where}: the meter sits within the metrics block`,
-        );
-        assert.ok(metrics.days !== null && metrics.days!.top >= metrics.metrics!.bottom - 1, `${where}: the seven-day row follows the metrics`);
-        assert.equal(metrics.shortcuts.length, route.mode === "home" ? 5 : 3, `${where}: the shortcuts are present`);
-        const stacked = metrics.shortcuts.slice(-3);
-        assert.ok(stacked.every((item) => item.top >= metrics.days!.bottom - 1), `${where}: the shortcuts follow the chart`);
-        assert.ok(stacked[0]!.top < stacked[1]!.top && stacked[1]!.top < stacked[2]!.top, `${where}: the three shortcuts are stacked`);
-        assert.ok(stacked.every((item, index) => index === 0 || Math.abs(item.left - stacked[0]!.left) <= 1), `${where}: the stacked shortcuts share a left edge`);
-        assert.ok(stacked.every((item, index) => index === 0 || item.top >= stacked[index - 1]!.bottom - 1), `${where}: the shortcuts do not overlap`);
-        for (const item of stacked) {
-          assert.ok(item.right <= 391 && item.left >= -1, `${where}: every shortcut stays inside the viewport`);
-        }
-      });
+      for (const theme of ["light", "dark"] as const) {
+        const where = `phone ${route.path} ${theme}`;
+        const clock = { now: () => FRIDAY };
+        const { store, base } = await startApp(clock);
+        await sampleSeed(store);
+        await browserFixture.withPage({ origin: base, path: route.path }, { width: 390, theme }, async (page) => {
+          const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+          assert.ok(overflow <= 1, `${where}: the page does not scroll sideways (overflow ${overflow})`);
+          const panel = page.locator(`[data-week-panel="${route.mode}"]`);
+          const panelBox = await renderedBox(panel, `${where}: the weekly panel`);
+          assert.ok(panelBox.left >= -1 && panelBox.right <= 391, `${where}: the panel fits the viewport`);
+          const header = await headerOf(page, route.mode);
+          assert.ok(header.range.top >= header.heading.bottom - 1, `${where}: the range sits below the heading`);
+          if (route.mode === "time") {
+            assert.ok(header.qualifier !== null, `${where}: Time labels Confirmed hours`);
+            assert.ok(header.qualifier!.left > header.heading.left, `${where}: Confirmed hours sits in the second column`);
+            assert.ok(
+              header.qualifier!.right <= header.contentRight + 2,
+              `${where}: Confirmed hours stays inside the header`,
+            );
+            assert.ok(
+              header.range.right <= header.qualifier!.left + 1,
+              `${where}: the range stays beside Confirmed hours`,
+            );
+          } else {
+            assert.ok(header.actions !== null, `${where}: Home keeps its two weekly actions`);
+            assert.ok(header.actions!.left > header.heading.left, `${where}: the actions sit in the second column`);
+            assert.ok(header.actions!.right <= header.contentRight + 2, `${where}: the actions stay inside the header`);
+            assert.equal(await panel.locator("[data-week-link]").count(), 5, `${where}: Home keeps Log time, Open Time and three shortcuts`);
+          }
+          // The header's second column lines up with the heading and date group.
+          const opposite = route.mode === "time" ? header.qualifier : header.actions;
+          assert.ok(opposite !== null, `${where}: the header's second column is drawn`);
+          assert.ok(
+            Math.abs(opposite!.top - header.heading.top) <= header.heading.height + header.range.height,
+            `${where}: the ${route.mode === "time" ? "Confirmed hours" : "weekly actions"} aligns with the heading and date group (column top ${opposite!.top.toFixed(1)}, heading top ${header.heading.top.toFixed(1)})`,
+          );
+          // The figures share one row above the meter, ordered left to right, and
+          // the meter track spans their combined width.
+          assert.equal(await panel.locator("[data-week-total]").innerText(), "20 h", `${where}: the confirmed total`);
+          assert.equal(await panel.locator("[data-week-target]").innerText(), "of 25 h target", `${where}: the target`);
+          assert.equal(await panel.locator("[data-week-billable]").innerText(), "16.5 h", `${where}: the billable hours`);
+          assert.match(
+            await panel.locator("[data-week-billable]").evaluate((element) => element.parentElement?.textContent ?? ""),
+            /16\.5 h\s+billable/u,
+            `${where}: the billable phrase reads 16.5 h billable`,
+          );
+          const total = await figureOf(page, route.mode, "data-week-total");
+          const target = await figureOf(page, route.mode, "data-week-target");
+          const billable = await billablePhrase(page, route.mode);
+          assert.ok(total.right <= target.left + 1, `${where}: the total precedes the target (${total.right.toFixed(1)} \u2264 ${target.left.toFixed(1)})`);
+          assert.ok(target.right <= billable.left + 1, `${where}: the target precedes the billable phrase (${target.right.toFixed(1)} \u2264 ${billable.left.toFixed(1)})`);
+          for (const [name, box] of [["total", total], ["target", target], ["billable", billable]] as const) {
+            assert.ok(
+              box.top < target.bottom + 1 && box.bottom > total.top - 1,
+              `${where}: the ${name} shares one row with the total`,
+            );
+          }
+          const meter = await groupBox(page, route.mode, '[role="meter"]');
+          assert.ok(meter.top >= total.bottom - 1, `${where}: the meter lies beneath the figures`);
+          assert.ok(meter.left <= total.left + 1, `${where}: the meter starts at the total's side (${meter.left.toFixed(1)} \u2264 ${total.left.toFixed(1)})`);
+          assert.ok(meter.right >= billable.right - 1, `${where}: the meter reaches the billable phrase's side (${meter.right.toFixed(1)} \u2265 ${billable.right.toFixed(1)})`);
+          const fill = await panel.locator("[data-week-meter-fill]").evaluate((node) => ({
+            fill: (node as HTMLElement).offsetWidth,
+            track: (node.parentElement as HTMLElement).offsetWidth,
+            percent: Number(node.parentElement?.getAttribute("aria-valuenow") ?? "NaN"),
+          }));
+          assert.equal(fill.percent, 80, `${where}: the named meter reads 80 percent`);
+          assert.ok(
+            Math.abs(fill.fill / fill.track * 100 - 80) <= 2,
+            `${where}: the fill represents 80% of the track (${fill.fill} of ${fill.track})`,
+          );
+          // Seven ordered daily values in one row with Friday highlighted.
+          assert.deepEqual(await panel.locator("[data-day]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-day"))), WEEK_DATES, `${where}: seven ordered days`);
+          assert.deepEqual(await panel.locator("[data-day-hours]").allInnerTexts(), ["4.5", "5", "3.5", "5.5", "1.5", "0", "0"], `${where}: the seven ordered daily values`);
+          const days = await panel.locator("[data-day]").evaluateAll((nodes) => nodes.map((node) => {
+            const rect = node.getBoundingClientRect();
+            return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+          }));
+          const firstDay = days[0]!;
+          assert.ok(days.every((day) => Math.abs(day.top - firstDay.top) <= 1 && Math.abs(day.bottom - firstDay.bottom) <= 1), `${where}: the seven days share one row`);
+          assert.ok(days.every((day, index) => index === 0 || day.left >= days[index - 1]!.right - 1), `${where}: the days are ordered left to right without overlap`);
+          assert.equal(await panel.locator('[data-day="2026-12-18"]').getAttribute("aria-current"), "date", `${where}: Friday stays highlighted`);
+          assert.ok(firstDay.top >= meter.bottom - 1, `${where}: the chart follows the meter`);
+          assert.ok(firstDay.left >= meter.left - 1 && days[6]!.right <= meter.right + 1, `${where}: the chart spans the panel's width`);
+          // Three vertically ordered, aligned, non-overlapping shortcuts.
+          const shortcutBoxes = await panel.locator("[data-week-link]").evaluateAll((nodes) =>
+            nodes
+              .filter((node) => ["drafts", "unbilled", "invoice-preview"].includes(node.getAttribute("data-week-link") ?? ""))
+              .map((node) => {
+                const rect = node.getBoundingClientRect();
+                return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, key: node.getAttribute("data-week-link") ?? "" };
+              }),
+          );
+          assert.deepEqual(shortcutBoxes.map((box) => box.key), ["drafts", "unbilled", "invoice-preview"], `${where}: the three shortcuts are in order`);
+          assert.ok(shortcutBoxes.every((box) => box.top >= firstDay.bottom - 1), `${where}: the shortcuts follow the chart`);
+          assert.ok(shortcutBoxes[0]!.top < shortcutBoxes[1]!.top && shortcutBoxes[1]!.top < shortcutBoxes[2]!.top, `${where}: the three shortcuts are stacked`);
+          assert.ok(shortcutBoxes.every((box) => Math.abs(box.left - shortcutBoxes[0]!.left) <= 1), `${where}: the stacked shortcuts share a left edge`);
+          assert.ok(shortcutBoxes.every((box, index) => index === 0 || box.top >= shortcutBoxes[index - 1]!.bottom - 1), `${where}: the shortcuts do not overlap`);
+          for (const box of shortcutBoxes) {
+            assert.ok(box.right <= 391 && box.left >= -1, `${where}: every shortcut stays inside the viewport`);
+          }
+          // Visible text and controls stay unclipped and clear of each other.
+          const clipped = await panel.evaluate((root) => {
+            const problems: string[] = [];
+            const panelRect = root.getBoundingClientRect();
+            for (const node of Array.from(root.querySelectorAll("a,strong,span,b,time,button,select,input"))) {
+              const rect = node.getBoundingClientRect();
+              if (rect.width === 0 || rect.height === 0) continue;
+              const label = (node.textContent ?? "").trim().slice(0, 24);
+              if (rect.left < panelRect.left - 1 || rect.right > panelRect.right + 1) {
+                problems.push(`${label} leaves the panel (${rect.left.toFixed(1)}\u2013${rect.right.toFixed(1)} against ${panelRect.left.toFixed(1)}\u2013${panelRect.right.toFixed(1)})`);
+              }
+              if ((node as HTMLElement).scrollWidth > Math.ceil(rect.width) + 1 && node.children.length === 0 && (node.textContent ?? "").trim() !== "") {
+                problems.push(`${label} is clipped (${(node as HTMLElement).scrollWidth} in ${rect.width})`);
+              }
+            }
+            return problems;
+          });
+          assert.deepEqual(clipped, [], `${where}: no visible text or control leaves the panel or is clipped`);
+        });
+      }
     }
   });
 
   it("D2: at 1366 px the metrics, chart and shortcuts occupy three adjacent columns", async () => {
     for (const route of ROUTES) {
-      const where = `desktop ${route.path}`;
-      const clock = { now: () => FRIDAY };
-      const { store, base } = await startApp(clock);
-      await sampleSeed(store);
-      await browserFixture.withPage({ origin: base, path: route.path }, { width: 1366, theme: "light" }, async (page) => {
-        const panel = page.locator(`[data-week-panel="${route.mode}"]`);
-        const columns = await panel.evaluate((root) => {
-          const box = (selector: string) => {
-            const node = root.querySelector(selector);
-            const rect = node?.getBoundingClientRect();
-            return rect === undefined ? null : { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
-          };
-          return {
-            metrics: box(".tw-metrics"),
-            chart: box("ol"),
-            shortcuts: box(".tw-review"),
-          };
+      for (const theme of ["light", "dark"] as const) {
+        const where = `desktop ${route.path} ${theme}`;
+        const clock = { now: () => FRIDAY };
+        const { store, base } = await startApp(clock);
+        await sampleSeed(store);
+        await browserFixture.withPage({ origin: base, path: route.path }, { width: 1366, theme }, async (page) => {
+          const panel = page.locator(`[data-week-panel="${route.mode}"]`);
+          const panelBox = await renderedBox(panel, `${where}: the weekly panel`);
+          assert.ok(panelBox.right <= 1366 && panelBox.left >= 0, `${where}: the panel fits the viewport`);
+          const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+          assert.ok(overflow <= 1, `${where}: the page does not scroll sideways (overflow ${overflow})`);
+          // The three group bounds come from the visible figures and meter, the
+          // seven daily items and the three identified review links.
+          const figures = await figuresGroup(page, route.mode);
+          const chart = await chartGroup(page, route.mode);
+          const shortcuts = await reviewGroup(page, route.mode);
+          const meter = await groupBox(page, route.mode, '[role="meter"]');
+          const total = await figureOf(page, route.mode, "data-week-total");
+          const billable = await billablePhrase(page, route.mode);
+          const target = await figureOf(page, route.mode, "data-week-target");
+          // The figures stack around the meter: total and target above it, billable below.
+          assert.ok(total.bottom <= meter.top + 1, `${where}: the total sits above the meter (${total.bottom.toFixed(1)} \u2264 ${meter.top.toFixed(1)})`);
+          assert.ok(target.bottom <= meter.top + 1, `${where}: the target sits above the meter`);
+          assert.ok(billable.top >= meter.bottom - 1, `${where}: the billable phrase sits below the meter (${billable.top.toFixed(1)} \u2265 ${meter.bottom.toFixed(1)})`);
+          assert.ok(Math.abs(total.left - meter.left) <= 1, `${where}: the total aligns with the meter's side`);
+          assert.ok(Math.abs(billable.left - meter.left) <= 1, `${where}: the billable phrase aligns with the meter's side`);
+          // Adjacent, non-overlapping columns with a small proximity gap and shared top.
+          const acceptableGap = 40;
+          assert.ok(
+            chart.left >= figures.right - 1 && chart.left - figures.right <= acceptableGap,
+            `${where}: the chart sits beside the figures (gap ${(chart.left - figures.right).toFixed(1)}px)`,
+          );
+          assert.ok(
+            shortcuts.left >= chart.right - 1 && shortcuts.left - chart.right <= acceptableGap,
+            `${where}: the shortcuts sit beside the chart (gap ${(shortcuts.left - chart.right).toFixed(1)}px)`,
+          );
+          assert.ok(
+            Math.abs(chart.top - figures.top) < 120 && Math.abs(shortcuts.top - figures.top) < 120,
+            `${where}: the three columns start alongside each other`,
+          );
+          assert.ok(chart.right <= shortcuts.left + 1, `${where}: the chart column ends before the shortcut column`);
+          // Ordered chart and shortcuts, and the panel's own mode-specific controls.
+          assert.deepEqual(
+            await panel.locator("[data-day]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-day"))),
+            WEEK_DATES,
+            `${where}: the seven days keep their order`,
+          );
+          assert.deepEqual(
+            await panel.locator("[data-week-link]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-week-link"))),
+            route.mode === "home"
+              ? ["log-time", "open-time", "drafts", "unbilled", "invoice-preview"]
+              : ["drafts", "unbilled", "invoice-preview"],
+            `${where}: the weekly links keep their order`,
+          );
+          const header = await headerOf(page, route.mode);
+          if (route.mode === "home") {
+            assert.ok(header.actions !== null, `${where}: Home keeps its two weekly actions`);
+            assert.equal(await panel.getByRole("link", { name: "Log time" }).getAttribute("href"), "/new/time-entry", `${where}: Home's Log time destination`);
+            assert.equal(await panel.getByRole("link", { name: "Open Time" }).getAttribute("href"), "/time", `${where}: Home's Open Time destination`);
+          } else {
+            assert.equal(await panel.getByText("Confirmed hours", { exact: true }).isVisible(), true, `${where}: Time labels Confirmed hours`);
+            assert.equal(await panel.locator("[data-week-actions]").count(), 0, `${where}: Time carries no Home actions`);
+          }
         });
-        assert.ok(columns.metrics !== null && columns.chart !== null && columns.shortcuts !== null, `${where}: metrics, chart and shortcuts are drawn`);
-        const acceptableGap = 40;
-        const metricsRight = columns.metrics!.right;
-        const chartLeft = columns.chart!.left;
-        const chartRight = columns.chart!.right;
-        const shortcutsLeft = columns.shortcuts!.left;
-        assert.ok(
-          chartLeft >= metricsRight - 1 && chartLeft - metricsRight <= acceptableGap,
-          `${where}: the chart sits beside the metrics (gap ${(chartLeft - metricsRight).toFixed(1)}px)`,
-        );
-        assert.ok(
-          shortcutsLeft >= chartRight - 1 && shortcutsLeft - chartRight <= acceptableGap,
-          `${where}: the shortcuts sit beside the chart (gap ${(shortcutsLeft - chartRight).toFixed(1)}px)`,
-        );
-        assert.ok(
-          Math.abs(columns.chart!.top - columns.metrics!.top) < 120 &&
-            Math.abs(columns.shortcuts!.top - columns.metrics!.top) < 120,
-          `${where}: the three columns start alongside each other`,
-        );
-        const box = await panel.boundingBox();
-        assert.ok(box !== null && box.x + box.width <= 1366, `${where}: the panel fits the viewport`);
-      });
+      }
     }
   });
 });

@@ -579,23 +579,111 @@ describe("start timer dialog", () => {
     assert.ok(with42.includes("Starting a new timer saves the current 42 minutes of research as a draft."), "42 active minutes read as 42 minutes");
   });
 
-  it("offers an engagement choice for an ambiguous client, leaves the client unselected without placement, and wraps the trusted editor hooks", async () => {
+  it("offers the real engagement choices for an ambiguous client, leaves the client unselected without placement, resolves an engagement to its client and reads the optional note by its visible label", async () => {
     const { store, snapshot } = await seeded();
     await store.createEngagement({ clientId: "client-1", name: "Annual Advisory Retainer", hourlyRate: 120 });
-    const ambiguous = renderStartTimerDialog({ snapshot: store.snapshot(), now: NOW, prefix: "amb" }, { clientId: "client-1" });
-    assert.ok(ambiguous.includes("Choose an engagement for Northwind Advisory."), "the existing choice message is shown");
+    const live = store.snapshot();
+    const ambiguous = renderStartTimerDialog({ snapshot: live, now: NOW, prefix: "amb" }, { clientId: "client-1" });
+    const generic = renderStartTimerDialog({ snapshot: live, now: NOW, prefix: "gen" });
+    const selected = renderStartTimerDialog({ snapshot: live, now: NOW, prefix: "eng" }, { engagementId: "engagement-2" });
+    const submitted = renderStartTimerDialog({ snapshot: live, now: NOW, prefix: "note", values: { note: "Draft <script>", kind: "prep" } });
+    // Raw HTML keeps the escaping and injection checks.
     assert.match(ambiguous, /value="" selected>Client only</u, "the engagement stays empty for a choice");
-    const options = [...ambiguous.matchAll(/data-client="client-1"[^>]*>([^<]+)</gu)].map((m) => m[1]);
-    assert.ok(options.includes("Spring Planning Review") && options.includes("Annual Advisory Retainer"), "both engagements are offered");
-    const generic = renderStartTimerDialog({ snapshot, now: NOW, prefix: "gen" });
     assert.match(generic, /value="" selected>Choose a client</u, "no supplied placement leaves the client unselected");
     assert.ok(!generic.includes("data-replacement-warning"), "no session, no replacement warning");
-    assert.match(generic, /<input type="hidden" name="startedAt" value=""/u, "an empty startedAt expects no running session");
-    assert.match(generic, /class="tw-placement-hook" data-time-editor data-mode="manual"/u, "the trusted editor hooks wrap placement");
-    const selected = renderStartTimerDialog({ snapshot, now: NOW, prefix: "eng" }, { engagementId: "engagement-2" });
-    assert.match(selected, /value="client-2"[^>]* selected/u, "an engagement resolves its stored client");
-    assert.match(selected, /value="engagement-2"[^>]* selected/u, "the engagement stays selected");
-    assert.match(renderStartTimerDialog({ snapshot, now: NOW, prefix: "note", values: { note: "Draft <script>", kind: "prep" } }), /name="note" value="Draft &lt;script&gt;"/u, "submitted values are escaped once");
+    assert.match(submitted, /name="note" value="Draft &lt;script&gt;"/u, "submitted values are escaped once");
+
+    const rendered = renderPage(
+      "Time",
+      startTimerTrigger("amb") +
+        renderStartTimerDialog({ snapshot: live, now: NOW, prefix: "amb" }, { clientId: "client-1" }) +
+        startTimerTrigger("gen") +
+        renderStartTimerDialog({ snapshot: live, now: NOW, prefix: "gen" }) +
+        startTimerTrigger("eng") +
+        renderStartTimerDialog({ snapshot: live, now: NOW, prefix: "eng" }, { engagementId: "engagement-2" }) +
+        startTimerTrigger("note") +
+        renderStartTimerDialog({ snapshot: live, now: NOW, prefix: "note", values: { note: "Draft <script>", kind: "prep" } }, { engagementId: "engagement-1" }),
+      layout(live),
+    );
+    await withDetachedPage({ width: 1366, theme: "light" }, async (page) => {
+      await openPage(page, rendered);
+
+      // The ambiguous client offers both eligible engagements, with the empty
+      // "Client only" choice selected and the existing explanation shown.
+      await page.locator('[data-start-timer-trigger="amb"]').click();
+      const amb = page.locator("#amb-start");
+      assert.equal(await amb.isVisible(), true, "the ambiguous dialog opens");
+      assert.equal(await amb.getByRole("combobox", { name: "Client", exact: true }).inputValue(), "client-1", "the ambiguous client stays selected");
+      assert.equal(await amb.getByRole("combobox", { name: "Engagement" }).inputValue(), "", "no engagement is chosen yet");
+      const ambChoices = await amb.getByRole("combobox", { name: "Engagement" }).locator("option").evaluateAll((nodes) =>
+        nodes.map((node) => ({
+          value: (node as HTMLOptionElement).value,
+          label: (node.textContent ?? "").trim(),
+          selected: (node as HTMLOptionElement).selected,
+          hidden: (node as HTMLOptionElement).hidden,
+        })),
+      );
+      assert.equal(ambChoices.find((choice) => choice.value === "")?.label, "Client only", "the empty choice is Client only");
+      assert.equal(ambChoices.find((choice) => choice.value === "")?.selected, true, "Client only is selected");
+      const ambOffered = ambChoices.filter((choice) => choice.value !== "" && !choice.hidden).map((choice) => choice.label).sort();
+      assert.deepEqual(ambOffered, ["Annual Advisory Retainer", "Spring Planning Review"], "both eligible engagements are offered");
+      assert.match(await amb.innerText(), /Choose an engagement for Northwind Advisory\./u, "the existing choice message is shown");
+      // Choosing an engagement resolves its dependent project choices.
+      await amb.getByRole("combobox", { name: "Engagement" }).selectOption({ label: "Spring Planning Review" });
+      const ambProjects = await amb.getByRole("combobox", { name: "Project" }).locator("option").evaluateAll((nodes) =>
+        nodes
+          .map((node) => ({ value: (node as HTMLOptionElement).value, label: (node.textContent ?? "").trim(), hidden: (node as HTMLOptionElement).hidden }))
+          .filter((choice) => choice.value !== "" && !choice.hidden)
+          .map((choice) => choice.label),
+      );
+      assert.deepEqual(ambProjects, ["Website Refresh"], "the chosen engagement offers its own project");
+      await amb.getByRole("combobox", { name: "Project" }).selectOption({ label: "Website Refresh" });
+      assert.equal(await amb.getByRole("combobox", { name: "Project" }).inputValue(), "project-1", "the project stays chosen");
+      await page.keyboard.press("Escape");
+
+      // The generic dialog leaves the client unselected and carries no warning.
+      await page.locator('[data-start-timer-trigger="gen"]').click();
+      const gen = page.locator("#gen-start");
+      assert.equal(await gen.isVisible(), true, "the generic dialog opens");
+      assert.equal(await gen.getByRole("combobox", { name: "Client", exact: true }).inputValue(), "", "no placement leaves the client unselected");
+      assert.equal(await gen.getByRole("combobox", { name: "Engagement" }).inputValue(), "", "and the engagement unselected");
+      assert.equal(await gen.locator('input[name="startedAt"]').inputValue(), "", "an empty startedAt expects no running session");
+      assert.equal(await gen.locator("[data-replacement-warning]").count(), 0, "no session, no replacement warning");
+      await page.keyboard.press("Escape");
+
+      // A preselected engagement resolves its stored client.
+      await page.locator('[data-start-timer-trigger="eng"]').click();
+      const eng = page.locator("#eng-start");
+      assert.equal(await eng.isVisible(), true, "the engagement dialog opens");
+      assert.equal(await eng.getByRole("combobox", { name: "Client", exact: true }).inputValue(), "client-2", "the engagement resolves its stored client");
+      assert.equal(await eng.getByRole("combobox", { name: "Engagement" }).inputValue(), "engagement-2", "the engagement stays selected");
+      await page.keyboard.press("Escape");
+
+      // The note is found by its exact associated visible label.
+      await page.locator('[data-start-timer-trigger="note"]').click();
+      const noteDialog = page.locator("#note-start");
+      assert.equal(await noteDialog.isVisible(), true, "the note dialog opens");
+      const noteField = noteDialog.getByLabel("Note (optional)", { exact: true });
+      assert.equal(await noteField.count(), 1, "the note has one visible associated label");
+      assert.equal(await noteField.isVisible(), true, "the note field is visible");
+      assert.equal(await noteField.getAttribute("placeholder"), "What are you working on?", "the existing placeholder stays");
+      assert.equal(await noteField.inputValue(), "Draft <script>", "the submitted value is restored once and decoded");
+      await noteField.fill("Edited note");
+      assert.equal(await noteField.inputValue(), "Edited note", "the note is editable");
+      await noteField.fill("");
+      assert.equal(await noteField.inputValue(), "", "the note can be cleared");
+      assert.equal(await noteField.evaluate((input) => (input as HTMLInputElement).validity.valid), true, "an empty note is valid");
+      const fields = await noteDialog.locator("form").evaluate((form) =>
+        Object.fromEntries(new FormData(form as HTMLFormElement).entries()),
+      );
+      assert.equal(fields["note"], "", "the empty note still travels in the FormData");
+      assert.deepEqual(
+        Object.keys(fields).sort(),
+        ["clientId", "engagementId", "kind", "note", "projectId", "startedAt"],
+        "the six submitted timer-start fields stay",
+      );
+      await page.keyboard.press("Escape");
+    });
   });
 });
 

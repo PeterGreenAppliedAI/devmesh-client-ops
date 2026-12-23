@@ -70,3 +70,9 @@ EXIT=0
 # todo 0
 # duration_ms 148245.111718
 Tests 1976 passed (1976)
+EXIT:0
+
+40 packages are looking for funding
+  run `npm fund` for details
+
+found 0 vulnerabilities
