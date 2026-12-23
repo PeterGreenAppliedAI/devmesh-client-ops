@@ -956,3 +956,111 @@ describe("time and billing review W10/W11 invoice preview", () => {
     }
   });
 });
+
+describe("time and billing review W10/W11 invoice preview refusal and correction", () => {
+  const settings = { width: 1366, theme: "light", javaScriptEnabled: true } as const;
+  const REFUSAL = "invoice suffix must be nonblank";
+  const MEMO_HEADING = "Invoice DEMO-12, period 12/14 to 12/18";
+  const TOTAL_LINE = "Total: 0.75 hrs $75";
+
+  it("D3: refuses an empty suffix with 400, retains both dates and the unchanged workspace, then retries the corrected suffix", async (t) => {
+    const recorder = new ReviewCase("W10/W11-invoice-preview-refusal", "W10/W11", "complete", settings);
+    const workspace = await openReviewServer();
+    try {
+      await seedComplete(workspace.store);
+      recorder.setFixture(completeSeedProblems(workspace.store.snapshot()));
+      const baseline = JSON.stringify(workspace.store.snapshot());
+      recorder.recordState([], summarizeInvoicePreview(workspace.store.snapshot()));
+      let firstDiagnostic: ReturnType<ReviewCase["report"]> | null = null;
+      await withReviewBrowser(recorder, settings, async (page) => {
+        const opened = await observeNavigation(recorder, page, "/time/invoice-memo", workspace.origin);
+        if (opened === null) return;
+        assert.equal(opened.status, 200, "the configured Invoice memo page answers 200");
+
+        // Submit the empty suffix over the D1 dates: the served form refuses it.
+        recorder.at("fill");
+        const form = page.locator("form[data-invoice-period]");
+        assert.equal(await form.count(), 1, "the page shows one period form");
+        await form.locator('[name="suffix"]').fill("");
+        await form.locator('[name="from"]').fill("2026-12-14");
+        await form.locator('[name="to"]').fill("2026-12-18");
+        const refused = await observeSubmission(
+          recorder,
+          page,
+          form.locator('button[type="submit"]'),
+          "/time/invoice-memo/preview",
+          workspace.origin,
+        );
+        if (refused === null) return;
+        assert.deepEqual(refused.fields, { suffix: "", from: "2026-12-14", to: "2026-12-18" },
+          "the decoded body keeps the empty suffix and both D1 dates");
+        assert.equal(refused.status, 400, "the empty suffix is refused with 400");
+        const refusalAlert = alertText(refused.body);
+        recorder.recordVisible(refusalAlert);
+        assert.equal(refusalAlert.includes(REFUSAL), true, `the visible refusal names the blank suffix, observed ${JSON.stringify(refusalAlert)}`);
+        const refusedPage = new Page(refused.body);
+        const correctedForm = new FormPage(refusedPage, refusedPage.withAttr("data-invoice-period")[0]);
+        assert.equal(correctedForm.value("suffix"), "", "the blank suffix is restored blank");
+        assert.equal(correctedForm.value("from"), "2026-12-14", "the From date is retained");
+        assert.equal(correctedForm.value("to"), "2026-12-18", "the To date is retained");
+        assert.equal(await form.locator('[name="from"]').inputValue(), "2026-12-14", "the browser keeps the From date");
+        assert.equal(await form.locator('[name="to"]').inputValue(), "2026-12-18", "the browser keeps the To date");
+
+        // The refusal branch of evaluate returns before checking state, so the
+        // committed workspace is compared with its baseline explicitly.
+        const afterRefusal = JSON.stringify(workspace.store.snapshot());
+        assert.equal(afterRefusal, baseline, "the refused preview leaves the stored workspace unchanged");
+        const refusalVerdict = evaluate(recorder, { kind: "refusal", refusal: { status: 400, reason: REFUSAL } });
+        assert.equal(refusalVerdict.outcome, "validation", "the documented refusal is classified as validation");
+        firstDiagnostic = recorder.emit(t, refusalVerdict.outcome, refusalVerdict.reason);
+        assert.equal(firstDiagnostic.outcome, "validation");
+        assert.deepEqual(firstDiagnostic.submitted, { suffix: "", from: "2026-12-14", to: "2026-12-18" });
+        assert.equal(firstDiagnostic.response?.status, 400);
+        assert.ok((firstDiagnostic.visible ?? "").includes(REFUSAL), "the validation diagnostic keeps the refusal");
+
+        // Retry on the same correction page with only the suffix corrected.
+        recorder.at("fill");
+        const retryForm = page.locator("form[data-invoice-period]");
+        await retryForm.locator('[name="suffix"]').fill("12");
+        assert.equal(await retryForm.locator('[name="from"]').inputValue(), "2026-12-14", "the retry keeps the retained From date");
+        assert.equal(await retryForm.locator('[name="to"]').inputValue(), "2026-12-18", "the retry keeps the retained To date");
+        const retried = await observeSubmission(
+          recorder,
+          page,
+          retryForm.locator('button[type="submit"]'),
+          "/time/invoice-memo/preview",
+          workspace.origin,
+        );
+        if (retried === null) return;
+        assert.deepEqual(retried.fields, { suffix: "12", from: "2026-12-14", to: "2026-12-18" },
+          "the retry resubmits the corrected suffix over the retained D1 dates");
+        assert.equal(retried.status, 200, "the corrected preview answers 200");
+        const retriedPage = new Page(retried.body);
+        const memo = exactText(retriedPage.withAttr("data-invoice-memo-text")[0]);
+        const total = visibleText(retriedPage.within(retriedPage.withAttr("data-invoice-total")[0], "data-invoice-amount")[0]);
+        recorder.recordVisible(memo + "\n" + total);
+        assert.equal(memo.split("\n")[0], MEMO_HEADING, "the corrected preview shows the DEMO-12 memo heading");
+        assert.equal(memo.includes(TOTAL_LINE), true, "the corrected preview shows the total line");
+        assert.equal(total, "$75", "the Invoice total shows $75");
+        assert.equal(JSON.stringify(workspace.store.snapshot()), baseline,
+          "the stored workspace is unchanged across both preview requests");
+        assert.equal(workspace.store.snapshot().timeEntries?.find((entry) => entry.id === "time-1")?.invoiceNumber, "",
+          "time-1 still carries an empty invoice number after the retry");
+        recorder.recordState([], summarizeInvoicePreview(workspace.store.snapshot()));
+      });
+      assert.ok(firstDiagnostic !== null, "the validation diagnostic was preserved");
+      const diagnostic = finishCase(t, recorder, {
+        response: { status: 200 },
+        visible: [MEMO_HEADING, TOTAL_LINE],
+      });
+      assert.equal(diagnostic.outcome, "pass", "the corrected retry is the ordinary verified journey");
+      assert.deepEqual(diagnostic.submitted, { suffix: "12", from: "2026-12-14", to: "2026-12-18" });
+      assert.equal(diagnostic.response?.status, 200);
+      assert.equal(JSON.stringify(diagnostic.state.summary).includes('"invoiceNumber":""'), true,
+        "the retry keeps the empty assignment");
+      assert.notEqual(firstDiagnostic, diagnostic, "the refusal and the retry are separate records");
+    } finally {
+      await workspace.close();
+    }
+  });
+});
