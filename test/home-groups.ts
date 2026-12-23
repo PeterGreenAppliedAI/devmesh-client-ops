@@ -719,10 +719,6 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
     const style = getComputedStyle(svg);
     const box = svg.getBoundingClientRect();
     const paths = Array.from(svg.querySelectorAll("path"));
-    const painted = paths.filter((path) => {
-      const stroke = getComputedStyle(path).stroke;
-      return stroke !== "" && stroke !== "none" && stroke !== "transparent";
-    });
     return {
       display: style.display,
       visibility: style.visibility,
@@ -730,13 +726,28 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
       width: box.width,
       height: box.height,
       paths: paths.length,
-      painted: painted.length,
-      stroke: paths[0] === undefined ? "" : getComputedStyle(paths[0]).stroke,
+      readings: paths.map((path) => {
+        const own = getComputedStyle(path);
+        return {
+          stroke: own.stroke,
+          strokeOpacity: Number(own.strokeOpacity),
+          display: own.display,
+          visibility: own.visibility,
+          opacity: Number(own.opacity),
+        };
+      }),
     };
-  }) : { display: "none", visibility: "hidden", opacity: 0, width: 0, height: 0, paths: 0, painted: 0, stroke: "" };
-  const artVisible = art.display !== "none" && art.visibility !== "hidden" && art.opacity > 0 &&
+  }) : { display: "none", visibility: "hidden", opacity: 0, width: 0, height: 0, paths: 0, readings: [] };
+  // Every contour path has to be painted: nothing missing, no `none` along the
+  // stroke chain, a real visible paint, a live stroke opacity and non-transparent
+  // ink. A positive fractional alpha stays eligible.
+  const paintedPaths = art.readings.filter((path) =>
+    path.display !== "none" && path.visibility === "visible" && path.opacity > 0 &&
+    path.strokeOpacity > 0 && paintedAlpha(path.stroke) > 0,
+  ).length;
+  const artVisible = art.display !== "none" && art.visibility === "visible" && art.opacity > 0 &&
     art.width > LAYOUT_EPSILON && art.height > LAYOUT_EPSILON &&
-    art.paths > 0 && art.painted === art.paths && art.stroke !== "none" && art.stroke !== "transparent";
+    art.paths > 0 && paintedPaths === art.paths;
 
   const hasRange = (await range.count()) === 1;
   const rangeText = hasRange ? (await range.innerText()).trim() : "";

@@ -1545,6 +1545,23 @@ describe("ui-style: reflow at the specified widths", () => {
         }
       };
 
+      // One shared featured-artwork requirement: the featured Overdue tile's
+      // contour is visible and every one of its paths is actually painted.
+      const assertArtwork = (
+        tiles: readonly HomeTileLayout[],
+        width: number,
+        theme: string,
+        context: string,
+      ): void => {
+        const featured = tiles[0]!;
+        assert.equal(featured.card, "overdue", `${context} (${width} px ${theme}): the featured tile leads the strip`);
+        assert.equal(
+          featured.artVisible,
+          true,
+          `${context} (${width} px ${theme}): ${featured.card} paints every contour path`,
+        );
+      };
+
       for (const theme of THEMES) {
         const phone = await measure(390, theme);
         const layout = phone.summary;
@@ -1566,7 +1583,7 @@ describe("ui-style: reflow at the specified widths", () => {
         }
         const featured = layout.tiles[0]!;
         assert.equal(featured.inert, true, `${theme}: the empty featured tile is inert`);
-        assert.equal(featured.artVisible, true, `${theme}: the featured tile still paints its contour paths`);
+        assertArtwork(layout.tiles, 390, theme, "featured artwork");
         assert.equal(
           sameComputedColor(featured.surface, phone.tokens.colors["--featured"] ?? ""),
           true,
@@ -1716,6 +1733,61 @@ describe("ui-style: reflow at the specified widths", () => {
       await hideCountAt("visibility:hidden");
       await hideCountAt("opacity:0");
       await hideCountAt("color:transparent");
+
+      // D3: the featured contour keeps its own dimensions but stops painting
+      // when its strokes lose their alpha, when a later path alone goes
+      // transparent, when stroke opacity alone drops to zero, or when a path is
+      // hidden or carries no stroke. A positive fractional alpha stays eligible.
+      const paintContourAt = async (
+        perturb: { readonly every?: string; readonly last?: string },
+        expectPainted: boolean,
+      ) =>
+        await browserFixture.withPage({ origin: server.origin, path: "/" }, { width: 390, theme: "light" }, async (view) => {
+          const contour = homeTileOf(view, "overdue").locator("svg.contour");
+          const before = await renderedBox(contour, "the featured contour");
+          const pathCount = await contour.evaluate((svg, rules) => {
+            const paths = Array.from(svg.querySelectorAll("path"));
+            for (const [index, path] of paths.entries()) {
+              const node = path as SVGPathElement;
+              if (rules.every !== undefined) node.style.cssText += rules.every;
+              if (index === paths.length - 1 && rules.last !== undefined) node.style.cssText += rules.last;
+            }
+            return paths.length;
+          }, perturb);
+          assert.ok(pathCount > 1, `the featured contour draws several paths, got ${pathCount}`);
+          const after = await renderedBox(contour, "the perturbed featured contour");
+          assert.ok(
+            Math.abs(after.width - before.width) <= LAYOUT_EPSILON &&
+              Math.abs(after.height - before.height) <= LAYOUT_EPSILON,
+            `the featured contour keeps its own dimensions, got ${after.width}x${after.height} against ${before.width}x${before.height}`,
+          );
+          const layout = await homeLayout(view, { width: 390, theme: "light" });
+          if (expectPainted) {
+            assert.doesNotThrow(
+              () => assertArtwork(layout.tiles, 390, "light", "D3 fractional alpha"),
+              "D3: a positive fractional stroke alpha stays painted",
+            );
+          } else {
+            assert.equal(layout.tiles[0]!.artVisible, false, "D3: an unpainted contour reports artVisible false");
+            assert.throws(
+              () => assertArtwork(layout.tiles, 390, "light", "D3 unpainted"),
+              (error: unknown) => /contour/.test(pairMessage(error)) && /\boverdue\b/.test(pairMessage(error)),
+              "D3: the featured artwork requirement rejects the unpainted contour",
+            );
+          }
+        });
+      await paintContourAt({ every: "" }, true);
+      await paintContourAt({ every: "stroke:rgba(74,91,147,0.4);" }, true);
+      await paintContourAt({ every: "stroke:rgba(74,91,147,0);" }, false);
+      // A later path alone transparent: the first path stays painted, so a
+      // first-path shortcut would miss this.
+      await paintContourAt({ last: "stroke:rgba(74,91,147,0);" }, false);
+      // Stroke opacity alone is zero.
+      await paintContourAt({ every: "stroke-opacity:0;" }, false);
+      // A path is hidden from the reader.
+      await paintContourAt({ every: "visibility:hidden;" }, false);
+      // A path carries no stroke at all.
+      await paintContourAt({ every: "stroke:none;" }, false);
 
       // D3: the Due this week tile moved 8 px right off its track keeps its own
       // width, covers no complete track and is rejected by the occupancy check.
