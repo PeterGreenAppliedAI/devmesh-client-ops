@@ -27,6 +27,7 @@ import {
   LAYOUT_EPSILON,
   renderedBox,
   sameComputedColor,
+  computedColorAlpha,
   usedTracks,
   type Box,
   type BrowserPage,
@@ -500,7 +501,9 @@ export interface HomeTileLayout {
   readonly tracks: number;
   /** True when the tile is laid out as a grid rather than a stack. */
   readonly gridded: boolean;
-  /** True when the printed count sits at the tile's own content-end edge. */
+  /** True when the printed count is actually painted: a real box, visible rendering and live ink. */
+  readonly countVisible: boolean;
+  /** True when the printed count sits at the tile's own content-end edge and is actually visible. */
   readonly countAlignedEnd: boolean;
   /** The resolved `justify-self` of the printed count. */
   readonly countJustify: string;
@@ -594,6 +597,36 @@ export interface HomeGridLayout {
   readonly sideBySide: boolean;
 }
 
+/** One colour's alpha, with a missing paint and `none` counting as nothing painted. */
+function paintedAlpha(value: string): number {
+  const text = value.trim().toLowerCase();
+  if (text === "" || text === "none") return 0;
+  return computedColorAlpha(text);
+}
+
+/**
+ * How one element actually paints: its own computed visibility and display,
+ * and the opacity it really carries, multiplied down from every ancestor so a
+ * transparent parent hides its children too.
+ */
+async function paintState(
+  locator: Locator,
+): Promise<{ readonly visibility: string; readonly display: string; readonly opacity: number }> {
+  return await locator.evaluate((element) => {
+    let opacity = 1;
+    for (let current: Element | null = element; current !== null; current = current.parentElement) {
+      opacity *= Number(getComputedStyle(current).opacity);
+    }
+    const own = getComputedStyle(element);
+    return { visibility: own.visibility, display: own.display, opacity };
+  });
+}
+
+/** True when an element's paint state lets the reader actually see it. */
+function paintsState(state: { readonly visibility: string; readonly display: string; readonly opacity: number }): boolean {
+  return state.display !== "none" && state.visibility === "visible" && state.opacity > 0;
+}
+
 /** True when a rendered box has real width and height, so its element paints. */
 function positiveBox(box: Box, what: string): Box {
   assert.ok(
@@ -642,12 +675,13 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
     "padding-left",
     "padding-right",
     "border-left-width",
+    "border-right-width",
   ]);
   const tracks = usedTracks(own["grid-template-columns"] ?? "none", `${what} grid columns`);
   const contentStart = box.left + computedPixel(own["padding-left"] ?? "", `${what} padding-left`) +
     computedPixel(own["border-left-width"] ?? "", `${what} border-left-width`);
   const contentEnd = box.right - computedPixel(own["padding-right"] ?? "", `${what} padding-right`) -
-    computedPixel(own["border-left-width"] ?? "", `${what} border-left-width`);
+    computedPixel(own["border-right-width"] ?? "", `${what} border-right-width`);
 
   const label = tile.locator('[data-field="label"]');
   const count = tile.locator("[data-count]");
@@ -657,9 +691,12 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
   const labelBox = positiveBox(await renderedBox(label, `${what} label`), `${what} label`);
   const countBox = positiveBox(await renderedBox(count, `${what} count`), `${what} count`);
   const hintBox = positiveBox(await renderedBox(hint, `${what} hint`), `${what} hint`);
-  const countCss = await computedStyle(count, ["color", "justify-self", "text-align", "visibility", "opacity"]);
+  const countCss = await computedStyle(count, ["color", "justify-self", "text-align"]);
+  const countPaint = await paintState(count);
   const labelText = (await label.innerText()).trim();
-  const countText = (await count.innerText()).trim();
+  // The count's text is read trimmed from its content, so a hidden zero keeps
+  // its own numeric diagnostic rather than reading as an empty string.
+  const countText = ((await count.textContent()) ?? "").trim();
   const hintText = (await hint.innerText()).trim();
   const hintVisible = await hint.isVisible();
   assert.ok(labelText !== "", `${what}: its label is readable`);
@@ -667,7 +704,11 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
   assert.ok(hintText !== "", `${what}: its hint is readable`);
   assert.ok(hintVisible, `${what}: its hint is visible to the reader`);
 
-  const countAlignedEnd = Math.abs(countBox.right - contentEnd) <= 1.5 &&
+  // A numeric count the reader cannot see is no count at all: the box it
+  // occupies has to be drawn, its own visibility and effective opacity live,
+  // and its text ink non-transparent.
+  const countVisible = paintsState(countPaint) && paintedAlpha(countCss["color"] ?? "") > 0;
+  const countAlignedEnd = countVisible && Math.abs(countBox.right - contentEnd) <= 1.5 &&
     countBox.left >= contentStart - LAYOUT_EPSILON;
   const labelBesideCount = labelBox.bottom > countBox.top + LAYOUT_EPSILON &&
     labelBox.top < countBox.bottom - LAYOUT_EPSILON;
@@ -678,10 +719,6 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
     const style = getComputedStyle(svg);
     const box = svg.getBoundingClientRect();
     const paths = Array.from(svg.querySelectorAll("path"));
-    const painted = paths.filter((path) => {
-      const stroke = getComputedStyle(path).stroke;
-      return stroke !== "" && stroke !== "none" && stroke !== "transparent";
-    });
     return {
       display: style.display,
       visibility: style.visibility,
@@ -689,13 +726,28 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
       width: box.width,
       height: box.height,
       paths: paths.length,
-      painted: painted.length,
-      stroke: paths[0] === undefined ? "" : getComputedStyle(paths[0]).stroke,
+      readings: paths.map((path) => {
+        const own = getComputedStyle(path);
+        return {
+          stroke: own.stroke,
+          strokeOpacity: Number(own.strokeOpacity),
+          display: own.display,
+          visibility: own.visibility,
+          opacity: Number(own.opacity),
+        };
+      }),
     };
-  }) : { display: "none", visibility: "hidden", opacity: 0, width: 0, height: 0, paths: 0, painted: 0, stroke: "" };
-  const artVisible = art.display !== "none" && art.visibility !== "hidden" && art.opacity > 0 &&
+  }) : { display: "none", visibility: "hidden", opacity: 0, width: 0, height: 0, paths: 0, readings: [] };
+  // Every contour path has to be painted: nothing missing, no `none` along the
+  // stroke chain, a real visible paint, a live stroke opacity and non-transparent
+  // ink. A positive fractional alpha stays eligible.
+  const paintedPaths = art.readings.filter((path) =>
+    path.display !== "none" && path.visibility === "visible" && path.opacity > 0 &&
+    path.strokeOpacity > 0 && paintedAlpha(path.stroke) > 0,
+  ).length;
+  const artVisible = art.display !== "none" && art.visibility === "visible" && art.opacity > 0 &&
     art.width > LAYOUT_EPSILON && art.height > LAYOUT_EPSILON &&
-    art.paths > 0 && art.painted === art.paths && art.stroke !== "none" && art.stroke !== "transparent";
+    art.paths > 0 && paintedPaths === art.paths;
 
   const hasRange = (await range.count()) === 1;
   const rangeText = hasRange ? (await range.innerText()).trim() : "";
@@ -737,6 +789,7 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
     inert,
     tracks: tracks.length,
     gridded: (own["display"] ?? "") === "grid",
+    countVisible,
     countAlignedEnd,
     countJustify: countCss["justify-self"] ?? "auto",
     countAlign: countCss["text-align"] ?? "start",

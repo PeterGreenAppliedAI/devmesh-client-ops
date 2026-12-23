@@ -22,6 +22,7 @@ import {
 } from "./kanban-page.ts";
 import {
   browserStyles,
+  computedStyle,
   computedTokens,
   inspectStylesheet,
   sameComputedColor,
@@ -33,7 +34,7 @@ import {
 } from "./browser-styles.ts";
 
 type BrowserView = BrowserPage;
-import { homeAgendaLayout, homeLayout, homeTileOf, readHome, homeCounts } from "./home-groups.ts";
+import { homeAgendaLayout, homeLayout, homeTileOf, readHome, homeCounts, type HomeTileLayout } from "./home-groups.ts";
 import { servedStyles, sharedStyle, stylesheetBlocks } from "./stylesheet.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
 
@@ -1476,6 +1477,91 @@ describe("ui-style: reflow at the specified widths", () => {
           };
         });
 
+      // One shared stacking requirement: every tile follows the one before it
+      // in the strip's Overdue, Due and Waiting order, measured from Chromium's
+      // own rectangles. Failures name the width, theme and the two cards.
+      const assertConsecutive = (
+        tiles: readonly HomeTileLayout[],
+        width: number,
+        theme: string,
+        context: string,
+      ): void => {
+        assert.deepEqual(
+          tiles.map((one) => one.card),
+          ["overdue", "due", "waiting"],
+          `${context} (${width} px ${theme}): the strip keeps its three tiles in order`,
+        );
+        for (let index = 1; index < tiles.length; index += 1) {
+          const previous = tiles[index - 1]!;
+          const next = tiles[index]!;
+          assert.ok(
+            next.box.top >= previous.box.bottom - LAYOUT_EPSILON,
+            `${context} (${width} px ${theme}): ${next.card} at ${next.box.top} is stacked below ${previous.card} whose bottom is ${previous.box.bottom}`,
+          );
+        }
+      };
+
+      // The count's content-end edge is read from the tile's own right border:
+      // an isolated asymmetric right border on the Overdue tile still leaves
+      // its naturally aligned count passing the end-edge measurement.
+      await browserFixture.withPage({ origin: server.origin, path: "/" }, { width: 390, theme: "light" }, async (view) => {
+        const overdue = homeTileOf(view, "overdue");
+        await overdue.evaluate((element) => {
+          (element as HTMLElement).style.borderRight = "6px solid transparent";
+        });
+        const border = await computedStyle(overdue, ["border-right-width"]);
+        assert.equal(border["border-right-width"], "6px", "the Overdue tile carries its asymmetric right border");
+        const bordered = await homeLayout(view, { width: 390, theme: "light" });
+        assert.equal(
+          bordered.tiles[0]!.countAlignedEnd,
+          true,
+          "a 6 px right border keeps the Overdue count at the tile's content-end edge",
+        );
+      });
+
+      // One shared count requirement, used for every ordinary measurement and
+      // for the deliberately broken ones: a tile's number has to be painted,
+      // and in the phone grid it also has to sit at the tile's content-end edge.
+      const assertCounts = (
+        tiles: readonly HomeTileLayout[],
+        width: number,
+        theme: string,
+        context: string,
+        aligned: boolean,
+      ): void => {
+        for (const one of tiles) {
+          assert.equal(
+            one.countVisible,
+            true,
+            `${context} (${width} px ${theme}): ${one.card} paints its numeric count`,
+          );
+          if (aligned) {
+            assert.equal(
+              one.countAlignedEnd,
+              true,
+              `${context} (${width} px ${theme}): ${one.card} sits its painted count at the tile's content-end edge`,
+            );
+          }
+        }
+      };
+
+      // One shared featured-artwork requirement: the featured Overdue tile's
+      // contour is visible and every one of its paths is actually painted.
+      const assertArtwork = (
+        tiles: readonly HomeTileLayout[],
+        width: number,
+        theme: string,
+        context: string,
+      ): void => {
+        const featured = tiles[0]!;
+        assert.equal(featured.card, "overdue", `${context} (${width} px ${theme}): the featured tile leads the strip`);
+        assert.equal(
+          featured.artVisible,
+          true,
+          `${context} (${width} px ${theme}): ${featured.card} paints every contour path`,
+        );
+      };
+
       for (const theme of THEMES) {
         const phone = await measure(390, theme);
         const layout = phone.summary;
@@ -1487,22 +1573,17 @@ describe("ui-style: reflow at the specified widths", () => {
           [1, 1, 1],
           `${theme}: each phone tile keeps its own row`,
         );
-        for (let index = 1; index < layout.tiles.length; index += 1) {
-          assert.ok(
-            layout.tiles[index]!.box.top >= layout.tiles[index - 1]!.box.bottom - 0.5,
-            `${theme}: ${layout.tiles[index]!.card} is stacked below ${layout.tiles[index - 1]!.card}`,
-          );
-        }
+        assertConsecutive(layout.tiles, 390, theme, "phone tiles stack");
+        assertCounts(layout.tiles, 390, theme, "phone counts", true);
         for (const one of layout.tiles) {
           assert.equal(one.gridded, true, `${theme}: ${one.card} lays its own contents out as a grid`);
           assert.equal(one.tracks, 2, `${theme}: ${one.card} keeps a label track and a count track`);
           assert.equal(one.labelBesideCount, true, `${theme}: ${one.card} puts its label beside the count`);
           assert.equal(one.hintBelow, true, `${theme}: ${one.card} puts its hint on the lower line`);
-          assert.equal(one.countAlignedEnd, true, `${theme}: ${one.card} sits its count at the tile's content-end edge`);
         }
         const featured = layout.tiles[0]!;
         assert.equal(featured.inert, true, `${theme}: the empty featured tile is inert`);
-        assert.equal(featured.artVisible, true, `${theme}: the featured tile still paints its contour paths`);
+        assertArtwork(layout.tiles, 390, theme, "featured artwork");
         assert.equal(
           sameComputedColor(featured.surface, phone.tokens.colors["--featured"] ?? ""),
           true,
@@ -1528,10 +1609,70 @@ describe("ui-style: reflow at the specified widths", () => {
       assert.equal(narrow.summary.tracks, 1, "560 px keeps one track");
       assert.equal(narrow.summary.oneRow, false, "560 px stacks the three tiles in one column");
       assert.deepEqual(narrow.summary.tiles.map((one) => one.spannedTracks), [1, 1, 1], "560 px gives each tile its own row");
+      assert.equal(narrow.summary.oneRow, false, "560 px keeps the strip off one row");
+      assertConsecutive(narrow.summary.tiles, 560, "light", "560 px phone tiles stack");
+      assertCounts(narrow.summary.tiles, 560, "light", "560 px phone counts", true);
       const wide = await measure(561, "light");
       assert.equal(wide.summary.tracks, 3, "561 px keeps the three-tile row");
       assert.equal(wide.summary.oneRow, true, "561 px puts the three tiles on one row");
       assert.equal(wide.summary.oneTrackEach, true, "561 px gives each tile one track of that row");
+      // A one-row strip is a column flex layout, so only the painted count is
+      // required there; the phone grid additionally demands end alignment.
+      assertCounts(wide.summary.tiles, 561, "light", "561 px counts", false);
+
+      // D1: the same shared stacking requirement rejects both overlapping
+      // arrangements at either phone width, and accepts the correctly stacked
+      // one. Each tile is forced to an 80 px border-box height and translated
+      // vertically from its measured position, so its horizontal occupancy and
+      // the strip's tracks stay as the page laid them out.
+      const stackAt = async (width: number, tops: readonly number[]) => {
+        const cards = ["overdue", "due", "waiting"] as const;
+        return await browserFixture.withPage({ origin: server.origin, path: "/" }, { width, theme: "light" }, async (view) => {
+          for (const [index, card] of cards.entries()) {
+            const tile = homeTileOf(view, card);
+            await tile.evaluate((element, top) => {
+              const node = element as HTMLElement;
+              node.style.boxSizing = "border-box";
+              node.style.height = "80px";
+              node.style.transform = `translateY(${top - node.getBoundingClientRect().top}px)`;
+            }, tops[index]!);
+          }
+          const layout = await homeLayout(view, { width, theme: "light" });
+          layout.tiles.forEach((tile, index) => {
+            assert.ok(
+              Math.abs(tile.box.height - 80) <= LAYOUT_EPSILON,
+              `${width} px: ${tile.card} is forced to 80 px tall, got ${tile.box.height}`,
+            );
+            assert.ok(
+              Math.abs(tile.box.top - tops[index]!) <= LAYOUT_EPSILON,
+              `${width} px: ${tile.card} sits at top ${tops[index]}, got ${tile.box.top}`,
+            );
+          });
+          return layout;
+        });
+      };
+      const pairMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+      for (const width of [390, 560]) {
+        const firstPair = await stackAt(width, [237, 237, 328]);
+        assert.throws(
+          () => assertConsecutive(firstPair.tiles, width, "light", "D1 overlap"),
+          (error: unknown) => /\bdue\b/.test(pairMessage(error)) && /\boverdue\b/.test(pairMessage(error)) &&
+            !/\bwaiting\b/.test(pairMessage(error)),
+          `D1 (${width} px light): Due following Overdue at the same top fails the stacking requirement`,
+        );
+        const secondPair = await stackAt(width, [237, 328, 328]);
+        assert.throws(
+          () => assertConsecutive(secondPair.tiles, width, "light", "D1 second-pair overlap"),
+          (error: unknown) => /\bwaiting\b/.test(pairMessage(error)) && /\bdue\b/.test(pairMessage(error)) &&
+            !/\boverdue\b/.test(pairMessage(error)),
+          `D1 (${width} px light): Waiting overlapping Due fails the stacking requirement on the second pair`,
+        );
+        const stacked = await stackAt(width, [237, 328, 419]);
+        assert.doesNotThrow(
+          () => assertConsecutive(stacked.tiles, width, "light", "D1 stacked"),
+          `D1 (${width} px light): three separate 80 px tiles at 237, 328 and 419 pass both consecutive comparisons`,
+        );
+      }
 
       // The desktop keeps the reference's three tracks: each tile takes one
       // track of the one row, and the featured track is wider than either
@@ -1551,6 +1692,7 @@ describe("ui-style: reflow at the specified widths", () => {
           assert.equal(one.gridded, false, `${theme}: a desktop tile is not a phone grid`);
         }
         assert.equal(layout.oneTrackEach, true, `${theme}: one desktop tile per track`);
+        assertCounts(layout.tiles, 1366, theme, "desktop counts", false);
         const widths = layout.trackWidths;
         assert.equal(widths.length, 3, `${theme}: one used track per tile`);
         assert.ok(widths.every((width) => width > 0), `${theme}: every used track has a positive width`);
@@ -1558,6 +1700,94 @@ describe("ui-style: reflow at the specified widths", () => {
         assert.ok(widths[0]! > widths[2]! + 0.5, `${theme}: the featured track is wider than the waiting track`);
         assert.equal(desktop.agenda.bodyInsetInside, true, `${theme}: the populated agenda rows sit inside the panel inset`);
       }
+
+      // D2: a count hidden from the reader keeps its numeric text and its
+      // rectangle, reports countVisible and countAlignedEnd false, and is
+      // rejected by the ordinary phone count requirement.
+      const hideCountAt = async (declaration: string) =>
+        await browserFixture.withPage({ origin: server.origin, path: "/" }, { width: 390, theme: "light" }, async (view) => {
+          const count = homeTileOf(view, "overdue").locator("[data-count]");
+          const before = await renderedBox(count, "the overdue count");
+          const ordinary = await homeLayout(view, { width: 390, theme: "light" });
+          assertCounts(ordinary.tiles, 390, "light", "D2 ordinary phone counts", true);
+          await count.evaluate((element, css) => {
+            (element as HTMLElement).style.cssText = css;
+          }, declaration);
+          const after = await renderedBox(count, "the hidden overdue count");
+          assert.equal((await count.textContent())?.trim(), "0", "D2: the hidden zero keeps its numeric text");
+          assert.ok(
+            Math.abs(after.left - before.left) <= LAYOUT_EPSILON && Math.abs(after.right - before.right) <= LAYOUT_EPSILON &&
+              Math.abs(after.top - before.top) <= LAYOUT_EPSILON && Math.abs(after.bottom - before.bottom) <= LAYOUT_EPSILON,
+            "D2: the hidden zero keeps its own rectangle",
+          );
+          const hidden = await homeLayout(view, { width: 390, theme: "light" });
+          const overdue = hidden.tiles[0]!;
+          assert.equal(overdue.countVisible, false, "D2: a count hidden from the reader is not visible");
+          assert.equal(overdue.countAlignedEnd, false, "D2: a hidden count is not end aligned either");
+          assert.throws(
+            () => assertCounts(hidden.tiles, 390, "light", "D2 hidden phone counts", true),
+            (error: unknown) => /\boverdue\b/.test(pairMessage(error)),
+            "D2: the ordinary phone count requirement rejects the hidden Overdue zero",
+          );
+        });
+      await hideCountAt("visibility:hidden");
+      await hideCountAt("opacity:0");
+      await hideCountAt("color:transparent");
+
+      // D3: the featured contour keeps its own dimensions but stops painting
+      // when its strokes lose their alpha, when a later path alone goes
+      // transparent, when stroke opacity alone drops to zero, or when a path is
+      // hidden or carries no stroke. A positive fractional alpha stays eligible.
+      const paintContourAt = async (
+        perturb: { readonly every?: string; readonly last?: string },
+        expectPainted: boolean,
+      ) =>
+        await browserFixture.withPage({ origin: server.origin, path: "/" }, { width: 390, theme: "light" }, async (view) => {
+          const contour = homeTileOf(view, "overdue").locator("svg.contour");
+          const before = await renderedBox(contour, "the featured contour");
+          const pathCount = await contour.evaluate((svg, rules) => {
+            const paths = Array.from(svg.querySelectorAll("path"));
+            for (const [index, path] of paths.entries()) {
+              const node = path as SVGPathElement;
+              if (rules.every !== undefined) node.style.cssText += rules.every;
+              if (index === paths.length - 1 && rules.last !== undefined) node.style.cssText += rules.last;
+            }
+            return paths.length;
+          }, perturb);
+          assert.ok(pathCount > 1, `the featured contour draws several paths, got ${pathCount}`);
+          const after = await renderedBox(contour, "the perturbed featured contour");
+          assert.ok(
+            Math.abs(after.width - before.width) <= LAYOUT_EPSILON &&
+              Math.abs(after.height - before.height) <= LAYOUT_EPSILON,
+            `the featured contour keeps its own dimensions, got ${after.width}x${after.height} against ${before.width}x${before.height}`,
+          );
+          const layout = await homeLayout(view, { width: 390, theme: "light" });
+          if (expectPainted) {
+            assert.doesNotThrow(
+              () => assertArtwork(layout.tiles, 390, "light", "D3 fractional alpha"),
+              "D3: a positive fractional stroke alpha stays painted",
+            );
+          } else {
+            assert.equal(layout.tiles[0]!.artVisible, false, "D3: an unpainted contour reports artVisible false");
+            assert.throws(
+              () => assertArtwork(layout.tiles, 390, "light", "D3 unpainted"),
+              (error: unknown) => /contour/.test(pairMessage(error)) && /\boverdue\b/.test(pairMessage(error)),
+              "D3: the featured artwork requirement rejects the unpainted contour",
+            );
+          }
+        });
+      await paintContourAt({ every: "" }, true);
+      await paintContourAt({ every: "stroke:rgba(74,91,147,0.4);" }, true);
+      await paintContourAt({ every: "stroke:rgba(74,91,147,0);" }, false);
+      // A later path alone transparent: the first path stays painted, so a
+      // first-path shortcut would miss this.
+      await paintContourAt({ last: "stroke:rgba(74,91,147,0);" }, false);
+      // Stroke opacity alone is zero.
+      await paintContourAt({ every: "stroke-opacity:0;" }, false);
+      // A path is hidden from the reader.
+      await paintContourAt({ every: "visibility:hidden;" }, false);
+      // A path carries no stroke at all.
+      await paintContourAt({ every: "stroke:none;" }, false);
 
       // D3: the Due this week tile moved 8 px right off its track keeps its own
       // width, covers no complete track and is rejected by the occupancy check.
