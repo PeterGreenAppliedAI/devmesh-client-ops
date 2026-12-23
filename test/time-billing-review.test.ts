@@ -26,9 +26,15 @@ import { existsSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   ReviewCase,
+  alertText,
   clientOnlyProblems,
   completeSeedProblems,
   evaluate,
+  finishCase,
+  headingOf,
+  observeNavigation,
+  resolveReviewAddress,
+  withReviewBrowser,
   openReviewServer,
   openReviewWorkspace,
   REVIEW_IDS,
@@ -170,6 +176,92 @@ describe("time and billing review diagnostics", () => {
       assert.equal(evaluate(recorder2).outcome, "pass", "the independent case is classified on its own verified fixture");
     } finally {
       await independent.close();
+    }
+  });
+});
+
+describe("time and billing review W9 readings", () => {
+  it("D3: given /time as the invalid base, reports review-run, TypeError, Invalid URL, the review frame and an absent response", async (t) => {
+    const recorder = new ReviewCase("W9-invalid-base", "W9", "client-only", {
+      width: 390,
+      theme: "light",
+      javaScriptEnabled: true,
+    });
+    const workspace = await openReviewWorkspace();
+    try {
+      await seedClientOnly(workspace.store);
+      recorder.setFixture(clientOnlyProblems(workspace.store.snapshot()));
+      assert.equal(recorder.fixtureVerified, true, "the client-only fixture is verified");
+      let thrown: unknown;
+      try {
+        resolveReviewAddress(recorder, "GET", "/new/time-entry", "/time");
+      } catch (error) {
+        thrown = error;
+      }
+      assert.ok(thrown instanceof TypeError, "a malformed reviewer base throws a TypeError");
+      assert.equal((thrown as TypeError).message, "Invalid URL", "the TypeError names Invalid URL");
+      assert.equal(recorder.exception?.source, "review", "the malformed address is the reviewer's own failure");
+      assert.equal(recorder.exception?.stage, "url", "the failure is recorded in the URL construction stage");
+      assert.equal(recorder.exception?.name, "TypeError");
+      assert.equal(recorder.exception?.message, "Invalid URL");
+      assert.match(recorder.exception?.frame ?? "", /^at .*time-billing-review\.ts:/, "the originating review frame is kept");
+      assert.equal(recorder.request?.method, "GET");
+      assert.equal(recorder.request?.path, "/new/time-entry");
+      assert.equal(recorder.request?.base, "/time", "the attempted base is retained");
+      assert.equal(recorder.request?.address, null, "no address is resolved from a malformed base");
+      assert.equal(recorder.response, null, "no HTTP response is observed for the malformed address");
+      const diagnostic = finishCase(t, recorder, { expected: "review-run" });
+      assert.equal(diagnostic.outcome, "review-run");
+      assert.equal(diagnostic.stage, "url");
+      assert.equal(diagnostic.exception?.name, "TypeError");
+      assert.equal(diagnostic.exception?.message, "Invalid URL");
+      assert.match(diagnostic.exception?.frame ?? "", /time-billing-review\.ts:/);
+      assert.equal(diagnostic.response, null, "the absent HTTP response is retained explicitly");
+      assert.equal(diagnostic.request?.address, null);
+      assert.deepEqual(diagnostic.browser, { width: 390, theme: "light", javaScriptEnabled: true });
+    } finally {
+      await workspace.close();
+    }
+  });
+
+  it("D3: using the bound server origin reaches the manual editor and records the returned status", async (t) => {
+    const recorder = new ReviewCase("W9-bound-origin", "W9", "complete", {
+      width: 390,
+      theme: "light",
+      javaScriptEnabled: true,
+    });
+    const workspace = await openReviewServer();
+    try {
+      await seedComplete(workspace.store);
+      recorder.setFixture(completeSeedProblems(workspace.store.snapshot()));
+      assert.equal(recorder.fixtureVerified, true, "the complete fixture is verified");
+      let observedStatus = 0;
+      let editorVisible = false;
+      await withReviewBrowser(recorder, { width: 390, theme: "light", javaScriptEnabled: true }, async (page) => {
+        const observed = await observeNavigation(recorder, page, "/new/time-entry", workspace.origin);
+        if (observed === null) return;
+        observedStatus = observed.status;
+        recorder.at("visible");
+        const editor = page.locator('[data-time-editor][data-mode="manual"]');
+        editorVisible = (await editor.count()) === 1 && (await editor.first().isVisible());
+        const heading = headingOf(observed.html);
+        assert.equal(observed.url, new URL("/new/time-entry", workspace.origin).href, "the bound origin resolves the address");
+        recorder.recordVisible(heading);
+      });
+      assert.equal(observedStatus, 200, "the bound server answers the Log time page with 200");
+      assert.equal(editorVisible, true, "the registered page shows its visible manual editor");
+      assert.equal(recorder.request?.address, new URL("/new/time-entry", workspace.origin).href);
+      assert.equal(recorder.response?.status, 200);
+      assert.equal(recorder.navigation?.url, new URL("/new/time-entry", workspace.origin).href);
+      const diagnostic = finishCase(t, recorder, {
+        response: { status: 200 },
+        navigation: { path: "/new/time-entry", status: 200 },
+        visible: ["Log time"],
+      });
+      assert.equal(diagnostic.outcome, "pass");
+      assert.equal(diagnostic.response?.status, 200);
+    } finally {
+      await workspace.close();
     }
   });
 });
