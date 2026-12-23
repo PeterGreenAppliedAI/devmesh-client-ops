@@ -774,9 +774,11 @@ describe("time settings and idle preview", () => {
     );
     const help = page.byId(references[0]!);
     const error = page.byId(references[1]!);
-    assert.equal(attrOf(help, "data-rate-bounds-help"), "", "the first reference resolves to an element marked as the help");
-    assert.equal(help !== undefined && attrOf(help, "data-rate-bounds-help") !== null, true);
-    assert.ok(visibleText(help).includes("$10,000.00"), "the shared help names the absolute maximum");
+    assert.equal(
+      help !== undefined && help.attrs.some((entry) => entry.name === "data-rate-bounds-help"),
+      true,
+      "the first reference resolves to the element marked as the shared help",
+    );    assert.ok(visibleText(help).includes("$10,000.00"), "the shared help names the absolute maximum");
     assert.ok(visibleText(help).includes("$0.00"), "the shared help names zero for unpaid work");
     assert.equal(attrOf(error, "data-field-error"), "lowest_hourly_rate", "the second reference resolves to the field's own error element");
     assert.equal(visibleText(error), "Review the rate.", "the visible error reads as supplied");
