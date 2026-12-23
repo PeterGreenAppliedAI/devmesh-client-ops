@@ -443,6 +443,147 @@ describe("shared limits on POST /time/time-N", () => {
     assert.equal(savedEntry(directory)["rate"], 80);
   });
 
+  it("D1: uses the preserved historical rate for the full editor's blank-rate preview and guidance, and keeps it across a correction and retry", async () => {
+    const document = documentWith(
+      inheritedStoredEntry({ minutes: 30, inheritedRate: 12000, description: "Inherited" }),
+      { hourlyRate: 200 },
+      { lowest_hourly_rate: 50, highest_hourly_rate: 150 },
+    );
+    const { origin, directory } = await startApp(document);
+    const opened = await send(origin, { path: "/time/time-1" });
+    assert.equal(opened.status, 200);
+    const opening = new Page(opened.body);
+    const openingEditor = editorOf(opening);
+    assert.equal(valueOf(opening, "rate"), "", "an inherited manual price opens with an empty rate control");
+    assert.equal(
+      visibleText(
+        opening.descendants(openingEditor).find((element) => element.attrs.some((entry) => entry.name === "data-preview-amount"))!,
+      ),
+      "$6000.00",
+      "the opening preview is the recorded $12000 historical charge, not the current $200 price",
+    );
+    assert.match(
+      visibleText(opening.descendants(openingEditor).find((element) => element.attrs.some((entry) => entry.name === "data-rate-source-title"))!),
+      /\$12000\.00 per hour/u,
+      "the source names the recorded historical rate the adapter preserves",
+    );
+    assert.doesNotMatch(
+      visibleText(opening.descendants(openingEditor).find((element) => element.attrs.some((entry) => entry.name === "data-rate-source-title"))!),
+      /\$200\.00/u,
+      "the current agreement price is not named as the blank-rate basis",
+    );
+    const openingHelp = visibleText(
+      opening.descendants(openingEditor).find((element) => element.attrs.some((entry) => entry.name === "data-rate-help"))!,
+    );
+    assert.match(openingHelp, /recorded rate/u, "the guidance explains the blank control keeps the recorded rate");
+    assert.match(openingHelp, /\$12000\.00/u, "the guidance names the preserved historical amount");
+    assert.doesNotMatch(openingHelp, /use the current rate/u, "the guidance does not promise the current agreement price");
+
+    const before = readFileSync(storePath(directory), "utf8");
+    const refusedRate = await send(origin, {
+      method: "POST",
+      path: "/time/time-1",
+      form: { id: "time-1", minutes: "30", description: "Revised", rate: "150.01" },
+    });
+    assert.equal(refusedRate.status, 400, "an altered rate outside the configured bounds is refused");
+    const refusedPage = new Page(refusedRate.body);
+    assert.equal(valueOf(refusedPage, "rate"), "150.01", "the submitted rate text survives the refusal");
+    assert.equal(readFileSync(storePath(directory), "utf8"), before, "the refusal writes no byte");
+
+    const refusedMinutes = await send(origin, {
+      method: "POST",
+      path: "/time/time-1",
+      form: { ...formValuesOf(refusedPage), rate: "", minutes: "1499", description: "Corrected note" },
+    });
+    assert.equal(refusedMinutes.status, 400, "a duration past the absolute ceiling is refused");
+    assert.equal(
+      reasonOf(new Page(refusedMinutes.body), "minutes"),
+      "Enter 1 to 1440 whole minutes (24 hours maximum).",
+      "the shared minute range is associated with Minutes",
+    );
+    const corrected = new Page(refusedMinutes.body);
+    const correctedEditor = editorOf(corrected);
+    assert.equal(valueOf(corrected, "rate"), "", "the cleared rate is shown as the correction value");
+    const correctedAmount = visibleText(
+      corrected.descendants(correctedEditor).find((element) => element.attrs.some((entry) => entry.name === "data-preview-amount"))!,
+    );
+    assert.equal(
+      correctedAmount,
+      "$300000.00",
+      "the blank-rate correction previews the preserved $12000 historical basis (25 rounded hours), not the current $200 price",
+    );
+    assert.notEqual(correctedAmount, "$5000.00", "the current agreement price is never the blank-rate preview");
+    const correctedHelp = visibleText(
+      corrected.descendants(correctedEditor).find((element) => element.attrs.some((entry) => entry.name === "data-rate-help"))!,
+    );
+    assert.match(correctedHelp, /recorded rate/u, "the correction guidance still names the preserved recorded rate");
+    assert.match(correctedHelp, /\$12000\.00/u);
+    assert.equal(savedEntry(directory)["inheritedRate"], 12000, "the refusal keeps the historical inherited basis");
+    assert.equal(savedEntry(directory)["description"], "Inherited", "the refusal leaves the saved description unchanged");
+
+    const saved = await send(origin, {
+      method: "POST",
+      path: "/time/time-1",
+      form: { ...formValuesOf(corrected), minutes: "30", description: "Corrected note", rate: "" },
+    });
+    assert.equal(saved.status, 303, "the retry with the blank control beside other details keeps the recorded basis");
+    assert.equal(saved.headers.location, "/time");
+    assert.equal(savedEntry(directory)["inheritedRate"], 12000, "the historical inherited basis survives the retry");
+    assert.equal("rate" in savedEntry(directory), false, "no explicit rate is introduced");
+    assert.equal(savedEntry(directory)["description"], "Corrected note");
+  });
+
+  it("D1: the compact dialog keeps the preserved historical rate for its blank-rate preview and guidance and saves it", async () => {
+    const document = documentWith(
+      inheritedStoredEntry({ minutes: 30, inheritedRate: 12000, description: "Inherited compact" }),
+      { hourlyRate: 200 },
+      { lowest_hourly_rate: 50, highest_hourly_rate: 150 },
+    );
+    const { origin, directory } = await startApp(document);
+    const opened = await send(origin, { path: "/time" });
+    assert.equal(opened.status, 200);
+    const ledgerPage = new Page(opened.body);
+    const dialog = ledgerPage.withAttr("data-dialog").find((element) => element.tag === "section");
+    assert.ok(dialog !== undefined, "the ledger serves the compact saved-entry dialog");
+    const compactForm = ledgerPage.descendants(dialog).find((element) => element.tag === "form");
+    assert.ok(compactForm !== undefined, "the compact dialog carries its own form");
+    assert.equal(attrOf(compactForm, "action"), "/time/time-1");
+    const compactRate = ledgerPage.descendants(compactForm).find((element) => attrOf(element, "data-field") === "rate");
+    assert.equal(attrOf(compactRate, "value"), "", "the compact editor shows an empty rate control");
+    assert.equal(
+      visibleText(
+        ledgerPage.descendants(compactForm).find((element) => element.attrs.some((entry) => entry.name === "data-preview-amount"))!,
+      ),
+      "$6000.00",
+      "the compact preview is the recorded historical charge",
+    );
+    assert.match(
+      visibleText(
+        ledgerPage.descendants(compactForm).find((element) => element.attrs.some((entry) => entry.name === "data-rate-source-title"))!,
+      ),
+      /\$12000\.00 per hour/u,
+      "the compact source names the preserved recorded rate",
+    );
+    const compactHelp = visibleText(
+      ledgerPage.descendants(compactForm).find((element) => element.attrs.some((entry) => entry.name === "data-rate-help"))!,
+    );
+    assert.match(compactHelp, /recorded rate/u);
+    assert.match(compactHelp, /\$12000\.00/u);
+    assert.doesNotMatch(compactHelp, /use the current rate/u);
+
+    const values = formValuesOf(ledgerPage);
+    assert.equal(values["rate"], "", "the compact submission carries the empty rate control");
+    const saved = await send(origin, {
+      method: "POST",
+      path: "/time/time-1",
+      form: { ...values, description: "Compact edit" },
+    });
+    assert.equal(saved.status, 303, "a compact save with the blank control keeps the recorded basis");
+    assert.equal(savedEntry(directory)["inheritedRate"], 12000);
+    assert.equal("rate" in savedEntry(directory), false);
+    assert.equal(savedEntry(directory)["description"], "Compact edit");
+  });
+
   it("queued settings and saved-entry changes are observed inside the serialized validation", async () => {
     const { store, directory } = await startApp(documentWith(storedEntry({ minutes: 30, rate: 12000 }), {}, {
       lowest_hourly_rate: 50,

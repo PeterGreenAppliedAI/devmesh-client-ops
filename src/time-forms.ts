@@ -678,6 +678,41 @@ export function readEntryEditForm(
   }
 }
 
+/** The saved rate provenance the blank-rate exception reads. */
+type RecordedRateRecord = Pick<TimeEntryView, "source" | "rateInherited" | "rate">;
+
+/**
+ * True when an already inherited manual record's historical basis exceeds the
+ * absolute ceiling (`MAX_HOURLY_RATE`). The saved editors show such an entry
+ * with an empty rate control, and a blank rate beside other editor details
+ * keeps that recorded basis.
+ */
+export function keepsRecordedHistoricalRate(entry: RecordedRateRecord): boolean {
+  return (
+    entry.source === "manual" &&
+    entry.rateInherited === true &&
+    entry.rate !== null &&
+    entry.rate > MAX_HOURLY_RATE
+  );
+}
+
+/** True when the submission carried an editor control beside its rate. */
+export function editorDetailsSubmitted(values: FormValues): boolean {
+  return EDITOR_SUBMISSION_CONTROLS.some(
+    (name) => name !== "rate" && supplied(values, name),
+  );
+}
+
+/**
+ * True when this submission's blank rate is omitted pricing rather than an
+ * inheritance command: the blank control accompanies another editor control on
+ * an already inherited manual entry whose recorded basis exceeds the absolute
+ * ceiling, so the recorded basis is kept. A bare blank rate stays deliberate.
+ */
+export function blankRateKeepsRecordedRate(entry: RecordedRateRecord, values: FormValues): boolean {
+  return keepsRecordedHistoricalRate(entry) && editorDetailsSubmitted(values);
+}
+
 /**
  * Read the partial edit of one visible entry. Only supplied editable fields
  * are built, so an omitted control keeps its stored value; a blank edit rate is
@@ -762,19 +797,7 @@ function parseEntryEditForm(
     // already inherited historical price above the absolute ceiling is shown
     // with an empty control, so the blank rate that accompanies other editor
     // details leaves pricing omitted and keeps that recorded basis.
-    const grandfathered =
-      entry.source === "manual" &&
-      entry.rateInherited === true &&
-      entry.rate !== null &&
-      entry.rate > MAX_HOURLY_RATE;
-    const editorSubmission = EDITOR_SUBMISSION_CONTROLS.some(
-      (name) => name !== "rate" && supplied(values, name),
-    );
-    const compactSubmission =
-      supplied(values, "date") ||
-      supplied(values, "endTime") ||
-      supplied(values, "endDate");
-    if (!(grandfathered && (editorSubmission || compactSubmission))) {
+    if (!blankRateKeepsRecordedRate(entry, values)) {
       if (entry.source === "manual") edit.inheritRate = true;
       else edit.rate = null;
     }
