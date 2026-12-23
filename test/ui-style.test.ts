@@ -22,6 +22,7 @@ import {
 } from "./kanban-page.ts";
 import {
   browserStyles,
+  computedStyle,
   computedTokens,
   inspectStylesheet,
   sameComputedColor,
@@ -1475,6 +1476,24 @@ describe("ui-style: reflow at the specified widths", () => {
             agenda: await homeAgendaLayout(view),
           };
         });
+
+      // The count's content-end edge is read from the tile's own right border:
+      // an isolated asymmetric right border on the Overdue tile still leaves
+      // its naturally aligned count passing the end-edge measurement.
+      await browserFixture.withPage({ origin: server.origin, path: "/" }, { width: 390, theme: "light" }, async (view) => {
+        const overdue = homeTileOf(view, "overdue");
+        await overdue.evaluate((element) => {
+          (element as HTMLElement).style.borderRight = "6px solid transparent";
+        });
+        const border = await computedStyle(overdue, ["border-right-width"]);
+        assert.equal(border["border-right-width"], "6px", "the Overdue tile carries its asymmetric right border");
+        const bordered = await homeLayout(view, { width: 390, theme: "light" });
+        assert.equal(
+          bordered.tiles[0]!.countAlignedEnd,
+          true,
+          "a 6 px right border keeps the Overdue count at the tile's content-end edge",
+        );
+      });
 
       for (const theme of THEMES) {
         const phone = await measure(390, theme);

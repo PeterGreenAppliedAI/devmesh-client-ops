@@ -642,12 +642,13 @@ async function tileLayout(view: BrowserPage, card: string): Promise<HomeTileLayo
     "padding-left",
     "padding-right",
     "border-left-width",
+    "border-right-width",
   ]);
   const tracks = usedTracks(own["grid-template-columns"] ?? "none", `${what} grid columns`);
   const contentStart = box.left + computedPixel(own["padding-left"] ?? "", `${what} padding-left`) +
     computedPixel(own["border-left-width"] ?? "", `${what} border-left-width`);
   const contentEnd = box.right - computedPixel(own["padding-right"] ?? "", `${what} padding-right`) -
-    computedPixel(own["border-left-width"] ?? "", `${what} border-left-width`);
+    computedPixel(own["border-right-width"] ?? "", `${what} border-right-width`);
 
   const label = tile.locator('[data-field="label"]');
   const count = tile.locator("[data-count]");
