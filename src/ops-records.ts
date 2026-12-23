@@ -10,6 +10,7 @@
  * are copied as they are stored.
  */
 import { isEffectivelyArchived } from "./archive.ts";
+import { resolveHourlyRate } from "./hourly-rate.ts";
 import type { Client, Engagement, Meeting, Project, Task, WorkItem } from "./model.ts";
 import type { Snapshot } from "./store.ts";
 
@@ -35,13 +36,15 @@ export interface OpsScope {
   readonly project: OpsIdentity | null;
 }
 
-/** One stored client with every stored profile field and its own scope. */
+/** One stored client with every stored profile field, its own rate and its own scope. */
 export interface OpsClientDetail extends OpsIdentity {
   readonly background: string;
   readonly contacts: string;
   readonly stakeholders: string;
   readonly requirements: string;
   readonly objectives: string;
+  /** The client's own stored hourly rate in dollars, zero included, or null when unset. */
+  readonly hourlyRate: number | null;
   readonly archived?: boolean;
   readonly scope: OpsScope;
 }
@@ -51,8 +54,16 @@ export interface OpsEngagementDetail extends OpsIdentity {
   readonly clientId: string;
   readonly objectives: string;
   readonly status: Engagement["status"];
-  /** The stored hourly rate in dollars, or null when unset. */
+  /** The engagement's own stored hourly rate in dollars, zero included, or null when unset. */
   readonly hourlyRate: number | null;
+  /**
+   * The derived rate a new entry under this engagement would take: the
+   * engagement's own stored rate first, then its owning client's stored rate,
+   * or null when neither carries one.
+   */
+  readonly applicableRate: number | null;
+  /** Which record supplied `applicableRate`: the engagement, the client, or null when unpriced. */
+  readonly rateSource: "engagement" | "client" | null;
   /** The effective rounding rule: quarter_hour when the stored record is absent. */
   readonly roundingRule: NonNullable<Engagement["roundingRule"]>;
   readonly archived?: boolean;
@@ -179,6 +190,7 @@ export function clientDetail(snapshot: Snapshot, client: Client): OpsClientDetai
     stakeholders: string;
     requirements: string;
     objectives: string;
+    hourlyRate: number | null;
     archived?: boolean;
     scope: OpsScope;
   } = {
@@ -189,14 +201,21 @@ export function clientDetail(snapshot: Snapshot, client: Client): OpsClientDetai
     stakeholders: client.stakeholders,
     requirements: client.requirements,
     objectives: client.objectives,
+    hourlyRate: client.hourlyRate ?? null,
     scope: { client: clientIdentity(client), engagement: null, project: null },
   };
   if (client.archived !== undefined) detail.archived = client.archived;
   return detail;
 }
 
-/** One stored engagement: its own level plus the client resolved by its stored link. */
+/**
+ * One stored engagement: its own level plus the client resolved by its stored
+ * link, with the engagement's own stored rate kept apart from the rate the
+ * shared hourly-rate resolver derives for a new entry.
+ */
 export function engagementDetail(snapshot: Snapshot, engagement: Engagement): OpsEngagementDetail {
+  const owner = snapshot.clients.find((item) => item.id === engagement.clientId);
+  const resolved = resolveHourlyRate(engagement.hourlyRate, owner?.hourlyRate);
   const detail: {
     id: string;
     clientId: string;
@@ -204,6 +223,8 @@ export function engagementDetail(snapshot: Snapshot, engagement: Engagement): Op
     objectives: string;
     status: Engagement["status"];
     hourlyRate: number | null;
+    applicableRate: number | null;
+    rateSource: "engagement" | "client" | null;
     roundingRule: NonNullable<Engagement["roundingRule"]>;
     archived?: boolean;
     scope: OpsScope;
@@ -214,6 +235,8 @@ export function engagementDetail(snapshot: Snapshot, engagement: Engagement): Op
     objectives: engagement.objectives,
     status: engagement.status,
     hourlyRate: engagement.hourlyRate ?? null,
+    applicableRate: resolved.rate,
+    rateSource: resolved.source,
     roundingRule: engagement.roundingRule ?? "quarter_hour",
     scope: {
       client: clientIdentityById(snapshot, engagement.clientId),

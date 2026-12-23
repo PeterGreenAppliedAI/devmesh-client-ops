@@ -242,6 +242,7 @@ describe("operations: lookups by exact stored id", () => {
       stakeholders: "",
       requirements: "",
       objectives: "",
+      hourlyRate: null,
       scope: { client: { id: "client-1", name: "North" }, engagement: null, project: null },
     });
     assert.deepEqual(ids(viaMcp["engagements"]), ["engagement-1"], "only North's visible engagement is returned");
@@ -545,5 +546,72 @@ describe("operations: lookups by exact stored id", () => {
     }
     const snapshot = started.store.snapshot();
     assert.ok((snapshot.activity ?? []).length > 0, "the journal exists in the store and stays out of replies");
+  });
+
+  it("D1-D3: reports stored and applicable hourly rates in both hierarchy lookups", async () => {
+    const started = await startHarness();
+    harnesses.push(started);
+    await seed(started);
+    await started.store.updateClient("client-2", { hourlyRate: 32 });
+
+    const south = obj(await callJson(started, "get_client", { clientId: "client-2" }));
+    assert.equal(obj(south["client"])["hourlyRate"], 32, "South's own stored rate is reported");
+    const southBuild = one(south["engagements"], "engagement-2");
+    assert.equal(southBuild["hourlyRate"], null, "an unpriced South engagement keeps its own rate unset");
+    assert.equal(southBuild["applicableRate"], 32, "and inherits South's stored rate");
+    assert.equal(southBuild["rateSource"], "client", "naming the client as the source");
+
+    const readEngagement = async (): Promise<Json> => ({
+      nested: one(obj(await callJson(started, "get_client", { clientId: "client-1" }))["engagements"], "engagement-1"),
+      direct: obj(obj(await callJson(started, "get_engagement", { engagementId: "engagement-1" }))["engagement"]),
+    });
+
+    // D3: neither record is priced.
+    const before = committed(started);
+    const activity = started.store.snapshot().activity ?? [];
+    const unpriced = obj(await callJson(started, "get_client", { clientId: "client-1" }));
+    assert.equal(obj(unpriced["client"])["hourlyRate"], null, "an unpriced client reports a null own rate");
+    for (const detail of Object.values(await readEngagement())) {
+      assert.equal(detail["hourlyRate"], null);
+      assert.equal(detail["applicableRate"], null);
+      assert.equal(detail["rateSource"], null);
+    }
+    assert.equal(committed(started), before, "the lookups leave the committed workspace unchanged");
+    assert.deepEqual(started.store.snapshot().activity ?? [], activity, "the lookups append no activity");
+
+    // D1: the client is priced and the engagement is not, so the client rate inherits.
+    await started.store.updateClient("client-1", { hourlyRate: 120 });
+    const inheritedClient = obj(await callJson(started, "get_client", { clientId: "client-1" }));
+    assert.equal(obj(inheritedClient["client"])["hourlyRate"], 120, "the client reports its own stored rate");
+    assert.equal(one(inheritedClient["engagements"], "engagement-1")["hourlyRate"], null);
+    for (const detail of Object.values(await readEngagement())) {
+      assert.equal(detail["hourlyRate"], null, "the engagement's own rate stays unset");
+      assert.equal(detail["applicableRate"], 120, "the client rate applies to a new entry");
+      assert.equal(detail["rateSource"], "client");
+    }
+
+    // D2: an explicit engagement zero wins over the client rate.
+    await started.store.updateEngagement("engagement-1", { hourlyRate: 0 });
+    for (const detail of Object.values(await readEngagement())) {
+      assert.equal(detail["hourlyRate"], 0, "an explicit zero is a stored rate");
+      assert.equal(detail["applicableRate"], 0, "and it applies to a new entry");
+      assert.equal(detail["rateSource"], "engagement");
+    }
+
+    // An own price equal to the client's still names the engagement as the source.
+    await started.store.updateEngagement("engagement-1", { hourlyRate: 120 });
+    const equal = one(obj(await callJson(started, "get_client", { clientId: "client-1" }))["engagements"], "engagement-1");
+    assert.equal(equal["hourlyRate"], 120);
+    assert.equal(equal["applicableRate"], 120);
+    assert.equal(equal["rateSource"], "engagement", "an own rate equal to the client's is still the engagement's");
+
+    // Clearing both prices returns to the unpriced state.
+    await started.store.updateEngagement("engagement-1", { hourlyRate: null });
+    await started.store.updateClient("client-1", { hourlyRate: null });
+    assert.equal(obj(obj(await callJson(started, "get_client", { clientId: "client-1" }))["client"])["hourlyRate"], null);
+    for (const detail of Object.values(await readEngagement())) {
+      assert.equal(detail["applicableRate"], null, "clearing both prices leaves no applicable rate");
+      assert.equal(detail["rateSource"], null);
+    }
   });
 });
