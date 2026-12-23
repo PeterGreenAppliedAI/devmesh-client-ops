@@ -385,7 +385,7 @@ export function renderStartTimerDialog(
     dialogField(
       prefix,
       "note",
-      "Note",
+      "Note (optional)",
       `<input id="${escapeHtml(`${prefix}-note`)}" type="text" name="note" value="${escapeHtml(values["note"] ?? "")}" placeholder="What are you working on?" data-field="note">`,
       errors,
       true,

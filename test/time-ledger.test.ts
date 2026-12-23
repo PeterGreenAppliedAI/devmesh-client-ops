@@ -14,22 +14,135 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { renderPage } from "../src/html.ts";
+import { registerRoutes } from "../src/index.ts";
 import { layoutContextFor, type LayoutContext } from "../src/layout.ts";
+import { startServer, type Routes, type StartedServer } from "../src/server.ts";
 import { openStore, type Snapshot, type Store } from "../src/store.ts";
 import { renderTimeLedger, actualDuration, ledgerDollars } from "../src/time-ledger.ts";
 import { timeRoutes } from "../src/time-routes.ts";
 import { UI_STYLE } from "../src/ui-style.ts";
 import { UI_STYLESHEET_PATH } from "../src/ui-stylesheet.ts";
-import { withDetachedPage, type BrowserPage } from "./browser-styles.ts";
+import {
+  browserStyles,
+  computedContrast,
+  focusedStyle,
+  isPaintedColor,
+  withDetachedPage,
+  type BrowserFixture,
+  type BrowserPage,
+} from "./browser-styles.ts";
+
+const browserFixture: BrowserFixture = browserStyles();
 
 /** Friday December 18, 2026: the reference date every case reads. */
 const NOW = new Date("2026-12-18T10:00:00.000Z");
 const roots: string[] = [];
 const stores: Store[] = [];
+const servers: StartedServer[] = [];
 after(async () => {
+  for (const server of servers) await server.close();
   for (const store of stores) await store.close();
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
+
+/** Both requested widths in both colour schemes for the layout and hover checks. */
+const LAYOUT_VIEWPORTS = [
+  { width: 390, theme: "light" },
+  { width: 390, theme: "dark" },
+  { width: 1366, theme: "light" },
+  { width: 1366, theme: "dark" },
+] as const;
+
+/** One rectangle as the browser laid it out, in CSS pixels. */
+interface Rect {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** The Drafts header as a person sees it: its heading text, chip and header space. */
+interface DraftHeader {
+  readonly heading: string;
+  readonly chip: string;
+  readonly label: Rect;
+  readonly chipBox: Rect;
+  readonly contentLeft: number;
+  readonly contentRight: number;
+  readonly visible: boolean;
+}
+
+/** Measure the Drafts heading and its count chip against the panel header's content edge. */
+async function readDraftHeader(page: BrowserPage, prefix: string): Promise<DraftHeader> {
+  return await page.locator(`[data-ledger-drafts="${prefix}"]`).evaluate((panel) => {
+    const rect = (box: DOMRect | DOMRectReadOnly): Rect => ({
+      left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height,
+    });
+    const heading = panel.querySelector("h2");
+    const chip = panel.querySelector("[data-draft-count]");
+    if (heading === null || chip === null) throw new Error("the drafts panel draws a heading and a count chip");
+    const label = heading.querySelector("span") ?? heading;
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const rects = Array.from(range.getClientRects()).filter((entry) => entry.width > 0 && entry.height > 0);
+    if (rects.length === 0) throw new Error("the drafts heading has visible text");
+    const pane = heading.parentElement ?? heading;
+    const paneBox = pane.getBoundingClientRect();
+    const paneStyle = getComputedStyle(pane);
+    return {
+      heading: heading.textContent?.trim() ?? "",
+      chip: chip.textContent?.trim() ?? "",
+      label: rect({
+        left: Math.min(...rects.map((entry) => entry.left)),
+        top: Math.min(...rects.map((entry) => entry.top)),
+        right: Math.max(...rects.map((entry) => entry.right)),
+        bottom: Math.max(...rects.map((entry) => entry.bottom)),
+        width: Math.max(...rects.map((entry) => entry.right)) - Math.min(...rects.map((entry) => entry.left)),
+        height: Math.max(...rects.map((entry) => entry.bottom)) - Math.min(...rects.map((entry) => entry.top)),
+      }),
+      chipBox: rect(chip.getBoundingClientRect()),
+      contentLeft: paneBox.left + Number.parseFloat(paneStyle.paddingLeft || "0"),
+      contentRight: paneBox.right - Number.parseFloat(paneStyle.paddingRight || "0"),
+      visible: chip.getBoundingClientRect().width > 0,
+    };
+  });
+}
+
+/**
+ * Serve the registered Time page to a browser whose clock is held at the
+ * supplied instant, so the running timer's idle prompt cannot open over the
+ * heading while the heading controls are exercised.
+ */
+async function withServedTimePage<T>(
+  server: { readonly origin: string },
+  viewport: { readonly width: number; readonly theme: "light" | "dark" },
+  at: Date,
+  run: (page: BrowserPage) => Promise<T>,
+): Promise<T> {
+  return await browserFixture.withPage({ origin: server.origin, path: "/time" }, viewport, async (page) => {
+    await page.clock.install({ time: at });
+    await page.clock.pauseAt(at);
+    return await run(page);
+  });
+}
+
+/** The visible Log time label's ink and the first painted colour behind it. */
+async function readHoveredInk(link: ReturnType<BrowserPage["locator"]>): Promise<{ readonly foreground: string; readonly background: string }> {
+  return await link.evaluate((anchor) => {
+    const label = Array.from(anchor.querySelectorAll("span")).find((span) => span.textContent?.trim() === "Log time") ?? anchor;
+    let background = "";
+    for (let node: Element | null = label; node !== null; node = node.parentElement) {
+      const colour = getComputedStyle(node).backgroundColor;
+      if (colour !== "" && colour !== "transparent" && colour !== "rgba(0, 0, 0, 0)") {
+        background = colour;
+        break;
+      }
+    }
+    return { foreground: getComputedStyle(label).color, background };
+  });
+}
 
 interface Clock {
   set(instant: string): void;
@@ -148,26 +261,57 @@ describe("time ledger", () => {
     const stopped = await store.stopTimer({ description: "Build the homepage layout" });
     assert.equal(stopped.entry.minutes, 735, "the seeded draft is the long timer session");
     const page = rendered(store.snapshot());
-    await withDetachedPage({ width: 1366, theme: "light" }, async (browser) => {
-      await openPage(browser, page);
-      assert.equal(await browser.locator("[data-draft-count]").innerText(), "2", "the count chip shows two drafts");
-      assert.equal(await browser.locator("[data-draft-count]").getAttribute("data-draft-count"), "2");
-      const rows = browser.locator("[data-draft-entry]");
-      assert.equal(await rows.count(), 2, "two draft rows");
-      const ids = await rows.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-draft-entry")));
-      assert.equal(ids[0], "time-1", "the assistant draft is first in newest-date order");
-      const first = rows.nth(0);
-      assert.match(await first.innerText(), /Prepare the workshop agenda/u);
-      assert.match(await first.innerText(), /Northwind Advisory · Prep · Assistant/u);
-      assert.match(await first.innerText(), /50 min/u);
-      assert.match(await first.innerText(), /0\.75 h rounded/u);
-      const second = rows.nth(1);
-      assert.match(await second.innerText(), /Build the homepage layout/u);
-      assert.match(await second.innerText(), /Harbor Lane Studio|Northwind Advisory · Build · Timer/u);
-      assert.match(await second.innerText(), /12 h 15 min/u);
-      assert.match(await second.innerText(), /12\.25 h rounded/u);
-      assert.equal(await second.locator("[data-draft-warning]").innerText(), "Over 12 h · Check end time");
-    });
+    for (const viewport of LAYOUT_VIEWPORTS) {
+      const where = `${viewport.width}px ${viewport.theme}`;
+      await withDetachedPage(viewport, async (browser) => {
+        await openPage(browser, page);
+        assert.equal(await browser.locator("[data-draft-count]").innerText(), "2", `${where}: the count chip shows two drafts`);
+        assert.equal(await browser.locator("[data-draft-count]").getAttribute("data-draft-count"), "2");
+        // The heading names the group and the chip sits immediately beside it on
+        // the same line, leaving the rest of the header space unused.
+        assert.equal(
+          await browser.locator("[data-ledger-drafts]").getByRole("heading", { name: "Drafts to confirm" }).isVisible(),
+          true,
+          `${where}: the Drafts heading is visible`,
+        );
+        const header = await readDraftHeader(browser, "ledger");
+        assert.equal(header.heading, "Drafts to confirm", `${where}: the heading text`);
+        assert.equal(header.chip, "2", `${where}: the chip reads two`);
+        assert.equal(header.visible, true, `${where}: the chip is visible`);
+        assert.ok(
+          header.chipBox.top < header.label.bottom && header.chipBox.bottom > header.label.top,
+          `${where}: the chip shares the heading's line (heading ${header.label.top}\u2013${header.label.bottom}, chip ${header.chipBox.top}\u2013${header.chipBox.bottom})`,
+        );
+        assert.ok(
+          header.chipBox.left >= header.label.right - 0.5,
+          `${where}: the chip clears the heading text (text ends ${header.label.right.toFixed(1)}, chip starts ${header.chipBox.left.toFixed(1)})`,
+        );
+        const gap = header.chipBox.left - header.label.right;
+        const unused = header.contentRight - header.chipBox.right;
+        assert.ok(gap <= 24, `${where}: the chip sits close to its heading (gap ${gap.toFixed(1)}px)`);
+        assert.ok(
+          gap < unused,
+          `${where}: the gap is small against the unused header space (gap ${gap.toFixed(1)}px, unused ${unused.toFixed(1)}px)`,
+        );
+        assert.ok(header.chipBox.right <= header.contentRight + 1, `${where}: the chip stays inside the header`);
+        assert.ok(header.label.left >= header.contentLeft - 1, `${where}: the heading starts at the header content edge`);
+        const rows = browser.locator("[data-draft-entry]");
+        assert.equal(await rows.count(), 2, "two draft rows");
+        const ids = await rows.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-draft-entry")));
+        assert.equal(ids[0], "time-1", "the assistant draft is first in newest-date order");
+        const first = rows.nth(0);
+        assert.match(await first.innerText(), /Prepare the workshop agenda/u);
+        assert.match(await first.innerText(), /Northwind Advisory · Prep · Assistant/u);
+        assert.match(await first.innerText(), /50 min/u);
+        assert.match(await first.innerText(), /0\.75 h rounded/u);
+        const second = rows.nth(1);
+        assert.match(await second.innerText(), /Build the homepage layout/u);
+        assert.match(await second.innerText(), /Harbor Lane Studio|Northwind Advisory · Build · Timer/u);
+        assert.match(await second.innerText(), /12 h 15 min/u);
+        assert.match(await second.innerText(), /12\.25 h rounded/u);
+        assert.equal(await second.locator("[data-draft-warning]").innerText(), "Over 12 h · Check end time");
+      });
+    }
   });
 
   it("D2: unbilled work groups by client with five editable rows and a combined total", async () => {
@@ -648,25 +792,80 @@ describe("time ledger", () => {
     assert.ok(hostile.includes("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;"), "the description is escaped once");
   });
 
-  it("renders the heading actions beside the shell's one h1", async () => {
-    const { store } = await unbilledWeek();
+  it("renders the heading actions beside the shell's one h1, keeps Log time readable on hover and opens /new/time-entry", async () => {
+    const { store, clock } = await unbilledWeek();
+    // A paused session opens no idle prompt over the heading while its controls
+    // are exercised.
+    await store.pauseTimer();
+    clock.set("2026-12-18T09:00:00.000Z");
     const snapshot = store.snapshot();
     const ledger = renderTimeLedger({ snapshot, now: NOW, prefix: "ledger" });
     assert.equal(ledger.editor, true, "the layout opts into the shared editor script");
-    const page = rendered(snapshot);
-    await withDetachedPage({ width: 390, theme: "light" }, async (browser) => {
-      await openPage(browser, page);
-      assert.equal(await browser.getByRole("heading", { level: 1, name: "Time" }).count(), 1, "the shell supplies one h1");
-      const actions = browser.locator("[data-ledger-actions]");
-      assert.equal(await actions.locator("button").count(), 2, "Settings and Start timer stay heading buttons");
-      assert.deepEqual(await actions.locator("button").allInnerTexts(), ["Settings", "Start timer"]);
-      const logTime = actions.locator("[data-ledger-log-time]");
-      assert.equal(await logTime.getAttribute("href"), "/new/time-entry", "Log time is a link to the dedicated page");
-      await browser.locator("[data-start-timer-trigger='ledger']").click();
-      assert.equal(await browser.locator("#ledger-start").isVisible(), true, "Start timer opens its dialog");
-      await browser.keyboard.press("Escape");
-      await browser.locator("[data-time-settings-trigger='ledger']").click();
-      assert.equal(await browser.locator("#ledger-settings").isVisible(), true, "Settings opens its dialog");
-    });
+    const routes: Routes = registerRoutes(store, { now: () => clock.now() });
+    const server = await startServer({ store, port: 0, routes, now: () => clock.now() });
+    servers.push(server);
+    for (const viewport of LAYOUT_VIEWPORTS) {
+      const where = `${viewport.width}px ${viewport.theme}`;
+      await withServedTimePage(server, viewport, new Date(Date.UTC(2026, 11, 18, 10, 0)), async (page) => {
+        assert.equal(
+          await page.getByRole("heading", { level: 1 }).count(),
+          1,
+          `${where}: the shell supplies one h1`,
+        );
+        assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Time", `${where}: the heading reads Time`);
+        const actions = page.locator("[data-ledger-actions]");
+        assert.equal(await actions.locator("button").count(), 2, `${where}: Settings and Start timer stay heading buttons`);
+        assert.deepEqual(await actions.locator("button").allInnerTexts(), ["Settings", "Start timer"]);
+        const logTime = actions.locator("[data-ledger-log-time]");
+        assert.equal(await logTime.getAttribute("href"), "/new/time-entry", `${where}: Log time is a link to the dedicated page`);
+        assert.equal(await logTime.innerText(), "Log time", `${where}: the link is labelled Log time`);
+        const startTrigger = page.locator("[data-start-timer-trigger]");
+        const startDialog = await startTrigger.getAttribute("popovertarget");
+        assert.ok(startDialog !== null, `${where}: Start timer names its dialog`);
+        await startTrigger.click();
+        assert.equal(await page.locator(`#${startDialog}`).isVisible(), true, `${where}: Start timer opens its dialog`);
+        await page.keyboard.press("Escape");
+        assert.equal(await page.locator(`#${startDialog}`).isVisible(), false, `${where}: Escape closes the dialog`);
+        const settingsTrigger = page.locator("[data-time-settings-trigger]");
+        const settingsDialog = await settingsTrigger.getAttribute("popovertarget");
+        assert.ok(settingsDialog !== null, `${where}: Settings names its dialog`);
+        await settingsTrigger.click();
+        assert.equal(await page.locator(`#${settingsDialog}`).isVisible(), true, `${where}: Settings opens its dialog`);
+        await page.keyboard.press("Escape");
+        assert.equal(await page.locator(`#${settingsDialog}`).isVisible(), false, `${where}: Escape closes the settings dialog`);
+        // Keyboard focus reaches the link visibly.
+        const focused = await focusedStyle(
+          page,
+          logTime,
+          ["outline-color", "outline-style", "outline-width"],
+          `${where}: the Log time link`,
+        );
+        assert.ok(isPaintedColor(focused["outline-color"]!), `${where}: the focus outline is painted (${focused["outline-color"]})`);
+        assert.notEqual(focused["outline-style"], "none", `${where}: the focus outline is drawn`);
+        // Hovering the real anchor leaves its visible label readable.
+        await logTime.hover();
+        const ink = await readHoveredInk(logTime);
+        assert.ok(isPaintedColor(ink.background), `${where}: a painted background sits behind the label (${ink.background})`);
+        assert.ok(isPaintedColor(ink.foreground), `${where}: the label's foreground is opaque (${ink.foreground})`);
+        const ratio = computedContrast(ink.foreground, ink.background);
+        assert.ok(
+          ratio >= 4.5,
+          `${where}: the hovered Log time label reaches 4.5:1 (got ${ratio.toFixed(2)}:1 from ${ink.foreground} on ${ink.background})`,
+        );
+        // Activating the link performs the real GET to the dedicated page.
+        const [request] = await Promise.all([
+          page.waitForRequest((candidate) => new URL(candidate.url()).pathname === "/new/time-entry"),
+          logTime.click(),
+        ]);
+        assert.equal(request.method(), "GET", `${where}: Log time issues a GET`);
+        await page.waitForLoadState("load");
+        assert.equal(new URL(page.url()).pathname, "/new/time-entry", `${where}: the destination is /new/time-entry`);
+        assert.equal(
+          await page.getByRole("heading", { level: 1 }).innerText(),
+          "Log time",
+          `${where}: the destination carries the Log time heading`,
+        );
+      });
+    }
   });
 });
