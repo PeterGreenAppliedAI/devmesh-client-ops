@@ -353,7 +353,7 @@ function renderPlacementMarkup(
       labelled(prefix, "clientId", "Client", clientControl, errors, "te-field te-wide") +
       labelled(prefix, "engagementId", "Engagement", engagementControl, errors, "te-field te-placement-field") +
       labelled(prefix, "projectId", "Project", projectControl, errors, "te-field te-placement-field", true) +
-      `<p class="te-prerequisite" data-placement-prerequisite${prerequisite === "" ? " hidden" : ""}>${escapeHtml(prerequisite)}</p>` +
+      `<p class="te-prerequisite te-wide" data-placement-prerequisite${prerequisite === "" ? " hidden" : ""}>${escapeHtml(prerequisite)}</p>` +
       `</div>`
     );
   }

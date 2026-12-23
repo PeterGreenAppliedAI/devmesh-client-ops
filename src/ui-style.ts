@@ -277,7 +277,7 @@ const MANUAL_RATE_STYLES = [
   'form.te-editor-manual[data-mode="manual"] .te-pane-title{border-bottom:1px solid var(--divider);padding:var(--space-3) var(--space-4);min-height:49px}',
   'form.te-editor-manual[data-mode="manual"] .te-pane-title h2 .ico{width:20px;height:20px;color:var(--link)}',
   'form.te-editor-manual[data-mode="manual"] .te-placement,form.te-editor-manual[data-mode="manual"] .te-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-6) var(--space-4);padding:var(--space-6) var(--space-4) var(--space-4)}',
-  'form.te-editor-manual[data-mode="manual"] .te-placement{margin-top:var(--space-0);padding-bottom:var(--space-5);border-bottom:1px solid var(--divider)}',
+  'form.te-editor-manual[data-mode="manual"] .te-placement{margin-top:var(--space-0);padding-bottom:var(--space-6);border-bottom:1px solid var(--divider)}',
   'form.te-editor-manual[data-mode="manual"] .te-prerequisite{margin:var(--space-0);font-size:var(--size-sm);font-weight:var(--weight-bold);padding:var(--space-2) var(--space-3);background:var(--warning-bg);color:var(--warning-text);border-radius:var(--radius-control)}',
   'form.te-editor-manual[data-mode="manual"] .te-calc,form.te-editor-manual[data-mode="manual"] .te-amount{padding:var(--space-4)}',
   'form.te-editor-manual[data-mode="manual"] .te-conversion{justify-content:space-between;padding:var(--space-3) var(--space-4) var(--space-2);color:var(--info-text);background:var(--info-bg);border-radius:var(--radius-control)}',
